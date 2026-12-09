@@ -168,6 +168,7 @@ describe('#11284: git-gap census and direction evidence skip needs_rederive live
         if (scan.status === 'known') {
           expect(scan.complete).toBe(true);
           expect(scan.pages).toBe(1);
+          expect(scan.live_pages).toBe(1);
         }
       },
       {
@@ -181,5 +182,62 @@ describe('#11284: git-gap census and direction evidence skip needs_rederive live
         },
       },
     );
+  }, 60_000);
+
+  test('censusGitGap and readDirectionEvidence pin REPEATABLE READ READ ONLY transactions', async () => {
+    const page = await seedCommittedPage('notes/snap-pin', 'Pinned snapshot body.');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'seed snapshot pinning page');
+    const head = await readHeadTree(root);
+    const blob = head!.blobs.get('notes/snap-pin.md')!;
+
+    const txIsolationSql: string[] = [];
+    const origTx = engine.transaction.bind(engine);
+    const spyEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') {
+          return <T>(fn: (tx: typeof engine) => Promise<T>) => origTx(async (tx) => {
+            const txProxy = new Proxy(tx, {
+              get(t, p, r) {
+                if (p === 'executeRaw') {
+                  return (sql: string, params?: unknown[]) => {
+                    if (/SET TRANSACTION/i.test(sql)) txIsolationSql.push(sql.trim());
+                    return t.executeRaw(sql, params);
+                  };
+                }
+                return Reflect.get(t, p, r);
+              },
+            });
+            return fn(txProxy as typeof engine);
+          });
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    await censusGitGap(spyEngine, 'default', { sample: 5 });
+    await readDirectionEvidence(spyEngine, {
+      sourceId: 'default',
+      root,
+      gitRoot: head!.gitRoot,
+      scope: '',
+      tip: head!.commit!,
+      format: head!.format,
+      mode: 'source-root',
+      subjects: [{
+        id: page.id,
+        slug: 'notes/snap-pin',
+        revision: page.revision,
+        rel: 'notes/snap-pin.md',
+        importPath: 'notes/snap-pin.md',
+        segmented: false,
+        blob,
+      }],
+    });
+
+    expect(txIsolationSql.length).toBeGreaterThanOrEqual(2);
+    for (const sql of txIsolationSql) {
+      expect(sql).toBe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    }
   }, 60_000);
 });

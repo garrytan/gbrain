@@ -1,7 +1,8 @@
 /**
  * #11294: advisor chronicle_coverage_gap must scope its emitted chronicle-backfill
- * fix command to the source(s) that actually have uncovered pages, instead of
- * emitting a bare command that scans an empty default source.
+ * fix command to the source(s) that actually have uncovered pages, enforce remote
+ * caller source/privacy boundaries, and preserve --source through backfill's
+ * dry-run next_command handoff.
  *
  * Uses synthetic placeholders only. Keyless PGLite.
  */
@@ -10,11 +11,17 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { collectChronicle } from '../src/core/advisor/collect-chronicle.ts';
 import type { AdvisorContext } from '../src/core/advisor/types.ts';
 import { runChronicleBackfill } from '../src/core/chronicle/backfill.ts';
+import { operationsByName, OperationError, type OperationContext } from '../src/core/operations.ts';
 
 describe('#11294: chronicle_coverage_gap source scoping', () => {
   let engine: PGLiteEngine;
   const fixedNow = new Date('2026-12-08T12:00:00Z');
-  const ctx = (): AdvisorContext => ({ engine, remote: false, now: fixedNow } as unknown as AdvisorContext);
+  const ctx = (over: Partial<AdvisorContext> = {}): AdvisorContext => ({
+    engine,
+    remote: false,
+    now: fixedNow,
+    ...over,
+  } as unknown as AdvisorContext);
 
   beforeAll(async () => {
     engine = new PGLiteEngine();
@@ -30,9 +37,10 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
     await engine.executeRaw('DELETE FROM timeline_entries');
     await engine.executeRaw('DELETE FROM pages');
     await engine.executeRaw("DELETE FROM sources WHERE id <> 'default'");
+    await engine.unsetConfig('mcp.publish_advisor');
   });
 
-  test('named source with empty default emits --source <id> and matches runChronicleBackfill', async () => {
+  test('named source with empty default emits --source <id> and preserves --source through backfill next_command', async () => {
     await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('team-notes', 'Team Notes')");
     await engine.putPage('meetings/weekly-sync', {
       type: 'meeting', title: 'Weekly Sync', compiled_truth: 'a'.repeat(140), frontmatter: { date: '2026-12-07' },
@@ -51,14 +59,28 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
       'gbrain', 'chronicle-backfill', '--source', 'team-notes', '--since', '2026-11-08', '--limit', '50', '--dry-run',
     ]);
 
-    // Real seam check: running backfill with the default source scans 0, while running with the emitted --source finds the 2 pages.
-    const defaultDryRun = await runChronicleBackfill(engine, { sourceId: 'default', since: '2026-11-08', dryRun: true, now: fixedNow });
-    const scopedDryRun = await runChronicleBackfill(engine, { sourceId: 'team-notes', since: '2026-11-08', dryRun: true, now: fixedNow });
+    // Real seam check: running backfill with the default source scans 0, while running with the emitted --source
+    // finds the 2 pages and preserves --source team-notes in the paid --yes next_command handoff.
+    const defaultDryRun = await runChronicleBackfill(engine, { sourceId: 'default', since: '2026-11-08', limit: 50, dryRun: true, now: fixedNow });
+    const scopedDryRun = await runChronicleBackfill(engine, { sourceId: 'team-notes', since: '2026-11-08', limit: 50, dryRun: true, now: fixedNow });
     expect(defaultDryRun.scanned).toBe(0);
     expect(scopedDryRun.scanned).toBe(2);
+    expect(scopedDryRun.queued).toBe(2);
+    expect(scopedDryRun.next_command).toBe('gbrain chronicle-backfill --source team-notes --since 2026-11-08 --limit 50 --yes');
   });
 
-  test('multiple sources emit one deterministically ordered finding per source with accurate counts and skips archived sources', async () => {
+  test('multi-source backfill dry-run does not emit an unscoped --yes command', async () => {
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('source-a', 'Source A'), ('source-b', 'Source B')");
+    await engine.putPage('meetings/a-1', { type: 'meeting', title: 'A 1', compiled_truth: 'a'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-a' });
+    await engine.putPage('meetings/b-1', { type: 'meeting', title: 'B 1', compiled_truth: 'b'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-b' });
+
+    const multiDryRun = await runChronicleBackfill(engine, { sourceIds: ['source-a', 'source-b'], since: '2026-11-08', dryRun: true, now: fixedNow });
+    expect(multiDryRun.queued).toBe(2);
+    expect(multiDryRun.next_command).toBe('');
+    expect(multiDryRun.message).toContain('--source <id> --yes');
+  });
+
+  test('multiple sources emit deterministic per-source findings with explicit --source default and skip archived sources', async () => {
     await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('source-b', 'Source B', false), ('source-a', 'Source A', false), ('archived-src', 'Archived', true)");
     await engine.putPage('meetings/def-1', { type: 'meeting', title: 'Default 1', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'default' });
     await engine.putPage('meetings/a-1', { type: 'meeting', title: 'A 1', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-a' });
@@ -73,9 +95,10 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
       'chronicle_coverage_gap:source-a',
       'chronicle_coverage_gap:source-b',
     ]);
-    expect(gaps[0]!.title).toBe("1 recent meeting, conversation or calendar page(s) aren't in the timeline yet (1 meeting)");
+    // On a multi-source brain, default carries explicit --source default so ambient GBRAIN_SOURCE/.gbrain-source cannot redirect it.
+    expect(gaps[0]!.title).toBe("1 recent meeting, conversation or calendar page(s) aren't in the timeline yet (1 meeting) in source default");
     expect(gaps[0]!.fix.command_argv).toEqual([
-      'gbrain', 'chronicle-backfill', '--since', '2026-11-08', '--limit', '50', '--dry-run',
+      'gbrain', 'chronicle-backfill', '--source', 'default', '--since', '2026-11-08', '--limit', '50', '--dry-run',
     ]);
     expect(gaps[1]!.title).toBe("2 recent meeting, conversation or calendar page(s) aren't in the timeline yet (2 meeting) in source source-a");
     expect(gaps[1]!.fix.command_argv).toEqual([
@@ -85,5 +108,42 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
     expect(gaps[2]!.fix.command_argv).toEqual([
       'gbrain', 'chronicle-backfill', '--source', 'source-b', '--since', '2026-11-08', '--limit', '50', '--dry-run',
     ]);
+  });
+
+  test('remote MCP advisor op scopes chronicle_coverage_gap to granted sources, hides private pages, and fails closed without grants', async () => {
+    await engine.setConfig('mcp.publish_advisor', 'true');
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('source-a', 'Source A'), ('source-b', 'Source B')");
+    await engine.putPage('meetings/a-public', { type: 'meeting', title: 'Public A', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-a' });
+    await engine.putPage('meetings/a-private', { type: 'meeting', title: 'Private A', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07', visibility: 'private' } }, { sourceId: 'source-a' });
+    await engine.putPage('meetings/b-secret', { type: 'meeting', title: 'Secret B', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-b' });
+
+    const advisorOp = operationsByName['advisor']!;
+    const baseOpCtx = (over: Partial<OperationContext>): OperationContext => ({
+      engine,
+      config: {} as OperationContext['config'],
+      logger: { info() {}, warn() {}, error() {}, debug() {} } as unknown as OperationContext['logger'],
+      dryRun: false,
+      remote: true,
+      ...over,
+    } as OperationContext);
+
+    // Caller granted only source-a sees only the 1 non-private page in source-a; never source-b.
+    const scopedReport = (await advisorOp.handler(baseOpCtx({
+      auth: { allowedSources: ['source-a'] } as unknown as OperationContext['auth'],
+    }), {})) as { findings: Array<{ id: string; title: string; fix: { command_argv?: string[] } }> };
+    const scopedGaps = scopedReport.findings.filter(f => f.id.startsWith('chronicle_coverage_gap'));
+    expect(scopedGaps).toHaveLength(1);
+    expect(scopedGaps[0]!.id).toBe('chronicle_coverage_gap:source-a');
+    expect(scopedGaps[0]!.title).toContain('1 recent meeting');
+    expect(JSON.stringify(scopedReport)).not.toContain('source-b');
+
+    // Remote caller with explicit empty grant is rejected by sourceScopeOpts.
+    await expect(advisorOp.handler(baseOpCtx({
+      auth: { allowedSources: [] } as unknown as OperationContext['auth'],
+    }), {})).rejects.toBeInstanceOf(OperationError);
+
+    // Direct collector call with remote=true and no allowedSources fails closed (0 gap findings).
+    const unscopedRemote = await collectChronicle.collect(ctx({ remote: true }));
+    expect(unscopedRemote.filter(f => f.id.startsWith('chronicle_coverage_gap'))).toHaveLength(0);
   });
 });

@@ -462,7 +462,7 @@ export async function readDirectionEvidence(engine: BrainEngine, input: { source
     const segmentedSizes = new Map<string, Map<string, number> | null>();
     for (const subject of batch) if (subject.segmented) segmentedSizes.set(subject.id, await readBlobSizes(root, older(subject).list.map(entry => entry.oid)));
     const read = await engine.transaction(async tx => {
-      await tx.executeRaw('SET TRANSACTION READ ONLY');
+      await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const rows = await tx.executeRaw<{ id: string; revision: string | null; gap: boolean }>(`SELECT id::text, knowledge_revision::text AS revision, version_history_gap_at IS NOT NULL AS gap
         FROM pages WHERE id = ANY(string_to_array($1::text, ',')::bigint[]) AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}`, [batch.map(subject => subject.id).join(',')]);
       const live = new Map(rows.map(row => [row.id, row.revision])), gaps = new Set(rows.filter(row => row.gap).map(row => row.id));

@@ -141,7 +141,8 @@ export async function scanRowsBehind(engine: BrainEngine, sourceId: string,
   const { eligible, metafileHeads } = await loadSyncEligibility(engine, { root, gitRoot: checkpoint.gitRoot, sourceId, source: { last_commit: source.last_commit, config: source.config ?? {} } });
   const policy = { mirror: false, databaseOnlySource: false, dbOnly: (slug: string) => isSourceDbOnlySlug(root, slug, 'refuse'), ignored: new Set<string>() };
   const scan: RowsBehindScan = { ...empty(sourceId, 'known'), checkpoint: checkpoint.commit, head: head.commit };
-  const [live] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL', [sourceId]);
+  const eligibleSql = rederiveHiddenSql('pages', 'pages');
+  const [live] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${eligibleSql} AND source_path IS NOT NULL`, [sourceId]);
   scan.live_pages = Number(live?.n ?? 0);
   const subjects: EvidenceSubject[] = [];
   const count = (why: RowsBehindSkip) => { scan.counts[why] = (scan.counts[why] ?? 0) + 1; };
@@ -158,10 +159,10 @@ export async function scanRowsBehind(engine: BrainEngine, sourceId: string,
     let ids: number[] = [];
     const candidates: Array<{ key: Key; rel: string; blob: TreeBlob; record: RowBehind['record']; content: Buffer | null; compared: ExportFileComparison | null }> = [];
     const done = await engine.transaction(async tx => {
-      await tx.executeRaw('SET TRANSACTION READ ONLY');
+      await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const batch = await tx.executeRaw<Key>(`SELECT id::text, slug, source_id, source_path, source_uri, withheld_source_path, type, frontmatter, database_only_reason,
           body_storage='segmented' AS segmented, knowledge_revision::text AS revision, NOT ${privatePagesFilterFragment('pages')} AS lineage_private
-        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND source_path IS NOT NULL AND pages.id > $2::bigint ORDER BY pages.id LIMIT ${ROWS_BEHIND_BATCH}`, [sourceId, cursor]);
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${eligibleSql} AND source_path IS NOT NULL AND pages.id > $2::bigint ORDER BY pages.id LIMIT ${ROWS_BEHIND_BATCH}`, [sourceId, cursor]);
       if (!batch.length) return true;
       cursor = batch[batch.length - 1]!.id;
       ids = batch.map(key => Number(key.id));

@@ -174,7 +174,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   let newest: string[] | null = null;
   if (opts.newest !== undefined) {
     const { rows, unread } = await engine.transaction(async tx => {
-      await tx.executeRaw('SET TRANSACTION READ ONLY');
+      await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const rows = await tx.executeRaw<{ id: string; updated_at: string }>(`SELECT id::text, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
         FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${eligible} ORDER BY updated_at DESC, id DESC LIMIT $2`, [sourceId, opts.newest]);
       const [unread] = await tx.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM facts f
@@ -188,7 +188,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   for (let cursor = '0', offset = 0; ;) {
     if (opts.deadlineAt !== undefined && Date.now() >= opts.deadlineAt) { census.complete = false; break; }
     const done = await engine.transaction(async tx => {
-      await tx.executeRaw('SET TRANSACTION READ ONLY');
+      await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const batch = await tx.executeRaw<Key>(`SELECT id::text, slug, source_id, source_path, octet_length(source_path) AS source_path_bytes, source_uri, withheld_source_path, type, frontmatter,
           database_only_reason, body_storage='segmented' AS segmented, knowledge_revision::text AS revision, NOT ${privacyPartSql('pages')} AS lineage_private
         FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${eligible} AND ${newest ? 'pages.id = ANY($2::bigint[])' : 'pages.id > $2::bigint'} ORDER BY pages.id LIMIT ${BATCH}`,
@@ -204,7 +204,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
   }
   if (pending.length) await settleUnrecorded(engine, census, checkout!, pending, { sample: opts.sample, collect: opts.collect, read: census.complete });
   await engine.transaction(async tx => {
-    await tx.executeRaw('SET TRANSACTION READ ONLY');
+    await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await countSourceRows(tx, census);
   });
   return census;
