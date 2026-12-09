@@ -60,10 +60,15 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
         { fix: localWritersFix });
     }
     const operation = operations.find(op => op.name === request.operation);
+    const unrestricted = verified.grant.sourceIds.includes('*');
     const localSkillAdministration = !verified.remote && verified.principal.kind === 'local_cli'
       && (['get_skill_policy', 'set_skill_policy', 'get_skill_retention', 'prune_skill_revisions', 'retain_skill_revision', 'import_skill_proposal'].includes(request.operation)
         || LOCAL_CLI_OWNER_OPERATIONS.has(request.operation));
-    if (!operation || (!localSkillAdministration && !hasScope(verified.grant.scopes, operation.scope ?? 'read'))
+    // GST-5927: trusted unrestricted local CLI reads of brain-wide stats (gbrain stats) delegate cleanly like everyday reads;
+    // restricted local_cli grants and untrusted stdio/remote callers still require explicit admin scope.
+    const localCliStatsRead = !verified.remote && verified.principal.kind === 'local_cli'
+      && request.operation === 'get_stats' && unrestricted && hasScope(verified.grant.scopes, 'read');
+    if (!operation || (!localSkillAdministration && !localCliStatsRead && !hasScope(verified.grant.scopes, operation.scope ?? 'read'))
       || (verified.remote && !operationScopesAllowed(verified.grant.scopes, operation))
       || (verified.grant.operations !== null && !verified.grant.operations.includes(operation.name))) {
       throw opError('permission_denied', 'The local writer grant excludes this operation.',
@@ -71,7 +76,6 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
         { fix: localWritersFix });
     }
     const sourceId = await resolveSourceId(engine, request.routing.source, request.routing.cwd, { skipLocalSignals: true });
-    const unrestricted = verified.grant.sourceIds.includes('*');
     const sourceAllowed = (source: unknown) => typeof source === 'string' && (unrestricted || verified.grant.sourceIds.includes(source));
     if (!sourceAllowed(sourceId) || (request.params.source_id !== undefined && !sourceAllowed(request.params.source_id))) {
       throw opError('permission_denied', 'The local writer grant excludes this source.',

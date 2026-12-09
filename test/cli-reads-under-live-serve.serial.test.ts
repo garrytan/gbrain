@@ -42,6 +42,10 @@ const READS: Array<[string, string[]]> = [
   ['whois', ['whois', 'alice', '--json']],
   ['entity', ['entity', 'people/alice-example', '--json']],
   ['waiting', ['waiting', '--json', '--as-of', '2026-01-01T00:00:00.000Z']],
+  ['stats', ['stats', '--json']],
+  ['stats --by source,type', ['stats', '--by', 'source,type', '--json']],
+  ['conflicts', ['conflicts', 'people/alice-example', '--json']],
+  ['entity-timeline', ['entity-timeline', 'people/alice-example', '--json']],
   ['query --explain-target', ['query', 'zzzz', '--explain-target', 'people/alice-example', '--json']],
 ];
 /** Human output that reads the serve's retrieval meta: the empty-result cause after "No results.". */
@@ -49,6 +53,8 @@ const TEXT_READS: Array<[string, string[]]> = [
   ['search (no results)', ['search', 'zzzz']],
   ['find (outside-guest page)', ['find', 'notes/guestnote-zz']],
   ['list (outside-guest page)', ['list', '--source', 'guests']],
+  ['stats (text)', ['stats']],
+  ['stats --by type (text)', ['stats', '--by', 'type']],
 ];
 const GUEST_LINE = '[outside guest · unattributed · ';
 const cold = new Map<string, string>();
@@ -156,5 +162,24 @@ describe('read-only CLI commands while a live serve owns the PGLite brain', () =
     const r = await cli(['search', 'alice', '--json'], { GBRAIN_SEARCH_EXCLUDE: 'people/' });
     expect(r.stdout).not.toContain('people/alice-example');
     expect(r.exitCode).not.toBe(0);
+  }, 90_000);
+
+  test('zero-LLM stats, conflicts, and entity-timeline still delegate through the live serve when provider keys, search excludes, schema pack, or PG timeout differ', async () => {
+    const extraEnv = {
+      OPENAI_API_KEY: 'test',
+      GBRAIN_SEARCH_EXCLUDE: 'people/',
+      GBRAIN_SCHEMA_PACK: 'different-pack',
+      GBRAIN_STATEMENT_TIMEOUT: '1234',
+    };
+    for (const [name, args] of [
+      ['stats', ['stats', '--json']],
+      ['conflicts', ['conflicts', 'people/alice-example', '--json']],
+      ['entity-timeline', ['entity-timeline', 'people/alice-example', '--json']],
+    ] as Array<[string, string[]]>) {
+      const r = await cli(args, extraEnv);
+      expect(r.stderr, `${name} hit pglite_busy with mismatched provider env`).not.toContain('pglite_busy');
+      expect(r.exitCode).toBe(0);
+      expect(stable(r.stdout, name)).toBe(cold.get(name)!);
+    }
   }, 90_000);
 });
