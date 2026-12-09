@@ -6,8 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 1411/2470
-# facts_second: 11/32
+# covered: 1451/2470
+# facts_second: 22/32
 # repair_followup: 6/28
 # repair_foundations: 8/54
 # lifecycle: 9/12
@@ -28,7 +28,7 @@
 # takes: 31/38
 # dream: 37/37
 # contradictions: 7/7
-# facts: 88/117
+# facts: 111/117
 # segmented_body: 16/47
 # versions: 4/11
 # stats_ingest: 12/13
@@ -55,7 +55,7 @@
 # fact_relink_writes: 0/0
 # facts_cycle: 8/8
 # facts_cycle_sites: 17/17
-# facts_purge: 45/101
+# facts_purge: 51/101
 # purge_plan: 4/4
 # projection_rebuild: 0/34
 # facts_repair: 4/28
@@ -130,31 +130,31 @@
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
 listRetiredFenceItems	facts_second	no	0	no	-	-	-
 listInlineVersionTexts	facts_second	no	0	no	-	-	-
-hasActiveFactText	facts_second	no	0	no	-	-	-
+hasActiveFactText	facts_second	yes	1	no	yes	yes	serves
 hasTakeClaim	facts_second	no	0	no	-	-	-
-readFactTrustTier	facts_second	no	0	no	-	-	-
-listFenceFactRowNums	facts_second	no	0	no	-	-	-
+readFactTrustTier	facts_second	yes	1	no	yes	yes	serves
+listFenceFactRowNums	facts_second	yes	1	no	yes	yes	serves
 listTakeRowNums	facts_second	no	0	no	-	-	-
-readLiveFactRowTier	facts_second	no	0	no	-	-	-
+readLiveFactRowTier	facts_second	yes	1	no	yes	yes	serves
 readTakeRowTierByClaim	facts_second	no	0	no	-	-	-
 readSourceCheckoutPath	facts_second	yes	1	no	yes	yes	serves
 listPageStates	facts_second	yes	1	no	yes	yes	serves
 listRelinkCandidateRows	facts_second	yes	1	no	yes	yes	serves
 countRelinkCandidates	facts_second	yes	1	no	yes	yes	serves
-listFactsHomeCandidates	facts_second	no	0	no	-	-	-
-listHeldHomeRows	facts_second	no	0	no	-	-	-
-listOrphanedFenceRows	facts_second	no	0	no	-	-	-
+listFactsHomeCandidates	facts_second	yes	1	no	yes	yes	serves
+listHeldHomeRows	facts_second	yes	1	no	yes	yes	serves
+listOrphanedFenceRows	facts_second	yes	1	no	yes	yes	serves
 listFactsFromQuotedPages	facts_second	yes	1	no	yes	yes	serves
-readSupersessionReplacement	facts_second	no	0	no	-	-	-
-linkSupersededFact	facts_second	no	0	no	-	-	-
+readSupersessionReplacement	facts_second	yes	1	no	yes	yes	serves
+linkSupersededFact	facts_second	yes	1	no	yes	yes	serves
 listPageAliasNames	facts_second	yes	1	no	yes	yes	serves
 listCaptureDuplicateCandidates	facts_second	yes	1	no	yes	yes	serves
 readPendingWriteReceipt	facts_second	no	0	no	-	-	-
-listLivePersonTitles	facts_second	no	0	no	-	-	-
+listLivePersonTitles	facts_second	yes	1	no	yes	yes	serves
 listLiveEntityPages	facts_second	yes	1	no	yes	yes	serves
 listFactsToRetireFromPage	facts_second	no	0	no	-	-	-
 readWithdrawalAnchor	facts_second	no	0	no	-	-	-
-readReviewAcceptedMark	facts_second	no	0	no	-	-	-
+readReviewAcceptedMark	facts_second	yes	1	no	yes	yes	serves
 readFactCacheWatermark	facts_second	no	0	no	-	-	-
 readTrustGeneration	facts_second	no	0	no	-	-	-
 countSegmentedFencePages	facts_second	yes	1	no	yes	yes	serves
@@ -718,7 +718,7 @@ linkConversationFact	facts	yes	1	no	yes	yes	serves
 listConversationRelinkPages	facts	yes	1	no	yes	yes	serves
 listFreshExtractionOutcomes	facts	yes	1	no	yes	yes	serves
 listFenceRowGroups	facts	yes	1	no	yes	yes	serves
-factsOrAliasesMayMatch	facts	no	0	no	-	-	-
+factsOrAliasesMayMatch	facts	yes	1	no	yes	yes	serves
 countLegacyFactsPending	facts	yes	1	no	yes	yes	serves
 findBulkFactDays	facts	yes	1	no	yes	yes	serves
 listFenceRowSupersession	facts	yes	1	no	yes	yes	serves
@@ -740,21 +740,21 @@ listFactsReconcileBacklog	facts	yes	7	no	yes	yes	serves
 settleFactsReconcile	facts	yes	5	no	yes	yes	serves
 lockReconcileRevision	facts	yes	2	no	yes	yes	serves
 selectFactsReconcileDrain	facts	yes	1	no	yes	yes	serves
-expireFactsOfGonePages	facts	no	0	no	-	-	-
-heldEntityPageDeleted	facts	no	0	no	-	-	-
-readHeldAccessState	facts	no	0	no	-	-	-
-heldTargetPageLive	facts	no	0	no	-	-	-
-listHeldMoveRows	facts	no	0	no	-	-	-
-listStruckHeldRows	facts	no	0	no	-	-	-
-readHeldRowVisibility	facts	no	0	no	-	-	-
-heldMoveDue	facts	no	0	no	-	-	-
-readHeldConfigValue	facts	no	0	no	-	-	-
-readHeldPageLocation	facts	no	0	no	-	-	-
-readHeldVersionsEdited	facts	no	0	no	-	-	-
-listClaimConflictPairs	facts	no	0	no	-	-	-
-countClaimConflictPairs	facts	no	0	no	-	-	-
-listUnarchivedSourceRows	facts	no	0	no	-	-	-
-listAllUnarchivedSourceIds	facts	no	0	no	-	-	-
+expireFactsOfGonePages	facts	yes	2	no	yes	yes	serves
+heldEntityPageDeleted	facts	yes	1	no	yes	yes	serves
+readHeldAccessState	facts	yes	1	no	yes	yes	serves
+heldTargetPageLive	facts	yes	1	no	yes	yes	serves
+listHeldMoveRows	facts	yes	1	no	yes	yes	serves
+listStruckHeldRows	facts	yes	1	no	yes	yes	serves
+readHeldRowVisibility	facts	yes	1	no	yes	yes	serves
+heldMoveDue	facts	yes	1	no	yes	yes	serves
+readHeldConfigValue	facts	yes	1	no	yes	yes	serves
+readHeldPageLocation	facts	yes	1	no	yes	yes	serves
+readHeldVersionsEdited	facts	yes	1	no	yes	yes	serves
+listClaimConflictPairs	facts	yes	1	no	yes	yes	serves
+countClaimConflictPairs	facts	yes	1	no	yes	yes	serves
+listUnarchivedSourceRows	facts	yes	1	no	yes	yes	serves
+listAllUnarchivedSourceIds	facts	yes	1	no	yes	yes	serves
 findSpentConversationRequest	facts	yes	2	no	yes	yes	serves
 listConversationBatchRequests	facts	yes	2	no	yes	yes	serves
 readStoredConversationEntry	facts	yes	2	no	yes	yes	serves
@@ -784,13 +784,13 @@ lockPageById	facts	yes	1	no	yes	yes	serves
 listClearedRelinkedFacts	facts	yes	2	no	yes	yes	serves
 countEmbeddedFactsAmong	facts	yes	1	no	yes	yes	serves
 lockSourceShared	facts	no	0	no	-	-	-
-readLiveFactEntityPage	facts	no	0	no	-	-	-
-lockAgentWritebackSetting	facts	no	0	no	-	-	-
-readFactForForget	facts	no	0	no	-	-	-
-listFactSourcePages	facts	no	0	no	-	-	-
-listTypedClaimFactsAtPages	facts	no	0	no	-	-	-
-listFactHoldingRefs	facts	no	0	no	-	-	-
-readFactWrittenDates	facts	no	0	no	-	-	-
+readLiveFactEntityPage	facts	yes	1	no	yes	yes	serves
+lockAgentWritebackSetting	facts	yes	1	no	yes	yes	serves
+readFactForForget	facts	yes	2	no	yes	yes	serves
+listFactSourcePages	facts	yes	1	no	yes	yes	serves
+listTypedClaimFactsAtPages	facts	yes	1	no	yes	yes	serves
+listFactHoldingRefs	facts	yes	1	no	yes	yes	serves
+readFactWrittenDates	facts	yes	1	no	yes	yes	serves
 listQuotedTakeRows	facts	yes	1	no	yes	yes	serves
 listPageFenceFactCells	facts	yes	2	no	yes	yes	serves
 hasPositionedPageFacts	facts	yes	1	no	yes	yes	serves
@@ -1609,8 +1609,8 @@ countSegmentedVersionsOfPage	facts_cycle_sites	yes	1	no	yes	yes	serves
 readSourceDeleteImpact	facts_purge	no	0	no	-	-	-
 writeReasonPurgeTombstones	facts_purge	no	0	no	-	-	-
 listFileTombstones	facts_purge	yes	1	no	yes	yes	serves
-listVersionsByChangeReason	facts_purge	no	0	no	-	-	-
-replaceVersionChangeReasons	facts_purge	no	0	no	-	-	-
+listVersionsByChangeReason	facts_purge	yes	1	no	yes	yes	serves
+replaceVersionChangeReasons	facts_purge	yes	1	no	yes	yes	serves
 deletePurgedSlugStoreRows	facts_purge	no	0	no	-	-	-
 listPageSecretOccurrences	facts_purge	no	0	no	-	-	-
 deletePurgedSlugHolds	facts_purge	no	0	no	-	-	-
@@ -1698,12 +1698,12 @@ listPurgedPageRevisions	facts_purge	no	0	no	-	-	-
 insertPurgeEffects	facts_purge	no	0	no	-	-	-
 listPurgedPageFactCandidates	facts_purge	no	0	no	-	-	-
 countPurgedPageFacts	facts_purge	no	0	no	-	-	-
-listActivePositionedFactIds	facts_purge	no	0	no	-	-	-
-lockApprovedFacts	facts_purge	no	0	no	-	-	-
-expireApprovedFacts	facts_purge	no	0	no	-	-	-
+listActivePositionedFactIds	facts_purge	yes	1	no	yes	yes	serves
+lockApprovedFacts	facts_purge	yes	1	no	yes	yes	serves
+expireApprovedFacts	facts_purge	yes	1	no	yes	yes	serves
 replayPagePurges	facts_purge	no	0	no	-	-	-
 readPurgeReplaySchema	facts_purge	no	0	no	-	-	-
-restoreArchivedSource	facts_purge	no	0	no	-	-	-
+restoreArchivedSource	facts_purge	yes	1	no	yes	yes	serves
 listExpiredArchivedSources	facts_purge	no	0	no	-	-	-
 listUnverifiedArchivedSourceIds	facts_purge	no	0	no	-	-	-
 listSourceOAuthClients	facts_purge	no	0	no	-	-	-

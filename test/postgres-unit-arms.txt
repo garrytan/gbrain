@@ -261,6 +261,9 @@ test/engine-parity/facts-cycle.test.ts
 test/engine-parity/facts-doctor.test.ts
 test/engine-parity/facts-purge.test.ts
 test/engine-parity/facts-relink-carry-options.test.ts
+test/engine-parity/facts-surface-held-state.test.ts
+test/engine-parity/facts-surface-home-reads.test.ts
+test/engine-parity/facts-surface-references.test.ts
 test/engine-parity/facts-unique-violation.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/family-tail-sites.test.ts
@@ -350,6 +353,7 @@ test/engine-parity/purge-dry-run.test.ts
 test/engine-parity/purge-gazetteer.test.ts
 test/engine-parity/purge-plan.test.ts
 test/engine-parity/purge-receipt-members.test.ts
+test/engine-parity/purge-surface-approved.test.ts
 test/engine-parity/purge-verify.test.ts
 test/engine-parity/purge-writes.test.ts
 test/engine-parity/put-source-fork.test.ts
