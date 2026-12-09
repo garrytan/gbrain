@@ -1,9 +1,11 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import ts from 'typescript';
-import { canonicalTypeText, equivalentMethodContracts, preserveEquivalentSpellings, type TypeSurfaceEntry } from './helpers/export-surface.ts';
+import pkg from '../package.json';
+import { canonicalTypeText, equivalentMethodContracts, hasPrivateClassMemberDeclaration, preserveEquivalentSpellings, stripImportQualifiers, typeSurface, type TypeSurfaceEntry } from './helpers/export-surface.ts';
 
 function surface(member: string, catalog: string): Record<string, TypeSurfaceEntry[]> {
   return {
@@ -78,10 +80,102 @@ test('export spelling preservation does not erase a changed alias target', () =>
   ));
 });
 
+test('export spelling preservation keeps observed private member inventory', () => {
+  const prior: Record<string, TypeSurfaceEntry[]> = {
+    '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private _removed', 'private _renamed'] }],
+  };
+  const current: Record<string, TypeSurfaceEntry[]> = {
+    '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private _added', 'private _renamedNow'] }],
+  };
+
+  preserveEquivalentSpellings(current, prior);
+
+  expect(current).toEqual({
+    '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private _added', 'private _renamedNow'] }],
+  });
+});
+
+test('export spelling preservation only restores independently verified private moves', () => {
+  const prior: Record<string, TypeSurfaceEntry[]> = {
+    '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private chunkRead', 'private _unrelated'] }],
+  };
+  const current: Record<string, TypeSurfaceEntry[]> = {
+    '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private _added'] }],
+  };
+
+  preserveEquivalentSpellings(current, prior, new Set(), new Set(['.\0PostgresEngine\0chunkRead']));
+
+  expect(current).toEqual({
+    '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private _added', 'private chunkRead'] }],
+  });
+});
+
+test('private move verification rejects comment-only facade helpers', () => {
+  const source = ts.createSourceFile('facade.ts', `
+    class PostgresFacadeMembers {
+      // private chunkRead
+    }
+  `, ts.ScriptTarget.Latest, true);
+
+  expect(hasPrivateClassMemberDeclaration(source, 'PostgresFacadeMembers', 'chunkRead')).toBe(false);
+});
+
+test('export capture does not treat a comment as a moved private helper', () => {
+  const file = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine', 'facade-members.ts');
+  const original = readFileSync(file, 'utf8');
+  const privateHelper = '    private get chunkRead() { return unscopedExecutor(refuseAborted(this.engineSql), \'chunk reads: master engine.executeRaw, unscoped\'); }';
+  expect(original).toContain(privateHelper);
+  try {
+    writeFileSync(file, original.replace(privateHelper, '    // private chunkRead'));
+    const prior = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'goldens', 'exports', 'types.json'), 'utf8')) as { golden: Record<string, TypeSurfaceEntry[]> };
+    const postgres = typeSurface({ preserveSpellingFrom: prior.golden })['.']?.find((entry) => entry.name === 'PostgresEngine');
+    expect(postgres?.members).not.toContain('private chunkRead');
+  } finally {
+    writeFileSync(file, original);
+  }
+}, 120_000);
+
 test('export normalization preserves punctuation inside literal types', () => {
   for (const [left, right] of [['"{b;a}"', '"{a;b}"'], ['"Array<string>"', '"string[]"'], ['"b | a"', '"a | b"']]) {
     expect(canonicalTypeText(left!)).not.toBe(canonicalTypeText(right!));
   }
+});
+
+test('export capture preserves optional-union syntax inside literal types', () => {
+  const first = '"key?: string | undefined"';
+  const second = '"key?: string"';
+  const helperPreservesLiteral = stripImportQualifiers(first) !== stripImportQualifiers(second);
+
+  const fixtureName = `export-surface-literal-probe-${randomUUID()}`;
+  const subpath = `./${fixtureName}`;
+  const file = join(import.meta.dir, '..', 'src', 'core', `${fixtureName}.ts`);
+  const exports = pkg.exports as Record<string, string>;
+  try {
+    exports[subpath] = `./src/core/${fixtureName}.ts`;
+    writeFileSync(file, `export type LiteralProbe = ${first};\n`);
+    const before = typeSurface()[subpath];
+    writeFileSync(file, `export type LiteralProbe = ${second};\n`);
+    const after = typeSurface()[subpath];
+    expect({ helperPreservesLiteral, capturePreservesLiteral: JSON.stringify(after) !== JSON.stringify(before) }).toEqual({ helperPreservesLiteral: true, capturePreservesLiteral: true });
+  } finally {
+    delete exports[subpath];
+    unlinkSync(file);
+  }
+}, 120_000);
+
+test('import qualifier normalization preserves literal contents and union spelling', () => {
+  expect(stripImportQualifiers('import("src/core/a.ts").Thing')).toBe('Thing');
+  expect(stripImportQualifiers('"import(\\"src/core/a.ts\\").Thing"')).toBe('"import(\\"src/core/a.ts\\").Thing"');
+  expect(stripImportQualifiers('__@Thing@7')).toBe('[Thing]');
+  expect(stripImportQualifiers('"__@Thing@7"')).toBe('"__@Thing@7"');
+  expect(stripImportQualifiers('"second" | "first"')).toBe('"first" | "second"');
+});
+
+test('import qualifier normalization preserves interpolated template literals', () => {
+  expect(stripImportQualifiers('`prefix ${string} key?: string | undefined`'))
+    .toBe('`prefix ${string} key?: string | undefined`');
+  expect(stripImportQualifiers('`prefix ${string} "second" | "first"`'))
+    .toBe('`prefix ${string} "second" | "first"`');
 });
 
 test('canonical type spelling treats nested Array syntax as equivalent', () => {

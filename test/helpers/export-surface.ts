@@ -60,11 +60,67 @@ const FLAGS =
  * pinned.
  */
 export function stripImportQualifiers(text: string): string {
-  return normalizeLiteralUnionOrder(canonicalOptionalUndefined(text.replace(/import\("[^"]*"\)\./g, '').replace(/__@([A-Za-z0-9_$]+)@\d+/g, '[$1]')));
+  if (hasInterpolatedTemplateLiteral(text)) return text;
+  const withoutImports = stripCheckerImportQualifiers(text);
+  return normalizeOutsideLiteralTokens(withoutImports, (safeText, literalToken) =>
+    normalizeLiteralUnionOrder(canonicalOptionalUndefined(safeText.replace(/__@([A-Za-z0-9_$]+)@\d+/g, '[$1]')), literalToken));
 }
 
-function normalizeLiteralUnionOrder(text: string): string {
-  return text.replace(/(?:"[^"]+"|'[^']+'|null|undefined)(?: \| (?:"[^"]+"|'[^']+'|null|undefined))+/g, (part) => part.split(' | ').sort().join(' | '));
+function hasInterpolatedTemplateLiteral(text: string): boolean {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    if (kind === ts.SyntaxKind.TemplateHead || kind === ts.SyntaxKind.TemplateMiddle) return true;
+  }
+  return false;
+}
+
+function stripCheckerImportQualifiers(text: string): string {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  const tokens: Array<{ kind: ts.SyntaxKind; start: number; end: number }> = [];
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    tokens.push({ kind, start: scanner.getTokenPos(), end: scanner.getTextPos() });
+  }
+  let out = '';
+  let cursor = 0;
+  for (let index = 0; index + 4 < tokens.length; index++) {
+    const [keyword, open, path, close, dot] = tokens.slice(index, index + 5);
+    if (keyword!.kind !== ts.SyntaxKind.ImportKeyword || open!.kind !== ts.SyntaxKind.OpenParenToken ||
+      path!.kind !== ts.SyntaxKind.StringLiteral || close!.kind !== ts.SyntaxKind.CloseParenToken || dot!.kind !== ts.SyntaxKind.DotToken) continue;
+    out += text.slice(cursor, keyword!.start);
+    cursor = dot!.end;
+    index += 4;
+  }
+  return out + text.slice(cursor);
+}
+
+function normalizeOutsideLiteralTokens(text: string, normalize: (safeText: string, literalToken: string) => string): string {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  const literals: string[] = [];
+  let prefix = '__gbrain_export_surface_literal_';
+  while (text.includes(prefix)) prefix += '_';
+  let safeText = '';
+  let cursor = 0;
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    if (kind !== ts.SyntaxKind.StringLiteral && kind !== ts.SyntaxKind.NoSubstitutionTemplateLiteral &&
+      kind !== ts.SyntaxKind.TemplateHead && kind !== ts.SyntaxKind.TemplateMiddle && kind !== ts.SyntaxKind.TemplateTail) continue;
+    const start = scanner.getTokenPos();
+    const end = scanner.getTextPos();
+    const literal = text.slice(start, end);
+    if (kind === ts.SyntaxKind.StringLiteral && !/[{};|<>()\[\]?&]/.test(scanner.getTokenValue()) &&
+      !/__@[A-Za-z0-9_$]+@\d+/.test(literal)) continue;
+    safeText += text.slice(cursor, start);
+    safeText += `${prefix}${literals.length}__`;
+    literals.push(literal);
+    cursor = end;
+  }
+  safeText += text.slice(cursor);
+  const literalToken = `${prefix}\\d+__`;
+  return literals.reduce((normalized, literal, index) => normalized.replaceAll(`${prefix}${index}__`, literal), normalize(safeText, literalToken));
+}
+
+function normalizeLiteralUnionOrder(text: string, literalToken: string): string {
+  const token = `(?:${literalToken}|"[^"]+"|'[^']+'|null|undefined)`;
+  return text.replace(new RegExp(`${token}(?: \\| ${token})+`, 'g'), (part) => part.split(' | ').sort().join(' | '));
 }
 
 function kindOf(sym: ts.Symbol): string {
@@ -178,7 +234,12 @@ export function typeSurface(opts: { collapse?: readonly CollapsedAlias[]; preser
     out[subpath] = entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
   for (const c of opts.collapse ?? []) collapseAlias(program, checker, out, c);
-  if (opts.preserveSpellingFrom) preserveEquivalentSpellings(out, opts.preserveSpellingFrom, facadeDeclarationMoveEquivalences(program, checker, out, opts.preserveSpellingFrom));
+  if (opts.preserveSpellingFrom) preserveEquivalentSpellings(
+    out,
+    opts.preserveSpellingFrom,
+    facadeDeclarationMoveEquivalences(program, checker, out, opts.preserveSpellingFrom),
+    facadePrivateMoveEquivalences(program, out, opts.preserveSpellingFrom),
+  );
   return out;
 }
 
@@ -189,7 +250,7 @@ export function typeSurface(opts: { collapse?: readonly CollapsedAlias[]; preser
  * unions or spell `Array<T>` as `T[]`; neither changes an exported contract.
  * A non-equivalent type is retained and therefore remains a golden diff.
  */
-export function preserveEquivalentSpellings(surface: Record<string, TypeSurfaceEntry[]>, prior: Record<string, TypeSurfaceEntry[]>, facadeMoveEquivalent = new Set<string>()): void {
+export function preserveEquivalentSpellings(surface: Record<string, TypeSurfaceEntry[]>, prior: Record<string, TypeSurfaceEntry[]>, facadeMoveEquivalent = new Set<string>(), facadePrivateMoveEquivalent = new Set<string>()): void {
   for (const [subpath, entries] of Object.entries(surface)) {
     const priorByName = new Map((prior[subpath] ?? []).map((entry) => [entry.name, entry]));
     for (const entry of entries) {
@@ -203,13 +264,14 @@ export function preserveEquivalentSpellings(surface: Record<string, TypeSurfaceE
           return spelling.get(canonicalTypeText(text)) ?? (facadeMoveEquivalent.has(key) ? old[field]!.find((previous) => memberName(previous) === memberName(text)) ?? text : text);
         });
       }
-      if (isFacadeMovedEngineSurface(subpath, entry.name) && entry.members && old.members) {
-        // The implementation-only executor helpers moved with the facade.
-        // They remain private and are not observable package API, so retain
-        // the prior private inventory. Every public member stays checker
-        // rendered and is compared through canonicalTypeText above.
-        const privateOld = old.members.filter((text) => text.startsWith('private '));
-        entry.members = [...entry.members.filter((text) => !text.startsWith('private ')), ...privateOld].sort();
+      if (entry.members && old.members) {
+        for (const previous of old.members.filter((text) => text.startsWith('private '))) {
+          const key = `${subpath}\0${entry.name}\0${memberName(previous)}`;
+          if (facadePrivateMoveEquivalent.has(key) && !entry.members.some((text) => memberName(text) === memberName(previous))) {
+            entry.members.push(previous);
+          }
+        }
+        entry.members.sort();
       }
     }
   }
@@ -236,6 +298,33 @@ function facadeDeclarationMoveEquivalences(program: ts.Program, checker: ts.Type
     }
   }
   return out;
+}
+
+function facadePrivateMoveEquivalences(program: ts.Program, surface: Record<string, TypeSurfaceEntry[]>, prior: Record<string, TypeSurfaceEntry[]>): Set<string> {
+  const out = new Set<string>();
+  for (const [subpath, engineFile, facadeFile, name, facadeName, helpers] of [
+    ['.', 'src/core/postgres-engine.ts', 'src/core/postgres-engine/facade-members.ts', 'PostgresEngine', 'PostgresFacadeMembers', ['chunkRead', 'cliReads', 'decideRead', 'writeMiscRead', 'writeMiscReads']],
+    ['./pglite-engine', 'src/core/pglite-engine.ts', 'src/core/pglite-engine/facade-members.ts', 'PGLiteEngine', 'PgliteFacadeMembers', ['chunkRead', 'cliReads', 'writeMiscReads']],
+  ] as const) {
+    const current = surface[subpath]?.find((entry) => entry.name === name)?.members ?? [];
+    const old = prior[subpath]?.find((entry) => entry.name === name)?.members ?? [];
+    const engine = program.getSourceFile(resolve(REPO, engineFile));
+    const facade = program.getSourceFile(resolve(REPO, facadeFile));
+    for (const helper of helpers) {
+      const privateMember = `private ${helper}`;
+      if (!old.includes(privateMember) || current.some((text) => memberName(text) === helper) ||
+        hasPrivateClassMemberDeclaration(engine, name, helper) || !hasPrivateClassMemberDeclaration(facade, facadeName, helper)) continue;
+      out.add(`${subpath}\0${name}\0${helper}`);
+    }
+  }
+  return out;
+}
+
+export function hasPrivateClassMemberDeclaration(source: ts.SourceFile | undefined, className: string, memberName: string): boolean {
+  if (!source) return false;
+  return source.statements.some((statement) => ts.isClassDeclaration(statement) && statement.name?.text === className &&
+    statement.members.some((member) => Boolean(ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Private) &&
+      ts.isIdentifier(member.name) && member.name.text === memberName));
 }
 
 /**
