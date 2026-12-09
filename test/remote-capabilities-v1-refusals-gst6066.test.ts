@@ -369,10 +369,17 @@ describe('PR 1B.3: host-only structured Agent Operator v1 refusals', () => {
   }, 60_000);
 
   test('gbrain google --help still exits 0 on a thin client', async () => {
-    const r = await runCli(['google', '--help'], { home: thinHome, env, timeoutMs: 30_000 });
+    const r = await runCli(['google', '--help'], { home: thinHome, env, timeoutMs: 60_000 });
     expect(r.exitCode).toBe(0);
     expect(r.stdout).toContain('gbrain google');
-  }, 30_000);
+  });
+
+  test('gbrain jobs submit rejects malformed --delay with exit 2 and no RPC', async () => {
+    const r = await runCli(['jobs', 'submit', 'sync', '--delay', 'abc', '--json'], { home: thinHome, env, timeoutMs: 60_000 });
+    expect(r.exitCode).toBe(2);
+    const doc = JSON.parse(r.stdout.trim());
+    expect(doc.code).toBe('invalid_params');
+  });
 });
 
 describe('PR 1B.4: thin-client jobs submit|cancel|retry & submit_job security clamp', () => {
@@ -464,6 +471,35 @@ describe('PR 1B.4: thin-client jobs submit|cancel|retry & submit_job security cl
     expect(await routeThinClientCommand(cfg, 'jobs', ['submit', 'sync', '--follow', '--json'])).toBe(true);
     expect(calls.map(c => c.tool)).toEqual(['submit_job', 'wait_job', 'wait_job']);
     expect(calls[1]!.args).toMatchObject({ id: 55 });
+  });
+
+  test('jobs submit rejects malformed --delay/--timeout-ms/--lock-duration-ms synchronously with exit 2 and 0 RPCs', async () => {
+    for (const argv of [
+      ['submit', 'sync', '--delay', 'abc', '--json'],
+      ['submit', 'sync', '--delay', '-1', '--json'],
+      ['submit', 'sync', '--timeout-ms', '0', '--json'],
+      ['submit', 'sync', '--lock-duration-ms', 'nope', '--json'],
+    ]) {
+      calls.length = 0;
+      stdoutDocs.length = 0;
+      cliForceExit._resetCliExitVerdictForTests();
+      expect(await routeThinClientCommand(cfg, 'jobs', argv)).toBe(true);
+      expect(calls).toEqual([]);
+      expect(cliForceExit.currentExitCode()).toBe(2);
+      const doc = JSON.parse(stdoutDocs.join(''));
+      expect(doc.code, argv.join(' ')).toBe('invalid_params');
+    }
+  });
+
+  test('jobs submit --follow sets exit verdict 124 when job remains non-terminal after max polls', async () => {
+    reply = (tool, args) => {
+      if (tool === 'submit_job') return { id: 77, name: args.name, status: 'waiting' };
+      if (tool === 'wait_job') return { id: 77, name: 'sync', status: 'active', terminal: false };
+      return {};
+    };
+    expect(await routeThinClientCommand(cfg, 'jobs', ['submit', 'sync', '--follow', '--json'])).toBe(true);
+    expect(calls.filter(c => c.tool === 'wait_job').length).toBe(60);
+    expect(cliForceExit.currentExitCode()).toBe(124);
   });
 
   test('jobs submit refuses local-only flags BEFORE calling MCP with v1 requires_local_engine', async () => {

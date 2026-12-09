@@ -224,21 +224,21 @@ const JOBS_BULK_LOCAL_ONLY_FLAGS = new Set([
   '--yes',
 ]);
 
-function parseOptionalIntFlag(
+async function parseOptionalIntFlag(
   args: string[],
   flag: string,
   min: number,
   json: boolean,
-): { ok: true; value: number | undefined } | { ok: false } {
+): Promise<{ ok: true; value: number | undefined } | { ok: false }> {
   const raw = flagValue(args, flag);
   if (raw === undefined) return { ok: true, value: undefined };
   if (!/^-?\d+$/.test(raw)) {
-    void emitJobsUsageError(`${flag} must be an integer (got ${JSON.stringify(raw)}).`, json);
+    await emitJobsUsageError(`${flag} must be an integer (got ${JSON.stringify(raw)}).`, json);
     return { ok: false };
   }
   const n = Number(raw);
   if (!Number.isSafeInteger(n) || n < min) {
-    void emitJobsUsageError(`${flag} must be an integer >= ${min} (got ${raw}).`, json);
+    await emitJobsUsageError(`${flag} must be an integer >= ${min} (got ${raw}).`, json);
     return { ok: false };
   }
   return { ok: true, value: n };
@@ -312,11 +312,11 @@ async function routeThinClientJobsControl(
       }
     }
 
-    const delayRes = parseOptionalIntFlag(rest, '--delay', 0, json);
+    const delayRes = await parseOptionalIntFlag(rest, '--delay', 0, json);
     if (!delayRes.ok) return true;
-    const timeoutRes = parseOptionalIntFlag(rest, '--timeout-ms', 1, json);
+    const timeoutRes = await parseOptionalIntFlag(rest, '--timeout-ms', 1, json);
     if (!timeoutRes.ok) return true;
-    const lockRes = parseOptionalIntFlag(rest, '--lock-duration-ms', 1, json);
+    const lockRes = await parseOptionalIntFlag(rest, '--lock-duration-ms', 1, json);
     if (!lockRes.ok) return true;
 
     const dryRun = rest.includes('--dry-run');
@@ -344,8 +344,15 @@ async function routeThinClientJobsControl(
         if (waited.terminal !== false) break;
       }
       if (json) printJson(current);
-      else console.log(`Job #${submitted.id} (${String(current.name ?? jobName)}): ${String(current.status ?? 'unknown')}`);
-      if (['failed', 'dead', 'cancelled'].includes(String(current.status ?? ''))) {
+      else if (current.terminal === false) {
+        console.log(`Job #${submitted.id} (${String(current.name ?? jobName)}): still ${String(current.status ?? 'running')} (timed out waiting)`);
+      } else {
+        console.log(`Job #${submitted.id} (${String(current.name ?? jobName)}): ${String(current.status ?? 'unknown')}`);
+      }
+      if (current.terminal === false) {
+        const { setCliExitVerdict } = await import('../core/cli-force-exit.ts');
+        setCliExitVerdict(124);
+      } else if (['failed', 'dead', 'cancelled'].includes(String(current.status ?? ''))) {
         const { setCliExitVerdict } = await import('../core/cli-force-exit.ts');
         setCliExitVerdict(1);
       }
@@ -396,7 +403,7 @@ export async function refuseThinClientInit(
       ? `\`gbrain init --migrate-only\` requires a local engine (thin-client of ${mcpUrl}); schema migrations run on the brain host.`
       : `Thin-client config already present at ${opts.configFile} (remote_mcp.mcp_url=${mcpUrl}). Re-init would conflict with the remote MCP setup.`;
   const suggestion = opts.isLauncherRoot
-    ? 'Use `gbrain connect --replace` or a fresh `--root` to update this harness connection, or ask the host operator to run `gbrain init` on the brain host.'
+    ? 'Use `gbrain connect --force` or a fresh `--root` to update this harness connection, or ask the host operator to run `gbrain init` on the brain host.'
     : opts.isMigrateOnly
       ? 'Ask the brain host operator to run `gbrain init --migrate-only` on the brain host.'
       : 'Ask the brain host operator to run `gbrain init` on the brain host, or use `gbrain connect` / `gbrain init --mcp-only --force` to refresh the thin-client config.';
