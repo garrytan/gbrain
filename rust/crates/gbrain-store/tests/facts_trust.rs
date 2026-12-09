@@ -677,6 +677,7 @@ fn slot_rows_read_the_active_conversation_rows_of_the_named_slots_oldest_first()
     let got = read(json!([slot("people/a", "role")]), pool.clone());
     assert_eq!(texts(&got), ["role-old", "expired-by-time", "role-new"]);
     assert_eq!(got[0]["dimension"], json!("role"));
+    assert_eq!(got[0]["value"], json!("v"));
     assert_eq!(got[0]["value_hash"], json!("h1"));
     assert!(got[0].get("similarity").is_none());
     let two = read(

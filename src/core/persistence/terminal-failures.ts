@@ -33,11 +33,10 @@ import { MANAGED_SYNC_PASS_OP } from './sync-pass-row.ts';
 import { SYNC_PASS_SUPERSEDED } from './sync-checkpoint-replaced.ts';
 import type { PublicCategory } from './public-category.ts';
 import { GRANDFATHER_RETIRED } from './publication-failure.ts';
-import { classifyTerminal, dispositionOf, driftSinceAction, faultOperation, TERMINAL_FIXED_IN, supersessionOrderSql, supersessionSql, terminalInspectArgv, terminalKnockOnSql, type TerminalCategory,
+import { classifyTerminal, dispositionOf, driftSinceAction, faultOperation, TERMINAL_FIXED_IN, supersessionAggregateCtes, supersessionOrderSql, supersessionSql, terminalInspectArgv, terminalKnockOnSql, type TerminalCategory,
   type TerminalDisposition, type TerminalVerdict, CONNECTION_MESSAGE_PATTERN, LEGACY_PUBLICATION_PREFIX } from './terminal-classify.ts';
 import { readConfigRows, type ConfigReader } from '../config-values.ts';
 import type { TerminalReadOpts } from '../engine-sql/doctor-terminal.ts';
-import { DOCTOR_TERMINAL_STATEMENTS } from '../engine-sql/doctor-terminal.ts';
 
 export const TERMINAL_WINDOW_KEY = 'persistence.terminal_failures.window_days';
 export const TERMINAL_SPIKE_FACTOR_KEY = 'persistence.terminal_failures.spike_factor';
@@ -98,9 +97,49 @@ const RECOVERY = (r: string) => `(${r}.recovery IS NOT NULL AND ${r}.state IN ('
 /** The SQL builders the two terminal statements (engine-sql/doctor-terminal.ts) were composed from; test/doctor-terminal-sql.test.ts composes them again to pin the statements' text. */
 export const TERMINAL_SQL_PARTS = { ROUTED_MESSAGE, BUILD, ENDED, TERMINAL, RECOVERY, SCHEMA_AWARE_REASON, HISTORICAL_BY_BUILD, terminalKnockOnSql, supersessionSql, supersessionOrderSql } as const;
 
+const SUMMARY_CARRY_COLUMNS = [
+  { name: 'request_id', nullExpr: 'NULL::text' },
+  { name: 'origin', nullExpr: 'NULL::text' },
+  { name: 'reason', nullExpr: 'NULL::text' },
+  { name: 'cause', nullExpr: 'NULL::text' },
+  { name: 'blocked_reason', nullExpr: 'NULL::text' },
+  { name: 'compacted', nullExpr: 'NULL::boolean' },
+  { name: 'knock_on', nullExpr: 'NULL::boolean' },
+  { name: 'routed_message', nullExpr: 'NULL::text' },
+  { name: 'build', nullExpr: 'NULL::text' },
+  { name: 'ended_at', nullExpr: 'NULL::timestamptz' },
+] as const;
+
 /** The exact typed-member aggregate statement, retained for parity and EXPLAIN tests. */
 export function terminalFailureSummarySql(): string {
-  return DOCTOR_TERMINAL_STATEMENTS.groups;
+  const days = Array.from({ length: 7 }, (_, i) => `count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at <= now()-interval '${i + 1} day' AND ended_at > now()-interval '${i + 2} day')::int AS d${i + 2}`).join(',\n      ');
+  const sup = supersessionAggregateCtes('base', SYNC_PASS_SUPERSEDED, SUMMARY_CARRY_COLUMNS);
+  return `WITH RECURSIVE base AS MATERIALIZED (
+      SELECT r.id, r.request_id::text AS request_id, r.source_id, r.slug, r.digest, r.sequence, r.operation, r.intent->>'kind' AS intent_kind, r.state, r.error_code,
+        r.error_detail->>'origin' AS origin, ${SCHEMA_AWARE_REASON('r')} AS reason, r.error_detail->>'cause' AS cause,
+        r.recovery IS NOT NULL AS has_recovery, r.blocked_reason, r.compacted, ${terminalKnockOnSql('r')} AS knock_on,
+        ${ROUTED_MESSAGE('r')} AS routed_message, ${BUILD('r')} AS build, ${ENDED('r')} AS ended_at
+      FROM persistence_requests r JOIN sources s ON s.id=r.source_id AND s.archived IS NOT TRUE
+      WHERE (${RECOVERY('r')} OR (${TERMINAL('r')} AND ${ENDED('r')} > now()-($1::int*interval '1 day')))
+        AND ($2::text[] IS NULL OR (s.id=ANY($2::text[]) AND r.source_id=ANY($2::text[])))
+    ), ${sup.ctes}, tagged AS (
+      SELECT b.*, ${sup.resolved} AS resolved, ${sup.settled} AS settled,
+        (b.has_recovery OR b.ended_at > now()-($3::int*interval '1 day')) AS in_window, ${HISTORICAL_BY_BUILD('b')} AS historical_build
+      FROM ${sup.from}
+    )
+    SELECT GROUPING(state) AS set, source_id, state, error_code, origin, reason, cause, operation, intent_kind, has_recovery, blocked_reason, compacted, knock_on, routed_message, build, resolved,
+      count(*) FILTER (WHERE in_window)::int AS rows, count(*) FILTER (WHERE in_window)::int AS in_window,
+      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at > now()-interval '1 day')::int AS n_24h,
+      ${days},
+      to_char(min(ended_at) FILTER (WHERE in_window) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS oldest,
+      floor(EXTRACT(EPOCH FROM now()-min(ended_at) FILTER (WHERE in_window)))::bigint AS oldest_age,
+      count(DISTINCT slug) FILTER (WHERE in_window AND NOT resolved AND NOT has_recovery AND NOT historical_build)::int AS distinct_slugs,
+      count(DISTINCT digest) FILTER (WHERE in_window AND NOT resolved AND NOT has_recovery AND NOT historical_build)::int AS distinct_intents,
+      (array_agg(request_id ORDER BY sequence) FILTER (WHERE has_recovery))[1:20] AS recovery_ids,
+      (array_agg(slug ORDER BY sequence) FILTER (WHERE has_recovery))[1:20] AS recovery_slugs
+    FROM tagged
+    GROUP BY GROUPING SETS ((source_id, state, error_code, origin, reason, cause, operation, intent_kind, has_recovery, blocked_reason, compacted, knock_on, routed_message, build, resolved), (source_id))
+    ORDER BY source_id`;
 }
 
 interface KeyColumns { source_id: string; state: string; error_code: string | null; origin: string | null; reason: string | null; cause: string | null; operation: string; intent_kind?: string | null;
