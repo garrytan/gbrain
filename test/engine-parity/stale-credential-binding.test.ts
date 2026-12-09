@@ -55,6 +55,8 @@ parityTest('a rebound credential snapshot cannot read as its former member', {
   await engine.putPage('notes/alice', { type: 'note', title: 'Alice', compiled_truth: CANARY, timeline: '', frontmatter: { readable_by: [ALICE] } } as never, { sourceId: SOURCE });
   await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB });
   const out = await call(engine, 'get_page', { slug: 'notes/alice' }, auth);
+  expect(out.isError).toBe(true);
+  expect(out.text).toContain('requester_scope_required');
   expect(out.text).not.toContain(CANARY);
   return { hidden: !out.text.includes(CANARY) };
 });
@@ -65,6 +67,8 @@ parityTest('a rebound credential snapshot cannot validate readers as its replace
   const auth = await staleAuth(engine);
   await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB });
   const out = await call(engine, 'put_page', { slug: 'notes/for-bob', content: '---\ntitle: Bob\nreadable_by: [bob-example]\n---\nBody.' }, auth);
+  expect(out.text).toContain('readable_by_invalid');
+  expect(out.text).toContain('readable_by would leave this page unreadable by this connection.');
   expect(out).toEqual({ isError: true, text: expect.not.stringContaining(BOB) });
   return { refused: out.isError };
 });

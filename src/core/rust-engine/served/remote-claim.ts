@@ -131,6 +131,8 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
     const current = { ...auth, member: member ? { id: member.id, groups: member.groups } : null } as AuthInfo;
     const access = await storedRecord(engine, principal, claimed ?? { audience: null, actor: null } as CallerAccess, op,
       typeof transport === 'string' ? transport : 'http', name);
+    // Keep an already narrower caller snapshot: rebinding must not promote a refused reader to its replacement.
+    if (claimed !== null && narrows(claimed, access)) return;
     return { auth: current, access, claimed: auth.member, bound: current.member };
   }
   if (claimed === null) return;
