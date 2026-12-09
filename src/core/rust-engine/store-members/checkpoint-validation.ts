@@ -29,6 +29,7 @@ export const readOpenPassWork: Member<'readOpenPassWork'> = async (brain, spec) 
 /** The blocking receipts `sync status` lists. */
 export const readIncompleteSyncReceiptRows: Member<'readIncompleteSyncReceiptRows'> = async (brain, spec) => {
   const worktreeId = uuidText(spec.worktreeId);
-  return await storeCall({ member: 'readIncompleteSyncReceiptRows' },
-    () => brain.readIncompleteSyncReceiptRows({ ...spec, worktreeId, superseded: [...spec.superseded], ranges: spec.ranges.map(range => [range[0], range[1]]) })) as IncompleteSyncReceiptRow[];
+  const rows = await storeCall({ member: 'readIncompleteSyncReceiptRows' },
+    () => brain.readIncompleteSyncReceiptRows({ ...spec, worktreeId, superseded: [...spec.superseded], ranges: spec.ranges.map(range => [range[0], range[1]]) })) as Array<IncompleteSyncReceiptRow & { internal_id: string }>;
+  return rows.map(({ internal_id: _internalId, ...row }) => row);
 };

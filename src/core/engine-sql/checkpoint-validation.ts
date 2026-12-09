@@ -35,5 +35,6 @@ export async function readOpenPassWork(engine: RawSql, spec: OpenPassWorkSpec): 
 
 /** Every receipt (up to 20) that would block the run's checkpoint now, in sequence order. */
 export async function readIncompleteSyncReceiptRows(engine: RawSql, spec: IncompleteSyncReceiptSpec): Promise<IncompleteSyncReceiptRow[]> {
-  return engine.executeRaw<IncompleteSyncReceiptRow>(INCOMPLETE_SYNC_RECEIPTS_SQL, receiptParams(spec));
+  const rows = await engine.executeRaw<IncompleteSyncReceiptRow & { internal_id: string }>(INCOMPLETE_SYNC_RECEIPTS_SQL, receiptParams(spec));
+  return rows.map(({ internal_id: _internalId, ...row }) => row);
 }

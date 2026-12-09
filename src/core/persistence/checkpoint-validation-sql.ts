@@ -18,12 +18,12 @@ const SYNC_PAGE_KINDS = "r.intent->>'kind' IN ('managed_sync_import','managed_sy
  * `persistence_requests_recovery(worktree_id,sequence)`; probes 2 and 3 are fenced (`OFFSET 0`) so each is planned on
  * its partial run index and then sorted, never by walking the table's sequence index.
  */
-export const incompleteSyncReceiptSql = (limit: number) => `SELECT request_id FROM ((SELECT 1 AS probe, r.sequence, r.request_id::text AS request_id
+export const incompleteSyncReceiptSql = (limit: number) => `SELECT id, request_id FROM ((SELECT 1 AS probe, r.sequence, r.id::text AS id, r.request_id::text AS request_id
     FROM persistence_requests r WHERE r.worktree_id=$1::uuid AND r.recovery IS NOT NULL ORDER BY r.sequence LIMIT ${limit})
-  UNION ALL (SELECT 2, open.sequence, open.request_id FROM (SELECT r.sequence, r.request_id::text AS request_id FROM persistence_requests r
+  UNION ALL (SELECT 2, open.sequence, open.id, open.request_id FROM (SELECT r.sequence, r.id::text AS id, r.request_id::text AS request_id FROM persistence_requests r
     WHERE r.worktree_id=$1::uuid AND r.intent->>'runId'=$2 AND r.state<>'committed' AND ${SYNC_PAGE_KINDS}
       AND r.state IN ('queued','running','recovering') OFFSET 0) open ORDER BY open.sequence LIMIT ${limit})
-  UNION ALL (SELECT 3, unsettled.sequence, unsettled.request_id FROM (SELECT r.sequence, r.request_id::text AS request_id FROM persistence_requests r
+  UNION ALL (SELECT 3, unsettled.sequence, unsettled.id, unsettled.request_id FROM (SELECT r.sequence, r.id::text AS id, r.request_id::text AS request_id FROM persistence_requests r
     LEFT JOIN LATERAL (SELECT true AS found FROM persistence_requests committed WHERE committed.source_id=r.source_id
         AND committed.intent->>'runId'=$2 AND committed.intent->>'index'=r.intent->>'index'
         AND committed.state='committed' AND committed.intent ? 'runId' LIMIT 1) sibling ON true
@@ -52,5 +52,5 @@ export const OPEN_PASS_WORK_SQL = `SELECT request_id FROM ((SELECT 1 AS probe, r
 export const OPEN_PASS_WORK_OWN_RECOVERY_SQL = OPEN_PASS_WORK_SQL.replace('r.recovery IS NOT NULL ORDER BY', 'r.recovery IS NOT NULL AND r.request_id<>$2::uuid ORDER BY');
 
 /** The statement `listIncompleteSyncReceipts` runs: the blockers of `incompleteSyncReceiptSql(20)`, in sequence order, with what `sync status` shows. */
-export const INCOMPLETE_SYNC_RECEIPTS_SQL = `SELECT r.request_id::text AS request_id, r.slug, r.state, r.error_code AS code, (r.intent->>'index')::int AS index, r.recovery IS NOT NULL AS recovery
-      FROM persistence_requests r WHERE r.request_id::text IN (SELECT request_id FROM (${incompleteSyncReceiptSql(20)}) blockers) ORDER BY r.sequence LIMIT 20`;
+export const INCOMPLETE_SYNC_RECEIPTS_SQL = `SELECT r.id::text AS internal_id, r.request_id::text AS request_id, r.slug, r.state, r.error_code AS code, (r.intent->>'index')::int AS index, r.recovery IS NOT NULL AS recovery
+      FROM persistence_requests r WHERE r.id::text IN (SELECT id FROM (${incompleteSyncReceiptSql(20)}) blockers) ORDER BY r.sequence LIMIT 20`;
