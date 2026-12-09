@@ -44,6 +44,8 @@ const EXEMPT_FILES: Record<string, string> = {
 };
 
 const CONSTANT_ALLOWLIST: Record<string, string> = {
+  SPELLING_KEY_SQL: 'src/core/slug-spelling-key.ts: fixed normalization expression built only from ASCII alphabet constants; no request values',
+  SCAN_KEY_SQL: 'src/core/slug-spelling-key.ts: fixed regexp_replace of SPELLING_KEY_SQL; no request values',
   ENRICH_ORDER_SQL: 'src/core/types.ts: ORDER BY text keyed by the EnrichCandidatesOpts order union (whitelisted enum)',
   SOURCE_CONFIG_OBJECT_SQL: 'src/core/source-config-sql.ts: static sources.config coercion expression (no input)',
   EMBED_SKIP_FILTER_FRAGMENT: 'src/core/embed-skip.ts: constant embed_skip predicate over alias p',
@@ -64,6 +66,7 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
 };
 
 const VETTED_BUILDERS: Record<string, string> = {
+  callerAccessAllowedSql: 'src/core/search/private-visibility.ts: mandatory member-access predicate used by privatePagesFilterForCaller; identities and rules follow the same validated and escaped construction',
   privacyLabelKeySql: 'src/core/search/ignored-privacy-labels.ts: constant has-a-privacy-label-key predicate (code-constant PRIVACY_LABEL_KEYS) over a caller alias; no values',
   ignoredPrivacyLabelSql: 'src/core/search/ignored-privacy-labels.ts: constant ignored-privacy-label predicate (code-constant keys and type names) over a caller alias; no values',
   pageReadFilter: 'src/core/search/read-policy-sql.ts: binds scope values as params, splices only the caller alias',

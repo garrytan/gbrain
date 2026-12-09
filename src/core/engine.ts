@@ -65,7 +65,6 @@ import type {
   AdjacencyRow,
   EnrichCandidatesOpts, EnrichCandidate,
 } from './types.ts';
-
 /**
  * v0.38: bare row shape returned by `BrainEngine.listAllSources()`.
  * Kept lean (no per-source page_count) so the autopilot tick stays O(1)

@@ -21,10 +21,11 @@
  * page_embedding_budget row that still applies: no vectors, so the vector arm
  * cannot find them). Held files are counted by persistence/held-reads.ts.
  */
+import { joinFragments, renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { RETIRED_ATOMS_EXCLUDE_PREFIX } from '../search/source-boost.ts';
 import { budgetRowAppliesFilter } from '../page-size-policy.ts';
-import { projectionClassSql, textClassSql } from '../page-state/projection-class.ts';
+import { projectionClassSql } from '../page-state/projection-class.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { ACTIVATION_SERVED_REVISION } from '../search/safe-chunks.ts';
 import type { ProjectionReadinessScope } from '../search/projection-readiness.ts';
@@ -103,27 +104,21 @@ export function coverageRelevance(
   };
 }
 
-/** The readiness probe's scope predicates over `pages p` (sources, visibility, kind, types, excluded prefixes), binding into `params`. */
-export function coverageScopeFilters(scope: ProjectionReadinessScope, params: unknown[]): string[] {
-  const filters = [pageReadFilter('p', scope, params, true)];
-  if (scope.sourceIds?.length === 0) filters.push('FALSE');
-  if (scope.pageKind) {
-    params.push(scope.pageKind);
-    filters.push(`p.page_kind = $${params.length}`);
-  }
-  if (scope.types) {
-    params.push(scope.types);
-    filters.push(`p.type = ANY($${params.length}::text[])`);
-  }
+/** The readiness probe's scope predicates over `pages p` (sources, visibility, kind, types, excluded prefixes), binding values through fragments. */
+function coverageScopeFilters(scope: ProjectionReadinessScope): SqlFragment {
+  const filters = [sqlFragment`${trustedSql(pageReadFilter('p', { ...scope, sourceId: undefined, sourceIds: undefined }, [], true))}`];
+  if (scope.sourceIds) filters.push(sqlFragment`p.source_id = ANY(${scope.sourceIds}::text[])`);
+  else if (scope.sourceId) filters.push(sqlFragment`p.source_id = ${scope.sourceId}`);
+  if (scope.pageKind) filters.push(sqlFragment`p.page_kind = ${scope.pageKind}`);
+  if (scope.types) filters.push(sqlFragment`p.type = ANY(${scope.types}::text[])`);
   for (const prefix of (scope.excludeSlugPrefixes ?? []).filter(Boolean)) {
     if (prefix === RETIRED_ATOMS_EXCLUDE_PREFIX) {
-      filters.push("NOT (starts_with(p.slug, 'atoms/') AND strpos(p.slug, '/_') > 0)");
+      filters.push(sqlFragment`NOT (starts_with(p.slug, 'atoms/') AND strpos(p.slug, '/_') > 0)`);
     } else {
-      params.push(prefix);
-      filters.push(`LEFT(p.slug, LENGTH($${params.length}::text)) <> $${params.length}`);
+      filters.push(sqlFragment`LEFT(p.slug, LENGTH(${prefix}::text)) <> ${prefix}`);
     }
   }
-  return filters;
+  return joinFragments(filters, ' AND ');
 }
 
 /**
@@ -134,29 +129,24 @@ export function coverageScopeFilters(scope: ProjectionReadinessScope, params: un
  * on every search while the read itself took a fraction of that. The unclassed count stays a plain statement.
  */
 async function countInScope(raw: EngineRawRead, scope: ProjectionReadinessScope, relevance: CoverageRelevance,
-  join: string, where: string, classed = false, orderBy = ''): Promise<ScopedCount | null> {
-  const params: unknown[] = [];
-  const filters = coverageScopeFilters(scope, params);
-  params.push(relevance.imageArm, relevance.all, relevance.types, relevance.patterns, relevance.pageIds);
-  const n = params.length;
-  const could = `(($${n - 3}::boolean OR x.type = ANY($${n - 2}::text[]) OR x.haystack ~ ANY($${n - 1}::text[]) OR x.id = ANY($${n}::int[]))
-    AND ($${n - 4}::boolean OR x.page_kind IS DISTINCT FROM 'image' OR x.id = ANY($${n}::int[])))`;
+  join: SqlFragment, where: SqlFragment, classed = false, orderBy = sqlFragment``): Promise<ScopedCount | null> {
+  const filters = coverageScopeFilters(scope);
+  const could = sqlFragment`((${relevance.all}::boolean OR x.type = ANY(${relevance.types}::text[]) OR x.haystack ~ ANY(${relevance.patterns}::text[]) OR x.id = ANY(${relevance.pageIds}::int[]))
+    AND (${relevance.imageArm}::boolean OR x.page_kind IS DISTINCT FROM 'image' OR x.id = ANY(${relevance.pageIds}::int[])))`;
   const top = relevance.exactTopPageId;
-  if (top !== null) params.push(top);
   try {
-    const classGuard = classed ? ` AND ${projectionClassSql('p', 's')} NOT IN ('protected','archived')` : '';
+    const classGuard = classed ? sqlFragment` AND ${trustedSql(projectionClassSql('p', 's'))} NOT IN ('protected','archived')` : sqlFragment``;
+    const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS total,
+        count(*) FILTER (WHERE ${could})::int AS could_affect${classed ? sqlFragment`,
+        count(*) FILTER (WHERE ${could} AND x.class IN ('sealable','reimport'))::int AS could_affect_images` : sqlFragment``}${top === null ? sqlFragment`` : sqlFragment`,
+        EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id ${join} WHERE p.id = ${top}::int AND p.deleted_at IS NULL AND ${where}${classGuard}) AS top_counted`}
+      FROM (SELECT p.id, p.type, p.page_kind, lower(COALESCE(p.title, '') || ' ' || p.slug) AS haystack${classed ? sqlFragment`, cls.class AS class` : sqlFragment``}
+        FROM pages p JOIN sources s ON s.id = p.source_id ${join}${classed ? sqlFragment`
+        CROSS JOIN LATERAL (SELECT ${trustedSql(projectionClassSql('p', 's'))} AS class OFFSET 0) cls` : sqlFragment``}
+        WHERE p.deleted_at IS NULL AND ${where}${classed ? sqlFragment` AND cls.class NOT IN ('protected','archived')` : sqlFragment``} AND ${filters}
+        ${orderBy}LIMIT ${COVERAGE_COUNT_CAP}) x`);
     const [row] = await raw<{ total: number | string; could_affect: number | string; could_affect_images?: number | string; top_counted?: boolean | null }>(
-      `SELECT count(*)::int AS total,
-        count(*) FILTER (WHERE ${could})::int AS could_affect${classed ? `,
-        count(*) FILTER (WHERE ${could} AND x.class IN ('sealable','reimport'))::int AS could_affect_images` : ''}${top === null ? '' : `,
-        EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id ${join} WHERE p.id = $${n + 1}::int AND p.deleted_at IS NULL AND ${where}${classGuard}) AS top_counted`}
-      FROM (SELECT p.id, p.type, p.page_kind, lower(COALESCE(p.title, '') || ' ' || p.slug) AS haystack${classed ? `, cls.class AS class` : ''}
-        FROM pages p JOIN sources s ON s.id = p.source_id ${join}${classed ? `
-        CROSS JOIN LATERAL (SELECT ${projectionClassSql('p', 's')} AS class OFFSET 0) cls` : ''}
-        WHERE p.deleted_at IS NULL AND ${where}${classed ? ` AND cls.class NOT IN ('protected','archived')` : ''} AND ${filters.join(' AND ')}
-        ${orderBy ? `${orderBy} ` : ''}LIMIT ${COVERAGE_COUNT_CAP}) x`,
-      params,
-      classed ? { jitOff: true } : undefined,
+      text, params, classed ? { jitOff: true } : undefined,
     );
     const total = Number(row?.total), couldAffect = Number(row?.could_affect);
     if (!Number.isFinite(total) || !Number.isFinite(couldAffect)) return null;
@@ -175,9 +165,9 @@ async function countInScope(raw: EngineRawRead, scope: ProjectionReadinessScope,
  * `pg_statistic` survives `TRUNCATE`.
  */
 export function countPendingProjectionPages(raw: EngineRawRead, scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null> {
-  return countInScope(raw, scope, relevance, '',
-    `p.text_projection_revision IS DISTINCT FROM p.knowledge_revision AND p.text_projection_revision IS DISTINCT FROM '${ACTIVATION_SERVED_REVISION}'::uuid`,
-    true, 'ORDER BY p.source_id, p.page_kind, p.slug');
+  return countInScope(raw, scope, relevance, sqlFragment``,
+    sqlFragment`p.text_projection_revision IS DISTINCT FROM p.knowledge_revision AND p.text_projection_revision IS DISTINCT FROM ${ACTIVATION_SERVED_REVISION}::uuid`,
+    true, sqlFragment`ORDER BY p.source_id, p.page_kind, p.slug `);
 }
 
 /**
@@ -185,8 +175,8 @@ export function countPendingProjectionPages(raw: EngineRawRead, scope: Projectio
  * embedding for good. Null on a brain with embeddings off on purpose, where a held page is no degradation.
  */
 export function countEmbeddingHeldPages(raw: EngineRawRead, scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null> {
-  return countInScope(raw, scope, relevance, 'JOIN page_embedding_budget b ON b.page_id = p.id',
-    `${budgetRowAppliesFilter('b', 'p')} AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`);
+  return countInScope(raw, scope, relevance, sqlFragment`JOIN page_embedding_budget b ON b.page_id = p.id`,
+    sqlFragment`${trustedSql(budgetRowAppliesFilter('b', 'p'))} AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`);
 }
 
 /**
@@ -205,19 +195,18 @@ export function countEmbeddingHeldPages(raw: EngineRawRead, scope: ProjectionRea
  * same reason as the classed `countInScope`: the never-run count still prices into the estimate.
  */
 export async function projectionRebuildProgress(raw: EngineRawRead, scope: ProjectionReadinessScope): Promise<ProjectionRebuildProgress | null> {
-  const params: unknown[] = [];
-  const filters = coverageScopeFilters(scope, params).join(' AND ');
+  const filters = coverageScopeFilters(scope);
   try {
-    const [row] = await raw<{ seconds: number | null; total: number; done: number }>(
-      `WITH queued AS MATERIALIZED (SELECT s.id AS source_id, j.slug, j.updated_at
+    const { text, params } = renderFragment(sqlFragment`WITH queued AS MATERIALIZED (SELECT s.id AS source_id, j.slug, j.updated_at
           FROM page_projection_jobs j JOIN sources s ON s.incarnation = j.source_incarnation WHERE j.reason = 'protocol_activation'),
         started AS (SELECT EXTRACT(EPOCH FROM now() - min(q.updated_at))::float8 AS seconds
         FROM queued q JOIN pages p ON p.source_id = q.source_id AND p.slug = q.slug JOIN sources s ON s.id = p.source_id
-        WHERE p.deleted_at IS NULL AND ${textClassSql('p', 's')} AND ${filters})
+        WHERE p.deleted_at IS NULL AND (NOT s.archived AND (p.page_kind IS DISTINCT FROM 'image' OR p.body_storage = 'segmented')) AND ${filters})
       SELECT started.seconds, c.total, c.done FROM started, LATERAL (SELECT count(p.id)::int AS total,
           count(p.id) FILTER (WHERE p.text_projection_revision IS NOT DISTINCT FROM p.knowledge_revision)::int AS done
         FROM pages p JOIN sources s ON s.id = p.source_id
-        WHERE started.seconds IS NOT NULL AND p.deleted_at IS NULL AND ${projectionClassSql('p', 's')} NOT IN ('protected','archived') AND ${filters}) c`, params, { jitOff: true });
+        WHERE started.seconds IS NOT NULL AND p.deleted_at IS NULL AND ${trustedSql(projectionClassSql('p', 's'))} NOT IN ('protected','archived') AND ${filters}) c`);
+    const [row] = await raw<{ seconds: number | null; total: number; done: number }>(text, params, { jitOff: true });
     if (row?.seconds === null || row?.seconds === undefined) return null;
     const done = Number(row.done), total = Number(row.total), seconds = Number(row.seconds);
     return { done, total, pages_per_second: seconds > 0 && done > 0 ? done / seconds : null };
@@ -241,20 +230,17 @@ export async function readProjectionReadinessGeneration(raw: EngineRawRead): Pro
 
 /** The readiness row for a scope. Throws when the database read cannot produce a boolean. */
 export async function readProjectionReadiness(raw: EngineRawRead, scope: ProjectionReadinessScope): Promise<{ pending: boolean; by_design: boolean }> {
-  const params: unknown[] = [];
-  const filters = coverageScopeFilters(scope, params);
-  const unsealed = (cond: string) => `(SELECT true FROM pages p JOIN sources s ON s.id = p.source_id
+  const filters = coverageScopeFilters(scope);
+  const unsealed = (cond: SqlFragment) => sqlFragment`(SELECT true FROM pages p JOIN sources s ON s.id = p.source_id
       WHERE p.deleted_at IS NULL
         AND p.text_projection_revision IS DISTINCT FROM p.knowledge_revision
-        AND p.text_projection_revision IS DISTINCT FROM '${ACTIVATION_SERVED_REVISION}'::uuid
-        AND ${filters.join(' AND ')} AND ${cond}
+        AND p.text_projection_revision IS DISTINCT FROM ${ACTIVATION_SERVED_REVISION}::uuid
+        AND ${filters} AND ${cond}
       ORDER BY p.source_id, p.page_kind, p.slug LIMIT 1) IS NOT NULL`;
-  const cls = projectionClassSql('p', 's');
-  const rows = await raw<{ pending: unknown; by_design: unknown }>(
-    `WITH r AS MATERIALIZED (SELECT ${unsealed(`${cls} NOT IN ('protected','archived')`)} AS pending)
-    SELECT r.pending, CASE WHEN r.pending THEN false ELSE ${unsealed(`${cls} IN ('protected','archived')`)} END AS by_design FROM r`,
-    params, { jitOff: true },
-  );
+  const cls = trustedSql(projectionClassSql('p', 's'));
+  const { text, params } = renderFragment(sqlFragment`WITH r AS MATERIALIZED (SELECT ${unsealed(sqlFragment`${cls} NOT IN ('protected','archived')`)} AS pending)
+    SELECT r.pending, CASE WHEN r.pending THEN false ELSE ${unsealed(sqlFragment`${cls} IN ('protected','archived')`)} END AS by_design FROM r`);
+  const rows = await raw<{ pending: unknown; by_design: unknown }>(text, params, { jitOff: true });
   if (typeof rows[0]?.pending !== 'boolean') throw new Error('Invalid readiness result');
   return { pending: rows[0].pending, by_design: rows[0].by_design === true };
 }
