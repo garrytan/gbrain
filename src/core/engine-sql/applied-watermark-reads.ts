@@ -13,8 +13,9 @@ export interface SourceCheckoutRoot { incarnation: string | null; root: string |
 export interface UnembeddedPageSummary { pages: number | string; oldest: unknown; held: number | string }
 
 export const WRITE_WATERMARK_SQL = `SELECT s.last_commit, s.last_sync_at, p.pending_min, p.pending_count, p.pending_since
-    FROM sources s LEFT JOIN LATERAL (SELECT min(r.sequence) AS pending_min, count(*) AS pending_count, min(r.created_at) AS pending_since FROM persistence_requests r
-      WHERE r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.state IN ('queued','deferred','running','recovering')) p ON true WHERE s.id=$1`;
+    , n.newest_sequence FROM (SELECT 1) base LEFT JOIN sources s ON s.id=$1 LEFT JOIN LATERAL (SELECT min(r.sequence) AS pending_min, count(*) AS pending_count, min(r.created_at) AS pending_since FROM persistence_requests r
+      WHERE r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.state IN ('queued','deferred','running','recovering')) p ON true LEFT JOIN LATERAL
+      (SELECT max(sequence) AS newest_sequence FROM persistence_requests WHERE p.pending_min IS NULL) n ON true`;
 
 export const NEWEST_REQUEST_SEQUENCE_SQL = 'SELECT max(sequence) AS sequence FROM persistence_requests';
 
@@ -33,9 +34,8 @@ export function unembeddedPageSummaryFragment(sourceId: string, column: string):
 const NO_WATERMARK: Omit<WriteWatermarkRow, 'newest_sequence'> = { last_commit: null, last_sync_at: null, pending_min: null, pending_count: 0, pending_since: null };
 
 export async function readWriteWatermarkRow(exec: HoldRead, sourceId: string): Promise<WriteWatermarkRow> {
-  const [row] = await exec.executeRaw<Omit<WriteWatermarkRow, 'newest_sequence'>>(WRITE_WATERMARK_SQL, [sourceId]);
-  const [newest] = row?.pending_min == null ? await exec.executeRaw<{ sequence: number | string | null }>(NEWEST_REQUEST_SEQUENCE_SQL) : [];
-  return { ...NO_WATERMARK, ...row, newest_sequence: newest?.sequence ?? null };
+  const [row] = await exec.executeRaw<WriteWatermarkRow>(WRITE_WATERMARK_SQL, [sourceId]);
+  return { ...NO_WATERMARK, ...row, newest_sequence: row?.newest_sequence ?? null };
 }
 
 export async function readSourceCheckoutRoot(exec: HoldRead, sourceId: string, hostId: string | null): Promise<SourceCheckoutRoot | null> {
