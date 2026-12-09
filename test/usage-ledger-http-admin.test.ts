@@ -184,7 +184,7 @@ describe('Wave 1B loopback admin HTTP routes', () => {
     const summaryJson = await summaryRes.json() as Record<string, any>;
     expect(summaryJson.ok).toBe(true);
     expect(summaryJson.contract_version).toBe('v1');
-    expect(summaryJson.pricing_version).toBe('2026-12-07.v1');
+    expect(summaryJson.pricing_version).toBe('2026-12-09.v1');
     expect(summaryJson.summary.totals.hasUnknownPricing).toBe(true);
     expect(summaryJson.summary.totals.costUsd).toBeNull();
     expect(Math.abs(summaryJson.summary.totals.knownCostUsd - 0.121)).toBeLessThan(1e-9);
