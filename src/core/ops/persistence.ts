@@ -155,36 +155,59 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
     }
     return check;
   };
-  // Hidden blocks keep their bytes across edits, so the stored body's hidden lines are the lines the diff quotes.
-  const hiddenLines = new Set<string>();
-  const collectLines = async (body: string): Promise<void> => {
-    for (const block of citationBlocks(body)) {
-      if (!block.source || !await isHidden(block.source)) continue;
-      for (const line of block.text.split('\n')) hiddenLines.add(line);
+  // Hidden blocks keep their bytes across edits, so the stored body's hidden line ranges are the ranges the diff
+  // quotes: a hunk's old-side line number maps onto the current body through its @@ header (the headers carry page
+  // line numbers), which blanks a '-' or context line the edit removed or that sits below its block's bullet. A
+  // segmented page's diff carries segment-relative numbers no header maps, so any hidden range withholds the
+  // whole diff's content (the receipt itself stays readable).
+  let segmented = false;
+  const hiddenRanges = await (async (): Promise<Array<{ start: number; end: number }>> => {
+    const { hiddenCitationRanges } = await import('../persistence/page-edit.ts');
+    try {
+      const page = await ctx.engine.getPage(slug, { sourceId });
+      if (page && !page.deleted_at) return await hiddenCitationRanges(`${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`, isHidden);
+      return [];
+    } catch { // silent-read-ok: a segmented page's whole-body read refuses (page_body_segmented); its segments are streamed below
+      segmented = true;
+      const [snapshot, { segmentedHiddenCitationRanges }] = await Promise.all([
+        ctx.engine.readPageSnapshot(slug, { sourceId }),
+        import('../persistence/page-edit.ts'),
+      ]);
+      if (!snapshot || snapshot.page.deleted_at || snapshot.page.id == null || snapshot.bodyGeneration == null) return [];
+      return segmentedHiddenCitationRanges(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden);
     }
-  };
-  try {
-    const page = await ctx.engine.getPage(slug, { sourceId });
-    if (page && !page.deleted_at) await collectLines(`${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`);
-  } catch { // silent-read-ok: a segmented page's whole-body read refuses (page_body_segmented); its segments are streamed below
-    const [snapshot, { segmentedHiddenCitationLines }] = await Promise.all([
-      ctx.engine.readPageSnapshot(slug, { sourceId }),
-      import('../persistence/page-edit.ts'),
-    ]);
-    if (snapshot && !snapshot.page.deleted_at && snapshot.page.id != null && snapshot.bodyGeneration != null) {
-      for (const line of await segmentedHiddenCitationLines(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden)) hiddenLines.add(line);
-    }
+  })();
+  const inHiddenRanges = (at: number) => hiddenRanges.some(range => at >= range.start && at < range.end);
+  if (segmented && hiddenRanges.length > 0) {
+    return diff.split('\n').map(line => (content(line) !== null ? `${line.slice(0, 1)}[hidden]` : line)).join('\n');
   }
   const out: string[] = [];
   let inHiddenBlock = false;
+  let hunk: { old: number; delta: number } | null = null;
+  let newLine = 0;
   for (const line of diff.split('\n')) {
     const text = content(line);
-    if (text === null) { out.push(line); continue; } // hunk headers and file markers pass through
+    if (text === null) { // hunk headers and file markers pass through
+      const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      hunk = header ? { old: Number(header[1]), delta: Number(header[2]) - Number(header[1]) } : null;
+      newLine = header ? Number(header[2]) : 0;
+      inHiddenBlock = false;
+      out.push(line);
+      continue;
+    }
+    // The stored body's line a hunk line lands on: an old-side line (context or removed) shifted by the hunk's
+    // delta, or the new-side line itself for an added line.
+    const bodyLine = hunk && line.startsWith('+') ? newLine - 1 : hunk ? hunk.old - 1 + hunk.delta : -1;
     const block = citationBlocks(text)[0];
     if (block?.source) inHiddenBlock = await isHidden(block.source);
     else if (inHiddenBlock && /^\s+\S/.test(text)) { /* continuation of the hidden block */ }
     else inHiddenBlock = false;
-    out.push(inHiddenBlock || hiddenLines.has(text) ? `${line.slice(0, 1)}[hidden]` : line);
+    out.push(inHiddenBlock || (hunk !== null && inHiddenRanges(bodyLine)) ? `${line.slice(0, 1)}[hidden]` : line);
+    if (hunk !== null) {
+      if (line.startsWith('-')) hunk.old++;
+      else if (line.startsWith('+')) newLine++;
+      else { hunk.old++; newLine++; }
+    }
   }
   return out.join('\n');
 }

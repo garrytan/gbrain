@@ -1610,20 +1610,27 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
   return sources;
 }
 
-/** The lines of a segmented page's citation blocks, for the receipt redactor: a diff line that quotes one must blank
- * even when its hunk opens inside the block. Blocks come from the streamed segments; a block's lines are listed only
- * when `hidden` (called with the block's raw source) reports the cited page unreadable to the receipt's reader. */
-export async function segmentedHiddenCitationLines(engine: BrainEngine, sourceId: string,
-  page: Pick<SplicePage, 'id' | 'generation'>, hidden: (source: string) => Promise<boolean>): Promise<string[]> {
-  const parts: Uint8Array[] = [];
-  for await (const [, bytes] of rowTexts(engine, sourceId, await engine.readManifest(page.id, { generation: page.generation }))) parts.push(bytes);
-  const body = Buffer.concat(parts).toString('utf8');
-  const out: string[] = [];
+/** The current-body line ranges of the citation blocks whose cited page `hidden` (called with the block's raw
+ * source) reports unreadable: the lines a retained receipt diff must blank even when its hunk opens inside the
+ * block, below the block's bullet. Blocks tile the body's lines in order, so a block's range is its running line
+ * index span. */
+export async function hiddenCitationRanges(body: string, hidden: (source: string) => Promise<boolean>): Promise<Array<{ start: number; end: number }>> {
+  const out: Array<{ start: number; end: number }> = [];
+  let line = 0;
   for (const block of citationBlocks(body)) {
-    if (!block.source || !await hidden(block.source)) continue;
-    for (const line of block.text.split('\n')) out.push(line);
+    const lines = block.text.split('\n').length;
+    if (block.source && await hidden(block.source)) out.push({ start: line, end: line + lines });
+    line += lines;
   }
   return out;
+}
+
+/** The same ranges for a segmented page, whose segments are streamed and joined (the redactor's one whole-body read). */
+export async function segmentedHiddenCitationRanges(engine: BrainEngine, sourceId: string,
+  page: Pick<SplicePage, 'id' | 'generation'>, hidden: (source: string) => Promise<boolean>): Promise<Array<{ start: number; end: number }>> {
+  const parts: Uint8Array[] = [];
+  for await (const [, bytes] of rowTexts(engine, sourceId, await engine.readManifest(page.id, { generation: page.generation }))) parts.push(bytes);
+  return hiddenCitationRanges(Buffer.concat(parts).toString('utf8'), hidden);
 }
 
 export async function prepareSegmentedEditMutation(engine: BrainEngine, row: WriteRequest, stored: PageSnapshot): Promise<PreparedMutation | null> {

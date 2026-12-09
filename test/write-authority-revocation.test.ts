@@ -173,6 +173,41 @@ for (const kind of testBackends()) {
   }), 180_000);
 
   // -------------------------------------------------------------------------
+  // A2) the same rebind for an oauth_client credential (the gate's second
+  //     principal kind): publication must refuse it exactly as a token's.
+  // -------------------------------------------------------------------------
+  test(`A2: an oauth client rebound between admission and locked publication must refuse the queued request (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-oauth-example';
+    const BOB = 'bob-oauth-example';
+    const TARGET = 'notes/a2-shared-target';
+    await addMember(engine, ALICE);
+    await addMember(engine, BOB);
+    const CLIENT = `a2-client-${kind}`;
+    await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, redirect_uris, grant_types, scope, token_endpoint_auth_method,
+      client_id_issued_at, source_id) VALUES ($1, 'x', $1, '{}', '{client_credentials}', 'read write', 'client_secret_post', 0, 'default')`, [CLIENT]);
+    await bindCredential(engine, { kind: 'client', id: CLIENT }, { member: ALICE });
+    const auth = {
+      token: '', clientId: CLIENT, clientName: CLIENT, principal: { kind: 'oauth_client', id: CLIENT }, scopes: ['read', 'write'],
+      member: { id: ALICE, groups: [] }, sourceId: 'default', allowedSources: ['default'],
+    } as unknown as Auth;
+    await engine.putPage(TARGET, {
+      type: 'note', title: 'A2 shared target', timeline: '',
+      compiled_truth: 'A substantive shared body both admitted members may read. '.repeat(3),
+      frontmatter: { readable_by: [ALICE, BOB] },
+    }, { sourceId: 'default' });
+    const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+    const content = `---\ntype: note\ntitle: A2 shared target\nreadable_by: [${ALICE}, ${BOB}]\n---\n\nA substantive shared body both admitted members may read, replaced by this queued write.`;
+    const { row, prepared } = await admitPending('put_page', TARGET, { content, expected_revision: revision }, auth);
+    // The rebind that makes the queued request's snapshot stale.
+    await bindCredential(engine, { kind: 'client', id: CLIENT }, { member: BOB });
+    const published = await publishMutation(engine, row, prepared);
+    const landed = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.page.compiled_truth;
+    const failedRow = (await getWriteRequestById(engine, row.id))!;
+    expect({ state: published.state, errorCode: failedRow.error_code, queuedContentLanded: landed.includes('replaced by this queued write') })
+      .toEqual({ state: 'failed', errorCode: 'permission_denied', queuedContentLanded: false });
+  }), 180_000);
+
+  // -------------------------------------------------------------------------
   // B) tail_changed recomputation: the stored request's own write authority
   //    (round-2 fix: was a frozen-snapshot disclosure, an offline guessing oracle)
   // -------------------------------------------------------------------------
