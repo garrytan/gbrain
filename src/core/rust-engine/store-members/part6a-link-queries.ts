@@ -50,7 +50,7 @@ export const probePageTypes: StoreMember<[sets: readonly (readonly string[])[], 
 export const readLongPageSizes: StoreMember<[ids: readonly number[], scope: PageReadScope, opts: { includeTimeline: boolean }], LongPageSizeRow[]> =
   async (brain, ids, scope, opts) => {
     const options = takeOptions('readLongPageSizes', scope, [...READ_SCOPE_KEYS, 'requireSafeChunks'], ['takesHoldersAllowList']);
-    for (const id of ids) if (!Number.isInteger(id) || Math.abs(id) > INT32_MAX) throw new TypeError(`readLongPageSizes: page id ${String(id)} is not a 32-bit integer`);
+    for (const id of ids) if (!Number.isInteger(id) || id < -(2 ** 31) || id > INT32_MAX) throw new TypeError(`readLongPageSizes: page id ${String(id)} is not a 32-bit integer`);
     const rows: LongPageSizeRow[] = await storeCall({ member: 'readLongPageSizes' }, () => brain.readLongPageSizes({
       ids: [...ids], includeTimeline: opts.includeTimeline === true, safeChunks: requiresSafeChunks(options),
       scope: { ...scopeOf('readLongPageSizes', options), scoped: true },

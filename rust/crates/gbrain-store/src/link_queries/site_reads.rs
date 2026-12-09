@@ -136,15 +136,15 @@ const TIMELINE_SEPARATOR_LEN: usize = "\n\n<!-- timeline -->\n\n".len();
 /// `ACTIVATION_SERVED_REVISION` of `src/core/search/safe-chunks.ts`.
 const ACTIVATION_SERVED_REVISION: &str = "00000000-0000-0000-0000-000000000153";
 
+/// The most distinct types the probe lists (`LIMIT 500`).
+const PROBE_TYPE_LIMIT: usize = 500;
+
 /// `servedTextProjectionFilter`: the current projection, or the pre-activation marker.
 fn served(page: &PageRecord) -> bool {
     page.text_projection_revision
         .as_deref()
         .is_some_and(|rev| rev == page.knowledge_revision || rev == ACTIVATION_SERVED_REVISION)
 }
-
-/// The most distinct types the probe lists (`LIMIT 500`).
-const PROBE_TYPE_LIMIT: usize = 500;
 
 /// One ask of `readLinkContextMatches(asks)`: a returned link context, its row index and the
 /// stored edge it came from.
@@ -647,13 +647,16 @@ impl Store {
     /// `octet_length` of the compiled truth (NULL counts 0); with `timeline`, a timeline holding a
     /// character outside `[[:space:]]` adds the separator and its own length; without it `bytes`
     /// adds the whole timeline's length and `chars` stays the compiled truth's. The SQL leaves the
-    /// row order to the plan; here it is the order of `ids`, each page once.
+    /// row order to the plan; this member returns page ids in ascending order, once each.
     pub fn read_long_page_sizes(&self, input: &LongPageSizeInput) -> Result<Vec<Value>> {
         let read = self.read()?;
         let mut pages = Pages::new(&*read);
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
-        for &id in &input.ids {
+        let mut ids = input.ids.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
             let Ok(id) = u64::try_from(id) else {
                 continue;
             };

@@ -4,6 +4,7 @@
 mod common;
 
 use common::TempDir;
+use gbrain_store::generations::needs_rederive::MarkRederiveArgs;
 use gbrain_store::link_queries::{
     ApplyTemporalInput, EdgeValidityInput, EvidenceInput, InboundCountInput, KeysForOriginInput,
     KeysForPagesInput, KeysTouchingInput, ManualRelationship, ManualWriteInput, NoteRowsInput,
@@ -1001,7 +1002,9 @@ fn page_reference_date_is_the_effective_date_else_the_update_time_of_a_live_page
         "effective_date": "2026-01-02T03:04:05.123Z", "effective_date_source": "date",
     }));
     let options: PutPageOptions = de(json!({"sourceId": "default", "index": false}));
-    b.store.put_page("dated", &input, &options).unwrap();
+    let dated_id = b.store.put_page("dated", &input, &options).unwrap()["id"]
+        .as_u64()
+        .unwrap();
     b.page("undated");
     b.page("gone");
     b.store.soft_delete_page("gone", Some("default")).unwrap();
@@ -1020,5 +1023,14 @@ fn page_reference_date_is_the_effective_date_else_the_update_time_of_a_live_page
             .read_page_reference_date("elsewhere", "dated")
             .unwrap(),
         None
+    );
+    let mark: MarkRederiveArgs = de(json!({
+        "table": "pages", "ids": [dated_id.to_string()], "sourceId": "default",
+        "reason": "input_purged", "hiddenNow": [],
+    }));
+    b.store.mark_needs_rederive(&mark).unwrap();
+    assert_eq!(
+        read("dated").as_deref(),
+        Some("2026-01-02T03:04:05.123000Z")
     );
 }

@@ -5,15 +5,15 @@
  * changed relationship, scoped page, or twin state. No raw SQL fixture bypasses
  * the SQL oracle or the Rust store adapter.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine, LinkBatchInput } from '../../src/core/engine.ts';
 import type { RelationshipStateRow } from '../../src/core/link-relationships.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
-import { parityArms } from './harness.ts';
+import { parityArms, resetArm } from './harness.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms } = parityArms(testBackends());
 
 const note = (title: string, extra: Record<string, unknown> = {}) => ({
   type: 'note' as const,
@@ -86,6 +86,20 @@ describe('Part 6a links capability proof', () => {
     },
   );
 
+  test('probePageTypes exposes only plan-dependent multi-type ordering on the SQL arms', async () => {
+    const sqlAvailable: string[][] = [];
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await arm.engine.putPage('links/probe-zebra', note('Zebra', { type: 'zebra' }));
+      await arm.engine.putPage('links/probe-alpha', note('Alpha', { type: 'alpha' }));
+      const probe = await arm.engine.probePageTypes([['missing']], { sourceId: 'default', excludePrivate: true });
+      expect(probe.present).toEqual([false]);
+      expect(probe.available).toEqual(expect.arrayContaining(['alpha', 'zebra']));
+      if (arm.backend !== 'rust') sqlAvailable.push(probe.available!);
+    }
+    expect(sqlAvailable).toHaveLength(2);
+  });
+
   parityTest(
     'page probes and sizes observe live populated pages while private and deleted rows stay outside their declared read controls',
     { methods: ['probePageTypes', 'readLongPageSizes', 'readPageReferenceDate', 'listPageStatusByRef', 'listAttendedOriginSlugs'] },
@@ -149,6 +163,54 @@ describe('Part 6a links capability proof', () => {
       expect(keyView(survivorKeys)).toEqual(keyView([expected]));
       return { before: moved.before.length, after: moved.after.length, linksMoved: moved.linksMoved.length,
         transitionsMoved: moved.transitionsMoved, deduplicated: moved.deduplicated, survivorKeys: survivorKeys.length };
+    },
+  );
+
+  parityTest(
+    'page-status references preserve repeated inputs in the SQL unnest row order',
+    { methods: ['listPageStatusByRef'] },
+    async engine => {
+      const first = await engine.putPage('links/status-first', note('First', { frontmatter: { status: 'first' } }));
+      const second = await engine.putPage('links/status-second', note('Second', { frontmatter: { status: 'second' } }));
+      const status = await engine.listPageStatusByRef([
+        { source_id: 'default', slug: first.slug },
+        { source_id: 'default', slug: second.slug },
+        { source_id: 'default', slug: first.slug },
+      ], { excludePrivate: true });
+      expect(status).toEqual([
+        { source_id: 'default', slug: first.slug, status: 'first' },
+        { source_id: 'default', slug: first.slug, status: 'first' },
+        { source_id: 'default', slug: second.slug, status: 'second' },
+      ]);
+      return status;
+    },
+  );
+
+  parityTest(
+    'long-page sizes accept the int4 lower bound and return each qualifying page by ascending id',
+    { methods: ['readLongPageSizes'] },
+    async engine => {
+      const first = await engine.putPage('links/size-first', note('First', { compiled_truth: 'one' }));
+      const second = await engine.putPage('links/size-second', note('Second', { compiled_truth: 'two' }));
+      await installChunks(engine, first.slug, [chunk(0, 'one')]);
+      await installChunks(engine, second.slug, [chunk(0, 'two')]);
+      const scope = { sourceId: 'default', excludePrivate: true };
+      const lowerBound = await engine.readLongPageSizes([-(2 ** 31)], scope, { includeTimeline: false });
+      const sizes = await engine.readLongPageSizes([second.id, first.id, second.id], scope, { includeTimeline: false });
+      expect(lowerBound).toEqual([]);
+      expect(sizes.map(row => row.id)).toEqual([first.id, second.id]);
+      return { lowerBound, ascending: sizes.every((row, index) => index === 0 || sizes[index - 1]!.id < row.id) };
+    },
+  );
+
+  parityTest(
+    'an equal twin and survivor follows the SQL no-op relationship move',
+    { methods: ['moveTwinRelationships'] },
+    async engine => {
+      const page = await engine.putPage('links/equal-twin', note('Equal twin'));
+      const moved = await engine.moveTwinRelationships({ twinId: page.id, survivorId: page.id });
+      expect(moved).toEqual({ before: [], after: [], linksMoved: [], transitionsMoved: 0, deduplicated: 0 });
+      return moved;
     },
   );
 });

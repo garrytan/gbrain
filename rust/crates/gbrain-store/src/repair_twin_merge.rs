@@ -122,7 +122,13 @@ impl Store {
             });
         };
         if twin == survivor {
-            return Err(same_page());
+            return Ok(TwinRelationshipMoves {
+                before: Vec::new(),
+                after: Vec::new(),
+                links_moved: Vec::new(),
+                transitions_moved: 0,
+                deduplicated: 0,
+            });
         }
         self.write(|tx| {
             let before = relationship_keys(&*tx, twin)?;
