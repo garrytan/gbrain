@@ -152,7 +152,7 @@ async function assertRustWritesRefuseBeforeWork(rust: RustBrainDir): Promise<voi
   await expect(brain.getJob(parentId)).resolves.toMatchObject({ status: 'waiting' });
 }
 
-describe.skipIf(!productRequested)('Part 5 historical jobs product boundaries', () => {
+describe('Part 5 historical jobs product boundaries', () => {
   let pglite: PGLiteEngine;
   let postgres: PostgresEngine;
   let rust: RustBrainDir;
@@ -161,12 +161,14 @@ describe.skipIf(!productRequested)('Part 5 historical jobs product boundaries', 
     pglite = new PGLiteEngine();
     await pglite.connect({});
     await pglite.initSchema();
-    postgres = new PostgresEngine();
-    await postgres.connect({ database_url: postgresUrl! });
-    await postgres.initSchema();
+    if (productRequested) {
+      postgres = new PostgresEngine();
+      await postgres.connect({ database_url: postgresUrl! });
+      await postgres.initSchema();
+    }
     await resetQueueTables(pglite);
-    await resetQueueTables(postgres);
-    rust = await openRustBrain();
+    if (postgres) await resetQueueTables(postgres);
+    if (productRequested) rust = await openRustBrain();
   }, 120_000);
 
   afterAll(async () => {
@@ -179,22 +181,22 @@ describe.skipIf(!productRequested)('Part 5 historical jobs product boundaries', 
   for (const call of calls) {
     test(`${call.name}: SQL returns its explicit empty-fixture master result and Rust names its refusal`, async () => {
       await resetQueueTables(pglite);
-      await resetQueueTables(postgres);
+      if (postgres) await resetQueueTables(postgres);
       if (call.name === 'listJobAttachmentNames') {
         await expect(call.invoke(pglite)).rejects.toThrow('job 999999 not found');
-        await expect(call.invoke(postgres)).rejects.toThrow('job 999999 not found');
+        if (postgres) await expect(call.invoke(postgres)).rejects.toThrow('job 999999 not found');
       } else {
         assertEmptyMasterResult(call.name, await call.invoke(pglite));
-        assertEmptyMasterResult(call.name, await call.invoke(postgres));
+        if (postgres) assertEmptyMasterResult(call.name, await call.invoke(postgres));
       }
-      await expect(call.invoke(rust.engine)).rejects.toMatchObject({
+      if (rust) await expect(call.invoke(rust.engine)).rejects.toMatchObject({
         code: 'engine_capability_missing', reason: 'raw_sql',
         detail: `member=${call.name} capability=raw_sql outcome=none written=nothing`,
       });
     }, 60_000);
   }
 
-  for (const backend of ['pglite', 'postgres'] as const) {
+  for (const backend of (productRequested ? ['pglite', 'postgres'] : ['pglite']) as Array<'pglite' | 'postgres'>) {
     test(`populated ${backend} attachment, queue, parent, and timeout mutations retain SQL behavior`, async () => {
       const engine = backend === 'pglite' ? pglite : postgres;
       await resetQueueTables(engine);
@@ -202,7 +204,7 @@ describe.skipIf(!productRequested)('Part 5 historical jobs product boundaries', 
     }, 60_000);
   }
 
-  test('populated Rust jobs refuse representative mutations before any write', async () => {
+  if (productRequested) test('populated Rust jobs refuse representative mutations before any write', async () => {
     await assertRustWritesRefuseBeforeWork(rust);
   }, 60_000);
 });
