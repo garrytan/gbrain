@@ -1357,5 +1357,107 @@ describe('Agent Relay v2 Pass 1 review hardening regressions', () => {
     });
     expect(forkNarrowReplay.ok).toBe(false);
     expect(String(forkNarrowReplay.structuredContent?.message ?? '')).toMatch(/destination_target_forbidden/i);
+
+    // Test 5: Past-expires_at start and approve replays still redeliver cleanly instead of stranding
+    let startFailOnce = true;
+    let apprFailOnce = true;
+    const lateInner = new MockDriver({
+      driver_id: 'mock_late',
+      harness_id: 'mock',
+      capabilities: { can_enforce_approvals: true },
+      scenario: {
+        approvalOnStart: () => ({
+          native_request_id: 'nat-late-appr',
+          action_kind: 'command',
+          action: { argv: ['echo', 'late'], cwd_rel: '.', env_keys: [] },
+        }),
+      },
+    });
+    const lateDriver: SessionDriverAdapter = {
+      driver_id: lateInner.driver_id,
+      harness_id: lateInner.harness_id,
+      probe: () => lateInner.probe(),
+      startSession: async (req, sink) => {
+        if (startFailOnce) {
+          startFailOnce = false;
+          throw new Error('transient_late_start');
+        }
+        return await lateInner.startSession(req, sink);
+      },
+      resumeSession: (req, sink) => lateInner.resumeSession(req, sink),
+      reconcileSession: (n, k) => lateInner.reconcileSession(n, k),
+      steer: (h, r) => lateInner.steer(h, r),
+      resolveApproval: async (h, r) => {
+        if (apprFailOnce) {
+          apprFailOnce = false;
+          throw new Error('transient_late_appr');
+        }
+        return await lateInner.resolveApproval(h, r);
+      },
+      interruptTurn: (h) => lateInner.interruptTurn(h),
+      quiesceAndStop: (h, o) => lateInner.quiesceAndStop(h, o),
+      exportCheckpoint: (h) => lateInner.exportCheckpoint(h),
+      close: () => lateInner.close(),
+    };
+    const bridgeLate = await createLocalDriverBridge({
+      store,
+      driver: lateDriver,
+      target_id: 'target-late',
+      harnesses: ['mock'],
+      notifySession: (sid) => pubsub.notifySession(sid),
+    });
+    cleanups.push(() => bridgeLate.close());
+    const srvLate = startSrv(store, {
+      pubsub,
+      driverBridges: new Map([['target-late', bridgeLate]]),
+    });
+    const lateCfg = { coreUrl: srvLate.mcpUrl.replace(/\/relay\/v2\/mcp$/, ''), token: admin.token! };
+
+    const lateStartFail = await callRelayV2McpTool(lateCfg, 'session_start', {
+      target_id: 'target-late',
+      harness: 'mock',
+      prompt: 'late-start',
+      idempotency_key: 'rk-late-start',
+    });
+    expect(lateStartFail.ok).toBe(false);
+    const lateSessRow = store
+      .prepareStatement("SELECT session_id FROM relay_v2_sessions WHERE idempotency_key = 'rk-late-start'")
+      .get() as { session_id: string };
+    // Backdate start command expires_at past now (>15 min) and retry
+    store
+      .prepareStatement("UPDATE relay_v2_commands SET expires_at = ? WHERE session_id = ? AND kind = 'start'")
+      .run(new Date(Date.now() - 1_200_000).toISOString(), lateSessRow.session_id);
+    const lateStartOk = await callRelayV2McpTool(lateCfg, 'session_start', {
+      target_id: 'target-late',
+      harness: 'mock',
+      prompt: 'late-start',
+      idempotency_key: 'rk-late-start',
+    });
+    expect(lateStartOk.ok).toBe(true);
+    expect(lateStartOk.structuredContent!.status).toBe('running');
+    const latePending = (lateStartOk.structuredContent!.pending_approvals as Array<{ approval_id: string; canonical_action_sha256: string }>)[0]!;
+
+    const lateApprFail = await callRelayV2McpTool(lateCfg, 'session_approve', {
+      session_id: lateSessRow.session_id,
+      approval_id: latePending.approval_id,
+      decision: 'approve',
+      expected_canonical_sha256: latePending.canonical_action_sha256,
+      idempotency_key: 'rk-late-appr',
+    });
+    expect(lateApprFail.ok).toBe(false);
+    // Backdate approve command expires_at past now (>15 min) and retry
+    store
+      .prepareStatement("UPDATE relay_v2_commands SET expires_at = ? WHERE session_id = ? AND kind = 'approve'")
+      .run(new Date(Date.now() - 1_200_000).toISOString(), lateSessRow.session_id);
+    const lateApprOk = await callRelayV2McpTool(lateCfg, 'session_approve', {
+      session_id: lateSessRow.session_id,
+      approval_id: latePending.approval_id,
+      decision: 'approve',
+      expected_canonical_sha256: latePending.canonical_action_sha256,
+      idempotency_key: 'rk-late-appr',
+    });
+    expect(lateApprOk.ok).toBe(true);
+    expect(lateApprOk.structuredContent!.delivery_status).toBe('delivered');
+    expect(store.getSession(lateSessRow.session_id)?.status).toBe('idle');
   });
 });

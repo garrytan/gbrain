@@ -32,7 +32,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/relay-session/errors.ts", "797713a7cfec5ba94cb687dcdb2f6fcb74a98c9984c9122da20549342db708ea"],
   ["src/relay-session/grants.ts", "bdee5a8749f7db54ac43d84485e86ecdf2991514a1662005827d2cd06ad718be"],
   ["src/relay-session/mcp-server.ts", "ed88f655647633942ad7e6746e27ad6b6f5a4c2b405e716da92b374a4ad47640"],
-  ["src/relay-session/operations.ts", "874ac19e937454d163c0464d057b878c328153eee15efbfd8710e66d249e4073"],
+  ["src/relay-session/operations.ts", "293443355eb415c0a0334f4b87d698713017cae4fe7fc3a37cac079b772750b6"],
   ["src/relay-session/paths.ts", "259bc6bea38bead844188d9d5d005730990fdac8ea7c33971af2ac90374fa39f"],
   ["src/relay-session/sanitize.ts", "b7a93a7674adf7839abdbf229eca8726884bcc321f4f7c6bae124a563c9fbf46"],
   ["src/relay-session/sse.ts", "f3349a645bd9b04158587f2b4dbcba72fb8ea6f89fe114c2b449ee00f6a46f3b"],

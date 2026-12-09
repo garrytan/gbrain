@@ -312,15 +312,16 @@ function claimQueuedCommand(
   const nowIso = new Date(nowMs).toISOString();
   const staleIso = new Date(nowMs - COMMAND_LEASE_STALE_MS).toISOString();
   return store.runInImmediateTx(() => {
+    // Only steer and handoff_export carry a delivery-deadline TTL; accepted start, approve, and stop commands must remain redeliverable so sessions cannot strand.
     store
       .prepareStatement(
-        "UPDATE relay_v2_commands SET status = 'expired', updated_at = ? WHERE command_id = ? AND status IN ('queued', 'leased') AND expires_at <= ?",
+        "UPDATE relay_v2_commands SET status = 'expired', updated_at = ? WHERE command_id = ? AND kind IN ('steer', 'handoff_export') AND status IN ('queued', 'leased') AND expires_at <= ?",
       )
       .run(nowIso, commandId, nowIso);
     const clauses = [
       'command_id = ?',
       "(status = 'queued' OR (status = 'leased' AND updated_at <= ?))",
-      'expires_at > ?',
+      "(kind NOT IN ('steer', 'handoff_export') OR expires_at > ?)",
     ];
     const params: Array<string | number> = [nowIso, commandId, staleIso, nowIso];
     if (fence?.targetId !== undefined) {
