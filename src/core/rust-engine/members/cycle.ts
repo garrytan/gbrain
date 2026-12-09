@@ -71,5 +71,6 @@ export const CYCLE_MEMBERS = {
   markEdgeProposalDated: 'contradictions',
   listLiveChunksByIds: 'chunks',
   listLiveTakesByIds: 'takes',
+  listEvalCandidateQueries: 'eval_capture',
   readLastContradictionsPromptVersion: 'contradictions',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

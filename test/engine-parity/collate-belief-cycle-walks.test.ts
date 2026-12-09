@@ -4,8 +4,8 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1)
  *    these readers order and page slugs by byte, as PGLite does: the belief baseline walk (enableBeliefLedger), the
- *    drift sample (scanBeliefDrift), the orphan lifetime sample (orphanLifetimes), the failed take proposals
- *    (listFailedProposals), the cycle's changed-page window and its cursor (listSourceChangedPages), and the phantom
+ *    drift sample (scanBeliefDrift), the orphan lifetime sample (orphanLifetimes),
+ *    the cycle's changed-page window and its cursor (listSourceChangedPages), and the phantom
  *    redirect pass and its rotation cursor (runPhantomRedirectPass).
  *  - Regression: an en_US Postgres sorted and compared slugs by its locale, which skips `-` and `/` (`ab, a/z, a-z`
  *    instead of `a-z, a/z, ab`), so these walks visited, sampled and listed pages in another order than a PGLite brain,
@@ -16,8 +16,9 @@
  *  - Seam: none. Pages are written through the engine (the tie cases write them in one transaction, which stamps one
  *    updated_at, so slug breaks the tie); the baseline walk reads its events back through the ledger's history reader, the
  *    drift case rewrites the titles in one transaction, the orphan case hard-deletes the pages with `deletePage` (which
- *    tells the ledger nothing), the failed proposals are recorded with `insertTakeProposal` and the window cursor is
- *    stamped with `updateSourceConfig`, all typed members the Rust store serves.
+ *    tells the ledger nothing), and the window cursor is stamped with `updateSourceConfig`, all typed members the Rust
+ *    store serves. The failed-proposal case belongs to 8.6 and remains unchanged in the combined test:
+ *    https://github.com/garrytan/gbrain/blob/b62ff4fce5da084d148c5fc947249f4a9dbfa707/test/engine-parity/collate-belief-cycle-walks.test.ts#L84-L91
  */
 import { describe, expect } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -27,7 +28,6 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
 import { orphanLifetimes, scanBeliefDrift } from '../../src/core/belief/coverage-report.ts';
 import { readBeliefHistory } from '../../src/core/belief/history.ts';
-import { failureTombstoneText, listFailedProposals } from '../../src/core/cycle/propose-takes-failures.ts';
 import { listSourceChangedPages, sourceWindow } from '../../src/core/cycle/source-window.ts';
 import { PHANTOM_REDIRECT_CURSOR_OP, runPhantomRedirectPass } from '../../src/core/cycle/phantom-redirect.ts';
 import { rotationAfter } from '../../src/core/repair/rotation.ts';
@@ -79,14 +79,6 @@ describe('belief walks and cycle listings take pages by byte', () => {
     const orphans = await orphanLifetimes(engine, 'default', 2);
     expect(orphans.count).toBe(3);
     expect(orphans.samples.map(s => s.slug)).toEqual(BYTE_SLUGS.slice(0, 2));
-  });
-
-  parityTest('listFailedProposals lists pages by byte', { methods: ['insertTakeProposal', 'listTakeProposalTombstones'] }, async (engine) => {
-    for (const slug of MIXED_SLUGS) {
-      await engine.insertTakeProposal({ sourceId: 'default', pageSlug: slug, contentHash: 'h', promptVersion: 'v1', proposalRunId: 'run', claimText: failureTombstoneText('llm_error'), kind: 'fact',
-        holder: 'brain', weight: 0, domain: null, dedupAgainst: [], modelId: 'm', status: 'rejected' });
-    }
-    expect((await listFailedProposals(engine, 'default')).map(r => r.slug)).toEqual([...BYTE_SLUGS]);
   });
 
   parityTest('listSourceChangedPages pages a timestamp tie by byte without a skip', {

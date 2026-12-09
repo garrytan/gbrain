@@ -3517,6 +3517,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listLiveTakesByIds(ids: number[], policy: PageReadPolicy, floor: import('./trust/tier.ts').TrustTier | undefined): Promise<ContradictionsCycleSql.LiveTakeRow[]>;
   /** The prompt version of the most recent persisted contradiction run, null when none ran. Reads eval_contradictions_runs. */
   readLastContradictionsPromptVersion(): Promise<string | null>;
+  /** The newest captured queries, at most `limit`. Reads eval_candidates. */
+  listEvalCandidateQueries(limit: number): Promise<string[]>;
 
   // ============================================================
   // v0.31 Hot memory — facts table operations

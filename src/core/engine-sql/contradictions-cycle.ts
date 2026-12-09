@@ -295,3 +295,9 @@ export async function readLastContradictionsPromptVersion(raw: EngineRawRead): P
   const rows = await raw<{ prompt_version: string }>(`SELECT prompt_version FROM eval_contradictions_runs ORDER BY ran_at DESC LIMIT 1`);
   return rows && rows.length > 0 && typeof rows[0].prompt_version === 'string' ? rows[0].prompt_version : null;
 }
+
+/** The newest captured queries, at most `limit`. */
+export async function listEvalCandidateQueries(raw: EngineRawRead, limit: number): Promise<string[]> {
+  const rows = await raw<{ query: string }>(`SELECT query FROM eval_candidates WHERE query IS NOT NULL ORDER BY id DESC LIMIT $1`, [limit]);
+  return rows.map(r => r.query);
+}

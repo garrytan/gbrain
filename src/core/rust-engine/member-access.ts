@@ -138,7 +138,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listDueWakeWatches', 'listDuplicateFactRows', 'listDurableManagedSyncFailureKeys', 'listEffectRecoveries', 'listEmailAliasPages',
   'listEmbedPendingProjections', 'listEmbedProjectionRepairPages', 'listEmbeddingCandidates', 'listEmbeddingStateRows',
   'listEmbeddingStores', 'listEnabledLabelledOnlyMemberIds', 'listEnrichCandidates', 'listEntityHintPages',
-  'listEntityIdentityRows', 'listEntityKeyRows', 'listEvalCandidates',
+  'listEntityIdentityRows', 'listEntityKeyRows', 'listEvalCandidateQueries', 'listEvalCandidates',
   'listEvalCaptureFailures', 'listEventProjectionRows', 'listExactIdentityCandidates', 'listExactRescanChunks',
   'listExpirableFactIdsOfDeletedPage', 'listExpiredArchivedSources', 'listExpiredFactIds', 'listExpiredPageIds', 'listExpiredPages', 'listExpiringOriginPages',
   'listExportPageKeys', 'listExportWithdrawals', 'listExtractionInputReceipts', 'listExtractionPendingPages',
