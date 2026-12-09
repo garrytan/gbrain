@@ -91,11 +91,13 @@ invalidates them.
 `suppressed` appears only when activation control withheld facts, and counts
 them without their content. `attributed_to`, `entity_slugs`, `unconfirmed`,
 `lane` (`"session" | "recent_head" | "reinforced"`), and `reinforced_days`
-appear only when set. `lane` and `reinforced_days` are emitted only when
-`context.hot_memory.ranking` is not `"recent"` (default `"recent"` keeps wire
-payloads byte-identical). Widened 90-day fallback applies to `turn_context` and
-`context_pack` surfaces; passive MCP `_meta.brain_hot_memory` keeps the 24-hour
-window.
+appear only when set. `turn_context` and `context_pack` default
+`context.hot_memory.ranking` to `"recency_head"` (emitting `lane` and
+`reinforced_days`; set `"recent"` to omit them and restore legacy 24-hour-only
+payloads). Passive MCP `_meta.brain_hot_memory` defaults unset keys to
+`"recent"` (keeping legacy wire payloads unchanged), honors explicit
+`"recency_head"` or `"reinforced"` settings, and always keeps the 24-hour
+fallback window.
 
 **Using it from a harness.** Most harnesses drop `_meta` before the model
 (rule 5), so these facts reach the model only if the harness copies them in:
