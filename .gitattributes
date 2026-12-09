@@ -44,3 +44,7 @@ scripts/native/** text eol=lf
 # Generated schema-migration registry: regenerate (bun run build:schema-migrations),
 # never hand-merge; collapsed in GitHub diffs.
 src/core/schema-migrations/registry.generated.ts linguist-generated=true
+
+# Slim standalone OpenClaw context-engine bundle: regenerate (bun run build:openclaw-plugin),
+# never auto-merge minified identifiers across concurrent branches.
+plugins/gbrain-context-engine/index.js -merge linguist-generated=true
