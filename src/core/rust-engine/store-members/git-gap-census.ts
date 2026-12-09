@@ -2,7 +2,7 @@
  * The Git-gap census reads (BrainEngine readGitGapSourceRow ... readGitGapSourceRows; SQL in engine-sql/git-gap-census.ts),
  * served from the store's records (rust/crates/gbrain-store/src/git_gap_census.rs, rust/docs/store/git-gap-census.md).
  */
-import type { GitGapBatch, GitGapPageRow, GitGapSourceRow, GitGapSourceRows } from '../../engine-sql/git-gap-census.ts';
+import type { GitGapBatch, GitGapLiveCount, GitGapLiveCountOptions, GitGapPageRow, GitGapSourceRow, GitGapSourceRows } from '../../engine-sql/git-gap-census.ts';
 import { privacyPartSql } from '../../search/private-visibility.ts';
 import { pagePolicyFlags } from './private-provenance.ts';
 import type { RustEngine } from '../../rust-engine.ts';
@@ -13,8 +13,14 @@ import { storeCall, type StoreMember } from './common.ts';
 export const readGitGapSourceRow: StoreMember<[sourceId: string], GitGapSourceRow | null> = async (brain, sourceId) =>
   await storeCall({ member: 'readGitGapSourceRow', sourceId }, () => brain.readGitGapSourceRow(sourceId)) as GitGapSourceRow | null;
 
-export const countGitGapLivePages: StoreMember<[sourceId: string], number> = async (brain, sourceId) =>
-  Number(await storeCall({ member: 'countGitGapLivePages', sourceId }, () => brain.countGitGapLivePages(sourceId)));
+export function countGitGapLivePages(brain: StoreBrain, sourceId: string): Promise<number>;
+export function countGitGapLivePages(brain: StoreBrain, sourceId: string, opts: GitGapLiveCountOptions): Promise<GitGapLiveCount>;
+export async function countGitGapLivePages(brain: StoreBrain, sourceId: string, opts?: GitGapLiveCountOptions): Promise<number | GitGapLiveCount> {
+  const value = await storeCall({ member: 'countGitGapLivePages', sourceId }, () => brain.countGitGapLivePages(sourceId, opts?.includeRederiveHidden));
+  if (!opts?.includeRederiveHidden) return Number(value);
+  const count = value as Record<string, unknown>;
+  return { n: Number(count.n), hidden: Number(count.hidden) };
+}
 
 /**
  * `SET TRANSACTION READ ONLY`. The store's transaction admits no other writer while it runs, so this only has to make
