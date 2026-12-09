@@ -11,9 +11,10 @@ export interface MentionRaw {
 }
 
 /**
- * Every source id, in byte order. The statement sorts with `COLLATE "C"` because the Rust store sorts the ids bytewise;
- * a database collation (en_US) would order `acme-example` and `acme2` the other way round.
+ * Every source id in the original caller's `ORDER BY id` order. Do not add an explicit collation: the SQL statement text
+ * and database ordering are the contract. The Rust store's byte-order route differs for some valid hyphen/digit ids under
+ * the Postgres locale; that cross-engine ordering gap is an explicit follow-up decision, not a reason to change SQL output.
  */
 export async function listMentionSourceIds(raw: MentionRaw): Promise<Array<{ id: string }>> {
-  return raw.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id COLLATE "C"');
+  return raw.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id');
 }
