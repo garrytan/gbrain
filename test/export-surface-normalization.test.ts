@@ -80,6 +80,36 @@ test('export spelling preservation does not erase a changed alias target', () =>
   ));
 });
 
+test('export spelling preservation keeps observed private member inventory', () => {
+  const prior: Record<string, TypeSurfaceEntry[]> = {
+    '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private _removed', 'private _renamed'] }],
+  };
+  const current: Record<string, TypeSurfaceEntry[]> = {
+    '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private _added', 'private _renamedNow'] }],
+  };
+
+  preserveEquivalentSpellings(current, prior);
+
+  expect(current).toEqual({
+    '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private _added', 'private _renamedNow'] }],
+  });
+});
+
+test('export spelling preservation only restores independently verified private moves', () => {
+  const prior: Record<string, TypeSurfaceEntry[]> = {
+    '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private chunkRead', 'private _unrelated'] }],
+  };
+  const current: Record<string, TypeSurfaceEntry[]> = {
+    '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private _added'] }],
+  };
+
+  preserveEquivalentSpellings(current, prior, new Set(), new Set(['.\0PostgresEngine\0chunkRead']));
+
+  expect(current).toEqual({
+    '.': [{ name: 'PostgresEngine', kind: 'class', members: ['private _added', 'private chunkRead'] }],
+  });
+});
+
 test('export normalization preserves punctuation inside literal types', () => {
   for (const [left, right] of [['"{b;a}"', '"{a;b}"'], ['"Array<string>"', '"string[]"'], ['"b | a"', '"a | b"']]) {
     expect(canonicalTypeText(left!)).not.toBe(canonicalTypeText(right!));

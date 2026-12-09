@@ -234,7 +234,12 @@ export function typeSurface(opts: { collapse?: readonly CollapsedAlias[]; preser
     out[subpath] = entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   }
   for (const c of opts.collapse ?? []) collapseAlias(program, checker, out, c);
-  if (opts.preserveSpellingFrom) preserveEquivalentSpellings(out, opts.preserveSpellingFrom, facadeDeclarationMoveEquivalences(program, checker, out, opts.preserveSpellingFrom));
+  if (opts.preserveSpellingFrom) preserveEquivalentSpellings(
+    out,
+    opts.preserveSpellingFrom,
+    facadeDeclarationMoveEquivalences(program, checker, out, opts.preserveSpellingFrom),
+    facadePrivateMoveEquivalences(program, out, opts.preserveSpellingFrom),
+  );
   return out;
 }
 
@@ -245,7 +250,7 @@ export function typeSurface(opts: { collapse?: readonly CollapsedAlias[]; preser
  * unions or spell `Array<T>` as `T[]`; neither changes an exported contract.
  * A non-equivalent type is retained and therefore remains a golden diff.
  */
-export function preserveEquivalentSpellings(surface: Record<string, TypeSurfaceEntry[]>, prior: Record<string, TypeSurfaceEntry[]>, facadeMoveEquivalent = new Set<string>()): void {
+export function preserveEquivalentSpellings(surface: Record<string, TypeSurfaceEntry[]>, prior: Record<string, TypeSurfaceEntry[]>, facadeMoveEquivalent = new Set<string>(), facadePrivateMoveEquivalent = new Set<string>()): void {
   for (const [subpath, entries] of Object.entries(surface)) {
     const priorByName = new Map((prior[subpath] ?? []).map((entry) => [entry.name, entry]));
     for (const entry of entries) {
@@ -259,13 +264,14 @@ export function preserveEquivalentSpellings(surface: Record<string, TypeSurfaceE
           return spelling.get(canonicalTypeText(text)) ?? (facadeMoveEquivalent.has(key) ? old[field]!.find((previous) => memberName(previous) === memberName(text)) ?? text : text);
         });
       }
-      if (isFacadeMovedEngineSurface(subpath, entry.name) && entry.members && old.members) {
-        // The implementation-only executor helpers moved with the facade.
-        // They remain private and are not observable package API, so retain
-        // the prior private inventory. Every public member stays checker
-        // rendered and is compared through canonicalTypeText above.
-        const privateOld = old.members.filter((text) => text.startsWith('private '));
-        entry.members = [...entry.members.filter((text) => !text.startsWith('private ')), ...privateOld].sort();
+      if (entry.members && old.members) {
+        for (const previous of old.members.filter((text) => text.startsWith('private '))) {
+          const key = `${subpath}\0${entry.name}\0${memberName(previous)}`;
+          if (facadePrivateMoveEquivalent.has(key) && !entry.members.some((text) => memberName(text) === memberName(previous))) {
+            entry.members.push(previous);
+          }
+        }
+        entry.members.sort();
       }
     }
   }
@@ -292,6 +298,30 @@ function facadeDeclarationMoveEquivalences(program: ts.Program, checker: ts.Type
     }
   }
   return out;
+}
+
+function facadePrivateMoveEquivalences(program: ts.Program, surface: Record<string, TypeSurfaceEntry[]>, prior: Record<string, TypeSurfaceEntry[]>): Set<string> {
+  const out = new Set<string>();
+  for (const [subpath, engineFile, facadeFile, name, helpers] of [
+    ['.', 'src/core/postgres-engine.ts', 'src/core/postgres-engine/facade-members.ts', 'PostgresEngine', ['chunkRead', 'cliReads', 'decideRead', 'writeMiscRead', 'writeMiscReads']],
+    ['./pglite-engine', 'src/core/pglite-engine.ts', 'src/core/pglite-engine/facade-members.ts', 'PGLiteEngine', ['chunkRead', 'cliReads', 'writeMiscReads']],
+  ] as const) {
+    const current = surface[subpath]?.find((entry) => entry.name === name)?.members ?? [];
+    const old = prior[subpath]?.find((entry) => entry.name === name)?.members ?? [];
+    const engineText = program.getSourceFile(resolve(REPO, engineFile))?.text ?? '';
+    const facadeText = program.getSourceFile(resolve(REPO, facadeFile))?.text ?? '';
+    for (const helper of helpers) {
+      const privateMember = `private ${helper}`;
+      if (!old.includes(privateMember) || current.some((text) => memberName(text) === helper) ||
+        privateDeclaration(engineText, helper) || !privateDeclaration(facadeText, helper)) continue;
+      out.add(`${subpath}\0${name}\0${helper}`);
+    }
+  }
+  return out;
+}
+
+function privateDeclaration(text: string, name: string): boolean {
+  return new RegExp(`\\bprivate\\s+(?:(?:async|get)\\s+)?${name}\\b`).test(text);
 }
 
 /**
