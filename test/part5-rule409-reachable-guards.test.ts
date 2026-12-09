@@ -31,7 +31,7 @@ async function sqlAssertions(engine: BrainEngine): Promise<void> {
   expect(await runPersistenceEffects(engine, { engine: engine.kind } as never, { hostId: HOST, limit: 0 })).toBe(0);
   expect((await runPersistenceAdministration(engine, 'writer_status', {})).writer_versions).toEqual([]);
   expect(await writerVersionCheck(engine)).toMatchObject({ name: 'writer_version', status: 'ok' });
-  expect(await extractorFactsRepair.plan(engine, scope, null, {})).toMatchObject({ items: [] });
+  expect(await extractorFactsRepair.plan(engine, scope, null, { apply: false })).toMatchObject({ items: [] });
   expect(await readHeldConcepts(engine, true)).toEqual({ held: [], kept: [] });
   const readiness = await probedReadiness(engine, { cache: createReadinessCache() });
   expect(readiness).toContainEqual(expect.objectContaining({ capability: 'worker', state: 'ok', reason: 'no_pending_jobs' }));
@@ -70,7 +70,7 @@ describe.skipIf(!requested)('Rule409 reachable historical boundaries', () => {
     await expectRefusal(() => runPersistenceEffects(rust.engine, { engine: 'pglite' } as never, { hostId: HOST, limit: 0 }), 'hasRearmableTargets');
     await expectRefusal(() => runPersistenceAdministration(rust.engine, 'writer_status', {}), 'listWriterVersions');
     await expectRefusal(() => writerVersionCheck(rust.engine), 'recentWriterVersions');
-    await expectRefusal(() => extractorFactsRepair.plan(rust.engine, scope, null, {}), 'recentWriterVersions');
+    await expectRefusal(() => extractorFactsRepair.plan(rust.engine, scope, null, { apply: false }), 'recentWriterVersions');
     await expectRefusal(() => readHeldConcepts(rust.engine, true), 'readHeldConceptRows');
     await expectRefusal(() => probedReadiness(rust.engine, { cache: createReadinessCache() }), 'countWaitingJobs');
   }, 60_000);

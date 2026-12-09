@@ -35,7 +35,7 @@ const NO_WATERMARK: Omit<WriteWatermarkRow, 'newest_sequence'> = { last_commit: 
 
 export async function readWriteWatermarkRow(exec: HoldRead, sourceId: string): Promise<WriteWatermarkRow> {
   const [row] = await exec.executeRaw<WriteWatermarkRow>(WRITE_WATERMARK_SQL, [sourceId]);
-  return { ...NO_WATERMARK, ...row, newest_sequence: row?.newest_sequence ?? null };
+  return { ...NO_WATERMARK, ...row, pending_count: Number(row?.pending_count ?? 0), newest_sequence: row?.newest_sequence ?? null };
 }
 
 export async function readSourceCheckoutRoot(exec: HoldRead, sourceId: string, hostId: string | null): Promise<SourceCheckoutRoot | null> {

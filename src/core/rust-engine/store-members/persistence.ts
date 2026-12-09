@@ -22,6 +22,7 @@ import { uuidText, requestRow, topologyRow, withDates } from '../store-codec.ts'
 import type { LocalWriterInsert, LocalWriterRow } from '../../engine-sql/persistence-state.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
+import { transaction } from './transactions.ts';
 
 /** The stored brain mode: `enabled` and `mode_epoch` (text) of the persistence brain row. */
 async function readBrainMode(brain: StoreBrain, member: string): Promise<{ enabled: boolean; mode_epoch: string }> {
@@ -145,7 +146,10 @@ export const stampWorktreeHeartbeats: StoreMember<[hostId: string, opts?: { sign
   await storeCall({ member: 'stampWorktreeHeartbeats' }, () => brain.stampWorktreeHeartbeats(hostId));
 };
 
-export const readWriteWatermarkRow: StoreMember<[sourceId: string], WriteWatermarkRow> = async (brain, sourceId) => {
+export const readWriteWatermarkRow = async function readWriteWatermarkRow(this: RustEngine, brain: StoreBrain, sourceId: string): Promise<WriteWatermarkRow> {
+  // Source identity and journal aggregation must share the SQL member's single snapshot.
+  if (!this._txScope) return transaction.call(this, brain,
+    tx => tx.readWriteWatermarkRow(sourceId), { readOnly: true }) as Promise<WriteWatermarkRow>;
   const member = 'readWriteWatermarkRow';
   const source: SourceDetailRow | null = await storeCall({ member, sourceId }, () => brain.getSource(sourceId));
   const state: SourceStateRow | null = source ? await storeCall({ member, sourceId }, () => brain.readSourceState(sourceId)) : null;

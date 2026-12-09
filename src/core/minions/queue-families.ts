@@ -50,9 +50,7 @@ export function deriveWedgeSignal(wedge: {
   active_healthy: number;
   waiting: number;
   minutes_since_completion: number | null;
-}, liveness: { workerAlive?: boolean } = {}): { wedged: boolean; no_worker: boolean; wedge_threshold_minutes: number; private_queue: boolean } {
-  const raw = parseInt(process.env.GBRAIN_WEDGED_QUEUE_WARN_MINUTES ?? '', 10);
-  const wedge_threshold_minutes = Number.isFinite(raw) && raw > 0 ? raw : 15;
+}, liveness: { workerAlive?: boolean } = {}, wedge_threshold_minutes = 15): { wedged: boolean; no_worker: boolean; wedge_threshold_minutes: number; private_queue: boolean } {
   const private_queue = wedge.queue !== undefined && isDreamInlinePrivateQueue(wedge.queue);
   const mins = wedge.minutes_since_completion;
   const no_worker = !private_queue && liveness.workerAlive === false && wedge.waiting > 0;

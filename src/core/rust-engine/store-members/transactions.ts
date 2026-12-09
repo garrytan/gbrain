@@ -20,6 +20,8 @@
  * Export only BrainEngine members from this file: index.ts spreads the whole module into STORE_MEMBERS.
  */
 import type { BrainEngine, TransactionOptions } from '../../engine.ts';
+import type { LedgerSource } from '../../engine-sql/belief.ts';
+import { readBrainMode } from './writer-release.ts';
 import { PageSourceMissingError, withHeldPageKeys, type HeldPageKeys } from '../../page-state/guards.ts';
 import type { PageKey } from '../../page-state/types.ts';
 import { transactionAborted } from '../../postgres-engine/transaction-abort.ts';
@@ -404,4 +406,25 @@ export const lockPageKeys = async function lockPageKeys(this: RustEngine, brain:
     throw mapStoreError(error, { member: 'lockPageKeys' });
   }
   for (const key of pending) held.keys.add(guardKey(key)!);
+};
+
+/** Native ledger probe; batch settings join the transaction's existing settings queue as one statement. */
+export const readLedgerSource = async function readLedgerSource(this: RustEngine, brain: StoreBrain, sourceId: string,
+  opts?: { batch?: boolean }): Promise<LedgerSource | null> {
+  if (opts?.batch && !this._txScope) return transaction.call(this, brain,
+    tx => tx.readLedgerSource(sourceId, { batch: true }), { readOnly: true }) as Promise<LedgerSource | null>;
+  const source: Promise<LedgerSource | null> = storeCall({ member: 'readLedgerSource', sourceId },
+    () => brain.readLedgerSource(sourceId));
+  const scope = this._txScope;
+  if (!opts?.batch || !scope) return source;
+  const mode = readBrainMode(brain, 'readLedgerSource');
+  // Reserve the whole read/switch now: concurrent calls must not both capture the old planner setting.
+  return chained(scope, Promise.all([source, mode]), ([row, mode]) => {
+    if (!row) return null;
+    const previous = scope.settings.get('plan_cache_mode') ?? PLANNER_SETTINGS.get('plan_cache_mode')!.unset;
+    const next = row.coverage !== null && row.coverage !== 'coverage.stopped' ? 'force_generic_plan' : previous;
+    scope.settings.set('plan_cache_mode', next);
+    seen(this).add('plan_cache_mode');
+    return { ...row, managedRows: [{ enabled: mode.enabled }], planModePrev: previous };
+  });
 };

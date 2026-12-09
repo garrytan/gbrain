@@ -1,11 +1,10 @@
 import { expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript';
 import pkg from '../package.json';
-import { canonicalTypeText, equivalentMethodContracts, hasPrivateClassMemberDeclaration, preserveEquivalentSpellings, stripImportQualifiers, typeSurface, type TypeSurfaceEntry } from './helpers/export-surface.ts';
+import { canonicalTypeText, compilerHostWithSourceOverrides, equivalentMethodContracts, hasPrivateClassMemberDeclaration, preserveEquivalentSpellings, stripImportQualifiers, typeSurface, type TypeSurfaceEntry } from './helpers/export-surface.ts';
 
 function surface(member: string, catalog: string): Record<string, TypeSurfaceEntry[]> {
   return {
@@ -130,7 +129,22 @@ test('private move verification rejects type-only facade helpers', () => {
   expect(hasPrivateClassMemberDeclaration(source, 'PostgresFacadeMembers', 'chunkRead')).toBe(false);
 });
 
-test('export capture does not treat comments as the restored private helper', () => {
+test('compiler source overrides support virtual files without leaking to another host', () => {
+  const relativeFile = `test/export-surface-empty-${randomUUID()}.ts`;
+  const file = join(import.meta.dir, '..', relativeFile);
+  const options = { target: ts.ScriptTarget.ESNext };
+  const overridden = compilerHostWithSourceOverrides(options, { [relativeFile]: '' });
+  expect(overridden.fileExists(file)).toBe(true);
+  expect(overridden.readFile(file)).toBe('');
+  expect(overridden.getSourceFile(file, ts.ScriptTarget.ESNext)?.text).toBe('');
+  const untouched = compilerHostWithSourceOverrides(options);
+  expect(untouched.fileExists(file)).toBe(false);
+  expect(untouched.readFile(file)).toBeUndefined();
+  expect(untouched.getSourceFile(file, ts.ScriptTarget.ESNext)).toBeUndefined();
+  expect(existsSync(file)).toBe(false);
+});
+
+test('export capture sourceOverrides does not treat comments as the restored private helper', () => {
   const file = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine.ts');
   const facadeFile = join(import.meta.dir, '..', 'src', 'core', 'postgres-engine', 'facade-members.ts');
   const original = readFileSync(file, 'utf8');
@@ -139,15 +153,21 @@ test('export capture does not treat comments as the restored private helper', ()
   const companionType = '  declare private readonly chunkRead: ReturnType<typeof unscopedExecutor>;';
   expect(original).toContain(privateHelper);
   expect(facadeOriginal).toContain(companionType);
+  const prior = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'goldens', 'exports', 'types.json'), 'utf8')) as { golden: Record<string, TypeSurfaceEntry[]> };
+  const options = {
+    preserveSpellingFrom: prior.golden,
+    sourceOverrides: {
+      [file]: original.replace(privateHelper, '  // private chunkRead'),
+      [facadeFile]: facadeOriginal.replace(companionType, '  // private chunkRead'),
+    },
+  };
   try {
-    writeFileSync(file, original.replace(privateHelper, '  // private chunkRead'));
-    writeFileSync(facadeFile, facadeOriginal.replace(companionType, '  // private chunkRead'));
-    const prior = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'goldens', 'exports', 'types.json'), 'utf8')) as { golden: Record<string, TypeSurfaceEntry[]> };
-    const postgres = typeSurface({ preserveSpellingFrom: prior.golden })['.']?.find((entry) => entry.name === 'PostgresEngine');
+    const postgres = typeSurface(options)['.']?.find((entry) => entry.name === 'PostgresEngine');
+    expect(postgres).toBeDefined();
     expect(postgres?.members).not.toContain('private chunkRead');
   } finally {
-    writeFileSync(file, original);
-    writeFileSync(facadeFile, facadeOriginal);
+    expect(readFileSync(file, 'utf8')).toBe(original);
+    expect(readFileSync(facadeFile, 'utf8')).toBe(facadeOriginal);
   }
 }, 120_000);
 
@@ -168,14 +188,14 @@ test('export capture preserves optional-union syntax inside literal types', () =
   const exports = pkg.exports as Record<string, string>;
   try {
     exports[subpath] = `./src/core/${fixtureName}.ts`;
-    writeFileSync(file, `export type LiteralProbe = ${first};\n`);
-    const before = typeSurface()[subpath];
-    writeFileSync(file, `export type LiteralProbe = ${second};\n`);
-    const after = typeSurface()[subpath];
+    const before = typeSurface({ sourceOverrides: { [file]: `export type LiteralProbe = ${first};\n` } })[subpath];
+    const after = typeSurface({ sourceOverrides: { [file]: `export type LiteralProbe = ${second};\n` } })[subpath];
+    expect(before).toEqual([{ name: 'LiteralProbe', kind: 'type', signature: [first] }]);
+    expect(after).toEqual([{ name: 'LiteralProbe', kind: 'type', signature: [second] }]);
     expect({ helperPreservesLiteral, capturePreservesLiteral: JSON.stringify(after) !== JSON.stringify(before) }).toEqual({ helperPreservesLiteral: true, capturePreservesLiteral: true });
   } finally {
     delete exports[subpath];
-    unlinkSync(file);
+    expect(existsSync(file)).toBe(false);
   }
 }, 120_000);
 
@@ -190,14 +210,14 @@ test('export capture preserves literal replacement metacharacters', () => {
   const exports = pkg.exports as Record<string, string>;
   try {
     exports[subpath] = `./src/core/${fixtureName}.ts`;
-    writeFileSync(file, `export type ReplacementProbe = ${first};\n`);
-    const before = typeSurface()[subpath];
-    writeFileSync(file, `export type ReplacementProbe = ${second};\n`);
-    const after = typeSurface()[subpath];
+    const before = typeSurface({ sourceOverrides: { [file]: `export type ReplacementProbe = ${first};\n` } })[subpath];
+    const after = typeSurface({ sourceOverrides: { [file]: `export type ReplacementProbe = ${second};\n` } })[subpath];
+    expect(before).toEqual([{ name: 'ReplacementProbe', kind: 'type', signature: [first] }]);
+    expect(after).toEqual([{ name: 'ReplacementProbe', kind: 'type', signature: [second] }]);
     expect({ helperPreservesLiteral, capturePreservesLiteral: JSON.stringify(after) !== JSON.stringify(before) }).toEqual({ helperPreservesLiteral: true, capturePreservesLiteral: true });
   } finally {
     delete exports[subpath];
-    unlinkSync(file);
+    expect(existsSync(file)).toBe(false);
   }
 }, 120_000);
 
@@ -225,10 +245,34 @@ test('canonical type spelling treats nested Array syntax as equivalent', () => {
     .toBe(canonicalTypeText('Promise<(NewFact & { row_num: number; })[]>'));
 });
 
+for (const [kind, prefix] of [['call', ''], ['construct', 'new ']] as const) {
+  test(`canonical type spelling preserves ${kind} overload order`, () => {
+    const first = `read: { ${prefix}(x: number): number; ${prefix}(x: unknown): string; }`;
+    const reversed = `read: { ${prefix}(x: unknown): string; ${prefix}(x: number): number; }`;
+    expect(canonicalTypeText(first)).not.toBe(canonicalTypeText(reversed));
+    const prior = surface(first, 'string');
+    const current = surface(reversed, 'string');
+    preserveEquivalentSpellings(current, prior);
+    expect(current['.']?.[0]?.members).toEqual([reversed]);
+  });
+}
+
+test('canonical type spelling only sorts distinct ordinary properties', () => {
+  expect(canonicalTypeText('read: { (x: number): number; tag: string; (x: unknown): string; }'))
+    .not.toBe(canonicalTypeText('read: { (x: unknown): string; tag: string; (x: number): number; }'));
+  expect(canonicalTypeText('read: { nested: { (x: number): number; (x: unknown): string; }; }'))
+    .not.toBe(canonicalTypeText('read: { nested: { (x: unknown): string; (x: number): number; }; }'));
+  expect(canonicalTypeText('{ read(x: number): number; read(x: unknown): string; }'))
+    .not.toBe(canonicalTypeText('{ read(x: unknown): string; read(x: number): number; }'));
+  expect(canonicalTypeText('{ value: number; value: string; }'))
+    .not.toBe(canonicalTypeText('{ value: string; value: number; }'));
+  expect(canonicalTypeText('{ readonly second?: number; first: string; }'))
+    .toBe(canonicalTypeText('{ first: string; readonly second?: number; }'));
+});
+
 test('checker-path method comparison rejects a narrowed facade parameter', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'export-surface-bivariance-'));
-  const file = join(dir, 'facade.ts');
-  writeFileSync(file, `
+  const file = join(import.meta.dir, `export-surface-bivariance-${randomUUID()}.ts`);
+  const text = `
     export interface BrainEngine {
       readLinkedMember(system: string): Promise<string>;
     }
@@ -237,33 +281,30 @@ test('checker-path method comparison rejects a narrowed facade parameter', () =>
         return Promise.resolve(system);
       }
     }
-  `);
-  try {
-    const program = ts.createProgram([file], { strict: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext });
-    const checker = program.getTypeChecker();
-    const source = program.getSourceFile(file)!;
-    const module = checker.getSymbolAtLocation(source)!;
-    const exported = checker.getExportsOfModule(module);
-    const brain = checker.getDeclaredTypeOfSymbol(exported.find((symbol) => symbol.name === 'BrainEngine')!);
-    const facade = checker.getDeclaredTypeOfSymbol(exported.find((symbol) => symbol.name === 'PostgresFacadeMembers')!);
-    const brainMember = checker.getPropertyOfType(brain, 'readLinkedMember')!;
-    const facadeMember = checker.getPropertyOfType(facade, 'readLinkedMember')!;
-    const brainType = checker.getTypeOfSymbolAtLocation(brainMember, brainMember.valueDeclaration!);
-    const facadeType = checker.getTypeOfSymbolAtLocation(facadeMember, facadeMember.valueDeclaration!);
+  `;
+  const options = { strict: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext };
+  const program = ts.createProgram([file], options, compilerHostWithSourceOverrides(options, { [file]: text }));
+  const checker = program.getTypeChecker();
+  const source = program.getSourceFile(file)!;
+  const module = checker.getSymbolAtLocation(source)!;
+  const exported = checker.getExportsOfModule(module);
+  const brain = checker.getDeclaredTypeOfSymbol(exported.find((symbol) => symbol.name === 'BrainEngine')!);
+  const facade = checker.getDeclaredTypeOfSymbol(exported.find((symbol) => symbol.name === 'PostgresFacadeMembers')!);
+  const brainMember = checker.getPropertyOfType(brain, 'readLinkedMember')!;
+  const facadeMember = checker.getPropertyOfType(facade, 'readLinkedMember')!;
+  const brainType = checker.getTypeOfSymbolAtLocation(brainMember, brainMember.valueDeclaration!);
+  const facadeType = checker.getTypeOfSymbolAtLocation(facadeMember, facadeMember.valueDeclaration!);
 
-    // This is true because TypeScript treats method parameters bivariantly.
-    expect(checker.isTypeAssignableTo(facadeType, brainType)).toBe(true);
-    expect(checker.isTypeAssignableTo(brainType, facadeType)).toBe(true);
-    expect(equivalentMethodContracts(checker, facadeType, brainType)).toBe(false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  // This is true because TypeScript treats method parameters bivariantly.
+  expect(checker.isTypeAssignableTo(facadeType, brainType)).toBe(true);
+  expect(checker.isTypeAssignableTo(brainType, facadeType)).toBe(true);
+  expect(equivalentMethodContracts(checker, facadeType, brainType)).toBe(false);
+  expect(existsSync(file)).toBe(false);
 });
 
 test('checker-path method comparison preserves rest and optional parameter contracts', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'export-surface-parameters-'));
-  const file = join(dir, 'parameters.ts');
-  writeFileSync(file, `
+  const file = join(import.meta.dir, `export-surface-parameters-${randomUUID()}.ts`);
+  const text = `
     export interface Contracts {
       rest(...values: string[]): void;
       array(values: string[]): void;
@@ -271,37 +312,35 @@ test('checker-path method comparison preserves rest and optional parameter contr
       required(value: string | undefined): void;
       optionalCopy(value?: string): void;
     }
-  `);
-  try {
-    const program = ts.createProgram([file], { strict: true, target: ts.ScriptTarget.ESNext });
-    const checker = program.getTypeChecker();
-    const source = program.getSourceFile(file)!;
-    const module = checker.getSymbolAtLocation(source)!;
-    const contracts = checker.getDeclaredTypeOfSymbol(checker.getExportsOfModule(module)[0]!);
-    // Signature internals are not part of TypeScript's public API contract.
-    const publicChecker = new Proxy(checker, {
-      get(target, property) {
-        if (property !== 'getSignaturesOfType') return Reflect.get(target, property);
-        return (type: ts.Type, kind: ts.SignatureKind) => target.getSignaturesOfType(type, kind).map(signature =>
-          new Proxy(signature, {
-            get(value, key) {
-              if (key === 'minArgumentCount' || key === 'hasRestParameter') {
-                throw new Error(`Non-public Signature field: ${String(key)}`);
-              }
-              return Reflect.get(value, key);
-            },
-          }));
-      },
-    });
-    const method = (name: string): ts.Type => {
-      const symbol = checker.getPropertyOfType(contracts, name)!;
-      return checker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration!);
-    };
-    expect(equivalentMethodContracts(publicChecker, method('optional'), method('optionalCopy'))).toBe(true);
-    expect(equivalentMethodContracts(publicChecker, method('optional'), method('required'))).toBe(false);
-    expect(equivalentMethodContracts(publicChecker, method('rest'), method('array'))).toBe(false);
-    expect(equivalentMethodContracts(publicChecker, method('array'), method('rest'))).toBe(false);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  `;
+  const options = { strict: true, target: ts.ScriptTarget.ESNext };
+  const program = ts.createProgram([file], options, compilerHostWithSourceOverrides(options, { [file]: text }));
+  const checker = program.getTypeChecker();
+  const source = program.getSourceFile(file)!;
+  const module = checker.getSymbolAtLocation(source)!;
+  const contracts = checker.getDeclaredTypeOfSymbol(checker.getExportsOfModule(module)[0]!);
+  // Signature internals are not part of TypeScript's public API contract.
+  const publicChecker = new Proxy(checker, {
+    get(target, property) {
+      if (property !== 'getSignaturesOfType') return Reflect.get(target, property);
+      return (type: ts.Type, kind: ts.SignatureKind) => target.getSignaturesOfType(type, kind).map(signature =>
+        new Proxy(signature, {
+          get(value, key) {
+            if (key === 'minArgumentCount' || key === 'hasRestParameter') {
+              throw new Error(`Non-public Signature field: ${String(key)}`);
+            }
+            return Reflect.get(value, key);
+          },
+        }));
+    },
+  });
+  const method = (name: string): ts.Type => {
+    const symbol = checker.getPropertyOfType(contracts, name)!;
+    return checker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration!);
+  };
+  expect(equivalentMethodContracts(publicChecker, method('optional'), method('optionalCopy'))).toBe(true);
+  expect(equivalentMethodContracts(publicChecker, method('optional'), method('required'))).toBe(false);
+  expect(equivalentMethodContracts(publicChecker, method('rest'), method('array'))).toBe(false);
+  expect(equivalentMethodContracts(publicChecker, method('array'), method('rest'))).toBe(false);
+  expect(existsSync(file)).toBe(false);
 });

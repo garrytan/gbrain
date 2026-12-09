@@ -10,15 +10,15 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**734 of 1027 members (71.5%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 728 served by the store. 292 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**739 of 1031 members (71.7%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 733 served by the store. 291 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
 | Capability | Served | Total | Reported |
 |---|---:|---:|---|
-| access_control | 48 | 56 | no |
+| access_control | 49 | 57 | no |
 | belief_ledger | 19 | 28 | no |
-| chunks | 9 | 15 | no |
+| chunks | 10 | 16 | no |
 | code_edges | 5 | 8 | no |
 | config | 10 | 10 | yes |
 | contradictions | 5 | 5 | yes |
@@ -28,17 +28,17 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | facts | 108 | 108 | yes |
 | files | 3 | 3 | yes |
 | graph | 7 | 7 | yes |
-| health | 6 | 7 | no |
+| health | 7 | 8 | no |
 | ingest_log | 3 | 3 | yes |
 | keyword_search | 7 | 7 | yes |
 | links | 17 | 22 | no |
 | managed_persistence | 34 | 35 | no |
-| minion_queue | 69 | 78 | no |
+| minion_queue | 70 | 79 | no |
 | ontology | 4 | 4 | yes |
 | page_body | 32 | 36 | no |
 | page_versions | 5 | 5 | yes |
 | pages | 90 | 211 | no |
-| persistence_journal | 93 | 156 | no |
+| persistence_journal | 94 | 156 | no |
 | raw_data | 2 | 2 | yes |
 | raw_sql | 0 | 50 | no |
 | salience | 4 | 4 | yes |
@@ -60,7 +60,7 @@ Capabilities with no member in the table, so never reported: `entity_identities`
 | Member or capability | Class | Served | What it blocks |
 |---|---|---|---|
 | `executeRaw` | raw_sql | no | remember (src/core/persistence/memory-mutations.ts source lookup), forget, and every raw-SQL caller; the engine never serves it by design (D18), so each caller needs a typed member |
-| `readLedgerSource` | persistence_journal | no | import on a fresh brain |
+| `readLedgerSource` | persistence_journal | yes | the source probe used by import on a fresh brain; its native binding now serves batch mode too, but this does not prove the enclosing import path succeeds |
 | `hasUnsealedPages` | chunks | no | the remote search and query gap check, which trusted CLI calls skip; where a remote call reaches it, the refusal is caught and read as false, so results can be silently incomplete |
 | `readManagedModeRows` | persistence_journal | yes | reading a brain's storage mode; every LongMemEval call in the counted v0.60.777.0 wave refused here |
 | capability `managed_persistence` | - | no | every write on a managed brain; gbrain init turns managed storage on, and the swap refuses a managed brain |

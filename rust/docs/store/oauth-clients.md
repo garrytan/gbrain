@@ -48,8 +48,10 @@ token ([access-tokens.md](access-tokens.md) "Member binding"): `readCredentialBi
 `readMayActFor('oauth_client', id)` read the client not deleted with this id; `readAccessCredentials({ memberId })`
 lists the live clients bound to the member after its tokens; `hasNonOwnerAccessHolder(owner)` (whoami's `shared`) counts a
 client not deleted bound to a member other than the owner. Every write goes through `put_client`, so the row is
-checked again. `readOAuthClientWriteGrant(clientId)` (`brain.readOauthClientWriteGrant`) returns the columns the write
-re-check reads and `deleted_at`, deleted or not, or null ([journal.md](journal.md)).
+checked again. The native `brain.readOauthClientWriteGrant(clientId)` returns the columns the write re-check needs and
+`deleted_at`, deleted or not, or null. The BrainEngine member `readOAuthClientWriteGrant` has no Rust adapter and
+refuses with `engine_capability_missing` (`persistence_journal`); the native primitive does not make that authorization
+re-check available through the engine ([journal.md](journal.md)).
 
 Defaults when a column is left out: `grant_types` `{client_credentials}` (an explicit null stays null), `federated_read`
 and `grant_repair_reasons` `{}`, `bound_max_concurrent` 1, `delegated_namespace` `prefixes`, `grant_revision` 0,
@@ -61,8 +63,9 @@ and `grant_repair_reasons` `{}`, `bound_max_concurrent` 1, `delegated_namespace`
 `readOauthClient` serves the by-client-id reads of `access.ts` (`access check --client`), `harness/client-setup.ts`,
 `agent-register.ts` (reissue), `minions/submission-authority.ts` (two reads), `shared-skills/policy.ts`,
 `access/requester-scope.ts`, `persistence/effect-facts.ts`, `persistence/authority.ts` (the takes-holders read),
-`persistence/page-visibility.ts` (`defaultSourceMemberWriter`, the client's `member_id`) and the Rust store member
-`readOAuthClientWriteGrant` (the grant `authorizeWrite` re-checks, [journal.md](journal.md)).
+`persistence/page-visibility.ts` (`defaultSourceMemberWriter`, the client's `member_id`). The separate grant re-check in
+`authorizeWrite` calls `readOAuthClientWriteGrant`, which still refuses on Rust; it does not fall back to
+`readOauthClient` ([journal.md](journal.md)).
 `listOauthClients` serves `listClientRows` (`commands/auth-client-rows.ts`, behind `gbrain auth clients`), which picks the
 columns it shows out of each row, and the duplicate-name check of `src/commands/agent-register.ts`, which filters the rows by
 `client_name` and `deleted_at`; a brain from before a column returns rows without it, so the old six-step projection

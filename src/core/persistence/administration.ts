@@ -162,12 +162,18 @@ function optionalPositiveInt(value: unknown, flag: string): number | undefined {
   return value;
 }
 
-export async function runPersistenceAdministration(engine: BrainEngine, operation: PersistenceAdminOperation,
-  params: Record<string, unknown>, config?: GBrainConfig, embeddingRetryPolicy: 'owner' | 'mounted_database' = 'owner'): Promise<Record<string, unknown>> {
+async function runReconciliationAdministration(engine: BrainEngine, operation: PersistenceAdminOperation, params: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
   if (operation === 'writer_reconcile_preview') return (await import('./reconcile.ts')).runReconcilePreview(engine, params);
   if (operation === 'writer_reconcile_apply') return (await import('./reconcile.ts')).runReconcileApply(engine, params);
   if (operation === 'writer_reconcile_audit') return (await import('./reconcile-audit.ts')).runReconcileAudit(engine, params);
   if (operation === 'writer_reconcile_backups') return (await import('./reconcile.ts')).runReconcileBackups(engine, params);
+  return undefined;
+}
+
+export async function runPersistenceAdministration(engine: BrainEngine, operation: PersistenceAdminOperation,
+  params: Record<string, unknown>, config?: GBrainConfig, embeddingRetryPolicy: 'owner' | 'mounted_database' = 'owner'): Promise<Record<string, unknown>> {
+  const reconciliation = await runReconciliationAdministration(engine, operation, params);
+  if (reconciliation !== undefined) return reconciliation;
   if (operation === 'company_brain_preview' || operation === 'company_brain_connect' || operation === 'company_brain_resume') {
     const writer = currentVerifiedLocalWriter();
     if (!writer || writer.remote || writer.principal.kind !== 'local_cli') throw trustedCliRequired('Company source administration requires an authenticated local CLI registration.');

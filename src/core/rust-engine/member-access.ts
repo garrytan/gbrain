@@ -18,6 +18,7 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
   'isFactPurged', 'listWriteGateReceiptsFor',
   'readDreamJobStatus',
   'lockDreamMapConfigRow',
@@ -196,7 +197,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readBeliefTombstones', 'readLegacyClaimFingerprints',
   'readLatestVersionId', 'listPurgeVersionBodies',
   'selectClaimableLaneHead',
-  'readWriteWatermarkRow', 'readSourceCheckoutRoot', 'readUnembeddedPageSummary',
+  'readSourceCheckoutRoot', 'readUnembeddedPageSummary',
   'hasClaimableWrite', 'selectClaimableWrite', 'listHostConsumerRows',
   'readAdmittedWriteRequests', 'readSyncAdmissionEffects',
   'computeFactFingerprints', 'listLivePageTitles',
@@ -260,6 +261,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'readWriteWatermarkRow', // opens a read-only transaction to keep source identity and journal on one snapshot.
+  'readLedgerSource', // batch changes transaction-local planner state and may open its snapshot transaction.
   'readSharedSkillCatalogIdentity',
   'ensureDreamMapConfigRow',
   'writeDreamMapConfigRow',

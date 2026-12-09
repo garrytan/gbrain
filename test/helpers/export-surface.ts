@@ -179,9 +179,31 @@ export interface CollapsedAlias {
   alias: string;
 }
 
-export function typeSurface(opts: { collapse?: readonly CollapsedAlias[]; preserveSpellingFrom?: Record<string, TypeSurfaceEntry[]> } = {}): Record<string, TypeSurfaceEntry[]> {
+/** A fresh checker-only source view: replacements and virtual files never touch the shared working tree. */
+export function compilerHostWithSourceOverrides(options: ts.CompilerOptions, sources: Readonly<Record<string, string>> = {}): ts.CompilerHost {
+  const overrides = new Map(Object.entries(sources).map(([file, text]) => [resolve(REPO, file), text]));
+  const host = ts.createCompilerHost(options, true);
+  const readFile = host.readFile.bind(host);
+  const fileExists = host.fileExists.bind(host);
+  const getSourceFile = host.getSourceFile.bind(host);
+  host.readFile = file => overrides.get(resolve(REPO, file)) ?? readFile(file);
+  host.fileExists = file => overrides.has(resolve(REPO, file)) || fileExists(file);
+  host.getSourceFile = (file, languageVersion, onError, shouldCreateNewSourceFile) => {
+    const text = overrides.get(resolve(REPO, file));
+    return text === undefined ? getSourceFile(file, languageVersion, onError, shouldCreateNewSourceFile)
+      : ts.createSourceFile(file, text, languageVersion, true);
+  };
+  return host;
+}
+
+export function typeSurface(opts: {
+  collapse?: readonly CollapsedAlias[];
+  preserveSpellingFrom?: Record<string, TypeSurfaceEntry[]>;
+  /** Absolute or repo-relative source paths, including files that exist only for this capture. */
+  sourceOverrides?: Readonly<Record<string, string>>;
+} = {}): Record<string, TypeSurfaceEntry[]> {
   const subpaths = exportSubpaths();
-  const program = ts.createProgram(subpaths.map((s) => s.file), {
+  const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ESNext,
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -192,7 +214,8 @@ export function typeSurface(opts: { collapse?: readonly CollapsedAlias[]; preser
     skipLibCheck: true,
     noEmit: true,
     types: ['bun-types'],
-  });
+  };
+  const program = ts.createProgram(subpaths.map((s) => s.file), options, compilerHostWithSourceOverrides(options, opts.sourceOverrides));
   const checker = program.getTypeChecker();
   const out: Record<string, TypeSurfaceEntry[]> = {};
   for (const { subpath, file } of subpaths) {
@@ -506,8 +529,18 @@ function canonicalObjectFields(text: string): string {
       else if (text[end] === '}' && --depth === 0) break;
     }
     if (end === text.length) return text;
-    const fields = splitTopLevel(text.slice(i + 1, end), ';').map(canonicalTypeText);
-    out += `{${fields.sort().join(';')}}`;
+    const body = text.slice(i + 1, end);
+    const fields = splitTopLevel(body, ';').map(canonicalTypeText);
+    // Call/construct/method overload order affects resolution. Only distinct,
+    // ordinary property declarations are proven safe to reorder.
+    const source = ts.createSourceFile('fields.ts', `type Fields = {${body}};`, ts.ScriptTarget.Latest, true);
+    const declaration = source.statements[0];
+    const members = declaration && ts.isTypeAliasDeclaration(declaration) && ts.isTypeLiteralNode(declaration.type) ? declaration.type.members : [];
+    const names = members.map(member => ts.isPropertySignature(member) && member.type &&
+      (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name) || ts.isNumericLiteral(member.name)) ? member.name.text : undefined);
+    const sortable = source.statements.length === 1 && members.length === fields.filter(field => field.trim()).length &&
+      names.every(name => name !== undefined) && new Set(names).size === names.length;
+    out += `{${(sortable ? fields.sort() : fields).join(';')}}`;
     i = end + 1;
   }
   return out;

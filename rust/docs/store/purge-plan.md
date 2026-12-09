@@ -126,7 +126,12 @@ and `test/engine-parity/fact-purge-probes.test.ts`.
 
 ## Not modeled
 
-Withdrawal discovery is the typed member `readWithdrawalDiscovery` (rust/docs/store/facts.md), so a purge plan completes
-on Rust, and its dry run reports every store the same as PGLite. The purge commit and its post-commit work still run
-through `executeRaw`. Pinned by `test/engine-parity/purge-plan.test.ts` and
-`test/engine-parity/purge-dry-run.test.ts`; the Postgres text is pinned by `test/purge-plan-sql-pin.test.ts`.
+Withdrawal discovery has the typed member `readWithdrawalDiscovery` ([facts.md](facts.md)), but that engine member
+still refuses on Rust with `engine_capability_missing` (`raw_sql`). `listStagingPartEdges`, `listDerivedRows` and
+`clearQueryCache` also refuse at their engine boundaries. The native reads and cleanup counts above therefore do not
+establish that an enclosing purge plan, dry run or commit completes, reports every store like PGLite, or physically
+erases retained data. Any remaining `executeRaw` call still refuses on Rust.
+
+`test/engine-parity/purge-plan-reads-direct.test.ts` covers selected planning reads and the staging-edge refusal;
+`test/engine-parity/page-purge-scrubs-direct.test.ts` covers source-scoped cleanup counts and the query-cache refusal.
+These are direct-member contracts, not proof of whole-operation success or erasure.

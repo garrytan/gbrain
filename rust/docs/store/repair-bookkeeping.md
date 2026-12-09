@@ -480,8 +480,9 @@ the owner-host gate refuses first: `claimWorktree` stops at `persistence/ownersh
 
 ### Applies moved to a later batch
 
-These B3 kinds preview on Rust in B3, with the same output as PGLite and Postgres; their apply stays
-a typed refusal until the batch that owns the writer serves it. No batch adds a second writer.
+The apply work for these B3 kinds stays assigned to the later writer batches below. Preview support must be checked
+separately: `segmented-tiling` reaches `listUntiledSegmentedPages`, which now refuses on Rust with
+`engine_capability_missing`, rather than reporting an empty scan or a PGLite-equivalent preview. No batch adds a second writer.
 
 - `segmented-tiling` (segmented-body publish) -> B6
 - `safe-chunks` (chunk reseal) -> B6

@@ -22,7 +22,9 @@ import { withSubmitterLabel } from './job-insight.ts';
 import { adoptSpendAuthorization, legacyDefaultClaimSetSql, legacyDefaultClaimParams, type SpendAuthorization } from './spend-authorization.ts';
 import { validateAttachment } from './attachments.ts';
 import {
+  DEFAULT_PRIVATE_QUEUE_LEASE_MS,
   DREAM_INLINE_PRIVATE_QUEUE_PREFIX,
+  deriveWedgeSignal as deriveWedgeSignalWithThreshold,
   isDreamInlinePrivateQueue,
   PRIVATE_QUEUE_RECONCILE_REASON_PREFIX,
   type PrivateQueueRecoveryResult,
@@ -31,7 +33,6 @@ import {
 export {
   DEFAULT_PRIVATE_QUEUE_LEASE_MS,
   DREAM_INLINE_PRIVATE_QUEUE_PREFIX,
-  deriveWedgeSignal,
   isDreamInlinePrivateQueue,
   PRIVATE_QUEUE_RECONCILE_REASON_PREFIX,
   type PrivateQueueRecoveryResult,
@@ -95,6 +96,16 @@ const DEFAULT_MAX_SPAWN_DEPTH = 5;
  * — restores the exact legacy reclaim predicate).
  */
 export const DEFAULT_STALL_RECLAIM_GRACE_MS = 15_000;
+
+export function deriveWedgeSignal(wedge: {
+  queue?: string;
+  active_healthy: number;
+  waiting: number;
+  minutes_since_completion: number | null;
+}, liveness: { workerAlive?: boolean } = {}): { wedged: boolean; no_worker: boolean; wedge_threshold_minutes: number; private_queue: boolean } {
+  const raw = parseInt(process.env.GBRAIN_WEDGED_QUEUE_WARN_MINUTES ?? '', 10);
+  return deriveWedgeSignalWithThreshold(wedge, liveness, Number.isFinite(raw) && raw > 0 ? raw : 15);
+}
 
 const _warnedGraceEnv = new Set<string>();
 

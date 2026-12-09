@@ -255,6 +255,7 @@ test/engine-parity/known-names.test.ts
 test/engine-parity/lane-claim-direct.test.ts
 test/engine-parity/large-page.test.ts
 test/engine-parity/ledger-reads.test.ts
+test/engine-parity/ledger-source-direct.test.ts
 test/engine-parity/lexical-reads-direct.test.ts
 test/engine-parity/lifecycle.test.ts
 test/engine-parity/link-evidence-direct.test.ts
@@ -650,6 +651,8 @@ test/learning-decide.test.ts
 test/learning-duplicates.test.ts
 test/learning-ledger.test.ts
 test/ledger-minutes-readback.test.ts
+test/legacy-page-view-digest.test.ts
+test/legacy-part5-refusal-secrets.test.ts
 test/link-context-world-rows-2957.test.ts
 test/link-cross-source.test.ts
 test/link-dates-per-row-gst2228.test.ts

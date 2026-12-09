@@ -27,7 +27,11 @@
  * string literals.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
+import type { BeliefEventInsertRow } from '../../src/core/engine-sql/belief-ledger.ts';
+import { COVERAGE_KEY } from '../../src/core/belief/keys.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
 import type { EngineConfig } from '../../src/core/types.ts';
@@ -249,8 +253,28 @@ export async function setPageOrigin(engine: BrainEngine, backend: ParityBackend,
  */
 export async function enableBeliefCoverage(engine: BrainEngine, backend: ParityBackend, sourceId: string): Promise<void> {
   switch (backend) {
-    case 'rust':
-      throw new Error('enableBeliefCoverage: the Rust store has no belief ledger; a case reaching this fixture on the Rust arm must stop on a typed refusal first');
+    case 'rust': {
+      // This fixture's caller creates an empty source: no page/subject baseline is needed. Insert the same start and
+      // completion states as the SQL enable path; observation still calls RustEngine.readLedgerSource, not the store.
+      const { brain } = (engine as unknown as RustEngine).openStore('readLedgerSource');
+      const source = await brain.readLedgerSource(sourceId);
+      if (!source) throw new Error(`source not found: ${sourceId}`);
+      expect(await engine.listPages({ sourceId, limit: 1 })).toEqual([]);
+      const run = randomUUID();
+      const mode = await brain.writerReleaseRows({ kind: 'brain_mode' });
+      const rows: BeliefEventInsertRow[] = ['coverage.started', 'coverage.complete'].map((event_type, ord) => ({
+        event_key: randomUUID().replaceAll('-', ''), source_id: sourceId, source_incarnation: source.incarnation,
+        page_lifetime: null, slug: '', subject_kind: 'coverage', subject_key: COVERAGE_KEY, event_type,
+        origin: 'live', trust_tier: 'unknown', writer_tier: null, tier_basis: 'unknown', visibility: 'world',
+        publication_id: randomUUID(), ord, source_time: null, valid_from: null, valid_until: null,
+        value: null, value_hash: null, prior_hash: null, state_hash: '',
+        cause: JSON.stringify({ op: event_type, run, ...(ord ? { certified: mode.enabled, pages: 0 } : {}) }),
+        claim_fp: null, purged: false, redacted_fields: null,
+      }));
+      expect(await brain.insertBeliefEvents(rows)).toBe(2);
+      await brain.markBeliefCommits(rows.map(row => row.publication_id));
+      return;
+    }
     case 'pglite':
     case 'postgres':
       await enableBeliefLedger(engine, sourceId);
