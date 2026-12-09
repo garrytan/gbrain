@@ -295,6 +295,10 @@ export async function handleSessionEventsRequest(opts: HandleSessionEventsOpts):
               wakeResolve = done;
               const timer = setTimeout(done, remainingStall);
             });
+            if (!isGrantActive(opts.store, opts.grant.grant_id, nowFn())) {
+              closeClean();
+              return false;
+            }
           }
           return false;
         };

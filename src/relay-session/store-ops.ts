@@ -870,6 +870,15 @@ export function startSessionHandoffInStore(
       store
         .prepareStatement("UPDATE relay_v2_sessions SET status = 'cancelled', stop_reason = 'forked_while_source_unverified', updated_at = ? WHERE session_id = ?")
         .run(nowIso, sess.session_id);
+      store
+        .prepareStatement("UPDATE relay_v2_approvals SET status = 'cancelled', delivery_status = 'invalidated', resolved_at = ? WHERE session_id = ? AND (status = 'pending' OR delivery_status = 'queued')")
+        .run(nowIso, sess.session_id);
+      store
+        .prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', updated_at = ? WHERE session_id = ? AND status = 'queued' AND kind NOT IN ('stop', 'handoff_abort')")
+        .run(nowIso, sess.session_id);
+      store
+        .prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE bound_session_id = ? AND revoked_at IS NULL')
+        .run(nowIso, sess.session_id);
       const terminalList = RELAY_V2_TERMINAL_SESSION_STATUSES.map(() => '?').join(', ');
       const activeCountRow = store
         .prepareStatement('SELECT COUNT(*) AS cnt FROM relay_v2_sessions WHERE grant_id = ? AND status NOT IN (' + terminalList + ')')
@@ -888,10 +897,13 @@ export function startSessionHandoffInStore(
       store
         .prepareStatement("INSERT OR IGNORE INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'stop', ?, ?, ?, ?, 'queued', ?, ?, ?)")
         .run('cmd_' + randomUUID().replace(/-/g, ''), sess.session_id, input.grant.principal_id, input.grant.grant_id, sess.lease_owner_target_id, fenceIdem, sha256Hex(fenceIdem), sess.lease_epoch, JSON.stringify({ mode: 'stop_session', reason: 'forked_while_source_unverified' }), nowIso, nowIso, new Date(nowMs + 86_400_000).toISOString());
+      const forkApprovalPolicy: RelayV2ApprovalPolicy =
+        effectiveTaint.length > 0 && sess.approval_policy === 'harness_default' ? 'ask_high_risk' : sess.approval_policy;
+      const forkRequireEnforced = sess.require_enforced_approvals || effectiveTaint.length > 0;
       const newSessionId = 'sess_' + randomUUID().replace(/-/g, '');
       store
         .prepareStatement("INSERT INTO relay_v2_sessions (session_id, owner_principal_id, grant_id, parent_session_id, forked_from_session_id, source_quiescence, title, harness_id, driver_id, lease_owner_target_id, lease_epoch, lease_expires_at, lane, status, approval_policy, require_enforced_approvals, auto_deny_tainted_high_risk, workspace_handle, workspace_meta_json, latest_plan_json, rolling_snapshot_json, last_seq, min_retained_seq, taint_flags_json, idempotency_key, request_hash, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'unverified_timeout', ?, ?, ?, ?, 1, ?, ?, 'starting', ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?)")
-        .run(newSessionId, sess.owner_principal_id, input.grant.grant_id, sess.parent_session_id, sess.session_id, sess.title, dstHarness, dstDriver, dst.target_id, new Date(nowMs + 30_000).toISOString(), sess.lane, sess.approval_policy, sess.require_enforced_approvals ? 1 : 0, sess.auto_deny_tainted_high_risk ? 1 : 0, sess.workspace_handle, JSON.stringify(sess.workspace_meta), sess.latest_plan !== null ? JSON.stringify(sess.latest_plan) : null, JSON.stringify(sess.rolling_snapshot), JSON.stringify(effectiveTaint), forkIdemKey, requestHash, nowIso, nowIso, new Date(nowMs + 7 * 86_400_000).toISOString());
+        .run(newSessionId, sess.owner_principal_id, input.grant.grant_id, sess.parent_session_id, sess.session_id, sess.title, dstHarness, dstDriver, dst.target_id, new Date(nowMs + 30_000).toISOString(), sess.lane, forkApprovalPolicy, forkRequireEnforced ? 1 : 0, sess.auto_deny_tainted_high_risk ? 1 : 0, sess.workspace_handle, JSON.stringify(sess.workspace_meta), sess.latest_plan !== null ? JSON.stringify(sess.latest_plan) : null, JSON.stringify(sess.rolling_snapshot), JSON.stringify(effectiveTaint), forkIdemKey, requestHash, nowIso, nowIso, new Date(nowMs + 7 * 86_400_000).toISOString());
       const forkedSession = store.getSession(newSessionId)!;
       const forkStartCmd = enqueueStartCommandInStore(store, {
         session: forkedSession,

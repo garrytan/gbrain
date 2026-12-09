@@ -501,10 +501,16 @@ function sanitizeToolOutput(store: RelayV2Store, data: Record<string, unknown>, 
 }
 
 function formatPendingApprovalWire(a: ReturnType<typeof getPendingApprovalRecords>[number]): Record<string, unknown> {
+  let canonicalAction: unknown = null;
+  try {
+    canonicalAction = JSON.parse(a.canonical_action_json);
+  } catch { // silent-read-ok: fallback to null if column is malformed
+  }
   return {
     approval_id: a.approval_id,
     native_request_id: a.native_request_id,
     action_kind: a.action_kind,
+    canonical_action: canonicalAction,
     canonical_action_sha256: a.canonical_action_sha256,
     risk_tier: a.risk_tier,
     display_title: a.display_title,
@@ -516,6 +522,23 @@ function formatPendingApprovalWire(a: ReturnType<typeof getPendingApprovalRecord
     created_at: a.created_at,
     expires_at: a.expires_at,
   };
+}
+
+const VALID_APPROVAL_POLICIES = new Set<string>(['harness_default', 'ask_high_risk', 'ask_all', 'read_only']);
+const VALID_STEER_MODES = new Set<string>(['auto', 'steer_now', 'queue', 'interrupt_and_steer']);
+const VALID_HANDOFF_STRATEGIES = new Set<string>(['auto', 'git_ref', 'patch_bundle', 'transcript_only']);
+
+function claimQueuedStartCommand(store: RelayV2Store, commandId: string, nowIso: string): boolean {
+  const res = store
+    .prepareStatement("UPDATE relay_v2_commands SET status = 'leased', updated_at = ? WHERE command_id = ? AND status = 'queued'")
+    .run(nowIso, commandId);
+  return res.changes === 1;
+}
+
+function releaseLeasedStartCommand(store: RelayV2Store, commandId: string, nowIso: string): void {
+  store
+    .prepareStatement("UPDATE relay_v2_commands SET status = 'queued', updated_at = ? WHERE command_id = ? AND status = 'leased'")
+    .run(nowIso, commandId);
 }
 
 function handleCapabilities(opts: ExecuteRelayV2ToolOpts): RelayV2ToolCallResult {
@@ -595,6 +618,16 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
     parentTaint = [...parent.taint_flags];
   }
 
+  if (args.approval_policy !== undefined && (typeof args.approval_policy !== 'string' || !VALID_APPROVAL_POLICIES.has(args.approval_policy))) {
+    return errResult(400, 'invalid_params', 'approval_policy must be one of harness_default, ask_high_risk, ask_all, read_only');
+  }
+  if (args.require_enforced_approvals !== undefined && typeof args.require_enforced_approvals !== 'boolean') {
+    return errResult(400, 'invalid_params', 'require_enforced_approvals must be a boolean');
+  }
+  if (args.auto_deny_tainted_high_risk !== undefined && typeof args.auto_deny_tainted_high_risk !== 'boolean') {
+    return errResult(400, 'invalid_params', 'auto_deny_tainted_high_risk must be a boolean');
+  }
+
   const effectiveTaint = Array.from(new Set([...grant.taint_flags, ...parentTaint]));
   let approvalPolicy: RelayV2ApprovalPolicy =
     typeof args.approval_policy === 'string' ? (args.approval_policy as RelayV2ApprovalPolicy) : 'harness_default';
@@ -640,6 +673,8 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
     .get(grant.principal_id, idempotencyKey) as Record<string, unknown> | null;
   if (existingRow) {
     const existingSess = mapSessionRow(existingRow);
+    const replayAuth = authorizeSessionAccess(store, grant, existingSess.session_id, 'control', nowMs);
+    if (!replayAuth.ok) return replayAuth.result;
     if (existingSess.request_hash !== requestHash) {
       throw relayIdempotencyConflictError(idempotencyKey);
     }
@@ -649,9 +684,12 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
         .prepareStatement('SELECT command_id, status FROM relay_v2_commands WHERE session_id = ? AND idempotency_key = ?')
         .get(existingSess.session_id, 'start:' + idempotencyKey) as { command_id: string; status: string } | null;
       const bridge = opts.driverBridges?.get(existingSess.lease_owner_target_id);
-      if (cmdRow && cmdRow.status === 'queued' && bridge) {
+      if (cmdRow && cmdRow.status === 'queued' && bridge && claimQueuedStartCommand(store, cmdRow.command_id, nowIso)) {
         let retryToken: string | undefined;
         if (mcpProfile) {
+          store
+            .prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE bound_session_id = ? AND revoked_at IS NULL')
+            .run(nowIso, existingSess.session_id);
           const minted = mintBoundSessionObserverGrant(store, {
             session_id: existingSess.session_id,
             owner_principal_id: grant.principal_id,
@@ -662,10 +700,15 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
           retryGrantId = minted.grant.grant_id;
           retryToken = minted.token;
         }
-        await bridge.onSessionStarted(existingSess, cmdRow.command_id, cleanPrompt, idempotencyKey, {
-          mcp_passthrough_profile: mcpProfile,
-          injected_relay_grant_token: retryToken,
-        });
+        try {
+          await bridge.onSessionStarted(existingSess, cmdRow.command_id, cleanPrompt, idempotencyKey, {
+            mcp_passthrough_profile: mcpProfile,
+            injected_relay_grant_token: retryToken,
+          });
+        } catch (err) {
+          releaseLeasedStartCommand(store, cmdRow.command_id, new Date().toISOString());
+          throw err;
+        }
         opts.pubsub?.notifySession(existingSess.session_id);
       }
     }
@@ -703,7 +746,10 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
     const eligible = online.filter((t) => {
       const tOk = grant.role === 'admin' || grant.allowed_targets.includes('*') || grant.allowed_targets.includes(t.target_id);
       const hOk = t.harnesses.some((h) => extractAdvertisedCapabilityId(h, ['harness_id', 'id', 'name']) === harness);
-      return tOk && hOk;
+      const dOk =
+        !requestedDriverId ||
+        t.drivers.some((d) => extractAdvertisedCapabilityId(d, ['driver_id', 'id']) === requestedDriverId);
+      return tOk && hOk && dOk;
     });
     target = requireEnforced
       ? eligible.find((t) => t.can_enforce_approvals && t.isolation_level === 'os_isolated' && t.trust_tier !== 'owner_only') ?? eligible[0]
@@ -780,11 +826,16 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
 
   if (!created.idempotent_replay) {
     const bridge = opts.driverBridges?.get(target.target_id);
-    if (bridge) {
-      await bridge.onSessionStarted(created.session, startCmd.command_id, cleanPrompt, idempotencyKey, {
-        mcp_passthrough_profile: mcpProfile,
-        injected_relay_grant_token: injectedToken,
-      });
+    if (bridge && claimQueuedStartCommand(store, startCmd.command_id, nowIso)) {
+      try {
+        await bridge.onSessionStarted(created.session, startCmd.command_id, cleanPrompt, idempotencyKey, {
+          mcp_passthrough_profile: mcpProfile,
+          injected_relay_grant_token: injectedToken,
+        });
+      } catch (err) {
+        releaseLeasedStartCommand(store, startCmd.command_id, new Date().toISOString());
+        throw err;
+      }
     }
   }
   opts.pubsub?.notifySession(created.session.session_id);
@@ -953,23 +1004,30 @@ async function handleSessionTail(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2T
     }
   }
 
+  const tailSanOpts = store.getSanitizeOptsForSession(page.sess.session_id);
   let safeSnapshot: unknown = undefined;
   if (page.raw.truncated && page.raw.snapshot) {
-    const snapSan = relayV2Sanitize(page.raw.snapshot, store.getSanitizeOptsForSession(page.sess.session_id));
+    const snapSan = relayV2Sanitize(page.raw.snapshot, tailSanOpts);
     safeSnapshot = snapSan.ok ? snapSan.value : { as_of_seq: page.raw.snapshot_seq, redacted: true };
   }
-  return sanitizeToolOutput(store, {
-    session_id: page.sess.session_id,
-    effective_status: page.effectiveStatus,
-    lease_epoch: page.sess.lease_epoch,
-    events: page.events,
-    next_after_seq: page.raw.next_after_seq,
-    ...(page.raw.truncated ? { snapshot_seq: page.raw.snapshot_seq, snapshot: safeSnapshot } : {}),
-    min_retained_seq: page.raw.min_retained_seq,
-    truncated: page.raw.truncated,
-    has_more: page.hasMore,
-    pending_approvals: page.pending.map(formatPendingApprovalWire),
-  }, page.sess.session_id);
+  // Events are already individually sanitized by projectEventsForTail; sanitize envelope metadata separately so 200-event pages never trip MAX_WALK_NODES.
+  const metaSan = sanitizeToolOutput(
+    store,
+    {
+      session_id: page.sess.session_id,
+      effective_status: page.effectiveStatus,
+      lease_epoch: page.sess.lease_epoch,
+      next_after_seq: page.raw.next_after_seq,
+      ...(page.raw.truncated ? { snapshot_seq: page.raw.snapshot_seq, snapshot: safeSnapshot } : {}),
+      min_retained_seq: page.raw.min_retained_seq,
+      truncated: page.raw.truncated,
+      has_more: page.hasMore,
+      pending_approvals: page.pending.map(formatPendingApprovalWire),
+    },
+    page.sess.session_id,
+  );
+  if (!metaSan.ok) return metaSan;
+  return { ok: true, httpStatus: 200, data: { ...(metaSan.data ?? {}), events: page.events } };
 }
 
 async function handleSessionSteer(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2ToolCallResult> {
@@ -983,6 +1041,12 @@ async function handleSessionSteer(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
   const text = typeof args.text === 'string' ? args.text : '';
   const idempotencyKey = typeof args.idempotency_key === 'string' ? args.idempotency_key : '';
   if (!text || !idempotencyKey) return errResult(400, 'invalid_params', 'session_steer requires text and idempotency_key');
+  if (args.mode !== undefined && args.mode !== null && (typeof args.mode !== 'string' || !VALID_STEER_MODES.has(args.mode))) {
+    return errResult(400, 'invalid_params', 'session_steer mode must be auto, steer_now, queue, or interrupt_and_steer');
+  }
+  if (args.expected_epoch !== undefined && args.expected_epoch !== null && (typeof args.expected_epoch !== 'number' || !Number.isInteger(args.expected_epoch))) {
+    return errResult(400, 'invalid_params', 'expected_epoch must be an integer');
+  }
   const mode = typeof args.mode === 'string' ? (args.mode as 'auto' | 'steer_now' | 'queue' | 'interrupt_and_steer') : 'auto';
 
   const res = steerSessionInStore(store, {
@@ -1100,6 +1164,9 @@ async function handleSessionStop(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2T
     }
     mode = args.mode;
   }
+  if (args.expected_epoch !== undefined && args.expected_epoch !== null && (typeof args.expected_epoch !== 'number' || !Number.isInteger(args.expected_epoch))) {
+    return errResult(400, 'invalid_params', 'expected_epoch must be an integer');
+  }
 
   const stopped = stopSessionInStore(store, {
     session_id: sess.session_id,
@@ -1160,6 +1227,9 @@ async function handleSessionHandoff(opts: ExecuteRelayV2ToolOpts): Promise<Relay
   const idempotencyKey = typeof args.idempotency_key === 'string' ? args.idempotency_key : '';
   if (!dstTargetId || !Number.isInteger(expectedEpoch) || !idempotencyKey) {
     return errResult(400, 'invalid_params', 'session_handoff requires destination_target_id, expected_epoch, and idempotency_key');
+  }
+  if (args.strategy !== undefined && args.strategy !== null && (typeof args.strategy !== 'string' || !VALID_HANDOFF_STRATEGIES.has(args.strategy))) {
+    return errResult(400, 'invalid_params', 'session_handoff strategy must be auto, git_ref, patch_bundle, or transcript_only');
   }
   const started = startSessionHandoffInStore(store, {
     session_id: sess.session_id,

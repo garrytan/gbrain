@@ -220,6 +220,11 @@ async function runServe(args: string[]): Promise<void> {
     return;
   }
   if (effectiveSurface === 'both') {
+    if (hasFlag(args, '--behind-serve') || hasFlag(args, '--funnel')) {
+      throw new Error(
+        'gbrain relay serve --surface both cannot be combined with --behind-serve or --funnel (Relay v1 does not permit proxied internet exposure; run --surface v2 separately for proxied listeners)',
+      );
+    }
     const explicitHost = readFlagValue(args, '--host');
     if (!explicitHost) {
       throw new Error(

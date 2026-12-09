@@ -15,6 +15,7 @@ import type { DriverStartRequest, SessionDriverAdapter } from '../src/relay-sess
 import { issueRelayV2Grant } from '../src/relay-session/grants.ts';
 import { startRelayV2Server, type RelayV2ServerHandle } from '../src/relay-session/mcp-server.ts';
 import { RelayV2PubSub } from '../src/relay-session/operations.ts';
+import { runRelayCommand } from '../src/commands/relay.ts';
 import { openRelayV2Store, type RelayV2Store } from '../src/relay-session/store.ts';
 import {
   canonicalizeJcs,
@@ -479,5 +480,314 @@ describe('Agent Relay v2 Pass 1 review hardening regressions', () => {
     expect(() => assertSafeRelayV2CoreUrl('https://relay.example.com:8720')).not.toThrow();
     expect(() => assertSafeRelayV2CoreUrl('http://127.0.0.1:8720')).not.toThrow();
     expect(() => assertSafeRelayV2CoreUrl('http://100.64.0.12:8720')).not.toThrow();
+  });
+
+  test('Pass 2 surgical hardening: --surface both exposure guard, replay authz, concurrent start CAS, runtime enum checks, canonical_action, 200-event tail, tainted unverified fork, driver_id routing', async () => {
+    // 1. --surface both rejects --behind-serve and --funnel before binding
+    await expect(
+      runRelayCommand(['serve', '--surface', 'both', '--host', '127.0.0.1', '--behind-serve']),
+    ).rejects.toThrow(/cannot be combined with --behind-serve or --funnel/i);
+    await expect(
+      runRelayCommand(['serve', '--surface', 'both', '--host', '127.0.0.1', '--funnel']),
+    ).rejects.toThrow(/cannot be combined with --behind-serve or --funnel/i);
+
+    const dir = makeTempDir('relay-v2-p2-');
+    const store = makeStore(dir);
+    const pubsub = new RelayV2PubSub();
+
+    let slowStartCalls = 0;
+    let releaseSlowStart!: () => void;
+    const slowStartGate = new Promise<void>((resolve) => {
+      releaseSlowStart = resolve;
+    });
+
+    const slowInner = new MockDriver({ driver_id: 'mock_slow', harness_id: 'mock' });
+    const slowDriver: SessionDriverAdapter = {
+      driver_id: slowInner.driver_id,
+      harness_id: slowInner.harness_id,
+      probe: () => slowInner.probe(),
+      startSession: async (req, sink) => {
+        slowStartCalls += 1;
+        await slowStartGate;
+        return await slowInner.startSession(req, sink);
+      },
+      resumeSession: (req, sink) => slowInner.resumeSession(req, sink),
+      reconcileSession: (n, k) => slowInner.reconcileSession(n, k),
+      steer: (h, r) => slowInner.steer(h, r),
+      resolveApproval: (h, r) => slowInner.resolveApproval(h, r),
+      interruptTurn: (h) => slowInner.interruptTurn(h),
+      quiesceAndStop: (h, o) => slowInner.quiesceAndStop(h, o),
+      exportCheckpoint: (h) => slowInner.exportCheckpoint(h),
+      close: () => slowInner.close(),
+    };
+
+    const bridgeAlpha = await createLocalDriverBridge({
+      store,
+      driver: slowDriver,
+      target_id: 'target-alpha',
+      harnesses: ['mock'],
+      notifySession: (sid) => pubsub.notifySession(sid),
+    });
+    const bridgeBeta = await createLocalDriverBridge({
+      store,
+      driver: new MockDriver({ driver_id: 'mock_cli', harness_id: 'mock' }),
+      target_id: 'target-beta',
+      harnesses: ['mock'],
+      notifySession: (sid) => pubsub.notifySession(sid),
+    });
+    cleanups.push(() => bridgeAlpha.close());
+    cleanups.push(() => bridgeBeta.close());
+
+    const srv = startSrv(store, {
+      pubsub,
+      driverBridges: new Map([
+        ['target-alpha', bridgeAlpha],
+        ['target-beta', bridgeBeta],
+      ]),
+    });
+    const baseUrl = srv.mcpUrl.replace(/\/relay\/v2\/mcp$/, '');
+
+    const admin = issueRelayV2Grant(store, {
+      principal_id: 'operator-p2',
+      role: 'admin',
+      require_route: 'loopback',
+    });
+    const betaOnlyGrant = issueRelayV2Grant(store, {
+      principal_id: 'operator-p2',
+      role: 'controller',
+      scopes: ['session:read', 'session:control'],
+      allowed_targets: ['target-beta'],
+      allowed_harnesses: ['mock'],
+      require_route: 'loopback',
+    });
+    const taintedGrant = issueRelayV2Grant(store, {
+      principal_id: 'operator-p2',
+      role: 'controller',
+      scopes: ['session:read', 'session:control'],
+      allowed_targets: ['target-beta'],
+      allowed_harnesses: ['mock'],
+      taint_flags: ['external_prompt'],
+      require_route: 'loopback',
+    });
+
+    const adminCfg = { coreUrl: baseUrl, token: admin.token! };
+    const betaCfg = { coreUrl: baseUrl, token: betaOnlyGrant.token! };
+    const taintedCfg = { coreUrl: baseUrl, token: taintedGrant.token! };
+
+    // 2. Auto-routing honors explicit driver_id filter
+    const routed = await callRelayV2McpTool(adminCfg, 'session_start', {
+      harness: 'mock',
+      driver_id: 'mock_cli',
+      prompt: 'route-by-driver',
+      idempotency_key: 'rk-drv',
+    });
+    expect(routed.ok).toBe(true);
+    expect(routed.structuredContent!.target_id).toBe('target-beta');
+    const betaSessId = String(routed.structuredContent!.session_id);
+
+    // 3. Concurrent session_start replay CAS prevents double bridge.onSessionStarted while in flight
+    const pStart1 = callRelayV2McpTool(adminCfg, 'session_start', {
+      target_id: 'target-alpha',
+      harness: 'mock',
+      driver_id: 'mock_slow',
+      prompt: 'slow-start',
+      idempotency_key: 'rk-cas',
+    });
+    for (let i = 0; i < 40 && slowStartCalls === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(slowStartCalls).toBe(1);
+    const pStart2 = callRelayV2McpTool(adminCfg, 'session_start', {
+      target_id: 'target-alpha',
+      harness: 'mock',
+      driver_id: 'mock_slow',
+      prompt: 'slow-start',
+      idempotency_key: 'rk-cas',
+    });
+    const resStart2 = await pStart2;
+    expect(resStart2.ok).toBe(true);
+    expect(resStart2.structuredContent!.idempotent_replay).toBe(true);
+    expect(slowStartCalls).toBe(1);
+    releaseSlowStart();
+    const resStart1 = await pStart1;
+    expect(resStart1.ok).toBe(true);
+    expect(slowStartCalls).toBe(1);
+
+    // 4. Replay authorization refuses narrower grant targeting a different target_id
+    const narrowReplay = await callRelayV2McpTool(betaCfg, 'session_start', {
+      target_id: 'target-alpha',
+      harness: 'mock',
+      driver_id: 'mock_slow',
+      prompt: 'slow-start',
+      idempotency_key: 'rk-cas',
+    });
+    expect(narrowReplay.ok).toBe(false);
+    expect(narrowReplay.structuredContent?.code).toBe('target_not_allowed');
+
+    // 5. Runtime enum/type validation on approval_policy, mode, strategy, expected_epoch
+    const badPolicy = await callRelayV2McpTool(adminCfg, 'session_start', {
+      target_id: 'target-beta',
+      harness: 'mock',
+      prompt: 'bad-pol',
+      approval_policy: 'not_a_policy',
+      idempotency_key: 'rk-bpol',
+    });
+    expect(badPolicy.ok).toBe(false);
+    expect(badPolicy.structuredContent?.code).toBe('invalid_params');
+
+    const badBool = await callRelayV2McpTool(adminCfg, 'session_start', {
+      target_id: 'target-beta',
+      harness: 'mock',
+      prompt: 'bad-bool',
+      require_enforced_approvals: 'yes',
+      idempotency_key: 'rk-bbool',
+    });
+    expect(badBool.ok).toBe(false);
+    expect(badBool.structuredContent?.code).toBe('invalid_params');
+
+    const badSteerMode = await callRelayV2McpTool(adminCfg, 'session_steer', {
+      session_id: betaSessId,
+      message: 'hi',
+      mode: 'bogus_mode',
+      idempotency_key: 'rk-bsm',
+    });
+    expect(badSteerMode.ok).toBe(false);
+    expect(badSteerMode.structuredContent?.code).toBe('invalid_params');
+
+    const badEpoch = await callRelayV2McpTool(adminCfg, 'session_stop', {
+      session_id: betaSessId,
+      expected_epoch: '1',
+      idempotency_key: 'rk-bep',
+    });
+    expect(badEpoch.ok).toBe(false);
+    expect(badEpoch.structuredContent?.code).toBe('invalid_params');
+
+    const badStrategy = await callRelayV2McpTool(adminCfg, 'session_handoff', {
+      session_id: betaSessId,
+      destination_target_id: 'target-beta',
+      strategy: 'teleport',
+      expected_epoch: 1,
+      idempotency_key: 'rk-bstrat',
+    });
+    expect(badStrategy.ok).toBe(false);
+    expect(badStrategy.structuredContent?.code).toBe('invalid_params');
+
+    // 6. Pending approvals include parsed canonical_action matching canonical_action_sha256
+    const actionObj = { argv: ['rm', '-rf', '/tmp/demo'], cwd_rel: '.', env_keys: [] };
+    createSessionApproval(store, {
+      session_id: betaSessId,
+      lease_epoch: 1,
+      worker_incarnation_id: 'inc_p2',
+      native_request_id: 'nat-p2-1',
+      action_kind: 'command',
+      action: actionObj,
+      display_title: 'Run demo cleanup',
+      display_summary: 'rm -rf /tmp/demo',
+    });
+    const stWithAppr = await callRelayV2McpTool(adminCfg, 'session_status', { session_id: betaSessId });
+    expect(stWithAppr.ok).toBe(true);
+    const pendingList = stWithAppr.structuredContent!.pending_approvals as Array<Record<string, unknown>>;
+    expect(pendingList.length).toBe(1);
+    const wireCanonical = pendingList[0]!.canonical_action as Record<string, unknown>;
+    expect(wireCanonical.action).toEqual(actionObj);
+    expect(sha256Hex(canonicalizeJcs(wireCanonical))).toBe(String(pendingList[0]!.canonical_action_sha256));
+
+    // 7. session_tail with 200 events succeeds without tripping MAX_WALK_NODES
+    const batchTs = new Date().toISOString();
+    const batchEvents = Array.from({ length: 200 }, (_, i) => ({
+      event_id: `evt-big-${i}`,
+      ts: batchTs,
+      kind: 'message.delta' as const,
+      payload_json: JSON.stringify({
+        idx: i,
+        meta: { step: i, tags: ['a', 'b', 'c', 'd'], detail: { k1: 'v1', k2: 'v2', k3: 'v3', k4: 'v4' } },
+        text: `chunk-${i}`,
+      }),
+    }));
+    store.appendEvents(betaSessId, 1, batchEvents);
+    const bigTail = await callRelayV2McpTool(adminCfg, 'session_tail', {
+      session_id: betaSessId,
+      after_seq: 0,
+      limit: 200,
+    });
+    expect(bigTail.ok).toBe(true);
+    expect((bigTail.structuredContent!.events as unknown[]).length).toBe(200);
+
+    // 8. Unverified fork under tainted grant preserves taint floor AND cleans up source approvals, queued commands, and bound grants
+    const srcStart = await callRelayV2McpTool(adminCfg, 'session_start', {
+      target_id: 'target-beta',
+      harness: 'mock',
+      prompt: 'fork-taint-src',
+      approval_policy: 'harness_default',
+      mcp_passthrough_profile: 'observer',
+      idempotency_key: 'rk-fts',
+    });
+    expect(srcStart.ok).toBe(true);
+    const srcId = String(srcStart.structuredContent!.session_id);
+    const srcBoundGrantId = String(srcStart.structuredContent!.bound_session_grant_id);
+    const srcAppr = createSessionApproval(store, {
+      session_id: srcId,
+      lease_epoch: 1,
+      worker_incarnation_id: 'inc_p2',
+      native_request_id: 'nat-fork-src',
+      action_kind: 'command',
+      action: { argv: ['echo', 'hi'], cwd_rel: '.', env_keys: [] },
+      display_title: 'Echo hi',
+      display_summary: 'echo hi',
+    });
+    const nowIso = new Date().toISOString();
+    const expIso = new Date(Date.now() + 60_000).toISOString();
+    store
+      .prepareStatement(
+        "INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, 'target-beta', 'steer', 'rk-qbf', ?, 1, ?, 'queued', ?, ?, ?)",
+      )
+      .run('cmd_qbf_1', srcId, 'operator-p2', admin.grant.grant_id, sha256Hex('rk-qbf'), JSON.stringify({ message: 'queued-before-fork' }), nowIso, nowIso, expIso);
+    store
+      .prepareStatement("UPDATE relay_v2_sessions SET status = 'reconciling', lease_expires_at = ? WHERE session_id = ?")
+      .run(new Date(Date.now() - 60_000).toISOString(), srcId);
+
+    // Unenforced target-beta is refused under tainted grant first, then accepted once marked os_isolated + enforced
+    const refusedTaintedFork = await callRelayV2McpTool(taintedCfg, 'session_handoff', {
+      session_id: srcId,
+      destination_target_id: 'target-beta',
+      strategy: 'transcript_only',
+      allow_unverified_fork: true,
+      expected_epoch: 1,
+      idempotency_key: 'rk-tfork-refused',
+    });
+    expect(refusedTaintedFork.ok).toBe(false);
+    expect(refusedTaintedFork.structuredContent?.code).toBe('relay_target_cannot_enforce_approvals');
+
+    store
+      .prepareStatement("UPDATE relay_v2_targets SET can_enforce_approvals = 1, isolation_level = 'os_isolated', trust_tier = 'sandboxed' WHERE target_id = 'target-beta'")
+      .run();
+
+    const taintedFork = await callRelayV2McpTool(taintedCfg, 'session_handoff', {
+      session_id: srcId,
+      destination_target_id: 'target-beta',
+      strategy: 'transcript_only',
+      allow_unverified_fork: true,
+      expected_epoch: 1,
+      idempotency_key: 'rk-tfork',
+    });
+    expect(taintedFork.ok).toBe(true);
+    const forkedSessId = String((taintedFork.structuredContent!.forked_session as { session_id: string }).session_id);
+    const forkedRow = store.getSession(forkedSessId)!;
+    expect(forkedRow.taint_flags).toContain('external_prompt');
+    expect(forkedRow.approval_policy).toBe('ask_high_risk');
+    expect(forkedRow.require_enforced_approvals).toBe(true);
+
+    // Source cleanup verified: approval cancelled/invalidated, queued steer command cancelled, bound grant revoked
+    const srcApprAfter = getApprovalById(store, srcAppr.approval.approval_id)!;
+    expect(srcApprAfter.status).toBe('cancelled');
+    expect(srcApprAfter.delivery_status).toBe('invalidated');
+    const srcSteerCmd = store
+      .prepareStatement("SELECT status FROM relay_v2_commands WHERE session_id = ? AND idempotency_key = 'rk-qbf'")
+      .get(srcId) as { status: string } | null;
+    expect(srcSteerCmd?.status).toBe('cancelled');
+    const srcBoundGrant = store
+      .prepareStatement('SELECT revoked_at FROM relay_v2_grants WHERE grant_id = ?')
+      .get(srcBoundGrantId) as { revoked_at: string | null } | null;
+    expect(srcBoundGrant?.revoked_at).not.toBeNull();
   });
 });
