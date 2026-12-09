@@ -517,7 +517,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     deleteExpiredOauthCredentials(nowEpochSeconds: number) { return accessCredentials.deleteExpiredOauthCredentials(this, nowEpochSeconds); }
     readOauthCodeChallenge(codeHash: string, clientId: string, nowEpochSeconds: number) { return accessCredentials.readOauthCodeChallenge(this, codeHash, clientId, nowEpochSeconds); }
     readAccessTokenReceiptGrant(tokenId: string, opts?: { lock?: boolean }) { return accessGrantsImpl.readAccessTokenReceiptGrant(unscopedExecutor(this.engineSql, 'access grants: a receipt token grant read ran unscoped through executeRaw'), tokenId, opts); }
-    insertRetrievalEvents(events: RetrievalEventInsert[]) { return retrievalFeedbackImpl.insertRetrievalEvents(this, events); }
+    insertRetrievalEvents(events: RetrievalEventInsert[]) { return this._pageTransaction ? retrievalFeedbackImpl.insertRetrievalEvents(this, events) : this.transaction(tx => tx.insertRetrievalEvents(events)); }
     readRetrievalEvent(id: string) { return retrievalFeedbackImpl.readRetrievalEvent(this, id); }
     applyRetrievalRatings(args: RetrievalRatingBatch) { return retrievalFeedbackImpl.applyRetrievalRatings(this, args); }
     recordSearchTelemetry(bucket: SearchTelemetryBucket) { return telemetryImpl.recordSearchTelemetry(this.engineSql, bucket); }
@@ -598,8 +598,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     openWakeWatch(watch: jobsWake.WakeWatchInsert) { return jobsWake.openWakeWatch(this, watch); }
     hasWakeTermsAcceptance(principalKey: string, termsVersion: string) { return jobsWake.hasWakeTermsAcceptance(this, principalKey, termsVersion); }
     recordWakeTermsAcceptance(principalKey: string, termsVersion: string) { return jobsWake.recordWakeTermsAcceptance(this, principalKey, termsVersion); }
-    forgetWakeMember(memberId: string) { return jobsWake.forgetWakeMember(this, memberId); }
-    forgetWakeCredential(kind: jobsWake.WakeCredentialKind, id: string) { return jobsWake.forgetWakeCredential(this, kind, id); }
+    forgetWakeMember(memberId: string) { return this._pageTransaction ? jobsWake.forgetWakeMember(this, memberId) : this.transaction(tx => tx.forgetWakeMember(memberId)); }
+    forgetWakeCredential(kind: jobsWake.WakeCredentialKind, id: string) { return this._pageTransaction ? jobsWake.forgetWakeCredential(this, kind, id) : this.transaction(tx => tx.forgetWakeCredential(kind, id)); }
     countPendingWakeForgets() { return jobsWake.countPendingWakeForgets(this); }
     readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }) { return accessGrantsImpl.readOAuthClientReceiptGrant(unscopedExecutor(this.engineSql, 'access grants: a receipt client grant read ran unscoped through executeRaw'), clientId, opts); }
     readAccessTokenMemberGrant(tokenId: string, opts?: { lock?: boolean }) { return accessGrantsImpl.readAccessTokenMemberGrant(unscopedExecutor(this.engineSql, 'access grants: a member token grant read ran unscoped through executeRaw'), tokenId, opts); }
@@ -755,7 +755,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     listSegmentChunkRows(pageId: number, occurrenceId: number) { return segmentedWritesImpl.listSegmentChunkRows(this, pageId, occurrenceId); }
     restorePageUpdatedAt(pageId: number, updatedUs: string) { return segmentedWritesImpl.restorePageUpdatedAt(this, pageId, updatedUs); }
     restorePageDeletedAt(pageId: number, deletedAt: string) { return segmentedWritesImpl.restorePageDeletedAt(this, pageId, deletedAt); }
-    splitManifestGeneration(pageId: number, generation: number, stagingId: string) { return segmentedWritesImpl.splitManifestGeneration(this, pageId, generation, stagingId); }
+    splitManifestGeneration(pageId: number, generation: number, stagingId: string) { return this._pageTransaction ? segmentedWritesImpl.splitManifestGeneration(this, pageId, generation, stagingId) : this.transaction(tx => tx.splitManifestGeneration(pageId, generation, stagingId)); }
     setSegmentedVersionHash(pageId: number, generation: number, contentHash: string, bodyBytes: number) { return segmentedWritesImpl.setSegmentedVersionHash(this, pageId, generation, contentHash, bodyBytes); }
     setMaterializingRevision(revision: string) { return segmentedWritesImpl.setMaterializingRevision(this, revision); }
     installSegmentedVectors(pageId: number, column: ResolvedColumn, model: string | null, vectors: readonly segmentedWritesImpl.SegmentedVectorInstall[]) { return segmentedWritesImpl.installSegmentedVectors(this, pageId, column, model, vectors); }

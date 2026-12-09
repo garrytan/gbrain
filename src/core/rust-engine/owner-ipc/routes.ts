@@ -30,7 +30,8 @@ import {
 export type OwnerIpcRoute = 'local' | 'forward' | 'refuse';
 
 const LOCAL: ReadonlySet<string> = new Set(['kind', 'capabilities', 'connect', 'disconnect', 'reconnect', 'registerBeforeDisconnect']);
-const REFUSE: ReadonlySet<string> = new Set(['transaction', 'transactionDirect', 'withReservedConnection', 'holdSchemaMigrationLock', 'keywordBoundedRead']);
+const REFUSE: ReadonlySet<string> = new Set(['transaction', 'transactionDirect', 'withReservedConnection', 'holdSchemaMigrationLock', 'keywordBoundedRead',
+  'writerReleaseStore', 'groupPublishStore', 'persistenceUpkeepStore', 'topologyStore', 'gitDurabilityStore']);
 
 export const OWNER_IPC_ROUTES: Readonly<Record<RustEngineMember, OwnerIpcRoute>> = Object.fromEntries(
   Object.keys(RUST_ENGINE_MEMBERS).map(member => [member, LOCAL.has(member) ? 'local' : REFUSE.has(member) ? 'refuse' : 'forward']),
@@ -55,7 +56,7 @@ export const OWNER_IPC_CALLBACK_KEYS: ReadonlySet<string> = new Set([
  */
 export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent',
-  'countBrainLivePages', 'countKeywordPages', 'countOnboardSignal', 'countPagesBy', 'countStaleChunks', 'countStaleFrontmatterKeyPages',
+  'countKeywordPages', 'countOnboardSignal', 'countPagesBy', 'countStaleChunks', 'countStaleFrontmatterKeyPages',
   'countStalePagesForExtraction', 'countStaleTakes', 'countUnconsolidatedFacts', 'discoverOntologyDimensions',
   'findAnomalies', 'findByTitleFuzzy', 'findCandidateDuplicates', 'findDuplicatePage', 'findDuplicatePages',
   'findOntologyConflicts', 'findOrphanPages', 'findPages', 'findTrajectory', 'generatedPagesIn',
@@ -75,11 +76,10 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'listKnownNames', 'listLinkSources', 'listPages', 'listPrefixSampledPages', 'listRestrictedIdentityMembers', 'listSourceLocalPaths',
   'listStaleChunks', 'listStaleFrontmatterKeyPages', 'listStalePagesForExtraction', 'listStaleTakes',
   'listSupersessions', 'listTakes', 'livePageIdsAt', 'loadContradictionsTrend', 'pageCollapseFacts',
-  'pagesLinkingTo', 'readCycleLocks', 'readEmbeddingStateCounts', 'readLedgerSource', 'readLocalWriterRow',
+  'pagesLinkingTo', 'readCycleLocks', 'readEmbeddingStateCounts', 'readLocalWriterRow',
   'readManagedModeRows', 'readManifest', 'readPageSnapshot', 'readPageSnapshotsBatch',
   'readPageTwinCandidates', 'readPageTwinMeta', 'readPersistenceBrainId',
   'readSegmentDerivations', 'readSegmentTexts', 'readTransactionSettings', 'relationalChainHop', 'relationalFanout',
-  'readSegmentRegions',
   'readLiveAccessTokenScope',
   'resolveAliases', 'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths',
   'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles',
