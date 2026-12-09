@@ -10,6 +10,7 @@ test/engine-parity/alias-fanout-reads.test.ts	7	0
 test/engine-parity/attest-rights.test.ts	1	0
 test/engine-parity/attested-actor-link.test.ts	1	0
 test/engine-parity/backlinks-hidden-target.test.ts	3	0
+test/engine-parity/belief-ledger.test.ts	13	1
 test/engine-parity/brief-reads.test.ts	6	0
 test/engine-parity/budget-ledger-writes.test.ts	2	0
 test/engine-parity/chronicle-backfill.test.ts	2	0
@@ -20,7 +21,6 @@ test/engine-parity/chunk-reads.test.ts	14	0
 test/engine-parity/chunk-safe-fence.test.ts	3	0
 test/engine-parity/chunk-vector-overflow.test.ts	1	0
 test/engine-parity/chunks.test.ts	16	0
-test/engine-parity/belief-ledger.test.ts	13	1
 test/engine-parity/cli-reads-export.test.ts	17	1
 test/engine-parity/cli-reads-ops.test.ts	24	0
 test/engine-parity/code-eval-salience.test.ts	13	0
@@ -202,6 +202,7 @@ test/engine-parity/resolve-reads.test.ts	7	0
 test/engine-parity/restriction-flag-reads.test.ts	3	0
 test/engine-parity/schema-detect.test.ts	4	0
 test/engine-parity/search-deep-query.test.ts	1	0
+test/engine-parity/search-feedback-and-date-headers.test.ts	1	1
 test/engine-parity/search-privacy-retention.test.ts	5	0
 test/engine-parity/search-privacy.test.ts	25	0
 test/engine-parity/search-private-fence.test.ts	5	0
@@ -243,8 +244,8 @@ test/engine-parity/topology-named-stop.test.ts	2	0
 test/engine-parity/traversal-cache.test.ts	4	0
 test/engine-parity/trust-fence.test.ts	4	3
 test/engine-parity/trust-floor-refusal.test.ts	1	0
-test/engine-parity/trust-tier-reads.test.ts	0	1
 test/engine-parity/trust-raise-refusal.test.ts	1	0
+test/engine-parity/trust-tier-reads.test.ts	0	1
 test/engine-parity/unrestricted-caller-reads.test.ts	2	0
 test/engine-parity/unrestricted-fact-list-reads.test.ts	2	0
 test/engine-parity/unrestricted-member-page-reads.test.ts	1	0
