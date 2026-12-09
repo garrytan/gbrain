@@ -42,6 +42,10 @@ const READS: Array<[string, string[]]> = [
   ['whois', ['whois', 'alice', '--json']],
   ['entity', ['entity', 'people/alice-example', '--json']],
   ['waiting', ['waiting', '--json', '--as-of', '2026-01-01T00:00:00.000Z']],
+  ['stats', ['stats', '--json']],
+  ['stats --by source,type', ['stats', '--by', 'source,type', '--json']],
+  ['conflicts', ['conflicts', 'people/alice-example', '--json']],
+  ['entity-timeline', ['entity-timeline', 'people/alice-example', '--json']],
   ['query --explain-target', ['query', 'zzzz', '--explain-target', 'people/alice-example', '--json']],
 ];
 /** Human output that reads the serve's retrieval meta: the empty-result cause after "No results.". */
@@ -49,6 +53,8 @@ const TEXT_READS: Array<[string, string[]]> = [
   ['search (no results)', ['search', 'zzzz']],
   ['find (outside-guest page)', ['find', 'notes/guestnote-zz']],
   ['list (outside-guest page)', ['list', '--source', 'guests']],
+  ['stats (text)', ['stats']],
+  ['stats --by type (text)', ['stats', '--by', 'type']],
 ];
 const GUEST_LINE = '[outside guest · unattributed · ';
 const cold = new Map<string, string>();
