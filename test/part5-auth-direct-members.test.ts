@@ -69,9 +69,11 @@ describe('direct auth members retain their compound-write contracts', () => {
     const sourceId = 'part5-finish-restamp';
     await policySource(sourceId);
     await engine.putPage('notes/page', { type: 'note', title: 'Page', compiled_truth: '', timeline: '', frontmatter: {} }, { sourceId });
+    await engine.insertAccessPolicyRevision({ source_id: sourceId, revision: 1, rules: [], digest: 'part5-finish-restamp', change_kind: 'unchanged', origin: 'fixture', operation_id: null, proposed_by: null, approved_by: null, approved: false });
     await engine.applyAccessRuleChanges(sourceId, policyChanges('notes', 'notes/', ['notes/']));
     const [beforePage] = await engine.executeRaw<{ folder_rule_ids: string[] | null }>('SELECT folder_rule_ids FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, 'notes/page']);
     const beforeCoverage = await coverage(sourceId);
+    const [beforeRevision] = await engine.executeRaw<{ unapplied: boolean }>('SELECT applied_at IS NULL AS unapplied FROM access_policy_revisions WHERE source_id = $1 AND revision = 1', [sourceId]);
 
     const executeRaw = engine.executeRaw;
     let interrupted = false;
@@ -89,8 +91,10 @@ describe('direct auth members retain their compound-write contracts', () => {
     }
 
     const [afterPage] = await engine.executeRaw<{ folder_rule_ids: string[] | null }>('SELECT folder_rule_ids FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, 'notes/page']);
+    const [afterRevision] = await engine.executeRaw<{ unapplied: boolean }>('SELECT applied_at IS NULL AS unapplied FROM access_policy_revisions WHERE source_id = $1 AND revision = 1', [sourceId]);
     expect(afterPage).toEqual(beforePage);
     expect(await coverage(sourceId)).toEqual(beforeCoverage);
+    expect(afterRevision).toEqual(beforeRevision);
   });
 
   test('issueOauthTokens rolls back a prior token when a later token conflicts', async () => {
