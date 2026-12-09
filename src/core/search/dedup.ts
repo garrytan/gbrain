@@ -54,23 +54,13 @@ function pageKey(r: SearchResult): string {
  * than MAX_PER_PAGE (otherwise the region rule changes nothing). A failed
  * read, a cancelled one included, leaves every page under the inline rule.
  */
-export async function segmentRegions(engine: Pick<BrainEngine, 'readSegmentRegions' | 'readLivePageIdBySlug'>, results: readonly SearchResult[]): Promise<Map<number, number>> {
+export async function segmentRegions(engine: Pick<BrainEngine, 'readSegmentRegions'>, results: readonly SearchResult[]): Promise<Map<number, number>> {
   const counts = new Map<string, number>();
   for (const r of results) counts.set(pageKey(r), (counts.get(pageKey(r)) ?? 0) + 1);
-  const candidates = results.filter(r => counts.get(pageKey(r))! > MAX_PER_PAGE && r.chunk_id > 0);
-  if (candidates.length === 0) return new Map();
+  const hits = results.filter(r => counts.get(pageKey(r))! > MAX_PER_PAGE && r.chunk_id > 0)
+    .map(r => ({ page_id: r.page_id, chunk_id: r.chunk_id }));
+  if (hits.length === 0) return new Map();
   try {
-    const pages = new Map<string, number | null>();
-    const hits = [];
-    for (const hit of candidates) {
-      let pageId = hit.page_id;
-      if (!Number.isSafeInteger(pageId)) {
-        const key = pageKey(hit);
-        if (!pages.has(key)) pages.set(key, await engine.readLivePageIdBySlug(hit.slug, hit.source_id ?? 'default'));
-        pageId = pages.get(key) ?? 0;
-      }
-      if (pageId > 0) hits.push({ page_id: pageId, chunk_id: hit.chunk_id });
-    }
     const rows = await engine.readSegmentRegions(hits);
     return new Map(rows.map(row => [Number(row.chunk_id), Number(row.byte_start)]));
   } catch {

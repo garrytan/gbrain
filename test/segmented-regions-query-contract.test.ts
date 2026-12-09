@@ -1,25 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { readSegmentRegions } from '../src/core/engine-sql/segmented-regions.ts';
-import { segmentRegions } from '../src/core/search/dedup.ts';
-import type { SearchResult } from '../src/core/types.ts';
-
-test('segment regions resolve a missing page id once per scoped page', async () => {
-  const lookedUp: Array<[string, string]> = [];
-  const engine = {
-    readLivePageIdBySlug: async (slug: string, source: string) => {
-      lookedUp.push([slug, source]);
-      return 7;
-    },
-    readSegmentRegions: async (hits: readonly { page_id: number; chunk_id: number }[]) => {
-      expect(hits).toEqual([1, 2, 3].map(chunk_id => ({ page_id: 7, chunk_id })));
-      return hits.map(hit => ({ chunk_id: hit.chunk_id, byte_start: hit.chunk_id * 100 }));
-    },
-  };
-  const hits = [1, 2, 3].map(chunk_id => ({ slug: 'notes/shared', source_id: 'other', chunk_id }) as SearchResult);
-  expect([...await segmentRegions(engine, hits)]).toEqual([[1, 100], [2, 200], [3, 300]]);
-  expect(lookedUp).toEqual([['notes/shared', 'other']]);
-});
 
 test('segment regions skip the manifest query when this PostgreSQL role cannot read it', async () => {
   const statements: string[] = [];

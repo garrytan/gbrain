@@ -59,7 +59,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/checkpoint-validation.ts", "5cf97ed6142438012408f45319c1b1f32bf000b47d282dbc2e12372a3f5cc083"],
 
-  ["store-members/chunk-queries.ts", "dca226860f152421faf62acd13e5160474e3e7f576019926516a2ab13730d3c6"],
+  ["store-members/chunk-queries.ts", "e11ee9ac62db1ab3ef0e8af9fbd33f61c769264a3842917f9f0976bf2702c295"],
 
   ["store-members/chunks.ts", "6c3f11ae1dd080b04a2a7024f253df61217d59d73e857a956fd64826ab739f85"],
 

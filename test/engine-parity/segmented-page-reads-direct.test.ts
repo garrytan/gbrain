@@ -14,8 +14,17 @@ parityTest('segment region offsets serve only live segmented chunks', { methods:
  const chunks = await engine.getChunks('notes/segment-regions');
  const rows = await engine.readSegmentRegions(chunks.map(chunk => ({ page_id: pageId, chunk_id: Number(chunk.id) })));
  expect(rows).toEqual(chunks.map((chunk, index) => ({ chunk_id: Number(chunk.id), byte_start: index === 0 ? 0 : texts[0]!.body.byteLength })));
- expect(await engine.readSegmentRegions([{ page_id: pageId, chunk_id: 999999 }, { page_id: otherPageId, chunk_id: Number(chunks[0]!.id) }])).toEqual([]);
+ expect(await engine.readSegmentRegions([{ page_id: pageId, chunk_id: 999999 }])).toEqual([]);
  return rows;
+});
+for (const metadata of ['zero', 'missing', 'mismatched'] as const) parityTest(`segment region offsets ignore ${metadata} hit page metadata`, { methods: ['readSegmentRegions'] }, async engine => {
+ const { pageId } = await publishSegmentedPage(engine, 'notes/region-owner', [segmentText('A stored occurrence.\n')], { chunkTexts: true });
+ await engine.sealSegmentedPage(pageId, { timelineLead: '' });
+ const [chunk] = await engine.getChunks('notes/region-owner');
+ const hit = { chunk_id: Number(chunk!.id), ...(metadata === 'missing' ? {} : { page_id: metadata === 'zero' ? 0 : pageId + 999999 }) };
+ const rows = await engine.readSegmentRegions([hit]);
+ expect(rows).toEqual([{ chunk_id: Number(chunk!.id), byte_start: 0 }]);
+ return rows.map(row => ({ byte_start: row.byte_start }));
 });
 parityTest('segmented projections retain deleted timestamps and populated occurrence rows', {
  methods: ['readSegmentedRechunkPage', 'readSegmentedRewritePage', 'readSegmentedLivePage', 'hasLiveSegmentedPage',
