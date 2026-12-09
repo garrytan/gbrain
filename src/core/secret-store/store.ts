@@ -16,6 +16,7 @@ import { opError } from '../ops/contract.ts';
 import { pageHoldsSql } from './marker-sql.ts';
 import { readSegmentedBody } from '../page-body/ingest.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { currentKey, keyById, keyIdOf, macKeyOf, SECRET_STORE_KEY_ENV, storeHost, keyringDir } from './keyring.ts';
 
 export type OccurrenceOrigin = 'repair' | 'publish_rebuild' | 'transcript' | 'archive' | 'capture';
@@ -47,6 +48,8 @@ function keyMissing(keyId: string) {
 
 /** Seals one value (or returns the entry that already holds it) and returns its id. */
 export async function seal(engine: BrainEngine, input: { sourceId: string; rule: string; value: string }): Promise<SealResult> {
+  requireLegacyPart5Sql(engine, 'findSecretEntryByMac');
+  requireLegacyPart5Sql(engine, 'insertSecretEntry');
   if (!input.value) throw opError('invalid_params', 'An empty value cannot be sealed.', 'Pass the span the scanner matched.');
   const key = currentKey({ create: true })!;
   const mac = macOf(key.key, input.value);
@@ -71,6 +74,9 @@ export async function seal(engine: BrainEngine, input: { sourceId: string; rule:
  * there (an earlier drain); `duplicate`: the store holds this value under another id, so this one cannot take a row.
  */
 export async function sealWithId(engine: BrainEngine, input: { id: string; sourceId: string; rule: string; value: string }): Promise<{ kind: 'inserted' | 'exists' } | { kind: 'duplicate'; existing: string }> {
+  requireLegacyPart5Sql(engine, 'secretEntryExists');
+  requireLegacyPart5Sql(engine, 'findSecretEntryByMac');
+  requireLegacyPart5Sql(engine, 'insertSecretEntry');
   if (!ENTRY_ID.test(input.id) || !input.value) throw opError('invalid_params', 'A spooled entry needs an ss_ id and a value.', 'Leave the spool file as it is.');
   const key = currentKey({ create: true })!;
   const mac = macOf(key.key, input.value);
@@ -95,12 +101,14 @@ export interface OccurrenceInput {
 }
 
 export async function recordOccurrence(engine: BrainEngine, o: OccurrenceInput): Promise<void> {
+  requireLegacyPart5Sql(engine, 'insertSecretOccurrence');
   await engine.executeRaw(`INSERT INTO secret_store_occurrence (entry_id,source_id,page_id,slug,field,origin,commit_sha,path,line,pre_field_sha256,created_by)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
   [o.entryId, o.sourceId, o.pageId ?? null, o.slug ?? null, o.field, o.origin, o.commit ?? null, o.path ?? null, o.line ?? null, o.preFieldSha256 ?? null, o.createdBy ?? '']);
 }
 
 export async function entryRow(engine: BrainEngine, id: string): Promise<EntryRow> {
+  requireLegacyPart5Sql(engine, 'readSecretEntry');
   if (!ENTRY_ID.test(id)) throw opError('invalid_params', `${JSON.stringify(id)} is not a secret store id (ss_ followed by 12 hex).`, 'Copy the id (ss_ then 12 hex) from the end of the marker in the page, or from gbrain secrets list.');
   const [row] = await engine.executeRaw<EntryRow>('SELECT id,source_id,rule,ciphertext,nonce,tag,key_id,key_host,value_mac,status,created_at::text AS created_at FROM secret_store WHERE id=$1', [id]);
   if (!row) throw opError('not_found', `No secret store entry ${id}.`, 'gbrain secrets list shows the entries this brain holds.');
@@ -127,6 +135,7 @@ export function openEntry(row: EntryRow): string {
 export interface Occurrence { page_id: number | null; source_id: string; slug: string | null; field: string; origin: OccurrenceOrigin; commit_sha: string | null; path: string | null; line: number | null; created_at: string }
 
 export async function occurrencesOf(engine: BrainEngine, id: string): Promise<Occurrence[]> {
+  requireLegacyPart5Sql(engine, 'listSecretOccurrences');
   return engine.executeRaw<Occurrence>(`SELECT page_id,source_id,slug,field,origin,commit_sha,path,line,created_at::text AS created_at
     FROM secret_store_occurrence WHERE entry_id=$1 ORDER BY id`, [id]);
 }
@@ -156,6 +165,7 @@ export interface EntrySummary { id: string; source_id: string; rule: string; sta
 
 /** Entries and where they occur, never a value. */
 export async function listEntries(engine: BrainEngine, filter: { sourceId?: string; slug?: string; limit?: number }): Promise<EntrySummary[]> {
+  requireLegacyPart5Sql(engine, 'listSecretEntrySummaries');
   const rows = await engine.executeRaw<Omit<EntrySummary, 'readable' | 'slugs' | 'occurrences'> & { occurrences: number | string; slugs: string[] | null }>(
     `SELECT s.id,s.source_id,s.rule,s.status,s.key_id,s.key_host,s.created_at::text AS created_at,
        (SELECT count(*) FROM secret_store_occurrence o WHERE o.entry_id=s.id) AS occurrences,
@@ -178,6 +188,7 @@ export async function countsByRule(engine: BrainEngine, sourceId?: string): Prom
 
 /** Whether a value is one the owner restored in this source (status allowed): redactors leave it alone. One read for many values. */
 export async function allowedMatcher(engine: BrainEngine, sourceId: string): Promise<(value: string) => boolean> {
+  requireLegacyPart5Sql(engine, 'listAllowedSecretMacs');
   const rows = await engine.executeRaw<{ key_id: string; value_mac: string }>("SELECT key_id,value_mac FROM secret_store WHERE source_id=$1 AND status='allowed'", [sourceId]);
   return value => rows.some(row => { const key = keyById(row.key_id); return key !== null && macOf(key, value) === row.value_mac; });
 }
@@ -233,6 +244,9 @@ export async function storeSnapshot(engine: BrainEngine): Promise<{ entries: Bac
  * cascade trusts page_id); entries of a source this brain no longer has are skipped.
  */
 export async function insertBackupRows(engine: BrainEngine, entries: BackupEntryRow[], occurrences: BackupOccurrenceRow[]): Promise<{ entries: number; occurrences: number; skipped_no_page: number }> {
+  requireLegacyPart5Sql(engine, 'insertBackupSecretEntry');
+  requireLegacyPart5Sql(engine, 'readBackupEntryHold');
+  requireLegacyPart5Sql(engine, 'insertBackupSecretOccurrence');
   let written = 0, occ = 0, skippedNoPage = 0;
   const onPage = (o: BackupOccurrenceRow) => o.commit_sha === null && o.slug !== null;
   const byEntry = new Map<string, BackupOccurrenceRow[]>();
@@ -276,6 +290,7 @@ export async function insertBackupRows(engine: BrainEngine, entries: BackupEntry
  * and for a page whose body is stored in segments, its segments read in order (a marker split across two is found).
  */
 async function holdingSlugs(tx: BrainEngine, sourceId: string, slugs: string[], id: string): Promise<Map<string, number>> {
+  requireLegacyPart5Sql(tx, 'listSecretHoldingPages');
   const out = new Map<string, number>();
   if (!slugs.length) return out;
   const rows = await tx.executeRaw<{ id: number | string; slug: string; segmented: boolean; holds: boolean }>(
@@ -304,6 +319,7 @@ async function holdingSlugs(tx: BrainEngine, sourceId: string, slugs: string[], 
  * moveSlugBindings moved occurrence slugs), and the original belongs to that page.
  */
 export async function purgeSecretsForSlugs(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: readonly string[], onPages: readonly string[] = []): Promise<{ occurrences: number; entries: number }> {
+  requireLegacyPart5Sql(engine, 'deleteUnreferencedSecretEntry');
   const gone = await engine.executeRaw<{ entry_id: string }>(
     `DELETE FROM secret_store_occurrence o WHERE o.source_id=$1 AND o.commit_sha IS NULL AND (o.id::text = ANY($3::text[]) OR (o.slug = ANY($2::text[])
       AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = o.page_id AND NOT (p.source_id = $1 AND p.slug = ANY($2::text[]))))) RETURNING o.entry_id`, [sourceId, [...slugs], [...onPages]]);

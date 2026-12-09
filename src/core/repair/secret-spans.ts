@@ -55,6 +55,7 @@ import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { contentHash } from '../utils.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
 import { redactFields, residualMatches, resolveSecretRules, spanCounts, type FieldRedaction, type SecretRuleSet } from '../secret-spans.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { allowedMatcher, markerOf, recordOccurrence, seal } from '../secret-store/store.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
 
@@ -129,6 +130,7 @@ const PAGE_SQL = `SELECT p.id,p.source_id,p.slug,p.title,p.type,p.page_kind,p.fr
 
 /** Every stored text of one live page, in a stable order, or why the page is not redacted here. */
 async function readFields(engine: BrainEngine, sourceId: string, slug: string): Promise<Read | Refusal> {
+  requireLegacyPart5Sql(engine, 'readPageRedactionRow');
   const [page] = await engine.executeRaw<PageRow>(PAGE_SQL, [sourceId, slug]);
   if (!page) return 'page_not_found';
   if (page.page_kind !== 'markdown') return 'page_kind_unsupported';
@@ -179,6 +181,7 @@ function planPage(read: Read, rules: SecretRuleSet, allowed: (value: string) => 
  * is checked against every row of the pages its rows belong to, because the event-page rows sit on other pages.
  */
 async function planRefusal(engine: BrainEngine, planned: Planned): Promise<PlanRefusal | null> {
+  requireLegacyPart5Sql(engine, 'listTimelineDedupRows');
   if (planned.results.some(result => !result.proven)) return 'proof_failed';
   const changed = changedOf(planned);
   if (changed.some(result => /^facts\/\d+\/value$/.test(result.key))) return 'fact_value_unsupported';
@@ -230,6 +233,11 @@ const audit = createAuditWriter<{ ts: string } & Json>({ featureName: 'secret-sp
 
 /** Rewrites one page's changed fields in the caller's transaction; `unsealed`: a segmented body whose projection is built after commit. */
 async function writePage(tx: BrainEngine, planned: Planned): Promise<{ unsealed: boolean }> {
+  requireLegacyPart5Sql(tx, 'readRawDataValue');
+  requireLegacyPart5Sql(tx, 'listChunkTextsForRedaction');
+  requireLegacyPart5Sql(tx, 'deleteChunksByIds');
+  requireLegacyPart5Sql(tx, 'setRedactedPageFields');
+  requireLegacyPart5Sql(tx, 'setRedactedRowText');
   const { page, text } = planned.read;
   const fieldOf = (index: number) => planned.read.fields[index]!;
   const next = new Map(planned.results.map(result => [result.key, result.next]));
@@ -305,6 +313,8 @@ async function writePage(tx: BrainEngine, planned: Planned): Promise<{ unsealed:
  * Runs in the caller's transaction after the plan was rechecked; the proof already ran on the planned spans.
  */
 async function bindToStore(tx: BrainEngine, planned: Planned, createdBy: string, origin: 'repair' | 'publish_rebuild' = 'repair'): Promise<{ entries: Map<string, { id: string; rule: string }>; versions: number; segmented_versions: number }> {
+  requireLegacyPart5Sql(tx, 'listVersionBodiesForRedaction');
+  requireLegacyPart5Sql(tx, 'setRetainedVersionBody');
   const { page } = planned.read;
   const entries = new Map<string, { id: string; rule: string }>();
   for (const [index, result] of planned.results.entries()) {
@@ -510,6 +520,7 @@ export const secretSpansRepair: RepairHandler = {
           continue;
         }
         if (!changedOf(plan).length) { residuals.clean!++; continue; }
+        requireLegacyPart5Sql(engine, 'countPageVersionRows');
         const [versions] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM page_versions WHERE page_id=$1', [read.page.id]);
         const page = summaryOf(plan, Number(versions?.n ?? 0));
         planned.push(page);
