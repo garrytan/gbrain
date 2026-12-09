@@ -185,6 +185,7 @@ export async function getTimelineForDate(exec: LegacyUnscopedRead, date: string,
         AND ${trustedSql(rederiveHiddenSql('timeline_entries', 'te'))}
         AND (te.event_page_id IS NULL OR ep.deleted_at IS NULL)
         ${chronicleSourceCond(opts)}
+        ${opts?.hideSourceMentions ? trustedSql(`AND ${sourceMentionVisibleSql(opts.hideSourceMentions)}`) : sqlFragment``}
       ORDER BY COALESCE(ep.effective_date, ${UTC_DAY_START}) ASC, te.id ASC
       LIMIT ${limit}`)).rows;
     return rows as unknown as ChronicleTimelineRow[];
@@ -208,13 +209,14 @@ export async function getSince(exec: LegacyUnscopedRead, date: string, opts?: Ch
         AND (te.event_page_id IS NULL OR ep.deleted_at IS NULL)
         ${kindCond}
         ${chronicleSourceCond(opts)}
+        ${opts?.hideSourceMentions ? trustedSql(`AND ${sourceMentionVisibleSql(opts.hideSourceMentions)}`) : sqlFragment``}
       ORDER BY COALESCE(ep.effective_date, ${UTC_DAY_START}) ASC, te.id ASC
       LIMIT ${limit}`)).rows;
     return rows as unknown as ChronicleTimelineRow[];
   }
 
 
-export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: PageReadScope & { date?: string; limit?: number }): Promise<ChronicleTimelineRow[]> {
+export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: ChronicleTimelineOpts & { date?: string }): Promise<ChronicleTimelineRow[]> {
     const limit = opts?.limit ?? 50;
     const target = opts?.date ? sqlFragment`${opts.date}::date` : UTC_TODAY;
     const rows = (await exec.run(sqlFragment`
@@ -232,6 +234,7 @@ export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: PageReadScop
         AND te.date < ${target}
         AND (te.event_page_id IS NULL OR ep.deleted_at IS NULL)
         ${chronicleSourceCond(opts)}
+        ${opts?.hideSourceMentions ? trustedSql(`AND ${sourceMentionVisibleSql(opts.hideSourceMentions)}`) : sqlFragment``}
       ORDER BY te.date DESC, te.id ASC
       LIMIT ${limit}`)).rows;
     return rows as unknown as ChronicleTimelineRow[];

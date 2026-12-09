@@ -22,6 +22,7 @@ import type {
   TimelineRowDeletion,
 } from '../../engine-sql/timeline-reads.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { callerPolicy } from './caller-page-policy.ts';
 import { storePagePolicy } from './private-provenance.ts';
 
 // The chronicle reads never read these PageReadScope keys on PGLite either (a remote caller's readPolicyOpts sends
@@ -29,11 +30,15 @@ import { storePagePolicy } from './private-provenance.ts';
 // depth page and the event page of each row.
 const UNREAD_SCOPE = ['requireSafeChunks', 'minTrust', 'suppressFlagged', 'takesHoldersAllowList'] as const;
 // getTimelineForDate ignores `kind` and getSince ignores `week` on PGLite; the store ignores them the same way.
-const CHRONICLE = ['week', 'kind', 'limit', 'sourceId', 'sourceIds', 'excludePrivate'] as const;
+const CHRONICLE = ['week', 'kind', 'limit', 'sourceId', 'sourceIds', 'excludePrivate', 'hideSourceMentions'] as const;
 
 /** The options with `excludePrivate` replaced by the page policy the store applies, or null for none. */
 function withPolicy(member: string, options: Record<string, unknown>): Record<string, unknown> {
-  return { ...options, excludePrivate: storePagePolicy(member, options.excludePrivate, { callerReaders: true }) ?? null };
+  return {
+    ...options,
+    ...(options.hideSourceMentions ? { hideSourceMentions: callerPolicy(member, options.hideSourceMentions as 'read' | 'access') } : {}),
+    excludePrivate: storePagePolicy(member, options.excludePrivate, { callerReaders: true }) ?? null,
+  };
 }
 
 export const getTimelineForDate: StoreMember<[date: string, opts?: ChronicleTimelineOpts], ChronicleTimelineRow[]> = (brain, date, opts) => {
@@ -46,9 +51,9 @@ export const getSince: StoreMember<[date: string, opts?: ChronicleTimelineOpts],
   return storeCall({ member: 'getSince' }, () => brain.getSince(date, options));
 };
 
-export const getOnThisDay: StoreMember<[opts?: PageReadScope & { date?: string; limit?: number }], ChronicleTimelineRow[]> = (brain, opts) => {
+export const getOnThisDay: StoreMember<[opts?: ChronicleTimelineOpts & { date?: string }], ChronicleTimelineRow[]> = (brain, opts) => {
   const options = withPolicy('getOnThisDay',
-    takeOptions('getOnThisDay', opts, ['date', 'limit', 'sourceId', 'sourceIds', 'excludePrivate'], UNREAD_SCOPE));
+    takeOptions('getOnThisDay', opts, ['date', 'limit', 'sourceId', 'sourceIds', 'excludePrivate', 'hideSourceMentions'], UNREAD_SCOPE));
   return storeCall({ member: 'getOnThisDay' }, () => brain.getOnThisDay(options));
 };
 

@@ -1,0 +1,1 @@
+Chronicle day, week, since, and prior-year reads now apply source-page visibility before the backend row limit. Hidden source mentions no longer displace visible entries. Local reads keep their existing visibility behavior.

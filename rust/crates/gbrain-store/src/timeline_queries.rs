@@ -222,6 +222,7 @@ pub struct ChronicleOptions {
     pub source_ids: Option<Vec<String>>,
     /// `excludePrivate`: the page policy (`facts/privacy.rs` `page_hidden`); null reads every row.
     pub exclude_private: Option<PrivacyPolicy>,
+    pub hide_source_mentions: Option<PrivacyPolicy>,
 }
 
 /// The options of `getOnThisDay`.
@@ -234,6 +235,7 @@ pub struct OnThisDayOptions {
     pub source_ids: Option<Vec<String>>,
     /// `excludePrivate`, as in [`ChronicleOptions`].
     pub exclude_private: Option<PrivacyPolicy>,
+    pub hide_source_mentions: Option<PrivacyPolicy>,
 }
 
 /// The options of `getLastSeen`.
@@ -424,6 +426,7 @@ fn joined_entries(
     read: &dyn KvRead,
     scope: &Option<BTreeSet<String>>,
     policy: &Option<PrivacyPolicy>,
+    source_policy: &Option<PrivacyPolicy>,
     keep: &dyn Fn(&TimelineRecord) -> bool,
 ) -> Result<Vec<Joined>> {
     let mut entries = Vec::new();
@@ -474,6 +477,16 @@ fn joined_entries(
                     "timeline_entries",
                     entry.id,
                 )?)
+        {
+            continue;
+        }
+        if let Some(policy) = source_policy
+            && crate::timeline::source_mention_hidden(
+                read,
+                &depth.source_id,
+                &entry.source,
+                policy,
+            )?
         {
             continue;
         }
@@ -540,9 +553,13 @@ impl Store {
         };
         let scope = scope(&options.source_id, &options.source_ids);
         let read = self.read()?;
-        let rows = joined_entries(&*read, &scope, &options.exclude_private, &|e| {
-            e.date.as_str() >= lower.as_str() && e.date.as_str() <= upper.as_str()
-        })?;
+        let rows = joined_entries(
+            &*read,
+            &scope,
+            &options.exclude_private,
+            &options.hide_source_mentions,
+            &|e| e.date.as_str() >= lower.as_str() && e.date.as_str() <= upper.as_str(),
+        )?;
         Ok(by_instant(rows, limit))
     }
 
@@ -553,9 +570,13 @@ impl Store {
         let limit = limit_of(options.limit, 200)?;
         let scope = scope(&options.source_id, &options.source_ids);
         let read = self.read()?;
-        let mut rows = joined_entries(&*read, &scope, &options.exclude_private, &|e| {
-            e.date.as_str() >= day.as_str()
-        })?;
+        let mut rows = joined_entries(
+            &*read,
+            &scope,
+            &options.exclude_private,
+            &options.hide_source_mentions,
+            &|e| e.date.as_str() >= day.as_str(),
+        )?;
         if let Some(kind) = options.kind.as_deref().filter(|k| !k.is_empty()) {
             rows.retain(|row| {
                 row.event
@@ -575,9 +596,13 @@ impl Store {
         let scope = scope(&options.source_id, &options.source_ids);
         let month_day = target[4..].to_string();
         let read = self.read()?;
-        let mut rows = joined_entries(&*read, &scope, &options.exclude_private, &|e| {
-            e.date[4..] == month_day[..] && e.date.as_str() < target.as_str()
-        })?;
+        let mut rows = joined_entries(
+            &*read,
+            &scope,
+            &options.exclude_private,
+            &options.hide_source_mentions,
+            &|e| e.date[4..] == month_day[..] && e.date.as_str() < target.as_str(),
+        )?;
         // ORDER BY te.date DESC, te.id ASC.
         rows.sort_by(|a, b| {
             b.entry
@@ -595,7 +620,7 @@ impl Store {
         let through = target_day(self, &options.asof)?;
         let scope = scope(&options.source_id, &options.source_ids);
         let read = self.read()?;
-        let rows = joined_entries(&*read, &scope, &options.exclude_private, &|e| {
+        let rows = joined_entries(&*read, &scope, &options.exclude_private, &None, &|e| {
             e.date.as_str() <= through.as_str()
         })?;
         // ORDER BY te.date DESC, COALESCE(ep.effective_date, te.date) DESC, te.id DESC LIMIT 1.

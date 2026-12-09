@@ -1830,7 +1830,7 @@ export interface ChronicleTimelineRow {
   trust_tier: string | null;  // the row's stored tier (GST-687: below the owner's, quoted for an agent reader)
 }
 
-export interface ChronicleTimelineOpts extends PageReadScope {
+export interface ChronicleTimelineOpts extends PageReadScope, Pick<TimelineOpts, 'hideSourceMentions'> {
   /** getTimelineForDate: expand to the ISO week (Mon–Sun) containing `date`. */
   week?: boolean;
   /** getSince: filter event projections by `event.kind`. */

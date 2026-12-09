@@ -16,6 +16,9 @@ import { FIXTURE_OWNER } from './engine-parity/bound-key.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
 import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
 import { assembleBrief } from '../src/core/context/proactive-brief.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { unquoteAnyTranscriptText } from '../src/core/search/transcript-quote.ts';
+import { withRemoteCaller } from '../src/core/remote-caller.ts';
 
 const HIDDEN = 'meetings/mw-c11-private';
 const ENTITY = 'people/cedar-example';
@@ -155,6 +158,31 @@ for (const arm of arms) test(`${arm}: visible timeline history fills a limit aft
     expect(answer.text).toContain('zqlimit-public-excerpt');
     expect(answer.text).not.toContain('zqlimit-hidden-excerpt');
   } finally { await live?.close(); await close(); }
+}, 180_000);
+
+for (const arm of arms) test(`${arm}: chronicle filters hidden source mentions before each backend limit`, async () => {
+  const { engine, close } = await open(arm);
+  try {
+    await memberKey(engine);
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public.', timeline: '', frontmatter: {} });
+    await engine.putPage(HIDDEN, { type: 'note', title: 'Hidden', compiled_truth: 'Private.', timeline: '', frontmatter: { readable_by: [FIXTURE_OWNER] } });
+    await engine.addTimelineEntry(ENTITY, { date: '2025-06-18', source: HIDDEN, summary: 'zqchronicle-hidden' });
+    await engine.addTimelineEntry(ENTITY, { date: '2025-06-18', source: 'manual', summary: 'zqchronicle-visible' });
+    const ctx = { engine, config: { embedding_disabled: true }, sourceId: 'default', remote: true,
+      dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never;
+    const answers: unknown[] = [];
+    for (const [name, params] of [
+      ['chronicle_day', { date: '2025-06-18' }], ['chronicle_day', { date: '2025-06-18', week: true }],
+      ['chronicle_since', { date: '2025-06-18' }], ['chronicle_on_this_day', { date: '2026-06-18' }],
+    ] as const) {
+      const op = operations.find(o => o.name === name)!;
+      const result = await withRemoteCaller(true, () => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true },
+        () => op.handler(ctx, { ...params, limit: 1 })));
+      answers.push((result as { summary: string }[]).map(row => unquoteAnyTranscriptText(row.summary)));
+    }
+    expect(answers).toEqual(Array.from({ length: 4 }, () => ['zqchronicle-visible']));
+    expect((await engine.getTimelineForDate('2025-06-18', { limit: 1 }))[0]!.summary).toBe('zqchronicle-hidden');
+  } finally { await close(); }
 }, 180_000);
 
 for (const arm of arms) test(`${arm}: source filtering preserves public, missing, URL and manual references in the entity source`, async () => {

@@ -35,6 +35,41 @@ const asWorld = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCa
 const asAlice = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, fn));
 type As = typeof asWorld;
 
+parityTest('chronicle source mentions do not consume the visible row limit', {
+  methods: ['putPage', 'updateSlug', 'setConfig', 'addTimelineEntry', 'getTimelineForDate', 'getSince', 'getOnThisDay'],
+}, async (engine: BrainEngine, backend) => {
+  await seedEntityBrain(engine);
+  await createSource(engine, backend, 'second');
+  const entity = 'people/chronicle-example';
+  const hidden = 'notes/chronicle-hidden';
+  const put = (slug: string, frontmatter = {}, sourceId = 'default') => engine.putPage(slug, {
+    type: 'note', title: slug, compiled_truth: 'Body.', timeline: '', frontmatter,
+  }, { sourceId });
+  await put(entity);
+  await put(entity, {}, 'second');
+  await put('notes/chronicle-old', { readable_by: ['member:bob-example'] });
+  await engine.updateSlug('notes/chronicle-old', hidden, { sourceId: 'default' });
+  await put(hidden, {}, 'second');
+  for (const source of [hidden, 'notes/chronicle-old', 'manual']) {
+    await engine.addTimelineEntry(entity, { date: '2025-06-18', source, summary: source });
+  }
+  await engine.addTimelineEntry(entity, { date: '2025-06-18', source: hidden, summary: 'second visible' }, { sourceId: 'second' });
+  const opts = { sourceId: 'default', excludePrivate: true, hideSourceMentions: 'read' as const, limit: 1 };
+  const result = await asAlice(async () => ({
+    day: await engine.getTimelineForDate('2025-06-18', opts),
+    week: await engine.getTimelineForDate('2025-06-18', { ...opts, week: true }),
+    since: await engine.getSince('2025-06-18', opts),
+    prior: await engine.getOnThisDay({ ...opts, date: '2026-06-18' }),
+    second: await engine.getTimelineForDate('2025-06-18', { ...opts, sourceId: 'second' }),
+  }));
+  for (const name of ['day', 'week', 'since', 'prior'] as const) {
+    expect(result[name].map(row => row.summary)).toEqual(['manual']);
+  }
+  expect(result.second.map(row => row.summary)).toEqual(['second visible']);
+  expect((await engine.getTimelineForDate('2025-06-18', { sourceId: 'default', limit: 1 }))[0]!.summary).toBe(hidden);
+  return Object.fromEntries(Object.entries(result).map(([name, list]) => [name, rows(list)]));
+});
+
 /** What the chronicle operations pass beside the scope (readPolicyOpts): the privacy flag, safe chunks and the holder allow-list. */
 const PROD = { excludePrivate: true, requireSafeChunks: true, takesHoldersAllowList: ['world'] };
 

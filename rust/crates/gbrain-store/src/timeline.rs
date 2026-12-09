@@ -709,7 +709,7 @@ impl Store {
 /// `sourceMentionVisibleSql` (engine-sql/timeline.ts): an entry's `source`, read as a slug of
 /// `source_id` after one `slug_aliases` hop, names a page row (live or soft-deleted) that `policy`
 /// hides. An empty source hides nothing.
-fn source_mention_hidden(
+pub(crate) fn source_mention_hidden(
     read: &dyn KvRead,
     source_id: &str,
     source: &str,
