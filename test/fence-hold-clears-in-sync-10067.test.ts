@@ -6,9 +6,13 @@
  * PGLite, and Postgres when DATABASE_URL is set. Synthetic data only.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
 import { listFenceHolds } from '../src/core/generations/fence.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -110,6 +114,35 @@ for (const kind of testBackends()) {
       });
       await runExtractFacts(staleRead, { slugs: [slug] });
       expect(await holds(slug)).toEqual(['fact_fence:fence_absent']);
+    }, 120_000);
+
+    test('unmanaged writeFactsToFence recreating a dropped facts fence clears its fence_absent hold immediately', async () => {
+      const slug = 'people/alice-example-5';
+      const brainDir = mkdtempSync(join(tmpdir(), 'gbrain-fence-clear-unmanaged-'));
+      try {
+        await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [brainDir]);
+        await put(FENCED, slug);
+        await runExtractFacts(engine, { slugs: [slug] });
+        const fenceless = '# Alice Example\n\nThe facts section was lost in an edit.\n';
+        await put(fenceless, slug);
+        mkdirSync(join(brainDir, 'people'), { recursive: true });
+        writeFileSync(join(brainDir, `${slug}.md`), `---\ntype: person\ntitle: Alice Example\n---\n\n${fenceless}`, 'utf8');
+        await runExtractFacts(engine, { slugs: [slug] });
+        expect(await holds(slug)).toEqual(['fact_fence:fence_absent']);
+
+        const res = await writeFactsToFence(
+          engine,
+          { sourceId: 'default', localPath: brainDir, slug, resolutionSource: 'exact_page' },
+          [{ fact: 'Alice Example rides a bike to work.', kind: 'fact', notability: 'medium', source: 'test',
+            visibility: 'world', confidence: 1, validFrom: new Date('2026-01-02'), embedding: null, sessionId: null }],
+        );
+        expect(res.inserted).toBe(1);
+        expect(await holds(slug)).toEqual([]);
+        expect(await active(slug)).toEqual(['Alice Example founded acme-example.', 'Alice Example rides a bike to work.']);
+      } finally {
+        await engine.executeRaw(`UPDATE sources SET local_path = NULL WHERE id = 'default'`);
+        rmSync(brainDir, { recursive: true, force: true });
+      }
     }, 120_000);
   });
 }

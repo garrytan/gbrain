@@ -10,6 +10,62 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.829.0] - 2026-12-09
+
+**Keep the salience parity test independent of the wall clock.**
+
+### Fixed
+- Replaced a hardcoded year-2000 timestamp in the salience parity test with a fixed 10,000-day relative age so PGLite and Postgres score checks remain invariant across dates.
+
+## [0.60.828.0] - 2026-12-09
+
+**Remote Postgres hooks now survive idle pool reconnects without dropping context injection.**
+
+### Added
+- Standalone `gbrain relay` v1.1 additive companion intents in `~/.gbrain/relay/relay.sqlite` with zero owner-brain reads and zero brain database migrations. Supports video permission requests (`bobochang.youtube.video_permission.v1`) with a deterministic isolated policy evaluator, safety refusal floor for high/blocked/excessive-profanity/dangerous content, 10-minute undoable audit records, and parent custom `reply_message` propagation. Also adds sanitized detailed activity digest storage (`bobochang.activity.detailed_digest.v1` and `gbrain relay digest-list`), per-child redacted homework sync (`bobochang.homework.sync.v1` and `gbrain relay homework-push`), and photo-free karma/bedtime bonus sync (`bobochang.karma.sync.v1`).
+
+### Fixed
+- Hardened owner-only relay Unix IPC and SQLite settlement so `finalized_reconciler_record` requires an explicit matching `expected_reconciler_generation` instead of bypassing the reconciler generation fence.
+- Anchored the relay reconciler push-only mtime test relative to the file timestamp so its 24-hour message TTL never expires against wall clock time.
+
+- Added `GBRAIN_POOL_IDLE_TIMEOUT_S` (default 20 s, `0` disables idle closing) across all Postgres pools so operators on remote poolers can keep connections warm without breaking idle pool drain or scale-to-zero defaults (#11278).
+- Widened `user-prompt` and `session-start` hook and resolve-IPC budgets for non-loopback Postgres URLs so cold DNS, TLS, and pooler reconnects after idle pauses no longer degrade to `server_budget` while keeping local PGLite and loopback Postgres budgets unchanged (#11278).
+
+## [0.60.827.0] - 2026-12-09
+
+**Omitted `native-locks` from Trunk Dynamic CI `job-keys` on smoke pull requests where `changes` already skips it.**
+
+<!-- behavior-change: hot_memory_ranking_default_recency_head_gst5786 -->
+**`context.hot_memory.ranking` now defaults to `recency_head`, recovering quiet-weekend standing notes that the old 24-hour window dropped while preserving 100/100 fresh-turn accuracy.**
+
+<!-- readme-edit: promote README Privacy disclosure section matching gstack (GST-5860) -->
+**Upgrade the first-run opt-in usage telemetry prompt to a two-step ask recommending `community` while keeping the default `off`, and add a dedicated `## Privacy` disclosure section to `README.md`.**
+
+**Add private local storage mode, exclusive conditional uploads, streaming bounded downloads, and paginated metadata listing across storage backends.**
+
+### Changed
+- Updated `.github/workflows/test.yml` so `dynamic-ci` depends on `changes` and omits `native-locks` from `job-keys` whenever `changes.outputs.native-scope == 'smoke'`, while keeping `native-locks` and all other gated jobs unchanged whenever `native-scope != 'smoke'`.
+- Extended `scripts/check-dynamic-ci.ts`, its unit tests, its guard self-test fixtures, and `docs/ci-event-parity.md` to validate conditional `job-keys` expressions, non-empty duplicate-free branches, balanced expressions without a top-level `||` before `&&`, and declared `needs` and `outputs` references.
+
+- Flipped the default of `context.hot_memory.ranking` from `recent` to `recency_head` across `turn_context` and `context_pack`, giving unset brains 90-day session-first backfill (prioritizing head-eligible trusted, confirmed, non-quoted current-session facts first and filling remaining open slots up to `topK` from other sessions' 90-day facts even when the current session already has facts unless `context.hot_memory.session_only` is enabled, while admitted quoted, unconfirmed, or untrusted current-session facts do not enter the protected head and compete with 90-day history in the ranked tail), a protected 25% newest-first recency head, and capture-cluster ACT-R tail scoring with zero database migrations and zero Rust changes.
+- This Step 1 default recovers quiet-weekend notes that the 24-hour window dropped (5 of 10 primary notes in the counted `sb2-03` benchmark, lifting quiet-gap `pass@1` from `0.0%` to `48.8%` with `100/100` fresh turns and `0` hijacks) and does not yet recover every older note while persistent cross-day reinforcement tracking remains queued for Step 2.
+- Kept `recent` explicitly supported as the opt-out mode so brains that want legacy 24-hour-only fallback behavior and wire payloads without `lane` or `reinforced_days` can run `gbrain config set context.hot_memory.ranking recent`, kept `reinforced` reserved for Step 2, failed safe to `recent` on non-empty unrecognized config values or transient config-read errors, and kept passive MCP `_meta.brain_hot_memory` defaulting unset keys to `recent` while always keeping its 24-hour fallback window.
+
+- Upgraded the `telemetry` first-run decision in `gbrain init` and `gbrain setup` to mark `community` as recommended (`recommended: "community"` on `Decision`, Step 1 option `A) Help gbrain get better! (recommended)`, and Step 2 follow-up `A) Sure, anonymous is fine` / `B) No thanks, fully off`) while keeping runtime telemetry strictly `off` (`unanswered`) until a person explicitly answers, including under `--yes`, `--json`, and unattended runs.
+- Stopped burying the active telemetry prompt behind `Nothing needs an answer now` and aligned `renderNotice`'s `user_message` cap with `MAX_USER_MESSAGE` (4,000 chars) so full first-run relays never clip mid-option.
+- Promoted the README privacy bullet into a dedicated `## Privacy` section above `## Docs`, disclosing opt-in usage telemetry, the default release check, keyless zero-model retrieval, and provider egress when embedding or chat keys are configured, and synced `docs/guides/telemetry.md`, `docs/protocol/AGENT_OPERATOR_v1.md`, `AGENTS.md`, and `INSTALL_FOR_AGENTS.md`.
+
+### Fixed
+- Skipped individually oversized facts in ranked `turn_context` budget trimming before evicting shorter fitting facts so one oversized newest fact never empties the entire hot-memory block.
+- Preserved populated current-session facts when the concurrent 90-day history backfill fails with an ordinary error and skipped caching the degraded partial result so the next turn retries backfill cleanly.
+
+### Added
+- Added `privateMode` to `LocalStorage` to enforce `0700` directory permissions, reject world-writable base paths such as `/tmp` or directories with the `0o002` bit set, and perform atomic `0600` exclusive temporary writes with rename publication in both `upload()` and `uploadFile()`.
+- Added optional `uploadExclusive()` across `LocalStorage`, `S3Storage`, and `SupabaseStorage` returning typed `StorageAlreadyExistsError` conflicts on collision, including S3 `IfNoneMatch` preconditions with write-nonce read-back verification for S3-compatible providers and Supabase `x-upsert` refusal handling.
+- Added optional `downloadBounded()` across `LocalStorage`, `S3Storage`, and `SupabaseStorage` to abort streams and throw `StorageObjectTooLargeError` before buffering objects exceeding `maxBytes`.
+- Added optional `listWithMeta()` across `LocalStorage`, `S3Storage`, and `SupabaseStorage` with recursive traversal, full S3 continuation pagination over slash-normalized prefixes, and Supabase nested offset pagination while leaving `list()` unchanged.
+- Forwarded `uploadExclusive()`, `downloadBounded()`, and `listWithMeta()` in `prefixedStorage()` with prefix prepending, path-traversal checks, and prefix stripping on returned metadata keys.
+
 ## [0.60.826.0] - 2026-12-09
 
 **Restored calibrated routing prefixes on 20 bundled skills while keeping all eval-loop safety hardening, and added composable skill authoring guidance to `skill-creator`.**

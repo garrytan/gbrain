@@ -5,14 +5,16 @@
  * frozen contract (schema-contract.ts) exactly or is rejected. Error messages
  * carry schema-known paths only, never caller-supplied keys or values.
  */
-import { INTENT_CONTRACTS, TOOL_SCHEMAS, type RelaySchema } from './schema-contract.ts';
-import type { RelayIntentName, RelayToolName } from './types.ts';
+import { ALL_INTENT_CONTRACTS, RUNTIME_TOOL_SCHEMAS, type RelaySchema } from './schema-contract.ts';
+import type { RelayAnyIntentName, RelayToolName } from './types.ts';
 
 export {
+  RELAY_ALL_INTENT_SHAPES,
   RELAY_FROZEN_TOOL_DEFINITIONS,
   RELAY_INTENT_CONTRACTS,
   RELAY_INTENT_SHAPES,
   RELAY_TOOL_CONTRACTS,
+  RELAY_V1_1_INTENT_CONTRACTS,
   type RelaySchema,
   type RelayToolDefinition,
 } from './schema-contract.ts';
@@ -43,6 +45,11 @@ const CONTRACT_PATTERNS: Readonly<Record<string, RegExp>> = {
   '^[A-Za-z0-9_-]{11}$': /^[A-Za-z0-9_-]{11}$/u,
   '^https://': /^https:\/\//u,
   '^[a-f0-9]{64}$': /^[a-f0-9]{64}$/u,
+  '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$':
+    /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/u,
+  '^[A-Za-z0-9._:-]{1,128}$': /^[A-Za-z0-9._:-]{1,128}$/u,
+  '^https://(?:i\\d*\\.ytimg\\.com|img\\.youtube\\.com)/[A-Za-z0-9_./-]+$':
+    /^https:\/\/(?:i\d*\.ytimg\.com|img\.youtube\.com)\/[A-Za-z0-9_./-]+$/u,
 };
 
 function compiled(pattern: string): RegExp {
@@ -100,12 +107,14 @@ function check(schema: RelaySchema, value: unknown, path: string): string | null
   const allowed = Array.isArray(schema.type) ? (schema.type as string[]) : [schema.type as string];
   const typeOk = allowed.includes(actual) || (actual === 'integer' && allowed.includes('number'));
   if (!typeOk) return `${path}: type`;
+  if (Object.hasOwn(schema, 'const') && value !== schema.const) return `${path}: const`;
   if (Array.isArray(schema.enum) && !(schema.enum as unknown[]).includes(value)) return `${path}: enum`;
   if (typeof value === 'string') {
     const failure = checkString(schema, value);
     return failure ? `${path}: ${failure}` : null;
   }
   if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return `${path}: type`;
     if (typeof schema.minimum === 'number' && value < schema.minimum) return `${path}: minimum`;
     if (typeof schema.maximum === 'number' && value > schema.maximum) return `${path}: maximum`;
     return null;
@@ -161,8 +170,8 @@ const INPUT_OVERLAYS: Record<RelayToolName, Record<string, (value: unknown) => b
 };
 
 export function validateRelayToolInput(tool: RelayToolName, input: unknown): RelayValidation {
-  if (!Object.hasOwn(TOOL_SCHEMAS, tool)) return { ok: false, code: 'invalid_params', message: 'Unknown relay tool' };
-  const base = verdict(check(TOOL_SCHEMAS[tool].input, input, ''), 'invalid_params');
+  if (!Object.hasOwn(RUNTIME_TOOL_SCHEMAS, tool)) return { ok: false, code: 'invalid_params', message: 'Unknown relay tool' };
+  const base = verdict(check(RUNTIME_TOOL_SCHEMAS[tool].input, input, ''), 'invalid_params');
   if (!base.ok) return base;
   const record = input as Record<string, unknown>;
   for (const [key, accepts] of Object.entries(INPUT_OVERLAYS[tool])) {
@@ -172,8 +181,8 @@ export function validateRelayToolInput(tool: RelayToolName, input: unknown): Rel
 }
 
 export function validateRelayToolOutput(tool: RelayToolName, output: unknown): RelayValidation {
-  if (!Object.hasOwn(TOOL_SCHEMAS, tool)) return { ok: false, code: 'invalid_output', message: 'Unknown relay tool' };
-  return verdict(check(TOOL_SCHEMAS[tool].output, output, ''), 'invalid_output');
+  if (!Object.hasOwn(RUNTIME_TOOL_SCHEMAS, tool)) return { ok: false, code: 'invalid_output', message: 'Unknown relay tool' };
+  return verdict(check(RUNTIME_TOOL_SCHEMAS[tool].output, output, ''), 'invalid_output');
 }
 
 const DEVICE_CHECK_MAX_ITEMS = 50;
@@ -214,13 +223,68 @@ const INTENT_CODE = 'invalid_intent_payload';
  * takes an empty or omitted request and a typed response; a request-shaped
  * flat intent takes a typed request and no response body at all.
  */
-export function validateIntentPayload(intent: RelayIntentName, direction: 'request' | 'response', payload: unknown): RelayValidation {
-  if (typeof intent !== 'string' || !Object.hasOwn(INTENT_CONTRACTS, intent)) return { ok: false, code: INTENT_CODE, message: 'Unknown relay intent' };
-  const contract = INTENT_CONTRACTS[intent];
+const MEDIA_DATA_URI_RE = /data:(?:image|audio|video)\/[a-z0-9.+-]+;base64,/i;
+const RAW_HTTP_URL_RE = /https?:\/\//i;
+
+function containsMediaDataUri(root: unknown): boolean {
+  const stack: unknown[] = [root];
+  let visited = 0;
+  while (stack.length > 0 && ++visited <= 2000) {
+    const node = stack.pop();
+    if (typeof node === 'string') {
+      if (MEDIA_DATA_URI_RE.test(node)) return true;
+    } else if (node !== null && typeof node === 'object') {
+      const children = Array.isArray(node) ? node : Object.values(node as Record<string, unknown>);
+      for (const child of children) stack.push(child);
+    }
+  }
+  return false;
+}
+
+function validateV11Semantics(
+  intent: RelayAnyIntentName,
+  direction: 'request' | 'response',
+  payload: Record<string, unknown>,
+): string | null {
+  if (containsMediaDataUri(payload)) return ': media_blob_forbidden';
+  if (intent === 'bobochang.activity.detailed_digest.v1' && direction === 'request') {
+    const startMs = Date.parse(payload.window_start_iso as string);
+    const endMs = Date.parse(payload.window_end_iso as string);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+      return '/window_end_iso: range';
+    }
+  }
+  if (intent === 'bobochang.homework.sync.v1' && direction === 'response') {
+    const assignments = payload.assignments as Array<{ course_name: string; title: string; url_redacted: boolean }>;
+    for (let i = 0; i < assignments.length; i++) {
+      const a = assignments[i]!;
+      if (a.url_redacted !== true) return `/assignments/${i}/url_redacted: const`;
+      if (RAW_HTTP_URL_RE.test(a.course_name) || RAW_HTTP_URL_RE.test(a.title)) {
+        return `/assignments/${i}: url_not_redacted`;
+      }
+    }
+  }
+  return null;
+}
+
+export function validateIntentPayload(intent: RelayAnyIntentName, direction: 'request' | 'response', payload: unknown): RelayValidation {
+  if (typeof intent !== 'string' || !Object.hasOwn(ALL_INTENT_CONTRACTS, intent)) return { ok: false, code: INTENT_CODE, message: 'Unknown relay intent' };
+  const contract = ALL_INTENT_CONTRACTS[intent];
   if (contract.shape === 'request_response') {
     const base = verdict(check(direction === 'request' ? contract.request : contract.response, payload, ''), INTENT_CODE);
-    if (!base.ok || direction !== 'request' || intent !== 'bobochang.device_check.report.v1') return base;
-    return verdict(deviceCheckBounds(payload as Record<string, unknown>), INTENT_CODE);
+    if (!base.ok) return base;
+    if (direction === 'request' && intent === 'bobochang.device_check.report.v1') {
+      return verdict(deviceCheckBounds(payload as Record<string, unknown>), INTENT_CODE);
+    }
+    if (
+      intent === 'bobochang.youtube.video_permission.v1' ||
+      intent === 'bobochang.activity.detailed_digest.v1' ||
+      intent === 'bobochang.homework.sync.v1' ||
+      intent === 'bobochang.karma.sync.v1'
+    ) {
+      return verdict(validateV11Semantics(intent, direction, payload as Record<string, unknown>), INTENT_CODE);
+    }
+    return base;
   }
   const typedSide = contract.shape === 'request_flat' ? 'request' : 'response';
   if (direction === typedSide) return verdict(check(contract.flat, payload, ''), INTENT_CODE);
