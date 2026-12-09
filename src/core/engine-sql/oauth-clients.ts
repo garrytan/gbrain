@@ -41,6 +41,7 @@ export interface OauthClientRow {
   delegated_namespace: string;
   grant_profile: string | null;
   grant_revision: number;
+  read_shared_revision: number | null;
   grant_repair_reasons: string[];
   created_at: Date;
   source_grant: string | null;
@@ -121,6 +122,7 @@ export interface OauthClientInsert {
   delegated_namespace?: string;
   grant_profile?: string | null;
   grant_revision?: number;
+  read_shared_revision?: number | null;
   grant_repair_reasons?: string[];
   created_at?: Date | null;
   source_grant?: string | null;
@@ -145,14 +147,14 @@ export async function insertOauthClient(tx: Raw, row: OauthClientInsert): Promis
        client_id_issued_at, client_secret_expires_at, token_ttl, deleted_at, source_id, federated_read,
        budget_usd_per_day, bound_tools, bound_source_id, bound_brain_id, bound_slug_prefixes, bound_max_concurrent,
        surface, surface_set_by, allowed_operations, delegated_slug_prefixes, delegated_namespace, grant_profile,
-       grant_revision, grant_repair_reasons, created_at, source_grant, takes_holders, min_trust, registered_via,
+       grant_revision, read_shared_revision, grant_repair_reasons, created_at, source_grant, takes_holders, min_trust, registered_via,
        private_pages, member_id, may_act_for, attest_actor, attest_ops, attest_sources, attest_read, reads_unscoped,
        private_facts)
      VALUES (
        $1, $2, $3, $4::text[], $5::text[], $6, $7, $8::bigint, $9::bigint, $10::int, $11::timestamptz, $12,
        $13::text[], $14, $15::text[], $16, $17, $18::text[], $19::int, $20, $21, $22::text[], $23::text[], $24, $25,
-       $26::int, $27::text[], COALESCE($28::timestamptz, now()), $29, $30::text[], $31, $32, $33, $34, $35::text[],
-       $36, $37::text[], $38::text[], $39, $40::timestamptz, $41)`,
+       $26::int, $27::int, $28::text[], COALESCE($29::timestamptz, now()), $30, $31::text[], $32, $33, $34, $35, $36::text[],
+       $37, $38::text[], $39::text[], $40, $41::timestamptz, $42)`,
     [
     row.client_id,
     row.client_secret_hash ?? null,
@@ -180,6 +182,7 @@ export async function insertOauthClient(tx: Raw, row: OauthClientInsert): Promis
     row.delegated_namespace ?? 'prefixes',
     row.grant_profile ?? null,
     row.grant_revision ?? 0,
+    row.read_shared_revision ?? null,
     row.grant_repair_reasons ?? [],
     row.created_at ?? null,
     row.source_grant ?? null,
