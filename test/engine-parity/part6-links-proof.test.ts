@@ -96,6 +96,7 @@ describe('Part 6a links capability proof', () => {
 
   test('probePageTypes exposes only plan-dependent multi-type ordering on the SQL arms', async () => {
     const sqlAvailable: string[][] = [];
+    expect(arms().length).toBeGreaterThan(0);
     for (const arm of arms()) {
       await resetArm(arm);
       await arm.engine.putPage('links/probe-zebra', note('Zebra', { type: 'zebra' }));

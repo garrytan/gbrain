@@ -211,7 +211,7 @@ describe('a real Rust owner and client', () => {
         effective_date: new Date('2026-12-09T12:00:00.000Z'), frontmatter: { status: 'live' },
       });
       await owner.logChatUsage({ model: 'ipc', provider: 'test', phase: null, input_tokens: 1, output_tokens: 2,
-        cache_read_tokens: 3, cache_write_tokens: 4, cost_usd: 0.5, created_at: '2026-12-09T12:00:00.000Z' });
+        cache_read_tokens: 3, cache_write_tokens: 4, cost_usd: 0.5, created_at: new Date().toISOString() });
 
       const direct = await Promise.all([
         owner.readChatUsage(30), owner.probePageTypes([['note']], { sourceId: 'default', excludePrivate: true }),
