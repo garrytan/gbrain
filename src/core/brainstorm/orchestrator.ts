@@ -720,6 +720,7 @@ async function _runBrainstormInner(
   try {
     if (!await embeddingSendBlocked(engine)) questionEmbedding = await embedFn(opts.question);
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     const msg = err instanceof Error ? err.message : String(err);
     stderr(`[${profile.label}] WARN: question embedding failed (${msg}); distance scores will be neutral.\n`);
   }
@@ -1009,6 +1010,7 @@ async function _runBrainstormInner(
       output_tokens: judgeResult.usage.output_tokens,
     };
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     judgeFailed = true;
     const msg = err instanceof Error ? err.message : String(err);
     stderr(`[${profile.label}] WARN: judge phase failed (${msg}); saving ideas unscored. Re-score with: gbrain ${profile.label} --resume ${runId} (see --list-runs)\n`);

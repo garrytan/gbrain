@@ -60,6 +60,7 @@ import { sortSourcesById, sourceRecordsRawConfig } from '../core/source-rows.ts'
 import { embeddingsDisabled } from '../core/embedding-disabled.ts';
 import { readDreamFullCycle } from '../core/dream-last-cycle.ts';
 import { parseSourceConfig } from '../core/sources-load.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 
 const SCHEMA_VERSION = 1 as const;
 
@@ -483,12 +484,14 @@ async function buildLocalReport(
         () => markStale('sync'),
       );
     } catch (err) {
+      rethrowCapabilityRefusal(err);
       warnings.push(`sync section failed: ${(err as Error).message}`);
     }
     try {
       const freshness = await withSectionDeadline(readSyncFreshness(engine), remaining(), () => { if (!staleSections.includes('sync')) markStale('sync'); });
       if (freshness?.length) report.freshness = freshness;
     } catch (err) {
+      rethrowCapabilityRefusal(err);
       warnings.push(`freshness read failed: ${(err as Error).message}`);
     }
   }
@@ -496,6 +499,7 @@ async function buildLocalReport(
     try {
       report.cycle = await withSectionDeadline(buildCycleSnapshot(engine), remaining(), () => markStale('cycle'));
     } catch (err) {
+      rethrowCapabilityRefusal(err);
       warnings.push(`cycle section failed: ${(err as Error).message}`);
     }
   }
@@ -504,6 +508,7 @@ async function buildLocalReport(
       const proposals = await withSectionDeadline(pendingProposalSummary(engine), remaining(), () => {});
       if (proposals?.pending) report.memory_proposals = proposals;
     } catch (err) {
+      rethrowCapabilityRefusal(err);
       warnings.push(`memory proposals read failed: ${(err as Error).message}`);
     }
   }
@@ -567,6 +572,7 @@ async function buildThinClientReport(
       );
       if (payload) applyRemoteSnapshot(report, payload, want);
     } catch (err) {
+      rethrowCapabilityRefusal(err);
       warnings.push(`remote snapshot failed: ${(err as Error).message}`);
     }
   }
@@ -886,6 +892,7 @@ export async function runStatus(
       report = await buildLocalReport(engine, { sections, deadlineMs });
     }
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     stderr(`gbrain status: snapshot failed: ${(err as Error).message}\n`);
     return { exitCode: 1 };
   }

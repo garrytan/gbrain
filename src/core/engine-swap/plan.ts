@@ -25,6 +25,7 @@ import { capabilityReport, estimateWritePause, type CapabilityReport, type Write
 import { swapBlockers, type SwapBlocker } from './gates.ts';
 import { policyInForce, READINESS_POLICY, type PolicyInForce, type ReadinessPolicy } from './policy.ts';
 import { evidenceEpochChangedError, managedStorageError, refreshUnsettledError, type ManagedRefusalStage, type SwapRefusalReason, type UnsettledRefresh } from './refusals.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 /** Environment variables that can select the current engine or its database (names only; values are never read out). */
 export const ENGINE_SELECTING_ENV = ['GBRAIN_DATABASE_URL', 'DATABASE_URL', 'GBRAIN_HOME', 'GBRAIN_BRAIN_ID'] as const;
@@ -135,6 +136,7 @@ export async function readUnsettledRefreshes(engine: BrainEngine): Promise<Unset
   try {
     rows = await activeWorktreeRefreshes(engine);
   } catch (error) {
+    rethrowCapabilityRefusal(error);
     if (/persistence_worktree_refreshes.*does not exist|relation .* does not exist/i.test(String((error as Error)?.message ?? error))) return [];
     throw error;
   }

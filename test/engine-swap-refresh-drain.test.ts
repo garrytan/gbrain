@@ -13,6 +13,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
 import { runEngineSwap } from '../src/commands/engine-swap.ts';
+import { readUnsettledRefreshes } from '../src/core/engine-swap/plan.ts';
 import { ACTIVE_REFRESH_STATES } from '../src/core/persistence/worktree-refresh-schema.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -54,6 +55,13 @@ describe(`engine swap refuses a brain with an unfinished worktree refresh (L7-1,
   afterAll(async () => { await close(); });
   beforeEach(async () => {
     await engine.executeRaw('DELETE FROM persistence_worktree_refreshes');
+  });
+
+  test('a typed refresh-read capability refusal propagates instead of reading as no unfinished refreshes', async () => {
+    const refusing = new Proxy(engine, { get: (target, name, receiver) => name === 'listActiveWorktreeRefreshRows'
+      ? async () => { throw Object.assign(new Error('missing refresh reader'), { code: 'engine_capability_missing' }); }
+      : Reflect.get(target, name, receiver) }) as BrainEngine;
+    await expect(readUnsettledRefreshes(refusing)).rejects.toMatchObject({ code: 'engine_capability_missing' });
   });
 
   test('a fenced refresh refuses the plan with the full refusal, before any criterion is read', async () => {

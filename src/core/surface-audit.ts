@@ -22,6 +22,7 @@
  */
 
 import type { BrainEngine } from './engine.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 
 export interface SurfaceChangeAudit {
   /** Acting identity: OAuth client id (self-persist), 'operator' (CLI), 'admin-api'. */
@@ -47,6 +48,7 @@ export async function writeSurfaceChangeAudit(
     });
     return true;
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     const msg = err instanceof Error ? err.message : String(err);
     process.stderr.write(`[surface-audit] failed to write surface_change audit row for ${audit.client_id} (via ${audit.via}): ${msg}\n`);
     return false;
