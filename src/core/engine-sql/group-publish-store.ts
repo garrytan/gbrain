@@ -48,7 +48,7 @@ export interface GroupPublishStore {
   setMemberSettings(sql: string, names: readonly string[], values: readonly string[]): Promise<void>;
   /** Every live source with its own root and its binding on this host. */
   importRoots(hostId: string): Promise<ImportSourceRoot[]>;
-  /** Records every member's recovery record and reserves `total` recovery bytes on the counters, all or nothing; the ids recorded (fewer than the members: nothing was). */
+  /** Records every member's recovery record and reserves `total` recovery bytes on every requested counter; a non-empty complete counter key set is required, and fewer ids than members means nothing was recorded. */
   recordRecoveries(members: ReadonlyArray<{ id: string; token: string; record: unknown; bytes: number }>, total: number, counterKeys: readonly string[]): Promise<string[]>;
   /** Clears the resolved recovery records of terminal members of one worktree (each `record` must still be the stored one) and releases their bytes; the ids cleared. */
   clearRecoveries(resolved: ReadonlyArray<{ id: string; record: unknown }>, counterKeys: readonly string[], worktreeId: string | null): Promise<string[]>;
@@ -133,12 +133,17 @@ const IMPORT_ROOTS_SQL = `SELECT s.id,s.local_path,h.local_path AS worktree_path
       LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid WHERE NOT s.archived`;
 
 const RECORD_RECOVERIES_SQL = `WITH members AS MATERIALIZED (SELECT * FROM jsonb_to_recordset($1::text::jsonb) AS t(id uuid,token uuid,record jsonb,bytes bigint)),
-      counters AS MATERIALIZED (SELECT key FROM persistence_counters WHERE key=ANY($3::text[]) FOR UPDATE),
+      counter_keys AS MATERIALIZED (SELECT DISTINCT key FROM unnest($3::text[]) AS t(key)),
+      counters AS MATERIALIZED (SELECT c.key FROM persistence_counters c JOIN counter_keys k ON k.key=c.key ORDER BY c.key COLLATE "C" FOR UPDATE),
+      counter_set AS MATERIALIZED (SELECT count(*) AS count FROM counters),
       eligible AS MATERIALIZED (SELECT r.id,m.record,m.bytes FROM persistence_requests r JOIN members m ON m.id=r.id
-        CROSS JOIN (SELECT count(*) AS count FROM counters) c WHERE c.count>=0 AND r.execution_token=m.token AND r.state='running' AND r.recovery IS NULL FOR UPDATE OF r),
+        CROSS JOIN counter_set c WHERE c.count=(SELECT count(*) FROM counter_keys)
+          AND r.execution_token=m.token AND r.state='running' AND r.recovery IS NULL ORDER BY r.id FOR UPDATE OF r),
       recorded AS (UPDATE persistence_requests r SET recovery=e.record,recovery_bytes=e.bytes,updated_at=now()
         FROM eligible e WHERE r.id=e.id AND (SELECT count(*) FROM eligible)=$4
-          AND (SELECT count(DISTINCT id) FROM members)=$4 RETURNING r.id),
+          AND (SELECT count(DISTINCT id) FROM members)=$4
+          AND EXISTS (SELECT 1 FROM counter_keys)
+          RETURNING r.id),
       reserved AS (UPDATE persistence_counters c SET recovery_bytes=c.recovery_bytes+$2 FROM counters locked
         WHERE c.key=locked.key AND (SELECT count(*) FROM recorded)=$4)
       SELECT id FROM recorded`;

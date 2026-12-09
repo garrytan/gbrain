@@ -88,3 +88,37 @@ test('a valid recovery group records every member and reserves its total', async
     { key: `worktree:${source!.binding.worktree_id}`, recovery_bytes: 14 },
   ]);
 }), 120_000);
+
+test('a missing requested counter leaves the recovery unrecorded', async () => withEnv({ GBRAIN_HOME: home, GBRAIN_PERSISTENCE_FIXTURE_HOME: home }, async () => {
+  const [source] = await fixtures(engine, config);
+  const row = await admitWrite(engine, admission(config, source!, 'notes/missing-counter', 'missing counter'));
+  const token = randomUUID();
+  await engine.executeRaw(`UPDATE persistence_requests SET state='running',execution_token=$2::uuid,
+    claim_expires_at=now()+interval '1 minute' WHERE id=$1::uuid`, [row.id, token]);
+
+  const store = await engine.groupPublishStore();
+  const before = await engine.executeRaw(`SELECT recovery_bytes FROM persistence_counters WHERE key='brain'`);
+  expect(await store.recordRecoveries([
+    { id: row.id, token, record: { phase: 'missing-counter' }, bytes: 7 },
+  ], 7, ['brain', 'missing-counter'])).toEqual([]);
+  expect(await engine.executeRaw(`SELECT recovery,recovery_bytes FROM persistence_requests WHERE id=$1::uuid`, [row.id])).toEqual([
+    { recovery: null, recovery_bytes: 0 },
+  ]);
+  expect(await engine.executeRaw(`SELECT recovery_bytes FROM persistence_counters WHERE key='brain'`)).toEqual(before);
+}), 120_000);
+
+test('an empty counter set leaves the recovery unrecorded', async () => withEnv({ GBRAIN_HOME: home, GBRAIN_PERSISTENCE_FIXTURE_HOME: home }, async () => {
+  const [source] = await fixtures(engine, config);
+  const row = await admitWrite(engine, admission(config, source!, 'notes/empty-counter-set', 'empty counter set'));
+  const token = randomUUID();
+  await engine.executeRaw(`UPDATE persistence_requests SET state='running',execution_token=$2::uuid,
+    claim_expires_at=now()+interval '1 minute' WHERE id=$1::uuid`, [row.id, token]);
+
+  const store = await engine.groupPublishStore();
+  expect(await store.recordRecoveries([
+    { id: row.id, token, record: { phase: 'empty-counter-set' }, bytes: 7 },
+  ], 7, [])).toEqual([]);
+  expect(await engine.executeRaw(`SELECT recovery,recovery_bytes FROM persistence_requests WHERE id=$1::uuid`, [row.id])).toEqual([
+    { recovery: null, recovery_bytes: 0 },
+  ]);
+}), 120_000);
