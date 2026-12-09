@@ -88,24 +88,35 @@ function archiveDecision(state: 'on' | 'offered', embedding: boolean): Decision 
   };
 }
 
-/** What the person is told about opt-in usage telemetry; the agent relays it and never answers for them. */
-export const TELEMETRY_LINE = 'Usage data: gbrain sends nothing unless you say yes. If you want to help find broken setups and upgrades, say anonymous '
-  + '(setup, upgrade and doctor results and daily command and error-code counts) or community (the same plus a random install id); '
-  + 'it never sends your pages, queries, file paths or error messages, and gbrain telemetry show prints exactly what would be sent.';
+/** Step 1 of the opt-in usage telemetry question; the agent asks the person once and never answers for them. */
+export const TELEMETRY_LINE = 'Help gbrain get better? Usage telemetry is off until you opt in. '
+  + 'Yes sends setup, upgrade, and doctor results; daily command, operation, and error-code counts; gbrain version, OS, and a random install ID. '
+  + 'Never pages, queries, file paths, source names, or error messages. '
+  + '`gbrain telemetry show` prints the exact JSON that would be sent; off sends nothing and deletes the local queue (docs/guides/telemetry.md). '
+  + 'Options: A) Help gbrain get better! (recommended)  B) No thanks';
+
+/** Step 2 follow-up when the person picks B ("No thanks") on Step 1. */
+export const TELEMETRY_FOLLOWUP_LINE = 'Anonymous mode sends the same usage with no install ID. '
+  + 'Options: A) Sure, anonymous is fine  B) No thanks, fully off';
 
 function telemetryDecision(): Decision {
   const set = (tier: string) => ['gbrain', 'telemetry', tier];
   return {
     id: 'telemetry',
-    question: `${TELEMETRY_LINE} Only the person answers this: ask them, run the command for the option they pick, and leave it unanswered when no person can answer. Never pick one yourself, and --yes or an unattended run never answers it.`,
+    question: `${TELEMETRY_LINE} `
+      + 'Ask the user once in the install reply without blocking memory: '
+      + 'if A -> `gbrain telemetry community`; '
+      + `if B -> ask "${TELEMETRY_FOLLOWUP_LINE}" (A -> \`gbrain telemetry anonymous\`, B -> \`gbrain telemetry off\`). `
+      + 'Only the person answers: never pick one yourself; --yes, --json, and unattended runs leave it unanswered (off).',
     options: [
-      { id: 'unanswered', label: 'Leave it unanswered (in effect now: nothing is sent)' },
-      { id: 'anonymous', label: 'Anonymous: usage results and counts, no install id', argv: set('anonymous') },
-      { id: 'community', label: 'Community: the same plus a random install id', argv: set('community') },
-      { id: 'off', label: 'Off: send nothing and stop asking', argv: set('off') },
+      { id: 'community', label: 'Step 1 A) Help gbrain get better! (recommended) — usage counts + random install ID', argv: set('community') },
+      { id: 'anonymous', label: 'Step 2 A) Sure, anonymous is fine — same usage with no install ID', argv: set('anonymous') },
+      { id: 'off', label: 'Step 2 B) No thanks, fully off — send nothing and delete the local queue', argv: set('off') },
+      { id: 'unanswered', label: 'Leave it unanswered (in effect now: off, nothing is sent)' },
     ],
+    recommended: 'community',
     default: 'unanswered',
-    default_reason: 'In effect now: nothing is sent. No option is recommended, because only the person can agree to share usage data.',
+    default_reason: 'In effect now: off (nothing is sent). community is recommended; usage telemetry is opt-in, so only the person can enable it.',
   };
 }
 
@@ -208,13 +219,21 @@ export function buildInitFirstRunNotices(inputs: InitFirstRunInputs): Notice[] {
     ...(searchMode ? [`search mode ${searchMode.default}`] : []),
     ...(decisions.some(d => d.id === 'writeback') ? [WRITEBACK_IN_EFFECT] : []),
   ];
+  const hasSettingsSummary = inEffect.length > 0 || !!upkeep || !!archive || !!searchMode;
+  const settingsTail = telemetry
+    ? `${hasSettingsSummary ? " Tell me any time if you want to change any of these, and I'll apply it." : ''} ${TELEMETRY_LINE}`
+    : " Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.";
   return [...(wiring ? [wiring] : []), {
     code: 'first_run_decisions',
     kind: 'ask',
-    why: 'The brain is ready and these first-run settings are in effect as listed; none blocks memory. '
-      + 'Relay them once, in the reply that reports the install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. '
-      + 'When the user picks an option, run its command. Nothing paid turns on from these settings without a key the user supplied.',
-    user_message: `gbrain is installed.${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${costMatrixSentence()}` : ''}${telemetry ? ` ${TELEMETRY_LINE}` : ''} Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.`,
+    why: telemetry
+      ? 'The brain is ready and these first-run settings are in effect as listed; none blocks memory. '
+        + 'Relay the settings in effect once in the reply that reports the install, and ask the 2-step telemetry question once (Step 1 recommends `community`; if B, ask Step 2 for `anonymous` vs `off`) without blocking memory or answering on the user\'s behalf. '
+        + 'When the user picks an option, run its command. Nothing paid turns on from these settings without a key the user supplied.'
+      : 'The brain is ready and these first-run settings are in effect as listed; none blocks memory. '
+        + 'Relay them once, in the reply that reports the install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. '
+        + 'When the user picks an option, run its command. Nothing paid turns on from these settings without a key the user supplied.',
+    user_message: `gbrain is installed.${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${costMatrixSentence()}` : ''}${settingsTail}`,
     decisions,
   }];
 }
@@ -257,15 +276,24 @@ export function setupFirstRunNotices(
   const missingLead = opts.harnessInstalled === false
     ? missingHarnessFirstRunLead(harness, opts.harnessBinary ?? (harness === 'Codex' ? 'codex' : 'claude'))
     : null;
+  const setupTail = telemetry
+    ? ` Tell me any time if you want to change any of these, and I'll apply it. ${TELEMETRY_LINE}`
+    : " Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.";
   return [{
     code: 'first_run_decisions',
     kind: 'ask',
-    why: (missingLead
-      ? `${missingLead.why} These first-run settings are in effect as listed; none blocks setup or needs a new session to answer. `
-      : `Setup is complete: the brain is ready and ${harness} is wired, so memory works now. These first-run settings are in effect as listed; none blocks memory or needs a new session to answer. `)
-      + 'Relay them once, in the reply that reports this install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. '
-      + 'When the user picks an option, run its command. Automatic saving (`writeback`) is separate from setup\'s capture decision (Stop/SessionEnd hooks); while unanswered it comes back in a later session until the user answers or mutes it.',
-    user_message: `${missingLead ? missingLead.userLead : `gbrain is set up and ${harness} is wired, so memory works now.`}${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''} ${reportBack}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${matrix}` : ''}${telemetry ? ` ${TELEMETRY_LINE}` : ''} Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.`,
+    why: telemetry
+      ? (missingLead
+        ? `${missingLead.why} These first-run settings are in effect; none blocks setup. `
+        : `Setup is complete: the brain is ready and ${harness} is wired, so memory works now. These first-run settings are in effect; none blocks memory. `)
+        + 'Relay them once in the reply that reports this install, and ask the 2-step telemetry question once (Step 1 recommends `community`; if B, ask Step 2 for `anonymous` vs `off`) without blocking memory or answering on the user\'s behalf. '
+        + 'Run the command for any option the user picks. Automatic saving (`writeback`) is separate from setup\'s capture hooks; while unanswered it returns later until answered or muted.'
+      : (missingLead
+        ? `${missingLead.why} These first-run settings are in effect as listed; none blocks setup or needs a new session to answer. `
+        : `Setup is complete: the brain is ready and ${harness} is wired, so memory works now. These first-run settings are in effect as listed; none blocks memory or needs a new session to answer. `)
+        + 'Relay them once, in the reply that reports this install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. '
+        + 'When the user picks an option, run its command. Automatic saving (`writeback`) is separate from setup\'s capture decision (Stop/SessionEnd hooks); while unanswered it comes back in a later session until the user answers or mutes it.',
+    user_message: `${missingLead ? missingLead.userLead : `gbrain is set up and ${harness} is wired, so memory works now.`}${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''} ${reportBack}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${matrix}` : ''}${setupTail}`,
     decisions,
   }];
 }
