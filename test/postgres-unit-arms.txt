@@ -588,6 +588,7 @@ test/engine-parity/sync-route.test.ts
 test/engine-parity/sync-run-reads.test.ts
 test/engine-parity/sync-stamp.test.ts
 test/engine-parity/sync-status-reads.test.ts
+test/engine-parity/take-held-rows.test.ts
 test/engine-parity/take-horizon-foundation.test.ts
 test/engine-parity/take-nudges.test.ts
 test/engine-parity/take-proposals.test.ts
