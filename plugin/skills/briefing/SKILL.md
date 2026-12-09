@@ -1,15 +1,10 @@
 ---
 name: briefing
-version: 1.4.0
+version: 1.3.0
 audience: owner
-description: |
-  Compile the owner's daily brain briefing: recent brain delta and recall,
-  high-salience signals and anomalies, brain health bands, open loops waiting
-  on the owner, and today's meetings with verified attendee context and
-  citations.
+description: Compile daily briefing with meeting context, active deals, and citation tracking
 triggers:
   - "daily briefing"
-  - "daily briefing for today"
   - "morning briefing"
   - "what's happening today"
   - "brain pulse"
@@ -20,18 +15,124 @@ tools:
   - get_page
   - list_pages
   - get_timeline
-  - recall
-  - delta
-  - open_loops
-  - get_recent_salience
-  - find_anomalies
-  - get_brain_health
-  - whois
 mutating: false
-when_to_use: "Use when the user asks: \"daily briefing\", \"daily briefing for today\", \"morning briefing\", \"what's happening today\", \"brain pulse\"."
+when_to_use: "Use when the user asks: \"daily briefing\", \"morning briefing\", \"what's happening today\", \"brain pulse\", \"pre-briefing pull\"."
 ---
 
 # Briefing Skill
+
+Compile a daily briefing from brain context.
+
+> **Filing rule:** When the briefing creates or updates brain pages,
+> follow `skills/_brain-filing-rules.md`.
+
+## Contract
+
+- Every fact in the briefing includes an inline `[Source: slug, updated DATE]` citation.
+- Meeting participants are resolved against the brain; gaps are explicitly flagged.
+- Active deals and action items include deadlines and recency context.
+- The briefing is read-only: no brain pages are created or modified unless the user explicitly requests it.
+- Stale alerts surface pages relevant to today's context, not just all stale pages.
+
+## Pre-Briefing Context Pull
+
+Run these BEFORE composing the briefing sections. All four pulls are read-only.
+
+0a. **Salience scan.** Surface pages with high emotional or activity salience:
+
+   ```bash
+   gbrain salience --days 7
+   ```
+
+   Returns pages ranked by emotional weight and recent activity. Fold the top
+   5-10 into the briefing under a "High-Salience Pages" section — these are the
+   entities and topics that are emotionally or operationally hot right now. Use
+   this to prioritize which meetings/deals/people get the most briefing depth.
+
+0b. **Anomaly detection.** Surface statistical anomalies in the brain:
+
+   ```bash
+   gbrain anomalies
+   ```
+
+   Defaults to today against a 30-day baseline; widen with
+   `--lookback-days N` or lower the threshold with `--sigma 2`. Flags cohorts
+   (by tag, by type) whose activity broke from their normal cadence — sudden
+   spikes in mentions or pages updating far off their usual rhythm. Add hits to
+   an "Anomalies" section after the brain pulse.
+
+0c. **Personal recall.** Check stored personal facts and preferences before
+   composing:
+
+   ```bash
+   gbrain recall --query "current priorities and preferences" --json
+   ```
+
+   Use recall to pull personal context — dietary preferences, communication
+   preferences, prior commitments or promises made. This prevents the briefing
+   from contradicting things the user has previously stated or decided.
+
+0d. **Hot memory pulse (v0.32).** Before composing anything else, run:
+
+   ```bash
+   gbrain recall --since-last-run --supersessions --pending --rollup --json
+   ```
+
+   Fold the result into the briefing under a "Brain pulse" section at the top:
+   1. **Contradictions resolved overnight** — the `--supersessions` output. Lead
+      with these because they're new corrections to your model of the world.
+   2. **Top mentions** — `top_entities` from `--rollup` (top 5 entity slugs by
+      fact count in the window).
+   3. **New facts since last briefing** — group the `facts` array under each
+      entity from the rollup; include `kind`, `notability`, and `confidence`.
+   4. **Pending consolidation footer** — when `pending_consolidation_count > 0`,
+      note `N facts await dream-cycle consolidation` so the operator can decide
+      whether to run `gbrain dream` before reading further.
+
+   The `--since-last-run` flag advances `~/.gbrain/recall-cursors/<source>.json`
+   so the next briefing picks up exactly where this one left off. If you're
+   running this as a cron job, pass `--source <slug>` or set `GBRAIN_SOURCE`
+   explicitly — cron doesn't start in your repo-root cwd, so dotfile resolution
+   may miss the right source. Thin-client installs (`gbrain init --mcp-only`)
+   route through the remote brain transparently.
+
+0e. **Open loops (when google sources exist).** Pull who is waiting on the
+   user and what they promised:
+
+   ```bash
+   gbrain waiting --json
+   ```
+
+   Fold the top counterparties (what's owed, due dates, evidence quotes,
+   deep links) into the ACTION ITEMS section — these are real loop rows, not
+   inferred follow-ups, so they outrank prose heuristics. `waiting` refuses
+   on stale google sources (no successful sync in 24h) and names the exact
+   fix — that's by design: run the sync it names, then retry (see
+   `skills/google-loops/SKILL.md`).
+
+## Phases
+
+1. **Today's meetings.** For each meeting on the calendar:
+   - Search gbrain for each participant by name
+   - Read their pages from gbrain for compiled_truth context
+   - Summarize: who they are, recent timeline, relationship to you
+2. **Active deals.** List deal pages in gbrain filtered to active status:
+   - Deadlines approaching in the next 7 days
+   - Recent timeline entries (last 7 days)
+3. **Time-sensitive threads.** Open items from timeline entries:
+   - Items with deadlines in the next 48 hours
+   - Follow-ups that are overdue
+4. **Recent changes.** Pages updated in the last 24 hours:
+   - What changed and why (read timeline entries from gbrain)
+5. **People in play.** List person pages in gbrain sorted by recency:
+   - Updated in last 7 days
+   - Have high activity (many recent timeline entries)
+6. **Stale alerts.** From gbrain health check:
+   - Pages flagged as stale that are relevant to today's meetings
+
+## Hardening notes
+
+The calibrated routing prefix above is preserved from `v0.60.781.0`. The hardened operational workflow below incorporates all eval-loop safety gates and verified commands from `#11257`.
 
 Synthesize a grounded daily briefing for the owner from GBrain: what changed
 since the last check, high-salience and anomalous developments, brain health
@@ -42,7 +143,7 @@ Out of scope: interactive session catch-up across email/Slack/tasks (`catch-up`)
 deep morning task-list prep (`daily-task-prep`), or single-meeting interview
 prep (`interview-prep`).
 
-## Contract
+### Contract
 
 - **Audience:** owner-only (`audience: owner`). Never output private brain
   content into a shared/non-owner session.
@@ -61,9 +162,9 @@ prep (`interview-prep`).
   gracefully using the starter-callable tools and state explicitly which
   sections (open loops, attendee `whois`, or brain health) were skipped.
 
-## Pre-Briefing Context Pull
+### Pre-Briefing Context Pull
 
-### Step 1 — Establish the explicit time window & pull recall/delta (separate supersessions!)
+#### Step 1 — Establish the explicit time window & pull recall/delta (separate supersessions!)
 
 - **MCP window:** use `delta({ session_id: "daily-briefing" })` for persistent
   cursor tracking, or an explicit pinned window (default: last 24h; on Monday,
@@ -77,7 +178,7 @@ prep (`interview-prep`).
   call `recall({ since: "<ISO-window>", supersessions: true })` when checking
   superseded claims.
 
-### Step 2 — Pull salience, anomalies, and brain health bands
+#### Step 2 — Pull salience, anomalies, and brain health bands
 
 - Call `get_recent_salience` and `find_anomalies` (if available on surface;
   note unavailable if starter-pinned) so high-salience developments and
@@ -87,7 +188,7 @@ prep (`interview-prep`).
   chunks** (do **not** invent connector freshness or queue backlog fields from
   `get_brain_health` — connector staleness comes from Step 3 below).
 
-### Step 3 — Check open loops & connector staleness
+#### Step 3 — Check open loops & connector staleness
 
 - **MCP:** call `open_loops({ group_by: "none", limit: 20 })` (using
   `group_by: "none"` avoids the default 3-counterparty / 5-per-group cap).
@@ -99,7 +200,7 @@ prep (`interview-prep`).
   `gbrain waiting --stale-ok --json` and prominently stamp the section **STALE**
   while naming the suggested sync command.
 
-### Step 4 — Load today's calendar across all sources & preserve `(source_id, slug)`
+#### Step 4 — Load today's calendar across all sources & preserve `(source_id, slug)`
 
 *(Note: GBrain's native calendar connector writes calendar event pages under
 `calendar/` with `type: "meeting"` — do **not** filter by `type: "calendar"`.)*
@@ -115,7 +216,7 @@ prep (`interview-prep`).
 - Identify the owner's own address from the calendar page's `account` /
   `organizer` field so self-lookups are skipped.
 
-### Step 5 — Verify attendees via fail-closed `whois`
+#### Step 5 — Verify attendees via fail-closed `whois`
 
 For each external attendee email on today's meetings:
 
