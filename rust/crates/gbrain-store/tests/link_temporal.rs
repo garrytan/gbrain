@@ -459,14 +459,17 @@ fn record_metadata_and_page_status() {
     let remote = meta(json!({"honorAliases": false, "entityPrivacy": true, "ownerOnly": "fn"}));
     assert_eq!(remote["links"], json!([]));
     let status: PageStatusInput = de(json!({
-        "refs": [{"slug": "decision-a", "source_id": "default"}, {"slug": "decision-c", "source_id": "default"},
+        "refs": [{"slug": "decision-a", "source_id": "default"}, {"slug": "decision-a", "source_id": "default"}, {"slug": "decision-c", "source_id": "default"},
                  {"slug": "decision-q", "source_id": "default"}],
         "excludePrivate": {"honorAliases": false, "entityPrivacy": true, "ownerOnly": "fn"},
     }));
     let rows = serde_json::to_value(b.store.list_page_status_by_ref(&status).unwrap()).unwrap();
     assert_eq!(
         rows,
-        json!([{"source_id": "default", "slug": "decision-a", "status": "accepted"}])
+        json!([
+            {"source_id": "default", "slug": "decision-a", "status": "accepted"},
+            {"source_id": "default", "slug": "decision-a", "status": "accepted"},
+        ])
     );
     let counts = b.store.count_search_vector_rows().unwrap();
     assert_eq!(counts.pages, 3);
