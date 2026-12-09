@@ -54,6 +54,8 @@ describe('engine parity: populated take nudges', () => {
       // Deliberate runtime-invalid input: SQL equality against NULL matches no row.
       const result = await engine.listTakeNudges({ sourceId: null } as unknown as TakeNudgeFilter);
       expect(result).toEqual([]);
+      expect(await engine.listTakeNudges({} as TakeNudgeFilter)).toEqual([]);
+      expect(await engine.listTakeNudges({ sourceId: undefined } as unknown as TakeNudgeFilter)).toEqual([]);
       expect((await engine.listTakeNudges({ sourceId: 'default' })).map(r => r.id)).toEqual([id]);
       return result;
     },
