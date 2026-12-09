@@ -154,13 +154,17 @@ describe('gbrain telemetry CLI', () => {
     const setup = await runCli(['setup', 'claude-code', '--yes', '--gbrain-bin', gbrainBin, '--json'], { home, env, timeoutMs: 180_000 });
     expect(setup.exitCode).toBe(0);
     const setupDoc = JSON.parse(setup.stdout) as {
-      notices?: Array<{ code?: string; decisions?: Array<{ id?: string; default?: string; options?: Array<{ id?: string; argv?: string[] }> }> }>;
+      notices?: Array<{ code?: string; user_message?: string; decisions?: Array<{ id?: string; default?: string; recommended?: string; options?: Array<{ id?: string; label?: string; argv?: string[] }> }> }>;
     };
     const firstRun = (setupDoc.notices ?? []).find(n => n.code === 'first_run_decisions');
     const telemetryDecision = firstRun?.decisions?.find(d => d.id === 'telemetry');
     expect(telemetryDecision).toBeDefined();
     expect(telemetryDecision?.default).toBe('unanswered');
-    expect(telemetryDecision?.options?.map(o => o.id)).toEqual(['unanswered', 'anonymous', 'community', 'off']);
+    expect(telemetryDecision?.recommended).toBe('community');
+    expect(telemetryDecision?.options?.map(o => o.id)).toEqual(['community', 'anonymous', 'off', 'unanswered']);
+    expect(telemetryDecision?.options?.find(o => o.id === 'community')?.label).toContain('Help gbrain get better! (recommended)');
+    expect(firstRun?.user_message).toContain('Help gbrain get better! (recommended)');
+    expect(firstRun?.user_message).not.toContain('Nothing needs an answer now');
     expect(existsSync(join(home, '.gbrain', 'telemetry', 'settings.json'))).toBe(false);
     const status = JSON.parse((await runCli(['telemetry', '--json'], { home, env })).stdout) as { tier: string; answered: boolean };
     expect(status).toMatchObject({ tier: 'off', answered: false });
@@ -281,9 +285,12 @@ describe('gbrain telemetry CLI', () => {
 
     const init = await runCli(['init', '--pglite', '--no-embedding', '--json'], { home, env: unblockedEnv, timeoutMs: 120_000 });
     expect(init.exitCode).toBe(0);
-    const doc = JSON.parse(init.stdout) as { notices?: Array<{ decisions?: Array<{ id: string; default: string }> }> };
-    const decision = (doc.notices ?? []).flatMap(n => n.decisions ?? []).find(d => d.id === 'telemetry');
-    expect(decision).toMatchObject({ id: 'telemetry', default: 'unanswered' });
+    const doc = JSON.parse(init.stdout) as { notices?: Array<{ user_message?: string; decisions?: Array<{ id: string; default: string; recommended?: string }> }> };
+    const initBundle = (doc.notices ?? []).find(n => (n.decisions ?? []).some(d => d.id === 'telemetry'));
+    const decision = initBundle?.decisions?.find(d => d.id === 'telemetry');
+    expect(decision).toMatchObject({ id: 'telemetry', default: 'unanswered', recommended: 'community' });
+    expect(initBundle?.user_message).toContain('Help gbrain get better! (recommended)');
+    expect(initBundle?.user_message).not.toContain('Nothing needs an answer now');
     expect(existsSync(join(home, '.gbrain', 'telemetry', 'settings.json'))).toBe(false);
     const afterInit = JSON.parse((await runCli(['telemetry', '--json'], { home, env: unblockedEnv })).stdout);
     expect(afterInit).toMatchObject({ tier: 'off', answered: false, endpoint: 'frugpmstpnojnhfyimgv.supabase.co', held_events: 1 });

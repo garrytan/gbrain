@@ -43,6 +43,7 @@ async function runCli(args: string[], opts: { env?: NodeJS.ProcessEnv; gbrainHom
         HOME: process.env.HOME,
         // GBRAIN_HOME isolates state per test.
         GBRAIN_HOME: opts.gbrainHome,
+        GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '1',
         ...opts.env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
