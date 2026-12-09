@@ -541,6 +541,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
     let syntheticIdx = 0;
     let skippedLines = 0;
     let malformedTurns = 0;
+    let hasMutationOp = false;
 
     const putMessage = (msg: GeminiMessage) => {
       const id = typeof msg.id === 'string' && msg.id ? msg.id : `__msg_${syntheticIdx++}`;
@@ -610,11 +611,13 @@ export const geminiCliAdapter: TranscriptAdapter = {
         }
         if (typeof obj.$rewindTo === 'string') {
           recognized = true;
+          hasMutationOp = true;
           applyRewind(messagesMap, obj.$rewindTo);
           continue;
         }
         if (obj.$patch && typeof obj.$patch === 'object' && !Array.isArray(obj.$patch)) {
           recognized = true;
+          hasMutationOp = true;
           applyPatch(messagesMap, obj.$patch as Record<string, unknown>);
           continue;
         }
@@ -671,6 +674,7 @@ export const geminiCliAdapter: TranscriptAdapter = {
             cwd: cwd ?? null,
             kind: meta.kind ?? null,
             source_path: path,
+            mutable_clean_parse: hasMutationOp && skippedLines === 0 && malformedTurns === 0,
           },
           ...(!isSubagent && hasUser ? { ownerBasis: 'session_user' as const } : {}),
         },

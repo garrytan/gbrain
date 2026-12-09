@@ -308,6 +308,17 @@ describe('GST-5928: Gemini CLI end-to-end ingest & archive on PGLite', () => {
     expect(rewindArch.days.some((d) => d.status === 'written')).toBe(true);
     expect(rewindArch.days.some((d) => d.status === 'kept')).toBe(false);
 
+    // Partial/corrupted Gemini JSONL (malformed line alongside $rewindTo) must NOT shrink the durable archive.
+    writeFileSync(file, [
+      JSON.stringify({ sessionId: 'deadbeef-0000-4000-8000-000000000001', projectHash: 'proj-alpha', startTime: '2026-12-08T12:00:00.000Z' }),
+      JSON.stringify({ id: 'u1', timestamp: '2026-12-08T12:00:01.000Z', type: 'user', content: 'Remember alice-example joined fund-a.' }),
+      '{corrupt truncated json line',
+      JSON.stringify({ $rewindTo: 'g2' }),
+    ].join('\n'));
+    const corruptArch = await runTranscriptArchive(engine, { mode: 'run', readers, now: new Date('2026-12-08T13:10:00Z') });
+    expect(corruptArch.days.some((d) => d.status === 'kept')).toBe(true);
+    expect(corruptArch.days.some((d) => d.status === 'written')).toBe(false);
+
     const legacyDir = join(base, 'legacy-archive');
     mkdirSync(legacyDir, { recursive: true });
     writeFileSync(join(legacyDir, 'gemini-cli-2026-12-01.md'), '---\nharness: gemini-cli\n---\nLegacy note\n');
