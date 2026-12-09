@@ -377,7 +377,7 @@ export async function readAliases(query: ReadQuery, aliases: string[], scope?: P
     WHERE ${filter}
       AND (a.rank = 0 OR NOT EXISTS (SELECT 1 FROM pages t WHERE t.source_id = a.source_id AND ${titleFilter}
                                      AND lower(t.title) = a.alias_norm AND t.slug <> a.slug))
-    ORDER BY a.alias_norm, a.source_id, a.rank, a.slug`, params);
+    ORDER BY a.alias_norm COLLATE "C", a.source_id COLLATE "C", a.rank, a.slug COLLATE "C"`, params);
   const best = new Map<string, number>();
   for (const row of rows) {
     const k = `${row.alias_norm}\0${row.source_id}`;

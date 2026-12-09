@@ -23,7 +23,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/ledgers.ts", "b9241f15a7863563caff6f9582ef0a027b103959e6e114a08e8e03248766f830"],
 
-  ["members/pages.ts", "8a04f6e39de93942187e5b6666cc049cf334e350ffde3793f6711bafdd94031e"],
+  ["members/pages.ts", "82bc547606ebaa8c29cc66e0462139aefcd75af5a571bd57928f74febe678d64"],
 
   ["members/persistence.ts", "76e2b4224e51c3dbb87870c05cd404f0b682518cb4fb273698cbe30a589c5833"],
 
@@ -91,7 +91,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/cli-reads-search-pages.ts", "eb7732fae6ea3ca7d2549fa40db4d6f2658f03a798e1d4030c3c2393e9659037"],
 
-  ["store-members/cli-sources.ts", "c0e87a7c06cc20680e46a9c17be85dd259ecdddc69e720363d49a9cb38ff6e2c"],
+  ["store-members/cli-sources.ts", "e8834d41b05e11756fa02e3d8000f9adfe1f8f7d1d3b5d396cdae851cf29ef1d"],
 
   ["store-members/code-edges.ts", "aa22c5e2637d8850e90dc365b73c477d71dbef9b6d2dc0220d5a156e1b2dda06"],
 
@@ -407,7 +407,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pinned-questions.ts", "caed1d3a094fa975bb123ac5c40e77f2aeafc9db261dd8ddc0472636478f1cc1"],
 
-  ["store-members/private-provenance.ts", "0a03aa454add515d810bc07151b7f62da15100a8c602eac6f18a0c1a990c3045"],
+  ["store-members/private-provenance.ts", "4f1722a0b5560476c6ae5cedab32633a8925042225b520a7ffdf51f131dea6e1"],
 
   ["store-members/projection-rebuild.ts", "a25ce387aa405942ecc9641a6ae9bb977758e169ff3668b47b295225df0ab9f4"],
 
@@ -529,7 +529,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/vectors.ts", "7130f4497a0fd3324700640cd9185cb8ace56177cadbcd5d0dc25a62febd6fe0"],
 
-  ["store-members/versions.ts", "f9e5f23684b6864bd3f15f09252630e06213cd60dfb6de4e9c218306bc341598"],
+  ["store-members/versions.ts", "42a0f7adf6fe4743a4d80b8381c169a1b46a74755dee9365013926e7a6932cba"],
 
   ["store-members/visibility-scans.ts", "d6241fbcb7fe624e4baf15f78c007c216524097000e4464b075c82ed95fc82ee"],
 

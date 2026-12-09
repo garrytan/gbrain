@@ -6,7 +6,7 @@
  * engine-sql/overwrite-reads.ts, and the holding-page cap pruneHoldingPageVersions,
  * engine-sql/version-prune.ts). A segmented page's snapshot references its body
  * generation and keeps content_hash, as insertSegmentedVersion does. A version keeps the reason a write stamped on it:
- * getVersions reads it as `replaced_because` (the trusted read; `excludePrivate` is refused). `revertToVersion` is not
+ * getVersions reads it as `replaced_because`, including the caller's `excludePrivate` policy. `revertToVersion` is not
  * served: it reads pages through raw SQL. readPageVersionRow is the version row `revert_version` reverts to.
  */
 import type { VersionReasonRow } from '../../engine-sql/version-reasons.ts';
@@ -15,6 +15,7 @@ import type { VersionHistory } from '../../page-state/versions.ts';
 import type { OverwriteContentRow, OverwriteCandidateRow, OverwriteLiveRow, OverwriteVersionRow } from '../../engine-sql/overwrite-reads.ts';
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
 import { refuseLegacySpelling, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { PAGE_ROWS_CALLER, storeVersionPolicy } from './private-provenance.ts';
 import type { PageSnapshot } from '../../page-state/types.ts';
 import { isSegmentedPage } from '../../page-body/page-shape.ts';
 import type { PurgeVersionBodyQuery, PurgeVersionBodyRow } from '../../engine-sql/segmented-purge-writes.ts';
@@ -54,7 +55,9 @@ export const createVersion: StoreMember<[slug: string, opts?: { sourceId?: strin
 };
 
 export const getVersions: StoreMember<[slug: string, opts?: GetVersionsOpts<boolean>], PageVersionRows<boolean>> = async (brain, slug, opts) => {
-  const scope = takeOptions('getVersions', opts, ['sourceId', 'sourceIds', 'limit', 'includeBody']);
+  // `readPolicyOpts` carries these policy keys to every page read, but get_versions' SQL never reads either one.
+  const scope = takeOptions('getVersions', opts, ['sourceId', 'sourceIds', 'limit', 'includeBody', 'excludePrivate'], ['requireSafeChunks', 'takesHoldersAllowList']);
+  scope.excludePrivate = storeVersionPolicy('getVersions', scope.excludePrivate, PAGE_ROWS_CALLER) ?? null;
   const rows: PageVersion[] = await storeCall({ member: 'getVersions', slug }, () => brain.getVersions(slug, scope));
   return rows.map((row) => toVersion(row)) as PageVersionRows<boolean>;
 };

@@ -62,6 +62,7 @@ import {
   ownerReadPolicyFragment,
   labelledOnlyTerms,
 } from '../../search/private-visibility.ts';
+import { versionPrivacySql } from '../../engine-sql/pages.ts';
 import type { ReflexPrivacy } from '../../engine-sql/reflex-reads.ts';
 import type { RetirementPrivacy } from '../../engine-sql/entity-reads.ts';
 import { MEMBER_PAGE_PREFIX } from '../../access/principals.ts';
@@ -472,6 +473,16 @@ export function storePagePolicy(
 }
 
 /**
+ * The policy of `getVersions`: it extends the live page policy with the snapshot's own readers and privacy fields.
+ * The store's version read models that fuller predicate through `VersionsOptions.exclude_private`; a caller is served
+ * only when its rendered SQL matches one of the same caller forms as a page read.
+ */
+export function storeVersionPolicy(member: string, excludePrivate: unknown, opts: PagePolicyOpts = {}): StorePrivacyPolicy | undefined {
+  if (!excludePrivate) return undefined;
+  return storePageTextPolicy(member, versionPrivacySql, opts, versionPrivacySql);
+}
+
+/**
  * The store page policy for a read whose page fragment over `p` is `rendered` in the current context: the caller's
  * page policy, or the remote read floor (`remoteReadFloorSql('p')`, which with no labelled-only caller is the
  * no-caller page policy). A family that opts in with `callerReaders` also serves the caller's reader identities,
@@ -486,6 +497,7 @@ export function storePageTextPolicy(
   member: string,
   rendered: () => string,
   opts: PagePolicyOpts = {},
+  policyRender: () => string = () => privatePagesFilterForCaller('p'),
 ): StorePrivacyPolicy {
   const openFlag = currentCallerAccess().restricted === false ? { open: true } : {};
   const outerAccess = currentCallerAccess();
@@ -501,7 +513,7 @@ export function storePageTextPolicy(
     const access = currentCallerAccess();
     const open = access.restricted === false;
     const text = normalizeConceptInputs(rendered());
-    const baseline = renderForStoreCaller(open ? { restricted: false } : {}, () => privatePagesFilterForCaller('p'));
+    const baseline = renderForStoreCaller(open ? { restricted: false } : {}, policyRender);
     if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(baseline);
     // The six shadow-compared page reads opt in with `callerRecord` (and `pageRows`). On a seeded store, which holds no
     // folder rules, folder-rule stamps or non-page owner-only marks, each of these refuses by name here whatever the
@@ -557,7 +569,7 @@ export function storePageTextPolicy(
     if (!opts.callerReaders && !opts.noReaders) return undefined;
     if (opts.noReaders) {
       const none = { identity: [], privateReadableSources: [] };
-      const canonical = renderForStoreCaller({ ...none, hidePrivate: true, restricted: !open }, () => privatePagesFilterForCaller('p'));
+      const canonical = renderForStoreCaller({ ...none, hidePrivate: true, restricted: !open }, policyRender);
       return text === normalizeConceptInputs(canonical) ? { ...pagePolicyFlags(canonical), ...none } : undefined;
     }
     const folders = {
@@ -566,7 +578,7 @@ export function storePageTextPolicy(
     };
     // The caller's labelled-only grant and lineage read ride in the reference record and in the flags the store reads (callerReference).
     const reference = callerReference();
-    const canonical = renderForStoreCaller({ ...callerReaders, ...folders, ...reference?.record, hidePrivate: true, restricted: !open }, () => privatePagesFilterForCaller('p'));
+    const canonical = renderForStoreCaller({ ...callerReaders, ...folders, ...reference?.record, hidePrivate: true, restricted: !open }, policyRender);
     const stored = {
       ...(folders.satisfiedRuleIds.length ? { satisfiedRuleIds: folders.satisfiedRuleIds } : {}),
       ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
@@ -577,12 +589,12 @@ export function storePageTextPolicy(
     // the flags read off it (`owner_only` off, `entity_privacy` false) are what the text applies.
     if (opts.callerReaders && access.owner) {
       const owner = renderForStoreCaller({ ...callerReaders, ...folders, hidePrivate: access.hidePrivate, restricted: !open, owner: true,
-        ...(access.ownerReads ? { ownerReads: access.ownerReads } : {}) }, () => privatePagesFilterForCaller('p'));
+        ...(access.ownerReads ? { ownerReads: access.ownerReads } : {}) }, policyRender);
       if (text === normalizeConceptInputs(owner)) return { ...pagePolicyFlags(owner), ...callerReaders, ...stored, callerRecord: true };
       // The remote owner's lineage read (GST-2490, the opt-in off, no audience): the owner read rule, served as `ownerRead`.
       if (access.lineage && !access.ownerReadsRestricted && access.audienceKindMembers.length === 0) {
         const lineage = renderForStoreCaller({ ...callerReaders, ...folders, hidePrivate: access.hidePrivate, restricted: !open, owner: true, lineage: true,
-          ...(access.ownerReads ? { ownerReads: access.ownerReads } : {}) }, () => privatePagesFilterForCaller('p'));
+          ...(access.ownerReads ? { ownerReads: access.ownerReads } : {}) }, policyRender);
         if (text === normalizeConceptInputs(lineage)) return { ...pagePolicyFlags(lineage), ...callerReaders, ...stored, callerRecord: true, ownerRead: true };
       }
     }

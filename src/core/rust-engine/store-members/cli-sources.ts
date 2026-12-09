@@ -16,10 +16,12 @@
  * sources.rs).
  */
 import type { SourceRecordRow } from '../../engine.ts';
-import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourceDeleteImpact, SourceDeleteResult, SourceInsert, SourceRoutingRow, SourceUpstreamObservation, SourcePathRow } from '../../engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourceDeleteImpact, SourceDeleteResult, SourceInsert, SourceRoutingRow, SourcesNotReadableOpts, SourceUpstreamObservation, SourcePathRow } from '../../engine-sql/sources.ts';
+import { remoteReadFloorSql } from '../../search/private-visibility.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { refusing } from './constraint-errors.ts';
+import { storePageTextPolicy } from './private-provenance.ts';
 
 /**
  * Any owner-only source, archived ones included, or owner-only data the brain has held (`gbrain_owner_only_lineage()`, v322): the
@@ -105,6 +107,15 @@ export const lockSourceForUpdate: StoreMember<[sourceId: string], void> = async 
 
 export const countSourcePages: StoreMember<[sourceId: string, opts?: { includeDeleted?: boolean }], number> = async (brain, sourceId, opts) =>
   Number(await storeCall({ member: 'countSourcePages', sourceId }, () => brain.countSourcePages(sourceId, opts?.includeDeleted === true)));
+
+/** The bounded unscoped-read refusal check, with the same remote page floor as the SQL engines. */
+export const readSourcesNotReadable: StoreMember<[readable: readonly string[], opts: SourcesNotReadableOpts], boolean> = async (brain, readable, opts) => {
+  const policy = opts.excludePrivate
+    ? storePageTextPolicy('readSourcesNotReadable', () => remoteReadFloorSql('p'), { callerRecord: true })
+    : undefined;
+  return Boolean(await storeCall({ member: 'readSourcesNotReadable' }, () =>
+    brain.readSourcesNotReadable([...readable], opts.facts, policy ?? null)));
+};
 
 /** `state` and `reason` are the page's embedding hold (rust/docs/store/sources.md), else null. */
 export const readPageSizeRows: StoreMember<[sourceId: string, maxBytes: number, slugs: readonly string[] | null], PageSizeRow[]> = async (brain, sourceId, maxBytes, slugs) =>
