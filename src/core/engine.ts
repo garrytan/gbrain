@@ -1516,6 +1516,13 @@ export interface BrainEngine extends Part5FacadeMembers, C1PrivacyMembers, C1Cou
    */
   listCorpusSample(opts: CorpusSampleOpts): Promise<DomainBankRow[]>;
 
+  /**
+   * Records now as the last retrieval of each listed page that exists (the page_retrievals row `bumpLastRetrievedAt`
+   * writes after a read returned it), at most once per 5 minutes per page. Ids that name no page are skipped; an empty
+   * list writes nothing.
+   */
+  bumpPageRetrievals(pageIds: number[]): Promise<void>;
+
   // Search
   searchKeyword(query: string, opts?: SearchOpts): Promise<SearchResult[]>;
   /** Cat 40 Hard F2: pages matching searchKeyword's strict query (never the OR retry), capped at KEYWORD_COUNT_CAP + 1; `timeoutMs` bounds the Postgres statement. */

@@ -1187,7 +1187,6 @@ src/core/ingestion/applied-captures.ts#purgeStaleAppliedCaptures	capability_refu
 src/core/ingestion/applied-captures.ts#purgeStaleAppliedCaptures	catch_empty	1
 src/core/ingestion/sources/gstack-learnings.ts#GstackLearningsSource.discoverPaths	catch_empty	1
 src/core/last-retrieved.ts#isTrackingEnabled	catch_empty	1
-src/core/last-retrieved.ts#startBump<anon@1>	capability_refusal_swallowed	1
 src/core/line-grammar-config.ts#describeLineGrammarChange	promise_catch_empty	1
 src/core/line-grammar.ts#effectiveRangesEnabled>read	promise_catch_empty	1
 src/core/line-grammar.ts#lineGrammarOptions>read	promise_catch_empty	1

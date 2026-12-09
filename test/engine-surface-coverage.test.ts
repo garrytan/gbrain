@@ -90,7 +90,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // Withdrawal page statements (engine-sql/withdrawal-pages.ts; SQL text pinned by test/withdrawal-pages-sql-pin.test.ts)
   // Import writes (engine-sql/chunks.ts, tags.ts, pages.ts)
   'deleteChunksExcept', 'setChunkerVersion', 'writeTextProjectionSeal', 'moveChunkIndexes', 'getChunkReuseRows', 'pruneFrontmatterTags',
-  'addPageTagsById', 'replaceDerivedAliases', 'getPageSealState', 'refreshPageOrigin',
+  'addPageTagsById', 'replaceDerivedAliases', 'getPageSealState', 'refreshPageOrigin', 'bumpPageRetrievals',
   'readPageBodySizes',
   'readStoredBodyBytes',
   // The large-page write guard's stored body size read (engine-sql/large-page.ts).

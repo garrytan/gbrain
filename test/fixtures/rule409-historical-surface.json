@@ -10,7 +10,6 @@
     "ageOutSessionState",
     "bindPageOrigin",
     "bumpPageKnowledgeRevision",
-    "bumpPageRetrievals",
     "capSessionStatePerClient",
     "claimCoalescedGitEffects",
     "claimGuestNotePublication",

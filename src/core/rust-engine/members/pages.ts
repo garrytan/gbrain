@@ -68,4 +68,6 @@ export const PAGES_MEMBERS = {
   readReflexLiveKeys: 'pages',
   readReflexPages: 'pages',
   storeSegmentDerivationsIfLive: 'page_body',
+  // The retrieval stamp a read leaves on the pages it returned (engine-sql/pages.ts; rust/docs/store/page_ops.md).
+  bumpPageRetrievals: 'pages',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;
