@@ -15,7 +15,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/doctor.ts", "48e0226f1fb4a0be3aa726fc6daec75cca2c7a373700cbddd0923a8f32c2c6ef"],
 
-  ["members/facts.ts", "49502990e3be995ef17ea6e8e6e8e0f1787aadf94c06c286d3891e9c0cce2e70"],
+  ["members/facts.ts", "7613359efe61cbc6978e8a7534e26a584979f461850329337879e9358e00aba7"],
 
   ["members/foundation.ts", "3b8c72ac04e39c36671c91760c580fbd13f41449a0227b244b2e6968c4fb8d41"],
 
@@ -177,7 +177,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "eece86f6a955632980c2eb32f5ad074c2f2bb698101134ce9a320c80d4734c59"],
 
-  ["store-members/index.ts", "e9d614d450c2ca35608d27f7c6c7d9c18f6b0514e9dc73aaf308b0650649be6b"],
+  ["store-members/index.ts", "3e02fbc9fc466c14058e5d93194387acdf25ab16f2c8ad48c4f1e421d0ea159f"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
@@ -259,7 +259,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part6a-link-queries.ts", "24da7fc6cb84ef7bdf0c2d783b8eec4b8495cd054ef364bb66fca8ace2eb2a78"],
 
-  ["store-members/part7-facts.ts", "f3f592342a87edca24c385035e23a2fb4bde5e8914aae522806653ae60b7ccba"],
+  ["store-members/part7-facts.ts", "57ee1608349a4bb4855297df8f520414362c2096a2ef3b77dd55cccb7f7e0ad9"],
 
   ["store-members/people-promotions.ts", "0c4af8e2ae1778678426448068377b259edb929d28fc9411239226fd1d2ffff9"],
 
@@ -347,7 +347,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/vectors.ts", "e08c55172bc06f931b4dddc1bc8b6b1d79bcc545b697d54c768c1af1f6e34c18"],
 
-  ["store-members/versions.ts", "aeb8e7c2e2f00bd9d6899d3067c6746c55b2f6ee3d73115450f1de57257b1ef2"],
+  ["store-members/versions.ts", "371fa95492a338ce29f3f637b480dacd8997827e6f696de326cc43e478117edc"],
 
   ["store-members/volunteer-events.ts", "47ce488f5233299f9e237d53462bb4ed245c9eaf19e18b68df2eabdfbde9d7ec"],
 

@@ -37,7 +37,7 @@ describe('the Rust engine capability floor', () => {
   test('every `implemented` member exists at runtime, apart from the documented exceptions', () => {
     for (const [member, cls] of Object.entries(RUST_ENGINE_MEMBERS)) {
       if (cls !== 'implemented' || OWN_OR_DELIBERATELY_ABSENT.has(member)) continue;
-      expect(typeof (RustEngine.prototype as Record<string, unknown>)[member], `${member} is classed implemented but has no runtime method`).toBe('function');
+      expect(typeof (RustEngine.prototype as unknown as Record<string, unknown>)[member], `${member} is classed implemented but has no runtime method`).toBe('function');
     }
   });
 
@@ -45,7 +45,7 @@ describe('the Rust engine capability floor', () => {
     const refusing = Object.entries(RUST_ENGINE_MEMBERS).filter(([m, cls]) => cls !== 'implemented' && !(m in STORE_MEMBERS));
     expect(refusing.length).toBeGreaterThan(0);
     for (const [member, cls] of refusing) {
-      const call = (RustEngine.prototype as Record<string, () => Promise<unknown>>)[member]();
+      const call = (RustEngine.prototype as unknown as Record<string, () => Promise<unknown>>)[member]();
       await expect(call, `${member} must refuse with ${cls}`).rejects.toMatchObject({ code: 'engine_capability_missing', reason: cls });
     }
   });
