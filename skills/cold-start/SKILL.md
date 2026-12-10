@@ -126,6 +126,11 @@ travel by file or environment intake, never on the command line or in chat.
 
 Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
 
+### Remote / Thin-Client Mode
+
+- **Bind discovery and writes to one connection:** check transport once via `<root>/bin/gbrain whoami --json` (or MCP `whoami`) and keep all writes on that **same** MCP connection or verified absolute `<root>/bin/gbrain` launcher — never mix MCP `whoami` with ambient `gbrain` on `PATH`. On a thin client (`transport: "oauth" | "legacy"`), host-only commands (`gbrain import`, `gbrain sync`, `gbrain config get`, `gbrain config set`, `gbrain extract`) refuse with `requires_local_engine` (`fix.actor: "host_admin"`), and local-only `gbrain google setup` / `gbrain init` must never be run on a thin client.
+- **Dual personal-brain gate (BOTH required):** `whoami` alone cannot prove personal-only access (a newly created team brain with no other members yet returns `shared: false`, and `whoami.shared` omits unbound tokens/OAuth clients without a `member_id`), AND an operator-confirmed `brain.audience=personal` can still serve multiple members when `whoami.shared` is `true` or omitted. Keep remote personal offline-export imports **closed unless BOTH hold**: (1) `whoami.shared === false` on the bound connection (stop if `shared` is `true` or absent/unknown), **and** (2) the user or host operator independently confirms effective destination readers (including unbound tokens/OAuth clients) and a declared personal audience. Once both hold (with effective write permission `"write"` or `"admin"` in `scopes` and `write_source !== null`), stage scrubbed local exports under `<root>/.gbrain/cold-start-staging/` (never ambient `~/.gbrain`) and file via the bound connection (`put_page` / `append_page` / `add_timeline_entry`). See [hardening.md](hardening.md).
+
 ## Output Format
 
 ```text

@@ -1639,6 +1639,20 @@ mod tests {
         pub(super) static WALK_RETAINED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     }
 
+    /// `HELPERS_IN_USE` is a process-global budget and cargo runs this crate's unit tests on
+    /// parallel threads, so a test that asserts on the counter reads every other test's helpers
+    /// too. Every test that can take helpers holds this lock first, so the counter is quiescent
+    /// while it is asserted.
+    static HELPER_TAKERS: Mutex<()> = Mutex::new(());
+
+    /// Takes [`HELPER_TAKERS`], serializing this test against every other test that can hold a
+    /// [`Helpers`] guard.
+    fn lock_helper_takers() -> std::sync::MutexGuard<'static, ()> {
+        HELPER_TAKERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Records what the window walk holds after a vector, for the retention tests: the pages it
     /// keeps a candidate for, each with one chunk record. The walk holds no page record and no other
     /// chunk record; its fixed-size entry per page read (factor and generation) is not counted.
@@ -2836,6 +2850,9 @@ mod tests {
     /// `tied_walk`, from an index whose chunk ids a walk already read (`warm`) or not (the first
     /// walk after a rebuild, which reads each chunk vector's id).
     fn tied_walk_from(pages: usize, per_page: usize, warm: bool) -> (Vec<String>, usize, usize) {
+        // A tie of `PARALLEL_MIN_VECTORS` chunks or more takes helpers, so no parallel test may
+        // assert on the helper budget while this walk runs.
+        let _helpers = lock_helper_takers();
         let s = store();
         for i in 0..pages {
             page(
@@ -3149,8 +3166,11 @@ mod tests {
         vec![angle.cos(), angle.sin(), 0.0, 0.0]
     }
 
-    /// Every path's rows as names, after checking that the three paths agree.
+    /// Every path's rows as names, after checking that the three paths agree. A crowd above
+    /// `PARALLEL_MIN_VECTORS` takes helpers on every path, so this holds the helper lock: no
+    /// parallel test may assert on the helper budget while these searches run.
     fn window_names(s: &Store, query: &[f64], o: Value) -> Vec<String> {
+        let _helpers = lock_helper_takers();
         let o = opts(o);
         let [default, walk, full] = all_paths(s, query, &o);
         assert_eq!(default, full, "{o:?}");
@@ -3359,6 +3379,8 @@ mod tests {
 
     #[test]
     fn distances_split_across_threads_equal_the_serial_distances() {
+        // The final assert reads the helper budget, so no parallel test may hold helpers.
+        let _helpers = lock_helper_takers();
         let mut rng = 0x1234_5678_u64;
         let mut next = || {
             rng ^= rng << 13;
