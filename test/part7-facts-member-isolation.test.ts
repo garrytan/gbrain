@@ -43,7 +43,7 @@ for (const { name, run } of CASES) {
       executeRaw: async (text: string, params: unknown[] = []) => {
         statements.push({ text, params });
         if (text.startsWith('SELECT key, value FROM config')) return [{ key: 'embedding_dimensions', value: '3' }, { key: 'embedding_model', value: 'model' }];
-        if (text.startsWith('SELECT incarnation::text')) return [{ incarnation: 'inc', archived: false }];
+        if (text.startsWith('SELECT incarnation,archived FROM sources')) return [{ incarnation: 'inc', archived: false }];
         return name === 'maxConversationRowNum' ? [{ n: null }] : [];
       },
       // installFactEmbeddings re-checks its guard and writes in one transaction; the recorder runs it inline.

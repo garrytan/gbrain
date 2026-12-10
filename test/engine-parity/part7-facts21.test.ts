@@ -217,7 +217,9 @@ parityTest('installFactEmbeddings refuses a stale configuration or source and in
   outcomes.push(await install({}));
   await e.setConfig('embedding_model', 'facts21-model'); await e.setConfig('embedding_disabled', 'true');
   outcomes.push(await install({}));
-  await e.setConfig('embedding_disabled', 'false');
+  await e.setConfig('embedding_disabled', 'false'); await e.setConfig('embedding_dimensions', '768');
+  outcomes.push(await install({}));
+  await e.setConfig('embedding_dimensions', '1536');
   outcomes.push(await install({ incarnation: '00000000-0000-4000-8000-000000000000' }));
   // The second vector has the wrong width, so the store refuses it after the first row's write.
   const failed = await install({}, [{ id: rows[0]!.id, version: rows[0]!.version, embedding: vector(1536) }, { id: rows[1]!.id, version: rows[1]!.version, embedding: vector(3) }]);
@@ -225,11 +227,17 @@ parityTest('installFactEmbeddings refuses a stale configuration or source and in
   expect(outcomes).toEqual([
     'Embedding model changed during fact backfill; rerun the scoped preview',
     'Embedding model changed during fact backfill; rerun the scoped preview',
+    'Embedding model changed during fact backfill; rerun the scoped preview',
     'Source identity changed during fact backfill; rerun the scoped preview',
   ]);
   expect(failed.startsWith('installed')).toBe(false);
   expect(after.count).toBe(before.count);
-  return { outcomes, failedBatchInstalledNothing: after.count === before.count, staleAfter: after.count - before.count };
+  // With the configuration and source unchanged, the same two-row batch installs whole in one call.
+  const whole = await install({});
+  const done = await census();
+  expect(whole).toBe('installed 2');
+  expect(Number(done.count)).toBe(Number(before.count) - 2);
+  return { outcomes, failedBatchInstalledNothing: after.count === before.count, staleAfter: after.count - before.count, whole, wholeStaleDrop: Number(before.count) - Number(done.count) };
 }));
 parityTest('setRowTrustTier lowers tier and records its owner decision', { methods: ['setRowTrustTier'] }, async (e, b) => strict(b, 'setRowTrustTier', async () => {
   const target = await e.insertFact(fact('trust target'), { source_id: 'default' }); const control = await e.insertFact(fact('trust control'), { source_id: 'default' });

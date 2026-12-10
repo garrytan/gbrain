@@ -7,6 +7,8 @@
  * test/part7-facts-master-sql-pin.test.ts.
  */
 import type { SqlExecutor } from '../engine-sql/executor.ts';
+import { lockFactEmbeddingInstallConfig } from '../engine-sql/embedding-install.ts';
+import { readSourceMembership } from '../engine-sql/persistence-claims.ts';
 import type { EmbeddingBatchQuery, FactEmbeddingInstall } from '../engine-members/part7-facts.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { eligibleFactEmbedding, eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding } from './embedding-identity.ts';
@@ -45,8 +47,6 @@ export async function readStaleFactEmbeddingCensus(exec: SqlExecutor, q: Embeddi
 export async function listStaleFactEmbeddingBatch(exec: SqlExecutor, q: EmbeddingBatchQuery): Promise<Array<{ id: string; fact: string; version: string; not_withdrawn: boolean }>> {
   return exec.executeRaw(STALE_FACT_EMBEDDING_BATCH_SQL, [q.sourceId, [...AUDIT_ROW_SOURCES], q.model, q.dims, q.afterId, q.lastId, q.limit]);
 }
-const INSTALL_SOURCE_SQL = 'SELECT incarnation::text AS incarnation, archived FROM sources WHERE id=$1 FOR SHARE';
-const INSTALL_CONFIG_SQL = "SELECT key, value FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE";
 /**
  * The master install statement per row, in one transaction (a savepoint inside the caller's) that first re-checks what
  * the Rust member checks inside its write: the configuration still records `expect`, embeddings are not turned off,
@@ -55,13 +55,13 @@ const INSTALL_CONFIG_SQL = "SELECT key, value FROM config WHERE key IN ('embeddi
  */
 export async function installFactEmbeddings(exec: SqlExecutor, q: FactEmbeddingInstall): Promise<{ installed: number }> {
   return exec.transaction(async tx => {
-    const config = new Map((await tx.executeRaw<{ key: string; value: string }>(INSTALL_CONFIG_SQL)).map(row => [row.key, row.value]));
+    const config = await lockFactEmbeddingInstallConfig(tx);
     const disabled = config.get('embedding_disabled');
     if (q.model !== q.expect.model || Number(q.expect.dims.trim()) !== q.dims || config.get('embedding_model') !== q.expect.model
       || config.get('embedding_dimensions') !== q.expect.dims || (disabled !== undefined && disabled !== 'false')) {
       throw new Error('Embedding model changed during fact backfill; rerun the scoped preview');
     }
-    const [source] = await tx.executeRaw<{ incarnation: string | null; archived: boolean }>(INSTALL_SOURCE_SQL, [q.sourceId]);
+    const source = await readSourceMembership(tx, q.sourceId, { lock: true });
     if (!source || source.archived || source.incarnation !== q.incarnation) {
       throw new Error('Source identity changed during fact backfill; rerun the scoped preview');
     }

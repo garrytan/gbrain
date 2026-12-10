@@ -206,7 +206,7 @@ test('embedding census, batch, and both vector install variants pin master PR #1
   OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int)`;
   const auditSources = ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'];
   const guardConfig = "SELECT key, value FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE";
-  const guardSource = 'SELECT incarnation::text AS incarnation, archived FROM sources WHERE id=$1 FOR SHARE';
+  const guardSource = 'SELECT incarnation,archived FROM sources WHERE id=$1 FOR SHARE'; // persistence-claims.ts readSourceMembership(lock)
   const config = [{ key: 'embedding_dimensions', value: '3' }, { key: 'embedding_model', value: 'model' }];
   const source = [{ incarnation: 'inc', archived: false }];
   const { exec, calls } = recorder([[{ count: '2', last_id: '9' }], [{ id: '7', fact: 'a', version: '11', not_withdrawn: true }], config, source, [{ id: '7' }], config, source, []]);
