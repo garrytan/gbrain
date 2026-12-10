@@ -72,6 +72,14 @@ export function withStoredSlug<T>(slug: string, run: () => T): T {
 const storedSlugScope = new AsyncLocalStorage<string>();
 
 /**
+ * The exact stored spelling a write running now addresses (`withStoredSlug`), when one is set: engine adapters read it
+ * to keep that spelling, as `validateSlug` does on the SQL engines.
+ */
+export function currentStoredSlug(): string | undefined {
+  return storedSlugScope.getStore();
+}
+
+/**
  * The one slug normal form: lowercase, then Unicode NFC. Writes store slugs in
  * this form (validateSlug) and every read that takes a slug from a caller
  * normalizes it the same way, so `People/Alice-Example` and a decomposed

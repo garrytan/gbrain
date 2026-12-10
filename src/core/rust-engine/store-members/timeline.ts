@@ -10,15 +10,14 @@ import type { TimelineBatchInput } from '../../engine.ts';
 import type { TimelineEntry, TimelineInput, TimelineOpts } from '../../types.ts';
 import { toTimelineEntry } from '../store-codec.ts';
 import type { StoreBrain } from '../store.ts';
-import { afterLegacySpellingCheck, refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
 import { callerPolicy } from './caller-page-policy.ts';
 import { CALLER_RECORD, pageReadOpts, refuseUnmodelledLineage, storeFoldersUnseeded, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 export const addTimelineEntry: StoreMember<[slug: string, entry: TimelineInput, opts?: { skipExistenceCheck?: boolean; sourceId?: string }], boolean> =
   async (brain, slug, entry, opts) => {
     const scope = takeOptions('addTimelineEntry', opts, ['skipExistenceCheck', 'sourceId']);
-    return afterLegacySpellingCheck(brain, 'addTimelineEntry', slug, scope.sourceId as string | undefined, () =>
-      storeCall({ member: 'addTimelineEntry', slug, sourceId: scope.sourceId as string | undefined }, () => brain.addTimelineEntry(slug, entry, scope)));
+    return storeCall({ member: 'addTimelineEntry', slug, sourceId: scope.sourceId as string | undefined }, () => brain.addTimelineEntry(slug, entry, scope));
   };
 
 export const addTimelineEntriesBatch: StoreMember<[entries: TimelineBatchInput[], opts?: { auditSite?: unknown; signal?: AbortSignal }], number> = (brain, entries, opts) => {

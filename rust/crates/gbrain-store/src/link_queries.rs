@@ -685,10 +685,12 @@ fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> 
             "expectedRevision must be a UUID revision",
         ));
     }
-    // assertPageRevision over a live-rows snapshot of the origin.
+    // assertPageRevision over a live-rows snapshot of the origin: the page held under the caller's exact
+    // spelling (a seed or a swapped brain kept it) is found by that spelling, as the SQL engines'
+    // stored-slug write path does; a spelling no page holds reads the normal form.
     let snapshot = find_in_scope(
         &*tx,
-        &origin.slug.to_lowercase(),
+        &crate::pages::resolve_stored_slug(&*tx, &origin.source_id, &origin.slug)?,
         &Some(origin.source_id.clone()),
         &None,
         false,

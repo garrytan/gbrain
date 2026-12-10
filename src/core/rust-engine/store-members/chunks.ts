@@ -10,7 +10,7 @@ import { overlayStoreSnapshot, storeNormalizer, type StoreSnapshot } from '../sn
 import { sanitizeRemoteBody } from '../../remote-body.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
-import { namedSourceIds, refuseLegacySpelling, refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
+import { namedSourceIds, refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
 import { storePagePolicy } from './private-provenance.ts';
 import { requiresSafeChunks } from '../../search/safe-chunks.ts';
 
@@ -22,7 +22,6 @@ async function writeChunks(brain: StoreBrain, slug: string, chunks: ChunkInput[]
     if (chunk.embedding_image !== undefined) refuseMember(member, 'chunk image vectors are not stored');
   }
   const sourceId = options.sourceId as string | undefined;
-  await refuseLegacySpelling(brain, member, slug, sourceId);
   try {
     await brain.upsertChunks(slug, await prepareChunks(brain, chunks, columnModel), options);
   } catch (error) {

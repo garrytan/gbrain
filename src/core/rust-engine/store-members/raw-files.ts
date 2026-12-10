@@ -11,7 +11,7 @@
 import type { FileRow, FileSpec, ListFilesOptions } from '../../engine.ts';
 import type { PageReadScope, RawData } from '../../types.ts';
 import { withDates } from '../store-codec.ts';
-import { refuseLegacySpelling, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { storeCall, takeOptions, type StoreMember } from './common.ts';
 import { storePagePolicy } from './private-provenance.ts';
 
 /** `JSON.stringify(value)`, or null where it gives `undefined` (PGLite then binds SQL NULL). */
@@ -29,7 +29,6 @@ export const putRawData: StoreMember<[slug: string, source: string, data: object
   async (brain, slug, source, data, opts) => {
     // PGLite scopes the page lookup only when sourceId is truthy.
     const options = opts?.sourceId ? { sourceId: opts.sourceId } : {};
-    await refuseLegacySpelling(brain, 'putRawData', slug, opts?.sourceId);
     try {
       await storeCall({ member: 'putRawData', slug }, () => brain.putRawData(slug, source ?? null, jsonText(data), options));
     } catch (error) {
