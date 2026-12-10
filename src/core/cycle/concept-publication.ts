@@ -129,26 +129,37 @@ export async function replaceConceptProvenanceLinks(engine: BrainEngine, sourceI
   const expectedRevision = opts.expectedRevision ?? (await engine.readPageSnapshot(conceptSlug, { sourceId }))?.revision ?? null;
   const publicationId = randomUUID();
   const report = { appended: 0 };
-  const write = async (tx: BrainEngine) => {
+  const readStale = (tx: BrainEngine, currentId: number) => tx.executeRaw<{ from_slug: string; to_slug: string; link_type: string; from_source_id: string; to_source_id: string }>(
+    `SELECT f.slug AS from_slug, t.slug AS to_slug, l.link_type, f.source_id AS from_source_id, t.source_id AS to_source_id
+       FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id
+      WHERE l.link_source = 'concept-provenance'
+        AND (l.from_page_id = $2 OR l.to_page_id = $2)
+        AND NOT (l.from_page_id = $2 AND t.source_id = $1 AND t.slug = ANY($3::text[]))
+        AND NOT (l.to_page_id = $2 AND f.source_id = $1 AND f.slug = ANY($3::text[]))`, [sourceId, currentId, members]);
+  const extraSlugs = new Set<string>();
+  const runOnce = async (tx: BrainEngine): Promise<{ inserted: number; retired: number } | 'moved' | { retry: string[] }> => {
     const current = await tx.readPageSnapshot(conceptSlug, { sourceId });
     if (!current || current.revision !== expectedRevision) return 'moved' as const;
-    const currentId = Number(current.page.id);
-    const stale = await tx.executeRaw<{ from_slug: string; to_slug: string; link_type: string; from_source_id: string; to_source_id: string }>(
-      `SELECT f.slug AS from_slug, t.slug AS to_slug, l.link_type, f.source_id AS from_source_id, t.source_id AS to_source_id
-         FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id
-        WHERE l.link_source = 'concept-provenance'
-          AND (l.from_page_id = $2 OR l.to_page_id = $2)
-          AND NOT (l.from_page_id = $2 AND t.source_id = $1 AND t.slug = ANY($3::text[]))
-          AND NOT (l.to_page_id = $2 AND f.source_id = $1 AND f.slug = ANY($3::text[]))`, [sourceId, currentId, members]);
+    if (extraSlugs.size === 0) {
+      for (const edge of await tx.getBacklinks(conceptSlug, { sourceId })) {
+        if (edge.link_source === 'concept-provenance' && (edge.from_source_id ?? sourceId) === sourceId && edge.from_slug) {
+          extraSlugs.add(edge.from_slug);
+        }
+      }
+    }
     const batchSlugs = [...new Set([
       conceptSlug,
       ...links.filter(link => (link.from_source_id ?? sourceId) === sourceId).map(link => link.from_slug),
-      ...stale.filter(edge => edge.from_source_id === sourceId).map(edge => edge.from_slug),
+      ...extraSlugs,
     ])].sort();
+    const batchSet = new Set(batchSlugs);
     return lockedBeliefBatch(tx, { sourceId, slugs: batchSlugs, publicationId, op: 'cycle.synthesize_concepts.provenance', remote: false, report }, async () => {
       const [locked] = await tx.executeRaw<{ id: number; revision: string }>(
         'SELECT id, knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL FOR SHARE', [sourceId, conceptSlug]);
       if (!locked || locked.revision !== expectedRevision) return 'moved' as const;
+      const stale = await readStale(tx, Number(locked.id));
+      const missingSlugs = stale.filter(edge => edge.from_source_id === sourceId && !batchSet.has(edge.from_slug)).map(edge => edge.from_slug);
+      if (missingSlugs.length > 0) return { retry: missingSlugs } as const;
       let retired = 0;
       for (const edge of stale) {
         retired += await tx.removeLink(edge.from_slug, edge.to_slug, edge.link_type, 'concept-provenance', { fromSourceId: edge.from_source_id, toSourceId: edge.to_source_id });
@@ -157,12 +168,19 @@ export async function replaceConceptProvenanceLinks(engine: BrainEngine, sourceI
       return { inserted, retired };
     });
   };
-  const result = !opts.managed
-    ? await engine.transaction(write)
-    : await (async () => {
-        const attribution = await maintenanceAttribution(engine);
-        return engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => write(tx), attribution));
-      })();
+  const attribution = opts.managed ? await maintenanceAttribution(engine) : undefined;
+  let result: { inserted: number; retired: number } | 'moved' = 'moved';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const outcome = !opts.managed
+      ? await engine.transaction(runOnce)
+      : await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => runOnce(tx), attribution!));
+    if (typeof outcome === 'object' && 'retry' in outcome) {
+      for (const slug of outcome.retry) extraSlugs.add(slug);
+      continue;
+    }
+    result = outcome;
+    break;
+  }
   if (report.appended > 0) await markBeliefCommits(engine, [publicationId]).catch(() => undefined);
   return result;
 }

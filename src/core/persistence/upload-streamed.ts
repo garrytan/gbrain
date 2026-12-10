@@ -22,7 +22,7 @@ import { importStreamedMarkdownFile, type StreamedPreparedImport } from '../page
 import { assertPageRevision } from '../page-state/types.ts';
 import { contentRefusalError, PAGE_OVER_LIMIT_SUGGESTION } from '../import-screen.ts';
 import { pageGateTrust, stampPageTrustMarker, storedPageTier } from '../trust/page-write.ts';
-import { contentOriginTier, minTrust, type ContentOrigin, type WriteTrust } from '../trust/tier.ts';
+import type { WriteTrust } from '../trust/tier.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { coreMarking } from '../core-memory.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
@@ -157,15 +157,6 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
             admitPolicyFrontmatter(row.authority.remote, row.slug, { frontmatter }, snapshot?.page.type);
             admitRuleFrontmatter(row.authority.remote, row.slug, { frontmatter }, snapshot?.page.type);
           },
-        } } : p.content_origin !== undefined ? { writer: {
-          gate: async (frontmatter: Record<string, unknown>) => {
-            const originTier = contentOriginTier(p.content_origin);
-            const base = await ownerSourceGateInput(engine, row.source_id, frontmatter);
-            const gate = { tier: minTrust(base.tier, originTier), origin: { ...base.origin, channel: `cli:${row.operation}`, content_origin: p.content_origin as ContentOrigin }, requestId: null };
-            trust = writeTrustOfGate({ ...gate, requestId: row.id });
-            return gate;
-          },
-          stamp: () => {},
         } } : {}) },
       coordinated: { snapshot, sha256: ref.sha256, slug: row.slug, prepare: async value => { ready = value; return value.result; },
         owner: { kind: 'put', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } } }, stat, policy)
@@ -190,7 +181,7 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
   if (prepared.observedRevision !== (snapshot?.revision ?? null)) {
     throw opError('revision_conflict', 'The page changed during upload preparation.', `Page ${row.slug} changed while this upload was prepared, so nothing was written. Read the page and upload again against its current revision.`);
   }
-  const pageTrust = (remote || p.content_origin !== undefined) ? trust : writeTrustOfGate(await ownerSourceGateInput(engine, row.source_id, prepared.frontmatter));
+  const pageTrust = remote ? trust : writeTrustOfGate(await ownerSourceGateInput(engine, row.source_id, prepared.frontmatter));
   const mutation: PreparedMutation = { observedRevision: prepared.observedRevision, noop: prepared.noop, ...(pageTrust ? { trust: pageTrust } : {}),
     ...await pageDatabaseOnlyPublication(engine, row, undefined),
     ...(prepared.afterCommit ? { afterCommit: prepared.afterCommit } : {}),

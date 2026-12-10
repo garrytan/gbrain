@@ -13,7 +13,7 @@
 - Wrapped `replaceConceptProvenanceLinks` link mutations in `lockedBeliefBatch` with post-commit `markBeliefCommits` so concept synthesis keeps zero belief-ledger drift (#11211, contributed by @Kkkkkuro).
 - Stopped `writeEventPage` from writing the parser-reserved `type` key into event frontmatter and recognized as-written event hashes on both managed and unmanaged Life Chronicle paths so unchanged rewrites keep ownership without holding generations as `no_proof` (#11370, contributed by @benlim-a11y).
 - Updated the OpenClaw per-turn rule and docs to name `tool_search`, `tool_describe`, and `dispatch_action` alongside the Code Mode `exec` / `catalog.search` / `MCP.<server>` route instead of a nonexistent `tool_call` tool (#11371, contributed by @liupeitao).
-- Forwarded `content_origin` through `uploadPageBody` and `runPutFile` chunked uploads onto `commit_page_upload` and applied the origin-aware trust writer across local streamed `put --file` and streamed upload preparation so explicit trust declarations are preserved regardless of file size or transport.
+- Forwarded `content_origin` through `uploadPageBody` and `runPutFile` chunked uploads onto `commit_page_upload`, and failed closed on oversized local `put --file --content-origin` writes instead of silently bypassing origin trust stamping.
 
 ### Added
 - Offered `MiniMax-M4` in the built-in MiniMax chat provider recipe and unpriced-model list (#11347, contributed by @octo-patch).

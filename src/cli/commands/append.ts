@@ -391,6 +391,13 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     if (flags.length) {
       throw usageError(`${flags.map(key => `--${key.replace(/_/g, '-')}`).join(', ')} apply only to a page that fits one put_page request.`, `${path} is larger than one request. Drop those flags.`);
     }
+    if (!thin && params.content_origin !== undefined) {
+      const originFlag = `--${'content_origin'.replace(/_/g, '-')}`;
+      throw usageError(
+        `${originFlag} applies only to a page that fits one put_page request or uploads to a remote brain.`,
+        `${path} is larger than ${PAGE_MAX_BYTES} bytes on a local brain, so streaming cannot apply ${originFlag} trust stamping. Split the file into smaller pages or upload through remote MCP.`,
+      );
+    }
     const source = typeof params.source === 'string' ? params.source : typeof params.source_id === 'string' ? params.source_id : null;
     if (!thin) {
       const streamed = await streamLocalPage(connect, resolvedPath, String(params.slug), source, params);
@@ -458,9 +465,7 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
   }
   const { source_id: sourceId } = await resolveSourceWithTier(engine, source);
   assertPageRevision(await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }), engineMutationPrecondition(parseMutationPrecondition(params)));
-  const writer = params.content_origin !== undefined ? await localOriginStreamWriter(engine, sourceId, params.content_origin) : undefined;
-  const streamContent = writer ? { ...content, writer } : content;
-  const result = await importStreamedMarkdownFile(engine, resolve(path), relativePath, { sourceId, inferFrontmatter: false, content: streamContent }, stat, policy);
+  const result = await importStreamedMarkdownFile(engine, resolve(path), relativePath, { sourceId, inferFrontmatter: false, content }, stat, policy);
   if (result.status === 'skipped' && result.error) {
     if (result.refusal?.code === 'readers_noncanonical') throw (await import('../../core/persistence/readers-request.ts')).readersNoncanonicalRefusal({ slug, source_id: sourceId }, []);
     if (result.refusal?.code === 'visibility_noncanonical') throw (await import('../../core/persistence/visibility-request.ts')).privateRequestRefusal({ slug, source_id: sourceId }, undefined);
@@ -468,27 +473,6 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
       `${path} was not written as ${slug}: fix what the message names (or split the file into smaller pages) and run the command again.`);
   }
   return result;
-}
-
-/** Build a streamed-import writer that lowers local writes to the declared content_origin trust tier. */
-export async function localOriginStreamWriter(engine: BrainEngine, sourceId: string, contentOrigin: unknown) {
-  const [{ contentOriginTier, minTrust }, { ownerSourceGateInput }] = await Promise.all([
-    import('../../core/trust/tier.ts'),
-    import('../../core/persistence/attribution.ts'),
-  ]);
-  const originTier = contentOriginTier(contentOrigin);
-  const declaredOrigin = contentOrigin as import('../../core/trust/tier.ts').ContentOrigin;
-  return {
-    gate: async (frontmatter: Record<string, unknown>) => {
-      const base = await ownerSourceGateInput(engine, sourceId, frontmatter);
-      return {
-        tier: minTrust(base.tier, originTier),
-        origin: { ...base.origin, channel: 'cli:put_page', content_origin: declaredOrigin },
-        requestId: base.requestId,
-      };
-    },
-    stamp: () => {},
-  };
 }
 
 /**

@@ -237,11 +237,10 @@ export async function ownerImportTrust(engine: Pick<BrainEngine, 'executeRaw'>, 
 }
 
 /** A direct (unmanaged) import declares the tier its caller passed to the write gate (ENG-18); absent: undeclared. */
-export function writeTrustOfGate(input: { tier: TrustTier; origin?: { channel?: string | null; connector?: string | null; source_uri?: string | null; content_origin?: ContentOrigin | null } | null; requestId?: string | null } | undefined): WriteTrust | undefined {
+export function writeTrustOfGate(input: { tier: TrustTier; origin?: { channel?: string | null; connector?: string | null; source_uri?: string | null } | null; requestId?: string | null } | undefined): WriteTrust | undefined {
   if (!input) return undefined;
   const o = input.origin;
   return { tier: input.tier, origin: { channel: o?.channel ?? 'import', ...(o?.connector ? { connector: o.connector } : {}), ...(o?.source_uri ? { source_uri: o.source_uri } : {}),
-    ...(o?.content_origin ? { content_origin: o.content_origin } : {}),
     ...(input.requestId ? { request_id: input.requestId } : {}) } };
 }
 

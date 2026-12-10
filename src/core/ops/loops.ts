@@ -395,7 +395,7 @@ function renderText(groups: CounterpartyGroup[], none: NoCounterpartyLoops | nul
 
 const OPEN_LOOPS_ROW_CAP = 500;
 
-const ISO_AS_OF_RE = /^([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|([+-])(\d{2}):?(\d{2}))?)?$/i;
+const ISO_AS_OF_RE = /^([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:Z|([+-])(\d{2}):?(\d{2}))?)?$/i;
 
 function parseAsOfTimestamp(raw: unknown): number | null {
   if (typeof raw !== 'string') return null;
@@ -415,11 +415,13 @@ function parseAsOfTimestamp(raw: unknown): number | null {
     const hour = Number(match[4]);
     const minute = Number(match[5]);
     const second = match[6] !== undefined ? Number(match[6]) : 0;
-    if (hour > 23 || minute > 59 || second > 59) return null;
+    const fracZero = !match[7] || /^0+$/.test(match[7]);
+    const isEndOfDay = hour === 24 && minute === 0 && second === 0 && fracZero;
+    if (!isEndOfDay && (hour > 23 || minute > 59 || second > 59)) return null;
   }
-  if (match[7] !== undefined) {
-    const tzHour = Number(match[8]);
-    const tzMin = Number(match[9]);
+  if (match[8] !== undefined) {
+    const tzHour = Number(match[9]);
+    const tzMin = Number(match[10]);
     if (tzHour > 23 || tzMin > 59) return null;
   }
   const ms = Date.parse(trimmed);

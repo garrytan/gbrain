@@ -34,7 +34,7 @@ export async function recoverCommittedClaim(
   try {
     const [row] = await engine.executeRawDirect<Record<string, unknown>>(
       `UPDATE minion_jobs
-       SET lock_until = now() + ($1::double precision * interval '1 millisecond'), updated_at = now()
+       SET lock_until = now() + (COALESCE(lock_duration_ms, $1)::double precision * interval '1 millisecond'), updated_at = now()
        WHERE queue = $2 AND status = 'active' AND lock_token = $3 AND lock_until > now()
        RETURNING *`,
       [lockDurationMs, queue, lockToken],

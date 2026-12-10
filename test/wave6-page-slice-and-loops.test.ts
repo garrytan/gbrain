@@ -143,6 +143,7 @@ describe('#11364 open_loops refuses impossible as_of calendar days', () => {
 
     expect((await call('2024-02-29T23:30:00-02:00')).as_of).toBe('2024-03-01T01:30:00.000Z');
     expect((await call('2026-04-03')).as_of).toBe('2026-04-03T00:00:00.000Z');
+    expect((await call('2026-04-03T24:00:00Z')).as_of).toBe('2026-04-04T00:00:00.000Z');
 
     for (const impossible of [
       '2027-02-29T12:00:00Z',
@@ -150,6 +151,8 @@ describe('#11364 open_loops refuses impossible as_of calendar days', () => {
       '2026-02-30',
       '2026/02/30',
       'Feb 30 2026',
+      '2026-04-03T24:01:00Z',
+      '2026-04-03T24:00:00.1Z',
       '2026-04-03T25:00:00Z',
     ]) {
       let code: string | undefined;

@@ -107,6 +107,18 @@ describe('#11354 worker recovers committed claim after lost database reply', () 
     expect(extended!.lock_until!.getTime()).toBeGreaterThan(priorLeaseMs + 30_000);
     expect((await queue.getJob(waitingJob.id))?.status).toBe('waiting');
 
+    // A job stamped with a longer per-job lock_duration_ms (e.g. 5-minute sync lease) keeps its own lease on recovery, not the 30s worker default.
+    const longLane = 'wave6-long-lease';
+    const longToken = 'worker-fence:token-long';
+    await queue.add('sync-long-job', {}, { queue: longLane, lock_duration_ms: 300_000 });
+    const longClaimed = await queue.claim(longToken, 30_000, longLane, ['sync-long-job']);
+    expect(longClaimed?.lock_duration_ms).toBe(300_000);
+    await engine.executeRaw("UPDATE minion_jobs SET lock_until = now() + interval '2 seconds' WHERE id = $1::int", [longClaimed!.id]);
+    const beforeLongRecover = Date.now();
+    const longRecovered = await recoverCommittedClaim(engine, longLane, longToken, 30_000, stuck, failReconnect);
+    expect(longRecovered?.id).toBe(longClaimed!.id);
+    expect(longRecovered!.lock_until!.getTime() - beforeLongRecover).toBeGreaterThan(250_000);
+
     // Retryable ECONNRESET invokes reconnect and still recovers the committed claim.
     let reconnected = 0;
     const reset = Object.assign(new Error('ECONNRESET'), { code: 'ECONNRESET' });
