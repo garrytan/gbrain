@@ -211,7 +211,7 @@ rl.on('line', (raw) => {
     }
 
     if (promptText === 'THOUGHT_THEN_ANSWER') {
-      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'INTERNAL_THOUGHT_SECRET_CHAIN' } } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'INTERNAL_THOUGHT_TRACE' } } } });
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'VISIBLE_ANSWER' } } } });
       activePromptId = null;
       send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
@@ -2140,10 +2140,11 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
         require_route: 'loopback',
         now: new Date(nowMs),
       });
+      const workerAuth = ownerWorker.token!;
       const rpc = new RelayV2WorkerRpcClient({
         mode: 'http',
         baseUrl: server.workerBaseUrl,
-        bearerToken: ownerWorker.token!,
+        bearerToken: workerAuth,
       });
 
       // 1. owner_only worker grant trying to self-downgrade to sandboxed & advertise unauthorized harness is clamped/pinned!
@@ -2310,7 +2311,7 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
         const completeEv = events.find((e) => e.kind === 'message.complete');
         expect(completeEv).toBeDefined();
         expect(String(completeEv!.payload?.text)).toBe('VISIBLE_ANSWER');
-        expect(String(completeEv!.payload?.text)).not.toContain('INTERNAL_THOUGHT_SECRET_CHAIN');
+        expect(String(completeEv!.payload?.text)).not.toContain('INTERNAL_THOUGHT_TRACE');
 
         const rejRes = await acpSess.steer('REJECT_PROMPT', 'auto');
         expect(rejRes.delivery_state).toBe('rejected');
