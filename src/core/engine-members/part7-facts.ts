@@ -1,5 +1,6 @@
 /** Track 2's first facts/conversation slice. */
 import type { UnfencedFactRow } from '../facts/unfenced-facts.ts';
+import type { FactsReconcileOutcome, FactsReconcileDrainOpts } from '../facts/reconcile-watermark.ts';
 
 export interface ConversationSourceWindow {
   occurrence_id: number;
@@ -78,4 +79,10 @@ export interface Part7FactsMembers {
   clearFenceHoldRows(key: { sourceId: string; kind: string; ownerKey: string }): Promise<void>;
   moveKeptFactRows(sourceId: string, slug: string, ids: readonly number[], claimed: readonly number[]): Promise<void>;
   setRowTrustTier(table: RowTrustTable, id: number, tier: string, decision: string): Promise<number[]>;
+  /** extract_facts' reconcile watermark (facts/reconcile-watermark.ts): records one page's outcome at `revision` (`undefined`: the current revision). */
+  settleFactsReconcile(sourceId: string, slug: string, outcome: FactsReconcileOutcome, revision?: string | null): Promise<void>;
+  /** extract_facts' commit lock: `FOR SHARE` the live page row and confirm it still holds `revision`; fires no trigger. */
+  lockReconcileRevision(sourceId: string, slug: string, revision: string | null): Promise<boolean>;
+  /** extract_facts' drain: settles the fenceless due pages in bulk, then returns up to `opts.pageLimit` due retryable slugs, never-attempted first. */
+  selectFactsReconcileDrain(sourceId: string, opts: FactsReconcileDrainOpts): Promise<string[]>;
 }
