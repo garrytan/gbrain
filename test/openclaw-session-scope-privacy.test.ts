@@ -664,8 +664,7 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
       expect(ownerFolded.systemPromptAddition).toContain('OWNER_CORE_MEMORY_SECRET');
       expect(reflexCalls).toBeGreaterThanOrEqual(1);
       const ownerReflexCalls = reflexCalls;
-      expect(coreFetchCalls).toBeGreaterThanOrEqual(1);
-      const ownerCoreFetchCalls = coreFetchCalls;
+      expect(coreFetchCalls).toBe(2);
 
       // 2. Now run shared-group, channel, and relay sessions — ZERO owner brain calls or leaks!
       for (const nonOwnerKey of [
@@ -717,7 +716,7 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
         expect(sys).not.toContain('Live Context');
         expect(coord.resolveForModelRequest({ sessionId: `sid-${nonOwnerKey}`, sessionKey: nonOwnerKey, turnId: 'r1' })).toBeNull();
         expect(reflexCalls).toBe(ownerReflexCalls); // Never incremented!
-        expect(coreFetchCalls).toBe(ownerCoreFetchCalls); // Never incremented!
+        expect(coreFetchCalls).toBe(2); // Never incremented!
 
         // Per-session Context Folding + unfold(id) STILL ACTIVE and strictly isolated!
         const foldedText = extractMsgText(res.messages[2].content);
