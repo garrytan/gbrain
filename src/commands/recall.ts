@@ -237,10 +237,10 @@ export function parseFlags(args: string[]): ParsedFlags {
   return out;
 }
 
-/** Only `--query`/`--budget-tokens` without --budget-policy or --question runs the recall op in-process; every other form has a thin-client path. */
+/** Every recall form (including `--query` and `--budget-tokens`) routes on a thin client. Still parses/validates flags. */
 export function recallNeedsLocalEngine(args: string[]): boolean {
-  const flags = parseFlags(args);
-  return flags.budgetPolicy === null && flags.question === null && (flags.query !== null || flags.budgetTokens !== null);
+  parseFlags(args);
+  return false;
 }
 
 export function validateAndNormalizeFlags(flags: ParsedFlags): void {
@@ -472,8 +472,12 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
   // GBRA-200: the stamp reads the op's retrieval stages and degraded notices.
   let retrieval: Record<string, unknown> | null = null;
   const notices: Notice[] = [];
-  const pinnedByCaller = flags.sourceExplicit || resolveSourceIdEngineFree(null, routing.cwd, { env: routing.env }) !== null;
-  const localFederated = pinnedByCaller
+  const cfg = loadConfig() || { engine: 'pglite' as const };
+  const thinClient = isThinClient(cfg);
+  const pinnedSource = resolveSourceIdEngineFree(flags.sourceExplicit ? flags.source : null, routing.cwd, { env: routing.env });
+  const pinnedByCaller = pinnedSource !== null;
+  const effectiveSourceId = pinnedSource ?? sourceId;
+  const localFederated = pinnedByCaller || thinClient
     ? undefined
     : await (await import('../core/source-resolver.ts')).localFederatedSourceIds(engine, sourceId ?? 'default', 'seed_default').catch(async err => {
         (await import('../core/engine-capability-refusal.ts')).rethrowCapabilityRefusal(err);
@@ -483,7 +487,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     engine,
     emitResponseMeta: (key: string, value: unknown) => { if (key === 'retrieval' && value && typeof value === 'object') retrieval = value as Record<string, unknown>; },
     emitNotice: (notice: Notice | null | undefined) => { if (notice) notices.push(notice); },
-    config: loadConfig() || { engine: 'pglite' as const },
+    config: cfg,
     logger: {
       info: (m: string) => process.stderr.write(`[info] ${m}\n`),
       warn: (m: string) => process.stderr.write(`[warn] ${m}\n`),
@@ -505,9 +509,9 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     ...(flags.grep ? { grep: flags.grep } : {}),
     include_expired: flags.includeExpired,
     limit: flags.limit,
-    ...(oneShot ? {
+    ...(oneShot || thinClient ? {
       ...(flags.budgetPolicy !== null ? { budget_policy: flags.budgetPolicy } : {}),
-      ...(pinnedByCaller && sourceId !== undefined ? { source_id: sourceId } : {}),
+      ...(pinnedByCaller && effectiveSourceId !== undefined ? { source_id: effectiveSourceId } : {}),
       ...(flags.sessionId ? { session_id: flags.sessionId } : {}),
       ...(flags.supersessions ? { supersessions: true } : {}),
       ...(flags.pending ? { include_pending: true } : {}),
@@ -524,7 +528,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     }) as RecallVerbResult;
     return stamped(result, degradedStampFor('recall', result, { retrieval }, []));
   }
-  if (!oneShot || !isThinClient(ctx.config)) {
+  if (!thinClient) {
     const result = await op.handler(ctx, params) as RecallVerbResult;
     return stamped(result, degradedStampFor('recall', result, { retrieval }, notices));
   }

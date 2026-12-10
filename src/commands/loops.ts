@@ -23,6 +23,9 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
+import { isThinClient, loadConfig, type GBrainConfig } from '../core/config.ts';
+import { getCliOptions } from '../core/cli-options.ts';
+import { DEFAULT_READ_WALLCLOCK_MS } from '../core/cli-socket/protocol.ts';
 import { handleToolCall } from '../mcp/server.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { ALL_SOURCES } from '../core/source-id.ts';
@@ -74,39 +77,170 @@ async function googleSourceIds(engine: BrainEngine): Promise<string[]> {
     .map((r) => r.id);
 }
 
-interface WaitingResult {
+interface WaitingLoopItem {
+  id: number;
+  loop_type: string;
+  summary: string;
+  due_at: string | null;
+  last_activity_at?: string;
+  quote?: string;
+  deep_link?: string;
+  page_slug: string | null;
+}
+
+interface WaitingNoCounterparty {
+  loop_count: number;
+  by_type?: Record<string, number>;
+  loops?: WaitingLoopItem[];
+  loops_omitted?: number;
+}
+
+interface WaitingHeldItem {
+  source_id: string;
+  key: string;
+  sender: string | null;
+  subject?: string | null;
+  retry_command: string;
+}
+
+export interface WaitingResult {
   groups: Array<{
     counterparty: string;
     loop_count: number;
     nearest_due_at: string | null;
-    loops: Array<{
-      id: number;
-      loop_type: string;
-      summary: string;
-      due_at: string | null;
-      quote?: string;
-      deep_link?: string;
-      page_slug: string | null;
-    }>;
+    loops: WaitingLoopItem[];
+    loops_omitted?: number;
     context?: { summary?: string; last_touched?: { last_timeline_date?: string | null } };
   }>;
   /** #5871: loops that name no counterparty, listed apart from the people; null when none. */
-  no_counterparty?: { loop_count: number } | null;
+  no_counterparty?: WaitingNoCounterparty | null;
   /** #5012: open reply-owed loops the automated-mail rule would not have opened; null when none. */
   withheld_noise?: { loop_count: number; sender_count: number; senders: Array<{ email: string; open_loops: number; preview_command: string }> } | null;
   count: number;
   stale: boolean;
   sources: Array<{ id: string; last_sync_at: string | null; stale: boolean }>;
+  stale_sources?: string[];
   /** Fix wave 4: `partial` when a held Gmail thread falls inside the window (listed in `held`). */
   completeness?: 'complete' | 'partial';
-  held?: Array<{ source_id: string; key: string; sender: string | null; subject?: string | null; retry_command: string }>;
+  held?: WaitingHeldItem[];
+  no_google_sources?: boolean | null;
+  redacted?: boolean;
+  as_of?: string;
   text?: string;
+}
+
+function renderClientLoopLine(lines: string[], l: WaitingLoopItem, nowMs: number): void {
+  const due = l.due_at ? ` — due ${String(l.due_at).slice(0, 10)}` : '';
+  const activityMs = l.last_activity_at ? Date.parse(l.last_activity_at) : NaN;
+  const ageDays = Number.isFinite(activityMs) ? Math.max(0, Math.floor((nowMs - activityMs) / 86_400_000)) : NaN;
+  const age = Number.isFinite(ageDays) ? ` (${ageDays}d)` : '';
+  const idTag = Number.isSafeInteger(l.id) ? ` (#${l.id})` : '';
+  lines.push(`- [${l.loop_type}] ${l.summary}${age}${due}${idTag}`);
+  if (l.quote) lines.push(`  > "${l.quote}"`);
+  if (l.deep_link) lines.push(`  ${l.deep_link}`);
+}
+
+function renderClientPartialLines(held: WaitingHeldItem[], thinClient: boolean): string[] {
+  const lines = held.slice(0, 10).map((h) =>
+    `  - ${h.key}${h.sender ? ` from ${h.sender}` : ''}${h.subject ? `: ${h.subject}` : ''}`,
+  );
+  if (held.length > 10) lines.push(`  +${held.length - 10} more`);
+  for (const command of [...new Set(held.map((h) => h.retry_command).filter(Boolean))]) {
+    lines.push(thinClient ? `  Re-attempt them on the brain host: ${command}` : `  Re-attempt them: ${command}`);
+  }
+  return lines;
+}
+
+function renderClientNoCounterparty(lines: string[], none: WaitingNoCounterparty | null | undefined, nowMs: number): void {
+  if (!none) return;
+  const types = none.by_type
+    ? Object.entries(none.by_type).map(([type, n]) => `${type} ${n}`).join(', ')
+    : '';
+  lines.push('', `## No counterparty (${none.loop_count} open${types ? `: ${types}` : ''})`);
+  for (const l of none.loops ?? []) renderClientLoopLine(lines, l, nowMs);
+  if ((none.loops_omitted ?? 0) > 0) lines.push(`+${none.loops_omitted} more`);
+}
+
+/**
+ * Deterministic client-side summary renderer for `gbrain waiting` when the
+ * remote server omits `result.text` (redacted remote `open_loops` payloads).
+ * Never falls back to "No open loops." when `result.count > 0`.
+ */
+export function renderWaitingSummary(result: WaitingResult, opts: { thinClient?: boolean } = {}): string {
+  const thinClient = opts.thinClient === true;
+  const parsedAsOf = result.as_of ? Date.parse(result.as_of) : NaN;
+  const nowMs = Number.isFinite(parsedAsOf) ? parsedAsOf : Date.now();
+  const lines: string[] = [];
+  const groups = Array.isArray(result.groups) ? result.groups : [];
+  const none = result.no_counterparty ?? null;
+  const held = Array.isArray(result.held) ? result.held : [];
+  const partialStaleSources = Array.isArray(result.stale_sources) ? result.stale_sources : [];
+  const noGoogleSources = result.no_google_sources;
+
+  if (noGoogleSources === null) {
+    lines.push('⚠ the sources could not be read — whether a google source exists and when it last synced are unknown.');
+  } else if (result.stale) {
+    lines.push('⚠ google sources have not synced recently — this may be out of date.');
+  } else if (partialStaleSources.length > 0) {
+    lines.push(`⚠ some google sources have not synced recently — this may be out of date: ${partialStaleSources.join(', ')}.`);
+  }
+
+  const partial = result.completeness === 'partial';
+  const what = noGoogleSources === null
+    ? 'the sources could not be read, so held mail is unknown.'
+    : held.length > 0
+      ? `${held.length} held item(s) could not be imported:`
+      : 'the held-item state could not be read.';
+
+  if (partial && groups.length === 0 && !none && !(result.count > 0)) {
+    lines.push(`No open loops found, but coverage is partial: ${what}`, ...renderClientPartialLines(held, thinClient));
+    return lines.join('\n');
+  }
+  if (partial) {
+    lines.push(`⚠ Coverage is partial: ${what}`, ...renderClientPartialLines(held, thinClient), '');
+  }
+
+  if (groups.length === 0 && none) {
+    lines.push('No person is waiting on you; these open loops name no counterparty:');
+    renderClientNoCounterparty(lines, none, nowMs);
+    return lines.join('\n');
+  }
+
+  if (groups.length === 0) {
+    if (result.count > 0) {
+      lines.push(`${result.count} open loop(s) found (run \`gbrain loops list\` or \`gbrain waiting --json\` for details).`);
+      return lines.join('\n');
+    }
+    if (noGoogleSources === true) {
+      lines.push(
+        thinClient
+          ? 'No google source is connected in this scope — the open-loop engine has nothing to read, so this is NOT "inbox clean". Ask the brain host operator to connect a google source (or check granted sources with `gbrain sources list`).'
+          : 'No google source is connected in this scope — the open-loop engine has nothing to read, so this is NOT "inbox clean". Connect one with: gbrain google setup (existing gateway/CLI access works too: gbrain sources add <id> --kind google --access command|env — see docs/guides/google-connect.md).',
+      );
+      return lines.join('\n');
+    }
+    lines.push('No open loops — no unanswered threads older than 24h and no tracked promises. You are clean.');
+    return lines.join('\n');
+  }
+
+  lines.push(`${groups.length} ${groups.length === 1 ? 'person is' : 'people are'} waiting on you:`);
+  for (const g of groups) {
+    lines.push('', `## ${g.counterparty} (${g.loop_count} open)`);
+    for (const l of g.loops ?? []) renderClientLoopLine(lines, l, nowMs);
+    if ((g.loops_omitted ?? 0) > 0) lines.push(`+${g.loops_omitted} more`);
+  }
+  renderClientNoCounterparty(lines, none, nowMs);
+  return lines.join('\n');
 }
 
 /** Runs the open_loops read: in this process, or through the serve that owns the brain (`gbrain waiting` under a live PGLite serve). */
 export type OpenLoopsCall = (params: Record<string, unknown>, sourceId: string) => Promise<unknown>;
 
-export async function runWaiting(engine: BrainEngine | OpenLoopsCall, args: string[]): Promise<void> {
+export async function runWaiting(
+  engine: BrainEngine | OpenLoopsCall,
+  args: string[],
+  opts: { thinClient?: boolean } = {},
+): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     process.stdout.write(
       [
@@ -128,6 +262,7 @@ export async function runWaiting(engine: BrainEngine | OpenLoopsCall, args: stri
   const top = topIdx !== -1 ? Number(args[topIdx + 1]) || 3 : 3;
   const asOfIdx = args.indexOf('--as-of');
 
+  const thinClient = opts.thinClient ?? isThinClient(loadConfig());
   const params = { group_by: 'counterparty', limit: top, include_context: true, ...(asOfIdx !== -1 ? { as_of: args[asOfIdx + 1] } : {}) };
   const sourceId = sourceFlag(args) ?? ALL_SOURCES;
   const result = (typeof engine === 'function'
@@ -135,21 +270,54 @@ export async function runWaiting(engine: BrainEngine | OpenLoopsCall, args: stri
     : await handleToolCall(engine, 'open_loops', params, { sourceId })) as WaitingResult;
 
   if (result.stale && !staleOk) {
-    const staleSrc = result.sources.filter((s) => s.stale);
-    const lines = [
-      'Refusing to answer from stale data — every google source is out of date:',
-      ...staleSrc.map(
-        (s) => `  ${s.id}: last successful sync ${s.last_sync_at ?? 'never'}`,
-      ),
-      '',
-      'Fix: run a sync first, then retry:',
-      ...staleSrc.map((s) => `  gbrain sync --source ${s.id}`),
-      '',
-      '(or pass --stale-ok to see the possibly-outdated loops anyway)',
-    ];
+    const staleSrc = (result.sources ?? []).filter((s) => s.stale);
+    const hostCmd = staleSrc[0] ? `gbrain sync --source ${staleSrc[0].id}` : 'gbrain sync --all';
+    const lines = thinClient
+      ? [
+          'Refusing to answer from stale data — every google source is out of date:',
+          ...staleSrc.map(
+            (s) => `  ${s.id}: last successful sync ${s.last_sync_at ?? 'never'}`,
+          ),
+          '',
+          ...(staleSrc.length <= 1
+            ? [`Fix: ask the brain host operator to run \`${hostCmd}\` on the brain host, or pass \`--stale-ok\`.`]
+            : [
+                'Fix: ask the brain host operator to run on the brain host, then retry:',
+                ...staleSrc.map((s) => `  gbrain sync --source ${s.id}`),
+                '',
+                '(or pass --stale-ok to see the possibly-outdated loops anyway)',
+              ]),
+        ]
+      : [
+          'Refusing to answer from stale data — every google source is out of date:',
+          ...staleSrc.map(
+            (s) => `  ${s.id}: last successful sync ${s.last_sync_at ?? 'never'}`,
+          ),
+          '',
+          'Fix: run a sync first, then retry:',
+          ...staleSrc.map((s) => `  gbrain sync --source ${s.id}`),
+          '',
+          '(or pass --stale-ok to see the possibly-outdated loops anyway)',
+        ];
     if (json) {
       process.stdout.write(
-        JSON.stringify({ ok: false, status: 'stale', sources: result.sources, next_action: { command: staleSrc[0] ? `gbrain sync --source ${staleSrc[0].id}` : 'gbrain sync --all' } }, null, 2) + '\n',
+        JSON.stringify(
+          {
+            ok: false,
+            status: 'stale',
+            sources: result.sources,
+            next_action: thinClient
+              ? {
+                  actor: 'host_admin',
+                  next: 'tell_user_to_run',
+                  command: hostCmd,
+                  message: `Ask the brain host operator to run \`${hostCmd}\` on the brain host, or pass \`--stale-ok\`. `.trim(),
+                }
+              : { command: hostCmd },
+          },
+          null,
+          2,
+        ) + '\n',
       );
     } else {
       process.stderr.write(lines.join('\n') + '\n');
@@ -162,17 +330,23 @@ export async function runWaiting(engine: BrainEngine | OpenLoopsCall, args: stri
     process.stdout.write(JSON.stringify({ ok: true, status: 'ok', ...result }, null, 2) + '\n');
     return;
   }
-  process.stdout.write((result.text ?? 'No open loops.') + '\n');
+  const body = typeof result.text === 'string' && result.text.length > 0
+    ? result.text
+    : renderWaitingSummary(result, { thinClient });
+  process.stdout.write(body + '\n');
   const noise = result.withheld_noise;
   if (noise) {
     process.stdout.write(`\n${noise.loop_count} open reply-owed loop(s) come from ${noise.sender_count} sender(s) whose mail is automated; `
-      + `the detector would not open them now. Preview closing them, sender by sender:\n`
+      + `the detector would not open them now. Preview closing them, sender by sender${thinClient ? ' (on the brain host)' : ''}:\n`
       + noise.senders.slice(0, 10).map((x) => `  ${x.preview_command}   (${x.open_loops})`).join('\n') + '\n'
       + (noise.sender_count > 10 ? `  … and ${noise.sender_count - 10} more sender(s); every sender: gbrain waiting --json\n` : ''));
   }
-  if (result.groups.length > 0 || result.no_counterparty) {
+  if ((result.groups?.length ?? 0) > 0 || result.no_counterparty) {
+    const muteHint = thinClient
+      ? 'gbrain loops mute sender <email> --source <id>'
+      : 'gbrain loops mute sender <email>';
     process.stdout.write(
-      `\n(close: gbrain loops done <id> · mute a sender: gbrain loops mute sender <email> · details: gbrain loops list)\n`,
+      `\n(close: gbrain loops done <id> · mute a sender: ${muteHint} · details: gbrain loops list)\n`,
     );
   }
 }
@@ -183,11 +357,62 @@ export async function runWaiting(engine: BrainEngine | OpenLoopsCall, args: stri
  * `--status` / `--type` still narrow, and the source span is the same one
  * `loops list` reads.
  */
+type LoopToolCaller = (
+  tool: 'open_loops' | 'loops_close' | 'loops_mute' | 'loops_unmute',
+  params: Record<string, unknown>,
+  localSourceId?: string,
+) => Promise<unknown>;
+
+function makeLoopToolCaller(engine: BrainEngine | null, cfg: GBrainConfig | null): { thinClient: boolean; call: LoopToolCaller } {
+  const thinClient = isThinClient(cfg);
+  if (thinClient) {
+    return {
+      thinClient: true,
+      call: async (tool, params) => {
+        const { callRemoteTool, unpackToolResult } = await import('../core/mcp-client.ts');
+        const cli = getCliOptions();
+        const raw = await callRemoteTool(cfg!, tool, params, { timeoutMs: cli.timeoutMs ?? DEFAULT_READ_WALLCLOCK_MS });
+        return unpackToolResult(raw);
+      },
+    };
+  }
+  return {
+    thinClient: false,
+    call: async (tool, params, localSourceId) =>
+      handleToolCall(engine!, tool, params, localSourceId !== undefined ? { sourceId: localSourceId } : undefined),
+  };
+}
+
+function refuseThinClientLoops(
+  sub: string,
+  argv: string[],
+  message: string,
+  suggestion: string,
+  why: string,
+  json: boolean,
+): never {
+  exitCliError(
+    opError('requires_local_engine', message, suggestion, {
+      why,
+      fix: {
+        argv,
+        consent: [],
+        actor: 'host_admin',
+        requires_exclusive: false,
+        why,
+      },
+    }),
+    'loops',
+    { json },
+  );
+}
+
 async function showLoop(
-  engine: BrainEngine,
+  call: LoopToolCaller,
   rest: string[],
   narrowing: Record<string, unknown>,
-  readScope: { sourceId: string },
+  explicitSource: string | undefined,
+  thinClient: boolean,
   json: boolean,
 ): Promise<void> {
   const token = rest.find((a) => /^\d+$/.test(a));
@@ -196,11 +421,15 @@ async function showLoop(
     exitCliError(usageError('gbrain loops show needs a loop id of 1 or more.',
       'Usage: gbrain loops show <id> [--json]. Example: gbrain loops show 42 (`gbrain loops list` prints ids).'), 'loops', { json });
   }
-  const { loops } = (await handleToolCall(
-    engine,
+  const { loops } = (await call(
     'open_loops',
-    { group_by: 'none', id: loopId, ...narrowing },
-    readScope,
+    {
+      group_by: 'none',
+      id: loopId,
+      ...narrowing,
+      ...(thinClient && explicitSource ? { source_id: explicitSource } : {}),
+    },
+    thinClient ? undefined : (explicitSource ?? ALL_SOURCES),
   )) as { loops: Array<Record<string, unknown>> };
   const loop = loops[0];
   if (loop === undefined) {
@@ -283,7 +512,7 @@ async function dropSender(engine: BrainEngine, rest: string[], json: boolean): P
   if (failed.length > 0) setCliExitVerdict(1);
 }
 
-export async function runLoops(engine: BrainEngine, args: string[]): Promise<void> {
+export async function runLoops(engine: BrainEngine | null, args: string[]): Promise<void> {
   const [first, ...rest] = args;
   const sub = first as (typeof LOOPS_SUBCOMMANDS)[number] | undefined;
   const json = rest.includes('--json') || args.includes('--json');
@@ -294,6 +523,9 @@ export async function runLoops(engine: BrainEngine, args: string[]): Promise<voi
     return;
   }
 
+  const cfg = loadConfig();
+  const { thinClient, call } = makeLoopToolCaller(engine, cfg);
+
   if (sub === 'list' || sub === 'show') {
     const statusIdx = rest.indexOf('--status');
     const typeIdx = rest.indexOf('--type');
@@ -301,16 +533,20 @@ export async function runLoops(engine: BrainEngine, args: string[]): Promise<voi
       ...(statusIdx !== -1 ? { status: rest[statusIdx + 1] } : {}),
       ...(typeIdx !== -1 ? { loop_type: rest[typeIdx + 1] } : {}),
     };
-    const readScope = { sourceId: sourceFlag(rest) ?? ALL_SOURCES };
+    const explicitSource = sourceFlag(rest);
     if (sub === 'show') {
-      await showLoop(engine, rest, narrowing, readScope, json);
+      await showLoop(call, rest, narrowing, explicitSource, thinClient, json);
       return;
     }
-    const result = (await handleToolCall(
-      engine,
+    const result = (await call(
       'open_loops',
-      { group_by: 'none', limit: 200, ...narrowing },
-      readScope,
+      {
+        group_by: 'none',
+        limit: 200,
+        ...narrowing,
+        ...(thinClient && explicitSource ? { source_id: explicitSource } : {}),
+      },
+      thinClient ? undefined : (explicitSource ?? ALL_SOURCES),
     )) as { loops: Array<Record<string, unknown>>; count: number; truncated: boolean };
     if (json) {
       process.stdout.write(JSON.stringify({ ok: true, status: 'ok', ...result }, null, 2) + '\n');
@@ -329,7 +565,28 @@ export async function runLoops(engine: BrainEngine, args: string[]): Promise<voi
   }
 
   if (sub === 'drop' && rest[0] === 'sender') {
-    await dropSender(engine, rest, json);
+    if (thinClient) {
+      const email = rest[1]?.trim();
+      const source = sourceFlag(rest);
+      const hostArgv = [
+        'gbrain',
+        'loops',
+        'drop',
+        'sender',
+        ...(email && !email.startsWith('-') ? [email] : ['<email>']),
+        ...(source ? ['--source', source] : []),
+        ...(rest.includes('--dry-run') ? ['--dry-run'] : []),
+      ];
+      refuseThinClientLoops(
+        'drop sender',
+        hostArgv,
+        `\`gbrain loops drop sender\` requires a local engine (thin-client of ${cfg!.remote_mcp!.mcp_url}); run it on the brain host.`,
+        'Ask the brain host operator to run `gbrain loops drop sender <email>` on the brain host, or close individual loops remotely with `gbrain loops drop <id>` / mute with `gbrain loops mute sender <email> --source <id>`.',
+        'Bulk dropping every open loop from a sender scans the local loops table directly; it has no remote MCP op.',
+        json,
+      );
+    }
+    await dropSender(engine!, rest, json);
     return;
   }
 
@@ -341,15 +598,16 @@ export async function runLoops(engine: BrainEngine, args: string[]): Promise<voi
     }
     const noteIdx = rest.indexOf('--note');
     const note = noteIdx !== -1 ? rest[noteIdx + 1] : undefined;
-    const result = (await handleToolCall(
-      engine,
+    const explicitSource = sourceFlag(rest);
+    const result = (await call(
       'loops_close',
       {
         id,
         status: sub === 'done' ? 'done' : 'dropped',
         ...(note !== undefined ? { note } : {}),
+        ...(explicitSource ? { source_id: explicitSource } : {}),
       },
-      { sourceId: ALL_SOURCES },
+      thinClient ? undefined : ALL_SOURCES,
     )) as { closed: boolean; reason?: string; status?: string };
     if (json) {
       // Envelope `status` is the outcome; the loop's terminal state rides as
@@ -387,7 +645,17 @@ export async function runLoops(engine: BrainEngine, args: string[]): Promise<voi
     // aim at a different source than the mute it is reversing.
     let sourceId = sourceFlag(rest);
     if (!sourceId) {
-      const gs = await googleSourceIds(engine);
+      if (thinClient) {
+        refuseThinClientLoops(
+          sub,
+          ['gbrain', 'loops', sub, kind, value],
+          `\`gbrain loops ${sub}\` without --source requires a local engine (thin-client of ${cfg!.remote_mcp!.mcp_url}); pass --source <id> or run on the brain host.`,
+          `Pass --source <id> naming your google source (e.g. \`gbrain loops ${sub} ${kind} ${value} --source <id>\`, from \`gbrain sources list\`), or ask the brain host operator to run it on the brain host.`,
+          'Auto-detecting the sole google source queries the local sources table directly; on a thin client pass --source <id> explicitly or run on the brain host.',
+          json,
+        );
+      }
+      const gs = await googleSourceIds(engine!);
       if (gs.length === 1) sourceId = gs[0];
       else {
         console.error(
@@ -400,7 +668,7 @@ export async function runLoops(engine: BrainEngine, args: string[]): Promise<voi
     }
     const dryRun = rest.includes('--dry-run');
     if (sub === 'mute') {
-      const result = (await handleToolCall(engine, 'loops_mute', {
+      const result = (await call('loops_mute', {
         kind,
         value,
         source_id: sourceId,
@@ -424,12 +692,12 @@ export async function runLoops(engine: BrainEngine, args: string[]): Promise<voi
       if (!result.muted) setCliExitVerdict(1);
       return;
     }
-    const result = (await handleToolCall(engine, 'loops_unmute', {
+    const result = (await call('loops_unmute', {
       kind,
       value,
       source_id: sourceId,
       ...(dryRun ? { dry_run: true } : {}),
-    })) as { removed?: boolean; reason?: string; requeued?: number[]; would_requeue?: number[]; unverifiable: number[];
+    })) as { removed?: boolean; reason?: string; requeued?: number[]; would_requeue?: number[]; unverifiable?: number[];
       stale_source?: boolean; recheck_command?: string; undo_command: string };
     if (dryRun) {
       const ids = result.would_requeue ?? [];
@@ -443,12 +711,13 @@ export async function runLoops(engine: BrainEngine, args: string[]): Promise<voi
       process.stdout.write(JSON.stringify({ ok: true, status: result.removed ? 'unmuted' : 'not_muted', ...result }, null, 2) + '\n');
     } else {
       const requeued = result.requeued ?? [];
+      const unverifiable = result.unverifiable ?? [];
       process.stdout.write(
         (result.removed
           ? `Unmuted ${kind} ${value}. New loops can open for it again.\n`
           : `Not muted: ${kind} ${value} had no suppression in ${sourceId}.\n`)
         + (requeued.length > 0 ? `Queued ${requeued.length} loop(s) the mute closed for re-check on the next sync${idList(requeued)}; each reopens only if nothing answered its thread since.\n` : '')
-        + (result.unverifiable.length > 0 ? `${result.unverifiable.length} closed loop(s) have no thread to re-check and stay closed${idList(result.unverifiable)}.\n` : '')
+        + (unverifiable.length > 0 ? `${unverifiable.length} closed loop(s) have no thread to re-check and stay closed${idList(unverifiable)}.\n` : '')
         + (result.stale_source ? `This source has not synced in 24h; the re-check runs on its next sync: ${result.recheck_command}\n` : '')
         + (result.removed ? `Undo: ${result.undo_command}\n` : ''),
       );

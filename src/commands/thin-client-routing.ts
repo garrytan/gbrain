@@ -128,10 +128,52 @@ export async function routeThinClientCommand(
         return true;
       }
       case 'search': {
-        if (!rest[0]) {
-          usageExit('Usage: gbrain takes search "<query>" [--who h] [--json]');
+        const json = rest.includes('--json');
+        const hasWho = rest.some(a => a === '--who' || a.startsWith('--who=') || a === '--holder' || a.startsWith('--holder='));
+        if (hasWho) {
+          const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+          exitCliError(
+            usageError(
+              '`gbrain takes search` does not support --who/--holder on a thin client (the remote `takes_search` op has no holder filter).',
+              'Remove --who/--holder from `gbrain takes search`, or use `gbrain takes list --who <holder>` to filter by holder.',
+            ),
+            'takes',
+            { json },
+          );
         }
-        printJson(await call(cfg, 'takes_search', { query: rest[0], ...(num(flagValue(rest, '--limit')) !== undefined ? { limit: num(flagValue(rest, '--limit')) } : {}) }));
+        const hasSemantic = rest.some(a => a === '--semantic' || a.startsWith('--semantic='));
+        if (hasSemantic) {
+          const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+          exitCliError(
+            usageError(
+              '`gbrain takes search --semantic` is not supported on a thin client (the remote `takes_search` op runs keyword trigram search only).',
+              'Drop --semantic for remote keyword search (`gbrain takes search "<query>"`), or run `gbrain takes search --semantic` on the brain host.',
+            ),
+            'takes',
+            { json },
+          );
+        }
+        let query: string | undefined;
+        let limitRaw: string | undefined;
+        for (let i = 0; i < rest.length; i++) {
+          const a = rest[i]!;
+          if (a === '--json') continue;
+          if (a === '--limit') { limitRaw = rest[++i]; continue; }
+          if (a.startsWith('--limit=')) { limitRaw = a.slice('--limit='.length); continue; }
+          if (a.startsWith('-')) continue;
+          if (query === undefined) query = a;
+        }
+        if (!query) {
+          usageExit('Usage: gbrain takes search "<query>" [--limit N] [--json]');
+        }
+        const limit = num(limitRaw);
+        const result = await call(cfg, 'takes_search', { query, ...(limit !== undefined ? { limit } : {}) });
+        if (json || !Array.isArray(result)) {
+          printJson(result);
+        } else {
+          const { formatTakesSearchHits } = await import('./takes-format.ts');
+          console.log(formatTakesSearchHits(result, query));
+        }
         return true;
       }
       case 'scorecard': {

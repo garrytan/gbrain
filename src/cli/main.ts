@@ -10,6 +10,7 @@ import { installSigchldHandler } from '../core/zombie-reap.ts';
 installSigchldHandler();
 
 import { readFileSync, existsSync, unlinkSync } from 'fs';
+import { resolveCallerPath } from '../core/caller-path.ts';
 import { readStdinBounded as readStdinPayload } from '../core/interaction.ts';
 import { spawn } from '../core/spawn.ts';
 import {
@@ -558,7 +559,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   // PGLite migration replay on thin-client installs. The arg parser, image transform and required-param
   // check are engine-free, so they run outside the engine try/catch. Wave B: put --file runs first (cli/commands/append.ts).
   if (op.name === 'put_page' && subArgs.some(a => /^--file(=|$)/.test(a)) && await (await import('./commands/append.ts')).runPutFile(op, subArgs, { parse: parseOpArgs, connect: () => connectEngine(), format: formatResult })) return;
-  const params = parseOpArgs(op, subArgs);
+  const params = op.name === 'edit_page' ? await (await import('./edit-file-args.ts')).parseEditOpArgs(op, subArgs, parseOpArgs, command) : parseOpArgs(op, subArgs);
 
   // #3513: stdin fill moved out of parseOpArgs so a non-TTY stdin with no
   // piped input can't block the parse forever — the bounded read leaves the
@@ -599,6 +600,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
       exitCliError(usageError(`Missing required parameter '${key}' for 'gbrain ${cliName}'.`, `Usage: gbrain ${cliName} ${usage}`.trimEnd() + ` (see \`gbrain ${cliName} --help\`).`), command);
     }
   }
+  if (op.name === 'edit_page') (await import('./edit-file-args.ts')).validateEditCliParamsOrExit(params, command);
   if (isThinClient(cfgPre)) {
     // A thin client has no local mounts — an explicit --brain cannot be
     // honored and must not be silently dropped (same loud-beats-silent rule
@@ -1059,7 +1061,8 @@ export function resolveQueryImage(
   imagePath: string,
   explicitMime?: string,
 ): { path: string; base64: string; mime: string } {
-  const bytes = readFileSync(imagePath);
+  const resolvedPath = resolveCallerPath(imagePath, process.env, process.cwd());
+  const bytes = readFileSync(resolvedPath);
   if (bytes.length > 20 * 1024 * 1024) {
     throw new Error(`Error: image too large (${bytes.length} bytes, max 20MB).`);
   }
@@ -1078,7 +1081,7 @@ export function resolveQueryImage(
     const ext = Object.keys(mimeFromExt).find(e => lower.endsWith(e));
     mime = ext ? mimeFromExt[ext] : 'image/jpeg';
   }
-  return { path: imagePath, base64, mime };
+  return { path: resolvedPath, base64, mime };
 }
 
 export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, unknown> {
@@ -1805,7 +1808,6 @@ const THIN_CLIENT_REFUSE_HINTS: Record<string, string> = {
   advisor: 'advisor ranks next actions from the host brain. Use the `advisor` MCP tool from your agent (when the host publishes it), or run `gbrain advisor` on the host.',
   export: 'export dumps the host brain to disk and has no MCP equivalent. Run `gbrain export` on the host, or read pages with the `get_page` MCP tool.',
   wakeshift: '`wakeshift watch job|write|cron` and `wakeshift accept-terms` route to the brain host automatically (watch_job / watch_write_request / watch_cron / accept_wakeshift_terms MCP tools). enable, disable, status and test read or change the brain host\'s Wakeshift key and settings: run those on the brain host.',
-  recall: '`recall --query`/`--budget-tokens` without `--budget-policy` runs the recall op locally. Add `--budget-policy facts_first` to send it to the brain host (`recall` MCP op).',
   works: 'Published-works registration and sync run on the brain host; remote agents read published works via search and get_page.',
   'extraction-review': 'extraction-review is localOnly and runs on the brain host. Remote callers can use `gbrain extract-entities` / `gbrain extraction-pending` (CLI + MCP) or the MCP-only `extract_facts` tool; ask the host operator to run `gbrain extraction-review` on the brain host.',
   agent: 'agent subcommands (`register`, `run`, `logs`) run on the brain host. For remote delegation with a `delegating-agent` grant, call the `submit_agent` and `get_agent_job` MCP tools instead.',
@@ -2477,21 +2479,19 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
 
   // These handlers already call their MCP twin on a thin client and never touch
   // the engine there; run them engine-free instead of opening one (#5102).
-  if ((command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile') &&
+  if ((command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile' || command === 'loops') &&
     isThinClient(loadConfig())) {
+    if (command === 'loops' && getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), command);
     await dispatchConnectedCommand(command, null as never, args);
     return null;
   }
 
-  // Every recall form but an in-process --query/--budget-tokens call has a
-  // thin-client path; that one reaches connectEngine, which refuses it.
+  // Every recall form (including --query / --budget-tokens) routes over MCP on a thin client.
   if (command === 'recall' && isThinClient(loadConfig())) {
-    const { recallNeedsLocalEngine, runRecall } = await import('../commands/recall.ts');
-    if (!recallNeedsLocalEngine(args)) {
-      if (getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), command);
-      await runRecall(null as never, args);
-      return null;
-    }
+    const { runRecall } = await import('../commands/recall.ts');
+    if (getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), command);
+    await runRecall(null as never, args);
+    return null;
   }
   return { args, syncWatchdog };
 }
@@ -2815,6 +2815,8 @@ const OP_HELP_EXAMPLES: Record<string, string[]> = {
   list_pages: ['gbrain list --type deal --slug-prefix deals/ --where stage=seed --updated-after 2026-01-01 --sort updated_asc'],
   // #6255: the receipt command's routing flags and states.
   get_write_request: ['gbrain write-request --brain host -- <request_id> [--json]  # queued/running: pending, read again after retry_after_ms; committed/conflict/failed/cancelled: final'],
+  edit_page: ['gbrain edit people/alice-example --expected-revision <rev> --edits-file ./edits.json --json  # or --edits / --section / --section-file / -'],
+  capabilities: ['gbrain capabilities --ops query,edit_page,open_loops --json'],
   traverse_graph: [
     'gbrain graph people/alice-example --depth 2',
     'gbrain graph people/alice-example --source business --direction both',
@@ -2843,6 +2845,7 @@ export function printOpHelp(op: OperationMeta, invokedName?: string) {
       const prefix = isPos ? `  <${key}>` : `  --${key.replace(/_/g, '-')}`;
       console.log(`${prefix.padEnd(28)} ${def.description || ''}${req}`);
     }
+    if (op.name === 'edit_page') console.log("  --edits-file               Read edits JSON array from file or '-' for stdin.\n  --section-file             Read section JSON object from file or '-' for stdin.");
   }
   const examples = OP_HELP_EXAMPLES[op.name];
   if (examples) console.log(`\nExamples:\n${examples.map((line) => `  ${line}`).join('\n')}`);
