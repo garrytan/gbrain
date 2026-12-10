@@ -156,7 +156,7 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
         env:
           POSTGRES_USER: gbrain_test
           POSTGRES_PASSWORD: gbrain_test
@@ -191,6 +191,12 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Reuse or build addon for addon tests
+        if: matrix.addon == true
+        timeout-minutes: 35
+        env:
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: ${{ contains(matrix.work, 'test/e2e/shadow-en-us-purge-readiness.test.ts') && '1' || '0' }}
+        uses: ./.github/actions/cached-rust-addon
       # Exit 1 means a test failed and the manifest says which; the result job
       # decides. Exit 2 (setup error) or a signal fails the shard, and the
       # result job reports its iterations as missing.
@@ -199,6 +205,7 @@ jobs:
         env:
           GBRAIN_STRESS_ADMIN_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
           STRESS_WORK: ${{ matrix.work }}
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: ${{ contains(matrix.work, 'test/e2e/shadow-en-us-purge-readiness.test.ts') && '1' || '0' }}
         run: |
           rc=0
           bun run test:stress --postgres --work "$STRESS_WORK" --out "$RUNNER_TEMP/stress" || rc=$?

@@ -1,0 +1,86 @@
+name: Cached Rust addon
+description: Reuse the current Rust tree addon or build it with the existing recipe.
+outputs:
+  own:
+    description: Addon cache key for this workflow recipe.
+    value: ${{ steps.addonkey.outputs.own }}
+  engine-hit:
+    description: Engine cache hit.
+    value: ${{ steps.enginecache.outputs.cache-hit }}
+  own-hit:
+    description: Own cache hit.
+    value: ${{ steps.owncache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Name the built addon from the rust/ tree
+      id: addonkey
+      shell: bash
+      run: |
+        set -euo pipefail
+        tree="$(git rev-parse HEAD:rust)"
+        # Bun runs prerust:build and postrust:build around rust:build, so all three are build inputs.
+        build="$(bun -e 'const s = require("./package.json").scripts; if (!s["rust:build"]) process.exit(1);
+          console.log(JSON.stringify(["prerust:build", "rust:build", "postrust:build"].map((k) => s[k] ?? null)))')"
+        recipe="$(printf '%s' "$build" | git hash-object --stdin | cut -c1-12)"
+        engine="$(git rev-parse HEAD:.github/workflows/rust-engine.yml | cut -c1-12)"
+        own="$(git rev-parse HEAD:.github/workflows/rust-addon-required.yml | cut -c1-12)"
+        echo "rust/ tree: $tree; build scripts: $build ($recipe); rust-engine.yml: $engine; this workflow: $own"
+        echo "engine=rust-addon-node-v1-linux-x64-glibc-${{ runner.os }}-${{ runner.arch }}-$tree-$recipe-$engine" >> "$GITHUB_OUTPUT"
+        echo "own=rust-addon-required-v1-linux-x64-glibc-${{ runner.os }}-${{ runner.arch }}-$tree-$recipe-$own" >> "$GITHUB_OUTPUT"
+    # Failed cache restores are warnings (continue-on-error), so the job can build from scratch.
+    # Composite steps do not support timeout-minutes; the caller bounds this whole action to 35 minutes.
+    # A slow restore can exhaust that action deadline; it has no separate per-step deadline.
+    - name: Reuse the addon rust-engine.yml built from the same rust/ tree
+      id: enginecache
+      continue-on-error: true
+      uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+      with:
+        path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+        key: ${{ steps.addonkey.outputs.engine }}
+    - name: Reuse the addon this workflow built from the same rust/ tree
+      id: owncache
+      if: steps.enginecache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+      with:
+        path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+        key: ${{ steps.addonkey.outputs.own }}
+    # rustup reads the pinned version from rust/rust-toolchain.toml; a runner without rustup fails here rather
+    # than piping an installer into sh.
+    - name: Install the pinned Rust toolchain
+      if: steps.enginecache.outputs.cache-hit != 'true' && steps.owncache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v rustup > /dev/null 2>&1; then
+          echo "::error::rustup is not installed on this runner. Use a runner image that ships rustup."
+          exit 1
+        fi
+        channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust/rust-toolchain.toml")"
+        test -n "$channel"
+        rustup toolchain install "$channel" --profile minimal
+        rustup default "$channel"
+        rustc --version
+        cargo --version
+    # The Cargo registry and build directory rust-engine.yml saves, read only: this workflow never saves it.
+    - name: Restore the Cargo registry and build directory
+      if: steps.enginecache.outputs.cache-hit != 'true' && steps.owncache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          rust/target
+        key: ${{ format('rust-addon-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml')) }}
+        restore-keys: |
+          ${{ format('rust-addon-{0}-{1}-', runner.os, runner.arch) }}
+    - name: Build the addon (skipped when reused)
+      if: steps.enginecache.outputs.cache-hit != 'true' && steps.owncache.outputs.cache-hit != 'true'
+      shell: bash
+      # The restored build directory can hold an addon from an earlier tree; remove it so only this build's output
+      # can pass the next step.
+      run: |
+        rm -f rust/target/addon/gbrain_engine.linux-x64-glibc.node
+        bun run rust:build

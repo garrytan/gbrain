@@ -245,6 +245,9 @@ fn a_cancel_during_the_relation_pass_ends_it_at_the_next_entry() {
         digest: format!("{n:02x}").repeat(32),
     });
     store
+        .configure_seed_fingerprint_context("seed-1", "native-v1")
+        .unwrap();
+    store
         .import_relation_with_digests(
             "seed-1",
             "config",

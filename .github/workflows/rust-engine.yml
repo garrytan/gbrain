@@ -1000,7 +1000,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -1031,7 +1031,7 @@ jobs:
           - 55433:5432
       # A Postgres 17 server for test/e2e/shadow-seed-pg17.test.ts: the piece cap's transaction_timeout branch exists only on 17+.
       postgres17:
-        image: pgvector/pgvector:pg17
+        image: pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -1099,7 +1099,7 @@ jobs:
           GBRAIN_TEST_SEED_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
-          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts test/e2e/shadow-reseed.test.ts test/e2e/shadow-owner-only-marks-lock.test.ts test/e2e/shadow-write-compare.test.ts test/e2e/shadow-follow-limited-reads.test.ts
+          bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts test/e2e/shadow-reseed.test.ts test/e2e/shadow-owner-only-marks-lock.test.ts test/e2e/shadow-write-compare.test.ts test/e2e/shadow-write-compare-review-findings-1.test.ts test/e2e/shadow-write-compare-review-findings-2.test.ts test/e2e/shadow-write-compare-stdio-close.test.ts test/e2e/shadow-write-compare-stdio-burst.test.ts test/e2e/shadow-follow-limited-reads.test.ts
       - name: Fail the PostgreSQL shadow lane when no test ran
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" shadow-follow-pg
