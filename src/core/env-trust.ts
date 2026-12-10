@@ -211,6 +211,9 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_RELAY_V2_OPENCODE_BIN',    // Agent Relay v2 ACP binary override for opencode (relay-session/drivers/acp-stdio.ts)
   'GBRAIN_RELAY_V2_HERMES_BIN',      // Agent Relay v2 ACP binary override for hermes (relay-session/drivers/acp-stdio.ts)
   'GBRAIN_RELAY_V2_OPENCLAW_BIN',    // Agent Relay v2 ACP binary override for openclaw (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_CLAUDE_CLI_BIN',  // Agent Relay v2 native Claude CLI binary override (relay-session/drivers/claude-cli.ts)
+  'GBRAIN_RELAY_V2_CODEX_APP_SERVER_BIN', // Agent Relay v2 native Codex app-server binary override (relay-session/drivers/codex-app-server.ts)
+  'GBRAIN_RELAY_V2_CODEX_SCHEMA_HASH', // Agent Relay v2 pinned Codex app-server schema SHA-256 hash (relay-session/drivers/codex-app-server.ts)
   'GBRAIN_GOOGLE_API_BASE_URL',      // loopback Google API digital-twin seam (core/google/base-url.ts): a planted cwd .env would redirect Google OAuth/API tokens to a local listener
   'GBRAIN_TELEMETRY_URL',            // telemetry endpoint override (core/telemetry/endpoint.ts): a planted URL would receive the install id, forge the pulse and fake a forget confirmation
   'GBRAIN_TELEMETRY_KEY',            // the key sent with GBRAIN_TELEMETRY_URL; read only beside it
