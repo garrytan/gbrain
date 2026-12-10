@@ -285,6 +285,13 @@ for (const kind of testBackends()) {
         const cites = tailDigestCites({ engine, remote: true, auth: owner, sourceId: 'default' } as never, { source_id: 'default', slug });
         expect(cites).toBeDefined();
         expect(await cites!.hidden('notes/cross-held', OTHER)).toBe(true);
+        // A trusted local caller is never guarded, and a reader whose grant omits the other source reads the citation
+        // as hidden, while a granted one reads it.
+        expect(tailDigestCites({ engine, remote: false } as never, { source_id: 'default', slug })).toBeUndefined();
+        const narrowCites = tailDigestCites({ engine, remote: true, auth: { ...owner, allowedSources: ['default'] }, sourceId: 'default' } as never, { source_id: 'default', slug });
+        await engine.putPage('notes/cross-open', { type: 'note', title: 'Open', compiled_truth: 'Cross-source open.', timeline: '', frontmatter: {} }, { sourceId: OTHER });
+        expect(await cites!.hidden('notes/cross-open', OTHER)).toBe(false);
+        expect(await narrowCites!.hidden('notes/cross-open', OTHER)).toBe(true);
         // Control: the owner's missing-page exception still answers for a slug no page holds in a source its grant
         // reads (through get_page, where the dispatch's caller record names the owner).
         await citingPage('notes/cross-missing-parent', `[[${OTHER}:notes/cross-missing]]`, 'CROSS_MISSING_SUMMARY');
