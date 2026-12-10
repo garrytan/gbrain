@@ -891,7 +891,7 @@ src/core/persistence/ownership.ts	execute_raw	1
 src/core/persistence/page-advisories.ts	execute_raw	1
 src/core/persistence/page-append.ts	execute_raw	3
 src/core/persistence/page-batch.ts	execute_raw	2
-src/core/persistence/page-edit.ts	execute_raw	4	PR 11321 carbon fix batch: writerCannotRead also applies the writer's live read policy (one lookup per distinct citation), and resolveCitationTarget checks a page-relative markdown candidate for existence; typed engine methods do not exist for these reads yet
+src/core/persistence/page-edit.ts	execute_raw	5	PR 11321 carbon fix batches: writerCannotRead applies the writer's live read policy (one lookup per distinct citation), resolveCitationTarget resolves through extractBodyLinks' engine-backed resolver, and the r2 guard reads the writer's identity set; typed engine methods do not exist for these reads yet
 src/core/persistence/page-mutations.ts	execute_raw	6
 src/core/persistence/page-prepare.ts	execute_raw	11
 src/core/persistence/page-purge.ts	execute_raw	30
