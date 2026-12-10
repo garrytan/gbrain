@@ -8,7 +8,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -28,8 +28,18 @@ import { pathToFileURL } from 'node:url';
 import { isWriteRequestId } from '../src/core/persistence/types.ts';
 import { parseSkillFrontmatter } from '../src/core/skill-frontmatter.ts';
 import { getSkillDetail } from '../src/core/skill-catalog.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { activateSharedSkillPersistence } from '../src/core/persistence/skill-activation.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { submitSharedSkillMutation } from '../src/core/shared-skills/publication.ts';
+import { getSharedSkillPolicy, setSharedSkillPolicy } from '../src/core/shared-skills/policy.ts';
+import { getLegacySharedSkill } from '../src/core/shared-skills/compatibility.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import type { OperationContext } from '../src/core/operations.ts';
 import { runCli } from './helpers/cli-spawn.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const scratch: string[] = [];
@@ -769,9 +779,16 @@ esac
 exit 0
 `);
 
-    // Seed a legacy ledger/social.jsonl BEFORE loading runner.mjs
-    const legacyPath = writeFile(h.state, 'ledger/social.jsonl', JSON.stringify({ eventId: 'legacy_done_1', slug: 'media/mentions/social-legacy', status: 'complete' }) + '\n');
+    // Seed a >80 KB multi-chunk legacy ledger/social.jsonl (spanning 64 KiB readSync boundaries + duplicate eventId where last record wins)
+    const legacyLines: string[] = [];
+    for (let i = 0; i < 650; i++) {
+      legacyLines.push(JSON.stringify({ eventId: `legacy_pad_${i}`, slug: `media/mentions/pad-${i}`, status: 'complete', note: 'héllo-chunk-boundary-' + 'x'.repeat(70) }));
+    }
+    legacyLines.push(JSON.stringify({ eventId: 'legacy_done_1', slug: 'media/mentions/social-legacy', status: 'pending' }));
+    legacyLines.push(JSON.stringify({ eventId: 'legacy_done_1', slug: 'media/mentions/social-legacy', status: 'complete' }));
+    const legacyPath = writeFile(h.state, 'ledger/social.jsonl', legacyLines.join('\n') + '\n');
     expect(existsSync(legacyPath)).toBe(true);
+    expect(readFileSync(legacyPath).length).toBeGreaterThan(70_000);
 
     const script = `
       import crypto from "node:crypto";
@@ -838,7 +855,13 @@ describe('Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation 
     expect(detail.body).toContain('Authoritative Hardening Doc');
     expect(detail.body).toContain('hardening.md');
 
-    // Path traversal inside hardening_docs MUST be refused/ignored (never read outside skill dir)
+    // Verified public bundled skill (webhook-transforms) IS approved over remote legacy get_skill too
+    const remoteCtx = { remote: true, scopes: ['read'] } as unknown as OperationContext;
+    const remoteWtDetail = getSkillDetail(remoteCtx, join(ROOT, 'skills'), 'webhook-transforms');
+    expect(remoteWtDetail.frontmatter.hardening_docs).toContain('hardening.md');
+    expect(remoteWtDetail.body).toContain('Authoritative Hardening Doc: hardening.md');
+
+    // Path traversal inside hardening_docs MUST fail closed (never leak outside file, never serve unoverridden SKILL.md)
     const evilRoot = makeTmp('gbrain-6161-hdocs-');
     writeFile(evilRoot, 'secret.md', 'TOP_SECRET_OUTSIDE_SKILL\n');
     writeFile(
@@ -847,28 +870,35 @@ describe('Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation 
       '---\nname: evil-skill\ndescription: test\nhardening_docs:\n  - ../secret.md\n  - hardening.md\n---\n# Evil\n',
     );
     writeFile(evilRoot, 'evil-skill/hardening.md', 'SAFE_HARDENING_OVERRIDE\n');
-    const evilDetail = getSkillDetail(localCtx, evilRoot, 'evil-skill');
-    expect(evilDetail.body).toContain('SAFE_HARDENING_OVERRIDE');
-    expect(evilDetail.body).not.toContain('TOP_SECRET_OUTSIDE_SKILL');
+    expect(() => getSkillDetail(localCtx, evilRoot, 'evil-skill')).toThrow(/invalid hardening_doc path/i);
 
-    // In-folder symlink inside hardening_docs resolving outside skill dir MUST be refused
+    // Missing declared companion doc MUST fail closed (never serve unoverridden SKILL.md)
+    const missingRoot = makeTmp('gbrain-6161-hdocs-missing-');
+    writeFile(missingRoot, 'partial-skill/SKILL.md', '---\nname: partial-skill\ndescription: test\nhardening_docs:\n  - hardening.md\n---\n# Conflicting legacy body\n');
+    expect(() => getSkillDetail(localCtx, missingRoot, 'partial-skill')).toThrow(/which is missing/i);
+    expect(() => getSkillDetail(remoteCtx, missingRoot, 'partial-skill')).toThrow(/which is missing/i);
+
+    // Custom host skill with companion doc works locally, but MUST fail closed over remote SKILL.md-only grant (never broaden grant)
+    const customRoot = makeTmp('gbrain-6161-hdocs-custom-');
+    writeFile(customRoot, 'custom-skill/SKILL.md', '---\nname: custom-skill\ndescription: test\nhardening_docs:\n  - hardening.md\n---\n# Custom\n');
+    writeFile(customRoot, 'custom-skill/hardening.md', 'PRIVATE_OPERATOR_COMPANION\n');
+    const customLocal = getSkillDetail(localCtx, customRoot, 'custom-skill');
+    expect(customLocal.body).toContain('PRIVATE_OPERATOR_COMPANION');
+    expect(() => getSkillDetail(remoteCtx, customRoot, 'custom-skill')).toThrow(/not an approved public bundled asset/i);
+
+    // In-folder symlink inside hardening_docs resolving outside skill dir MUST fail closed
     const symRoot = makeTmp('gbrain-6161-hdocs-sym-');
     writeFile(symRoot, 'outside.md', 'OUTSIDE_SYMLINK_SECRET\n');
     writeFile(symRoot, 'sym-skill/SKILL.md', '---\nname: sym-skill\ndescription: test\nhardening_docs:\n  - hardening.md\n---\n# Sym\n');
     symlinkSync(join(symRoot, 'outside.md'), join(symRoot, 'sym-skill', 'hardening.md'));
-    const remoteCtx = { remote: true, scopes: ['read'] } as unknown as OperationContext;
-    const symDetail = getSkillDetail(remoteCtx, symRoot, 'sym-skill');
-    expect(symDetail.body).not.toContain('OUTSIDE_SYMLINK_SECRET');
-    expect(symDetail.frontmatter.hardening_docs).toBeUndefined();
+    expect(() => getSkillDetail(localCtx, symRoot, 'sym-skill')).toThrow(/resolves outside the skill folder/i);
+    expect(() => getSkillDetail(remoteCtx, symRoot, 'sym-skill')).toThrow(/resolves outside the skill folder/i);
 
-    // Budget cap enforcement: over-budget companion emits bounded pointer when pointer fits, and throws payload_too_large when cap cannot even fit pointer
+    // Budget cap enforcement: over-budget skill + required hardening_docs MUST fail closed with payload_too_large
     const capRoot = makeTmp('gbrain-6161-hdocs-cap-');
     writeFile(capRoot, 'cap-skill/SKILL.md', '---\nname: cap-skill\ndescription: test\nhardening_docs:\n  - hardening.md\n---\n# Cap\n');
     writeFile(capRoot, 'cap-skill/hardening.md', 'X'.repeat(2000) + '\n');
-    const pointerDetail = getSkillDetail(remoteCtx, capRoot, 'cap-skill', { maxBytes: 512 });
-    expect(pointerDetail.body).toContain('exceeds inline response budget');
-    expect(Buffer.byteLength(pointerDetail.body, 'utf8')).toBeLessThanOrEqual(512);
-    expect(() => getSkillDetail(remoteCtx, capRoot, 'cap-skill', { maxBytes: 120 })).toThrow(/exceeds the 120-byte cap/);
+    expect(() => getSkillDetail(localCtx, capRoot, 'cap-skill', { maxBytes: 512 })).toThrow(/exceeds the 512-byte cap/);
 
     // CLI gbrain bundled-skill webhook-transforms surfaces authoritative hardening override
     const home = makeTmp('gbrain-6161-bundled-');
@@ -887,6 +917,110 @@ describe('Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation 
     expect(cliJson.exitCode).toBe(0);
     const parsedJson = JSON.parse(cliJson.stdout) as { hardening_docs?: Array<{ doc: string; asset: string }> };
     expect(parsedJson.hardening_docs?.map((d) => d.doc)).toEqual(['hardening.md', 'RUNNER.md']);
+  });
+
+  test('getLegacySharedSkill fails closed when declared hardening_doc is absent/unapproved and inlines it when approved', async () => {
+    const dir = makeTmp('gbrain-6161-legacy-shared-');
+    await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
+      const isolated = await isolatedSharedSkillsEngine();
+      const engine = isolated.engine;
+      try {
+        const root = join(dir, 'default');
+        mkdirSync(root, { recursive: true });
+        await engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [root, 'default']);
+        await claimWorktree(engine, 'default', root);
+        await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+        await engine.setConfig('mcp.publish_skills', 'true');
+        const local: OperationContext = {
+          engine,
+          config: { engine: 'pglite' },
+          remote: false,
+          sourceId: 'default',
+          dryRun: false,
+          logger: { info() {}, warn() {}, error() {} },
+        };
+        const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', ['default']);
+        // 1) Skill published with SKILL.md ONLY (missing declared hardening.md) -> MUST fail closed
+        await submitSharedSkillMutation(local, 'put_skill', {
+          request_id: randomUUID(),
+          expected_revision: null,
+          source_id: 'default',
+          source_incarnation: source.incarnation,
+          pack_id: 'example-pack',
+          name: 'partial-override',
+          files: [{
+            path: 'skills/partial-override/SKILL.md',
+            content: '---\nname: partial-override\ndescription: test\nhardening_docs:\n  - hardening.md\n---\n# Legacy conflicting instructions\n',
+            file_class: 'prose',
+          }],
+        });
+        await expect(getLegacySharedSkill(local, 'partial-override')).rejects.toThrow(/not published or approved/i);
+
+        // 2) Once publisher explicitly approves 'reference' class, skill published with hardening.md succeeds over remote
+        const pol1 = await getSharedSkillPolicy(local, 'default');
+        await setSharedSkillPolicy(local, 'default', {
+          ...pol1.policy,
+          enabled: true,
+          classes: ['prose', 'reference'],
+        }, pol1.policy_epoch);
+        await submitSharedSkillMutation(local, 'put_skill', {
+          request_id: randomUUID(),
+          expected_revision: null,
+          source_id: 'default',
+          source_incarnation: source.incarnation,
+          pack_id: 'example-pack',
+          name: 'full-override',
+          files: [
+            {
+              path: 'skills/full-override/SKILL.md',
+              content: '---\nname: full-override\ndescription: test\nhardening_docs:\n  - hardening.md\n---\n# Base body\n',
+              file_class: 'prose',
+              depends_on: ['skills/full-override/hardening.md'],
+            },
+            {
+              path: 'skills/full-override/hardening.md',
+              content: '# Override\nNEVER write raw payloads into synced brain.\n',
+              file_class: 'reference',
+            },
+          ],
+        });
+        const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: (fn) => engine.transaction((tx) => fn(sqlQueryForEngine(tx))) });
+        const createdClient = await provider.registerClientManual(`skill-reader-example-${randomUUID()}`, ['client_credentials'], 'read', [], 'default');
+        await engine.executeRaw('UPDATE oauth_clients SET allowed_operations=$1::text[] WHERE client_id=$2', [['get_skill', 'get_skill_asset'], createdClient.clientId]);
+        const remoteReader: OperationContext = {
+          engine,
+          config: { engine: 'pglite' },
+          remote: true,
+          sourceId: 'default',
+          dryRun: false,
+          logger: { info() {}, warn() {}, error() {} },
+          auth: {
+            token: '',
+            clientId: createdClient.clientId,
+            principal: { kind: 'oauth_client', id: createdClient.clientId },
+            scopes: ['read'],
+            sourceId: 'default',
+            allowedSources: ['default'],
+            allowedOperations: ['get_skill', 'get_skill_asset'],
+          },
+        };
+        const full = await getLegacySharedSkill(remoteReader, 'full-override');
+        expect(full.body).toContain('Authoritative Hardening Doc: hardening.md');
+        expect(full.body).toContain('NEVER write raw payloads into synced brain.');
+
+        // 3) If publisher later narrows policy back to prose-only, remote MUST fail closed (never serve unoverridden SKILL.md)
+        const pol2 = await getSharedSkillPolicy(local, 'default');
+        await setSharedSkillPolicy(local, 'default', {
+          ...pol2.policy,
+          enabled: true,
+          classes: ['prose'],
+        }, pol2.policy_epoch);
+        await expect(getLegacySharedSkill(remoteReader, 'full-override')).rejects.toThrow(/not published or approved/i);
+      } finally {
+        await disposePersistenceConsumer(engine);
+        await isolated.close();
+      }
+    });
   });
 });
 
@@ -1053,8 +1187,50 @@ describe('Finding 12: cold-start/hardening.md RDATE recurrence handling', () => 
     const timedRows = readFileSync(timedEmit, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     // d1 has 2 timed occurrences (09:00 & 14:00), d2 has 1 surviving occurrence (14:00 after 09:00 EXDATE) => 3 total!
     expect(timedRows.map((r) => r.date).sort()).toEqual([d1, d1, d2].sort());
+    expect(timedRows.map((r) => `${r.date}T${r.time}`).sort()).toEqual([`${d1}T090000`, `${d1}T140000`, `${d2}T140000`].sort());
     expect(timedSummary.recurring_active).toBe(3);
     expect(timedSummary.recurring_skipped_complex).toBe(1);
+
+    // Pass-2 red-team fixes:
+    // 1) Timed RECURRENCE-ID cancellation on 09:00 must NOT drop unaffected 14:00 sibling on same day
+    // 2) Pure RRULE (no RDATE!) with mixed DTSTART TZID vs UTC EXDATE must count as recurring_skipped_complex
+    const icsP2 = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:same-day-override@example.com',
+      `DTSTART:${oldStart}T080000Z`,
+      `RDATE:${d1}T090000Z,${d1}T140000Z`,
+      'SUMMARY:Twice Daily',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:same-day-override@example.com',
+      `RECURRENCE-ID:${d1}T090000Z`,
+      `DTSTART:${d1}T090000Z`,
+      'STATUS:CANCELLED',
+      'SUMMARY:Twice Daily (9am cancelled)',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:rrule-mixed-tz@example.com',
+      `DTSTART;TZID=America/New_York:${d1}T090000`,
+      'RRULE:FREQ=DAILY;COUNT=2',
+      `EXDATE:${d2}T140000Z`,
+      'SUMMARY:RRULE Mixed TZ',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n') + '\r\n';
+    const p2File = writeFile(dir, 'p2.ics', icsP2);
+    const p2Emit = join(dir, 'p2.jsonl');
+    const rP2 = spawnSync('python3', ['-c', py, p2File, '--emit', p2Emit], { encoding: 'utf8' });
+    expect(rP2.status).toBe(0);
+    const p2Summary = JSON.parse(rP2.stdout) as { recurring_active: number; recurring_skipped_complex: number; cancelled_skipped: number };
+    const p2Rows = readFileSync(p2Emit, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    expect(p2Rows).toHaveLength(1);
+    expect(p2Rows[0].date).toBe(d1);
+    expect(p2Rows[0].time).toBe('140000');
+    expect(p2Summary.recurring_active).toBe(1);
+    expect(p2Summary.recurring_skipped_complex).toBe(1);
+    expect(p2Summary.cancelled_skipped).toBe(1);
   });
 });
 

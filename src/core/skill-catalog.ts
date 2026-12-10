@@ -52,6 +52,7 @@ import { relativeEscapesRoot } from './path-confine.ts';
 import { loadSkillTriggerIndex, FRONTMATTER_SECTION } from './skill-trigger-index.ts';
 import { parseSkillFrontmatter } from './skill-frontmatter.ts';
 import { oneLineDescription } from './skill-description.ts';
+import { findBundledSkill, bundledSkillAsset } from './skills/bundled.ts';
 import { splitWords } from './skills/resolver/tokenize.ts';
 import { operationScopesAllowed } from './scope.ts';
 import { currentVerifiedLocalWriter } from './persistence/identity.ts';
@@ -546,7 +547,16 @@ export function buildSkillCatalog(
   };
 }
 
-function loadConfinedHardeningDocs(
+export function formatHardeningDocSection(doc: string, docContent: string): string {
+  return `\n\n---\n\n## Authoritative Hardening Doc: ${doc}\n\n_(Loaded from frontmatter \`hardening_docs\`; supersedes any conflicting summary lines in SKILL.md above.)_\n\n${docContent.trimEnd()}`;
+}
+
+export function isSafeHardeningDocRelPath(doc: string): boolean {
+  return Boolean(doc && !doc.startsWith('/') && !doc.includes('\\') && !doc.includes('\0') && !doc.split('/').includes('..') && doc.endsWith('.md'));
+}
+
+export function loadConfinedHardeningDocs(
+  ctx: OperationContext,
   name: string,
   skillMdPath: string,
   docs: readonly string[] | undefined,
@@ -555,45 +565,86 @@ function loadConfinedHardeningDocs(
 ): { safeDocs: string[]; appendedBody: string } {
   if (!docs?.length) return { safeDocs: [], appendedBody: '' };
   let realSkillDir: string;
-  try { realSkillDir = realpathSync(dirname(skillMdPath)); } catch { return { safeDocs: [], appendedBody: '' }; }
+  try {
+    realSkillDir = realpathSync(dirname(skillMdPath));
+  } catch {
+    throw new OperationError(
+      'catalog_unavailable',
+      `Skill ${name} declares required hardening_docs, but its skill directory could not be resolved.`,
+      'Repair the skill installation so all declared hardening_docs exist inside the skill directory.',
+    );
+  }
+  const isRemote = ctx.remote !== false;
+  const bundled = isRemote ? findBundledSkill(name, 'owner') : undefined;
   const safeDocs: string[] = [];
   const sections: string[] = [];
   let budget = Math.max(0, remainingBytes);
   for (const rawDoc of docs) {
     const doc = rawDoc.trim();
-    if (!doc || doc.startsWith('/') || doc.includes('\\') || doc.includes('\0') || doc.split('/').includes('..') || !doc.endsWith('.md')) continue;
+    if (!isSafeHardeningDocRelPath(doc)) {
+      throw new OperationError(
+        'catalog_unavailable',
+        `Skill ${name} declares an invalid hardening_doc path (${JSON.stringify(rawDoc)}); refusing to serve unoverridden SKILL.md.`,
+        'Fix the skill frontmatter so hardening_docs lists relative .md filenames inside the skill folder.',
+      );
+    }
     const candidate = join(realSkillDir, doc);
     let realDoc: string;
-    try { realDoc = realpathSync(candidate); } catch { continue; }
+    try {
+      realDoc = realpathSync(candidate);
+    } catch {
+      throw new OperationError(
+        'catalog_unavailable',
+        `Skill ${name} requires hardening_doc ${doc}, which is missing; refusing to serve conflicting SKILL.md without its override.`,
+        'Restore the missing hardening_docs file in the skill directory before serving this skill.',
+      );
+    }
     const rel = relative(realSkillDir, realDoc);
-    if (relativeEscapesRoot(rel) || resolve(realSkillDir, rel) !== realDoc) continue; // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- rel comes from relative() of two realpaths; resolve only confirms containment
+    if (relativeEscapesRoot(rel) || resolve(realSkillDir, rel) !== realDoc) { // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- rel comes from relative() of two realpaths; resolve only confirms containment
+      throw new OperationError(
+        'catalog_unavailable',
+        `Skill ${name} hardening_doc ${doc} resolves outside the skill folder; refusing to serve.`,
+        'Replace symlinked or out-of-folder hardening_docs with a regular file inside the skill directory.',
+      );
+    }
     let st;
-    try { st = statSync(realDoc); } catch { continue; }
-    if (!st.isFile()) continue;
-    safeDocs.push(doc);
-    const header = `\n\n---\n\n## Authoritative Hardening Doc: ${doc}\n\n_(Loaded from frontmatter \`hardening_docs\`; supersedes any conflicting summary lines in SKILL.md above.)_\n\n`;
-    const headerBytes = Buffer.byteLength(header, 'utf8');
-    if (st.size + headerBytes <= budget) {
-      const docContent = readFileSync(realDoc, 'utf-8').trimEnd();
-      const rendered = header + docContent;
-      const total = Buffer.byteLength(rendered, 'utf8');
-      if (total <= budget) {
-        sections.push(rendered);
-        budget -= total;
-        continue;
+    try { st = statSync(realDoc); } catch {
+      throw new OperationError('catalog_unavailable', `Skill ${name} hardening_doc ${doc} could not be stat'd.`, 'Check file permissions on the host.');
+    }
+    if (!st.isFile()) {
+      throw new OperationError(
+        'catalog_unavailable',
+        `Skill ${name} hardening_doc ${doc} is not a regular file; refusing to serve.`,
+        'Ensure every declared hardening_doc is a regular markdown file inside the skill directory.',
+      );
+    }
+    const docContent = readFileSync(realDoc, 'utf-8');
+    if (isRemote) {
+      // Legacy mcp.publish_skills grants SKILL.md only: over remote MCP, only
+      // verified public bundled companion docs matching our embedded catalog
+      // are eligible for inline delivery; custom host files must be published
+      // explicitly via shared-skills v2 instead of broadening a SKILL.md grant.
+      const verifiedBundled = bundled ? bundledSkillAsset(bundled, `${name}/${doc}`) : undefined;
+      if (verifiedBundled === undefined || verifiedBundled !== docContent) {
+        throw new OperationError(
+          'forbidden',
+          `Skill ${name} requires hardening_doc ${doc}, which is not an approved public bundled asset under the legacy SKILL.md-only publication grant.`,
+          'Publish the skill and its hardening_docs explicitly through shared-skills (schema_version 2) or read the skill locally.',
+        );
       }
     }
-    const fallback = `${header}*(Companion hardening doc exceeds inline response budget; read \`${doc}\` in the skill folder before executing.)*`;
-    const fallbackBytes = Buffer.byteLength(fallback, 'utf8');
-    if (fallbackBytes > budget) {
+    const rendered = formatHardeningDocSection(doc, docContent);
+    const total = Buffer.byteLength(rendered, 'utf8');
+    if (total > budget) {
       throw new OperationError(
         'payload_too_large',
         `Skill ${name} with required hardening_docs exceeds the ${capBytes}-byte cap.`,
         'Raise GBRAIN_MAX_SKILL_MD_BYTES if this is a legitimately large skill.',
       );
     }
-    sections.push(fallback);
-    budget -= fallbackBytes;
+    safeDocs.push(doc);
+    sections.push(rendered);
+    budget -= total;
   }
   return { safeDocs, appendedBody: sections.join('') };
 }
@@ -626,7 +677,7 @@ export function getSkillDetail(
   const parsed = parseSkillFrontmatter(content);
   const raw = parsed?.raw ?? '';
   const baseBody = stripFrontmatterFence(content);
-  const { safeDocs, appendedBody } = loadConfinedHardeningDocs(name, path, parsed?.hardening_docs, capBytes - contentBytes, capBytes);
+  const { safeDocs, appendedBody } = loadConfinedHardeningDocs(ctx, name, path, parsed?.hardening_docs, capBytes - contentBytes, capBytes);
   const body = appendedBody ? baseBody.trimEnd() + appendedBody : baseBody;
   const { usable_tools, unavailable_tools } = resolveSkillTools(parsed, ctx, opts.gateDisabled);
   const mutating = parsed?.mutating ?? false;

@@ -253,7 +253,7 @@ today = now.strftime("%Y%m%d")
 cutoff = (now - datetime.timedelta(days=90)).strftime("%Y%m%d")
 kept, recurring_kept, recurring_skipped, cancelled_skipped, sample, records = 0, 0, 0, 0, [], []
 in_ev, buf = False, []
-masters, master_by_uid, overrides, override_dates_by_uid, range_cutoffs_by_uid = [], {}, {}, {}, {}
+masters, master_by_uid, overrides, override_tokens_by_uid, override_complex_by_uid, range_cutoffs_by_uid = [], {}, {}, {}, {}, {}
 def parse_dt_tokens(lines_pv):
     tokens, tz_sigs, complex_flag = [], set(), False
     for params, val in lines_pv:
@@ -271,10 +271,10 @@ def parse_dt_tokens(lines_pv):
             if tz_sig: tz_sigs.add(tz_sig)
             tokens.append((d, t, tz_sig))
     return tokens, tz_sigs, complex_flag
-def expand_dates(d0, dt_time, dt_tz, rr, ex_tokens, ov_dates, rdate_tokens=(), rdate_complex=False):
+def expand_dates(d0, dt_time, dt_tz, rr, ex_tokens, ov_tokens, rdate_tokens=(), rdate_complex=False):
     if rdate_complex: return [], True
-    ex_date_only = {d for d, t, _ in ex_tokens if not t} | set(ov_dates)
-    ex_exact = {(d, t) for d, t, _ in ex_tokens if t}
+    ex_date_only = {d for d, t, _ in ex_tokens if not t} | {d for d, t, _ in ov_tokens if not t}
+    ex_exact = {(d, t) for d, t, _ in ex_tokens if t} | {(d, t) for d, t, _ in ov_tokens if t}
     def is_excluded(d, t):
         if d in ex_date_only: return True
         if t: return (d, t) in ex_exact
@@ -299,7 +299,7 @@ def expand_dates(d0, dt_time, dt_tz, rr, ex_tokens, ov_dates, rdate_tokens=(), r
                 cur += datetime.timedelta(days=step * iv); n += 1
     for rd, rt, _ in rdate_tokens:
         if cutoff <= rd <= today and not is_excluded(rd, rt): occ.add((rd, rt))
-    return [d for d, _ in sorted(occ)], False
+    return sorted(occ), False
 def parse_event(lines):
     blk = re.sub(r"\r?\n[ \t]", "", "\n".join(lines))
     uid = (re.search(r"^UID[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
@@ -310,11 +310,14 @@ def parse_event(lines):
     dt_time = (dt_m.group(3) or "") if dt_m else ""
     dt_tz = "Z" if (dt_m and dt_m.group(4)) else (f"TZ:{dt_tz_m.group(1).strip()}" if dt_tz_m else ("LOCAL" if dt_time else ""))
     rec_m = re.search(r"^RECURRENCE-ID([^:]*):(\d{8}[^\r\n]*)", blk, re.M)
+    rec_params = rec_m.group(1) if rec_m else ""
     rec_val = rec_m.group(2).strip() if rec_m else None
-    rec_date = rec_val[:8] if rec_val else None
-    rec_tz = (re.search(r"(?:^|;)TZID=([^;]+)", rec_m.group(1), re.I) if rec_m else None)
+    rec_tokens, _, rec_tok_complex = parse_dt_tokens([(rec_params, rec_val)]) if rec_val else ([], set(), False)
+    rec_tok = rec_tokens[0] if rec_tokens else None
+    rec_date = rec_tok[0] if rec_tok else (rec_val[:8] if rec_val else None)
+    rec_tz = (re.search(r"(?:^|;)TZID=([^;]+)", rec_params, re.I) if rec_m else None)
     rec_id = f"{rec_tz.group(1)}:{rec_val}" if (rec_val and rec_tz) else rec_val
-    rec_future = bool(rec_m and re.search(r"(?:^|;)RANGE=THISANDFUTURE(?:$|;)", rec_m.group(1), re.I))
+    rec_future = bool(rec_m and re.search(r"(?:^|;)RANGE=THISANDFUTURE(?:$|;)", rec_params, re.I))
     if not dt_date and status != "CANCELLED": return
     seq_m = re.search(r"^SEQUENCE[^:]*:(\d+)", blk, re.M)
     rrule = re.search(r"^RRULE:(.*)$", blk, re.M)
@@ -322,20 +325,19 @@ def parse_event(lines):
     rdate_tokens, rdate_tzs, rdate_complex = parse_dt_tokens(rdate_lines)
     ex_lines = re.findall(r"^EXDATE([^:]*):(.*)$", blk, re.M)
     ex_tokens, ex_tzs, ex_complex = parse_dt_tokens(ex_lines)
-    all_tzs = ({dt_tz} if dt_tz else set()) | rdate_tzs | ex_tzs
-    if rdate_lines and (ex_complex or len(all_tzs) > 1):
-        rdate_complex = True
     title = (re.search(r"^SUMMARY[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
     attendees = re.findall(r"^ATTENDEE[^\n]*?:mailto:([^\s;\r\n]+)", blk, re.I | re.M)
     ev = {
-        "uid": uid, "status": status, "rec_date": rec_date, "rec_id": rec_id, "rec_future": rec_future,
+        "uid": uid, "status": status, "rec_date": rec_date, "rec_tok": rec_tok, "rec_tok_complex": rec_tok_complex,
+        "rec_id": rec_id, "rec_future": rec_future,
         "seq": int(seq_m.group(1)) if seq_m else 0, "dt": dt_date, "dt_time": dt_time, "dt_tz": dt_tz,
         "rrule": rrule.group(1) if rrule else None, "rdates": rdate_tokens, "rdate_complex": rdate_complex,
-        "ex_tokens": ex_tokens, "title": title, "attendees": attendees,
+        "ex_tokens": ex_tokens, "ex_complex": ex_complex,
+        "tz_sigs": ({dt_tz} if dt_tz else set()) | rdate_tzs | ex_tzs,
+        "title": title, "attendees": attendees,
     }
     if uid and ev["rec_id"]:
         key = (uid, ev["rec_id"])
-        override_dates_by_uid.setdefault(uid, set()).add(ev["rec_date"])
         if key not in overrides or ev["seq"] >= overrides[key]["seq"]:
             overrides[key] = ev
     elif uid:
@@ -349,29 +351,41 @@ with open(src, encoding="utf-8", errors="replace") as f:
         if s == "BEGIN:VEVENT": in_ev, buf = True, []
         elif s == "END:VEVENT" and in_ev: parse_event(buf); in_ev, buf = False, []
         elif in_ev: buf.append(s)
-# Compute THISANDFUTURE cutoffs ONLY from winning (highest-SEQUENCE) overrides
+# Compute override tokens and THISANDFUTURE cutoffs ONLY from winning (highest-SEQUENCE) overrides
 for ov in overrides.values():
+    if ov["rec_tok_complex"] or not ov["rec_tok"]:
+        override_complex_by_uid[ov["uid"]] = True
+    else:
+        override_tokens_by_uid.setdefault(ov["uid"], []).append(ov["rec_tok"])
     if ov["rec_future"]:
+        cand = (ov["rec_tok"][0], ov["rec_tok"][1]) if ov["rec_tok"] else (ov["rec_date"], "")
         prev_cut = range_cutoffs_by_uid.get(ov["uid"])
-        if prev_cut is None or ov["rec_date"] < prev_cut:
-            range_cutoffs_by_uid[ov["uid"]] = ov["rec_date"]
+        if prev_cut is None or cand < prev_cut:
+            range_cutoffs_by_uid[ov["uid"]] = cand
 cancelled_uids = set()
 for ev in list(master_by_uid.values()) + masters:
     if ev["status"] == "CANCELLED":
         cancelled_skipped += 1
         if ev["uid"]: cancelled_uids.add(ev["uid"])
         continue
-    ov_dates = override_dates_by_uid.get(ev["uid"], set())
-    dates, skipped = expand_dates(ev["dt"], ev["dt_time"], ev["dt_tz"], ev["rrule"], ev["ex_tokens"], ov_dates, ev["rdates"], ev["rdate_complex"])
+    ov_tokens = override_tokens_by_uid.get(ev["uid"], [])
+    is_rec = bool(ev["rrule"] or ev["rdates"] or ev["rdate_complex"])
+    ov_tzs = {tz for _, _, tz in ov_tokens if tz}
+    series_tzs = ev["tz_sigs"] | ov_tzs
+    series_complex = ev["rdate_complex"] or (is_rec and (ev["ex_complex"] or override_complex_by_uid.get(ev["uid"], False) or len(series_tzs) > 1))
+    occs, skipped = expand_dates(ev["dt"], ev["dt_time"], ev["dt_tz"], ev["rrule"], ev["ex_tokens"], ov_tokens, ev["rdates"], series_complex)
     if skipped: recurring_skipped += 1; continue
     rcut = range_cutoffs_by_uid.get(ev["uid"])
     if rcut:
-        dates = [d for d in dates if d < rcut]
-    if not dates: continue
-    is_rec = bool(ev["rrule"] or ev["rdates"])
-    if is_rec: recurring_kept += len(dates)
-    for d in dates:
-        kept += 1; records.append({"date": d, "uid": ev["uid"], "title": ev["title"], "recurring": is_rec, "attendees": ev["attendees"]})
+        rcut_d, rcut_t = rcut
+        occs = [(d, t) for d, t in occs if (d < rcut_d if not rcut_t else (d, t) < (rcut_d, rcut_t))]
+    if not occs: continue
+    if is_rec: recurring_kept += len(occs)
+    for d, t in occs:
+        kept += 1
+        rec = {"date": d, "uid": ev["uid"], "title": ev["title"], "recurring": is_rec, "attendees": ev["attendees"]}
+        if t: rec["time"] = t
+        records.append(rec)
         if len(sample) < 5: sample.append({"date": d, "recurring": is_rec, "attendee_count": len(ev["attendees"])})
 for ov in overrides.values():
     if ov["status"] == "CANCELLED" or ov["uid"] in cancelled_uids:
@@ -380,7 +394,9 @@ for ov in overrides.values():
         recurring_skipped += 1
     if ov["dt"] and cutoff <= ov["dt"] <= today:
         kept += 1; recurring_kept += 1
-        records.append({"date": ov["dt"], "uid": ov["uid"], "title": ov["title"], "recurring": True, "attendees": ov["attendees"]})
+        rec = {"date": ov["dt"], "uid": ov["uid"], "title": ov["title"], "recurring": True, "attendees": ov["attendees"]}
+        if ov["dt_time"]: rec["time"] = ov["dt_time"]
+        records.append(rec)
         if len(sample) < 5: sample.append({"date": ov["dt"], "recurring": True, "attendee_count": len(ov["attendees"])})
 if emit:
     fd = os.open(emit, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

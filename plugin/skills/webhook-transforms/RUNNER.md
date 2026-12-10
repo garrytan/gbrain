@@ -22,6 +22,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { ALLOWED_SOURCES, MAX_BYTES, verify, transform } from "./transforms/core.mjs";
 
@@ -149,22 +150,48 @@ export function migrateLegacyLedgers() {
     const source = name.slice(0, -".jsonl".length);
     if (!source || !ALLOWED_SOURCES.has(source)) continue;
     const legacy = path.join(ledgerRoot, name);
-    const latest = new Map();
-    for (const line of fs.readFileSync(legacy, "utf8").split("\n")) {
-      if (!line.trim()) continue;
+    const dir = path.join(ledgerRoot, source);
+    const stageDir = path.join(ledgerRoot, `.migrating-${source}-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+    const persistLine = (line) => {
+      if (!line.trim()) return;
       try {
         const rec = JSON.parse(line);
-        if (rec?.eventId) latest.set(rec.eventId, rec);
+        if (rec?.eventId) {
+          const dst = path.join(stageDir, `${eventKey(source, rec.eventId)}.json`);
+          writeFileAtomic(dst, JSON.stringify(rec) + "\n");
+        }
       } catch {}
+    };
+    const fd = fs.openSync(legacy, "r");
+    try {
+      const buf = Buffer.allocUnsafe(65536);
+      const decoder = new StringDecoder("utf8");
+      let leftover = "";
+      while (true) {
+        const n = fs.readSync(fd, buf, 0, buf.length, null);
+        if (n <= 0) break;
+        const text = leftover + decoder.write(buf.subarray(0, n));
+        const parts = text.split("\n");
+        leftover = parts.pop() ?? "";
+        for (const line of parts) persistLine(line);
+      }
+      const tail = leftover + decoder.end();
+      if (tail) persistLine(tail);
+    } finally {
+      fs.closeSync(fd);
     }
-    const dir = path.join(ledgerRoot, source);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    for (const [evId, rec] of latest) {
-      const dst = eventStatePath(source, evId);
+    for (const file of fs.readdirSync(stageDir)) {
+      const src = path.join(stageDir, file);
+      const dst = path.join(dir, file);
       if (!fs.existsSync(dst)) {
-        writeFileAtomic(dst, JSON.stringify(rec) + "\n");
+        fs.renameSync(src, dst);
+      } else {
+        try { fs.unlinkSync(src); } catch {}
       }
     }
+    try { fs.rmdirSync(stageDir); } catch {}
     fs.renameSync(legacy, `${legacy}.migrated`);
     migratedSources += 1;
   }
