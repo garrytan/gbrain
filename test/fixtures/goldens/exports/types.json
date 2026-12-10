@@ -10083,6 +10083,7 @@
           "replayAuthority?: WriteAuthority | undefined",
           "resultRows?: \"full\" | \"lean\" | undefined",
           "revealTools?: ((names: string[]) => void) | undefined",
+          "roomDeclaration?: RoomDeclaration | undefined",
           "sessionId?: string | undefined",
           "sourceId: string",
           "stdioMember?: string | undefined",
