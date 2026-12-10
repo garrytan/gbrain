@@ -252,6 +252,25 @@ parityTest('installFactEmbeddings rolls back a one-row batch whose signal fires 
   expect({ outcome, staleBefore: before.count, staleAfter: after.count }).toEqual({ outcome: { error: 'AbortError' }, staleBefore: 1, staleAfter: 1 });
   return { outcome, staleAfter: after.count };
 }));
+// p7/outside-voice#1: a direct call (no caller transaction) whose signal fires while the store call is dispatched
+// throws the signal's AbortError and keeps no row on every engine; the expected model is read as the write starts.
+parityTest('installFactEmbeddings called directly rolls back when its signal fires as the write is dispatched', { methods: ['installFactEmbeddings'] }, async (e, b) => strict(b, 'installFactEmbeddings', async () => {
+  await e.setConfig('embedding_model', 'facts21-model'); await e.setConfig('embedding_dimensions', '1536');
+  const source = await e.readSourceIncarnation('default'); expect(source).not.toBeNull();
+  await e.insertFact(fact('embedding abort dispatch'), { source_id: 'default' });
+  const census = () => e.readStaleFactEmbeddingCensus({ sourceId: 'default', model: 'facts21-model', dims: 1536, afterId: '0', lastId: '0', limit: 0 });
+  const before = await census();
+  const [row] = await e.listStaleFactEmbeddingBatch({ sourceId: 'default', model: 'facts21-model', dims: 1536, afterId: '0', lastId: before.lastId, limit: 1 });
+  expect(row).toBeDefined();
+  const controller = new AbortController();
+  const expected = { get model() { controller.abort(); return 'facts21-model'; }, dims: '1536' };
+  const outcome = await e.installFactEmbeddings({ sourceId: 'default', incarnation: source!.incarnation, model: 'facts21-model', dims: 1536, columnType: 'halfvec',
+    expect: expected, signal: controller.signal, rows: [{ id: row!.id, version: row!.version, embedding: `[${Array(1536).fill(0.25).join(',')}]` }] })
+    .then(value => ({ value }), (error: unknown) => ({ error: (error as Error).name, message: (error as Error).message }));
+  const after = await census();
+  expect({ outcome, staleBefore: before.count, staleAfter: after.count }).toEqual({ outcome: { error: 'AbortError', message: 'The operation was aborted.' }, staleBefore: 1, staleAfter: 1 });
+  return { outcome, staleAfter: after.count };
+}));
 // The member re-checks the configuration and source inside its own write, and installs a batch as a whole, so a
 // direct caller without the CLI's outer checks still cannot stamp a stale model or leave half a batch.
 parityTest('installFactEmbeddings refuses a stale configuration or source and installs a batch whole', { methods: ['installFactEmbeddings'] }, async (e, b) => strict(b, 'installFactEmbeddings', async () => {
