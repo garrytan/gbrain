@@ -117,7 +117,7 @@ A pass that only covers `people/` will certify a brain that still leaks.
 
 ## Hardening notes
 
-Prefix above preserved from `v0.60.781.0`; hardened workflow below incorporates `#11257` safety gates.
+Prefix above preserved from `v0.60.781.0`; hardened workflow below incorporates `#11257` safety gates. For remote / thin-client mode (`transport: "oauth" | "legacy"`), see [hardening.md](hardening.md) — full export and purge require a local brain host (`transport: "local"`).
 
 ### Choose Mode First (Entry Gate)
 

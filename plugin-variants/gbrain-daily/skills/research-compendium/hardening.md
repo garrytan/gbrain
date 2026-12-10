@@ -31,6 +31,16 @@ pasted paper or meeting note.
   `compendium`, `index` (holding the immutable verification receipt),
   `claims-ledger`, and archived `sources/*`.
 
+## Remote / Thin-Client Mode
+
+- **Bind discovery and filing to one connection:** check transport once via `<root>/bin/gbrain whoami --json` (or MCP `whoami`) and run every read, write, and link check on that **same** MCP connection or verified absolute `<root>/bin/gbrain` launcher — never mix MCP `whoami` with ambient `gbrain` on `PATH`. When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`; never infer host CLI authority from `transport === "stdio"` alone.
+- **Remotely routable (`compendium` / `compendium+`):** require effective write permission (`"write"` or `"admin"` in `scopes`) and `write_source !== null`, honoring `direct_write.prefixes` (for `research/<topic-slug>/`) when present. Check `recall`, `query`, `search`, `list_pages`, `get_page`, `put_page`, `add_link`, `get_backlinks`, and `get_write_request` in `available_operations` (when `whoami` omits `available_operations` or `direct_write` on `legacy` or older hosts, check `gbrain://capabilities` / MCP `capabilities` or fall back to effective `scopes` and `write_source`).
+- **Host-only degradation (`requires_local_engine`, `fix.actor: "host_admin"`):**
+  - `gbrain files upload-raw`: unavailable remotely; keep PDFs/raw sources as Markdown `full-mirror` (when rights permit) or `citation-only` entries with canonical source URLs and note raw upload skipped.
+  - `gbrain check-backlinks check`: requires an explicit local checkout directory; in remote mode verify graph edges via `get_backlinks` / `get_page` (or the bound `<root>/bin/gbrain backlinks` / `get`) instead.
+  - `gbrain lsd` and `gbrain eval cross-modal`: host-only; downgrade `compendium++` / `compendium+++` to `compendium+` with user consent or report LSD / Phase 4 `not_run` (perform cross-angle synthesis manually over approved source summaries; never claim `++`/`+++` complete without a passing receipt).
+  - `gbrain config set`: host-only; surface required host config changes to the brain host operator.
+
 ## Retention, copyright & privacy rules (read before archiving)
 
 1. **`full-mirror` tier (strict rights required):** store full text **only**
