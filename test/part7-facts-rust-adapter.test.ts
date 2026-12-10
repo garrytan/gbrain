@@ -8,6 +8,7 @@ import * as adapters from '../src/core/rust-engine/store-members/part7-facts.ts'
 import * as repairAdapters from '../src/core/rust-engine/store-members/repair-applies.ts';
 import * as versionAdapters from '../src/core/rust-engine/store-members/versions.ts';
 import * as takeAdapters from '../src/core/rust-engine/store-members/takes-reads.ts';
+import * as withdrawalAdapters from '../src/core/rust-engine/store-members/trust-withdrawals.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 
 type Adapter = (brain: Record<string, (...args: unknown[]) => Promise<unknown>>, ...args: unknown[]) => Promise<unknown>;
@@ -161,6 +162,8 @@ for (const [name, args] of REPAIR_INVOCATIONS) {
 const OTHER_WRITE_INVOCATIONS: Array<[string, Adapter, unknown[]]> = [
   ['pruneHoldingPageVersions', versionAdapters.pruneHoldingPageVersions as unknown as Adapter, [7]],
   ['setTakeSupersededBy', takeAdapters.setTakeSupersededBy as unknown as Adapter, [7, 2, 1]],
+  // p6/outside-voice#6: the withdrawal write this PR routes to the store; the Postgres member refuses a cancelled request too.
+  ['insertFactWithdrawal', withdrawalAdapters.insertFactWithdrawal as unknown as Adapter, ['default', 'world', 'claim', 'people/a', null]],
 ];
 for (const [name, adapter, args] of OTHER_WRITE_INVOCATIONS) {
   test(`${name} pre-abort dispatches no native store call`, async () => {
