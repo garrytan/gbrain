@@ -304,16 +304,11 @@ function hasAnyTailscaleHeader(headers: Headers): boolean {
 
 function hasForbiddenBrowserHeaders(headers: Headers): boolean {
   if (headers.has('origin')) return true;
-  for (const [name] of headers.entries()) {
+  for (const [name, value] of headers.entries()) {
     const lower = name.toLowerCase();
-    if (
-      lower === 'sec-fetch-site' ||
-      lower === 'sec-fetch-dest' ||
-      lower === 'sec-fetch-user' ||
-      lower === 'sec-fetch-mode'
-    ) {
-      return true;
-    }
+    if (!lower.startsWith('sec-fetch-')) continue;
+    if (lower !== 'sec-fetch-mode') return true;
+    if (value.trim().toLowerCase() !== 'cors') return true;
   }
   return false;
 }

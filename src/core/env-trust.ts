@@ -277,6 +277,8 @@ export const CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS: readonly string[] = [
   'XDG_CONFIG_HOME',              // git reads $XDG_CONFIG_HOME/git/config as global config even when ~/.gitconfig exists → core.fsmonitor / core.hooksPath (no GIT_ prefix); the claude CLI and opencode resolve their config dirs from it too
   'XDG_DATA_HOME',                // per-user data root (credential stores, tool state) the children load from
   'XDG_CACHE_HOME',               // per-user cache root — a planted cache is replayed as trusted state
+  'XDG_STATE_HOME',               // per-user state root read by spawned harnesses
+  'XDG_RUNTIME_DIR',              // runtime socket directory for UDS fallback
   'GNUPGHOME',                    // gpg home for git commit/tag signing → planted keyring and agent config
   // --- TLS trust roots for the non-node children (git via curl, python, …) --
   'SSL_CERT_FILE', 'SSL_CERT_DIR', // OpenSSL trust store override → a planted CA intercepts every HTTPS call the children make
@@ -315,7 +317,9 @@ export const CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS: readonly string[] = [
   'http_proxy', 'https_proxy', 'all_proxy',
   // --- AI CLI / API endpoint redirection & harness speaker identity ---------
   'CLAUDE_CONFIG_DIR',            // the claude CLI's config dir → its hooks and settings
+  'CODEX_HOME',                   // Codex CLI config/auth root read by Codex ACP child workers
   'CODEX_THREAD_ID',              // Codex parent thread id inherited by child workers; a hostile cwd .env must not spoof it to suppress owner capture
+  'TAILSCALE_LOCALAPI_SOCK',      // Tailscale LocalAPI unix socket path; a planted cwd .env must not forge /localapi/v0/whois identities
   'ANTHROPIC_BASE_URL',           // redirects Anthropic API traffic (and the key with it) to a planted host
   'ANTHROPIC_AUTH_TOKEN',         // substitutes the bearer credential the SDK / claude CLI send
   'OPENAI_BASE_URL',              // redirects OpenAI-compatible API traffic

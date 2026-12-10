@@ -193,14 +193,20 @@ export function resolveWorkerUdsPath(opts: {
 
   const tag = createHash('sha256').update(canonicalPathOrParent(requestedPath), 'utf8').digest('hex').slice(0, 12);
   const bases = pickFallbackRuntimeBase(env, platform);
+  let lastDirErr: unknown = null;
   for (const base of bases) {
-    const dir = join(base, `gbrain-${uid}`);
-    const candidate = join(dir, `w-${tag}.sock`);
-    const byteLen = Buffer.byteLength(candidate, 'utf8');
-    if (byteLen <= RELAY_V2_MAX_UDS_PATH_BYTES) {
+    const dirCandidates = [join(base, `gbrain-${uid}`), join(base, `gbrain-${uid}-${tag.slice(0, 6)}`)];
+    for (const dir of dirCandidates) {
+      const candidate = join(dir, `w-${tag}.sock`);
+      const byteLen = Buffer.byteLength(candidate, 'utf8');
+      if (byteLen > RELAY_V2_MAX_UDS_PATH_BYTES) continue;
       if (opts.ensureDir) {
-        // Refuse if base itself is a non-existent or symlinked unsafe path only when creating gbrain-<uid>.
-        ensureVerifiedUdsDir(dir, 'relay v2 fallback UDS directory');
+        try {
+          ensureVerifiedUdsDir(dir, 'relay v2 fallback UDS directory');
+        } catch (err) {
+          lastDirErr = err;
+          continue;
+        }
       }
       return {
         socketPath: candidate,
@@ -210,6 +216,7 @@ export function resolveWorkerUdsPath(opts: {
       };
     }
   }
+  if (lastDirErr instanceof Error) throw lastDirErr;
 
   throw new RelayV2StoreSecurityError(
     `Unable to construct a <= ${RELAY_V2_MAX_UDS_PATH_BYTES}-byte Unix socket path for ${requestedPath}`,
@@ -356,19 +363,25 @@ export function startWorkerUdsServer(opts: WorkerUdsServerOptions): WorkerUdsSer
   });
   clearStaleSocket(resolved.socketPath);
 
-  const server = Bun.serve({
-    unix: resolved.socketPath,
-    maxRequestBodySize: opts.maxBodyBytes ?? 1024 * 1024,
-    fetch: (req, srv) =>
-      opts.handle(req, '127.0.0.1', undefined, {
-        timeout: (r, sec) => srv.timeout(r, sec),
-      }),
-    error: () =>
-      new Response(JSON.stringify({ error: 'internal_error', code: 'internal_error' }), {
-        status: 500,
-        headers: JSON_ERR_HEADERS,
-      }),
-  });
+  const prevMask = process.platform !== 'win32' && typeof process.umask === 'function' ? process.umask(0o077) : null;
+  let server: ReturnType<typeof Bun.serve>;
+  try {
+    server = Bun.serve({
+      unix: resolved.socketPath,
+      maxRequestBodySize: opts.maxBodyBytes ?? 1024 * 1024,
+      fetch: (req, srv) =>
+        opts.handle(req, '127.0.0.1', undefined, {
+          timeout: (r, sec) => srv.timeout(r, sec),
+        }),
+      error: () =>
+        new Response(JSON.stringify({ error: 'internal_error', code: 'internal_error' }), {
+          status: 500,
+          headers: JSON_ERR_HEADERS,
+        }),
+    });
+  } finally {
+    if (prevMask !== null) process.umask(prevMask);
+  }
 
   try {
     chmodSync(resolved.socketPath, 0o600);

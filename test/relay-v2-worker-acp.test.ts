@@ -15,6 +15,8 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { shouldForceExitAfterMain } from '../src/core/cli-force-exit.ts';
+import { isCwdDotenvProtectedKey } from '../src/core/env-trust.ts';
+import { reconcileExpiredHandoffInTx } from '../src/relay-session/store-ops.ts';
 import { spawnSync } from '../src/core/spawn.ts';
 import { signRelayV2Ed25519Request } from '../src/relay-session/auth.ts';
 import { runRelayV2Canary } from '../src/relay-session/canary-v2.ts';
@@ -1527,8 +1529,23 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
         return allText.includes('slow_done') && allText.includes('ECHO:AFTER_SLOW_ECHO');
       }, 8_000);
 
-      // 2. Trigger permission request and approve via session_approve!
+      // 1b. Verify --view compact preserves real assistant message text (Carbon P0 #5 regression).
       await waitFor(() => store.getSession(sid)?.status === 'idle', 5_000);
+      const compactTail = await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_tail',
+        args: { session_id: sid, after_seq: 0, limit: 100, view: 'compact' },
+        pubsub: server.pubsub,
+      });
+      expect(compactTail.ok).toBe(true);
+      const compactEvents = ((compactTail as any).data.events ?? []) as Array<{ kind: string; payload?: Record<string, unknown> }>;
+      const compactCompleteTexts = compactEvents
+        .filter((e) => e.kind === 'message.complete')
+        .map((e) => String(e.payload?.text ?? ''));
+      expect(compactCompleteTexts.some((t) => t.includes('ECHO:AFTER_SLOW_ECHO'))).toBe(true);
+
+      // 2. Trigger permission request and approve via session_approve!
       await executeRelayV2Tool({
         store,
         grant: ctrl.grant,
@@ -1651,5 +1668,175 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
     expect(canary.passed).toBe(true);
     expect(canary.sentinel_bytes_leaked).toBe(0);
     expect(canary.checks.some((c) => c.name === 'worker_quarantine_clean_env_and_uds' && c.passed)).toBe(true);
+  });
+
+  test('R147 3-family audit regressions: secret-redacted events no 409, staging handoff survives status read, no forged Core events, UTF-8 multi-part artifact, env/URL/ancestor guards & compact text', async () => {
+    const dir = makeTmpDir();
+    const dbPath = join(dir, 'r147.sqlite');
+    const store = openRelayV2Store({ dbPath });
+    const server = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      enableSweeper: false,
+    });
+    const baseUrl = `http://127.0.0.1:${server.port}`;
+    try {
+      const workerGrant = issueRelayV2Grant(store, {
+        principal_id: 'w-r147',
+        label: 'w-r147',
+        role: 'worker',
+        authMode: 'bearer',
+        require_route: 'loopback',
+        bound_target_id: 'r147-target',
+        max_isolation_level: 'same_uid_advisory',
+        worker_trust_tier: 'owner_only',
+      });
+      const ctrl = issueRelayV2Grant(store, {
+        principal_id: 'op-r147',
+        label: 'op-r147',
+        role: 'admin',
+        authMode: 'bearer',
+        require_route: 'loopback',
+      });
+      const rpc = new RelayV2WorkerRpcClient({
+        mode: 'http',
+        baseUrl,
+        bearerToken: workerGrant.token!,
+      });
+      const reg = await rpc.register({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147',
+        label: 'R147 Worker',
+        kind: 'local_host',
+        isolation_level: 'same_uid_advisory',
+        trust_tier: 'owner_only',
+        can_enforce_approvals: false,
+        transport: 'worker_pull',
+        allowed_workspace_roots: [dir],
+        drivers: [{ driver_id: 'acp-stdio:codex', harness_id: 'codex', available: true }],
+        harnesses: ['codex'],
+      });
+      expect(reg.status).toBe(200);
+
+      const startOut = await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_start',
+        args: { target_id: 'r147-target', harness: 'codex', prompt: 'hi', idempotency_key: 'r147_s1' },
+        pubsub: server.pubsub,
+      });
+      expect(startOut.ok).toBe(true);
+      const sid = (startOut as any).data.session_id as string;
+      const pull = await rpc.pull({ target_id: 'r147-target', worker_incarnation_id: 'inc_r147', wait_ms: 0 });
+      const startCmd = pull.data.commands![0]!;
+      await rpc.ack({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147',
+        session_id: sid,
+        lease_epoch: 1,
+        command_id: startCmd.command_id,
+        attempt_token: startCmd.attempt_token,
+        outcome: 'applied',
+        native_session_id: 'ns_r147',
+      });
+
+      // 1. Secret-bearing worker event succeeds with 200 (redacted=true, payload_json=null), NEVER 409 event_conflict!
+      const secretStr = 'sk-ant-api03-' + 'R'.repeat(60);
+      const secretEvRes = await rpc.pushEvents({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147',
+        session_id: sid,
+        lease_epoch: 1,
+        events: [
+          {
+            event_id: 'ev_secret_redacted_1',
+            kind: 'message.delta',
+            ts: new Date().toISOString(),
+            payload: { text: `leaked=${secretStr}` },
+          },
+        ],
+      });
+      expect(secretEvRes.status).toBe(200);
+      const storedEv = store.readSessionEvents(sid, { afterSeq: 0, limit: 20 }).events.find((e) => e.event_id === 'ev_secret_redacted_1');
+      expect(storedEv?.redacted).toBe(true);
+      expect(storedEv?.payload_json).toBeNull();
+
+      // 2. Worker CANNOT forge Core-authority events (approval.resolved / handoff.completed)!
+      const forgedRes = await rpc.pushEvents({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147',
+        session_id: sid,
+        lease_epoch: 1,
+        events: [
+          {
+            event_id: 'ev_forged_1',
+            kind: 'approval.resolved',
+            ts: new Date().toISOString(),
+            payload: { approval_id: 'apr_fake', decision: 'approve' },
+          },
+        ],
+      });
+      expect(forgedRes.status).toBe(400);
+      expect((forgedRes.data as any).code).toBe('invalid_event_kind');
+
+      // 3. UTF-8 multi-byte artifact spanning part boundary uploads cleanly with zero U+FFFD corruption!
+      const utf8Content = '🚀日本語テスト_'.repeat(300); // > 6 KiB multi-byte UTF-8
+      const artRes = await rpc.uploadArtifact({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147',
+        session_id: sid,
+        lease_epoch: 1,
+        artifact_ref: 'utf8_multi',
+        kind: 'transcript_snapshot',
+        content: utf8Content,
+        chunkBytes: 1024,
+      });
+      expect(artRes.status).toBe(200);
+      expect((artRes.data as any).committed).toBe(true);
+
+      // 4. Read-only session_status after export_deadline_at does NOT roll back a 'staging' handoff!
+      const pastExportIso = new Date(Date.now() - 5_000).toISOString();
+      const futureStageIso = new Date(Date.now() + 60_000).toISOString();
+      store.runInImmediateTx(() => {
+        store.prepareStatement("UPDATE relay_v2_sessions SET status = 'handing_off' WHERE session_id = ?").run(sid);
+        store
+          .prepareStatement(
+            "INSERT INTO relay_v2_handoffs (handoff_id, session_id, idempotency_key, request_hash, from_target_id, to_target_id, from_epoch, to_epoch, to_harness_id, to_driver_id, strategy, phase, export_deadline_at, stage_deadline_at, created_at, updated_at) VALUES ('ho_stage_test', ?, 'ho_idem_1', 'ho_hash_1', 'r147-target', 'r147-target', 1, 2, 'codex', 'acp-stdio:codex', 'auto', 'staging', ?, ?, ?, ?)",
+          )
+          .run(sid, pastExportIso, futureStageIso, pastExportIso, pastExportIso);
+        const sessNow = store.getSession(sid)!;
+        expect(reconcileExpiredHandoffInTx(store, sessNow, new Date().toISOString())).toBe(false);
+        expect(sessNow.status).toBe('handing_off');
+      });
+
+      // 5. Security posture guards: non-loopback http:// refused, ancestor repo dir refused, forbidden env stripped, env-trust keys protected, flag-prefixed force-exit
+      expect(() => new RelayV2WorkerRpcClient({ mode: 'http', baseUrl: 'http://example.com:8788', bearerToken: workerGrant.token! })).toThrow(/HTTPS/);
+      expect(() => addWorkerRepo('parent', dir, { env: { GBRAIN_HOME: join(dir, 'nested-home') } })).toThrow(/overlapping relay state directory/);
+      const cleanEnv = buildCleanHarnessEnv({
+        harnessId: 'codex',
+        baseEnv: {
+          PATH: '/usr/bin',
+          GBRAIN_DIRECT_DATABASE_URL: 'postgres://secret',
+          LD_PRELOAD: '/tmp/evil.so',
+          NODE_OPTIONS: '--require /tmp/evil.js',
+          BASH_ENV: '/tmp/evil.sh',
+        },
+        extraAllowedKeys: ['GBRAIN_DIRECT_DATABASE_URL', 'LD_PRELOAD', 'NODE_OPTIONS', 'BASH_ENV'],
+      });
+      expect(cleanEnv.GBRAIN_DIRECT_DATABASE_URL).toBeUndefined();
+      expect(cleanEnv.LD_PRELOAD).toBeUndefined();
+      expect(cleanEnv.NODE_OPTIONS).toBeUndefined();
+      expect(cleanEnv.BASH_ENV).toBeUndefined();
+      expect(isCwdDotenvProtectedKey('TAILSCALE_LOCALAPI_SOCK')).toBe(true);
+      expect(isCwdDotenvProtectedKey('CODEX_HOME')).toBe(true);
+      expect(isCwdDotenvProtectedKey('XDG_RUNTIME_DIR')).toBe(true);
+      expect(isCwdDotenvProtectedKey('XDG_STATE_HOME')).toBe(true);
+      expect(shouldForceExitAfterMain(['relay', '--json', 'worker', 'start'])).toBe(false);
+      expect(shouldForceExitAfterMain(['relay', '--json', 'worker', 'probe'])).toBe(true);
+    } finally {
+      await server.stop();
+      store.close();
+    }
   });
 });

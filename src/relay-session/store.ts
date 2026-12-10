@@ -225,12 +225,20 @@ export class RelayV2Store {
     return this.inReadTx(fn);
   }
 
-  /** Return effective sanitizer options configured for a session (falling back to store defaults). */
+  /** Return effective sanitizer options configured for a session (including target repo roots). */
   getSanitizeOptsForSession(sessionId?: string): RelayV2SanitizeOpts {
-    if (sessionId) {
-      return this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    if (!sessionId) return this.defaultSanitizeOpts;
+    const explicit = this.sessionSanitizeOpts.get(sessionId);
+    if (explicit) return explicit;
+    const row = this.prepareCached('SELECT t.allowed_workspace_roots_json FROM relay_v2_sessions s JOIN relay_v2_targets t ON t.target_id = s.lease_owner_target_id WHERE s.session_id = ?').get(sessionId) as { allowed_workspace_roots_json?: string } | null;
+    if (!row?.allowed_workspace_roots_json) return this.defaultSanitizeOpts;
+    try {
+      const parsed = JSON.parse(row.allowed_workspace_roots_json) as unknown;
+      const roots = Array.isArray(parsed) ? parsed.filter((r): r is string => typeof r === 'string' && r.length > 0) : [];
+      return roots.length > 0 ? { ...this.defaultSanitizeOpts, allowedWorkspaceRoots: [...(this.defaultSanitizeOpts.allowedWorkspaceRoots ?? []), ...roots] } : this.defaultSanitizeOpts;
+    } catch { // silent-read-ok: malformed allowed_workspace_roots_json falls back to default sanitizer opts
+      return this.defaultSanitizeOpts;
     }
-    return this.defaultSanitizeOpts;
   }
 
   close(): void {
@@ -251,17 +259,17 @@ export class RelayV2Store {
     this.txDepth += 1;
     try {
       const res = fn();
-      this.txDepth -= 1;
       this.db.run(nested ? `RELEASE SAVEPOINT ${sp}` : 'COMMIT');
       return res;
     } catch (err) {
-      this.txDepth -= 1;
       try {
         if (nested) { this.db.run(`ROLLBACK TO SAVEPOINT ${sp}`); this.db.run(`RELEASE SAVEPOINT ${sp}`); }
         else this.db.run('ROLLBACK');
       } catch { // silent-read-ok: best-effort transaction rollback before rethrowing
       }
       throw err;
+    } finally {
+      this.txDepth = Math.max(0, this.txDepth - 1);
     }
   }
 

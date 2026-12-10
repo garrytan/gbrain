@@ -88,14 +88,16 @@ export function shouldForceExitAfterMain(
   }
   const command = rest[0];
   if (!command) return true;
-  if (
-    command === 'relay' &&
-    (rest[1] === 'serve' ||
-      rest[1] === 'listen' ||
-      rest[1] === 'attach' ||
-      (rest[1] === 'worker' && rest[2] === 'start'))
-  ) {
-    return false;
+  if (command === 'relay') {
+    const pos = rest.slice(1).filter((arg) => !arg.startsWith('-'));
+    if (
+      pos[0] === 'serve' ||
+      pos[0] === 'listen' ||
+      pos[0] === 'attach' ||
+      (pos[0] === 'worker' && pos[1] === 'start')
+    ) {
+      return false;
+    }
   }
   return !DAEMON_COMMANDS.has(command);
 }

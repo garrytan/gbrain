@@ -42,6 +42,7 @@ const VALID_ARTIFACT_KINDS: ReadonlySet<string> = new Set<RelayV2ArtifactKind>([
   'handoff_manifest',
   'transcript_snapshot',
 ]);
+// Workers may NEVER forge Core-authority event kinds (approval.resolved, handoff.*).
 const VALID_EVENT_KINDS: ReadonlySet<string> = new Set<RelayV2EventKind>([
   'session.state',
   'message.delta',
@@ -51,14 +52,13 @@ const VALID_EVENT_KINDS: ReadonlySet<string> = new Set<RelayV2EventKind>([
   'tool.result',
   'plan.update',
   'approval.requested',
-  'approval.resolved',
   'checkpoint.created',
-  'handoff.started',
-  'handoff.completed',
-  'handoff.failed',
   'notice',
   'error',
 ]);
+const QUARANTINE_ENTRY_OVERHEAD_BYTES = 1024;
+const QUARANTINE_MAX_OBJECTS_PER_GRANT = 32;
+const QUARANTINE_MAX_GLOBAL_OBJECTS = 128;
 
 export interface QuarantineLimits {
   maxObjectBytes: number;
@@ -81,6 +81,7 @@ export interface StageArtifactPartInput {
   whole_sha256: string;
   content: string;
   sanitizeOpts?: RelayV2SanitizeOpts;
+  deferredNonce?: { grantId: string; nonce: string; requestTsSec: number; nowSec: number };
   nowMs?: number;
 }
 
@@ -100,6 +101,7 @@ export type StageArtifactPartOutcome =
       cleanParts: string[];
       whole_sha256: string;
       total_bytes: number;
+      deferredNonces: Array<{ grantId: string; nonce: string; requestTsSec: number; nowSec: number }>;
     }
   | {
       ok: false;
@@ -121,6 +123,7 @@ interface StagedUploadEntry {
   total_parts: number;
   whole_sha256: string;
   parts: Map<number, { content: string; sha256: string; bytes: number }>;
+  deferredNonces: Array<{ grantId: string; nonce: string; requestTsSec: number; nowSec: number }>;
   totalBytes: number;
   createdAtMs: number;
   updatedAtMs: number;
@@ -238,6 +241,11 @@ export class RelayV2ArtifactQuarantine {
 
     const key = this.uploadKey(input.session_id, input.artifact_ref);
     let entry = this.uploads.get(key);
+    if (entry && entry.lease_epoch < input.lease_epoch) {
+      // Newer lease epoch supersedes any abandoned stale-epoch quarantine staging.
+      this.dropEntry(key);
+      entry = undefined;
+    }
     if (entry) {
       if (
         entry.grant_id !== input.grant_id ||
@@ -278,10 +286,24 @@ export class RelayV2ArtifactQuarantine {
       }
     }
 
+    if (!entry) {
+      if (this.uploads.size >= QUARANTINE_MAX_GLOBAL_OBJECTS) {
+        return { ok: false, status: 413, code: 'quarantine_global_quota_exceeded', message: 'Global quarantined object count cap exceeded' };
+      }
+      let grantObjCount = 0;
+      for (const u of this.uploads.values()) {
+        if (u.grant_id === input.grant_id) grantObjCount++;
+      }
+      if (grantObjCount >= QUARANTINE_MAX_OBJECTS_PER_GRANT) {
+        return { ok: false, status: 413, code: 'quarantine_grant_quota_exceeded', message: 'Per-grant quarantined object count cap exceeded' };
+      }
+    }
+
     const existingObjBytes = entry?.totalBytes ?? 0;
     const isNewPart = !entry?.parts.has(input.part);
-    const addedBytes = isNewPart ? partBytes : 0;
-    const nextObjBytes = existingObjBytes + addedBytes;
+    const entryOverhead = entry ? 0 : QUARANTINE_ENTRY_OVERHEAD_BYTES;
+    const addedBytes = (isNewPart ? Math.max(partBytes, 1) : 0) + entryOverhead;
+    const nextObjBytes = existingObjBytes + (isNewPart ? partBytes : 0);
     const nextGrantBytes = (this.grantBytes.get(input.grant_id) ?? 0) + addedBytes;
     const nextGlobalBytes = this.globalBytes + addedBytes;
 
@@ -308,6 +330,7 @@ export class RelayV2ArtifactQuarantine {
         total_parts: input.total_parts,
         whole_sha256: input.whole_sha256,
         parts: new Map(),
+        deferredNonces: [],
         totalBytes: 0,
         createdAtMs: nowMs,
         updatedAtMs: nowMs,
@@ -315,11 +338,16 @@ export class RelayV2ArtifactQuarantine {
       this.uploads.set(key, entry);
     }
 
-    if (isNewPart) {
-      entry.parts.set(input.part, { content: input.content, sha256: actualPartSha, bytes: partBytes });
-      entry.totalBytes += partBytes;
-      this.globalBytes += partBytes;
-      this.grantBytes.set(input.grant_id, (this.grantBytes.get(input.grant_id) ?? 0) + partBytes);
+    if (input.deferredNonce) {
+      entry.deferredNonces.push(input.deferredNonce);
+    }
+    if (isNewPart || entryOverhead > 0) {
+      if (isNewPart) {
+        entry.parts.set(input.part, { content: input.content, sha256: actualPartSha, bytes: partBytes });
+      }
+      entry.totalBytes += addedBytes;
+      this.globalBytes += addedBytes;
+      this.grantBytes.set(input.grant_id, (this.grantBytes.get(input.grant_id) ?? 0) + addedBytes);
     }
     entry.updatedAtMs = nowMs;
 
@@ -349,6 +377,7 @@ export class RelayV2ArtifactQuarantine {
       }
       rawParts.push(partObj.content);
     }
+    const collectedNonces = [...entry.deferredNonces];
     const wholeRaw = rawParts.join('');
     const actualWholeSha = sha256Hex(wholeRaw);
     this.dropEntry(key);
@@ -374,24 +403,18 @@ export class RelayV2ArtifactQuarantine {
       };
     }
 
+    // Preserve the whole-object sanitized string so boundary-spanning workspace-path
+    // rewrites are never lost when splitting back into stored parts.
+    const cleanWhole = String(wholeSan.value);
     const cleanParts: string[] = [];
     if (rawParts.length === 1) {
-      cleanParts.push(String(wholeSan.value));
+      cleanParts.push(cleanWhole);
     } else {
-      for (const partContent of rawParts) {
-        const partSan = relayV2Sanitize(partContent, input.sanitizeOpts);
-        if (!partSan.ok) {
-          const err = relaySecretBlockedError('artifact part rejected in non-persistent quarantine: ' + partSan.reason);
-          return {
-            ok: false,
-            status: 422,
-            code: 'relay_secret_blocked',
-            message: err.message,
-            envelope: renderRelayV2Error(err, defaultRelayV2RenderContext('http')),
-          };
-        }
-        cleanParts.push(String(partSan.value));
+      const partChars = Math.max(1, Math.ceil(cleanWhole.length / rawParts.length));
+      for (let idx = 0; idx < cleanWhole.length; idx += partChars) {
+        cleanParts.push(cleanWhole.slice(idx, idx + partChars));
       }
+      if (cleanParts.length === 0) cleanParts.push('');
     }
 
     const cleanJoined = cleanParts.join('');
@@ -403,6 +426,7 @@ export class RelayV2ArtifactQuarantine {
       cleanParts,
       whole_sha256: sha256Hex(cleanJoined),
       total_bytes: Buffer.byteLength(cleanJoined, 'utf8'),
+      deferredNonces: collectedNonces,
     };
   }
 }
@@ -459,10 +483,10 @@ export function verifyAndSanitizeWorkerEventBatch(
     if (typeof raw.ts !== 'string' || parseStrictIsoMs(raw.ts) === null) {
       return { ok: false, status: 400, code: 'invalid_event_ts', message: `Invalid ISO-8601 ts at index ${i}` };
     }
-    const turnId = raw.turn_id === undefined || raw.turn_id === null ? null : typeof raw.turn_id === 'string' ? raw.turn_id : undefined;
-    const itemId = raw.item_id === undefined || raw.item_id === null ? null : typeof raw.item_id === 'string' ? raw.item_id : undefined;
+    const turnId = raw.turn_id === undefined || raw.turn_id === null ? null : typeof raw.turn_id === 'string' && raw.turn_id.length <= 160 ? raw.turn_id : undefined;
+    const itemId = raw.item_id === undefined || raw.item_id === null ? null : typeof raw.item_id === 'string' && raw.item_id.length <= 160 ? raw.item_id : undefined;
     if (turnId === undefined || itemId === undefined) {
-      return { ok: false, status: 400, code: 'invalid_event_ids', message: `turn_id and item_id must be string or null at index ${i}` };
+      return { ok: false, status: 400, code: 'invalid_event_ids', message: `turn_id and item_id must be string (<=160 chars) or null at index ${i}` };
     }
     if (raw.payload_sha256 !== undefined && (typeof raw.payload_sha256 !== 'string' || !SHA256_LOWER_RE.test(raw.payload_sha256))) {
       return { ok: false, status: 400, code: 'invalid_payload_sha256', message: `Invalid payload_sha256 at index ${i}` };
@@ -481,12 +505,11 @@ export function verifyAndSanitizeWorkerEventBatch(
       }
     }
 
-    // Preserve exact caller-submitted payload_sha256 (or hash of submitted bytes) for idempotency conflict detection
-    // even when Core fails closed to redacted=true on secret detection.
-    const submittedSha =
-      typeof raw.payload_sha256 === 'string'
-        ? raw.payload_sha256
-        : sha256Hex(rawPayloadStr ?? '');
+    // Verify caller-declared payload_sha256 against raw pre-sanitized bytes before redaction/rewrite.
+    const rawSha = sha256Hex(rawPayloadStr ?? '');
+    if (typeof raw.payload_sha256 === 'string' && !safeHexEqual(raw.payload_sha256, rawSha)) {
+      return { ok: false, status: 400, code: 'payload_sha256_mismatch', message: `Event payload_sha256 mismatch at index ${i}` };
+    }
 
     if (declaredRedacted || rawPayloadStr === null) {
       out.push({
@@ -497,7 +520,7 @@ export function verifyAndSanitizeWorkerEventBatch(
         item_id: itemId,
         redacted: declaredRedacted,
         payload_json: null,
-        payload_sha256: submittedSha,
+        payload_sha256: sha256Hex(''),
       });
       continue;
     }
@@ -522,11 +545,12 @@ export function verifyAndSanitizeWorkerEventBatch(
         item_id: itemId,
         redacted: true,
         payload_json: null,
-        payload_sha256: submittedSha,
+        payload_sha256: sha256Hex(''),
       });
       continue;
     }
 
+    const cleanJson = JSON.stringify(san.value);
     out.push({
       event_id: raw.event_id,
       kind: raw.kind as RelayV2EventKind,
@@ -534,8 +558,8 @@ export function verifyAndSanitizeWorkerEventBatch(
       turn_id: turnId,
       item_id: itemId,
       redacted: false,
-      payload_json: JSON.stringify(san.value),
-      payload_sha256: submittedSha,
+      payload_json: cleanJson,
+      payload_sha256: sha256Hex(cleanJson),
     });
   }
 

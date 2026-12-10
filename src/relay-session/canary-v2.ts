@@ -633,7 +633,7 @@ export function collectRelayV2FullClosureDigests(
     }
   }
 
-  for (const extra of ['src/core/spawn.ts', 'src/core/timing-safe.ts', 'src/core/url-redact.ts', 'src/mcp/rate-limit.ts', 'src/version.ts', 'src/commands/relay-v2.ts', 'src/commands/relay-v2-worker.ts']) {
+  for (const extra of ['src/core/spawn.ts', 'src/core/timing-safe.ts', 'src/core/url-redact.ts', 'src/core/env-trust.ts', 'src/mcp/rate-limit.ts', 'src/version.ts', 'src/commands/relay.ts', 'src/commands/relay-v2.ts', 'src/commands/relay-v2-worker.ts']) {
     if (existsSync(join(repoRoot, extra))) {
       paths.add(extra);
     }

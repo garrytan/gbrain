@@ -753,7 +753,7 @@ export function confirmSessionCancelled(
   return store.runInImmediateTx(() => {
     const sess = store.getSession(sessionId);
     if (!sess) return null;
-    if (sess.status === 'stopping') {
+    if (sess.status === 'stopping' || (sess.status === 'reconciling' && sess.stop_requested_at !== null)) {
       store
         .prepareStatement("UPDATE relay_v2_sessions SET status = 'cancelled', stop_reason = COALESCE(?, stop_reason), updated_at = ? WHERE session_id = ?")
         .run(opts.reason ?? null, nowIso, sessionId);
@@ -1104,7 +1104,7 @@ export function reconcileExpiredHandoffInTx(
 ): boolean {
   if (sess.status !== 'handing_off') return false;
   const active = getActiveHandoffForSession(store, sess.session_id);
-  if (!active || Date.parse(active.export_deadline_at) > Date.parse(nowIso)) return false;
+  if (!active || active.phase !== 'exporting' || Date.parse(active.export_deadline_at) > Date.parse(nowIso)) return false;
   store
     .prepareStatement("UPDATE relay_v2_handoffs SET phase = 'rolled_back', error_code = 'export_deadline_exceeded', updated_at = ? WHERE handoff_id = ?")
     .run(nowIso, active.handoff_id);

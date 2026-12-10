@@ -7,6 +7,7 @@
  */
 import { lstatSync, readFileSync } from 'node:fs';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
+import { registerSignalOwner } from '../core/process-cleanup.ts';
 import {
   isRelayV2AcpHarnessId,
   probeAcpHarness,
@@ -209,13 +210,17 @@ async function runWorkerRepo(args: string[]): Promise<void> {
 function waitForShutdownSignal(onShutdown: () => Promise<void>): Promise<void> {
   return new Promise<void>((resolve) => {
     let stopping = false;
+    let releaseOwner: (() => void) | null = null;
     const handler = (): void => {
       if (stopping) return;
       stopping = true;
       process.off('SIGINT', handler);
       process.off('SIGTERM', handler);
+      releaseOwner?.();
+      releaseOwner = null;
       void onShutdown().finally(resolve);
     };
+    releaseOwner = registerSignalOwner('relay-v2-worker', () => handler(), ['SIGTERM', 'SIGHUP']);
     process.on('SIGINT', handler);
     process.on('SIGTERM', handler);
   });
@@ -245,6 +250,9 @@ async function runWorkerStart(args: string[]): Promise<void> {
         throw new Error(`Refusing symlink or non-file private key: ${keyFile}`);
       }
       if (process.platform !== 'win32') {
+        if (st.nlink > 1) {
+          throw new Error(`Refusing hardlinked private key (nlink=${st.nlink}): ${keyFile}`);
+        }
         if ((st.mode & 0o077) !== 0) {
           throw new Error(`Refusing loose permissions (${(st.mode & 0o777).toString(8)}) on private key ${keyFile}; expected 0600`);
         }

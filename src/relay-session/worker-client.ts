@@ -99,6 +99,9 @@ function ensurePrivateConfigDir(dir: string): void {
     throw new Error(`Refusing non-directory or symlink config directory: ${dir}`);
   }
   if (process.platform !== 'win32') {
+    if (typeof process.getuid === 'function' && lst.uid !== process.getuid()) {
+      throw new Error(`Refusing config directory owned by uid ${lst.uid}: ${dir}`);
+    }
     const mode = lst.mode & 0o777;
     if ((mode & 0o077) !== 0) {
       chmodSync(dir, 0o700);
@@ -118,6 +121,9 @@ export function loadWorkerConfig(
     throw new Error(`Refusing symlink or non-regular worker config file: ${configPath}`);
   }
   if (process.platform !== 'win32') {
+    if (lst.nlink > 1) {
+      throw new Error(`Refusing hardlinked worker config file (nlink=${lst.nlink}): ${configPath}`);
+    }
     const mode = lst.mode & 0o777;
     if ((mode & 0o077) !== 0) {
       throw new Error(`Refusing loose permissions (${mode.toString(8)}) on ${configPath}; expected 0600`);
@@ -192,8 +198,12 @@ export function addWorkerRepo(
     throw new Error(`Repo path is not a directory: ${absRoot}`);
   }
   const relayPrefix = resolve(resolveDefaultRelayV2Dir(opts.env));
-  if (absRoot === relayPrefix || absRoot.startsWith(relayPrefix + '/')) {
-    throw new Error(`Refusing workspace root inside relay state directory: ${absRoot}`);
+  if (
+    absRoot === relayPrefix ||
+    absRoot.startsWith(relayPrefix + '/') ||
+    relayPrefix.startsWith(absRoot + '/')
+  ) {
+    throw new Error(`Refusing workspace root overlapping relay state directory: ${absRoot}`);
   }
 
   const cfg = loadWorkerConfig(opts);
@@ -254,17 +264,29 @@ export interface WorkerRpcCallResult<T = Record<string, unknown>> {
   data: T;
 }
 
+const LOOPBACK_URL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function assertSafeWorkerCoreUrl(rawUrl: string): void {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol === 'https:') return;
+  if (parsed.protocol === 'http:' && LOOPBACK_URL_HOSTS.has(parsed.hostname.toLowerCase())) return;
+  throw new Error(`Refusing insecure non-loopback worker core URL '${parsed.origin}'; HTTPS is required`);
+}
+
 export class RelayV2WorkerRpcClient {
   private readonly cfg: WorkerRpcTransportConfig;
 
   constructor(cfg: WorkerRpcTransportConfig) {
+    if (cfg.mode === 'http') {
+      assertSafeWorkerCoreUrl(cfg.baseUrl);
+    }
     this.cfg = cfg;
   }
 
   async post<T = Record<string, unknown>>(
     routeSuffix: string,
     payload: Record<string, unknown>,
-    opts: { timeoutMs?: number } = {},
+    opts: { timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<WorkerRpcCallResult<T>> {
     const cleanSuffix = routeSuffix.startsWith('/') ? routeSuffix : '/' + routeSuffix;
     const pathname = '/relay/v2/worker' + cleanSuffix;
@@ -281,6 +303,7 @@ export class RelayV2WorkerRpcClient {
           'content-type': 'application/json',
         },
         timeoutMs,
+        signal: opts.signal,
       });
       let data: unknown = {};
       try {
@@ -321,12 +344,18 @@ export class RelayV2WorkerRpcClient {
     }
 
     const controller = new AbortController();
+    const onExtAbort = (): void => controller.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else opts.signal.addEventListener('abort', onExtAbort, { once: true });
+    }
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(fullUrl, {
         method: 'POST',
         headers,
         body: rawBody,
+        redirect: 'error',
         signal: controller.signal,
       });
       const text = await res.text();
@@ -339,6 +368,7 @@ export class RelayV2WorkerRpcClient {
       return { ok: res.ok, status: res.status, data: data as T };
     } finally {
       clearTimeout(timer);
+      if (opts.signal) opts.signal.removeEventListener('abort', onExtAbort);
     }
   }
 
@@ -350,8 +380,8 @@ export class RelayV2WorkerRpcClient {
     return this.post('/heartbeat', payload, { timeoutMs });
   }
 
-  pull(payload: Record<string, unknown>, timeoutMs = 28_000) {
-    return this.post<{ ok: boolean; commands?: PulledWorkerCommand[] }>('/pull', payload, { timeoutMs });
+  pull(payload: Record<string, unknown>, timeoutMs = 28_000, signal?: AbortSignal) {
+    return this.post<{ ok: boolean; commands?: PulledWorkerCommand[] }>('/pull', payload, { timeoutMs, signal });
   }
 
   pushEvents(payload: Record<string, unknown>) {
@@ -385,18 +415,26 @@ export class RelayV2WorkerRpcClient {
     chunkBytes?: number;
   }): Promise<WorkerRpcCallResult> {
     const chunkLimit = Math.max(1024, Math.min(params.chunkBytes ?? RELAY_V2_ARTIFACT_CHUNK_BYTES, 256 * 1024));
-    const buf = Buffer.from(params.content, 'utf8');
     const wholeSha = sha256Hex(params.content);
     const parts: string[] = [];
-    if (buf.length === 0) {
+    if (params.content.length === 0) {
       parts.push('');
     } else {
-      let offset = 0;
-      while (offset < buf.length) {
-        const end = Math.min(offset + chunkLimit, buf.length);
-        parts.push(buf.subarray(offset, end).toString('utf8'));
-        offset = end;
+      // Slice on UTF-8 codepoint boundaries so multi-byte characters are never split into U+FFFD.
+      let cur = '';
+      let curBytes = 0;
+      for (const ch of params.content) {
+        const chBytes = Buffer.byteLength(ch, 'utf8');
+        if (curBytes + chBytes > chunkLimit && cur.length > 0) {
+          parts.push(cur);
+          cur = ch;
+          curBytes = chBytes;
+        } else {
+          cur += ch;
+          curBytes += chBytes;
+        }
       }
+      if (cur.length > 0) parts.push(cur);
     }
     let lastRes: WorkerRpcCallResult = { ok: false, status: 500, data: {} };
     for (let i = 0; i < parts.length; i++) {
@@ -689,6 +727,7 @@ export class RelayV2WorkerDaemon {
       lease_epoch: m.leaseEpoch,
       kind: 'active',
     }));
+    const sentWallMs = this.now();
     const res = await this.opts.rpc.heartbeat({
       target_id: this.targetId,
       worker_incarnation_id: this.workerIncarnationId,
@@ -700,6 +739,13 @@ export class RelayV2WorkerDaemon {
           this.selfFence.markFenced(sid, `heartbeat_rejected_${res.status}`);
         }
       }
+      return false;
+    }
+    // Reject heartbeat responses that took >= selfFenceMs (e.g. SIGSTOP / laptop sleep during flight).
+    const recvWallMs = this.now();
+    const selfFenceBudget = this.opts.selfFenceMs ?? RELAY_V2_WORKER_SELF_FENCE_MS;
+    if (recvWallMs - sentWallMs >= selfFenceBudget) {
+      this.selfFence.sweepAll();
       return false;
     }
     const data = res.data as {
@@ -717,7 +763,9 @@ export class RelayV2WorkerDaemon {
     for (const killSid of data.kill_session_ids ?? []) {
       this.selfFence.markFenced(killSid, 'core_kill_instruction');
     }
-    this.selfFence.recordHeartbeatSuccess(acceptedIds, this.now());
+    // Anchor wall-clock renewal at sentWallMs (conservative lower bound before Core minted its TTL).
+    this.selfFence.recordHeartbeatSuccess(acceptedIds, sentWallMs);
+    this.selfFence.sweepAll();
     return true;
   }
 
@@ -757,6 +805,7 @@ export class RelayV2WorkerDaemon {
             max_commands: 8,
           },
           waitMs + 10_000,
+          this.stopping.signal,
         );
         if (this.stopping.signal.aborted) break;
         if (!res.ok) {
@@ -817,10 +866,19 @@ export class RelayV2WorkerDaemon {
 
   private resolveWorkspaceRoot(handle: string | null): string | null {
     const repos = this.getRepoMap();
-    if (handle && repos[handle]) return repos[handle]!.root;
-    const all = Object.values(repos);
-    if (!handle && all.length === 1) return all[0]!.root;
-    return null;
+    const entry =
+      handle && Object.hasOwn(repos, handle)
+        ? repos[handle]!
+        : (!handle || handle === 'default') && Object.values(repos).length === 1
+          ? Object.values(repos)[0]!
+          : null;
+    if (!entry) return null;
+    try {
+      const real = realpathSync(entry.root);
+      return real === entry.root ? real : null;
+    } catch { // silent-read-ok: missing or swapped workspace root fails closed
+      return null;
+    }
   }
 
   private async execStartCommand(cmd: PulledWorkerCommand): Promise<void> {
@@ -861,7 +919,8 @@ export class RelayV2WorkerDaemon {
     const injectedToken =
       typeof cmd.payload.injected_relay_grant_token === 'string' ? cmd.payload.injected_relay_grant_token : null;
     if (profileName && injectedToken) {
-      const profile = this.getPassthroughProfiles()[profileName];
+      const profiles = this.getPassthroughProfiles();
+      const profile = Object.hasOwn(profiles, profileName) ? profiles[profileName] : undefined;
       if (!profile) {
         await this.opts.rpc.ack({
           target_id: this.targetId,
@@ -887,16 +946,17 @@ export class RelayV2WorkerDaemon {
     const managedRef: { current: ManagedSession | null } = { current: null };
 
     const earlyEvents: AcpEmittedEvent[] = [];
-    const initialPrompt =
-      typeof cmd.payload.prompt === 'string' && cmd.payload.prompt.trim().length > 0
-        ? cmd.payload.prompt
-        : undefined;
+    const rawPrompt = typeof cmd.payload.prompt === 'string' ? cmd.payload.prompt : typeof cmd.payload.text === 'string' ? cmd.payload.text : '';
+    const initialPrompt = rawPrompt.trim().length > 0 ? rawPrompt : undefined;
+    const nativeSessionIdToLoad = cmd.kind === 'resume' ? (cmd.session.native_session_id ?? undefined) : undefined;
 
+    let startedAcp: AcpStdioSession | null = null;
     try {
       const acp = await startAcpStdioSession({
         sessionId: cmd.session_id,
         harnessId,
         cwd,
+        nativeSessionIdToLoad,
         experimentalAcpV2: this.opts.experimentalAcpV2,
         env: this.opts.env,
         extraAllowedEnvKeys,
@@ -922,6 +982,14 @@ export class RelayV2WorkerDaemon {
           this.sessions.delete(cmd.session_id);
         },
       });
+      startedAcp = acp;
+
+      // Close handshake fence race: if fenced or stopping while awaiting initialize/session/new, kill immediately.
+      if (this.stopping.signal.aborted || !this.selfFence.checkSessionSync(cmd.session_id)) {
+        acp.killImmediateSync('fenced_during_start');
+        this.selfFence.untrackSession(cmd.session_id);
+        return;
+      }
 
       const managed: ManagedSession = {
         sessionId: cmd.session_id,
@@ -934,7 +1002,7 @@ export class RelayV2WorkerDaemon {
       managedRef.current = managed;
       this.sessions.set(cmd.session_id, managed);
 
-      await this.opts.rpc.ack({
+      const ackRes = await this.opts.rpc.ack({
         target_id: this.targetId,
         worker_incarnation_id: this.workerIncarnationId,
         session_id: cmd.session_id,
@@ -950,6 +1018,12 @@ export class RelayV2WorkerDaemon {
           pid: acp.pid,
         },
       });
+      if (!ackRes.ok) {
+        acp.killImmediateSync(`start_ack_rejected_${ackRes.status}`);
+        this.selfFence.untrackSession(cmd.session_id);
+        this.sessions.delete(cmd.session_id);
+        return;
+      }
 
       if (initialPrompt && acp.isAlive) {
         void acp.sendPromptTurn(initialPrompt).catch(() => {
@@ -965,22 +1039,32 @@ export class RelayV2WorkerDaemon {
       }
       await this.flushSessionEvents(managed);
     } catch (err) {
+      if (startedAcp) {
+        startedAcp.killImmediateSync('start_exception');
+        this.sessions.delete(cmd.session_id);
+      }
       this.selfFence.untrackSession(cmd.session_id);
-      await this.opts.rpc.ack({
-        target_id: this.targetId,
-        worker_incarnation_id: this.workerIncarnationId,
-        session_id: cmd.session_id,
-        lease_epoch: cmd.expected_epoch,
-        command_id: cmd.command_id,
-        attempt_token: cmd.attempt_token,
-        outcome: 'rejected',
-        error_code: 'start_failed',
-        result: { message: err instanceof Error ? err.message : String(err) },
-      });
+      try {
+        await this.opts.rpc.ack({
+          target_id: this.targetId,
+          worker_incarnation_id: this.workerIncarnationId,
+          session_id: cmd.session_id,
+          lease_epoch: cmd.expected_epoch,
+          command_id: cmd.command_id,
+          attempt_token: cmd.attempt_token,
+          outcome: 'rejected',
+          error_code: 'start_failed',
+          result: { message: err instanceof Error ? err.message : String(err) },
+        });
+      } catch { // silent-read-ok: best-effort failure ack
+      }
     }
   }
 
   private async execSteerCommand(cmd: PulledWorkerCommand): Promise<void> {
+    if (Date.parse(cmd.attempt_expires_at) <= this.now() || !this.selfFence.checkSessionSync(cmd.session_id)) {
+      return;
+    }
     const managed = this.sessions.get(cmd.session_id);
     if (!managed || !managed.acp.isAlive) {
       await this.opts.rpc.ack({
@@ -1011,14 +1095,16 @@ export class RelayV2WorkerDaemon {
           : 'auto';
 
     const steerRes = await managed.acp.steer(message, mode);
+    // Honest ACP v1 contract: NEVER claim written_local (confirmed: false) as applied!
     const ackOutcome =
-      steerRes.delivery_state === 'applied'
+      steerRes.delivery_state === 'applied' && steerRes.confirmed
         ? 'applied'
-        : steerRes.delivery_state === 'written_local'
-          ? 'applied'
-          : steerRes.delivery_state === 'outcome_unknown'
-            ? 'outcome_unknown'
-            : 'rejected';
+        : steerRes.delivery_state === 'outcome_unknown'
+          ? 'outcome_unknown'
+          : 'rejected';
+    const steerErrCode =
+      steerRes.error ??
+      (steerRes.delivery_state === 'written_local' ? 'steer_unconfirmed_v1' : undefined);
 
     await this.opts.rpc.ack({
       target_id: this.targetId,
@@ -1038,11 +1124,14 @@ export class RelayV2WorkerDaemon {
         delivery_state: steerRes.delivery_state,
         confirmed: steerRes.confirmed,
       },
-      ...(steerRes.error ? { error_code: steerRes.error } : {}),
+      ...(steerErrCode ? { error_code: steerErrCode } : {}),
     });
   }
 
   private async execApproveCommand(cmd: PulledWorkerCommand): Promise<void> {
+    if (Date.parse(cmd.attempt_expires_at) <= this.now() || !this.selfFence.checkSessionSync(cmd.session_id)) {
+      return;
+    }
     const managed = this.sessions.get(cmd.session_id);
     const nativeRequestId =
       typeof cmd.payload.native_request_id === 'string' ? cmd.payload.native_request_id : '';
@@ -1131,6 +1220,28 @@ export class RelayV2WorkerDaemon {
   private async execResumeCommand(cmd: PulledWorkerCommand): Promise<void> {
     const managed = this.sessions.get(cmd.session_id);
     if (managed && managed.acp.isAlive) {
+      const resumeText =
+        typeof cmd.payload.text === 'string'
+          ? cmd.payload.text
+          : typeof cmd.payload.prompt === 'string'
+            ? cmd.payload.prompt
+            : '';
+      if (resumeText.trim().length > 0) {
+        const res = await managed.acp.steer(resumeText, 'auto');
+        if (res.delivery_state !== 'applied' || !res.confirmed) {
+          await this.opts.rpc.ack({
+            target_id: this.targetId,
+            worker_incarnation_id: this.workerIncarnationId,
+            session_id: cmd.session_id,
+            lease_epoch: cmd.expected_epoch,
+            command_id: cmd.command_id,
+            attempt_token: cmd.attempt_token,
+            outcome: 'rejected',
+            error_code: res.error ?? 'resume_steer_unconfirmed',
+          });
+          return;
+        }
+      }
       await this.opts.rpc.ack({
         target_id: this.targetId,
         worker_incarnation_id: this.workerIncarnationId,
@@ -1149,6 +1260,15 @@ export class RelayV2WorkerDaemon {
   private async flushSessionEvents(managed: ManagedSession): Promise<void> {
     if (managed.flushing || managed.pendingEvents.length === 0) return;
     managed.flushing = true;
+    const FENCE_CODES = new Set([
+      'worker_incarnation_mismatch',
+      'lease_expired',
+      'lease_epoch_mismatch',
+      'not_lease_owner',
+      'grant_revoked',
+      'target_offline',
+      'session_terminal',
+    ]);
     try {
       while (managed.pendingEvents.length > 0) {
         if (!this.selfFence.checkSessionSync(managed.sessionId)) {
@@ -1156,17 +1276,30 @@ export class RelayV2WorkerDaemon {
           break;
         }
         const batch = managed.pendingEvents.splice(0, 64);
-        const res = await this.opts.rpc.pushEvents({
-          target_id: this.targetId,
-          worker_incarnation_id: this.workerIncarnationId,
-          session_id: managed.sessionId,
-          lease_epoch: managed.leaseEpoch,
-          events: batch,
-        });
-        if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 409)) {
-          this.selfFence.markFenced(managed.sessionId, `events_rejected_${res.status}`);
-          managed.pendingEvents.length = 0;
+        let res: WorkerRpcCallResult;
+        try {
+          res = await this.opts.rpc.pushEvents({
+            target_id: this.targetId,
+            worker_incarnation_id: this.workerIncarnationId,
+            session_id: managed.sessionId,
+            lease_epoch: managed.leaseEpoch,
+            events: batch,
+          });
+        } catch { // silent-read-ok: transient transport failure re-queues batch for next flush
+          if (managed.pendingEvents.length < 1024) managed.pendingEvents.unshift(...batch);
           break;
+        }
+        if (!res.ok) {
+          const code = typeof res.data?.code === 'string' ? res.data.code : '';
+          if (res.status === 401 || res.status === 403 || (res.status === 409 && FENCE_CODES.has(code))) {
+            this.selfFence.markFenced(managed.sessionId, `events_rejected_${res.status}_${code || 'fenced'}`);
+            managed.pendingEvents.length = 0;
+            break;
+          }
+          if (res.status === 429 || res.status >= 500) {
+            if (managed.pendingEvents.length < 1024) managed.pendingEvents.unshift(...batch);
+            break;
+          }
         }
       }
     } finally {
@@ -1180,19 +1313,22 @@ export class RelayV2WorkerDaemon {
     req: AcpApprovalRequestEvent,
   ): Promise<void> {
     if (!this.selfFence.checkSessionSync(sessionId)) return;
-    await this.opts.rpc.submitApproval({
-      target_id: this.targetId,
-      worker_incarnation_id: this.workerIncarnationId,
-      session_id: sessionId,
-      lease_epoch: leaseEpoch,
-      native_request_id: req.native_request_id,
-      action_kind: req.action_kind,
-      action: req.action,
-      display_title: req.display_title,
-      display_summary: req.display_summary,
-      turn_id: req.turn_id,
-      item_id: req.item_id,
-    });
+    try {
+      await this.opts.rpc.submitApproval({
+        target_id: this.targetId,
+        worker_incarnation_id: this.workerIncarnationId,
+        session_id: sessionId,
+        lease_epoch: leaseEpoch,
+        native_request_id: req.native_request_id,
+        action_kind: req.action_kind,
+        action: req.action,
+        display_title: req.display_title,
+        display_summary: req.display_summary,
+        turn_id: req.turn_id,
+        item_id: req.item_id,
+      });
+    } catch { // silent-read-ok: transient approval push failure must never crash worker process
+    }
   }
 }
 

@@ -7,7 +7,7 @@
  * to ./quarantine.ts. Strictly engine-free; zero src/relay/** or external deps.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { RateLimiter } from '../mcp/rate-limit.ts';
+import { RateLimiter } from '../mcp/rate-limit.ts';
 import { safeHexEqual } from '../core/timing-safe.ts';
 import {
   RelayV2JsonPreScanError,
@@ -24,6 +24,7 @@ import type { RelayV2HttpServerRef } from './mcp-server.ts';
 import { RELAY_V2_DEFAULT_DATA_VERSION_POLL_MS, type RelayV2PubSub } from './operations.ts';
 import {
   RelayV2ArtifactQuarantine,
+  checkSteerTaintFloor,
   verifyAndSanitizeWorkerEventBatch,
 } from './quarantine.ts';
 import { relayV2Sanitize } from './sanitize.ts';
@@ -141,6 +142,7 @@ export class RelayV2WorkerServer {
   readonly ephemeralInjectedTokens: Map<string, string>;
   private readonly opts: RelayV2WorkerServerOptions;
   private readonly now: () => number;
+  private readonly workerRateLimiter: RateLimiter;
   private readonly stopping = new AbortController();
 
   constructor(opts: RelayV2WorkerServerOptions) {
@@ -148,6 +150,9 @@ export class RelayV2WorkerServer {
     this.now = opts.now ?? Date.now;
     this.quarantine = opts.quarantine ?? new RelayV2ArtifactQuarantine();
     this.ephemeralInjectedTokens = opts.ephemeralInjectedTokens ?? new Map<string, string>();
+    // Dedicated higher-headroom worker limiter so streaming /events never starve
+    // heartbeats or share an MCP caller IP bucket behind a reverse proxy.
+    this.workerRateLimiter = new RateLimiter({ limit: 2_400, windowMs: 60_000, lruCap: 2048 }, this.now);
   }
 
   shutdown(): void {
@@ -183,7 +188,7 @@ export class RelayV2WorkerServer {
       peerPort,
       localInterfaceIps: this.opts.localInterfaceIps,
       resolveTailnetIdentity: this.opts.resolveTailnetIdentity,
-      rateLimiter: this.opts.rateLimiter,
+      rateLimiter: this.workerRateLimiter,
       failedAuthLimiter: this.opts.failedAuthLimiter,
       skipLastUsedWrite: isArtifactUpload,
       now: this.now,
@@ -328,6 +333,10 @@ export class RelayV2WorkerServer {
             )
             .run(nowIso, workerIncarnationId, targetId);
 
+          const leasedStarts = store
+            .prepareStatement("SELECT command_id FROM relay_v2_commands WHERE target_id = ? AND status = 'leased' AND kind = 'start'")
+            .all(targetId) as Array<{ command_id: string }>;
+          for (const ls of leasedStarts) this.ephemeralInjectedTokens.delete(ls.command_id);
           store
             .prepareStatement(
               "UPDATE relay_v2_commands SET status = 'outcome_unknown', error_code = 'worker_incarnation_replaced', updated_at = ? WHERE target_id = ? AND status = 'leased' AND kind IN ('start', 'steer', 'resume')",
@@ -625,7 +634,21 @@ export class RelayV2WorkerServer {
 
       const rows = store
         .prepareStatement(
-          "SELECT * FROM relay_v2_commands WHERE target_id = ? AND status = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 128",
+          `SELECT * FROM relay_v2_commands
+           WHERE target_id = ? AND status = 'queued'
+           ORDER BY CASE kind
+             WHEN 'stop' THEN 0
+             WHEN 'handoff_abort' THEN 0
+             WHEN 'handoff_stage' THEN 1
+             WHEN 'handoff_activate' THEN 1
+             WHEN 'handoff_export' THEN 1
+             WHEN 'start' THEN 1
+             WHEN 'resume' THEN 1
+             WHEN 'reconcile' THEN 1
+             WHEN 'approve' THEN 2
+             ELSE 3
+           END ASC, created_at ASC, rowid ASC
+           LIMIT 256`,
         )
         .all(targetId) as Record<string, unknown>[];
 
@@ -639,6 +662,7 @@ export class RelayV2WorkerServer {
       });
 
       const leasedOut: Array<Record<string, unknown>> = [];
+      const leasedTurnSessions = new Set<string>();
       for (const cmd of candidates) {
         if (leasedOut.length >= maxCommands) break;
 
@@ -660,15 +684,20 @@ export class RelayV2WorkerServer {
           continue;
         }
 
-        if (cmd.kind !== 'stop' && cmd.kind !== 'handoff_abort') {
-          const origGrant = store.getGrantById(cmd.grant_id);
+        const origGrant = store.getGrantById(cmd.grant_id);
+        if (cmd.kind !== 'stop' && cmd.kind !== 'handoff_abort' && cmd.kind !== 'reconcile') {
           if (!origGrant || origGrant.revoked_at !== null || !(Date.parse(origGrant.expires_at) > nowMs)) {
-            store
-              .prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'originating_grant_revoked', updated_at = ? WHERE command_id = ? AND status = 'queued'")
-              .run(nowIso, cmd.command_id);
+            this.ephemeralInjectedTokens.delete(cmd.command_id);
+            store.prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'originating_grant_revoked', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
+            if (cmd.kind === 'start') {
+              const injId = typeof cmd.payload.injected_grant_id === 'string' ? cmd.payload.injected_grant_id : null;
+              if (injId) store.prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL').run(nowIso, injId);
+              store.prepareStatement("UPDATE relay_v2_sessions SET status = 'failed', updated_at = ? WHERE session_id = ? AND status = 'starting'").run(nowIso, sess.session_id);
+            }
             continue;
           }
           if (RELAY_V2_TERMINAL_SESSION_STATUSES.includes(sess.status) || sess.status === 'stopping') {
+            this.ephemeralInjectedTokens.delete(cmd.command_id);
             store
               .prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'session_stopping_or_terminal', updated_at = ? WHERE command_id = ? AND status = 'queued'")
               .run(nowIso, cmd.command_id);
@@ -701,7 +730,19 @@ export class RelayV2WorkerServer {
           continue;
         }
 
+        if ((cmd.kind === 'steer' || cmd.kind === 'start' || cmd.kind === 'resume') && leasedTurnSessions.has(sess.session_id)) {
+          continue;
+        }
         if (cmd.kind === 'steer') {
+          if (origGrant) {
+            const taintCheck = checkSteerTaintFloor(sess, origGrant, inc.target);
+            if (!taintCheck.allowed) {
+              store
+                .prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'taint_policy_violation', updated_at = ? WHERE command_id = ? AND status = 'queued'")
+                .run(nowIso, cmd.command_id);
+              continue;
+            }
+          }
           const activeHandoff = getActiveHandoffForSession(store, sess.session_id);
           if (activeHandoff) continue;
           if (getPendingApprovalRecords(store, sess.session_id, nowIso).length > 0) continue;
@@ -757,6 +798,9 @@ export class RelayV2WorkerServer {
           wirePayload.injected_relay_grant_token = ephemeralToken;
         }
 
+        if (cmd.kind === 'steer' || cmd.kind === 'start' || cmd.kind === 'resume') {
+          leasedTurnSessions.add(sess.session_id);
+        }
         leasedOut.push({
           command_id: cmd.command_id,
           session_id: cmd.session_id,
@@ -894,8 +938,16 @@ export class RelayV2WorkerServer {
         });
         if (!fb.ok) return fb;
 
+        // Determine which event_ids are genuinely new (never roll back status on deduplicated replays!).
+        const seenEventIdsInBatch = new Set<string>();
         let simulatedStatus: RelayV2SessionStatus = fb.session.status;
         for (const ev of verified.events) {
+          if (seenEventIdsInBatch.has(ev.event_id)) continue;
+          seenEventIdsInBatch.add(ev.event_id);
+          const alreadyStored = store
+            .prepareStatement('SELECT 1 FROM relay_v2_event_dedupe WHERE session_id = ? AND event_id = ?')
+            .get(sessionId, ev.event_id);
+          if (alreadyStored) continue;
           if (ev.kind !== 'session.state') continue;
           if (ev.redacted || ev.payload_json === null) continue;
           const parsed = JSON.parse(ev.payload_json) as { status?: unknown };
@@ -1069,6 +1121,7 @@ export class RelayV2WorkerServer {
       whole_sha256: wholeSha,
       content,
       sanitizeOpts: store.getSanitizeOptsForSession(sessionId),
+      deferredNonce,
       nowMs,
     });
 
@@ -1111,6 +1164,16 @@ export class RelayV2WorkerServer {
         if (!safeHexEqual(existing.whole_sha256, staged.whole_sha256)) {
           return { ok: false as const, status: 409 as const, code: 'artifact_conflict', message: 'Artifact already committed with different hash' };
         }
+        if (deferredNonce) {
+          const nonceHash = sha256Hex(`${deferredNonce.grantId}\0${deferredNonce.nonce}`);
+          const expSec = Math.max(
+            deferredNonce.nowSec + RELAY_V2_NONCE_MIN_RETENTION_SEC,
+            deferredNonce.requestTsSec + RELAY_V2_NONCE_FUTURE_PAD_SEC,
+          );
+          store
+            .prepareStatement('INSERT OR IGNORE INTO relay_v2_nonces (nonce_hash, expires_at) VALUES (?, ?)')
+            .run(nonceHash, new Date(expSec * 1000).toISOString());
+        }
         return {
           ok: true as const,
           deduplicated: true,
@@ -1133,15 +1196,10 @@ export class RelayV2WorkerServer {
           )
           .run(sessionId, artifactRef, i + 1, sha256Hex(partContent), partContent);
       }
-      if (deferredNonce) {
-        const nonceHash = sha256Hex(`${deferredNonce.grantId}\0${deferredNonce.nonce}`);
-        const expSec = Math.max(
-          deferredNonce.nowSec + RELAY_V2_NONCE_MIN_RETENTION_SEC,
-          deferredNonce.requestTsSec + RELAY_V2_NONCE_FUTURE_PAD_SEC,
-        );
-        store
-          .prepareStatement('INSERT OR IGNORE INTO relay_v2_nonces (nonce_hash, expires_at) VALUES (?, ?)')
-          .run(nonceHash, new Date(expSec * 1000).toISOString());
+      for (const dn of [...staged.deferredNonces, ...(deferredNonce ? [deferredNonce] : [])]) {
+        const nonceHash = sha256Hex(`${dn.grantId}\0${dn.nonce}`);
+        const expSec = Math.max(dn.nowSec + RELAY_V2_NONCE_MIN_RETENTION_SEC, dn.requestTsSec + RELAY_V2_NONCE_FUTURE_PAD_SEC);
+        store.prepareStatement('INSERT OR IGNORE INTO relay_v2_nonces (nonce_hash, expires_at) VALUES (?, ?)').run(nonceHash, new Date(expSec * 1000).toISOString());
       }
       store.touchActiveGrantLastUsed(grant.grant_id, nowIso);
       return {
@@ -1255,10 +1313,35 @@ export class RelayV2WorkerServer {
       cleanResult = isPlainObject(san.value) ? san.value : { value: san.value };
     }
 
+    let cleanReconcileBody: Record<string, unknown> = body;
+    if (body.reconcile_result !== undefined && body.reconcile_result !== null) {
+      const recSan = relayV2Sanitize(body.reconcile_result, sanOpts);
+      if (!recSan.ok) {
+        return jsonResp(422, renderRelayV2Error(relaySecretBlockedError('ack reconcile_result blocked'), defaultRelayV2RenderContext('http')));
+      }
+      cleanReconcileBody = { ...body, reconcile_result: recSan.value };
+    }
+
     const nowMs = this.now();
     const nowIso = new Date(nowMs).toISOString();
-    const errorCode = asNonEmptyString(body.error_code, 128);
-    const nativeSessionId = asNonEmptyString(body.native_session_id, 256);
+    const rawErrorCode = asNonEmptyString(body.error_code, 128);
+    let errorCode: string | null = rawErrorCode;
+    if (rawErrorCode !== null) {
+      const errSan = relayV2Sanitize(rawErrorCode, sanOpts);
+      if (!errSan.ok) {
+        return jsonResp(422, renderRelayV2Error(relaySecretBlockedError('ack error_code blocked'), defaultRelayV2RenderContext('http')));
+      }
+      errorCode = String(errSan.value);
+    }
+    const rawNativeSessionId = asNonEmptyString(body.native_session_id, 256);
+    let nativeSessionId: string | null = rawNativeSessionId;
+    if (rawNativeSessionId !== null) {
+      const nsidSan = relayV2Sanitize(rawNativeSessionId, sanOpts);
+      if (!nsidSan.ok) {
+        return jsonResp(422, renderRelayV2Error(relaySecretBlockedError('ack native_session_id blocked'), defaultRelayV2RenderContext('http')));
+      }
+      nativeSessionId = String(nsidSan.value);
+    }
     const activationReceiptId = asNonEmptyString(body.activation_receipt_id, 160);
 
     const txOut = store.runInImmediateTx(() => {
@@ -1324,7 +1407,7 @@ export class RelayV2WorkerServer {
           cleanReceipt,
           cleanResult,
           errorCode,
-          body,
+          body: cleanReconcileBody,
           nowMs,
           nowIso,
         });

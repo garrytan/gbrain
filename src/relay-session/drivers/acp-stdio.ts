@@ -17,9 +17,12 @@
  */
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { spawn, type ChildProcess } from '../../core/spawn.ts';
 import {
+  relayV2Sanitize,
   RelayV2StreamSanitizer,
   type RelayV2SanitizeOpts,
 } from '../sanitize.ts';
@@ -144,9 +147,7 @@ const BASE_CLEAN_ENV_ALLOWLIST: readonly string[] = [
 ];
 
 const FORBIDDEN_HARNESS_ENV_PATTERNS: readonly RegExp[] = [
-  /^GBRAIN_RELAY_TOKEN$/i,
-  /^GBRAIN_RELAY_V2_(?!SESSION_(?:TOKEN|ID)$|MCP_URL$)/i,
-  /^GBRAIN_DATABASE_URL$/i,
+  /^GBRAIN_(?!RELAY_V2_SESSION_(?:TOKEN|ID)$|RELAY_V2_MCP_URL$)/i,
   /^DATABASE_URL$/i,
   /^SUPABASE_/i,
   /^AWS_/i,
@@ -161,6 +162,14 @@ const FORBIDDEN_HARNESS_ENV_PATTERNS: readonly RegExp[] = [
   /^UBICLOUD_/i,
   /^AGENTRUN_/i,
   /^VORFLUX_/i,
+  /^LD_/i,
+  /^DYLD_/i,
+  /^NODE_OPTIONS$/i,
+  /^BUN_OPTIONS$/i,
+  /^BASH_ENV$/i,
+  /^ENV$/i,
+  /^PROMPT_COMMAND$/i,
+  /^ZDOTDIR$/i,
 ];
 
 export interface BuildCleanHarnessEnvOptions {
@@ -242,7 +251,8 @@ export function resolveAcpHarnessBinary(
     const trimmed = rawCmd.trim();
     if (!trimmed) return null;
     if (isAbsolute(trimmed) || trimmed.includes('/') || trimmed.includes('\\')) {
-      return isExecutableFile(trimmed) ? trimmed : null;
+      const abs = resolve(trimmed);
+      return isExecutableFile(abs) ? abs : null;
     }
     const pathVar = env.PATH ?? '';
     for (const dir of pathVar.split(delimiter)) {
@@ -393,6 +403,8 @@ interface PendingPermission {
 }
 
 const PINNED_ACP_V2_VERSIONS = new Set<string | number>(['2', '2.0', '2.0.0', 2]);
+const MAX_ACP_STDOUT_BUF_BYTES = 4 * 1024 * 1024;
+const MAX_TURN_TEXT_ACCUM_CHARS = 512 * 1024;
 
 export class AcpStdioSession {
   readonly sessionId: string;
@@ -415,7 +427,11 @@ export class AcpStdioSession {
 
   private nextRpcId = 1;
   private stdoutBuf = '';
+  private readonly stdoutDecoder = new StringDecoder('utf8');
+  private readonly stderrDecoder = new StringDecoder('utf8');
   private activeTurnId: string | null = null;
+  private activeMessageItemId: string | null = null;
+  private currentTurnText = '';
   private activePromptRpcId: number | null = null;
   private lastStopReason: string | null = null;
   private lastConfirmedPromptTurnId: string | null = null;
@@ -488,10 +504,11 @@ export class AcpStdioSession {
    * another byte is emitted.
    */
   killImmediateSync(reason = 'self_fence'): void {
+    const alreadyExited = this.closed;
     this.fencedKilled = true;
     this.closed = true;
     const pid = this.child.pid;
-    if (pid && pid > 0) {
+    if (!alreadyExited && pid && pid > 0) {
       if (process.platform !== 'win32') {
         try {
           process.kill(-pid, 'SIGKILL');
@@ -545,6 +562,12 @@ export class AcpStdioSession {
     if (!settled) {
       this.killImmediateSync('stop_grace_timeout');
       await Promise.race([this.exitPromise, new Promise<void>((r) => setTimeout(r, 1_000))]);
+    } else if (process.platform !== 'win32' && pid && pid > 0) {
+      // Sweep any surviving detached descendants in the child process group.
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch { // silent-read-ok: process group already fully exited
+      }
     }
     return { stopped: true, exitCode: this.exitCode, signal: this.exitSignal };
   }
@@ -636,7 +659,10 @@ export class AcpStdioSession {
       throw new Error('ACP prompt turn already in flight');
     }
     const turnId = opts.turnId ?? 'turn_' + randomUUID().replace(/-/g, '').slice(0, 12);
+    const msgItemId = 'msg_' + turnId;
     this.activeTurnId = turnId;
+    this.activeMessageItemId = msgItemId;
+    this.currentTurnText = '';
     this.emitSafe('session.state', { status: 'running', turn_id: turnId }, turnId);
 
     const rpcId = this.nextRpcId++;
@@ -655,17 +681,21 @@ export class AcpStdioSession {
       const flushed = this.stdoutSanitizer.finish();
       this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
       if (flushed.redacted && !this.fencedKilled) {
-        this.emitSafe('message.delta', { redacted: true, stream: 'stdout' }, turnId);
+        this.emitSafe('message.delta', { redacted: true, stream: 'stdout' }, turnId, msgItemId);
       } else if (flushed.emit && !this.fencedKilled) {
-        this.emitSafe('message.delta', { text: flushed.emit, stream: 'stdout' }, turnId);
+        this.appendTurnText(flushed.emit);
+        this.emitSafe('message.delta', { text: flushed.emit, stream: 'stdout' }, turnId, msgItemId);
       }
       const stopReason = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn';
+      const finalText = this.currentTurnText;
       this.lastStopReason = stopReason;
       this.lastConfirmedPromptTurnId = turnId;
       this.activePromptRpcId = null;
       this.activeTurnId = null;
+      this.activeMessageItemId = null;
+      this.currentTurnText = '';
       if (!this.fencedKilled && !this.closed) {
-        this.emitSafe('message.complete', { stop_reason: stopReason, turn_id: turnId }, turnId);
+        this.emitSafe('message.complete', { text: finalText, stop_reason: stopReason, turn_id: turnId }, turnId, msgItemId);
         this.emitSafe('session.state', { status: 'idle', stop_reason: stopReason, turn_id: turnId }, turnId);
       }
       return { stopReason, turnId };
@@ -673,6 +703,19 @@ export class AcpStdioSession {
       if (this.activePromptRpcId === rpcId) {
         this.activePromptRpcId = null;
         this.activeTurnId = null;
+        this.activeMessageItemId = null;
+        this.currentTurnText = '';
+      }
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (errMsg.includes('timed out') && this.isAlive && this.nativeSessionId) {
+        try {
+          this.writeJsonRpc({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.nativeSessionId } });
+        } catch { // silent-read-ok: best-effort cancel on prompt timeout
+        }
+      }
+      if (!this.fencedKilled && !this.closed) {
+        this.emitSafe('error', { message: errMsg, turn_id: turnId }, turnId);
+        this.emitSafe('session.state', { status: this.isAlive ? 'idle' : 'failed', error: errMsg, turn_id: turnId }, turnId);
       }
       throw err;
     }
@@ -720,7 +763,10 @@ export class AcpStdioSession {
 
     // Active turn is in flight:
     if (mode === 'interrupt_and_steer') {
-      await this.interruptTurn();
+      const interrupted = await this.interruptTurn();
+      if (!interrupted) {
+        return { delivery_state: 'rejected', confirmed: false, error: 'interrupt_failed' };
+      }
       if (opts.waitForTurnCompletion) {
         const out = await this.sendPromptTurn(message, { turnId: opts.turnId, timeoutMs: opts.timeoutMs });
         return {
@@ -757,7 +803,7 @@ export class AcpStdioSession {
       return { delivery_state: 'rejected', confirmed: false, error: 'acp_v2_steer_rejected' };
     }
 
-    if (this.negotiatedProtocolVersion === '2' && this.supportsQueuedPrompt && mode === 'queue') {
+    if (this.negotiatedProtocolVersion === '2' && this.supportsQueuedPrompt && (mode === 'queue' || mode === 'auto')) {
       const res = (await this.sendRpc(
         'session/queue',
         {
@@ -818,15 +864,24 @@ export class AcpStdioSession {
       result = rejectOpt?.optionId
         ? { outcome: { outcome: 'selected', optionId: rejectOpt.optionId } }
         : { outcome: { outcome: 'cancelled' } };
+    } else if (decision === 'approve' || decision === 'allow_once' || decision === 'allow_session') {
+      const validatedOptionId =
+        optionId && (pending.options.length === 0 || pending.options.some((o) => o.optionId === optionId))
+          ? optionId
+          : undefined;
+      if (optionId && !validatedOptionId) {
+        result = { outcome: { outcome: 'cancelled' } };
+      } else {
+        const targetKind = decision === 'allow_session' ? 'allow_always' : 'allow_once';
+        // Never widen allow_once to allow_always!
+        const matched = pending.options.find((o) => o.kind === targetKind)?.optionId;
+        const selected = validatedOptionId ?? matched ?? (pending.options.length === 0 ? targetKind : undefined);
+        result = selected
+          ? { outcome: { outcome: 'selected', optionId: selected } }
+          : { outcome: { outcome: 'cancelled' } };
+      }
     } else {
-      const selected =
-        optionId ??
-        pending.options.find((o) =>
-          decision === 'allow_session' ? o.kind === 'allow_always' : o.kind === 'allow_once',
-        )?.optionId ??
-        pending.options.find((o) => o.kind?.startsWith('allow'))?.optionId ??
-        'allow_once';
-      result = { outcome: { outcome: 'selected', optionId: selected } };
+      result = { outcome: { outcome: 'cancelled' } };
     }
 
     this.writeJsonRpc({
@@ -873,7 +928,11 @@ export class AcpStdioSession {
         this.killImmediateSync('wall_clock_self_fence');
         return;
       }
-      this.stdoutBuf += chunk.toString('utf8');
+      this.stdoutBuf += this.stdoutDecoder.write(chunk);
+      if (Buffer.byteLength(this.stdoutBuf, 'utf8') > MAX_ACP_STDOUT_BUF_BYTES && !this.stdoutBuf.includes('\n')) {
+        this.killImmediateSync('stdout_line_limit_exceeded');
+        return;
+      }
       let nl = this.stdoutBuf.indexOf('\n');
       while (nl !== -1) {
         if (this.fencedKilled) return;
@@ -894,7 +953,7 @@ export class AcpStdioSession {
         this.killImmediateSync('wall_clock_self_fence');
         return;
       }
-      const pushed = this.stderrSanitizer.push(chunk.toString('utf8'));
+      const pushed = this.stderrSanitizer.push(this.stderrDecoder.write(chunk));
       if (pushed.redacted) {
         this.emitSafe('notice', { redacted: true, stream: 'stderr' });
       } else if (pushed.emit) {
@@ -1029,24 +1088,49 @@ export class AcpStdioSession {
       const text = typeof content?.text === 'string' ? content.text : typeof update.text === 'string' ? update.text : null;
 
       if (text !== null) {
+        const itemId = this.activeMessageItemId ?? (this.activeTurnId ? 'msg_' + this.activeTurnId : 'msg_stream');
         const pushed = this.stdoutSanitizer.push(text);
         if (pushed.redacted) {
-          this.emitSafe('message.delta', { redacted: true, update_type: updateType }, this.activeTurnId);
+          this.emitSafe('message.delta', { redacted: true, update_type: updateType }, this.activeTurnId, itemId);
         } else if (pushed.emit) {
-          this.emitSafe('message.delta', { text: pushed.emit, update_type: updateType }, this.activeTurnId);
+          this.appendTurnText(pushed.emit);
+          this.emitSafe('message.delta', { text: pushed.emit, update_type: updateType }, this.activeTurnId, itemId);
         }
       } else if (updateType === 'tool_call' || updateType === 'tool_call_update') {
         const kind: RelayV2EventKind = updateType === 'tool_call' ? 'tool.start' : 'tool.result';
-        this.emitSafe(kind, update, this.activeTurnId);
+        this.emitSanitizedObject(kind, update, this.activeTurnId);
       } else if (updateType === 'plan') {
-        this.emitSafe('plan.update', update, this.activeTurnId);
+        this.emitSanitizedObject('plan.update', update, this.activeTurnId);
       } else {
-        this.emitSafe('notice', update, this.activeTurnId);
+        this.emitSanitizedObject('notice', update, this.activeTurnId);
       }
     }
   }
 
-  private emitSafe(kind: RelayV2EventKind, payload: Record<string, unknown>, turnId: string | null = this.activeTurnId): void {
+  private appendTurnText(delta: string): void {
+    if (this.currentTurnText.length >= MAX_TURN_TEXT_ACCUM_CHARS) return;
+    const room = MAX_TURN_TEXT_ACCUM_CHARS - this.currentTurnText.length;
+    this.currentTurnText += delta.length <= room ? delta : delta.slice(0, room);
+  }
+
+  private emitSanitizedObject(kind: RelayV2EventKind, payload: Record<string, unknown>, turnId: string | null): void {
+    const san = relayV2Sanitize(payload, this.baseSanOpts);
+    if (!san.ok) {
+      this.emitSafe(kind, { redacted: true }, turnId);
+      return;
+    }
+    const clean = san.value && typeof san.value === 'object' && !Array.isArray(san.value)
+      ? (san.value as Record<string, unknown>)
+      : { value: san.value };
+    this.emitSafe(kind, clean, turnId);
+  }
+
+  private emitSafe(
+    kind: RelayV2EventKind,
+    payload: Record<string, unknown>,
+    turnId: string | null = this.activeTurnId,
+    itemId: string | null = null,
+  ): void {
     if (this.fencedKilled) return;
     if (this.opts.beforeEmitStdout && !this.opts.beforeEmitStdout()) {
       this.killImmediateSync('wall_clock_self_fence');
@@ -1057,6 +1141,7 @@ export class AcpStdioSession {
       ts: new Date().toISOString(),
       kind,
       turn_id: turnId,
+      ...(itemId ? { item_id: itemId } : {}),
       payload,
     });
   }
@@ -1174,12 +1259,18 @@ export async function probeAcpHarness(
   }
 
   let session: AcpStdioSession | null = null;
+  const probeEnv: Record<string, string | undefined> = {
+    PATH: (opts.env ?? process.env).PATH,
+    HOME: (opts.env ?? process.env).HOME,
+    TMPDIR: (opts.env ?? process.env).TMPDIR,
+    [spec.env_bin_key]: (opts.env ?? process.env)[spec.env_bin_key],
+  };
   try {
     session = await startAcpStdioSession({
       sessionId: 'probe_' + randomUUID().slice(0, 8),
       harnessId,
-      cwd: opts.cwd ?? process.cwd(),
-      env: opts.env,
+      cwd: opts.cwd ?? tmpdir(),
+      env: probeEnv,
       experimentalAcpV2: opts.experimentalAcpV2,
       handshakeTimeoutMs: opts.timeoutMs ?? 5_000,
       onEvent: () => {},

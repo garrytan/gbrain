@@ -69,7 +69,7 @@ function extractPathname(reqUrl: string): string | null {
  * Bun.serve listener raises maxRequestBodySize for /relay/v2/* routes.
  */
 function enforceV1PreBodyCap(req: Request, maxBodyBytes: number): Response | null {
-  if (req.method !== 'POST') return null;
+  if (req.method === 'GET' || req.method === 'HEAD') return null;
   if (req.headers.has('transfer-encoding')) {
     return jsonErr(411, 'length_required');
   }

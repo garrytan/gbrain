@@ -277,6 +277,9 @@ export function verifyFenceCInTx(
     Date.parse(command.attempt_expires_at!) >= params.nowMs;
 
   if (params.kind === 'handoff_stage') {
+    if (session.status !== 'handing_off' || session.stop_requested_at !== null) {
+      return { ok: false, status: 409, code: 'session_not_handing_off', message: `Cannot stage handoff while session is ${session.status}` };
+    }
     if (handoff.phase !== 'staging') {
       return { ok: false, status: 409, code: 'handoff_phase_mismatch', message: `Expected staging phase, got ${handoff.phase}` };
     }
@@ -295,7 +298,14 @@ export function verifyFenceCInTx(
   }
 
   if (params.kind === 'handoff_activate') {
-    if (handoff.phase === 'activating' && hasValidAttempt) {
+    if (
+      handoff.phase === 'activating' &&
+      hasValidAttempt &&
+      session.status === 'handing_off' &&
+      session.stop_requested_at === null &&
+      session.lease_owner_target_id === params.targetId &&
+      session.lease_epoch === params.leaseEpoch
+    ) {
       return { ok: true, grant: inc.grant, target: inc.target, session, handoff, command, lateReceiptClose: false };
     }
     const expectedReceipt =
@@ -305,6 +315,10 @@ export function verifyFenceCInTx(
     if (
       params.allowLateReceiptClose === true &&
       handoff.phase === 'failed_uncertain' &&
+      session.status === 'reconciling' &&
+      session.stop_requested_at === null &&
+      session.lease_owner_target_id === params.targetId &&
+      session.lease_epoch === params.leaseEpoch &&
       expectedReceipt &&
       params.activationReceiptId &&
       expectedReceipt === params.activationReceiptId
@@ -395,6 +409,9 @@ export function verifyFenceDInTx(
   } else {
     const mode = command.payload.mode === 'interrupt_turn' ? 'interrupt_turn' : 'stop_session';
     if (mode === 'stop_session') {
+      if (session.lease_owner_target_id !== params.targetId && session.status !== 'cancelled') {
+        return { ok: false, status: 409, code: 'not_lease_owner', message: 'Stop ACK target does not own session' };
+      }
       if (
         session.status !== 'stopping' &&
         session.status !== 'cancelled' &&
@@ -402,8 +419,16 @@ export function verifyFenceDInTx(
       ) {
         return { ok: false, status: 409, code: 'status_not_stopping', message: `Stop ACK rejected in status ${session.status}` };
       }
-    } else if (session.status !== 'running' && session.status !== 'idle') {
-      return { ok: false, status: 409, code: 'status_not_interruptible', message: `Interrupt ACK rejected in status ${session.status}` };
+    } else {
+      if (session.lease_owner_target_id !== params.targetId) {
+        return { ok: false, status: 409, code: 'not_lease_owner', message: 'Interrupt ACK target does not own session' };
+      }
+      if (command.expected_epoch !== null && session.lease_epoch !== command.expected_epoch) {
+        return { ok: false, status: 409, code: 'lease_epoch_mismatch', message: 'Interrupt ACK epoch mismatch' };
+      }
+      if (session.status !== 'running' && session.status !== 'idle') {
+        return { ok: false, status: 409, code: 'status_not_interruptible', message: `Interrupt ACK rejected in status ${session.status}` };
+      }
     }
   }
 
@@ -484,6 +509,9 @@ export function applyFenceBAckInTx(
   if (!fb.ok) return fb;
 
   const wakeTargets: string[] = [];
+  if (ctx.cmd.kind === 'start') {
+    ephemeralInjectedTokens.delete(ctx.commandId);
+  }
   if (ctx.outcome === 'outcome_unknown') {
     store
       .prepareStatement(
@@ -537,6 +565,12 @@ export function applyFenceBAckInTx(
     } else {
       const cleanPayload = { ...ctx.cmd.payload };
       if ('injected_relay_grant_token' in cleanPayload) cleanPayload.injected_relay_grant_token = null;
+      const injectedGrantId = typeof ctx.cmd.payload.injected_grant_id === 'string' ? ctx.cmd.payload.injected_grant_id : null;
+      if (injectedGrantId) {
+        store
+          .prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
+          .run(ctx.nowIso, injectedGrantId);
+      }
       store
         .prepareStatement(
           "UPDATE relay_v2_commands SET payload_json = ?, status = 'rejected', error_code = ?, native_receipt_json = ?, updated_at = ? WHERE command_id = ?",
@@ -548,6 +582,9 @@ export function applyFenceBAckInTx(
           ctx.nowIso,
           ctx.commandId,
         );
+      store
+        .prepareStatement("UPDATE relay_v2_sessions SET status = 'failed', updated_at = ? WHERE session_id = ? AND status = 'starting'")
+        .run(ctx.nowIso, ctx.sessionId);
     }
     return { ok: true, sessionStatus: store.getSession(ctx.sessionId)!.status, wakeTargets };
   }
@@ -737,7 +774,7 @@ export function applyFenceCAckInTx(
         .run(ctx.outcome, ctx.errorCode ?? 'stage_rejected', ctx.nowIso, ctx.commandId);
       const nextMeta = { ...fc.session.workspace_meta, quiesced_after_rollback: true };
       store
-        .prepareStatement("UPDATE relay_v2_sessions SET status = 'idle', lease_expires_at = ?, workspace_meta_json = ?, updated_at = ? WHERE session_id = ?")
+        .prepareStatement("UPDATE relay_v2_sessions SET status = 'idle', lease_expires_at = ?, workspace_meta_json = ?, updated_at = ? WHERE session_id = ? AND status = 'handing_off'")
         .run(graceLeaseIso, JSON.stringify(nextMeta), ctx.nowIso, ctx.sessionId);
       const abortIdem = `handoff_abort:stage_fail:${fc.handoff.handoff_id}`;
       store
@@ -835,7 +872,7 @@ export function applyFenceCAckInTx(
         .prepareStatement('UPDATE relay_v2_commands SET status = ?, error_code = ?, updated_at = ? WHERE command_id = ?')
         .run(ctx.outcome, ctx.errorCode ?? 'activate_failed', ctx.nowIso, ctx.commandId);
       store
-        .prepareStatement("UPDATE relay_v2_sessions SET status = 'reconciling', updated_at = ? WHERE session_id = ?")
+        .prepareStatement("UPDATE relay_v2_sessions SET status = 'reconciling', updated_at = ? WHERE session_id = ? AND status = 'handing_off'")
         .run(ctx.nowIso, ctx.sessionId);
       return { ok: true, sessionStatus: 'reconciling', handoffPhase: 'failed_uncertain', wakeTargets };
     }
@@ -856,8 +893,13 @@ export function applyFenceCAckInTx(
         fc.handoff.handoff_id,
       );
     store
-      .prepareStatement('UPDATE relay_v2_sessions SET status = ?, native_session_id = ?, lease_expires_at = ?, updated_at = ? WHERE session_id = ?')
+      .prepareStatement("UPDATE relay_v2_sessions SET status = ?, native_session_id = ?, lease_expires_at = ?, updated_at = ? WHERE session_id = ? AND status IN ('handing_off', 'reconciling')")
       .run(nextStatus, ctx.nativeSessionId, graceLeaseIso, ctx.nowIso, ctx.sessionId);
+    if (fc.lateReceiptClose) {
+      store
+        .prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'late_activation_receipt_closed', updated_at = ? WHERE session_id = ? AND kind = 'reconcile' AND status IN ('queued', 'leased')")
+        .run(ctx.nowIso, ctx.sessionId);
+    }
     store
       .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', native_receipt_json = ?, result_json = ?, updated_at = ? WHERE command_id = ?")
       .run(
@@ -956,7 +998,8 @@ export function applyFenceDAckInTx(
 
       const stopConfirmed = ctx.body.stop_confirmed !== false;
       if (stopConfirmed) {
-        confirmSessionCancelled(store, ctx.sessionId, {
+        const wasAlreadyCancelled = fd.session.status === 'cancelled';
+        const updatedSess = confirmSessionCancelled(store, ctx.sessionId, {
           reason: typeof ctx.cmd.payload.reason === 'string' ? ctx.cmd.payload.reason : undefined,
           commandId: ctx.commandId,
           now: new Date(ctx.nowMs),
@@ -966,23 +1009,26 @@ export function applyFenceDAckInTx(
             .prepareStatement('UPDATE relay_v2_commands SET native_receipt_json = ?, updated_at = ? WHERE command_id = ?')
             .run(JSON.stringify(ctx.cleanReceipt), ctx.nowIso, ctx.commandId);
         }
-        const seqRow = store.prepareStatement('SELECT last_seq FROM relay_v2_sessions WHERE session_id = ?').get(ctx.sessionId) as { last_seq: number };
-        const nextSeq = seqRow.last_seq + 1;
-        const evId = `stop_confirmed_${ctx.commandId}`;
-        const evPayload = JSON.stringify({ status: 'cancelled', reason: ctx.cmd.payload.reason ?? 'stopped' });
-        const evSha = sha256Hex(evPayload);
-        store
-          .prepareStatement(
-            "INSERT OR IGNORE INTO relay_v2_session_events (session_id, seq, event_id, payload_sha256, lease_epoch, ts, kind, turn_id, item_id, redacted, payload_json, bytes) VALUES (?, ?, ?, ?, ?, ?, 'session.state', NULL, NULL, 0, ?, ?)",
-          )
-          .run(ctx.sessionId, nextSeq, evId, evSha, fd.session.lease_epoch, ctx.nowIso, evPayload, Buffer.byteLength(evPayload, 'utf8'));
-        store
-          .prepareStatement('INSERT OR IGNORE INTO relay_v2_event_dedupe (session_id, event_id, seq, payload_sha256, expires_at) VALUES (?, ?, ?, ?, ?)')
-          .run(ctx.sessionId, evId, nextSeq, evSha, new Date(ctx.nowMs + 86_400_000).toISOString());
-        store
-          .prepareStatement('UPDATE relay_v2_sessions SET last_seq = ?, updated_at = ? WHERE session_id = ?')
-          .run(nextSeq, ctx.nowIso, ctx.sessionId);
-        return { ok: true, sessionStatus: 'cancelled', wakeTargets };
+        const finalStatus = updatedSess?.status ?? fd.session.status;
+        if (!wasAlreadyCancelled && finalStatus === 'cancelled') {
+          const seqRow = store.prepareStatement('SELECT last_seq FROM relay_v2_sessions WHERE session_id = ?').get(ctx.sessionId) as { last_seq: number };
+          const nextSeq = seqRow.last_seq + 1;
+          const evId = `stop_confirmed_${ctx.commandId}`;
+          const evPayload = JSON.stringify({ status: 'cancelled', reason: ctx.cmd.payload.reason ?? 'stopped' });
+          const evSha = sha256Hex(evPayload);
+          store
+            .prepareStatement(
+              "INSERT OR IGNORE INTO relay_v2_session_events (session_id, seq, event_id, payload_sha256, lease_epoch, ts, kind, turn_id, item_id, redacted, payload_json, bytes) VALUES (?, ?, ?, ?, ?, ?, 'session.state', NULL, NULL, 0, ?, ?)",
+            )
+            .run(ctx.sessionId, nextSeq, evId, evSha, fd.session.lease_epoch, ctx.nowIso, evPayload, Buffer.byteLength(evPayload, 'utf8'));
+          store
+            .prepareStatement('INSERT OR IGNORE INTO relay_v2_event_dedupe (session_id, event_id, seq, payload_sha256, expires_at) VALUES (?, ?, ?, ?, ?)')
+            .run(ctx.sessionId, evId, nextSeq, evSha, new Date(ctx.nowMs + 86_400_000).toISOString());
+          store
+            .prepareStatement('UPDATE relay_v2_sessions SET last_seq = ?, updated_at = ? WHERE session_id = ?')
+            .run(nextSeq, ctx.nowIso, ctx.sessionId);
+        }
+        return { ok: true, sessionStatus: finalStatus, wakeTargets };
       }
     }
 
@@ -1004,23 +1050,33 @@ export function applyFenceDAckInTx(
     return { ok: true, sessionStatus: fd.session.status, wakeTargets };
   }
 
+  const confirmedCmdId =
+    typeof rec?.confirmed_command_id === 'string' && rec.confirmed_command_id.trim()
+      ? rec.confirmed_command_id.trim()
+      : null;
   let nextStatus: RelayV2SessionStatus = 'reconciling';
   if (recOutcome === 'native_running') {
     nextStatus = 'running';
-    store
-      .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', updated_at = ? WHERE session_id = ? AND status = 'outcome_unknown'")
-      .run(ctx.nowIso, ctx.sessionId);
+    if (confirmedCmdId) {
+      store
+        .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'outcome_unknown'")
+        .run(ctx.nowIso, ctx.sessionId, confirmedCmdId);
+    }
   } else if (recOutcome === 'native_idle_applied') {
     nextStatus = 'idle';
-    store
-      .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', updated_at = ? WHERE session_id = ? AND status = 'outcome_unknown'")
-      .run(ctx.nowIso, ctx.sessionId);
+    if (confirmedCmdId) {
+      store
+        .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'outcome_unknown'")
+        .run(ctx.nowIso, ctx.sessionId, confirmedCmdId);
+    }
     wakeTargets.push(ctx.targetId);
   } else if (recOutcome === 'native_idle_not_applied') {
     nextStatus = 'idle';
-    store
-      .prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'not_applied_after_reconcile', updated_at = ? WHERE session_id = ? AND status = 'outcome_unknown'")
-      .run(ctx.nowIso, ctx.sessionId);
+    if (confirmedCmdId) {
+      store
+        .prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'not_applied_after_reconcile', updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'outcome_unknown'")
+        .run(ctx.nowIso, ctx.sessionId, confirmedCmdId);
+    }
     wakeTargets.push(ctx.targetId);
   } else if (recOutcome === 'native_not_found') {
     nextStatus = fd.session.stop_requested_at ? 'cancelled' : 'failed';
