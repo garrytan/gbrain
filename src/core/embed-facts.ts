@@ -52,7 +52,9 @@ interface PendingFact {
 }
 
 const eligible = `f.source_id = $1 AND ${eligibleFactEmbedding} AND ${staleFactEmbedding}`;
-const eligibleScan = `f.source_id = $1 AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding} AND ${notWithdrawnEmbeddingFactSql('fp')}`;
+const eligibleCandidate = `f.source_id = $1 AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}`;
+const eligibleScan = `${eligibleCandidate} AND ${notWithdrawnEmbeddingFactSql('fp', { sourceIdExpr: '$1' })}`;
+const notWithdrawnBatch = notWithdrawnEmbeddingFactSql('fp', { sourceIdExpr: '$1', keyMatch: 'equal' });
 
 /** #7211: the stderr line a fact run prints when it skipped facts over the embedding input limit. */
 export function refusedFactsLine(result: Pick<EmbedFactsResult, 'refused_oversized' | 'refused_samples' | 'refused_fix'>): string | null {
@@ -152,13 +154,19 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
   while (result.attempted < maxFacts) {
     if (budgetStop()) { result.stopped = 'time_budget'; break; }
     if (signal.aborted) { result.stopped = 'aborted'; result.failures++; break; }
-    const batch = await engine.executeRaw<PendingFact>(
-      `SELECT f.id::text, f.fact, f.xmin::text AS version FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
-       WHERE ${eligibleScan} AND f.id > $5::bigint AND f.id <= $6::bigint
-       ORDER BY f.id LIMIT $7`, [...params, afterId, initial.lastId, Math.min(batchSize, maxFacts - result.attempted)]);
-    if (!batch.length) break;
-    const lastId = batch[batch.length - 1].id;
-    const fitting = batch.filter(row => estimateTokens(row.fact) <= maxTokens);
+    const candidates = await engine.executeRaw<PendingFact & { not_withdrawn: boolean }>(
+      `WITH candidate AS MATERIALIZED (
+         SELECT f.id, f.source_id, f.fact, f.entity_slug, f.source_markdown_slug, f.visibility, f.xmin::text AS version
+           FROM facts f
+          WHERE ${eligibleCandidate} AND f.id > $5::bigint AND f.id <= $6::bigint
+          ORDER BY f.id LIMIT $7
+       )
+       SELECT f.id::text, f.fact, f.version, (${notWithdrawnBatch}) AS not_withdrawn
+         FROM candidate f ${factFingerprintsLateralSql('f', 'fp')}
+        ORDER BY f.id`, [...params, afterId, initial.lastId, Math.min(batchSize, maxFacts - result.attempted)]);
+    if (!candidates.length) break;
+    const lastId = candidates[candidates.length - 1].id;
+    const fitting = candidates.filter(row => row.not_withdrawn && estimateTokens(row.fact) <= maxTokens);
     if (!fitting.length) { afterId = lastId; continue; }
     result.attempted += fitting.length;
     try {

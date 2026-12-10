@@ -31,6 +31,13 @@ export interface FactWithdrawalMatchOpts {
   fpV1Expr?: string;
   matchVisibility?: boolean;
   /**
+   * Optional constant source_id SQL expression (e.g. '$1') when the outer query
+   * already pins `f.source_id = $1`. Emits `w.source_id = <sourceIdExpr>` so
+   * Postgres narrows fact_withdrawals to that single source via its PK prefix
+   * without making source_id a join key against `f`.
+   */
+  sourceIdExpr?: string;
+  /**
    * 'distinct' (default for notWithdrawnFactSql): compares source_id/visibility
    * with IS NOT DISTINCT FROM so w.fact_hash is the sole hash-/merge-joinable
    * equality in multi-row anti-joins.
@@ -47,9 +54,10 @@ function withdrawalExistsPair(opts: FactWithdrawalMatchOpts, defaultKeyMatch: 'd
   const op = (opts.keyMatch ?? defaultKeyMatch) === 'distinct' ? 'IS NOT DISTINCT FROM' : '=';
   const fp = opts.fpExpr ?? `gbrain_fact_fingerprint(${f}.fact)`;
   const fpV1 = opts.fpV1Expr ?? `gbrain_fact_fingerprint_v1(${f}.fact)`;
+  const sourceCond = opts.sourceIdExpr ? `${w}.source_id = ${opts.sourceIdExpr}` : `${w}.source_id ${op} ${f}.source_id`;
   const vis = opts.matchVisibility === false ? '' : ` AND ${w}.visibility ${op} ${f}.visibility`;
   const one = (hashExpr: string) =>
-    `EXISTS (SELECT 1 FROM fact_withdrawals ${w} WHERE ${w}.source_id ${op} ${f}.source_id${vis} AND ${opts.subjectSql} AND ${w}.fact_hash = ${hashExpr})`;
+    `EXISTS (SELECT 1 FROM fact_withdrawals ${w} WHERE ${sourceCond}${vis} AND ${opts.subjectSql} AND ${w}.fact_hash = ${hashExpr})`;
   return [one(fp), one(fpV1)];
 }
 

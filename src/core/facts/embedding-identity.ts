@@ -19,12 +19,16 @@ export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_
 // fact_withdrawals tables; point UPDATEs and correlated SubPlans omit fpAlias
 // and keep '=' so fact_withdrawals_pkey keeps its (source_id, visibility)
 // index prefix.
-export function notWithdrawnEmbeddingFactSql(fpAlias?: string): string {
+export function notWithdrawnEmbeddingFactSql(
+  fpAlias?: string,
+  opts: { sourceIdExpr?: string; keyMatch?: 'distinct' | 'equal' } = {},
+): string {
   return notWithdrawnFactSql({
     subjectSql: WITHDRAWAL_SUBJECT_PREDICATE,
+    ...(opts.sourceIdExpr ? { sourceIdExpr: opts.sourceIdExpr } : {}),
     ...(fpAlias
-      ? { fpExpr: `${fpAlias}.fp`, fpV1Expr: `${fpAlias}.fp_v1`, keyMatch: 'distinct' as const }
-      : { keyMatch: 'equal' as const }),
+      ? { fpExpr: `${fpAlias}.fp`, fpV1Expr: `${fpAlias}.fp_v1`, keyMatch: opts.keyMatch ?? 'distinct' }
+      : { keyMatch: opts.keyMatch ?? 'equal' }),
   });
 }
 

@@ -13,7 +13,7 @@
  */
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import { withdrawalCoversFactSql } from '../access/member-facts.ts';
-import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
+import { isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { EMPTY_RESULT_MODE, RECALL_TELEMETRY_MODE, RERANK_GATE_TELEMETRY_MODE } from '../search/telemetry.ts';
@@ -91,11 +91,12 @@ async function linksRow(r: Reader): Promise<Measure> {
 }
 
 async function factsRow(r: Reader): Promise<Measure> {
-  const withdrawn = isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' });
+  const withdrawnCheck = isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' });
+  const withdrawn = 'CASE WHEN EXISTS (SELECT 1 FROM fact_withdrawals LIMIT 1) THEN EXISTS (SELECT 1 FROM (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp WHERE ' + withdrawnCheck + ') ELSE false END';
   const [row] = await r.ctx.engine.executeRaw<{ active: number | string; superseded: number | string; withdrawn: number | string }>(
     'SELECT count(*) FILTER (WHERE NOT wd AND live AND superseded_by IS NULL AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))::int AS active,'
     + ' count(*) FILTER (WHERE NOT wd AND superseded_by IS NOT NULL)::int AS superseded, count(*) FILTER (WHERE wd)::int AS withdrawn'
-    + ' FROM (SELECT f.superseded_by, f.expired_at, f.valid_until, ' + withdrawn + ' AS wd, ' + deletedPageProjectionHiddenSql('facts', 'f') + ' AS live FROM facts f ' + factFingerprintsLateralSql('f', 'fp') + ' WHERE NOT ' + outcomeMarkerSql('f') + ' AND ' + rederiveHiddenSql('facts', 'f') + ') x');
+    + ' FROM (SELECT f.superseded_by, f.expired_at, f.valid_until, ' + withdrawn + ' AS wd, ' + deletedPageProjectionHiddenSql('facts', 'f') + ' AS live FROM facts f WHERE NOT ' + outcomeMarkerSql('f') + ' AND ' + rederiveHiddenSql('facts', 'f') + ') x');
   return measured({ active: n(row?.active), superseded: n(row?.superseded), withdrawn: n(row?.withdrawn) });
 }
 

@@ -267,17 +267,23 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
         sql: `SELECT count(*)::text AS count, COALESCE(max(f.id),0)::text AS last_id
                 FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
                WHERE f.source_id = $1 AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
-                 AND ${notWithdrawnEmbeddingFactSql('fp')}`,
+                 AND ${notWithdrawnEmbeddingFactSql('fp', { sourceIdExpr: '$1' })}`,
         params,
         lateral: true,
       },
       {
         name: 'embed repair batch',
-        sql: `SELECT f.id::text, f.fact, f.xmin::text AS version
-                FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
-               WHERE f.source_id = $1 AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
-                 AND ${notWithdrawnEmbeddingFactSql('fp')} AND f.id > $5::bigint AND f.id <= $6::bigint
-               ORDER BY f.id LIMIT $7`,
+        sql: `WITH candidate AS MATERIALIZED (
+                SELECT f.id, f.source_id, f.fact, f.entity_slug, f.source_markdown_slug, f.visibility, f.xmin::text AS version
+                  FROM facts f
+                 WHERE f.source_id = $1 AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
+                   AND f.id > $5::bigint AND f.id <= $6::bigint
+                 ORDER BY f.id LIMIT $7
+              )
+              SELECT f.id::text, f.fact, f.version,
+                     (${notWithdrawnEmbeddingFactSql('fp', { sourceIdExpr: '$1', keyMatch: 'equal' })}) AS not_withdrawn
+                FROM candidate f ${factFingerprintsLateralSql('f', 'fp')}
+               ORDER BY f.id`,
         params: [...params, '0', '999999999', 50],
         lateral: true,
       },
@@ -307,16 +313,13 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
         lateral: true,
       },
       {
-        name: 'ended facts WHERE',
-        sql: `SELECT f.id FROM facts f WHERE f.source_id = $1 AND ${ENDED_FACT_SQL}`,
-        params: [SOURCE_A],
-        lateral: false,
-      },
-      {
         name: 'value card factsRow',
         sql: `SELECT count(*) FILTER (WHERE NOT wd)::int AS active, count(*) FILTER (WHERE wd)::int AS withdrawn
-                FROM (SELECT ${isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })} AS wd
-                        FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
+                FROM (SELECT CASE WHEN EXISTS (SELECT 1 FROM fact_withdrawals LIMIT 1)
+                                  THEN EXISTS (SELECT 1 FROM (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp
+                                                WHERE ${isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })})
+                                  ELSE false END AS wd
+                        FROM facts f
                        WHERE f.source_id = $1) x`,
         params: [SOURCE_A],
         lateral: true,
@@ -427,6 +430,95 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
       expect(r['Actual Loops']!).toBeLessThanOrEqual(1);
     }
     await engine.executeRaw('DELETE FROM facts WHERE source_id = $1', [expiredSource]);
+  });
+
+  test('bounded embed batch LIMIT 5 fingerprints at most 5 candidates and pins source_id on fact_withdrawals', async () => {
+    await seedWithdrawals('stale_one_row');
+    const params = [SOURCE_A, [...AUDIT_ROW_SOURCES], MODEL, dims, '0', '999999999', 5];
+    const plan = await engine.transaction(async tx => {
+      await tx.executeRaw('SET LOCAL enable_seqscan = off');
+      const rows = await tx.executeRaw<{ 'QUERY PLAN': unknown }>(
+        `EXPLAIN (ANALYZE, FORMAT JSON)
+          WITH candidate AS MATERIALIZED (
+            SELECT f.id, f.source_id, f.fact, f.entity_slug, f.source_markdown_slug, f.visibility, f.xmin::text AS version
+              FROM facts f
+             WHERE f.source_id = $1 AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
+               AND f.id > $5::bigint AND f.id <= $6::bigint
+             ORDER BY f.id LIMIT $7
+          )
+          SELECT f.id::text, f.fact, f.version,
+                 (${notWithdrawnEmbeddingFactSql('fp', { sourceIdExpr: '$1', keyMatch: 'equal' })}) AS not_withdrawn
+            FROM candidate f ${factFingerprintsLateralSql('f', 'fp')}
+           ORDER BY f.id`,
+        params,
+      );
+      return parseExplainJson(rows);
+    });
+    expect(hasUnbarricadedFingerprintInFilter(plan)).toBe(false);
+    const resultNodes = collectNodes(plan).filter(n => n['Node Type'] === 'Result');
+    expect(resultNodes.length).toBe(1);
+    expect(resultNodes[0]!['Actual Loops']!).toBeLessThanOrEqual(5);
+    const withdrawalScans = collectNodes(plan).filter(n =>
+      (n['Node Type'] === 'Index Scan' || n['Node Type'] === 'Index Only Scan') && n['Relation Name'] === 'fact_withdrawals',
+    );
+    expect(withdrawalScans.length).toBe(2);
+    for (const scan of withdrawalScans) {
+      const cond = String(scan['Index Cond'] ?? '');
+      expect(cond).toContain('source_id');
+      expect(cond).toContain('visibility');
+      expect(cond).toContain('fact_hash');
+    }
+  });
+
+  test('entity-views OR (ENDED_FACT_SQL) keeps (source_id, visibility, fact_hash) in fact_withdrawals_pkey Index Cond', async () => {
+    await engine.executeRaw('ANALYZE fact_withdrawals');
+    const plan = await engine.transaction(async tx => {
+      await tx.executeRaw('SET LOCAL enable_seqscan = off');
+      const rows = await tx.executeRaw<{ 'QUERY PLAN': unknown }>(
+        `EXPLAIN (FORMAT JSON)
+          SELECT f.id FROM facts f
+           WHERE f.source_id = $1 AND f.entity_slug = $2
+             AND (f.expired_at IS NULL OR (${ENDED_FACT_SQL}))`,
+        [SOURCE_A, 'people/alice-example-1'],
+      );
+      return parseExplainJson(rows);
+    });
+    const withdrawalScans = collectNodes(plan).filter(n =>
+      (n['Node Type'] === 'Index Scan' || n['Node Type'] === 'Index Only Scan') && n['Relation Name'] === 'fact_withdrawals',
+    );
+    expect(withdrawalScans.length).toBe(2);
+    for (const scan of withdrawalScans) {
+      const cond = String(scan['Index Cond'] ?? '');
+      expect(cond).toContain('source_id');
+      expect(cond).toContain('visibility');
+      expect(cond).toContain('fact_hash');
+    }
+  });
+
+  test('value card factsRow skips fingerprinting completely when fact_withdrawals is empty', async () => {
+    await engine.executeRaw('DELETE FROM fact_withdrawals');
+    try {
+      const plan = await engine.transaction(async tx => {
+        const rows = await tx.executeRaw<{ 'QUERY PLAN': unknown }>(
+          `EXPLAIN (ANALYZE, FORMAT JSON)
+            SELECT count(*) FILTER (WHERE NOT wd)::int AS active, count(*) FILTER (WHERE wd)::int AS withdrawn
+              FROM (SELECT CASE WHEN EXISTS (SELECT 1 FROM fact_withdrawals LIMIT 1)
+                                THEN EXISTS (SELECT 1 FROM (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp
+                                              WHERE ${isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })})
+                                ELSE false END AS wd
+                      FROM facts f
+                     WHERE f.source_id = $1) x`,
+          [SOURCE_A],
+        );
+        return parseExplainJson(rows);
+      });
+      const resultNodes = collectNodes(plan).filter(n => n['Node Type'] === 'Result');
+      for (const r of resultNodes) {
+        expect(r['Actual Loops']!).toBe(0);
+      }
+    } finally {
+      await seedWithdrawals('unanalyzed');
+    }
   });
 
   test('EXPLAIN ANALYZE proves LATERAL fingerprint barrier evaluates at most once per eligible fact under stale 1-row stats', async () => {
