@@ -18,7 +18,9 @@ import { rowToMinionJob, rowToInboxMessage, rowToAttachment, jobOwnedSql, jobOwn
 import { WATCHDOG_SUSPECT_MARK, markedJobSql, releaseWatchdogClaim, requeueCoRunnerStalls, unmarkedJobSql } from './watchdog-attribution.ts';
 export { WATCHDOG_SUSPECT_MARK } from './watchdog-attribution.ts';
 import { decideCoalesce } from './idempotency-coalesce.ts';
-import type { CoalesceAuditEvent } from '../engine-sql/jobs.ts';
+import type { AdmitJobPolicy, AdmitJobSpec, CoalesceAuditEvent } from '../engine-sql/jobs.ts';
+import * as jobsAdmission from '../engine-sql/jobs.ts';
+import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { withSubmitterLabel } from './job-insight.ts';
 import { adoptSpendAuthorization, legacyDefaultClaimSetSql, legacyDefaultClaimParams, type SpendAuthorization } from './spend-authorization.ts';
 import { validateAttachment } from './attachments.ts';
@@ -330,7 +332,7 @@ export class MinionQueue {
     const hasMaxStalled = opts?.max_stalled !== undefined && opts.max_stalled !== null;
     const d = data as Record<string, unknown> | undefined;
     const queueName = opts?.queue ?? 'default';
-    const admitted = await this.engine.admitJob({
+    const spec: AdmitJobSpec = {
       insert: {
         name: jobName,
         queue: queueName,
@@ -377,7 +379,8 @@ export class MinionQueue {
         }
         : null,
       maxSpawnDepth,
-    }, {
+    };
+    const admitPolicy: AdmitJobPolicy = {
       ...(delegatedClientId ? {
         // Client lock spans grant validation, capacity check and insertion.
         lock: (tx: BrainEngine) => lockDelegatedSubmission(tx, delegatedClientId, jobName, data),
@@ -385,6 +388,18 @@ export class MinionQueue {
       } : {}),
       decide: (tx, row) => decideCoalesce(tx, row, authority),
       parentAuthorityKind: raw => parseSubmissionAuthority(raw)?.kind ?? null,
+    };
+    // The admission statements run inside the queue's own engine transaction (master opened it here), so they
+    // run on the transaction handle the caller's engine yields — a wrapped engine or transaction still sees
+    // them. An engine without raw SQL (the Rust store) refuses the first statement before anything reads or
+    // writes, and its native `admitJob` member then serves the same admission inside this transaction.
+    const admitted = await this.engine.transaction(async tx => {
+      try {
+        return await jobsAdmission.admitJob(tx, spec, admitPolicy);
+      } catch (error) {
+        if (!isEngineCapabilityRefusal(error)) throw error;
+        return await tx.admitJob(spec, admitPolicy);
+      }
     });
     const result = rowToMinionJob(admitted.row);
     if (admitted.coalesced) result.coalesced = true;

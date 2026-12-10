@@ -107,6 +107,12 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
     const types = [...new Set((await Promise.all(sources.map(async s => linkableTypesFor(await loadSourcePack(engine, s), policy)))).flat())];
     return engine.findPagesByTitles(norms, sources, types, { excludePrivate: scope.excludePrivate }).catch(() => []);
   })();
+  // The title read's rejection must never go unhandled: when another leg of the
+  // Promise.all below throws before the array is built (a caller without a
+  // member engine method), titleRead would be the only rejected promise nobody
+  // awaits. The no-op catch only marks it handled; Promise.all still propagates
+  // its real failures (a policy or pack failure still throws).
+  titleRead.catch(() => {});
   const [aliasHits, titleRows, caseRows] = await Promise.all([
     engine.resolveAliases(norms, scope).catch(() => new Map<string, Array<{ slug: string; source_id: string }>>()),
     titleRead,

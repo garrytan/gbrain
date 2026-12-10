@@ -1,6 +1,10 @@
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope } from '../types.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
+import {
+  readProjectionReadiness as readProjectionReadinessStatement,
+  readProjectionReadinessGeneration as readProjectionReadinessGenerationStatement,
+} from '../engine-sql/retrieval-coverage.ts';
 
 export interface ProjectionReadinessScope extends PageReadScope {
   pageKind?: string;
@@ -15,7 +19,19 @@ export interface ProjectionReadinessScope extends PageReadScope {
 /** The engine's readiness read: what the probe turns into a status. */
 export interface ProjectionReadinessRow { pending: boolean; by_design: boolean }
 
-type ReadinessEngine = Pick<BrainEngine, 'readProjectionReadinessGeneration' | 'readProjectionReadiness'>;
+type ReadinessEngine = Pick<BrainEngine, 'readProjectionReadinessGeneration' | 'readProjectionReadiness'>
+  & Partial<Pick<BrainEngine, 'executeRaw'>>;
+
+/**
+ * The readiness read through the engine that serves it: the typed member when the engine implements it, else the
+ * same statement the member renders, run through `executeRaw` exactly as this read always ran on master (an engine
+ * built before the member, or a partial engine in a test, answers it there). The same holds for the generation read.
+ */
+function readinessRead(engine: ReadinessEngine, scope: ProjectionReadinessScope): Promise<ProjectionReadinessRow> {
+  if (typeof engine.readProjectionReadiness === 'function') return engine.readProjectionReadiness(scope);
+  if (typeof engine.executeRaw !== 'function') return Promise.reject(new TypeError('no readiness member and no executeRaw'));
+  return readProjectionReadinessStatement((sql, params, opts) => engine.executeRaw!(sql, params, opts), scope);
+}
 
 export interface ProjectionReadiness {
   status: 'ready' | 'projection_pending' | 'by_design' | 'unknown';
@@ -43,7 +59,18 @@ function scopeKey(scope: ProjectionReadinessScope): string {
  */
 export async function probeProjectionReadiness(engine: ReadinessEngine, scope: ProjectionReadinessScope = {}): Promise<ProjectionReadiness> {
   if (process.env[PROJECTION_READINESS_CACHE_ENV] === '0') return probeUncached(engine, scope);
-  const generation = await engine.readProjectionReadinessGeneration();
+  // Fail-soft, as the generation read always was: a missing member or a failed read
+  // falls back to an uncached probe (the typed member replaces the raw statement).
+  let generation: string | null;
+  try {
+    generation = typeof engine.readProjectionReadinessGeneration === 'function'
+      ? await engine.readProjectionReadinessGeneration()
+      : typeof engine.executeRaw === 'function'
+        ? await readProjectionReadinessGenerationStatement((sql, params, opts) => engine.executeRaw!(sql, params, opts))
+        : null;
+  } catch {
+    generation = null;
+  }
   if (generation === null) return probeUncached(engine, scope);
   const key = scopeKey(scope);
   let entries = readinessCache.get(engine);
@@ -60,7 +87,7 @@ export async function probeProjectionReadiness(engine: ReadinessEngine, scope: P
 async function probeUncached(engine: ReadinessEngine, scope: ProjectionReadinessScope): Promise<ProjectionReadiness> {
   let row: ProjectionReadinessRow;
   try {
-    row = await engine.readProjectionReadiness(scope);
+    row = await readinessRead(engine, scope);
     if (typeof row?.pending !== 'boolean') throw new Error('Invalid readiness result');
   } catch (err) {
     if (isEngineCapabilityRefusal(err)) throw err;

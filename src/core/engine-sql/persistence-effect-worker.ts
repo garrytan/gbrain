@@ -1,4 +1,4 @@
-import type { LegacyUnscopedRead } from './brands.ts';
+import type { RawQuery } from './executor.ts';
 
 /** The engine an effect worker statement runs on: its own `executeRaw` (or the direct lane's). */
 export interface EffectExec { executeRaw<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]> }
@@ -129,7 +129,9 @@ export async function parkEffectRow(exec: EffectExec, claim: EffectClaimRef & { 
   await exec.executeRaw(PARK_EFFECT_SQL, [claim.id, claim.token, claim.dataJson]);
 }
 
-/** The withdrawal mirrors that gate these requests: each one not committed, or committed with its publications. */
-export async function readMirrorGateRows(exec: LegacyUnscopedRead, requestIds: readonly string[]): Promise<MirrorGateRow[]> {
+/** The withdrawal mirrors that gate these requests: each one not committed, or committed with its publications.
+ * Through the caller's engine `executeRaw` (the raw path `mirrorGates` ran on master: instance wrappers, request
+ * abort and retry stay with the engine), so a caller-wrapped transaction or executor still sees the statement. */
+export async function readMirrorGateRows(exec: RawQuery, requestIds: readonly string[]): Promise<MirrorGateRow[]> {
   return exec.executeRaw<MirrorGateRow>(MIRROR_GATE_ROWS_SQL, [[...requestIds]]);
 }
