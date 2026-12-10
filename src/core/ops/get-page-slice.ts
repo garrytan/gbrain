@@ -25,6 +25,7 @@
  * is scanned line by line, so a segmented page is never held whole: memory is
  * the returned text plus one segment and at most context paragraphs.
  */
+import { stepCodeFence } from '../fence-scan.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { opError } from './contract.ts';
 import { invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
@@ -300,16 +301,16 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
   };
   let para: Paragraph | null = null;
   let paraIsRow = false;
-  let inFence = false;
+  let openFence: string | null = null;
   for await (const l of documentLines(stream)) {
-    if (!l.continued && /^\s*(```|~~~)/.test(l.text)) inFence = !inFence;
+    if (!l.continued) openFence = stepCodeFence(l.text, openFence).open;
     if (!l.continued && !l.text.trim()) {
       if (para) close(para);
       para = null;
       continue;
     }
     // A table has no blank lines, so each row is its own record instead of one paragraph (#9104).
-    const row = !l.continued && !inFence && l.text.trimStart().startsWith('|');
+    const row = !l.continued && openFence === null && l.text.trimStart().startsWith('|');
     if (para && !l.continued && (row || paraIsRow)) {
       close(para);
       para = null;
