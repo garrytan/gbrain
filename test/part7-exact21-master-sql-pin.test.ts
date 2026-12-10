@@ -94,17 +94,14 @@ test('heldEntityPageDeleted and heldTargetPageLive retain their master statement
   const live = recorder([[1]]);
   await factsPurge.heldTargetPageLive(live.raw, 'src', 'notes/a');
   expect(live.calls).toEqual([{ text: 'SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', params: ['src', 'notes/a'] }]);
-});
 
 test('heldMoveDue retains its master rendered EXISTS and bind vector', async () => {
-  const { raw, calls } = recorder();
   await factsPurge.heldMoveDue(raw, 'src');
   expect(calls).toEqual([{ text: `SELECT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1
       AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = $1 AND (hp.slug = 'memory/unattributed' OR hp.slug LIKE '%/memory/unattributed'))
       AND f.row_num IS NOT NULL AND f.dimension IS NULL AND f.entity_slug IS NOT NULL AND NOT (f.entity_slug = 'memory/unattributed' OR f.entity_slug LIKE '%/memory/unattributed')
       AND (NOT COALESCE(gbrain_access_folder_rules(f.source_id, f.entity_slug), '{}') <@ COALESCE(gbrain_access_folder_rules(f.source_id, f.source_markdown_slug), '{}')
         OR (gbrain_access_pending_covers(f.source_id, f.entity_slug) AND NOT gbrain_access_pending_covers(f.source_id, f.source_markdown_slug)))) AS due`, params: ['src'] }]);
-});
 
 test('lockSourceShared and lockAgentWritebackSetting retain their master lock statements and bind vectors', async () => {
   const shared = recorder();
@@ -113,4 +110,49 @@ test('lockSourceShared and lockAgentWritebackSetting retain their master lock st
   const advisory = recorder();
   await factsTrust.lockAgentWritebackSetting(advisory.raw, 'memory.agent_writeback');
   expect(advisory.calls).toEqual([{ text: 'SELECT pg_advisory_xact_lock(hashtext($1))', params: ['memory.agent_writeback'] }]);
+//
+// The 7.2+7.3 members (handoff EMBER-p7r3-split-lean): facts-trust's supersede link, facts-purge's
+// withdrawal expiry and Git-effect redaction, repair-applies' apply pair and version-reasons' replace.
+import * as factsTrust from '../src/core/engine-sql/facts-trust.ts';
+import * as repairApplies from '../src/core/engine-sql/repair-applies.ts';
+import * as versionReasons from '../src/core/engine-sql/version-reasons.ts';
+
+test('linkSupersededFact retains its master statement and bind vector (the new id takes $1)', async () => {
+  const { raw, calls } = recorder([[]]);
+  await factsTrust.linkSupersededFact(raw, 5, 7);
+  expect(calls).toEqual([{ text: 'UPDATE facts SET superseded_by = $1 WHERE id = $2', params: [7, 5] }]);
+
+test('expireFactsByWithdrawal retains its master statement, splices and bind vector', async () => {
+  const { raw, calls } = recorder([[{ id: 3 }]]);
+  const expired = await factsPurge.expireFactsByWithdrawal(raw, 'src', 'world', 'claim text', 'people/alice');
+  expect(expired).toEqual([{ id: 3 }]);
+  expect(calls).toEqual([{ text: `UPDATE facts SET expired_at=now(),valid_until=LEAST(COALESCE(valid_until,now()),now()) FROM (SELECT $1::text AS subject) q
+    WHERE facts.source_id=$2 AND facts.visibility=$3 AND gbrain_fact_fingerprint(facts.fact)=gbrain_fact_fingerprint($4)
+      AND (q.subject='*' OR facts.entity_slug=q.subject OR (COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) AND NOT (starts_with(q.subject, 'memory/members/') OR q.subject = 'memory/scope')) OR ((starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') AND facts.source_markdown_slug=q.subject)) AND facts.expired_at IS NULL RETURNING facts.id`,
+    params: ['people/alice', 'src', 'world', 'claim text'] }]);
+
+test('setPurgeEffectData keeps the JSONB trap: the data binds as JSON text into $2::text::jsonb, never stringified twice', async () => {
+  const data = { slug: 'notes/a', commit_line: '[purged]', commit_trailers: ['gbrain-reason: x'] };
+  await factsPurge.setPurgeEffectData(raw, '42', data);
+  expect(calls).toEqual([{ text: 'UPDATE persistence_effects SET data = $2::text::jsonb WHERE id = $1::bigint', params: ['42', JSON.stringify(data)] }]);
+
+test('lockApprovedFacts retains its master locking statement and bind vector', async () => {
+  await repairApplies.lockApprovedFacts(raw, 'src', [1, 2]);
+  expect(calls).toEqual([{ text: 'SELECT id FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[]) FOR UPDATE', params: ['src', [1, 2]] }]);
+
+test('expireApprovedFacts retains its master statement and bind vector, answering the ids it expired', async () => {
+  const { raw, calls } = recorder([[{ id: 1 }, { id: '2' }]]);
+  expect(await repairApplies.expireApprovedFacts(raw, 'src', [1, 2])).toEqual([1, 2]);
+  expect(calls).toEqual([{ text: 'UPDATE facts SET expired_at = now(), row_num = NULL WHERE source_id = $1 AND id = ANY($2::bigint[]) AND expired_at IS NULL RETURNING id', params: ['src', [1, 2]] }]);
+
+test('replaceVersionChangeReasons retains its master statement and bind vector and answers nothing for no rows', async () => {
+  const { raw, calls } = recorder([[{ id: '9' }]]);
+  expect(await versionReasons.replaceVersionChangeReasons(raw, 'src', [{ id: 9, reason: 'leak' }], '[purged]')).toEqual([9]);
+  expect(calls).toEqual([{ text: `UPDATE page_versions v SET change_reason = $1 FROM pages p, unnest($3::bigint[], $4::text[]) AS t(id, reason)
+      WHERE p.id = v.page_id AND p.source_id = $2 AND v.id = t.id AND v.change_reason = t.reason RETURNING v.id`,
+    params: ['[purged]', 'src', [9], ['leak']] }]);
+  const empty = recorder([[]]);
+  expect(await versionReasons.replaceVersionChangeReasons(empty.raw, 'src', [], '[purged]')).toEqual([]);
+  expect(empty.calls).toEqual([]); // no statement runs for an empty approval
 });

@@ -39,6 +39,14 @@ export const FACTS_MEMBERS = {
   heldMoveDue: 'implemented',
   lockSourceShared: 'implemented',
   lockAgentWritebackSetting: 'implemented',
+  // Exact-21 (7.2+7.3): the supersede link, withdrawal expiry, Git-effect redaction,
+  // the repair applies and the purged-change-reasons replacement.
+  linkSupersededFact: 'implemented',
+  expireFactsByWithdrawal: 'implemented',
+  setPurgeEffectData: 'implemented',
+  lockApprovedFacts: 'implemented',
+  expireApprovedFacts: 'implemented',
+  replaceVersionChangeReasons: 'implemented',
 
   deletePurgedPageHolds: 'facts',
   deleteOriginHoldRows: 'persistence_journal',
@@ -171,7 +179,7 @@ export const FACTS_MEMBERS = {
   listRequestsHoldingStagings: 'pages', // held: no Rust store member yet; served later as 'facts'
   countPurgeProbe: 'pages', // held: no Rust store member yet; served later as 'facts'
   listPurgeProbeItems: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listPageGitEffectsForStrip: 'pages', // held: no Rust store member yet; served later as 'facts'
+  listPageGitEffectsForStrip: 'implemented', // served with the Exact-21 7.3 Git-effect redaction, whose parity case reads it
   listPageChangeReasons: 'pages', // held: no Rust store member yet; served later as 'facts'
   listRequestsRecordingReasons: 'pages', // held: no Rust store member yet; served later as 'facts'
   listSegmentedPageBodies: 'pages', // held: no Rust store member yet; served later as 'facts'

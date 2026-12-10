@@ -38,6 +38,15 @@ const INVOCATIONS: Record<keyof typeof adapters, unknown[]> = {
   clearFenceHoldRows: [{ sourceId: 'src', kind: 'facts', ownerKey: 'people/a' }],
   moveKeptFactRows: ['src', 'people/a', [2], [1]],
   setRowTrustTier: ['facts', 1, 'verified', '{"tier":"verified"}'],
+  settleFactsReconcile: ['src', 'notes/a', 'complete', null],
+  lockReconcileRevision: ['src', 'notes/a', null],
+  selectFactsReconcileDrain: ['src', {}],
+  linkSupersededFact: [1, 2],
+  expireFactsByWithdrawal: ['src', 'world', 'claim', 'people/a'],
+  setPurgeEffectData: ['1', { slug: 'notes/a' }],
+  lockApprovedFacts: ['src', [1]],
+  expireApprovedFacts: ['src', [1]],
+  replaceVersionChangeReasons: ['src', [{ id: 1, reason: 'leak' }], '[purged]'],
 };
 
 function aborted(): AbortSignal {

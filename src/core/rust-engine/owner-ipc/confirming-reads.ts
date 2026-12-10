@@ -663,6 +663,12 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   expireFactsOfGonePages: 'operator inspection required',
   lockSourceShared: 'nothing: the shared row lock is released when the call ends, so running it again repeats no write',
   lockAgentWritebackSetting: 'nothing: the advisory lock is released when the transaction ends, so running it again repeats no write',
+  linkSupersededFact: 'operator inspection required',
+  expireFactsByWithdrawal: 'operator inspection required',
+  setPurgeEffectData: 'operator inspection required',
+  lockApprovedFacts: 'nothing: the lock writes nothing (the store serializes its writers), so running it again repeats no write',
+  expireApprovedFacts: 'operator inspection required',
+  replaceVersionChangeReasons: 'operator inspection required',
 };
 
 /**
@@ -682,6 +688,7 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   'moveKeptFactRows', 'setRowTrustTier',
   'settleFactsReconcile', 'selectFactsReconcileDrain',
   'expireFactsOfGonePages',
+  'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'expireApprovedFacts', 'replaceVersionChangeReasons',
 ]);
 
 /**

@@ -683,6 +683,9 @@ export const DOMAIN_OF: Record<string, string> = {
   'expireFactsOfGonePages': OOS.exact21CallerRawSql, 'heldEntityPageDeleted': OOS.exact21CallerRawSql,
   'heldTargetPageLive': OOS.exact21CallerRawSql, 'heldMoveDue': OOS.exact21CallerRawSql,
   'lockSourceShared': OOS.exact21CallerRawSql, 'lockAgentWritebackSetting': OOS.exact21CallerRawSql,
+  'linkSupersededFact': OOS.exact21CallerRawSql, 'expireFactsByWithdrawal': OOS.exact21CallerRawSql,
+  'setPurgeEffectData': OOS.exact21CallerRawSql, 'lockApprovedFacts': OOS.exact21CallerRawSql,
+  'expireApprovedFacts': OOS.exact21CallerRawSql, 'replaceVersionChangeReasons': OOS.exact21CallerRawSql,
   'part7FactsSql': OOS.helper, 'factsPurgeRaw': OOS.helper,
 
   "writeManualLinkTransitions": "out-of-scope:links (member=writeManualLinkTransitions; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",

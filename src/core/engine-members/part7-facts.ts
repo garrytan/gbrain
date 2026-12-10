@@ -97,4 +97,16 @@ export interface Part7FactsMembers {
   lockSourceShared(sourceId: string): Promise<void>;
   /** The agent-writeback write (facts/writeback-settings.ts): takes the advisory lock that serializes changes to one memory setting. */
   lockAgentWritebackSetting(key: string): Promise<void>;
+  /** write-single's supersede audit link: points the old fact at the fact that replaced it (`superseded_by`), in the caller's maintenance transaction. */
+  linkSupersededFact(oldId: number, newId: number): Promise<void>;
+  /** withdrawal's expiry: expires every live fact of the source matching the claim at its subject (a slug or `*`); the ids it expired. */
+  expireFactsByWithdrawal(sourceId: string, visibility: string, fact: string, subject: string): Promise<Array<{ id: number }>>;
+  /** purge-reasons' Git-effect redaction: replaces one effect's data wholesale (`effectId` is the bigint as text). */
+  setPurgeEffectData(effectId: string, data: Record<string, unknown>): Promise<void>;
+  /** repair's approved-fact apply: locks the named facts of the source for the rest of the transaction. */
+  lockApprovedFacts(sourceId: string, factIds: readonly number[]): Promise<void>;
+  /** repair's approved-fact apply: expires the named unexpired facts of the source and clears their fence row number; the ids it expired. */
+  expireApprovedFacts(sourceId: string, factIds: readonly number[]): Promise<number[]>;
+  /** repair's purged-change-reasons apply: sets `replacement` on each named version only while it still holds the reason it is named with; the ids that took it, by id. */
+  replaceVersionChangeReasons(sourceId: string, rows: ReadonlyArray<{ id: number; reason: string }>, replacement: string): Promise<number[]>;
 }

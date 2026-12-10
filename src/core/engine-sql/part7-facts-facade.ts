@@ -8,6 +8,8 @@ import { refuseAborted } from './abort-aware.ts';
 import * as facts from './part7-facts.ts';
 import * as factsPurge from './facts-purge.ts';
 import * as factsTrust from './facts-trust.ts';
+import * as repairApplies from './repair-applies.ts';
+import * as versionReasons from './version-reasons.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type { ClearConversationWindows, ConversationFactLink, ConversationSourceWindow, EmbeddingBatchQuery, FactEmbeddingInstall, FenceFactCells, RelinkPlacement, RowTrustTable } from '../engine-members/part7-facts.ts';
 import { FACTS_DRAIN_PAGE_LIMIT } from '../facts/reconcile-watermark.ts';
@@ -40,7 +42,7 @@ export class Part7FactsSqlMembers {
   moveKeptFactRows(sourceId: string, slug: string, ids: readonly number[], claimed: readonly number[]) { return facts.moveKeptFactRows(this.part7FactsSql, sourceId, slug, ids, claimed); }
   setRowTrustTier(table: RowTrustTable, id: number, tier: string, decision: string) { return facts.setRowTrustTier(this.part7FactsSql, table, id, tier, decision); }
   /** The raw read the facts-purge and facts-trust statements run on (master's `db.executeRaw`), still guarded for abort refusal. */
-  /** The raw read the facts-purge and facts-trust statements run on (master's `db.executeRaw`), still guarded for abort refusal. */
+  /** The raw read the facts-purge statements run on (master's `db.executeRaw`), still guarded for abort refusal. */
   private get factsPurgeRaw(): EngineRawRead {
     const exec = this.part7FactsSql;
     // Bind through a wrapper so the generic `<R>` survives (a plain `.bind` erases it).
@@ -55,4 +57,10 @@ export class Part7FactsSqlMembers {
   heldMoveDue(sourceId: string) { return factsPurge.heldMoveDue(this.factsPurgeRaw, sourceId); }
   lockSourceShared(sourceId: string) { return factsTrust.lockSourceShared(this.factsPurgeRaw, sourceId); }
   lockAgentWritebackSetting(key: string) { return factsTrust.lockAgentWritebackSetting(this.factsPurgeRaw, key); }
+  linkSupersededFact(oldId: number, newId: number) { return factsTrust.linkSupersededFact(this.factsPurgeRaw, oldId, newId); }
+  expireFactsByWithdrawal(sourceId: string, visibility: string, fact: string, subject: string) { return factsPurge.expireFactsByWithdrawal(this.factsPurgeRaw, sourceId, visibility, fact, subject); }
+  setPurgeEffectData(effectId: string, data: Record<string, unknown>) { return factsPurge.setPurgeEffectData(this.factsPurgeRaw, effectId, data); }
+  lockApprovedFacts(sourceId: string, factIds: readonly number[]) { return repairApplies.lockApprovedFacts(this.factsPurgeRaw, sourceId, factIds); }
+  expireApprovedFacts(sourceId: string, factIds: readonly number[]) { return repairApplies.expireApprovedFacts(this.factsPurgeRaw, sourceId, factIds); }
+  replaceVersionChangeReasons(sourceId: string, rows: ReadonlyArray<{ id: number; reason: string }>, replacement: string) { return versionReasons.replaceVersionChangeReasons(this.factsPurgeRaw, sourceId, rows, replacement); }
 }

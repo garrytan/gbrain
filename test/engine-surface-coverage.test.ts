@@ -224,6 +224,7 @@ const INTERFACE_METHODS: readonly string[] = [
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
   'expireFactsOfGonePages', 'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
   'lockSourceShared', 'lockAgentWritebackSetting',
+  'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
 ];
 
 /**

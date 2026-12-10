@@ -44,3 +44,20 @@ export const heldTargetPageLive: Member<'heldTargetPageLive'> = (brain, sourceId
 export const heldMoveDue: Member<'heldMoveDue'> = (brain, sourceId) => guarded(() => storeCall({ member: 'heldMoveDue', sourceId }, () => brain.heldMoveDue({ sourceId })));
 export const lockSourceShared: Member<'lockSourceShared'> = (brain, sourceId) => guarded(() => storeCall({ member: 'lockSourceShared', sourceId }, () => brain.readSourceMembership(sourceId)));
 export const lockAgentWritebackSetting: Member<'lockAgentWritebackSetting'> = (brain, key) => guarded(() => storeCall({ member: 'lockAgentWritebackSetting' }, () => brain.lockAgentWritebackSetting(key)));
+// Exact-21 (7.2+7.3): the supersede link, withdrawal expiry, Git-effect redaction, repair applies
+// and the purged-change-reasons replacement.
+export const linkSupersededFact: Member<'linkSupersededFact'> = (brain, oldId, newId) => {
+  integer('linkSupersededFact', oldId); integer('linkSupersededFact', newId);
+  return guarded(() => storeCall({ member: 'linkSupersededFact' }, () => brain.linkSupersededFact({ oldId, newId })));
+};
+export const expireFactsByWithdrawal: Member<'expireFactsByWithdrawal'> = (brain, sourceId, visibility, fact, subject) => guarded(() => storeCall({ member: 'expireFactsByWithdrawal', sourceId }, () => brain.expireFactsByWithdrawal({ sourceId, visibility, fact, subject })));
+// `data` crosses as the JSON text of the new data ($2::text::jsonb on the SQL arms); the store parses it.
+export const setPurgeEffectData: Member<'setPurgeEffectData'> = (brain, effectId, data) => guarded(() => storeCall({ member: 'setPurgeEffectData' }, () => brain.setPurgeEffectData({ effectId, data: JSON.stringify(data) })));
+export const expireApprovedFacts: Member<'expireApprovedFacts'> = (brain, sourceId, factIds) => { factIds.forEach(id => integer('expireApprovedFacts', id)); return guarded(() => storeCall({ member: 'expireApprovedFacts', sourceId }, () => brain.expireApprovedFacts({ sourceId, ids: [...factIds] }))); };
+export const replaceVersionChangeReasons: Member<'replaceVersionChangeReasons'> = (brain, sourceId, rows, replacement) => guarded(() => storeCall({ member: 'replaceVersionChangeReasons' }, () => brain.replaceVersionChangeReasons({ sourceId, rows: rows.map(row => ({ id: row.id, reason: row.reason })), replacement })));
+export const lockApprovedFacts: Member<'lockApprovedFacts'> = (brain, sourceId, factIds) => {
+  if (!factIds.length) refuseMember('lockApprovedFacts', 'an empty fact id list');
+  factIds.forEach(id => integer('lockApprovedFacts', id));
+  // The store's write transaction already serializes writers against the source, so unlike the SQL
+  // arms' `FOR UPDATE` this holds no row lock; the addon member validates the ids and answers.
+  return guarded(() => storeCall({ member: 'lockApprovedFacts', sourceId }, () => brain.lockApprovedFacts({ sourceId, ids: [...factIds] })));
