@@ -33,11 +33,24 @@ async function fixture(engine: BrainEngine, backend: 'pglite' | 'postgres' | 'ru
   await setOwner(store, OWNER);
   await store.setConfig('mcp.publish_skills', 'true');
   let id: string;
-  if (kind === 'token') id = (await mintLegacyToken(store, { name: 'round-four', scopes: ['read', 'write'], sourceGrant: [SRC], takesHolders: ['world'] })).id;
-  else { id = 'round-four-client'; await store.insertOauthClient({ client_id: id, client_name: id, scope: 'read write', source_id: SRC, ...(privateGranted ? { private_pages: 'granted_sources', private_facts: 'granted_sources' } : {}) } as never); }
+  if (kind === 'token') id = (await mintLegacyToken(store, { name: 'round-four', scopes: ['read', 'write'], sourceGrant: [SRC], takesHolders: ['world'], ...(allowedOperations ? { allowedOperations } : {}) })).id;
+  else { id = 'round-four-client'; await store.insertOauthClient({ client_id: id, client_name: id, scope: 'read write', source_id: SRC, ...(allowedOperations ? { allowed_operations: allowedOperations } : {}), ...(privateGranted ? { private_pages: 'granted_sources', private_facts: 'granted_sources' } : {}) } as never); }
   if (bound) await bindCredential(store, { kind, id }, { member: OWNER });
   return { engine, store, auth: { token: '', clientId: id, principal: { kind: kind === 'token' ? 'legacy_token' : 'oauth_client', id },
     scopes: ['read', 'write'], sourceId: SRC, allowedSources: [SRC], member: bound ? { id: OWNER, groups: [] } : null } as AuthInfo };
+}
+
+type Patchable = 'readOauthClient' | 'readAccessTokenWriteGrant' | 'readLiveMember';
+
+/** Run `run` with one store member wrapped on the engine the claim check reads (the served owner's engine on a served arm). */
+async function patchAround<T>(f: Fixture, method: Patchable, wrap: (orig: (...args: never[]) => Promise<unknown>) => (...args: never[]) => Promise<unknown>, run: () => Promise<T>): Promise<T> {
+  const target = (servedConnectionOf(f.engine) ? servedOwnerOf(f.engine) : f.engine) as BrainEngine;
+  const slot = target as unknown as Record<string, (...args: never[]) => Promise<unknown>>;
+  const hadOwn = Object.prototype.hasOwnProperty.call(slot, method);
+  const own = slot[method];
+  const orig = own!.bind(target);
+  slot[method] = wrap(orig);
+  try { return await run(); } finally { if (hadOwn) slot[method] = own!; else delete slot[method]; }
 }
 
 async function record(f: Fixture): Promise<CallerAccess> {

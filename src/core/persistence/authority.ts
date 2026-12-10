@@ -416,15 +416,23 @@ export async function assertCallerSnapshotLive(ctx: OperationContext): Promise<v
   const principal = ctx.auth?.principal as { kind?: unknown; id?: unknown } | undefined;
   if (!principal || (principal.kind !== 'legacy_token' && principal.kind !== 'oauth_client') || typeof principal.id !== 'string') return;
   const claim = ctx.auth?.member;
-  // A trusted local call never carried a remote claim, so an omitted member stays allowed there; a remote
-  // call with an omitted member claim is refused before any receipt lookup.
-  if (claim === undefined && ctx.remote === false) return;
+  // A claim no verifier joined (contract.ts AuthInfo.member) resolves the binding live on this path, whatever the
+  // caller: the delegated subagent tools send one, and the served wire refuses an omitted claim before this
+  // (rust-engine/served/remote-claim.ts), so the in-process check keeps its early return.
+  if (claim === undefined) return;
   const claimedIdentity = claim === null ? [] : claim && typeof claim === 'object' && !Array.isArray(claim)
     && typeof claim.id === 'string' && ACCESS_ID_RE.test(claim.id)
     && Array.isArray(claim.groups) && claim.groups.every(g => typeof g === 'string' && ACCESS_ID_RE.test(g))
     ? sortedIdentityFor(claim.id, claim.groups) : null;
   const boundMember = await ctx.engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id });
   const live = boundMember === null ? [] : await liveIdentityFor(ctx.engine, boundMember);
+  // A credential bound to a member who is no longer live answers the same typed refusal on every arm, whatever the
+  // claim says: the served wire refuses before anything runs, so this check does not pass a disabled binding on to
+  // fail later with another shape.
+  if (boundMember !== null && live.length === 0) {
+    throw opError('permission_denied', 'The call claimed a member other than the one its credential is bound to, so nothing ran.',
+      'Inspect the current writer registration and source/operation grants.', { reason: 'member_mismatch', retryable: false });
+  }
   if (claimedIdentity === null || claimedIdentity.join('\u0000') !== live.join('\u0000')) {
     throw opError('permission_denied', 'The call claimed a member other than the one its credential is bound to, so nothing ran.',
       'Inspect the current writer registration and source/operation grants.', { reason: 'member_mismatch', retryable: false });
