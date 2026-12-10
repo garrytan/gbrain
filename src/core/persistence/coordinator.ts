@@ -35,8 +35,8 @@ import { deferredReplayRefusal } from './refresh-barrier.ts';
 import { holdForImport } from './import-deferral.ts';
 import { adoptionRecoveryEvidence, adoptLocalEdit } from './local-edit-adoption.ts';
 import { FAST_IMPORT_OPERATION, tryFastImportHead } from './fast-import-head.ts';
-import { probeUncommittedAtConsumer } from './uncommitted-precheck.ts';
-import { refreshExpectedHeadPinUnderLock } from './drift-classify.ts';
+import { probeUncommittedAtConsumer, stampIntentAndReleaseClaim } from './uncommitted-precheck.ts';
+import { classifyPostPrepareDrift, refreshExpectedHeadPinUnderLock } from './drift-classify.ts';
 import { timePublicationStep } from './publication-timing.ts';
 import type { AppendedRange, GitCommitNote, GitHeadPin } from './effect-model.ts';
 import { authorizePageVisibility } from './page-visibility.ts';
@@ -167,11 +167,12 @@ const requestFix = (row: WriteRequest): Action => row.principal_kind === 'local_
   ? readFix(`Reads request ${row.request_id}'s durable receipt: its state and recorded error, read-only.`, { argv: ['gbrain', 'write-request', '--', row.request_id] })
   : ownerStatusFix(row.source_id);
 const confinementCheck = 'Inspect the canonical owner before resubmitting anything; how to repair the checkout is the user\'s decision.';
-function localEditRefusal(message: string, row: WriteRequest, skill: boolean, when: string): OperationError {
+function localEditRefusal(message: string, row: WriteRequest, skill: boolean, when: string, target?: { root: string; path: string; pageId: number | null; expectedRevision: string | null }): OperationError {
   const review = skill ? `review the edited files of ${row.slug}` : `preview the difference with gbrain sources reconcile ${row.source_id} ${row.slug} --preview on the brain host and apply the resolved preview`;
-  return opError('source_changed', message,
+  const err = opError('source_changed', message,
     `A canonical file of ${row.slug} in source ${row.source_id} was edited outside gbrain ${when}, so it was not overwritten. Inspect request ${row.request_id} first; once it is final, ${review}, then submit the write again with a new request_id.`,
     { fix: requestFix(row) });
+  return !skill && target ? Object.assign(err, { postPrepareDrift: target }) : err;
 }
 function unexpectedRecoveryBytes(message: string, row: WriteRequest, when: string): OperationError {
   return opError('unexpected_file_bytes', message,
@@ -404,24 +405,31 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
   stage: PublicationStage = 'publication', clock?: ClaimPhaseClock): Promise<WriteRequest> {
   const charged = await releaseChargedInterruption(engine, row, error, stage);
   if (charged) return charged;
+  // GST-6170: route post-prepare file-change refusals through the single shared Layer 1 classifier outside the worktree lock.
+  const postPrepare = await classifyPostPrepareDrift(engine, row, error, clock);
+  if (postPrepare && 'reprepare' in postPrepare) {
+    const released = await stampIntentAndReleaseClaim(engine, row, { post_prepare_reprepared: true }, 'frontmatter_drift_repreparing');
+    return 'released' in released ? released.released : released.claimLost;
+  }
+  const effectiveError = postPrepare && 'error' in postPrepare ? postPrepare.error : error;
   // GST-5715: with persistence.fast_import_ahead on, a clean committed HEAD change on a single page imports inline first.
-  const fastImport = await tryFastImportHead(engine, row, error, clock);
+  const fastImport = await tryFastImportHead(engine, row, effectiveError, clock);
   if (fastImport && 'released' in fastImport) return fastImport.released;
   if (fastImport && 'claimLost' in fastImport) return fastImport.claimLost;
   // GST-1601: with persistence.adopt_local_edits on for the source, a one-sided local edit is adopted and the write prepared again.
-  const adoption = await adoptLocalEdit(engine, row, error, clock);
+  const adoption = await adoptLocalEdit(engine, row, effectiveError, clock);
   if (adoption && 'released' in adoption) return adoption.released;
   if (adoption && 'claimLost' in adoption) return adoption.claimLost;
   // GST-5715: consumer fallback probe when a write admitted on a non-owner host hits a transient uncommitted edit.
-  const probed = await probeUncommittedAtConsumer(engine, row, error, clock);
+  const probed = await probeUncommittedAtConsumer(engine, row, effectiveError, clock);
   if (probed && 'released' in probed) return probed.released;
   if (probed && 'claimLost' in probed) return probed.claimLost;
-  const failure = withAttempt(requestError(adoption?.error ?? error), stage, engine);
+  const failure = withAttempt(requestError(adoption?.error ?? effectiveError), stage, engine);
   // GST-1582: with the refresh barrier on, a write refused because its file awaits an import waits for that import instead.
-  const held = failure.code === 'source_changed' ? await holdForImport(engine, row, error) : null;
+  const held = failure.code === 'source_changed' ? await holdForImport(engine, row, effectiveError) : null;
   if (held) return held;
-  if (mayReprepare(row, failure) || transientDatabaseFailure(error)) {
-    await releaseUnpublishedClaim(engine, row, transientDatabaseFailure(error) ? 'database_contention' : 'revision_changed_repreparing');
+  if (mayReprepare(row, failure) || transientDatabaseFailure(effectiveError)) {
+    await releaseUnpublishedClaim(engine, row, transientDatabaseFailure(effectiveError) ? 'database_contention' : 'revision_changed_repreparing');
     return (await getWriteRequestById(engine, row.id))!;
   }
   return engine.transaction(tx => completeWrite(tx, row, failureState(failure.code), {}, failure));
@@ -621,7 +629,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         if ((current?.revision ?? null) !== page.observedRevision) {
           throw new OperationError('revision_conflict', PAGE_CHANGED_DURING_PREPARATION_MESSAGE, 'Read its current revision and submit the updated intent with a new request_id.');
         }
-        throw localEditRefusal('The canonical file changed after preparation.', row, skill, 'after the write was prepared, at an unchanged page revision');
+        throw localEditRefusal('The canonical file changed after preparation.', row, skill, 'after the write was prepared, at an unchanged page revision', !skill && !companions.length && built.length === 1 && page.slug === row.slug ? { root: record.root, path: record.path, pageId: current?.page.id ?? null, expectedRevision: page.observedRevision } : undefined);
       }
       for (const { record, file, page } of built) {
         const pageFile = file as PageMutationFile;
