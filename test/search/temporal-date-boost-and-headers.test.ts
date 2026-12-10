@@ -1,0 +1,481 @@
+/**
+ * GST-6064:
+ *   1. Production chunk title + content-derived date headers across CLI
+ *      search/query, CLI recall, MCP/ops recall, and temporal rerank docs.
+ *   2. Deterministic (zero-LLM) query calendar-date / timeframe parser and
+ *      bounded boost + rescue against effective_date & title on PGLite
+ *      (keyless, vector-embedded, and reranked, repo-less brains).
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { hybridSearch } from '../../src/core/search/hybrid.ts';
+import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
+import type { SearchResult } from '../../src/core/types.ts';
+import { formatSearchRow } from '../../src/cli/search-row-format.ts';
+import { parseFlags, renderRecallVerbResult, type RecallVerbResult } from '../../src/commands/recall.ts';
+import { contentChunkDate, formatChunkHeader } from '../../src/core/search/chunk-header.ts';
+import {
+  applyTemporalDateBoost,
+  matchCalendarDate,
+  parseQueryCalendarDate,
+  parseTitleCalendarDates,
+} from '../../src/core/search/temporal-date-boost.ts';
+import { prepareMarkdownChunks } from '../../src/core/markdown-chunks.ts';
+import { installFixtureChunks } from '../helpers/page-projection.ts';
+import { formatResultExplain } from '../../src/core/search/explain-formatter.ts';
+
+describe('chunk-header: contentChunkDate & formatChunkHeader', () => {
+  test('accepts content-derived date sources and rejects row-write fallbacks or invalid dates', () => {
+    expect(contentChunkDate({ effective_date: '2023-12-04T00:00:00.000Z', effective_date_source: 'date' })).toBe('2023-12-04');
+    expect(contentChunkDate({ effective_date: new Date('2023-05-08T14:30:00Z'), effective_date_source: 'event_date' })).toBe('2023-05-08');
+    expect(contentChunkDate({ effective_date: '2023-08-25', effective_date_source: 'published' })).toBe('2023-08-25');
+    expect(contentChunkDate({ effective_date: '2023-08-25', effective_date_source: 'filename' })).toBe('2023-08-25');
+
+    // Row-write fallbacks must NEVER render as content dates.
+    expect(contentChunkDate({ effective_date: '2023-12-04', effective_date_source: 'created' })).toBeNull();
+    expect(contentChunkDate({ effective_date: '2023-12-04', effective_date_source: 'updated' })).toBeNull();
+    expect(contentChunkDate({ effective_date: '2023-12-04', effective_date_source: null })).toBeNull();
+    // Invalid / impossible dates rejected.
+    expect(contentChunkDate({ effective_date: '2023-02-30', effective_date_source: 'date' })).toBeNull();
+    expect(contentChunkDate({ effective_date: 'not-a-date', effective_date_source: 'date' })).toBeNull();
+  });
+
+  test('formatChunkHeader formats [YYYY-MM-DD | Title], strips control/bidi chars, and degrades gracefully', () => {
+    expect(formatChunkHeader({
+      effective_date: '2023-05-08T00:00:00Z',
+      effective_date_source: 'date',
+      title: 'Session 1 - May 8, 2023',
+    })).toBe('[2023-05-08 | Session 1 - May 8, 2023]');
+
+    expect(formatChunkHeader({
+      effective_date: '2023-05-08',
+      effective_date_source: 'date',
+      title: '  ',
+    })).toBe('[2023-05-08]');
+
+    expect(formatChunkHeader({
+      effective_date: '2023-05-08',
+      effective_date_source: 'updated',
+      title: 'Session\u202E 1\n<tag>',
+    })).toBe('[Session 1 tag]');
+
+    expect(formatChunkHeader({ effective_date: null, effective_date_source: null, title: '' })).toBeNull();
+  });
+
+  test('CLI formatSearchRow surfaces [YYYY-MM-DD | Title] on content-dated rows and keeps undated rows identical', () => {
+    const dated = {
+      page_id: 1,
+      slug: 'chat/session-14',
+      title: 'Session 14 - December 4, 2023',
+      type: 'conversation',
+      source_id: 'default',
+      chunk_id: 10,
+      chunk_index: 0,
+      chunk_text: 'Sam: I went hiking at sunrise.',
+      score: 0.42,
+      stale: false,
+      effective_date: '2023-12-04T00:00:00.000Z',
+      effective_date_source: 'date',
+    } as SearchResult;
+    expect(formatSearchRow(dated)).toBe(
+      '[0.4200] [default] chat/session-14 [2023-12-04 | Session 14 - December 4, 2023] -- Sam: I went hiking at sunrise.',
+    );
+
+    const rowWriteFallback = { ...dated, effective_date_source: 'updated' } as SearchResult;
+    expect(formatSearchRow(rowWriteFallback)).toBe(
+      '[0.4200] [default] chat/session-14 -- Sam: I went hiking at sunrise.',
+    );
+  });
+
+  test('CLI renderRecallVerbResult prints [YYYY-MM-DD] alongside title on content-dated rows', async () => {
+    let out = '';
+    const orig = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      out += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      const payload: RecallVerbResult = {
+        facts: [],
+        results: [
+          {
+            slug: 'chat/session-14',
+            source_id: 'default',
+            title: 'Session 14 - December 4, 2023',
+            evidence: 'keyword_exact',
+            chunk: 'Sam: I went hiking at sunrise.',
+            effective_date: '2023-12-04',
+            effective_date_source: 'date',
+          },
+          {
+            slug: 'notes/plain',
+            source_id: 'default',
+            title: 'Plain Note',
+            evidence: 'keyword_exact',
+            chunk: 'No date here.',
+          },
+        ],
+      };
+      await renderRecallVerbResult(parseFlags(['--query', 'hiking']), payload);
+    } finally {
+      process.stdout.write = orig;
+    }
+    expect(out).toContain('chat/session-14 [keyword_exact] [2023-12-04] Session 14 - December 4, 2023');
+    expect(out).toContain('notes/plain [keyword_exact] Plain Note');
+  });
+});
+
+describe('temporal-date-boost: deterministic query parser', () => {
+  test('parses exact dates (Month Day Year, Day Month Year, ISO)', () => {
+    const a = parseQueryCalendarDate('What was Sam doing on December 4, 2023?');
+    expect(a).not.toBeNull();
+    expect(a!.specificity).toBe('day');
+    expect(a!.windows).toEqual([{ start: '2023-12-04', end: '2023-12-04' }]);
+    expect(a!.hasResidualContentTerms).toBe(true);
+    expect(a!.residualQuery.toLowerCase()).toContain('sam');
+
+    const b = parseQueryCalendarDate('What happened on 2023-12-04?');
+    expect(b!.specificity).toBe('day');
+    expect(b!.windows).toEqual([{ start: '2023-12-04', end: '2023-12-04' }]);
+
+    const c = parseQueryCalendarDate('What did Sam plan on the 4th of Dec, 2023?');
+    expect(c!.specificity).toBe('day');
+    expect(c!.windows).toEqual([{ start: '2023-12-04', end: '2023-12-04' }]);
+  });
+
+  test('parses month + year and early/mid/late/end qualifiers', () => {
+    const may = parseQueryCalendarDate('What happened in May 2023?');
+    expect(may!.specificity).toBe('month');
+    expect(may!.windows).toEqual([{ start: '2023-05-01', end: '2023-05-31' }]);
+
+    const earlyMay = parseQueryCalendarDate('Who visited in early May 2023?');
+    expect(earlyMay!.specificity).toBe('submonth');
+    expect(earlyMay!.windows).toEqual([{ start: '2023-05-01', end: '2023-05-15' }]);
+
+    const midOct = parseQueryCalendarDate('Notes from mid-October 2023');
+    expect(midOct!.specificity).toBe('submonth');
+    expect(midOct!.windows).toEqual([{ start: '2023-10-09', end: '2023-10-22' }]);
+
+    const lateJun = parseQueryCalendarDate('What did Sam say at the end of June 2023?');
+    expect(lateJun!.specificity).toBe('submonth');
+    expect(lateJun!.windows).toEqual([{ start: '2023-06-16', end: '2023-06-30' }]);
+  });
+
+  test('parses seasonal windows including early/mid/late/end of summer 2023 and winter 2023', () => {
+    const endSummer = parseQueryCalendarDate('What did Sam do at the end of summer 2023?');
+    expect(endSummer).not.toBeNull();
+    expect(endSummer!.specificity).toBe('subseason');
+    expect(endSummer!.windows).toEqual([{ start: '2023-08-01', end: '2023-09-22' }]);
+
+    const earlySummer = parseQueryCalendarDate('Plans for early summer 2023');
+    expect(earlySummer!.specificity).toBe('subseason');
+    expect(earlySummer!.windows).toEqual([{ start: '2023-06-01', end: '2023-07-15' }]);
+
+    const midSummer = parseQueryCalendarDate('Mid-summer 2023 trip');
+    expect(midSummer!.specificity).toBe('subseason');
+    expect(midSummer!.windows).toEqual([{ start: '2023-07-01', end: '2023-08-15' }]);
+
+    const summer = parseQueryCalendarDate('What happened during summer 2023?');
+    expect(summer!.specificity).toBe('season');
+    expect(summer!.windows).toEqual([{ start: '2023-06-01', end: '2023-08-31' }]);
+
+    const winter = parseQueryCalendarDate('What happened in winter 2023?');
+    expect(winter!.specificity).toBe('season');
+    expect(winter!.windows).toEqual([
+      { start: '2022-12-01', end: '2023-02-28' },
+      { start: '2023-12-01', end: '2023-12-31' },
+    ]);
+
+    const q3 = parseQueryCalendarDate('Q3 2023 budget review');
+    expect(q3!.specificity).toBe('quarter');
+    expect(q3!.windows).toEqual([{ start: '2023-07-01', end: '2023-09-30' }]);
+  });
+
+  test('returns null on non-temporal queries, bare un-yeared months/seasons, quotes, durations, and invalid dates', () => {
+    for (const q of [
+      'How does Postgres HNSW index work?',
+      'What is Alice Example email address?',
+      'May I edit this document?',
+      'Spring Boot configuration guide',
+      'summer intern onboarding checklist',
+      'How many days ago was December 4, 2023?',
+      'How long between May 2023 and August 2023?',
+      'Book titled "December 4, 2023" review',
+      'What happened on February 30, 2023?',
+      'What happened on 2023-13-45?',
+    ]) {
+      expect(parseQueryCalendarDate(q), q).toBeNull();
+    }
+  });
+
+  test('matches effective_date and title dates while ignoring row-write fallback dates', () => {
+    const parsed = parseQueryCalendarDate('What was Sam doing on December 4, 2023?')!;
+    expect(matchCalendarDate({
+      title: 'Session 14',
+      effective_date: '2023-12-04T00:00:00Z',
+      effective_date_source: 'date',
+    }, parsed)).toMatchObject({ strength: 'exact', via: 'effective_date' });
+
+    // Adjacent ±1 day gets a strictly smaller near boost.
+    const exactMatch = matchCalendarDate({
+      title: 'Session 14',
+      effective_date: '2023-12-04',
+      effective_date_source: 'date',
+    }, parsed)!;
+    const nearMatch = matchCalendarDate({
+      title: 'Session 15',
+      effective_date: '2023-12-05',
+      effective_date_source: 'date',
+    }, parsed)!;
+    expect(nearMatch.strength).toBe('near');
+    expect(exactMatch.boost).toBeGreaterThan(nearMatch.boost);
+
+    // Date in title matches even when effective_date_source is a row-write fallback.
+    expect(matchCalendarDate({
+      title: 'Session 14 - December 4, 2023',
+      effective_date: '2026-12-10',
+      effective_date_source: 'updated',
+    }, parsed)).toMatchObject({ strength: 'exact', via: 'title' });
+
+    // Row-write fallback with non-matching title must NOT match.
+    expect(matchCalendarDate({
+      title: 'Undated note',
+      effective_date: '2023-12-04',
+      effective_date_source: 'updated',
+    }, parsed)).toBeNull();
+
+    // parseTitleCalendarDates parses common session title forms.
+    expect(parseTitleCalendarDates('Session 9 - August 25, 2023')).toEqual([{ start: '2023-08-25', end: '2023-08-25' }]);
+  });
+
+  test('applyTemporalDateBoost is strictly a no-op on non-temporal queries and bounded on temporal queries', () => {
+    const rows = [
+      { page_id: 1, slug: 'chat/s1', title: 'Session 1 - May 8, 2023', score: 0.5, effective_date: '2023-05-08', effective_date_source: 'date' },
+      { page_id: 2, slug: 'chat/s14', title: 'Session 14 - December 4, 2023', score: 0.45, effective_date: '2023-12-04', effective_date_source: 'date' },
+    ] as SearchResult[];
+
+    const untouched = applyTemporalDateBoost(rows, 'What does Sam enjoy doing?');
+    expect(untouched).toBe(rows);
+    expect(untouched[0]!.slug).toBe('chat/s1');
+    expect(untouched[0]!.temporal_date_boost).toBeUndefined();
+
+    const boosted = applyTemporalDateBoost(rows, 'What was Sam doing on December 4, 2023?');
+    expect(boosted[0]!.slug).toBe('chat/s14');
+    expect(boosted[0]!.temporal_date_boost).toBeGreaterThan(1.0);
+    expect(boosted[0]!.temporal_date_boost).toBeLessThanOrEqual(1.6);
+    expect(formatResultExplain(boosted[0]!, 1)).toContain('temporal-date');
+  });
+});
+
+describe('temporal-date-boost + recall headers: end-to-end PGLite retrieval regression', () => {
+  let engine: PGLiteEngine;
+
+  async function addSession(
+    slug: string,
+    title: string,
+    body: string,
+    opts: { date?: string; dateSource?: string; visibility?: string; embedding?: Float32Array } = {},
+  ) {
+    const fm: Record<string, unknown> = {};
+    if (opts.date) fm.date = opts.date;
+    if (opts.visibility) fm.visibility = opts.visibility;
+    await engine.executeRaw(
+      `INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline, frontmatter, effective_date, effective_date_source)
+       VALUES ($1, 'default', 'conversation', $2, $3, '', $4::text::jsonb, $5::text::timestamptz, $6)`,
+      [slug, title, body, JSON.stringify(fm), opts.date ?? null, opts.dateSource ?? (opts.date ? 'date' : null)],
+    );
+    const chunks = await prepareMarkdownChunks({ compiled_truth: body, timeline: '' });
+    const withEmbeddings = opts.embedding
+      ? chunks.map(c => ({ ...c, embedding: opts.embedding }))
+      : chunks;
+    await installFixtureChunks(engine, slug, withEmbeddings);
+  }
+
+  function unitVec(dim: number, index: number, value = 1): Float32Array {
+    const v = new Float32Array(dim);
+    v[index] = value;
+    return v;
+  }
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+
+    // 14 distractor sessions where Sam talks about lots of activities — higher lexical overlap for "Sam"
+    const months = [
+      ['01', '2023-01-12', 'January 12, 2023', 'Sam: Sam was busy cooking pasta and doing errands with Alex.'],
+      ['02', '2023-02-14', 'February 14, 2023', 'Sam: Sam was doing pottery class and organizing studio shelves.'],
+      ['03', '2023-03-19', 'March 19, 2023', 'Sam: Sam was doing a marathon training run in the park.'],
+      ['04', '2023-04-22', 'April 22, 2023', 'Sam: Sam was doing gardening and planting tomatoes.'],
+      ['05', '2023-06-05', 'June 5, 2023', 'Sam: Sam was doing carpentry work on the porch.'],
+      ['06', '2023-06-20', 'June 20, 2023', 'Sam: Sam was doing guitar lessons at the community center.'],
+      ['07', '2023-07-11', 'July 11, 2023', 'Sam: Sam was doing chess club puzzles downtown.'],
+      ['08', '2023-07-28', 'July 28, 2023', 'Sam: Sam was doing volunteering at the shelter.'],
+      ['09', '2023-10-03', 'October 3, 2023', 'Sam: Sam was doing photography walks by the river.'],
+      ['10', '2023-10-18', 'October 18, 2023', 'Sam: Sam was doing woodcarving in the garage.'],
+      ['11', '2023-11-05', 'November 5, 2023', 'Sam: Sam was doing baking sourdough bread all weekend.'],
+      ['12', '2023-11-21', 'November 21, 2023', 'Sam: Sam was doing book club prep for winter.'],
+    ] as const;
+
+    for (const [id, iso, label, body] of months) {
+      // Distractors share embedding dimension 0 (closely aligned to the query vector)
+      await addSession(`chat/session-${id}`, `Session ${id} - ${label}`, body, {
+        date: iso,
+        embedding: unitVec(1536, 0, 1.0),
+      });
+    }
+
+    // Gold #1: Exact date December 4, 2023 — body does NOT mention the date or "doing"!
+    await addSession(
+      'chat/session-dec04',
+      'Session 14 - December 4, 2023',
+      'Sam: I spent the morning kayaking on the misty lake and sketched herons afterward.',
+      { date: '2023-12-04', embedding: unitVec(1536, 1, 1.0) },
+    );
+
+    // Gold #2: End of summer 2023 (August 26, 2023) — body does NOT say "summer" or "August"!
+    await addSession(
+      'chat/session-aug26',
+      'Session 13 - August 26, 2023',
+      'Sam: Alex and I camped near the redwoods and watched meteor showers.',
+      { date: '2023-08-26', embedding: unitVec(1536, 2, 1.0) },
+    );
+
+    // Gold #3: Date ONLY in title (May 2023), row-write fallback effective_date_source='updated'
+    await addSession(
+      'chat/session-may-title-only',
+      'Session May 2023 - Art Fair',
+      'Sam: Picked up two ceramic bowls from a local potter.',
+      { date: '2026-12-10', dateSource: 'updated', embedding: unitVec(1536, 3, 1.0) },
+    );
+
+    // Guard #4: Undated page whose row-write fallback updated_at is 2023-12-04 — must NOT be boosted/rescued
+    await addSession(
+      'notes/row-write-dec04',
+      'Unrelated Scratchpad',
+      'Sam: General grocery reminder list.',
+      { date: '2023-12-04', dateSource: 'updated', embedding: unitVec(1536, 0, 0.5) },
+    );
+
+    // Guard #5: Private page on December 4, 2023 — must NEVER leak under excludePrivate: true
+    await addSession(
+      'chat/private-dec04',
+      'Private Session - December 4, 2023',
+      'Sam: Confidential tax PIN is 998877.',
+      { date: '2023-12-04', visibility: 'private', embedding: unitVec(1536, 0, 1.0) },
+    );
+  }, 120_000);
+
+  afterAll(async () => {
+    await engine.disconnect();
+  });
+
+  test('keyless exact-date query rescues and ranks December 4, 2023 #1 without leaking private or row-write pages', async () => {
+    const rows = await hybridSearch(engine, 'What was Sam doing on December 4, 2023?', {
+      limit: 5,
+      excludePrivate: true,
+    });
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows[0]!.slug).toBe('chat/session-dec04');
+    expect(rows[0]!.temporal_date_boost).toBeGreaterThan(1.0);
+    expect(rows.some(r => r.slug === 'chat/private-dec04')).toBe(false);
+    // Undated row-write fallback page must NOT receive a temporal_date_boost.
+    const rw = rows.find(r => r.slug === 'notes/row-write-dec04');
+    expect(rw?.temporal_date_boost).toBeUndefined();
+  });
+
+  test('keyless seasonal window query ("end of summer 2023") rescues and ranks August 26, 2023 #1', async () => {
+    const rows = await hybridSearch(engine, 'What did Sam do at the end of summer 2023?', {
+      limit: 5,
+      excludePrivate: true,
+    });
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows[0]!.slug).toBe('chat/session-aug26');
+    expect(rows[0]!.temporal_date_boost).toBeGreaterThan(1.0);
+  });
+
+  test('title-only month+year ("May 2023") rescues page whose date sits only in title', async () => {
+    const rows = await hybridSearch(engine, 'What did Sam pick up in May 2023?', {
+      limit: 5,
+      excludePrivate: true,
+    });
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows[0]!.slug).toBe('chat/session-may-title-only');
+    expect(rows[0]!.temporal_date_boost).toBeGreaterThan(1.0);
+  });
+
+  test('respects explicit caller beforeDate bound (never rescues past caller --until)', async () => {
+    const rows = await hybridSearch(engine, 'What was Sam doing on December 4, 2023?', {
+      limit: 5,
+      beforeDate: '2023-11-01T00:00:00.000Z',
+      excludePrivate: true,
+    });
+    expect(rows.some(r => r.slug === 'chat/session-dec04')).toBe(false);
+  });
+
+  test('hybrid + reranker path: passes [date | title] header to reranker on temporal queries and preserves rank', async () => {
+    const seenDocs: string[][] = [];
+    const rows = await hybridSearch(engine, 'What was Sam doing on December 4, 2023?', {
+      limit: 5,
+      excludePrivate: true,
+      // Query vector aligns with distractors (dim 0) so only date rescue + boost can surface session-dec04
+      queryEmbedFn: () => unitVec(1536, 0, 1.0),
+      reranker: {
+        enabled: true,
+        topNIn: 20,
+        topNOut: null,
+        rerankerFn: async ({ documents }) => {
+          seenDocs.push(documents);
+          // Even if the reranker scores docs roughly tied (0.50 vs 0.52), the post-rerank
+          // temporal boost keeps the exact-date match ahead of off-date distractors.
+          return documents.map((doc, index) => ({
+            index,
+            relevanceScore: doc.includes('2023-12-04') ? 0.50 : 0.52,
+          }));
+        },
+      },
+    });
+    expect(seenDocs.length).toBe(1);
+    expect(seenDocs[0]!.some(d => d.startsWith('[2023-12-04 | Session 14 - December 4, 2023]'))).toBe(true);
+    expect(rows[0]!.slug).toBe('chat/session-dec04');
+  });
+
+  test('non-temporal query invariance: zero temporal_date_boost and normal lexical ranking', async () => {
+    const rows = await hybridSearch(engine, 'sourdough bread baking', {
+      limit: 5,
+      excludePrivate: true,
+    });
+    expect(rows[0]!.slug).toBe('chat/session-11');
+    expect(rows.every(r => r.temporal_date_boost === undefined)).toBe(true);
+  });
+
+  test('MCP/ops recall preserves content-derived effective_date and effective_date_source on page results', async () => {
+    const ctx: OperationContext = {
+      engine,
+      config: { engine: 'pglite' },
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      dryRun: false,
+      remote: true,
+      sourceId: 'default',
+    };
+    const recalled = await operationsByName.recall.handler(ctx, {
+      query: 'kayaking herons',
+      limit: 5,
+    }) as { results: Array<Record<string, unknown>> };
+    const hit = recalled.results.find(r => r.slug === 'chat/session-dec04');
+    expect(hit).toBeDefined();
+    expect(String(hit!.title)).toContain('Session 14 - December 4, 2023');
+    expect(hit!.effective_date).toBe('2023-12-04');
+    expect(hit!.effective_date_source).toBe('date');
+
+    // Row-write fallback page must omit effective_date on recall results.
+    const fallbackRecalled = await operationsByName.recall.handler(ctx, {
+      query: 'grocery reminder',
+      limit: 5,
+    }) as { results: Array<Record<string, unknown>> };
+    const rwHit = fallbackRecalled.results.find(r => r.slug === 'notes/row-write-dec04');
+    expect(rwHit).toBeDefined();
+    expect(rwHit!.effective_date).toBeUndefined();
+  });
+});
