@@ -357,8 +357,8 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
         source_key(crate::sources::DEFAULT_SOURCE),
     ];
     // The config rows a new store's open writes: the schema version, the trust and write-gate marks (migrations v226 and
-    // v227 on an empty brain) and the chunk strategy and embedding identity the caller names. The seed's config
-    // relation merges over them.
+    // v227 on an empty brain), the chunk strategy and embedding identity the caller names, and the multi-user switch a
+    // config-route open records. The seed's config relation merges over them.
     let opened_config: Vec<Vec<u8>> = [
         "version",
         "trust.backfill_completed_at",
@@ -366,17 +366,26 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
         "chunk_strategy",
         "embedding_model",
         "embedding_dimensions",
+        "engine.rust.multiuser",
     ]
     .iter()
     .map(|name| keys::text(keys::CONFIG, &[name]))
     .collect();
     let mut foreign = None;
+    // A commit-log store that has committed nothing but its own open-time rows (the multi-user switch a config-route
+    // open records, and the log records they leave) is fresh for a seed: the log's records start after the seeded
+    // rows, as a follower's do after the snapshot it was seeded from, and every write that leaves data behind also
+    // leaves a key this scan names, so log keys alone never make a store non-empty. Owned by the multi-user trunk
+    // (a test seed route for a commit-log store, the pin in test/engine-parity/slug-normalize.test.ts).
     scan_prefix(&*tx, &[], false, &mut |key, _| {
         if fresh
             .iter()
             .chain(&opened_config)
             .any(|k| k.as_slice() == key)
         {
+            return true;
+        }
+        if crate::commit_log::is_log_key(key) {
             return true;
         }
         foreign = Some(String::from_utf8_lossy(key).into_owned());
