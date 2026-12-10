@@ -1,0 +1,391 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-forwarded-writes.test.ts:
+  Setting up brain schema (v355)...
+(pass) a forwarded write whose caller stopped waiting > the confirming read waits until the abandoned add_tag has ended, then sees its tag [297.57ms]
+(pass) a forwarded write whose caller stopped waiting > add_tag: the error names its request id, and a retry with it while the first still runs gives exactly one row [178.52ms]
+(pass) a forwarded write whose caller stopped waiting > get_write_request and get_page wait until the abandoned put_page has ended, then see it committed [398.65ms]
+(pass) a forwarded write whose caller stopped waiting > add_tag: the advice reads its write request, which answers committed [59.07ms]
+(pass) a forwarded write whose caller stopped waiting > an abandoned add_tag with no request id carries the generated id in its request_id field [55.10ms]
+(pass) a forwarded write whose caller stopped waiting > an answer too large for the socket names the request id and the receipt read; a retry with it writes nothing new [215.83ms]
+(pass) a forwarded write whose caller stopped waiting > an answer this process cannot read names the request id and the receipt read; a retry with it writes nothing new [203.65ms]
+  Setting up brain schema (v355)...
+(pass) an owner that does not say it runs an operation, and the writes a client never sends > a hello with no operation list refuses every forwarded save, typed, and nothing runs [77.88ms]
+(pass) an owner that does not say it runs an operation, and the writes a client never sends > a hello that lists only put_page runs put_page and refuses add_tag [91.54ms]
+[facts] keyless: automatic fact extraction off — memory comes from agent-authored `## Facts` fences and the `remember` verb. One optional key enables automatic extraction (OpenAI or Anthropic).
+(pass) an owner that does not say it runs an operation, and the writes a client never sends > extract_facts is not sent to the owner, even one whose hello lists it: the owner runs nothing [18.81ms]
+(pass) an owner that does not say it runs an operation, and the writes a client never sends > add_link and remove_link are refused at the client, named, even by an owner whose hello lists them: the owner runs nothing [5.91ms]
+(pass) an owner that does not say it runs an operation, and the writes a client never sends > only put_page, add_tag and remove_tag are sent; every other journaled write gets the base refusal and changes nothing [72.48ms]
+(pass) an owner that does not say it runs an operation, and the writes a client never sends > remember from a second process, one fact or a batch, gets the base refusal and saves nothing, even from an owner that lists it [50.65ms]
+(pass) an owner that does not say it runs an operation, and the writes a client never sends > after the owner went away and another took over, remove_link and add_link are still refused, named, and the link survives [17.95ms]
+  Setting up brain schema (v355)...
+(pass) an owner whose grant or settings are not the caller's > put_page, add_tag and remove_tag from a writer granted only source side are refused before the handler, and nothing changes [121.28ms]
+(pass) an owner whose grant or settings are not the caller's > a schema pack that differs, or no settings at all, refuses and runs nothing [72.17ms]
+(pass) an owner whose grant or settings are not the caller's > a put_page into source side whose pack differs in the owner refuses, naming schema_pack, and writes nothing [17.65ms]
+(pass) an owner whose grant or settings are not the caller's > a put_page naming schema_pack gbrain-base into a source whose pack differs in the owner refuses, naming schema_pack [14.03ms]
+(pass) an owner whose grant or settings are not the caller's > a put_page whose caller had the content checks off refuses, naming content_checks, and writes nothing [14.59ms]
+(pass) an owner whose grant or settings are not the caller's > a put_page whose caller's effective chunk cap differs refuses, naming chunking.max_chunk_tokens, and writes nothing [14.63ms]
+[chunker] ignoring invalid GBRAIN_MAX_CHUNK_TOKENS="abc" — using model/default resolution
+(pass) an owner whose grant or settings are not the caller's > a put_page whose caller set an invalid GBRAIN_MAX_CHUNK_TOKENS, which leaves the effective cap unchanged, runs [84.46ms]
+(pass) an owner whose grant or settings are not the caller's > a put_page from a second process with another fence cap refuses, naming chunking.max_fences_per_page; one without it runs [1072.28ms]
+(pass) an owner whose grant or settings are not the caller's > a put_page whose owner registered a content classifier the caller did not refuses, naming content_classifier, and writes nothing [13.63ms]
+(pass) an owner whose grant or settings are not the caller's > a put_page whose classifier module file differs in the owner refuses, naming content_classifier; the same file runs [94.88ms]
+(pass) an owner whose grant or settings are not the caller's > a put_page from a second process whose ~/ classifier path resolves under another HOME refuses, naming content_classifier [563.88ms]
+(pass) an owner whose grant or settings are not the caller's > a put_page whose caller's fence parse timeout or budget differs refuses, naming the setting, and writes nothing [27.72ms]
+(pass) an owner whose grant or settings are not the caller's > a retry under a committed request id refused over changed settings names the outcome unknown, the request id and the receipt read [88.39ms]
+(pass) an owner whose grant or settings are not the caller's > a put_page from a process that loaded a swapped classifier file refuses, naming content_classifier; one that loaded the owner's file runs [1127.60ms]
+(pass) an owner whose grant or settings are not the caller's > add_tag runs when the brain holds a DB-only setting the caller's config does not [48.52ms]
+
+test/export-surface-golden.test.ts:
+FAIL: golden /var/tmp/wt-mu10r4/test/fixtures/goldens/exports/runtime.json differs from the current output
+Why: goldens pin behavior; a diff is either a regression or an intentional change.
+Fix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.
+See: test/fixtures/goldens/README.md
+146 |   if (text !== expected) {
+147 |     console.error(
+148 |       `FAIL: golden ${file} differs from the current output\nWhy: goldens pin behavior; a diff is either a regression or an intentional change.\nFix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.\nSee: test/fixtures/goldens/README.md`,
+149 |     );
+150 |   }
+151 |   expect(text).toBe(expected);
+                     ^
+error: expect(received).toBe(expected)
+
+@@ -419,10 +419,11 @@
+          "detachFenceFactRows",
+          "detachFenceRowFacts",
+          "detachPageOrigin",
+          "discardPurgedPageBatchItems",
+          "disconnect",
++         "disconnectDeadline",
+          "discoverOntologyDimensions",
+          "dispatchBudgetReservation",
+          "dropRearmedPurgeParks",
+          "edgeClosureLanded",
+          "edgeValidityCounts",
+@@ -5801,10 +5802,11 @@
+          "msSinceLastReap",
+          "peekLock",
+          "pgliteLockDirFor",
+          "processStartTime",
+          "readBootId",
++         "readDarwinProcessIdentity",
+          "readMetadata",
+          "readPidNs",
+          "readProcessArgs",
+          "releaseLock"
+        ],
+
+- Expected  - 0
++ Received  + 2
+
+      at expectGolden (/var/tmp/wt-mu10r4/test/helpers/golden.ts:151:16)
+      at <anonymous> (/var/tmp/wt-mu10r4/test/export-surface-golden.test.ts:52:5)
+(fail) export-surface golden > runtime export names per subpath and engine prototype methods match master [107.56ms]
+FAIL: golden /var/tmp/wt-mu10r4/test/fixtures/goldens/exports/types.json differs from the current output
+Why: goldens pin behavior; a diff is either a regression or an intentional change.
+Fix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.
+See: test/fixtures/goldens/README.md
+146 |   if (text !== expected) {
+147 |     console.error(
+148 |       `FAIL: golden ${file} differs from the current output\nWhy: goldens pin behavior; a diff is either a regression or an intentional change.\nFix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.\nSee: test/fixtures/goldens/README.md`,
+149 |     );
+150 |   }
+151 |   expect(text).toBe(expected);
+                     ^
+error: expect(received).toBe(expected)
+
+@@ -571,11 +571,11 @@
+            "getJob: (id: number) => Promise<JobRow | null>",
+            "getJobAttachment: (jobId: number, filename: string) => Promise<JobRow | null>",
+            "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
+            "getLatestCalibrationProfile: (spec: LatestCalibrationProfileSpec) => Promise<CalibrationProfileRow | null>",
+            "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
+-           "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
++           "getOnThisDay: (opts?: ChronicleTimelineOpts & { date?: string; }) => Promise<ChronicleTimelineRow[]>",
+            "getOntology: (entitySlug: string, opts?: OntologyReadOpts) => Promise<OntologyValue[]>",
+            "getPage: (slug: string, opts?: GetPageOpts) => Promise<Page | null>",
+            "getPageSealState: (pageId: number) => Promise<{ chunker_version: number | null; } | null>",
+            "getPageTimestamps: (slugs: string[]) => Promise<Map<string, Date>>",
+            "getRawData: (slug: string, source?: string, opts?: PageReadScope & { includeDeleted?: boolean; }) => Promise<RawData[]>",
+@@ -2787,10 +2787,11 @@
+        },
+        {
+          "kind": "interface",
+          "members": [
+            "excludePrivate?: boolean | undefined",
++           "hideSourceMentions?: \"read\" | \"access\" | undefined",
+            "kind?: string | undefined",
+            "limit?: number | undefined",
+            "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
+            "requireSafeChunks?: boolean | undefined",
+            "sourceId?: string | undefined",
+@@ -4044,11 +4045,11 @@
+            "getJob: (id: number) => Promise<JobRow | null>",
+            "getJobAttachment: (jobId: number, filename: string) => Promise<JobRow | null>",
+            "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
+            "getLatestCalibrationProfile: (spec: LatestCalibrationProfileSpec) => Promise<CalibrationProfileRow | null>",
+            "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
+-           "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
++           "getOnThisDay: (opts?: ChronicleTimelineOpts & { date?: string; }) => Promise<ChronicleTimelineRow[]>",
+            "getOntology: (entitySlug: string, opts?: OntologyReadOpts) => Promise<OntologyValue[]>",
+            "getPage: (slug: string, opts?: PageSnapshotOptions) => Promise<Page | null>",
+            "getPageSealState: (pageId: number) => Promise<{ chunker_version: number | null; } | null>",
+            "getPageTimestamps: (slugs: string[]) => Promise<Map<string, Date>>",
+            "getPoolDiagnostics: () => { tracked: PoolGaugeSnapshot; poolMax: number | null; poisonedDiscards: number; stuckDiscards: number; buildFailures: number; desyncDiscards: number; recovered: number; recoveryFailed: number; pool: DriverPoolStats | null; prepare: boolean | null; } | null",
+@@ -6572,10 +6573,11 @@
+          "members": [
+            "after?: string | undefined",
+            "before?: string | undefined",
+            "eligibility?: ReadEligibility | undefined",
+            "excludePrivate?: boolean | undefined",
++           "hideSourceMentions?: \"read\" | \"access\" | undefined",
+            "limit?: number | undefined",
+            "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
+            "requireSafeChunks?: boolean | undefined",
+            "sourceId?: string | undefined",
+            "sourceIds?: string[] | undefined",
+@@ -9151,11 +9153,11 @@
+            "getJob: (id: number) => Promise<JobRow | null>",
+            "getJobAttachment: (jobId: number, filename: string) => Promise<JobRow | null>",
+            "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
+            "getLatestCalibrationProfile: (spec: LatestCalibrationProfileSpec) => Promise<CalibrationProfileRow | null>",
+            "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
+-           "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
++           "getOnThisDay: (opts?: ChronicleTimelineOpts & { date?: string; }) => Promise<ChronicleTimelineRow[]>",
+            "getOntology: (entitySlug: string, opts?: OntologyReadOpts) => Promise<OntologyValue[]>",
+            "getPage: (slug: string, opts?: GetPageOpts) => Promise<Page | null>",
+            "getPageSealState: (pageId: number) => Promise<{ chunker_version: number | null; } | null>",
+            "getPageTimestamps: (slugs: string[]) => Promise<Map<string, Date>>",
+            "getRawData: (slug: string, source?: string, opts?: PageReadScope & { includeDeleted?: boolean; }) => Promise<RawData[]>",
+@@ -15251,10 +15253,11 @@
+            "detachFenceFactRows: (ids: readonly number[]) => Promise<void>",
+            "detachFenceRowFacts: (sourceId: string, slug: string, rowNum: number) => Promise<number[]>",
+            "detachPageOrigin: (pageId: number, reason: string) => Promise<void>",
+            "discardPurgedPageBatchItems: (sourceId: string, pageId: number) => Promise<number>",
+            "disconnect: () => Promise<void>",
++           "disconnectDeadline: () => number",
+            "discoverOntologyDimensions: (opts?: { sourceId?: string; sourceIds?: string[]; }) => Promise<OntologyDimensionStat[]>",
+            "dispatchBudgetReservation: (key: budgetLedgerWrites.BudgetLedgerKey, id: string, nowIso: string) => Promise<boolean>",
+            "dropRearmedPurgeParks: (op: string, sourceId: string) => Promise<number>",
+            "edgeClosureLanded: (fromPageId: number, endingToPageId: number | null, linkType: string, closeDate: string | null) => Promise<boolean>",
+            "edgeValidityCounts: (opts: { sourceIds?: readonly string[]; staleLimit: number; }) => Promise<linkTemporalImpl.EdgeValidityCounts | null>",
+@@ -15370,11 +15373,11 @@
+            "getJob: (id: number) => Promise<jobsImpl.JobRow | null>",
+            "getJobAttachment: (jobId: number, filename: string) => Promise<jobsImpl.JobRow | null>",
+            "getLastSeen: (entitySlug: string, opts?: PageReadScope & { asof?: string; }) => Promise<LastSeenResult>",
+            "getLatestCalibrationProfile: (spec: CalibrationProfilesSql.LatestCalibrationProfileSpec) => Promise<calibrationProfiles.CalibrationProfileRow | null>",
+            "getLinks: (slug: string, opts?: LinkReadScope) => Promise<Link[]>",
+-           "getOnThisDay: (opts?: PageReadScope & { date?: string; limit?: number; }) => Promise<ChronicleTimelineRow[]>",
++           "getOnThisDay: (opts?: ChronicleTimelineOpts & { date?: string; }) => Promise<ChronicleTimelineRow[]>",
+            "getOntology: (entitySlug: string, opts?: OntologyReadOpts) => Promise<OntologyValue[]>",
+            "getPage: (slug: string, opts?: PageSnapshotOptions) => Promise<Page | null>",
+            "getPageSealState: (pageId: number) => Promise<{ chunker_version: number | null; } | null>",
+            "getPageTimestamps: (slugs: string[]) => Promise<Map<string, Date>>",
+            "getRawData: (slug: string, source?: string, opts?: PageReadScope & { includeDeleted?: boolean; }) => Promise<RawData[]>",
+@@ -16423,10 +16426,11 @@
+            "private _attachDatabase",
+            "private _beforeDisconnect",
+            "private _bulkRetryOptsCache",
+            "private _checkpointGuard",
+            "private _chunkWritesInTransaction",
++           "private _closeDeadline",
+            "private _closeInternal",
+            "private _closePoison",
+            "private _closingWork",
+            "private _connectInternal",
+            "private _connectPromise",
+@@ -17882,10 +17886,17 @@
+            "() => string | null"
+          ]
+        },
+        {
+          "kind": "function",
++         "name": "readDarwinProcessIdentity",
++         "signature": [
++           "(probe?: typeof execFileSync) => { pid_ns: string | null; boot_id: string | null; start: string | null; }"
++         ]
++       },
++       {
++         "kind": "function",
+          "name": "readMetadata",
+          "signature": [
+            "(lockDir: string) => LockMetadata | null"
+          ]
+        },
+@@ -19777,10 +19788,11 @@
+        },
+        {
+          "kind": "interface",
+          "members": [
+            "excludePrivate?: boolean | undefined",
++           "hideSourceMentions?: \"read\" | \"access\" | undefined",
+            "kind?: string | undefined",
+            "limit?: number | undefined",
+            "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
+            "requireSafeChunks?: boolean | undefined",
+            "sourceId?: string | undefined",
+@@ -20844,10 +20856,11 @@
+          "members": [
+            "after?: string | undefined",
+            "before?: string | undefined",
+            "eligibility?: ReadEligibility | undefined",
+            "excludePrivate?: boolean | undefined",
++           "hideSourceMentions?: \"read\" | \"access\" | undefined",
+            "limit?: number | undefined",
+            "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
+            "requireSafeChunks?: boolean | undefined",
+            "sourceId?: string | undefined",
+            "sourceIds?: string[] | undefined",
+
+- Expected  - 4
++ Received  + 17
+
+      at expectGolden (/var/tmp/wt-mu10r4/test/helpers/golden.ts:151:16)
+      at <anonymous> (/var/tmp/wt-mu10r4/test/export-surface-golden.test.ts:57:5)
+(fail) export-surface golden > .d.ts-level type surface per subpath matches master [39822.78ms]
+(pass) export-surface golden > every registered error code (RegistryCode) is still registered [1.44ms]
+(pass) export-surface golden > external consumer fixture imports every subpath through the package name [12.04ms]
+
+test/cli-goldens.test.ts:
+(pass) A16b CLI goldens > help, version, unknown command and --help placement match the golden [1.45ms]
+(pass) A16b CLI goldens > --tools-json bytes match the golden [6.54ms]
+(pass) A16b CLI goldens > the scrubbed version is exactly package.json version [0.13ms]
+
+test/qm-memory-propose.test.ts:
+  Setting up brain schema (v355)...
+[import] companies/acme-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] companies/globex-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] companies/initech-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/quiet-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/bob-only-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) memory_propose (pglite, repo-less) > approve: a held timeline entry publishes once with member provenance, never the external id; one request id throughout [293.11ms]
+(pass) memory_propose (pglite, repo-less) > the request id is uuidv5 of the credential, member and key, apart from memory_write ids and other members [25.44ms]
+(pass) memory_propose (pglite, repo-less) > two credentials proposing for one member with one key get two request ids, and the owner decides each [155.43ms]
+(pass) memory_propose (pglite, repo-less) > link deny, expiry and cancel close the proposal and write no link and no journal row [42.11ms]
+(pass) memory_propose (pglite, repo-less) > link approval carries the proposal revision to publication: a page moved after the yes is a conflict, never a silent upsert [238.84ms]
+(pass) memory_propose (pglite, repo-less) > deny: the receipt says denied with the reason, the page is unchanged, approve afterwards is proposal_closed [15.75ms]
+(pass) memory_propose (pglite, repo-less) > expiry: the upkeep pass expires an overdue proposal; approve refuses an overdue one even when no pass ran [20.99ms]
+[import] companies/acme-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) memory_propose (pglite, repo-less) > replay: the same key and fields return the same proposal even after the page moved; other fields are idempotency_conflict [29.57ms]
+[import] companies/acme-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] companies/globex-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) memory_propose (pglite, repo-less) > page changed while waiting: timeline and link proposals close as conflict revision_changed [71.86ms]
+(pass) memory_propose (pglite, repo-less) > a sent expected_revision that is not current is refused before anything is held [5.79ms]
+(pass) memory_propose (pglite, repo-less) > link approve: the link publishes to the from page with qm-proposal provenance on a repo-less unmanaged brain [118.19ms]
+[import] companies/gone-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] companies/hidden-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] companies/hidden-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) memory_propose (pglite, repo-less) > link target deleted or turned private while held: conflict link_target_changed, and the slug never reaches the fence [53.20ms]
+[import] companies/late-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) memory_propose (pglite, repo-less) > publish re-check (OV3): a proposed link whose target went away after the yes refuses page_not_found at publish [36.21ms]
+(pass) memory_propose (pglite, repo-less) > proposer cancel: cancel_write_request closes it cancelled; approve afterwards is proposal_closed [12.01ms]
+(pass) memory_propose (pglite, repo-less) > the answers match contract v4: the held result, the proposal receipt, and the cancel that answers JSON in content alone (GST-2407) [25.79ms]
+382 |         expect({
+383 |           get: get.isError ? get.json.code : get.json.state,
+384 |           cancel: cancel.isError ? cancel.json.code : cancel.json.state,
+385 |           getStored: (await proposalRow(getId))!.state,
+386 |           cancelStored: (await proposalRow(cancelId))!.state,
+387 |         }).toEqual({ get: 'awaiting_owner', cancel: 'cancelled', getStored: 'awaiting_owner', cancelStored: 'cancelled' });
+                 ^
+error: expect(received).toEqual(expected)
+
+  {
+    "cancel": "cancelled",
+    "cancelStored": "cancelled",
+    "get": "awaiting_owner",
+-   "getStored": "awaiting_owner",
++   "getStored": "failed",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/qm-memory-propose.test.ts:387:12)
+(fail) memory_propose (pglite, repo-less) > later receipt grants unlock held proposals without changing their accepted write authority [138.56ms]
+(pass) memory_propose (pglite, repo-less) > another member under the same credential gets not_found for get and cancel [11.99ms]
+(pass) memory_propose (pglite, repo-less) > caps: per person and per credential; an overdue row frees its slot at the next proposal [48.85ms]
+(pass) memory_propose (pglite, repo-less) > payload cap: 1,001 characters refused proposal_too_large, exactly 1,000 accepted [13.32ms]
+(pass) memory_propose (pglite, repo-less) > refusals: no actor, the trusted local CLI, fields of the other kind, a bad date, a private or unreadable target [23.24ms]
+(pass) memory_propose (pglite, repo-less) > unlinked, disabled or no longer attested at approval: failed with that code, nothing written [28.36ms]
+(pass) memory_propose (pglite, repo-less) > a disabled bound OAuth credential cannot cancel its held proposal with stale verified auth [25.33ms]
+(pass) memory_propose (pglite, repo-less) > a removed bound OAuth credential cannot cancel its held proposal with stale verified auth [20.15ms]
+(pass) memory_propose (pglite, repo-less) > receiptAccess refuses disabled and removed OAuth credentials using stale verified auth [29.76ms]
+(pass) memory_propose (pglite, repo-less) > revoked op: the upkeep pass closes held rows failed; the proposer reads and cancels meanwhile [45.00ms]
+(pass) memory_propose (pglite, repo-less) > race: approve, deny, cancel and the upkeep pass on one proposal end in exactly one outcome and at most one write [22.98ms]
+(pass) memory_propose (pglite, repo-less) > fresh admission: the approved write gets a sequence admitted at approval, after every write since the proposal [199.82ms]
+(pass) memory_propose (pglite, repo-less) > list_write_requests shows an approved proposal to a client whose allowed operations name memory_propose, not add_timeline_entry [95.71ms]
+(pass) memory_propose (pglite, repo-less) > secrets.on_write screens a proposal as it is held: block refuses it, redact holds the redacted text [20.02ms]
+[export.pages] start
+[export.pages] 7/7 (100%)
+[export.pages] 7/7 (100%) done
+(pass) memory_propose (pglite, repo-less) > unapproved text never reaches recall, search or an export; doctor and status count the pending proposals [376.36ms]
+(pass) memory_propose (pglite, repo-less) > retention: every closed row is purged after proposals.retention_days; awaiting rows stay [28.17ms]
+(pass) memory_propose (pglite, repo-less) > owner command: list and show fence the proposed text, approve takes one id, deny needs --reason [41.13ms]
+(pass) memory_propose (pglite, repo-less) > source removal cascades; the table is classified for deletion; journal state lists stay as they were [56.86ms]
+  Setting up brain schema (v355)...
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+  350 migration(s) applied
+[import] companies/acme-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] companies/globex-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] companies/initech-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/quiet-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/bob-only-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) memory_propose (postgres, repo-less) > approve: a held timeline entry publishes once with member provenance, never the external id; one request id throughout [155.35ms]
+(pass) memory_propose (postgres, repo-less) > the request id is uuidv5 of the credential, member and key, apart from memory_write ids and other members [25.68ms]
+(pass) memory_propose (postgres, repo-less) > two credentials proposing for one member with one key get two request ids, and the owner decides each [101.37ms]
+(pass) memory_propose (postgres, repo-less) > link deny, expiry and cancel close the proposal and write no link and no journal row [56.77ms]
+(pass) memory_propose (postgres, repo-less) > link approval carries the proposal revision to publication: a page moved after the yes is a conflict, never a silent upsert [85.50ms]
+(pass) memory_propose (postgres, repo-less) > deny: the receipt says denied with the reason, the page is unchanged, approve afterwards is proposal_closed [22.99ms]
+(pass) memory_propose (postgres, repo-less) > expiry: the upkeep pass expires an overdue proposal; approve refuses an overdue one even when no pass ran [30.91ms]
+[import] companies/acme-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) memory_propose (postgres, repo-less) > replay: the same key and fields return the same proposal even after the page moved; other fields are idempotency_conflict [28.60ms]
+[import] companies/acme-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] companies/globex-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) memory_propose (postgres, repo-less) > page changed while waiting: timeline and link proposals close as conflict revision_changed [58.91ms]
+(pass) memory_propose (postgres, repo-less) > a sent expected_revision that is not current is refused before anything is held [5.56ms]
+(pass) memory_propose (postgres, repo-less) > link approve: the link publishes to the from page with qm-proposal provenance on a repo-less unmanaged brain [56.56ms]
+[import] companies/gone-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] companies/hidden-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] companies/hidden-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) memory_propose (postgres, repo-less) > link target deleted or turned private while held: conflict link_target_changed, and the slug never reaches the fence [81.77ms]
+[import] companies/late-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) memory_propose (postgres, repo-less) > publish re-check (OV3): a proposed link whose target went away after the yes refuses page_not_found at publish [38.21ms]
+(pass) memory_propose (postgres, repo-less) > proposer cancel: cancel_write_request closes it cancelled; approve afterwards is proposal_closed [12.38ms]
+(pass) memory_propose (postgres, repo-less) > the answers match contract v4: the held result, the proposal receipt, and the cancel that answers JSON in content alone (GST-2407) [24.49ms]
+(pass) memory_propose (postgres, repo-less) > later receipt grants unlock held proposals without changing their accepted write authority [63.50ms]
+(pass) memory_propose (postgres, repo-less) > another member under the same credential gets not_found for get and cancel [12.93ms]
+(pass) memory_propose (postgres, repo-less) > caps: per person and per credential; an overdue row frees its slot at the next proposal [69.10ms]
+(pass) memory_propose (postgres, repo-less) > payload cap: 1,001 characters refused proposal_too_large, exactly 1,000 accepted [13.63ms]
+(pass) memory_propose (postgres, repo-less) > refusals: no actor, the trusted local CLI, fields of the other kind, a bad date, a private or unreadable target [22.51ms]
+(pass) memory_propose (postgres, repo-less) > unlinked, disabled or no longer attested at approval: failed with that code, nothing written [41.55ms]
+(pass) memory_propose (postgres, repo-less) > a disabled bound OAuth credential cannot cancel its held proposal with stale verified auth [32.99ms]
+(pass) memory_propose (postgres, repo-less) > a removed bound OAuth credential cannot cancel its held proposal with stale verified auth [27.01ms]
+(pass) memory_propose (postgres, repo-less) > receiptAccess refuses disabled and removed OAuth credentials using stale verified auth [26.83ms]
+(pass) memory_propose (postgres, repo-less) > revoked op: the upkeep pass closes held rows failed; the proposer reads and cancels meanwhile [30.51ms]
+(pass) memory_propose (postgres, repo-less) > race: approve, deny, cancel and the upkeep pass on one proposal end in exactly one outcome and at most one write [15.20ms]
+(pass) memory_propose (postgres, repo-less) > fresh admission: the approved write gets a sequence admitted at approval, after every write since the proposal [135.32ms]
+(pass) memory_propose (postgres, repo-less) > list_write_requests shows an approved proposal to a client whose allowed operations name memory_propose, not add_timeline_entry [99.87ms]
+(pass) memory_propose (postgres, repo-less) > secrets.on_write screens a proposal as it is held: block refuses it, redact holds the redacted text [19.48ms]
+[export.pages] start
+[export.pages] 7/7 (100%)
+[export.pages] 7/7 (100%) done
+(pass) memory_propose (postgres, repo-less) > unapproved text never reaches recall, search or an export; doctor and status count the pending proposals [142.70ms]
+(pass) memory_propose (postgres, repo-less) > retention: every closed row is purged after proposals.retention_days; awaiting rows stay [30.39ms]
+(pass) memory_propose (postgres, repo-less) > owner command: list and show fence the proposed text, approve takes one id, deny needs --reason [16.69ms]
+(pass) memory_propose (postgres, repo-less) > source removal cascades; the table is classified for deletion; journal state lists stay as they were [45.63ms]
+  Setting up brain schema (v355)...
+(pass) memory_propose (pglite, managed git brain) > held text never reaches git; an approved timeline entry and link land in the page file and a commit, a denied one never does [2600.16ms]
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+(pass) memory_propose (postgres, managed git brain) > held text never reaches git; an approved timeline entry and link land in the page file and a commit, a denied one never does [3489.58ms]
+(pass) memory_propose limits > every proposals.* limit is a registered config key, so the operator can tune it without --force [0.19ms]
+
+3 tests failed:
+(fail) export-surface golden > runtime export names per subpath and engine prototype methods match master [107.56ms]
+(fail) export-surface golden > .d.ts-level type surface per subpath matches master [39822.78ms]
+(fail) memory_propose (pglite, repo-less) > later receipt grants unlock held proposals without changing their accepted write authority [138.56ms]
+
+ 102 pass
+ 3 fail
+ 742 expect() calls
+Ran 105 tests across 4 files. [70.29s]

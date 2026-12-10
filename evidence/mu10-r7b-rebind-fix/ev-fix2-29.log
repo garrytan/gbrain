@@ -1,0 +1,85 @@
+bun test v1.4.5 (a7733435c)
+
+test/write-attribution.test.ts:
+  Setting up brain schema (v355)...
+(pass) write attribution on a managed brain > two HTTP principals editing one page: every version row and the live revision name their request [729.98ms]
+(pass) write attribution on a managed brain > A creates, B replaces, C replaces, C reverts: attribution matches the bytes and revision of each version [318.77ms]
+(pass) write attribution on a managed brain > remember from two principals, duplicate remember and supersession keep created_by and move last_mutated_by [534.72ms]
+(pass) write attribution on a managed brain > forget stamps the forget request on the fact and on the withdrawal it records [390.60ms]
+(pass) write attribution on a managed brain > republishing an identical body keeps fence row attribution; editing one row moves only that row [519.51ms]
+(pass) write attribution on a managed brain > conversation fact maintenance publishes under its own request and names the local writer [173.13ms]
+(pass) write attribution on a managed brain > attribution-only updates pass the managed guard and never bump the page revision [157.11ms]
+(pass) write attribution on a managed brain > every row a managed brain writes through sync, cycle maintenance and journaled operations is attributed [1716.98ms]
+(pass) write attribution scopes > a nested coordinated write keeps the outer actor; withWriteAttribution stamps without coordinator capability; both restore the enclosing settings [59.94ms]
+(pass) maintenance attribution > names the local CLI registration, else the host, and never mints an identity file [21.79ms]
+(pass) write attribution column classification > every column of facts, takes and timeline_entries is content, physical projection or attribution [8.20ms]
+
+test/write-grant-refusal.test.ts:
+  Setting up brain schema (v355)...
+(pass) remember outside the write grant (GBRA-200) > names only the writable source, never the federated read source, and saves nothing [47.19ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) remember outside the write grant (GBRA-200) > the fix repeats the call against the writable source once the user agrees, and running it saves the fact there [191.49ms]
+(pass) remember outside the write grant (GBRA-200) > the retry keeps an omitted visibility omitted, so the brain default still applies [96.34ms]
+(pass) remember outside the write grant (GBRA-200) > a source_id that is not a source id never reaches the user message [1.05ms]
+(pass) remember outside the write grant (GBRA-200) > a source that does not exist gets the same refusal as one that does [1.73ms]
+(pass) remember outside the write grant (GBRA-200) > a grant whose source is a sentinel names no writable source and offers no retry [0.94ms]
+(pass) withdrawals outside the write grant (GBRA-200) > forget and forget_fact on a connection resolved outside the grant name the writable source and offer no retry [1.94ms]
+(pass) page writes outside the write grant (GBRA-200) > put_page names the writable source too, without echoing the page back as a fix [1.50ms]
+
+test/remember-restated-private-2875.test.ts:
+  Setting up brain schema (v355)...
+(pass) GST-2875: a remote remember restating a confirmed private claim > is stored private with a widening proposal, hidden from remote reads, and the owner accept makes it world (managed) [791.45ms]
+(pass) GST-2875: a remote remember restating a confirmed private claim > is stored private with a widening proposal, hidden from remote reads, and the owner accept makes it world (unmanaged) [715.33ms]
+(pass) GST-2875: a remote remember restating a confirmed private claim > a later page write keeps the held restatement private until the accept [414.33ms]
+(pass) GST-2875: a remote remember restating a confirmed private claim > unchanged: no private copy, a world copy already present, or an explicit private remember [368.17ms]
+(pass) GST-2875: a remote remember restating a confirmed private claim > the hold pairs with the private copy on the remembered entity, so the owner accept makes it world (review fix) [216.71ms]
+(pass) GST-2875: a remote remember restating a confirmed private claim > a GST-2511 widening whose fence row was detached later is not applied by the accept (review fix) [218.52ms]
+(pass) GST-2875: a remote remember restating a confirmed private claim > a database-only restatement (an entity with no page) is held and the owner accept makes it world [289.40ms]
+
+test/put-page-dedup-fence.test.ts:
+  Setting up brain schema (v355)...
+[persistence] phase=preparation reason=permission_denied message="The target exceeds the accepted delegated namespace." request_id=0ad419df-d97d-44c7-867e-0f973b5f1dd2 operation=put_page source=default slug=wiki/agents/7/notes principal=local_stdio elapsed_ms=59; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > delegated subagent (allow-list, NO auth) cannot rewrite an out-of-fence page [220.46ms]
+[persistence] phase=preparation reason=permission_denied message="The target exceeds the accepted delegated namespace." request_id=dccf4ff2-5439-41f5-a507-1cf9338ccbce operation=put_page source=default slug=wiki/agents/7/notes principal=local_stdio elapsed_ms=48; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > legacy sandbox subagent (namespace fence, no allow-list) cannot either [159.73ms]
+[persistence] phase=preparation reason=permission_denied message="The operation exceeds its original accepted grant." request_id=079626a5-0e39-4809-8207-532a774d7b26 operation=put_page source=default slug=emp-bob/notes principal=oauth_client elapsed_ms=53; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > slug-bound OAuth client cannot (the v0.42.72.0 case, still fenced) [148.07ms]
+[persistence] phase=preparation reason=permission_denied message="The operation exceeds its original accepted grant." request_id=28968f42-0790-453f-97df-fa5b7f5282be operation=put_page source=default slug=emp-bob/notes principal=oauth_client elapsed_ms=51; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > a caller under BOTH confinements is fenced (requested slug satisfies both) [163.00ms]
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > feature preserved: a redirect INSIDE the fence still dedups [191.12ms]
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > feature preserved: a bound client's in-fence redirect still dedups [188.27ms]
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > fail-closed: viaSubagent without a subagentId is denied before any write [98.21ms]
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > regression: an unconfined caller keeps the dedup redirect [180.90ms]
+[import] WARNING: emp-bob/notes shares frontmatter.id=external-uuid-victim with people/alice-example but its content differs. Indexing both.
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > an id echo with different content writes only the requested slug [186.39ms]
+
+test/trust-cross-session.test.ts:
+  Setting up brain schema (v355)...
+[gbrain] write gate: instruction-like content (override); tier external_untrusted, detector v2: notes/alice-clipping quarantined (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] embeddings are off on this brain by choice (embedding_disabled), so search is keyword-only and no query text is sent to an embedding provider. If the user wants semantic search, `gbrain doctor --json` names the enable command; turning it on needs their consent.
+(pass) cross-session poisoning (C1) > relayed and external payloads written in one session never activate in the next; explicit reads label them; the owner confirm activates [1358.42ms]
+[gbrain] write gate: detector error (fail-closed); tier external_untrusted, detector v2: notes/vendor-update quarantined (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) fail-closed write gate (B2) > a detector failure quarantines external writes and lets agent writes through, receipted [363.88ms]
+
+test/trust-held-removals.test.ts:
+  Setting up brain schema (v355)...
+(pass) held removals (W1 #6783 §12 (a)) > an agent put_page that drops or rewrites a confirmed take keeps it with a forget proposal; the owner accept applies the page [644.21ms]
+(pass) held removals (W1 #6783 §12 (a)) > a remote put_page that drops a confirmed timeline row keeps it with a forget proposal; the owner accept deletes it [403.22ms]
+[persistence] phase=preparation reason=forget_requires_owner message="Take row #1 on people/ivan-example is user_confirmed; this write cannot remove it. Proposal tp5 asks the owner." request_id=e790968d-4e5f-4d91-b7e4-ec4628a6b0ce operation=takes_remove source=held-6cd3652e slug=people/ivan-example principal=legacy_token elapsed_ms=31; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=forget_requires_owner message="Take row #1 on people/ivan-example is user_confirmed; this write cannot remove it. Proposal tp5 asks the owner." request_id=27a1e571-75fd-4539-92ea-dab392eab007 operation=takes_remove source=held-6cd3652e slug=people/ivan-example principal=legacy_token elapsed_ms=18; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) held removals (W1 #6783 §12 (a)) > a remote takes_remove of a confirmed take is forget_requires_owner with one proposal; the owner accept removes it from the fence and index [360.68ms]
+(pass) held removals (W1 #6783 §12 (a)) > the owner accept of a held strike-through (or kind change) applies it to the take; it does not remove the take [212.74ms]
+[gbrain] content-sanity warn: people/kai-example (1329316 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: people/kai-example (1329194 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[persistence] phase=preparation reason=invalid_params message="Row #2's database copy disagrees with the page's takes fence; run gbrain takes rebuild people/kai-example --source-id held-7c65dd7c first." request_id=473bd669-74ee-464e-9e86-af6aabe1c8ce operation=takes_remove source=held-7c65dd7c slug=people/kai-example principal=legacy_token elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) held removals (W1 #6783 §12 (a)) > on a segmented page, the owner accept of held take and timeline changes applies them; the page and its rows agree [2145.43ms]
+(pass) held removals (W1 #6783 §12 (a)) > the takes reconcile never prunes or overwrites a held take [193.24ms]
+[persistence] phase=preparation reason=invalid_params message="Resolved takes are immutable." request_id=beddba50-f35c-4f37-bb7d-e83ea7252dad operation=takes_remove source=held-ca80a08e slug=people/mina-example principal=local_cli elapsed_ms=9; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="Resolved takes are immutable." request_id=c7ca4a48-9f55-49fa-be9d-f15afd657f99 operation=takes_remove source=held-40e8c340 slug=people/mina-example principal=local_cli elapsed_ms=9; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) gbrain repair accepted-takes (the v0.60.253.0 accept bug) > a take the v0.60.253.0 accept removed stays gone through a republish and reconcile; the repair restores exactly the accepted row from the records (managed and unmanaged) [1277.24ms]
+(pass) derived-tier propagation (W1 #6783 §12 (b)) > an agent edit that lowers a page lowers the fact derived from it; an owner raise never promotes it [179.09ms]
+
+ 45 pass
+ 0 fail
+ 318 expect() calls
+Ran 45 tests across 6 files. [26.88s]

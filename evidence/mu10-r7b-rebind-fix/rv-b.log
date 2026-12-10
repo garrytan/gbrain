@@ -1,0 +1,229 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [120.66ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: narrowed owner cannot overwrite a private page [106.41ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: an honest record-less call emits no replacement warning [59.68ms]
+[mu10-r4 pglite] PASS
+(pass) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [58.93ms]
+[mu10-r4 pglite] PASS
+(pass) N3-3 token: group additions and removals refuse with and without a record [67.65ms]
+[mu10-r4 pglite] PASS
+(pass) C3-10 token: omitted member cannot become the replacement owner [54.95ms]
+[mu10-r4 pglite] PASS
+(pass) R1 token: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [92.47ms]
+[mu10-r4 pglite] PASS
+(pass) N3-9 token: malformed member claims produce the typed authority refusal [70.03ms]
+[mu10-r4 pglite] PASS
+(pass) C3-2 token: a stored private-source grant reads the private page it names [115.50ms]
+[mu10-r4 pglite] PASS
+(pass) C3-3 token: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [83.71ms]
+[mu10-r4 pglite] PASS
+(pass) N3-5 token: a disabled member's credential answers member_mismatch with any claim on every arm [53.86ms]
+[mu10-r4 pglite] PASS
+(pass) M2 token: the credential's stored operation list governs served whole operations [52.36ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2A token: a double rebind around the store record never promotes a record-less frame to the owner [65.78ms]
+[mu10-r4 pglite] FAIL 339 |         return row;
+340 |       }, async () => {
+341 |         try { answered = await check(f, f.auth, null); } catch (error) { answered = error; }
+342 |       }));
+343 |       expect(rebound).toBe(true);
+344 |       expect(liveReads).toBeGreaterThanOrEqual(2);
+                              ^
+error: expect(received).toBeGreaterThanOrEqual(expected)
+
+Expected: >= 2
+Received: 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:344:25)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:87:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:314:11)
+
+339 |         return row;
+340 |       }, async () => {
+341 |         try { answered = await check(f, f.auth, null); } catch (error) { answered = error; }
+342 |       }));
+343 |       expect(rebound).toBe(true);
+344 |       expect(liveReads).toBeGreaterThanOrEqual(2);
+                              ^
+error: expect(received).toBeGreaterThanOrEqual(expected)
+
+Expected: >= 2
+Received: 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:344:25)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:87:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:314:11)
+(fail) M3-2B token: a rebind to the owner followed by a disable never answers owner access [54.22ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2C token: a single rebind to the owner never accepts a forged owner record [58.86ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2D token: a double rebind never promotes a forged owner record [60.29ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2E token: a single rebind to the owner never promotes a record-less frame [53.44ms]
+[mu10-r4 pglite] FAIL 460 |           return rows;
+461 |         }, async () => {
+462 |           try { answered = await check(f, f.auth, forged); answered = 'ran'; } catch (error) { answered = error; }
+463 |         });
+464 |         expect(demoted).toBe(true);
+465 |         expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+                               ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:465:26)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:87:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:442:11)
+
+460 |           return rows;
+461 |         }, async () => {
+462 |           try { answered = await check(f, f.auth, forged); answered = 'ran'; } catch (error) { answered = error; }
+463 |         });
+464 |         expect(demoted).toBe(true);
+465 |         expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+                               ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:465:26)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:87:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:442:11)
+(fail) M3-2F token: a mid-call demotion from the owner never keeps the owner's record [64.20ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2G token: a rebind that returns inside the store record build never runs the call [59.75ms]
+[mu10-r4 pglite] PASS
+(pass) R2 token: a credential revoked between the claim check's two grant reads fails closed [53.41ms]
+[mu10-r4 pglite] PASS
+(pass) R3 token: a claimed ownerReads or hidePrivate wider than the store record refuses [65.24ms]
+[mu10-r4 pglite] PASS
+(pass) R4 token: a self-audience owner frame never carries owner reads [61.49ms]
+[mu10-r4 pglite] PASS
+(pass) R5 token: a stdio frame never yields owner reads [59.78ms]
+[mu10-r4 pglite] PASS
+(pass) R6 token: the store's remote policy governs the session when the claimed record omits it [60.32ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [57.80ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: narrowed owner cannot overwrite a private page [69.71ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: an honest record-less call emits no replacement warning [53.22ms]
+[mu10-r4 pglite] PASS
+(pass) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [53.12ms]
+[mu10-r4 pglite] PASS
+(pass) N3-3 client: group additions and removals refuse with and without a record [55.32ms]
+[mu10-r4 pglite] PASS
+(pass) C3-10 client: omitted member cannot become the replacement owner [50.22ms]
+[mu10-r4 pglite] PASS
+(pass) R1 client: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [72.60ms]
+[mu10-r4 pglite] PASS
+(pass) N3-9 client: malformed member claims produce the typed authority refusal [60.05ms]
+[mu10-r4 pglite] PASS
+(pass) C3-2 client: a stored private-source grant reads the private page it names [77.87ms]
+[mu10-r4 pglite] PASS
+(pass) C3-3 client: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [64.10ms]
+[mu10-r4 pglite] PASS
+(pass) N3-5 client: a disabled member's credential answers member_mismatch with any claim on every arm [53.69ms]
+[mu10-r4 pglite] PASS
+(pass) M2 client: the credential's stored operation list governs served whole operations [55.56ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2A client: a double rebind around the store record never promotes a record-less frame to the owner [54.54ms]
+[mu10-r4 pglite] FAIL 339 |         return row;
+340 |       }, async () => {
+341 |         try { answered = await check(f, f.auth, null); } catch (error) { answered = error; }
+342 |       }));
+343 |       expect(rebound).toBe(true);
+344 |       expect(liveReads).toBeGreaterThanOrEqual(2);
+                              ^
+error: expect(received).toBeGreaterThanOrEqual(expected)
+
+Expected: >= 2
+Received: 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:344:25)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:87:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:314:11)
+
+339 |         return row;
+340 |       }, async () => {
+341 |         try { answered = await check(f, f.auth, null); } catch (error) { answered = error; }
+342 |       }));
+343 |       expect(rebound).toBe(true);
+344 |       expect(liveReads).toBeGreaterThanOrEqual(2);
+                              ^
+error: expect(received).toBeGreaterThanOrEqual(expected)
+
+Expected: >= 2
+Received: 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:344:25)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:87:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:314:11)
+(fail) M3-2B client: a rebind to the owner followed by a disable never answers owner access [66.64ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2C client: a single rebind to the owner never accepts a forged owner record [59.80ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2D client: a double rebind never promotes a forged owner record [61.39ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2E client: a single rebind to the owner never promotes a record-less frame [61.39ms]
+[mu10-r4 pglite] FAIL 460 |           return rows;
+461 |         }, async () => {
+462 |           try { answered = await check(f, f.auth, forged); answered = 'ran'; } catch (error) { answered = error; }
+463 |         });
+464 |         expect(demoted).toBe(true);
+465 |         expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+                               ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:465:26)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:87:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:442:11)
+
+460 |           return rows;
+461 |         }, async () => {
+462 |           try { answered = await check(f, f.auth, forged); answered = 'ran'; } catch (error) { answered = error; }
+463 |         });
+464 |         expect(demoted).toBe(true);
+465 |         expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+                               ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:465:26)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:87:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:442:11)
+(fail) M3-2F client: a mid-call demotion from the owner never keeps the owner's record [70.41ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2G client: a rebind that returns inside the store record build never runs the call [74.66ms]
+[mu10-r4 pglite] PASS
+(pass) R2 client: a credential revoked between the claim check's two grant reads fails closed [55.34ms]
+[mu10-r4 pglite] PASS
+(pass) R3 client: a claimed ownerReads or hidePrivate wider than the store record refuses [62.25ms]
+[mu10-r4 pglite] PASS
+(pass) R4 client: a self-audience owner frame never carries owner reads [71.66ms]
+[mu10-r4 pglite] PASS
+(pass) R5 client: a stdio frame never yields owner reads [56.78ms]
+[mu10-r4 pglite] PASS
+(pass) R6 client: the store's remote policy governs the session when the claimed record omits it [74.21ms]
+[mu10-r4 pglite] PASS
+(pass) R7 token: an attested actor frame accepts only its own member as its claimed audience [61.44ms]
+
+4 tests failed:
+(fail) M3-2B token: a rebind to the owner followed by a disable never answers owner access [54.22ms]
+(fail) M3-2F token: a mid-call demotion from the owner never keeps the owner's record [64.20ms]
+(fail) M3-2B client: a rebind to the owner followed by a disable never answers owner access [66.64ms]
+(fail) M3-2F client: a mid-call demotion from the owner never keeps the owner's record [70.41ms]
+
+ 45 pass
+ 4 fail
+ 132 expect() calls
+Ran 49 tests across 1 file. [5.64s]

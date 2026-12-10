@@ -1,0 +1,50 @@
+bun test v1.4.5 (a7733435c)
+
+test/minions/delegated-execution.serial.test.ts:
+  Setting up brain schema (v355)...
+(pass) remote-owned production tool visibility > durable writes and same-ID replay belong to the OAuth owner without a local writer registration [475.30ms]
+[persistence] phase=publication reason=permission_denied message="The owning OAuth client is revoked or its source changed." request_id=16d3702f-e175-45e5-bcdd-069675c7ea0f operation=put_page source=default slug=wiki/agents/queued-owner principal=oauth_client elapsed_ms=5624; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) remote-owned production tool visibility > queued delegated publication rechecks OAuth revoked after its canonical owner returns [5760.06ms]
+[persistence] phase=publication reason=permission_denied message="The delegated tool was removed from the current grant." request_id=a971df3a-0e21-49ec-9010-80feb9a06c94 operation=put_page source=default slug=wiki/agents/queued-owner principal=oauth_client elapsed_ms=5605; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) remote-owned production tool visibility > queued delegated publication rechecks OAuth operation after its canonical owner returns [5718.78ms]
+[persistence] phase=publication reason=permission_denied message="The delegated namespace was narrowed." request_id=efdd9352-e20e-4587-914e-d590775afdc2 operation=put_page source=default slug=wiki/agents/queued-owner principal=oauth_client elapsed_ms=5599; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) remote-owned production tool visibility > queued delegated publication rechecks OAuth prefix after its canonical owner returns [5697.08ms]
+(pass) remote-owned production tool visibility > GBRA-218: a job reads as its client's bound member, re-resolved on every tool call [194.02ms]
+(pass) remote-owned production tool visibility > every source-selecting read enforces the current grant including explicit overrides [146.44ms]
+[import] WARNING: wiki/agents/alias shares frontmatter.id=private-fixture-id with wiki/agents/hidden but its content differs. Indexing both.
+(pass) remote-owned production tool visibility > agent-only bindings can write visible pages but cannot overwrite or append to private pages [388.73ms]
+(pass) remote-owned production tool visibility > delegated writes never expose private-target resolution counts or enable automatic links [476.31ms]
+(pass) remote-owned production tool visibility > legacy loop rejects a foreign source using real operation handlers [124.33ms]
+(pass) remote-owned production tool visibility > gateway loop rejects a foreign source using real operation handlers [105.11ms]
+(pass) remote-owned production tool visibility > oneshot treats private and missing link targets identically without running either auto-link pass [454.20ms]
+(pass) remote-owned production tool visibility > oneshot cannot overwrite a private page inside its allowed write prefix [104.51ms]
+(pass) durable delegated provider accounting > reserves a priced maximum before IO and settles measured usage [54.40ms]
+(pass) durable delegated provider accounting > delegated local calls honor registered prices while retaining finite caps [52.98ms]
+(pass) durable delegated provider accounting > finite caps refuse unknown prices or absent enforced bounds before IO [61.61ms]
+(pass) durable delegated provider accounting > unlimited unknown pricing is explicit, never a fabricated zero-dollar result [53.93ms]
+(pass) durable delegated provider accounting > missing usage and ambiguous provider errors retain unresolved holds [54.43ms]
+(pass) durable delegated provider accounting > revocation stops the next provider attempt without another reservation [60.79ms]
+(pass) durable delegated provider accounting > revocation between preflight and locked admission still prevents IO [53.06ms]
+(pass) durable delegated provider accounting > concurrent local work does not inherit a delegated owner or permit [40.93ms]
+(pass) durable delegated provider accounting > an already-running legacy snapshot adopts the original cap frozen during rescope [51.82ms]
+(pass) durable delegated provider accounting > a delegated job reads its client's stored takes holders list, read fresh with the grant (GST-3058) [46.87ms]
+(pass) durable delegated provider accounting > protected ownership wins over caller-selected accounting fields [39.87ms]
+(pass) durable delegated provider accounting > SDK total input and raw Anthropic uncached input settle to the same usage [39.49ms]
+(pass) delegated execution across loop and recovery paths > replay rejects forged identity and changes to original delegated bounds [54.97ms]
+(pass) delegated execution across loop and recovery paths > replay preserves the original owner and finite ceiling and atomically consumes a slot [50.94ms]
+(pass) delegated execution across loop and recovery paths > retry admission shares the same client cap and preserves data [53.87ms]
+(pass) delegated execution across loop and recovery paths > legacy terminal jobs without an original ceiling require fresh authenticated submission [48.86ms]
+(pass) delegated execution across loop and recovery paths > nondelegated replay also forbids caller-selected spend attribution [58.51ms]
+(pass) delegated execution across loop and recovery paths > queued jobs stop before provider IO when submit_agent authority is removed [62.25ms]
+(pass) delegated execution across loop and recovery paths > running jobs stop at the next model boundary after submit_agent is removed [65.02ms]
+(pass) delegated execution across loop and recovery paths > running jobs cannot invoke a tool removed only from operation authority [63.54ms]
+(pass) delegated execution across loop and recovery paths > nested paid tool work uses the same trusted owner and reserves separately [66.14ms]
+(pass) delegated execution across loop and recovery paths > legacy Anthropic loop rechecks grant before a returned tool call [62.14ms]
+(pass) delegated execution across loop and recovery paths > gateway loop rechecks a withdrawn tool and accounts its model call [64.16ms]
+(pass) delegated execution across loop and recovery paths > replay cannot dispatch a stored tool call after its grant was narrowed [60.80ms]
+(pass) delegated execution across loop and recovery paths > oneshot honors revocation between model completion and writes [59.74ms]
+
+ 37 pass
+ 0 fail
+ 184 expect() calls
+Ran 37 tests across 1 file. [23.46s]

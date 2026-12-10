@@ -1,0 +1,245 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-served-remote-writes.serial.test.ts:
+(pass) remote writes over the served wire > the owner runs multi-user and the client is a served multi-writer client [0.25ms]
+(pass) remote writes over the served wire > a listed remote whole operation crosses and writes; one off the list is refused at the client and at the server [157.76ms]
+(pass) remote writes over the served wire > a remote raw member write stays refused by the server; only the side write crosses [0.27ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) remote writes over the served wire > the server checks the operation scope again against the claimed grant: a grant without write is refused, nothing written [51.71ms]
+(pass) remote writes over the served wire > context fields outside the plain list never reach the handler, and ctx.remote is true [0.15ms]
+(pass) remote writes over the served wire > the retrieval stamp: an id outside the caller's read scope refuses the call and stamps nothing; a readable one is stamped [7.29ms]
+(pass) remote writes over the served wire > the retrieval stamp inside a transaction the caller holds: an id outside its read scope is refused there too, nothing stamped at commit [8.96ms]
+(pass) remote writes over the served wire > the stamp is best-effort: a remote get_page answers the same with tracking on and off [40.49ms]
+(pass) remote writes over the served wire > a remote caller sets only its own transaction: beginSnapshotRead runs on one it holds and is refused outside one; a write there stays refused [2.06ms]
+(pass) remote writes over the served wire > a remote fuzzy get_page reads its candidates in a snapshot: a readable page resolves, a private one stays hidden [36.35ms]
+(pass) remote writes over the served wire > request_tools crosses only as a surface persist for an OAuth client; its other forms are refused at the client and the server [10.47ms]
+(pass) remote writes over the served wire > the caller's surface ceiling crosses as a narrowing claim: a surface above it is refused, a ceiling that is not a surface name is refused, nothing written [6.80ms]
+(pass) remote writes over the served wire > a remote delete_page crosses whole and soft-deletes on the server; a purge is refused even with a forged local claim, and a grant without write is refused, nothing removed [42.05ms]
+(pass) remote writes over the served wire > the retrieval event a remote caller stores > a claimed event for an open page is stored under the claimed client, on a plain call and inside a transaction [8.23ms]
+(pass) remote writes over the served wire > the retrieval event a remote caller stores > an event naming another client than its claim, or no claim at all, is refused and stores nothing, on a plain call and inside a transaction [3.05ms]
+(pass) remote writes over the served wire > the retrieval event a remote caller stores > an event naming a page the caller may not read refuses the whole batch: the readable event beside it is not stored either [0.94ms]
+(pass) remote writes over the served wire > the retrieval event a remote caller stores > another client cannot add pages to a stored answer by reusing its id; the same client's exact retry stores nothing more [7.05ms]
+(pass) remote writes over the served wire > the retrieval event a remote caller stores > a claim with a source allowlist covers only those sources: an event naming a page of its scalar source outside the list is refused and stores nothing [4.85ms]
+(pass) remote writes over the served wire > the retrieval event a remote caller stores > an id repeated inside one batch is refused and stores nothing [0.91ms]
+(pass) remote writes over the served wire > the retrieval event a remote caller stores > answers of two remote callers that share the drain loop are each stored under their own client id and read scope [12.70ms]
+(pass) remote writes over the served wire > the reflex page read: a remote caller that sends privacy none reads only the pages it may read, as `caller` and `floor` do [10.56ms]
+(pass) remote writes over the served wire > the reflex page read inside a transaction the caller holds: privacy none is narrowed there too [1.82ms]
+(pass) remote writes over the served wire > the segmented page head and version size reads: a page id outside the caller's read scope is refused, an open one answers [7.12ms]
+(pass) remote writes over the served wire > the segmented page head and version size reads inside a transaction the caller holds: a page id outside its read scope is refused there too [4.12ms]
+(pass) remote writes over the served wire > a page-id member answers for a page the caller may read and refuses one it may not, on an ordinary frame and in a held transaction [22.99ms]
+(pass) remote writes over the served wire > the page versions read returns no snapshot the caller may not read: a private draft of a page made public later does not cross, on an ordinary frame and in a held transaction [7.37ms]
+(pass) remote writes over the served wire > nextLivePageAfter answers only a page the caller may read: a hidden page is stepped past, a cursor of 0 or one that names no page is valid [14.36ms]
+(pass) remote writes over the served wire > nextLivePageAfter refuses a walk past 1000 hidden pages in a held transaction (no read deadline there), naming none of them [7609.26ms]
+(pass) remote writes over the served wire > readAccessMembers answers a lookup by id and refuses the member directory forms (list, email, removed members) [20.98ms]
+(pass) remote writes over the served wire > listSourceRecords stays denied for a remote caller: refused on an ordinary frame and in a held transaction [1.22ms]
+(pass) remote writes over the served wire > the page-id reads a remote search makes: a private id refuses the call with read_out_of_scope, a readable one answers, on a plain frame and inside a held transaction [11.89ms]
+(pass) remote writes over the served wire > the folder access read a remote caller's record needs crosses: the parity cases cannot show it, because the caller record swallows its refusal [1.90ms]
+(pass) remote writes over the served wire > the OAuth client row and the owner-only source probe never cross: a raw frame for either is refused with engine_capability_missing [0.26ms]
+
+test/auth-binding-attest-sources.test.ts:
+(pass) --attest-sources flag (takeBindingFlags) > a list is split, deduplicated and sorted, and the flag leaves the remaining args alone [0.42ms]
+(pass) --attest-sources flag (takeBindingFlags) > the = form and none (clear) parse; none is null, not an empty list [0.08ms]
+(pass) --attest-sources flag (takeBindingFlags) > a missing value, an empty list and an invalid source id are refused [0.24ms]
+
+test/rust-served-remote-doctor.serial.test.ts:
+(pass) a remote run_doctor over the served wire > the owner runs multi-user and the client is a served multi-writer client [0.17ms]
+(pass) a remote run_doctor over the served wire > inside the doctor handler the client sends exactly one runOperation run_doctor frame and no member call, in each form [0.10ms]
+(pass) a remote run_doctor over the served wire > the served report equals the in-process remote report on the owner engine (canonical JSON), and no check says it could not run [2.79ms]
+(pass) a remote run_doctor over the served wire > no local-only data reaches the remote caller [0.16ms]
+(pass) a remote run_doctor over the served wire > a claim without admin is refused scope_missing and doctor never runs on the server; an admin claim runs it once [27.25ms]
+(pass) a remote run_doctor over the served wire > a lost run_doctor runs again on replay with no second write of its own; a lost add_tag still ends outcome_unknown [89.46ms]
+
+test/rust-served-remote-whole-ops.test.ts:
+(pass) the closed list of remote whole operations > the page lifecycle writes are on it: put_page, delete_page and restore_page [0.12ms]
+(pass) the closed list of remote whole operations > every listed operation is a registered operation of its expected scope that is not CLI-only; only takes_remove is local-only [0.10ms]
+(pass) the closed list of remote whole operations > every listed operation names a served parity file that is a served row of the served set [0.09ms]
+(pass) the closed list of remote whole operations > the named exception is listed, and only it and the schema 2 catalog reads cross in one parameter form [0.05ms]
+(pass) the closed list of remote whole operations > list_skills and get_skill cross only with schema_version 2, get_skill_asset in every form, and no other skill operation crosses [0.10ms]
+(pass) the closed list of remote whole operations > the catalog reads replay with no request record, and only while they write nothing and take only the parameters named for them [0.20ms]
+(pass) the closed list of remote whole operations > a replayable runOperation frame is a catalog read, not a membership operation [0.15ms]
+(pass) the closed list of remote whole operations > the job reads are listed with their own served parity file, cross in every form, and take the parameters their definitions carry [0.09ms]
+(pass) the closed list of remote whole operations > get_skill_policy, get_write_request and list_write_requests are listed with their own served parity file and cross in every form; list_write_conflicts and get_write_attribution stay off [0.09ms]
+(pass) the closed list of remote whole operations > the three member-lookup reads replay with no request record on their own parameters only, and only while they write nothing [0.11ms]
+(pass) the closed list of remote whole operations > request_tools crosses only as a persist for an OAuth client; the listing, descriptor, combined and stdio forms stay on the client [0.07ms]
+(pass) the closed list of remote whole operations > the job reads replay with no request record on their own parameters only, and only while their definitions write nothing [0.14ms]
+(pass) the closed list of remote whole operations > run_doctor replays with no request record only while it writes nothing and takes only tier/only [0.17ms]
+(pass) a guest note's attribution on a remote whole operation > the brain server runs the operation with the X-Gbrain-Guest header and _meta.guest the caller sent [0.11ms]
+(pass) a guest note's attribution on a remote whole operation > the client sends the header and _meta.guest alone: no other _meta key, and nothing when the call carries neither [0.06ms]
+(pass) a guest note's attribution on a remote whole operation > any other shape is refused before the operation runs: another key, another _meta key, a header that is not text [0.09ms]
+(pass) the receipt reads need a credential on the brain server > get_write_request and list_write_requests with no claim are refused permission_denied / credential_required; with a claim, and every other operation with none, they run [0.21ms]
+(pass) the receipt reads need a credential on the brain server > get_write_request and list_write_requests refuse a grant whose principal is omitted, null or malformed, and still run for a legacy_token or oauth_client principal [0.38ms]
+
+test/access-qm-actor.test.ts:
+  Setting up brain schema (v355)...
+(pass) attested actor x-qm-actor (pglite, repo-less) > an attested call reads as the linked member, reports it in _meta.access, and never echoes the id [139.33ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > two linked members: each reads only their own readers pages through the same attest client [229.84ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > an attested call never reads a visibility: private page, even with granted_sources on the client and the operator hatch [158.98ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > acting_user equal to the header is accepted and stripped before the handler [7.23ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > refusals: no right, op not attested, argument mismatch, argument without attestation, invalid id [14.19ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > HARN-1: on a member-bound credential, acting_user naming its own member runs exactly as the token; anyone else is argument_mismatch [601.81ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > HARN-1: acting_user never widens a credential bound to no member: a may_act_for credential, a bare credential and stdio are refused [5.06ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > the right follows the token's grant: an authorization-code token of an attest client is not attested [10.66ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > the header beside an on_behalf_of audience is refused as an invalid audience [1.75ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > links compare exactly: case, 256 characters and colons; unlink and disable apply on the next call [26.39ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > link commands refuse duplicates, invalid ids and members that are not enabled; previews write nothing [9.63ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > GST-1158: link by declared email links exactly as link by member id; it never creates a member or picks among several [14.04ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > the attest right is granted only to a member-less client-credentials client or legacy token, for attestable ops [7.25ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > a pending attested write publishes as the member and is refused after unlink, relink to another member, or disable [370.38ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > an agent job submitted for an attested actor reads as the member until the link is gone [65.87ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > operations not keyed to the person yet are never attested: refused at rescope, at bind and at every call [66.86ms]
+GBrain HTTP MCP server running on port 0
+  Health: http://localhost:0/health
+  MCP:    http://localhost:0/mcp
+  Auth:   Bearer token required (create with: gbrain auth create <name>)
+  CORS:   default-deny. Set GBRAIN_HTTP_CORS_ORIGIN=https://your.app to allow browser clients.
+
+⚠️  Do NOT use open OAuth registration for remote MCP access.
+   Tokens are managed via: gbrain auth create/list/revoke
+(pass) attested actor x-qm-actor (pglite, repo-less) > the legacy bearer transport reads x-qm-actor over a real socket and serves the description on initialize [169.91ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > each actor assertion is appended to the audit trail with outcome and reason, never page content [12.11ms]
+  Setting up brain schema (v355)...
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+  350 migration(s) applied
+(pass) attested actor x-qm-actor (postgres, repo-less) > an attested call reads as the linked member, reports it in _meta.access, and never echoes the id [93.49ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > two linked members: each reads only their own readers pages through the same attest client [107.25ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > an attested call never reads a visibility: private page, even with granted_sources on the client and the operator hatch [134.19ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > acting_user equal to the header is accepted and stripped before the handler [11.21ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > refusals: no right, op not attested, argument mismatch, argument without attestation, invalid id [8.72ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > HARN-1: on a member-bound credential, acting_user naming its own member runs exactly as the token; anyone else is argument_mismatch [527.49ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > HARN-1: acting_user never widens a credential bound to no member: a may_act_for credential, a bare credential and stdio are refused [3.40ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > the right follows the token's grant: an authorization-code token of an attest client is not attested [14.35ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > the header beside an on_behalf_of audience is refused as an invalid audience [1.35ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > links compare exactly: case, 256 characters and colons; unlink and disable apply on the next call [29.70ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > link commands refuse duplicates, invalid ids and members that are not enabled; previews write nothing [6.33ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > GST-1158: link by declared email links exactly as link by member id; it never creates a member or picks among several [15.63ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > the attest right is granted only to a member-less client-credentials client or legacy token, for attestable ops [8.42ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > a pending attested write publishes as the member and is refused after unlink, relink to another member, or disable [198.67ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > an agent job submitted for an attested actor reads as the member until the link is gone [56.91ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > operations not keyed to the person yet are never attested: refused at rescope, at bind and at every call [71.39ms]
+GBrain HTTP MCP server running on port 0
+  Health: http://localhost:0/health
+  MCP:    http://localhost:0/mcp
+  Auth:   Bearer token required (create with: gbrain auth create <name>)
+  CORS:   default-deny. Set GBRAIN_HTTP_CORS_ORIGIN=https://your.app to allow browser clients.
+
+⚠️  Do NOT use open OAuth registration for remote MCP access.
+   Tokens are managed via: gbrain auth create/list/revoke
+(pass) attested actor x-qm-actor (postgres, repo-less) > the legacy bearer transport reads x-qm-actor over a real socket and serves the description on initialize [40.71ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > each actor assertion is appended to the audit trail with outcome and reason, never page content [6.85ms]
+(pass) serverInfo.description (GST-359 item 6) > fits 120 characters, carries the brain-first rule, and leaves instructions byte-identical [0.25ms]
+
+test/engine-parity/hidden-edit-boundaries.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+(pass) the edit view of a page with hidden citation bullets is byte-equal to its visible body [268.09ms]
+(pass) an edit whose old_text runs across a hidden citation bullet applies to the visible view [945.94ms]
+(pass) old_text inside a hidden citation block refuses like an unknown old_text [393.65ms]
+(pass) within ranges in stored bytes reach visible text across hidden citation blocks [160.64ms]
+[rust arm] test/engine-parity/hidden-edit-boundaries.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/stale-credential-binding.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+(pass) a disabled credential snapshot is still requester-scoped before an open read runs [276.13ms]
+(pass) a rebound credential snapshot cannot read as its former member [183.29ms]
+(pass) a rebound credential snapshot cannot validate readers as its replacement member [184.86ms]
+(pass) a rebind between dispatch identity and reader admission cannot name its replacement [180.13ms]
+(pass) a rebound labelled-only replacement cannot broaden a stale writer snapshot [178.32ms]
+[rust arm] test/engine-parity/stale-credential-binding.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/served-remote-write-requests.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+167 |       remoteCall(engine, 'list_write_requests', {}, rebound.ctx),
+168 |       remoteCall(engine, 'cancel_write_request', { request_id: OWN_3 }, rebound.ctx),
+169 |     ]);
+170 |     // The snapshot no longer matches the stored binding, so it is nobody: the reads stop at the requester-scope gate
+171 |     // (access/caller.ts memberIdentityFor) and the cancel finds no receipt of its own.
+172 |     expect(answers.map(codeOf)).toEqual(['requester_scope_required', 'requester_scope_required', 'not_found']);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  [
+    "requester_scope_required",
+    "requester_scope_required",
+-   "not_found",
++   "permission_denied",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:172:33)
+      at async withEnv (/var/tmp/wt-mu10r4/test/helpers/with-env.ts:73:18)
+      at async inFreshHome (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:106:22)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:158:35)
+(fail) L3 credential rebound to another enabled member cannot inherit its queued receipt [143.74ms]
+binding arm pglite: PASS
+binding arm postgres: PASS
+binding arm rust: FAIL 191 |     };
+192 |     expect(await read()).toEqual({ get: null, ids: [OWN_4] });
+193 |     await bindCredential(engine, target, { member: 'dana-member' });
+194 |     expect(await read()).toEqual({ get: 'requester_scope_required', ids: [] });
+195 |     const cancel = await remoteCall(engine, 'cancel_write_request', { request_id: OWN_4 }, me.ctx);
+196 |     expect(codeOf(cancel)).toBe('not_found');
+                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "not_found"
+Received: "permission_denied"
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:196:28)
+      at async withEnv (/var/tmp/wt-mu10r4/test/helpers/with-env.ts:73:18)
+      at async inFreshHome (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:106:22)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:181:41)
+
+208 |     await expect(authorizeStoredRequest(engine, legacy)).rejects.toMatchObject({ code: 'permission_denied' });
+209 |     const restored = await remoteCall(engine, 'cancel_write_request', { request_id: OWN_4, dry_run: true }, me.ctx);
+210 |     expect(codeOf(restored)).toBeNull();
+211 |     expect(restored.body.action).toBe('cancel_write_request');
+212 |   }); console.log(`binding arm ${arm.backend}: PASS`); } catch (error) { console.error(`binding arm ${arm.backend}: FAIL`, error); failures.push(error); }
+213 |   expect(failures).toEqual([]);
+                         ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [Error: expect(received).toBe(expected)
++ 
++ Expected: "not_found"
++ Received: "permission_denied"
++ ],
++ ]
+
+- Expected  - 1
++ Received  + 7
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:213:20)
+(fail) credential binding at receipt admission survives get list cancel and stored authorization [245.54ms]
+(pass) a remote get_write_request answers the caller's own receipt and one not_found for a foreign and a missing id [330.10ms]
+(pass) a remote get_write_request adds the checkpoint timeout hint to a receipt that ended in checkpoint_validation_timeout [244.88ms]
+(pass) a remote get_write_request with applied: true carries the watermark and not_written for a failed and a cancelled receipt [296.02ms]
+(pass) a disabled or removed bound token cannot read, list, or cancel its own receipt with stale verified auth [269.15ms]
+(pass) a remote list_write_requests answers the caller's own receipts newest first and none another principal holds [289.26ms]
+(pass) a remote non-owner member token and a token bound to no member read none of the stdio writer's receipts: no more than the same caller in process [315.96ms]
+(pass) the member lookups behind get_write_request and list_write_requests are not served reads: a raw remote readLiveMember frame still refuses, in and out of a held transaction [1.37ms]
+(pass) on a served client a caller with no credential, and a stdio caller naming a member, are refused every receipt read; in process the stdio caller still reads its own receipts [131.81ms]
+(pass) a token caller reads its own receipt on a page it may read, and once the page is no longer readable to it the same receipt is not_found and unlisted (the per-page fence, not only the principal-keyed lookup) [327.03ms]
+(pass) a remote list_write_conflicts groups the source_changed receipts of a live page and carries no request id [238.21ms]
+(pass) a remote get_write_attribution of a fact answers who wrote it, and finds no fact that does not exist [363.16ms]
+(pass) unbound-token receipt authority JSON retains the pre-binding shape [49.81ms]
+(pass) T-C3 the server itself refuses the raw readLiveMember frame and the owner never runs it [2.70ms]
+[rust arm] test/engine-parity/served-remote-write-requests.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-write-requests.test.ts did better than its pin; pin the new counts (test/engine-parity/served-remote-write-requests.test.ts 9 0) with GBRAIN_TEST_RUST_MANAGED=1 bun test/engine-parity/rust-tally.ts --write
+
+2 tests failed:
+(fail) L3 credential rebound to another enabled member cannot inherit its queued receipt [143.74ms]
+(fail) credential binding at receipt admission survives get list cancel and stored authorization [245.54ms]
+
+ 119 pass
+ 2 fail
+ 2971 expect() calls
+Ran 121 tests across 8 files. [37.43s]
