@@ -66,11 +66,13 @@ const TARGET = detectAddonTarget();
 const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
   ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-const REQUIRED = ['GBRAIN_TEST_RUST_ARM', 'GBRAIN_TEST_RUST_ADDON_REQUIRED', 'GBRAIN_TEST_REQUIRE_RUST_ADDON']
-  .find(name => process.env[name] === '1');
-if (!HAVE_ADDON && REQUIRED) {
-  // An arm that was asked for never skips: any of the three require flags with no addon is a failed run.
-  throw new Error(`${REQUIRED}=1 but ${BUILT} does not exist; run bun run rust:build`);
+// An arm that was asked for never skips: any of the three require flags with no addon is a failed run. The
+// GBRAIN_TEST_REQUIRE_RUST_ADDON reference stays literal (not `process.env[name]`): the stress gate's skip
+// exemption reads it to know this file runs where its owning workflow builds the addon.
+if (!HAVE_ADDON && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1'
+  || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1'
+  || process.env.GBRAIN_TEST_RUST_ARM === '1')) {
+  throw new Error(`an addon-requiring arm was set (GBRAIN_TEST_REQUIRE_RUST_ADDON, GBRAIN_TEST_RUST_ADDON_REQUIRED or GBRAIN_TEST_RUST_ARM) but ${BUILT} does not exist; run bun run rust:build`);
 }
 const withAddon = test.skipIf(!HAVE_ADDON);
 
