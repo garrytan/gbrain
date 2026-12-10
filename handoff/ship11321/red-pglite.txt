@@ -1,0 +1,106 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+156 |             if (readAtFirstHidden < 0) readAtFirstHidden = read;
+157 |             return true;
+158 |           });
+159 |           const total = read;
+160 |           expect(spy).toHaveBeenCalled();
+161 |           expect(total).toBeGreaterThan(10 * MiB);
+                              ^
+error: expect(received).toBeGreaterThan(expected)
+
+Expected: > 10485760
+Received: 6291584
+
+      at <anonymous> (/code/wt11321/test/hidden-citation-review-m1.test.ts:161:25)
+      at async fixture (/code/wt11321/test/hidden-citation-review-m1.test.ts:97:11)
+      at async <anonymous> (/code/wt11321/test/hidden-citation-review-m1.test.ts:137:13)
+(fail) hidden-citation review m1 (pglite) > finding 1: the segmented hidden-line scan streams, holds a bounded line head and stops at the first hidden block when asked (pglite) [464.37ms]
+[gbrain] content-sanity warn: notes/receipts-seg (262151 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/receipts-seg (262151 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/receipts-seg (262151 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/receipts-seg (262151 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/receipts-seg (262151 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/receipts-seg (262151 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/receipts-seg (262151 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/receipts-seg (262151 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/receipts-seg (262151 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/receipts-seg (262152 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/receipts-seg (262152 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/receipts-seg (262152 bytes) — exceeds warn threshold; stored and searchable, no action needed
+200 |           expect(listed.isError).toBe(false);
+201 |           expect((listed.body.requests as unknown[]).length).toBeGreaterThanOrEqual(12);
+202 |         } finally {
+203 |           spy.mockRestore();
+204 |         }
+205 |         expect(calls).toBeGreaterThanOrEqual(12);
+                            ^
+error: expect(received).toBeGreaterThanOrEqual(expected)
+
+Expected: >= 12
+Received: 1
+
+      at <anonymous> (/code/wt11321/test/hidden-citation-review-m1.test.ts:205:23)
+      at async fixture (/code/wt11321/test/hidden-citation-review-m1.test.ts:97:11)
+      at async <anonymous> (/code/wt11321/test/hidden-citation-review-m1.test.ts:181:13)
+(fail) hidden-citation review m1 (pglite) > finding 1: list_write_requests runs a bounded number of segmented receipt scans at once (pglite) [3887.54ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/owner-audience-parent no longer has the expected sha256, so nothing was appended." request_id=5a6326d2-fe7a-445a-9efe-9edbb87695d9 operation=append_page source=default slug=notes/owner-audience-parent principal=legacy_token elapsed_ms=107; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/owner-audience-parent no longer has the expected sha256, so nothing was appended." request_id=2946e65b-0124-414c-a0d8-5d53c06ded98 operation=append_page source=default slug=notes/owner-audience-parent principal=legacy_token elapsed_ms=72; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 2: an owner credential speaking for the owner alone reads its own private citations (pglite) [636.89ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/fenced-owner-parent no longer has the expected sha256, so nothing was appended." request_id=d67b7b1a-bc10-4ff4-a050-d47dcf0abd36 operation=append_page source=default slug=notes/fenced-owner-parent principal=oauth_client elapsed_ms=97; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 2: a slug-fenced owner credential reads its own private citations (pglite) [361.70ms]
+247 |         await engine.putPage('notes/cross-public', { type: 'note', title: 'Cross', compiled_truth: 'Cross-source readable.', timeline: '', frontmatter: {} }, { sourceId: OTHER });
+248 |         const read = await call(member, 'get_page', { slug: 'notes/cross-public', source_id: OTHER });
+249 |         expect(read.isError).toBe(false);
+250 |         const slug = 'notes/cross-parent';
+251 |         const line = await citingPage(slug, `[[${OTHER}:notes/cross-public]]`, 'CROSS_READABLE_SUMMARY');
+252 |         expect(String(await tailSha(member, slug))).toMatch(HEX);
+                                                          ^
+error: expect(received).toMatch(expected)
+
+Expected substring or pattern: /^[0-9a-f]{64}$/
+Received: "undefined"
+
+      at <anonymous> (/code/wt11321/test/hidden-citation-review-m1.test.ts:252:53)
+      at async fixture (/code/wt11321/test/hidden-citation-review-m1.test.ts:97:11)
+      at async <anonymous> (/code/wt11321/test/hidden-citation-review-m1.test.ts:245:13)
+(fail) hidden-citation review m1 (pglite) > finding 4: a granted reader keeps a readable citation of a page in another source (pglite) [116.94ms]
+269 |         const refused = await call(owner, 'get_page', { slug: 'notes/cross-held', source_id: OTHER });
+270 |         expect([refused.isError, refused.code]).toEqual([true, 'page_not_found']);
+271 |         const slug = 'notes/cross-held-parent';
+272 |         const line = await citingPage(slug, `[[${OTHER}:notes/cross-held]]`, 'CROSS_HELD_SUMMARY');
+273 |         // Read side (get-page-body.ts tailDigestCites): the digest guard judges the target in its own source.
+274 |         expect(await tailSha(owner, slug)).toBeUndefined();
+                                                 ^
+error: expect(received).toBeUndefined()
+
+Received: "a6bef8ba50b6d7d2866946835894ca4a21b7b8b013c1753ba8625d79927c8042"
+
+      at <anonymous> (/code/wt11321/test/hidden-citation-review-m1.test.ts:274:44)
+      at async fixture (/code/wt11321/test/hidden-citation-review-m1.test.ts:97:11)
+      at async <anonymous> (/code/wt11321/test/hidden-citation-review-m1.test.ts:264:13)
+(fail) hidden-citation review m1 (pglite) > finding 4: the owner's missing-page exception never answers for a real page in another source its reads refuse (pglite) [95.18ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=903bc785-7138-4aba-a65b-bf914c26fdca operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=98; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=13d25002-c969-4d46-8033-55bcb5e18e20 operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=60; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+304 |         const spy = spyOn(engine, 'readWriteRequestsByRequestIds').mockImplementation(async () => {
+305 |           failed++;
+306 |           throw new Error('synthetic stored-request read failure');
+307 |         });
+308 |         try {
+309 |           expect(await appendDigest(member, slug)).toBeNull();
+                                                         ^
+error: expect(received).toBeNull()
+
+Received: "742eb8453f78111e9a58268e0653ea95788a2409d07b2ce6fb9337671ccc836f"
+
+      at <anonymous> (/code/wt11321/test/hidden-citation-review-m1.test.ts:309:52)
+      at async fixture (/code/wt11321/test/hidden-citation-review-m1.test.ts:97:11)
+      at async <anonymous> (/code/wt11321/test/hidden-citation-review-m1.test.ts:293:13)
+(fail) hidden-citation review m1 (pglite) > finding 5: an append refusal whose stored request cannot be read withholds a cited tail's digest (pglite) [263.86ms]
+
+ 2 pass
+ 5 fail
+ 41 expect() calls
+Ran 7 tests across 1 file. [9.49s]

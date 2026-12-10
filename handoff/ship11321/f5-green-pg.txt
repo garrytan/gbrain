@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=1688dc87-94c3-4424-ae18-e9fdbfcf5aa4 operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=161; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=972b1b1d-2554-4c7d-8954-3af1c1e537f4 operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=182; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 5: an append refusal whose stored request cannot be read withholds a cited tail's digest (pglite) [552.22ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=2e02e760-503b-4b56-bf53-3f270c6299aa operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=38; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=3b916bf6-55d9-41d3-bc94-07b96d08abed operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=26; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (postgres) > finding 5: an append refusal whose stored request cannot be read withholds a cited tail's digest (postgres) [4640.77ms]
+
+ 2 pass
+ 12 filtered out
+ 0 fail
+ 10 expect() calls
+Ran 2 tests across 1 file. [7.43s]

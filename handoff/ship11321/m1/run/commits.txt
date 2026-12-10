@@ -1,0 +1,58 @@
+de3a6013ae Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+daa3ef47c9 A queued remote write is checked against its own writer alone, not the caller running it
+cbcda64a8c Merge origin/master into vorflux/master-privacy-writes
+f79069348c Answer verify on the renamed citation and grant gates without new ceilings
+438dcf3672 Cap page-prepare.ts at its measured 1501 lines
+589f741873 Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+fc18cfd6b9 Keep a renamed citation a citation and the publication grant explicit
+4297e09942 Keep the cold read cold, the grant a read grant, and a timeline label a label
+87e7c9f6e3 Update two master-era fixtures this PR's behavior supersedes
+4184a6d055 Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+066686c92f Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+c2152556fd Seed a cut line's source past its whole separator run, on any row (carbon r8)
+8a4052eba9 Guard cut-open headers past their pipe and close the tail-digest on-behalf-of oracle (carbon r7)
+b7c108dded Never drop cut-line bytes past the 8 KB source window
+4baafdd8ab Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+fbb6f3e645 Close the five open Capy findings on stored writes and citations
+d2bc91104c Put the segmented receipt canary inside the hunk, and prove it
+093e42b2fe Pin the cut oracles through the scan's own wiring, at 100 ms
+7d95045d8d Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+296312b942 Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+cd6815edbe Close the carbon round-4 findings on the cut oracles and the segmented base
+133dd0feea Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+b0bc0fee9d Record the receipt's base-body read in the review ratchets
+27b04dc267 Close the carbon round-3 findings on hidden citations
+50bb763292 Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+d343871b5e Raise the page-edit raw-sql baseline by one read for the carbon r2 guard
+663f9ac82e Fix the six carbon round-2 MUST findings: receipt diff leaks, owner guard scope, cut-line prefixes, link-shaped citations, owner read-policy widenings, guard test coverage
+5038f3c258 Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+b2e4f2394c Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+1754c32f12 Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+2b9d9572ae Fix the six carbon-review MUST findings: read-channel tail walk-back, full read policy, cut-line shapes, link-shaped citation targets, owner receipt bytes, read-policy citation guard
+8fadd19c64 Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+f22fa6a9dc Raise the page-edit size ratchet for the cut-line source fix
+ef72ca3f40 Close four write-side privacy gaps: receipt guess oracle, missing-snapshot diff, read-channel tail digest, cut-line source drop
+8ea00676ee Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+f1a1785a8e Regenerate the context-engine plugin after the master merge
+b529308137 Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+44ea3fd389 Close the existence oracle and the receipt-redaction gaps review found
+78611b0256 Keep master's refusal codes for bound-but-disabled members, and classify multi-row segmented tails
+ae5ab9230e Withhold a stored receipt's diff once the page changed after its edit
+3bf68e92f9 Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+3c601cce11 Blank receipt diff lines by stored-body citation ranges; keep segmented appends working
+d68cea21c0 Map receipt diff hunks onto the stored body's hidden citation ranges; add the oauth rebind arm
+fd25e97f32 Merge master into the privacy-write branch
+2df759526d Close the segmented citation scan's dropped carry window and redact segmented receipt diffs
+3a9a45884f Withhold revoked citation text from append digests, receipt diffs and edit scans
+4ac191138e Move the citation recheck's reader baseline row with its function
+ea8c1f68d9 Fix review follow-ups: keep readers' append digest, isolate engines cleanly
+c98a1fe5cc Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+32104d387f Close the write-side privacy gaps review found in edits, appends and queued requests
+6f01ebe58a Restore the type used by segmented edit guards
+c420278185 Document hidden citation section masking
+dc482625a0 Hide citation headings from section errors
+f6738561a1 Harden hidden citation protections
+af58cc2a34 Clarify hidden citation write guards
+5d57a6a3c2 Close hidden citation write paths
+b3ca7f130d Merge remote-tracking branch 'origin/master' into vorflux/master-privacy-writes
+9eaaa8ad65 Remote writers can no longer change or probe pages they cannot read through edits, appends or a stale member snapshot

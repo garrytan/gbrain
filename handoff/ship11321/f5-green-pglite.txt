@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=662b048a-7148-4832-a440-d0e2a9823dfa operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=165; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=b6685a4f-7ee2-4e31-9de5-b442e1cc43bc operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=189; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 5: an append refusal whose stored request cannot be read withholds a cited tail's digest (pglite) [560.99ms]
+
+ 1 pass
+ 6 filtered out
+ 0 fail
+ 5 expect() calls
+Ran 1 test across 1 file. [2.78s]
