@@ -248,10 +248,11 @@ function planningView(engine: BrainEngine, deadlineAt: number): BrainEngine {
     const value = Reflect.get(target, key, target);
     // The alias read runs on the engine's own executeRaw: bound to the view, it takes the deadline too.
     if (key === 'resolveAliases') return value.bind(view);
-    // A typed member the planner calls (heldMoveDue) runs its statement on the engine's own executor
-    // (`engineSql`), which the `executeRaw` branch above does not see. Give the member a view whose executor is
-    // the bounded raw read, so the due check keeps the deadline exactly as its master `executeRaw` did (#6318).
-    if (key === 'heldMoveDue') {
+    // A typed member the planner calls (the due check, holdingHome's deleted-entity check, heldFactTarget's live-page
+    // check) runs its statement on the engine's own executor (`engineSql`), which the `executeRaw` branch above does
+    // not see. Give the member a view whose executor is the bounded raw read, so each check keeps the deadline exactly
+    // as its master `executeRaw` did (#6318).
+    if (key === 'heldMoveDue' || key === 'heldEntityPageDeleted' || key === 'heldTargetPageLive') {
       const bounded = Object.create(target) as BrainEngine;
       Object.defineProperty(bounded, 'engineSql', { get: () => ({ ...Reflect.get(target, 'engineSql', target), executeRaw: boundedRaw }) });
       return (value as (...args: unknown[]) => unknown).bind(bounded);
