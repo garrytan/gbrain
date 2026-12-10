@@ -1184,3 +1184,148 @@ fn the_gap_columns_are_pinned_and_belong_to_copied_relations() {
         );
     }
 }
+
+/// The open-time keys `claim` allows, as its scan does: the fresh list and the config rows a new store's
+/// open writes (seed.rs `claim`). A test that removes a write's data keys uses this to leave exactly those.
+fn claim_allows(s: &Store) -> Vec<Vec<u8>> {
+    let read = s.read().unwrap();
+    let mut keys: Vec<Vec<u8>> = vec![
+        keys::meta("format"),
+        keys::meta(crate::access_flag::SCAN_DONE),
+        crate::owner_only_marks::native_key(),
+        keys::keyword_index_state(),
+        crate::shared_skill_members::state_key(),
+        crate::page_body::purge_record::repair_done_key(),
+        source_key(crate::sources::DEFAULT_SOURCE),
+    ];
+    for name in [
+        "version",
+        "trust.backfill_completed_at",
+        crate::WRITE_GATE_SCAN_BASELINE_KEY,
+        "chunk_strategy",
+        "embedding_model",
+        "embedding_dimensions",
+        crate::MULTIUSER_CONFIG_KEY,
+    ] {
+        keys.push(keys::text(keys::CONFIG, &[name]));
+    }
+    drop(read);
+    keys
+}
+
+/// Deletes every key the seed's freshness scan does not allow and that is not a commit-log key: the state a
+/// hard delete of everything a write stored leaves behind, with the write's committed log records kept.
+fn wipe_unallowed_data_keys(s: &Store) {
+    let allows = claim_allows(s);
+    s.write(|tx| {
+        let mut doomed: Vec<Vec<u8>> = Vec::new();
+        scan_prefix(&*tx, &[], false, &mut |key, _| {
+            let log = crate::commit_log::is_log_key(key);
+            if !log && !allows.iter().any(|k| k.as_slice() == key) {
+                doomed.push(key.to_vec());
+            }
+            true
+        })?;
+        for key in doomed {
+            tx.delete(&key)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A multi-user store with the commit log on, freshly opened, seeds: only its own open-time records exist.
+#[test]
+fn a_fresh_commit_log_store_that_committed_its_own_open_rows_is_fresh_for_a_seed() {
+    use crate::test_support::mu_logged_store;
+    use std::sync::Arc;
+
+    let s = mu_logged_store(Arc::new(crate::SystemEnv));
+    // The config route's own record: the multi-user switch, written by this open through `setConfig`
+    // (its commit carries the open's origin and no writer), merges with the seed's config relation.
+    s.set_config(crate::MULTIUSER_CONFIG_KEY, "true").unwrap();
+    let r = import(
+        &s,
+        "config",
+        vec![row(&[("key", "k"), ("value", "v")])],
+    );
+    assert_eq!((r.imported, r.skipped), (1, 0));
+}
+
+/// A store with one committed log record from a real write (a page put, its data keys since removed)
+/// refuses the seed: the record names a page key, so the write is not the store's own open-time upkeep.
+#[test]
+fn a_committed_log_record_of_a_real_write_refuses_the_seed() {
+    use crate::pages::{PageInput, PutPageOptions};
+    use crate::test_support::mu_logged_store;
+    use std::sync::Arc;
+
+    let s = mu_logged_store(Arc::new(crate::SystemEnv));
+    let before = log_record_count(&s);
+    s.put_page(
+        "notes/logged-put",
+        &PageInput {
+            title: "P".into(),
+            page_type: "note".into(),
+            compiled_truth: "Body.".into(),
+            ..Default::default()
+        },
+        &PutPageOptions::default(),
+    )
+    .unwrap();
+    let committed = log_record_count(&s) - before;
+    assert_eq!(committed, 1, "the put commits one log record");
+    wipe_unallowed_data_keys(&s);
+    let err = s
+        .import_relation(SEED, "config", vec![row(&[("key", "k"), ("value", "v")])])
+        .unwrap_err();
+    assert_eq!(err.code, INVALID_STATE);
+    assert!(err.message.contains("not empty"), "{}", err.message);
+}
+
+/// A store whose page was put and then hard-deleted (data keys gone, the put's and the delete's log
+/// records left) refuses the seed: a follower seeded over it would sit on a history it never saw.
+#[test]
+fn a_put_then_hard_deleted_page_refuses_the_seed() {
+    use crate::pages::{PageInput, PutPageOptions};
+    use crate::test_support::mu_logged_store;
+    use std::sync::Arc;
+
+    let s = mu_logged_store(Arc::new(crate::SystemEnv));
+    s.put_page(
+        "notes/logged-put-delete",
+        &PageInput {
+            title: "P".into(),
+            page_type: "note".into(),
+            compiled_truth: "Body.".into(),
+            ..Default::default()
+        },
+        &PutPageOptions::default(),
+    )
+    .unwrap();
+    s.delete_page("notes/logged-put-delete", None).unwrap();
+    assert!(
+        s.read_page_snapshot("notes/logged-put-delete", &Default::default()).unwrap().is_none(),
+        "the hard delete removed the page row"
+    );
+    wipe_unallowed_data_keys(&s);
+    let err = s
+        .import_relation(SEED, "config", vec![row(&[("key", "k"), ("value", "v")])])
+        .unwrap_err();
+    assert_eq!(err.code, INVALID_STATE);
+    assert!(err.message.contains("not empty"), "{}", err.message);
+}
+
+/// How many commit-record keys the store holds (the log meta record is not one).
+fn log_record_count(s: &Store) -> usize {
+    let read = s.read().unwrap();
+    let mut n = 0;
+    scan_prefix(&*read, &[], false, &mut |key, _| {
+        if crate::commit_log::is_log_key(key) && key != &crate::commit_log::meta_key() {
+            n += 1;
+        }
+        true
+    })
+    .unwrap();
+    n
+}

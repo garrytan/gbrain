@@ -255,8 +255,10 @@ impl Store {
     /// seed owns the store, like an import.
     pub fn seed_owner_only_held(&self, seed_id: &str) -> Result<bool> {
         check_seed_id(seed_id)?;
+        // The store's own open origin, for the open-time records the freshness scan allows.
+        let own_open = self.origin.clone();
         let wrote = self.write_as(seed_trust(), |tx| {
-            let manifest = claim(tx, seed_id)?;
+            let manifest = claim(tx, seed_id, own_open.as_deref())?;
             put_json(tx, &keys::meta(MANIFEST), &manifest)?;
             crate::owner_only_marks::hold(tx)
         })?;
@@ -274,8 +276,10 @@ impl Store {
     ) -> Result<ImportResult> {
         let spec = relation_spec(relation)?;
         check_seed_id(seed_id)?;
+        // The store's own open origin, for the open-time records the freshness scan allows.
+        let own_open = self.origin.clone();
         let result = self.write_as(seed_trust(), |tx| {
-            let mut manifest = claim(tx, seed_id)?;
+            let mut manifest = claim(tx, seed_id, own_open.as_deref())?;
             // The primary's flag decides whether the seed holds (`seed_owner_only_held`, called before any row), not a row.
             let held_before = crate::owner_only_marks::held(&*tx)?;
             let mut result = ImportResult::default();
@@ -326,8 +330,14 @@ fn check_seed_id(seed_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The manifest of `seed_id`: the stored one, or a new one when the store is fresh.
-fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
+/// The manifest of `seed_id`: the stored one, or a new one when the store is fresh. `own_open` is the
+/// origin of the store's own open running the seed (host and incarnation; absent while multi-user mode
+/// is off, when the commit log holds nothing).
+fn claim(
+    tx: &mut dyn KvWrite,
+    seed_id: &str,
+    own_open: Option<&crate::commit_log::scope::RowOrigin>,
+) -> Result<SeedManifest> {
     if let Some(manifest) = get_json::<SeedManifest>(&*tx, &keys::meta(MANIFEST))? {
         if manifest.seed_id != seed_id {
             return Err(StoreError::new(
@@ -374,23 +384,45 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
     let mut foreign = None;
     // A commit-log store that has committed nothing but its own open-time rows (the multi-user switch a config-route
     // open records, and the log records they leave) is fresh for a seed: the log's records start after the seeded
-    // rows, as a follower's do after the snapshot it was seeded from, and every write that leaves data behind also
-    // leaves a key this scan names, so log keys alone never make a store non-empty. Owned by the multi-user trunk
-    // (a test seed route for a commit-log store, the pin in test/engine-parity/slug-normalize.test.ts).
-    scan_prefix(&*tx, &[], false, &mut |key, _| {
-        if fresh
-            .iter()
-            .chain(&opened_config)
-            .any(|k| k.as_slice() == key)
-        {
+    // rows, as a follower's do after the snapshot it was seeded from. Only the log's own meta record and records the
+    // store's own open wrote, with no writer of their own and ops on nothing but the open-time keys this scan already
+    // allows, are skipped: any other committed record (a real write, whose data keys a hard delete since removed)
+    // makes the store non-fresh, so a follower or replay lineage is never seeded over a history it never saw.
+    // Owned by the multi-user trunk (a test seed route for a commit-log store, the pin in
+    // test/engine-parity/slug-normalize.test.ts).
+    let open_time: Vec<Vec<u8>> = fresh.iter().chain(&opened_config).cloned().collect();
+    let mut log_records: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    scan_prefix(&*tx, &[], false, &mut |key, value| {
+        if open_time.iter().any(|k| k.as_slice() == key) {
+            return true;
+        }
+        if key == crate::commit_log::meta_key().as_slice() {
             return true;
         }
         if crate::commit_log::is_log_key(key) {
+            log_records.push((key.to_vec(), value.to_vec()));
             return true;
         }
         foreign = Some(String::from_utf8_lossy(key).into_owned());
         false
     })?;
+    if foreign.is_none() {
+        for (key, value) in &log_records {
+            let record = crate::commit_log::decode_record(key, value.as_slice())?;
+            let own_open_time_write = own_open.is_some_and(|open| {
+                record.origin.host_id == open.host_id
+                    && record.origin.incarnation == open.incarnation
+                    && record.origin.writer_id.is_empty()
+            }) && record
+                .ops
+                .iter()
+                .all(|(op_key, _)| open_time.iter().any(|k| k.as_slice() == op_key));
+            if !own_open_time_write {
+                foreign = Some(String::from_utf8_lossy(key).into_owned());
+                break;
+            }
+        }
+    }
     if let Some(key) = foreign {
         return Err(StoreError::new(
             INVALID_STATE,
