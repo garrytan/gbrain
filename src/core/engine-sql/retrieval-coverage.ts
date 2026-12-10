@@ -22,6 +22,7 @@
  * cannot find them). Held files are counted by persistence/held-reads.ts.
  */
 import { joinFragments, renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import type { BrainEngine } from '../engine.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { RETIRED_ATOMS_EXCLUDE_PREFIX } from '../search/source-boost.ts';
 import { budgetRowAppliesFilter } from '../page-size-policy.ts';
@@ -243,4 +244,28 @@ export async function readProjectionReadiness(raw: EngineRawRead, scope: Project
   const rows = await raw<{ pending: unknown; by_design: unknown }>(text, params, { jitOff: true });
   if (typeof rows[0]?.pending !== 'boolean') throw new Error('Invalid readiness result');
   return { pending: rows[0].pending, by_design: rows[0].by_design === true };
+}
+
+/**
+ * The readiness row and generation read through an engine's own `executeRaw` — the transport these reads ran on
+ * master before the typed members. `probeProjectionReadiness` (search/projection-readiness.ts) falls back here for
+ * an engine that does not serve the typed member (an engine built before it, or a partial engine in a test), so
+ * no raw-SQL call site grows outside engine-sql. The raw read throws when the engine has no executeRaw either.
+ */
+type EngineWithOptionalRaw = { executeRaw?: BrainEngine['executeRaw'] };
+function viaRaw(engine: EngineWithOptionalRaw): EngineRawRead {
+  return (sql, params, opts) => {
+    if (typeof engine.executeRaw !== 'function') return Promise.reject(new TypeError('no executeRaw on this engine'));
+    return engine.executeRaw(sql, params, opts);
+  };
+}
+
+/** The readiness row read through an engine's own `executeRaw` (see `EngineWithOptionalRaw`). */
+export function readProjectionReadinessViaRaw(engine: EngineWithOptionalRaw, scope: ProjectionReadinessScope): Promise<{ pending: boolean; by_design: boolean }> {
+  return readProjectionReadiness(viaRaw(engine), scope);
+}
+
+/** The generation read through an engine's own `executeRaw` (see `EngineWithOptionalRaw`). */
+export function readProjectionReadinessGenerationViaRaw(engine: EngineWithOptionalRaw): Promise<string | null> {
+  return readProjectionReadinessGeneration(viaRaw(engine));
 }

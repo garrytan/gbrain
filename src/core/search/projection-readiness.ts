@@ -2,8 +2,8 @@ import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope } from '../types.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import {
-  readProjectionReadiness as readProjectionReadinessStatement,
-  readProjectionReadinessGeneration as readProjectionReadinessGenerationStatement,
+  readProjectionReadinessViaRaw,
+  readProjectionReadinessGenerationViaRaw,
 } from '../engine-sql/retrieval-coverage.ts';
 
 export interface ProjectionReadinessScope extends PageReadScope {
@@ -30,7 +30,7 @@ type ReadinessEngine = Pick<BrainEngine, 'readProjectionReadinessGeneration' | '
 function readinessRead(engine: ReadinessEngine, scope: ProjectionReadinessScope): Promise<ProjectionReadinessRow> {
   if (typeof engine.readProjectionReadiness === 'function') return engine.readProjectionReadiness(scope);
   if (typeof engine.executeRaw !== 'function') return Promise.reject(new TypeError('no readiness member and no executeRaw'));
-  return readProjectionReadinessStatement((sql, params, opts) => engine.executeRaw!(sql, params, opts), scope);
+  return readProjectionReadinessViaRaw(engine, scope);
 }
 
 export interface ProjectionReadiness {
@@ -66,12 +66,11 @@ export async function probeProjectionReadiness(engine: ReadinessEngine, scope: P
     generation = typeof engine.readProjectionReadinessGeneration === 'function'
       ? await engine.readProjectionReadinessGeneration()
       : typeof engine.executeRaw === 'function'
-        ? await readProjectionReadinessGenerationStatement((sql, params, opts) => engine.executeRaw!(sql, params, opts))
+        ? await readProjectionReadinessGenerationViaRaw(engine)
         : null;
-  } catch {
+  } catch { // silent-read-ok: a failed generation read means "do not cache"; the uncached probe below still answers truthfully.
     generation = null;
-  }
-  if (generation === null) return probeUncached(engine, scope);
+  }  if (generation === null) return probeUncached(engine, scope);
   const key = scopeKey(scope);
   let entries = readinessCache.get(engine);
   const hit = entries?.get(key);

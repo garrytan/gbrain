@@ -112,6 +112,7 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
   // member engine method), titleRead would be the only rejected promise nobody
   // awaits. The no-op catch only marks it handled; Promise.all still propagates
   // its real failures (a policy or pack failure still throws).
+  // silent-read-ok: an unhandled-rejection guard only; the Promise.all below awaits this read and propagates every real failure.
   titleRead.catch(() => {});
   const [aliasHits, titleRows, caseRows] = await Promise.all([
     engine.resolveAliases(norms, scope).catch(() => new Map<string, Array<{ slug: string; source_id: string }>>()),

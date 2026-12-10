@@ -20,7 +20,6 @@ export { WATCHDOG_SUSPECT_MARK } from './watchdog-attribution.ts';
 import { decideCoalesce } from './idempotency-coalesce.ts';
 import type { AdmitJobPolicy, AdmitJobSpec, CoalesceAuditEvent } from '../engine-sql/jobs.ts';
 import * as jobsAdmission from '../engine-sql/jobs.ts';
-import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { withSubmitterLabel } from './job-insight.ts';
 import { adoptSpendAuthorization, legacyDefaultClaimSetSql, legacyDefaultClaimParams, type SpendAuthorization } from './spend-authorization.ts';
 import { validateAttachment } from './attachments.ts';
@@ -322,17 +321,15 @@ export class MinionQueue {
       data = { ...(data ?? {}), __param_hash: paramHash };
     }
 
-    // The admission writes (idempotency, parameter coalesce, delegated capacity, quota, backpressure caps, parent
-    // checks, insert, parent flip) run in one engine transaction (engine-sql/jobs.ts admitJob). The policy hooks keep
-    // the delegated-client lock and the authority rule here; the audit is flushed AFTER commit so audit filesystem I/O
-    // never runs while holding the advisory lock.
-    //
-    // max_stalled is INSERT-only (codex iter 3): an idempotency-key hit returns the EXISTING row and never mutates the
-    // first submitter's durability semantics. Provided values clamp to [1, 100]; omitted values keep the schema DEFAULT.
+    // The admission writes (idempotency, parameter coalesce, delegated capacity, quota, backpressure caps,
+    // parent checks, insert, parent flip) run in one engine transaction (engine-sql/jobs.ts
+    // admitJobInTransaction); the audit is flushed AFTER commit so audit filesystem I/O never runs while
+    // holding the advisory lock. max_stalled is INSERT-only (codex iter 3): an idempotency-key hit returns
+    // the EXISTING row and never mutates the first submitter's durability semantics.
     const hasMaxStalled = opts?.max_stalled !== undefined && opts.max_stalled !== null;
     const d = data as Record<string, unknown> | undefined;
     const queueName = opts?.queue ?? 'default';
-    const spec: AdmitJobSpec = {
+    const admitted = await jobsAdmission.admitJobInTransaction(this.engine, {
       insert: {
         name: jobName,
         queue: queueName,
@@ -379,8 +376,7 @@ export class MinionQueue {
         }
         : null,
       maxSpawnDepth,
-    };
-    const admitPolicy: AdmitJobPolicy = {
+    }, {
       ...(delegatedClientId ? {
         // Client lock spans grant validation, capacity check and insertion.
         lock: (tx: BrainEngine) => lockDelegatedSubmission(tx, delegatedClientId, jobName, data),
@@ -388,19 +384,8 @@ export class MinionQueue {
       } : {}),
       decide: (tx, row) => decideCoalesce(tx, row, authority),
       parentAuthorityKind: raw => parseSubmissionAuthority(raw)?.kind ?? null,
-    };
-    // The admission statements run inside the queue's own engine transaction (master opened it here), so they
-    // run on the transaction handle the caller's engine yields — a wrapped engine or transaction still sees
-    // them. An engine without raw SQL (the Rust store) refuses the first statement before anything reads or
-    // writes, and its native `admitJob` member then serves the same admission inside this transaction.
-    const admitted = await this.engine.transaction(async tx => {
-      try {
-        return await jobsAdmission.admitJob(tx, spec, admitPolicy);
-      } catch (error) {
-        if (!isEngineCapabilityRefusal(error)) throw error;
-        return await tx.admitJob(spec, admitPolicy);
-      }
     });
+    // Master opened this transaction in the queue; engine-sql/jobs.ts admitJobInTransaction keeps it there (the Rust store's native admitJob member takes over inside it when raw SQL refuses).
     const result = rowToMinionJob(admitted.row);
     if (admitted.coalesced) result.coalesced = true;
     const coalesceAudit: CoalesceAuditEvent | null = admitted.audit;

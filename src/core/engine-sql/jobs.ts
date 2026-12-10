@@ -6,6 +6,7 @@
  * order they run in inside the transaction, live here, so a store that is not SQL can serve the same member.
  * Rows come back raw; the queue maps them with `rowToMinionJob`.
  */
+import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 import { QueueQuotaExceededError } from '../minions/admission.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
@@ -259,4 +260,21 @@ export async function admitJob(tx: BrainEngine, spec: AdmitJobSpec, policy: Admi
            WHERE id = $1 AND status IN ('waiting','active','delayed')`, [v.parent_job_id]);
   }
   return { row: outcome.inserted, coalesced: false, audit: null };
+}
+
+/**
+ * One admission inside the caller's engine transaction, as `MinionQueue.add` always opened it: the statements run
+ * on the transaction handle the caller's engine yields, so a caller-wrapped engine still observes (and can
+ * interleave with) them. An engine without raw SQL (the Rust store) refuses the first statement before anything
+ * reads or writes, and its native `admitJob` member then serves the same admission inside this transaction.
+ */
+export async function admitJobInTransaction(engine: BrainEngine, spec: AdmitJobSpec, policy: AdmitJobPolicy): Promise<AdmitJobResult> {
+  return engine.transaction(async tx => {
+    try {
+      return await admitJob(tx, spec, policy);
+    } catch (error) {
+      if (!isEngineCapabilityRefusal(error)) throw error;
+      return await tx.admitJob(spec, policy);
+    }
+  });
 }
