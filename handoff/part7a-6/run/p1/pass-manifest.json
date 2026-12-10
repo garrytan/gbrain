@@ -1,0 +1,238 @@
+{
+ "version": 1,
+ "pass": "p1",
+ "out": "/code/.generated_artifacts/part7a-ship-d728b0/p1",
+ "ledger": "/code/.generated_artifacts/part7a-ship-d728b0/p1/review-ledger.jsonl",
+ "merged": "/code/.generated_artifacts/part7a-ship-d728b0/p1/merged.jsonl",
+ "base": "master",
+ "diff_base": "db519b4c18767f7a13cef8d53a1fcde55992f021",
+ "stack": "node",
+ "test_fw": "unknown",
+ "learnings": null,
+ "checklist_root": "/code/garrytan/gstack",
+ "next": "full",
+ "plan_lines": [
+  "REVIEW_CLASS: gate (code: .gstack/pregate.json; gate scan tagged 1 hunk(s); auth paths)",
+  "REVIEW_DEPTH: full runtime_lines=4779 rules=81dbe6d226e4212a reasons=gate-class,risk:money,risk:auth,risk:security,risk:data,runtime=4779 codes=none",
+  "GATE_SCAN: tagged=1 head=d728b0446bdeee4071bd888a85bb3947bce48efa",
+  "REVIEW_BASE: origin/master db519b4c1876",
+  "TARGETED: classes=money,gate,auth rules=28a7f7bb37a3f1bd brief=11e787e14e2e0f793358c8486a66dac20358dde9a875fc139d63a6d909143892 targeted_patch_id=e10521ed7222739a1a0d2a79619b82632e9b174e reasons=money path: rust/crates/gbrain-store/src/chronicle_ledger.rs; gate scan tagged 1 hunk(s); auth path: src/core/repair/agent-session-facts.ts",
+  "REVIEW_EXCLUDE: patterns=1/6 excluded=4 bytes=531053 kept=6 content=data:4 source=origin/master@db519b4c1876 digest=26491d19f48f927b883161f03ec472e060b02d0d9f218b368ad5368e60390947 unmatched=rust/docs/**,rust/crates/gbrain-store/tests/fixtures/english_stem.tsv,rust/crates/gbrain-store/tests/fixtures/ts_parse.json,rust/crates/gbrain-store/tests/fixtures/tsearch.json",
+  "REVIEW_EXCLUDE_KEPT: named-by-code docs/architecture/canonical-writers.tsv",
+  "REVIEW_EXCLUDE_KEPT: named-by-code docs/architecture/system-of-record.md",
+  "REVIEW_EXCLUDE_KEPT: named-by-code docs/designs/RUST_STORE_CRATE_BOUNDARIES.md",
+  "REVIEW_EXCLUDE_KEPT: named-by-code test/fixtures/goldens/exports/types.json",
+  "REVIEW_EXCLUDE_KEPT: named-by-code test/fixtures/goldens/rls-scope-inventory.json",
+  "REVIEW_EXCLUDE_KEPT: named-by-code test/fixtures/goldens/sql-text/_classification.json",
+  "REVIEW_EXCLUDE_REFERENCE: test/fixtures/goldens/ is named by .gitleaks.toml, scripts/build-pglite-upgrade-fixture.ts, scripts/check-public-surface.ts (+15 more); the files stay excluded, so readers see that code without the files it reads (REVIEW_EXCLUDE_REFERENCE)",
+  "READERS: default (fetch rule only)",
+  "REVIEW_MODE: panel panel=all reader_model=lane platform=off",
+  "REVIEW_PLAN: class=gate pass=1 next=full dispatches=5 numbers=yes(9) fingerprint=a0ba78e5814a0747 reason=\"pass 1 reviews the whole diff\"",
+  "NEXT: full (pass 1 reviews the whole diff)",
+  "PASS_COUNT: finished=0 next_pass=1 (after pass 1 finishes, plan again with --pass 1 --last full)",
+  "DISPATCH: specialist batched effort=medium checklists=testing,security,api-contract,state-machines",
+  "DIFF_CMD: batched git diff <diff-base> -- . ':(top,exclude,glob)test/fixtures/goldens/**'",
+  "DIFF_KEEP: batched git diff <diff-base> -- ':(top,literal)test/fixtures/goldens/exports/types.json' ':(top,literal)test/fixtures/goldens/rls-scope-inventory.json' ':(top,literal)test/fixtures/goldens/sql-text/_classification.json'",
+  "DISPATCH: red-team red-team effort=full",
+  "DIFF_CMD: red-team git diff <diff-base> -- . ':(top,exclude,glob)test/fixtures/goldens/**'",
+  "DIFF_KEEP: red-team git diff <diff-base> -- ':(top,literal)test/fixtures/goldens/exports/types.json' ':(top,literal)test/fixtures/goldens/rls-scope-inventory.json' ':(top,literal)test/fixtures/goldens/sql-text/_classification.json'",
+  "DISPATCH: adversarial-native adversarial effort=full",
+  "DIFF_CMD: adversarial git diff <diff-base> -- . ':(top,exclude,glob)test/fixtures/goldens/**'",
+  "DIFF_KEEP: adversarial git diff <diff-base> -- ':(top,literal)test/fixtures/goldens/exports/types.json' ':(top,literal)test/fixtures/goldens/rls-scope-inventory.json' ':(top,literal)test/fixtures/goldens/sql-text/_classification.json'",
+  "DISPATCH: outside-voice outside-voice effort=host",
+  "DIFF_CMD: outside-voice git diff <diff-base> -- . ':(top,exclude,glob)test/fixtures/goldens/**'",
+  "DIFF_KEEP: outside-voice git diff <diff-base> -- ':(top,literal)test/fixtures/goldens/exports/types.json' ':(top,literal)test/fixtures/goldens/rls-scope-inventory.json' ':(top,literal)test/fixtures/goldens/sql-text/_classification.json'",
+  "DISPATCH: targeted targeted effort=full",
+  "DIFF_CMD: targeted git diff <diff-base> -- . ':(top,exclude,glob)test/fixtures/goldens/**'",
+  "DIFF_KEEP: targeted git diff <diff-base> -- ':(top,literal)test/fixtures/goldens/exports/types.json' ':(top,literal)test/fixtures/goldens/rls-scope-inventory.json' ':(top,literal)test/fixtures/goldens/sql-text/_classification.json'",
+  "SKIP: maintainability, performance, simplification (lean ensemble: read only when forced)",
+  "AUDIT_EFFORT: light (coverage, plan-completion and docs audits, decision-trail reviewers, watchers; reviewers above run at their effort=)"
+ ],
+ "readers": [
+  {
+   "reader": "specialist-batched",
+   "stage": "specialists",
+   "title": "ship p1 specialist-batched",
+   "state": "collected",
+   "role": "specialist-batched",
+   "effort": "medium",
+   "exclude": "-- . ':(top,exclude,glob)test/fixtures/goldens/**'",
+   "checklists": [
+    "testing",
+    "security",
+    "api-contract",
+    "state-machines"
+   ],
+   "policy_exclude": "':(top,exclude,glob)test/fixtures/goldens/**'",
+   "keep": [
+    ":(top,literal)test/fixtures/goldens/exports/types.json",
+    ":(top,literal)test/fixtures/goldens/rls-scope-inventory.json",
+    ":(top,literal)test/fixtures/goldens/sql-text/_classification.json"
+   ],
+   "file": "/code/.generated_artifacts/part7a-ship-d728b0/p1/briefs/specialist-batched.prompt.md",
+   "sha256": "e063fe9fea953f78c34b50d83b9cb011f2f2a014399bd62be67bb0422830079d",
+   "bytes": 5190,
+   "chunks": 1,
+   "tree": "b0351a6f34f25f698fe247ac95755dde71f28391 /code/garrytan/gbrain",
+   "state_at": "2026-12-10T17:07:27.446Z",
+   "path": "task:p1-specialist"
+  },
+  {
+   "reader": "red-team",
+   "stage": "red-team",
+   "title": "ship p1 red-team",
+   "state": "collected",
+   "role": "red-team",
+   "effort": "full",
+   "exclude": "-- . ':(top,exclude,glob)test/fixtures/goldens/**'",
+   "policy_exclude": "':(top,exclude,glob)test/fixtures/goldens/**'",
+   "keep": [
+    ":(top,literal)test/fixtures/goldens/exports/types.json",
+    ":(top,literal)test/fixtures/goldens/rls-scope-inventory.json",
+    ":(top,literal)test/fixtures/goldens/sql-text/_classification.json"
+   ],
+   "file": "/code/.generated_artifacts/part7a-ship-d728b0/p1/briefs/red-team.prompt.md",
+   "sha256": "7367d38915972b56ee9f3b369c8d7ff02d7f9af52be99d7b6854b43e61b3dd3d",
+   "bytes": 7898,
+   "chunks": 1,
+   "tree": "b0351a6f34f25f698fe247ac95755dde71f28391 /code/garrytan/gbrain",
+   "findings_sha256": "ab0ea9124ec9ef49436c25d3de4a4666e002337071ccbb5785863e831fc37bdb",
+   "state_at": "2026-12-10T17:13:48.094Z",
+   "path": "task:p1-redteam"
+  },
+  {
+   "reader": "adversarial-native",
+   "stage": "voices",
+   "title": "ship p1 adversarial-native",
+   "state": "collected",
+   "role": "adversarial-native",
+   "effort": "full",
+   "exclude": "-- . ':(top,exclude,glob)test/fixtures/goldens/**'",
+   "policy_exclude": "':(top,exclude,glob)test/fixtures/goldens/**'",
+   "keep": [
+    ":(top,literal)test/fixtures/goldens/exports/types.json",
+    ":(top,literal)test/fixtures/goldens/rls-scope-inventory.json",
+    ":(top,literal)test/fixtures/goldens/sql-text/_classification.json"
+   ],
+   "file": "/code/.generated_artifacts/part7a-ship-d728b0/p1/briefs/adversarial-native.prompt.md",
+   "sha256": "747b0101b27f2b70fc475f9414e5ab525c4ff21ebadafcbf40aeb7d74f435b93",
+   "bytes": 5780,
+   "chunks": 1,
+   "tree": "b0351a6f34f25f698fe247ac95755dde71f28391 /code/garrytan/gbrain",
+   "state_at": "2026-12-10T17:07:27.487Z",
+   "path": "task:p1-adversarial"
+  },
+  {
+   "reader": "outside-voice",
+   "stage": "voices",
+   "title": "ship p1 outside-voice",
+   "state": "collected",
+   "role": "outside-voice",
+   "effort": "host",
+   "exclude": "-- . ':(top,exclude,glob)test/fixtures/goldens/**'",
+   "policy_exclude": "':(top,exclude,glob)test/fixtures/goldens/**'",
+   "keep": [
+    ":(top,literal)test/fixtures/goldens/exports/types.json",
+    ":(top,literal)test/fixtures/goldens/rls-scope-inventory.json",
+    ":(top,literal)test/fixtures/goldens/sql-text/_classification.json"
+   ],
+   "file": "/code/.generated_artifacts/part7a-ship-d728b0/p1/briefs/outside-voice.prompt.md",
+   "sha256": "a80db9dfaf1223a703f8e8ea80afcb3911d1c4b9261bc98a2776616558fb117d",
+   "bytes": 4929,
+   "chunks": 1,
+   "tree": "b0351a6f34f25f698fe247ac95755dde71f28391 /code/garrytan/gbrain",
+   "state_at": "2026-12-10T17:07:27.527Z",
+   "path": "/code/.generated_artifacts/part7a-ship-d728b0/p1/outside-voice.out"
+  },
+  {
+   "reader": "targeted",
+   "stage": "voices",
+   "title": "ship p1 targeted",
+   "state": "collected",
+   "role": "targeted",
+   "effort": "full",
+   "exclude": "-- . ':(top,exclude,glob)test/fixtures/goldens/**'",
+   "policy_exclude": "':(top,exclude,glob)test/fixtures/goldens/**'",
+   "keep": [
+    ":(top,literal)test/fixtures/goldens/exports/types.json",
+    ":(top,literal)test/fixtures/goldens/rls-scope-inventory.json",
+    ":(top,literal)test/fixtures/goldens/sql-text/_classification.json"
+   ],
+   "classes": [
+    "money",
+    "gate",
+    "auth"
+   ],
+   "diff_base": "db519b4c18767f7a13cef8d53a1fcde55992f021",
+   "file": "/code/.generated_artifacts/part7a-ship-d728b0/p1/briefs/targeted.prompt.md",
+   "sha256": "7289a4a2eacf9756e92223ef8f1f1241b9da7d3a5919a7c17097c08cee8f1312",
+   "bytes": 7877,
+   "chunks": 1,
+   "tree": "b0351a6f34f25f698fe247ac95755dde71f28391 /code/garrytan/gbrain",
+   "state_at": "2026-12-10T17:07:27.397Z",
+   "path": "task:p1-targeted"
+  }
+ ],
+ "review_exclude": {
+  "state": "active",
+  "source": "origin/master@db519b4c1876",
+  "patterns": [
+   "docs/**",
+   "rust/docs/**",
+   "test/fixtures/goldens/**",
+   "rust/crates/gbrain-store/tests/fixtures/english_stem.tsv",
+   "rust/crates/gbrain-store/tests/fixtures/ts_parse.json",
+   "rust/crates/gbrain-store/tests/fixtures/tsearch.json"
+  ],
+  "applied": [
+   "test/fixtures/goldens/**"
+  ],
+  "unmatched": [
+   "rust/docs/**",
+   "rust/crates/gbrain-store/tests/fixtures/english_stem.tsv",
+   "rust/crates/gbrain-store/tests/fixtures/ts_parse.json",
+   "rust/crates/gbrain-store/tests/fixtures/tsearch.json"
+  ],
+  "excluded": 4,
+  "excluded_bytes": 531053,
+  "kept": 6,
+  "gate_tagged": [],
+  "patterns_sha256": "e4a9dfe0e9af98e9f3fb4f2d9d13b8844a380f3ea2b8fd4d1cd94f6e4c57b297",
+  "list_sha256": "4b2d2fccba30772253cf0403f72dc25c27314dfef20e5a0cca522e4bcac0a99b",
+  "digest": "26491d19f48f927b883161f03ec472e060b02d0d9f218b368ad5368e60390947",
+  "specs": [
+   ":(top,exclude,glob)test/fixtures/goldens/**"
+  ],
+  "keep": [
+   ":(top,literal)test/fixtures/goldens/exports/types.json",
+   ":(top,literal)test/fixtures/goldens/rls-scope-inventory.json",
+   ":(top,literal)test/fixtures/goldens/sql-text/_classification.json"
+  ],
+  "excerpt": [],
+  "content": {
+   "binary": 0,
+   "data": 4,
+   "docs": 0,
+   "log": 0,
+   "declared": 0,
+   "vendored": 0,
+   "built": 0
+  }
+ },
+ "disclosure": "Excluded by base policy origin/master@db519b4c1876 (selection 26491d19f48f927b883161f03ec472e060b02d0d9f218b368ad5368e60390947): 4 files, 531053 bytes on this branch matching test/fixtures/goldens/**. They are not in your diff; do not report on their absence. Kept despite a match: 6 files (listed in the plan).",
+ "fetch_policy": {
+  "forbid_fetch": [],
+  "forbid_paths": [],
+  "brief_note": null,
+  "digest": "480a259fda90",
+  "base_entries": 0,
+  "head_added": []
+ },
+ "log_starts": {
+  "review": "d2d268fe-9529-4fd7-8818-16a965b82a42"
+ },
+ "before": {
+  "tokens": 0,
+  "credits": 0
+ }
+}

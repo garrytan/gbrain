@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "runner": "codex-cli",
+  "capabilities": {
+    "repository_access": "read-only",
+    "executes_here": true,
+    "label": "repository review"
+  },
+  "input_sha256": "78375329dd13817cfeedea8bdee0d4955d0e9a76d1aad1f30992df4d409ae293",
+  "started_at": "2026-12-10T16:56:51.249Z",
+  "usage": {
+    "usd": "unknown",
+    "input_tokens": 7494239,
+    "cached_input_tokens": 7164308,
+    "cache_write_input_tokens": 325782,
+    "output_tokens": 18184,
+    "reasoning_output_tokens": 2722
+  },
+  "model": "gpt-6.2-astra",
+  "family": "openai",
+  "output": "/code/.generated_artifacts/part7a-ship-d728b0/p1/outside-voice.out",
+  "status": "completed",
+  "exit": 0,
+  "verdict": {
+    "execution": {
+      "state": "ran"
+    },
+    "findings": {
+      "highest": "P1"
+    },
+    "verdict": "findings"
+  },
+  "output_sha256": "4409ad576bd64ce50eeae71e3a7842fe0d26c689f7a71863a72cc856d5467aa2",
+  "ended_at": "2026-12-10T17:06:27.134Z",
+  "wall_s": 576
+}

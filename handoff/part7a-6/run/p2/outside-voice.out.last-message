@@ -1,0 +1,46 @@
+REVIEWED_TREE: 99dd6bd2cefd2de0f82beb941b8f19fa806992dd /code/garrytan/gbrain
+REVIEW_VERDICT: blocking=9 at=src/core/rust-engine/store-members/part7-facts.ts:41,src/core/facts/embedding-stale-members.ts:51,src/core/engine-sql/part7-facts-facade.ts:20,src/core/rust-engine/store-members/repair-applies.ts:28,src/core/rust-engine/owner-ipc/confirming-reads.ts:676,src/core/engine-sql/part7-facts-facade.ts:29,src/core/rust-engine/owner-ipc/confirming-reads.ts:669,rust/crates/gbrain-store/src/facts/part7_repair33.rs:112,test/engine-parity/part7-repair33.test.ts:39
+
+1. **A fence update can write to the wrong fact or source.** The Rust adapter validates the explicit fact ID, then spreads `cells` over both that ID and `sourceId`. A structurally valid TypeScript object can carry extra properties, so passing a full row as the patch can redirect the update, including its visibility and expiry changes. Build the native request from the permitted cell fields and retain the explicit target. [part7-facts.ts:41](/code/garrytan/gbrain/src/core/rust-engine/store-members/part7-facts.ts:41)  
+   Severity: High  
+   Blocks: yes
+
+2. **SQL installs embeddings after their configuration becomes stale.** The public `installFactEmbeddings` member ignores `incarnation` and `expect`. In an in-memory PGLite check, it returned `{ installed: 1 }` and persisted the old model while embeddings were disabled, a different model was configured, and the source incarnation differed. The CLI checks those conditions in its outer transaction, but direct engine callers receive no such protection. Check them inside the install transaction, as the Rust member does. [embedding-stale-members.ts:51](/code/garrytan/gbrain/src/core/facts/embedding-stale-members.ts:51)  
+   Severity: High  
+   Blocks: yes
+
+3. **Fact reconciliation fails on PostgreSQL pools with a read-only session default.** The new facade uses `engineSql`, bypassing the existing `25006` retry in `BEGIN READ WRITE`. The drain starts with an `INSERT`, even when no pages qualify. With a simulated read-only pool, `selectFactsReconcileDrain` propagated `25006`, while `executeRaw` completed the same statement through its retry. Restore that retry for root reconciliation calls. [part7-facts-facade.ts:20](/code/garrytan/gbrain/src/core/engine-sql/part7-facts-facade.ts:20)  
+   Severity: High  
+   Blocks: yes
+
+4. **Cancelled native repairs can still change facts.** The five repair adapters invoke the addon without checking the request signal after writer admission. A recording addon confirmed that `supersedeDuplicateFacts` reached the write method and returned success under an already-aborted signal. A repair cancelled while waiting for the writer can therefore expire, restore, or detach facts after cancellation. Check the signal immediately before native dispatch. [repair-applies.ts:28](/code/garrytan/gbrain/src/core/rust-engine/store-members/repair-applies.ts:28)  
+   Severity: High  
+   Blocks: yes
+
+5. **Retrying a purge replay can overwrite a newer tombstone.** The owner-socket guidance says a lost `replayPagePurges` response needs no confirmation. If another purge claims the same source and content hash before the retry, the old request overwrites the newer slug and request ID. Purge receipts and unpurge operations then see the wrong attribution. Require a durable request-specific check before replaying an uncertain write. [confirming-reads.ts:676](/code/garrytan/gbrain/src/core/rust-engine/owner-ipc/confirming-reads.ts:676)  
+   Severity: High  
+   Blocks: yes
+
+6. **A failed SQL embedding batch leaves earlier rows committed.** The root facade runs one autocommit update per row. In PGLite, a two-row install failed with `22000` on the second vector’s dimension and left the first vector stored. The caller receives an error with no installed count, while Rust rolls back the batch. Wrap the SQL batch in one transaction. [part7-facts-facade.ts:29](/code/garrytan/gbrain/src/core/engine-sql/part7-facts-facade.ts:29)  
+   Severity: Medium  
+   Blocks: yes
+
+7. **The global Chronicle reservation count cannot confirm a lost reservation.** The suggested read counts all reservations in a sliding 24-hour window. Another reservation can enter or expire while the caller waits, and a retry can reserve a second slot for the same page. Use a request-specific reservation key and lookup, or report the outcome as unknown. [confirming-reads.ts:669](/code/garrytan/gbrain/src/core/rust-engine/owner-ipc/confirming-reads.ts:669)  
+   Severity: Medium  
+   Blocks: yes
+
+8. **Native job deletion scans the entire migration impact log under the writer lock.** Every deletion decodes every impact record, including records unrelated to the job. Reclaiming multiple expired lease holders repeats that scan for each holder in one write transaction. A single undecodable impact row also rolls back unrelated job deletions. Backfill the per-job index once, then use it for deletion. [part7_repair33.rs:112](/code/garrytan/gbrain/rust/crates/gbrain-store/src/facts/part7_repair33.rs:112)  
+   Severity: Medium  
+   Blocks: yes
+
+9. **Five new parity suites fail in the supported PostgreSQL-only lane.** With `GBRAIN_TEST_BACKEND=postgres`, `testBackends()` selects only PostgreSQL, but the suites’ `afterAll` checks unconditionally require PGLite results. Successful PostgreSQL cases therefore still end in a `pglite:… not reached` failure. Derive the expected backends from the same selection passed to `parityArms`. [part7-repair33.test.ts:39](/code/garrytan/gbrain/test/engine-parity/part7-repair33.test.ts:39)  
+   Severity: Medium  
+   Blocks: yes
+
+10. **An empty retention purge now issues four fact updates.** The previous helper returned immediately when no pages were deleted. The replacement sends all four `UPDATE` statements with empty arrays, adding round trips and taking a write lock on `facts` during an otherwise empty sweep. Restore the empty-result guard. [pages.ts:412](/code/garrytan/gbrain/src/core/engine-sql/pages.ts:412)  
+    Severity: Low  
+    Blocks: no
+
+Recommendation: Hold the merge because a native fence update can change the visibility or expiry of a fact outside the source and row explicitly selected by its caller.
+
+VERDICT: FINDINGS

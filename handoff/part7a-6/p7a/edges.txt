@@ -1,0 +1,684 @@
+from_domain	from_module	to_domain	to_module	imports	test_only	items	first_site
+core	(root)	access	access_flag	4	no	access_flag::AssumedFlagRead::wrap, access_flag::FlaggingWriter, access_flag::record_scan_done, access_flag::scan_at_open	src/lib.rs:985
+core	(root)	access	access_key_split	1	no	access_key_split::split_token_secret_from_member_links	src/lib.rs:1484
+core	(root)	search	chunks	1	no	chunks::fold_format_1_stats	src/lib.rs:1439
+core	(root)	facts	facts	1	no	facts::key_split::split_take_purges_from_loop_mutes	src/lib.rs:1470
+core	(root)	search	keyword	22	no	keyword::Builder, keyword::Builder::start, keyword::IndexingWriter::new, keyword::KeywordIndexReport, keyword::KeywordIndexState, keyword::PrefoldHint, +11 more	src/lib.rs:288
+core	(root)	search	legacy_postings	2	no	legacy_postings::DROPPED_AT_FORMAT, legacy_postings::delete_all	src/lib.rs:1506
+core	(root)	access	owner_only_marks	7	no	owner_only_marks::AssumedHeldRead::wrap, owner_only_marks::DroppedMirrorRead::wrap, owner_only_marks::NATIVE_VERSION, owner_only_marks::check_mirror_at_open, owner_only_marks::judge_at_open, owner_only_marks::mark_native_at_open, +1 more	src/lib.rs:565
+core	(root)	pages	page_body	2	no	page_body::purge_record::backfill_source_index, page_body::purge_record::judge_at_open	src/lib.rs:566
+core	(root)	ops	persistence	1	no	persistence::projection_queue::compact_format_2_jobs	src/lib.rs:1443
+core	(root)	sync	seed	7	no	seed::MANIFEST, seed::RESEED_STEPS, seed::carry_over_format_5, seed::mark_seeded_at_open, seed::set_seeded_format_if_seeded	src/lib.rs:510
+core	(root)	access	shared_skill_members	1	no	shared_skill_members::seed_state	src/lib.rs:1588
+core	(root)	pages	sources	1	no	sources::seed_default_source	src/lib.rs:1587
+core	(root)	access	trust	3	no	trust::WriteTrust	src/lib.rs:1221
+core	(root)	search	vectors	4	no	vectors::VectorCache, vectors::VectorCache::default	src/lib.rs:277
+core	(root)	access	write_scope	2	no	write_scope::ScopeGuardWriter::new, write_scope::WriteScope	src/lib.rs:1355
+core	(root)	access	write_trust	6	no	write_trust::WriteContextSlot, write_trust::WriteContextSlot::default, write_trust::stamp_context::open	src/lib.rs:279
+access	access_flag	pages	pages	7	no	PageInput, PageRecord, PutPageOptions, pages::PageInput, pages::PageRecord, pages::PutPageOptions, +1 more	src/access_flag.rs:35
+access	access_members	ops	jobs	1	no	jobs::bind_token_member	src/access_members.rs:396
+access	access_policy	pages	pages	11	no	*, PageInput, PageInput::default, PutPageOptions::default, all_pages, pages::PageInput, +2 more	src/access_policy.rs:32
+access	access_policy	pages	sources	4	no	*, read_source, sources::read_source	src/access_policy.rs:33
+access	access_read_log	links	links	3	no	*, links::no_nul, no_nul	src/access_read_log.rs:19
+access	access_read_log	pages	pages	6	no	*, all_pages, pages::all_pages, pages::next_id, pages::read_page_by_id, read_page_by_id	src/access_read_log.rs:20
+access	access_read_log	ops	telemetry	7	no	*, int4_param, parse_timestamp, telemetry::int4_param, telemetry::parse_timestamp	src/access_read_log.rs:21
+pages	alias_fanout_reads	facts	facts	5	no	*, PrivacyPolicy, facts::PrivacyPolicy, facts::page_hidden, page_hidden	src/alias_fanout_reads.rs:26
+pages	aliases	search	embeddings	1	no	embeddings::reset_page_vectors	src/aliases.rs:1366
+pages	aliases	facts	facts	19	no	*, EachRow, OwnerOnlyCache::default, PrivacyPolicy, ProbeCell::opt_text, ProbeCell::text, +6 more	src/aliases.rs:50
+pages	aliases	access	trust	10	no	*, TrustPolicy::parse, TrustTable::Facts, TrustTable::Pages, TrustTier::stored, trust::TrustPolicy, +2 more	src/aliases.rs:60
+pages	aliases	access	write_trust	1	no	write_trust::stamp_context::open	src/aliases.rs:1428
+pages	cascade	facts	chronicle_state	2	no	chronicle_state::remove_page_rows, chronicle_state::remove_source_rows	src/cascade.rs:45
+pages	cascade	search	chunks	6	yes	ChunkInput, UpsertChunksOptions::default, chunks::ChunkInput, chunks::UpsertChunksOptions, chunks::read_chunks	src/cascade.rs:107
+pages	cascade	links	code_edges	3	no	code_edges::remove_chunk_rows, code_edges::remove_page_rows, code_edges::remove_source_rows	src/cascade.rs:31
+pages	cascade	links	edge_proposals	1	no	edge_proposals::remove_page_rows	src/cascade.rs:41
+pages	cascade	search	embeddings	2	no	embeddings::remove_chunk_rows, embeddings::remove_page_rows	src/cascade.rs:35
+pages	cascade	links	entity_identities	1	no	entity_identities::remove_page_rows	src/cascade.rs:44
+pages	cascade	ops	eval_capture	1	no	eval_capture::calibration_profiles::remove_source_rows	src/cascade.rs:83
+pages	cascade	facts	facts	4	no	facts::loops::remove_source_rows, facts::reconcile::remove_page_rows, facts::remove_source_rows, facts::rename_slug_rows	src/cascade.rs:42
+pages	cascade	access	guest_marks	1	no	guest_marks::remove_page_rows	src/cascade.rs:37
+pages	cascade	access	guest_promotions	1	no	guest_promotions::remove_page_rows	src/cascade.rs:38
+pages	cascade	access	guest_sources	3	no	guest_sources::read_guest_row, guest_sources::remove_source_rows, guest_sources::source_is_guest	src/cascade.rs:86
+pages	cascade	links	link_queries	2	no	link_queries::link_temporal::remove_page_rows, link_queries::remove_source_rows	src/cascade.rs:40
+pages	cascade	links	mention_state	2	no	mention_state::remove_page_rows, mention_state::remove_source_rows	src/cascade.rs:46
+pages	cascade	ops	persistence	1	no	persistence::remove_notifier_source_rows	src/cascade.rs:80
+pages	cascade	search	retrieval_feedback	9	no	EventPageInput, RatingBatchInput, RatingTargetInput, RetrievalEventInput, retrieval_feedback::EventPageInput, retrieval_feedback::RatingBatchInput, +3 more	src/cascade.rs:87
+pages	cascade	access	secret_store	7	no	SecretEntryInsert, SecretOccurrenceInsert, secret_store::SecretEntryInsert, secret_store::SecretOccurrenceInsert, secret_store::remove_page_rows, secret_store::remove_source_rows, +1 more	src/cascade.rs:48
+pages	cascade	facts	takes	7	no	TakeNudgeFilter, takes::nudges::TakeNudgeFilter, takes::nudges::TakeNudgeInput, takes::nudges::remove_source_rows, takes::proposals::remove_source_rows, takes::remove_page_rows, +1 more	src/cascade.rs:30
+pages	cascade	access	trust	5	no	WriteTrust, trust::WriteTrust, trust::WriteTrust::default, trust::label_guards::remove_page_rows, trust::remove_source_rows	src/cascade.rs:24
+pages	cascade	search	vectors	2	no	vectors::remove_chunk_rows, vectors::remove_page_rows	src/cascade.rs:34
+pages	cascade	ops	volunteer_events	3	no	VolunteerEventInput, volunteer_events::VolunteerEventInput, volunteer_events::remove_source_rows	src/cascade.rs:88
+pages	cascade	links	wanted_links	1	no	wanted_links::remove_page_rows	src/cascade.rs:39
+ops	chat_usage	links	links	3	no	*, links::no_nul, no_nul	src/chat_usage.rs:16
+ops	chat_usage	pages	pages	1	no	pages::next_id	src/chat_usage.rs:159
+facts	chronicle_ledger	pages	page_body	2	no	page_body::segmented_body_bytes, page_body::truth_lead	src/chronicle_ledger/executor.rs:440
+facts	chronicle_ledger	pages	pages	19	no	PageRecord, all_pages, is_retired, pages::PageRecord, pages::all_pages, pages::is_retired, +4 more	src/chronicle_ledger/executor.rs:16
+facts	chronicle_ledger	ops	persistence	6	no	parse_timestamptz, persistence::projection_queue::parse_timestamptz	src/chronicle_ledger/executor.rs:18
+facts	chronicle_ledger	sync	seed	2	no	seed::require_page, seed::require_source	src/chronicle_ledger/seeded.rs:49
+facts	chronicle_ledger	pages	sources	2	no	read_source, sources::read_source	src/chronicle_ledger/executor.rs:19
+facts	chronicle_reads	pages	page_body	1	no	page_body::truth_lead	src/chronicle_reads.rs:48
+facts	chronicle_reads	pages	pages	14	no	*, PageInput, PageInput::default, PageRecord, PutPageOptions::default, is_retired, +7 more	src/chronicle_reads.rs:16
+facts	chronicle_state	pages	page_body	1	no	page_body::truth_lead	src/chronicle_state.rs:364
+facts	chronicle_state	pages	pages	12	no	*, PageInput, PageInput::default, PageRecord, PutPageOptions::default, pages::PageInput, +6 more	src/chronicle_state.rs:18
+facts	chronicle_state	pages	sources	3	no	*, read_source, sources::read_source	src/chronicle_state.rs:20
+search	chunk_queries	pages	aliases	1	no	aliases::contextual_retrieval_mode	src/chunk_queries/walk_reads.rs:209
+search	chunk_queries	facts	facts	17	no	*, PrivacyPolicy, facts::PrivacyPolicy, facts::like, facts::page_hidden, facts::page_hidden_with, +3 more	src/chunk_queries.rs:33
+search	chunk_queries	pages	generations	7	no	*, generations::needs_rederive::page_marked, page_marked	src/chunk_queries.rs:34
+search	chunk_queries	access	owner_only	3	no	*, OwnerOnlySources::read, facts::OwnerOnlySources	src/chunk_queries.rs:33
+search	chunk_queries	pages	page_body	5	no	SegmentedPageMeta, ShellOptions, page_body::SegmentedPageMeta, page_body::ShellOptions, page_body::segmented_body_bytes	src/chunk_queries/segment_regions.rs:86
+search	chunk_queries	pages	pages	98	no	*, PageInput, PageInput::default, PageRecord, PageText::null, PutPageOptions, +17 more	src/chunk_queries.rs:36
+search	chunk_queries	pages	sources	13	no	*, DEFAULT_SOURCE, read_source, sources::DEFAULT_SOURCE, sources::read_source	src/chunk_queries.rs:37
+search	chunk_queries	facts	timeline_queries	8	no	*, jsonb_field_text, timeline_queries::jsonb_field_text	src/chunk_queries/site_reads.rs:40
+search	chunk_queries	access	trust	6	no	*, TrustPolicy::parse, TrustTier::stored, trust::TrustPolicy, trust::TrustTier, trust::fingerprint::WithdrawalMatcher::load	src/chunk_queries/site_reads.rs:41
+search	chunks	pages	cascade	5	no	cascade::remove_chunk_rows, cascade::tests::FIRED	src/chunks.rs:325
+search	chunks	facts	facts	2	no	facts::OwnerOnlyCache::default, facts::PrivacyPolicy	src/chunks.rs:1265
+search	chunks	sync	import_members	1	no	import_members::smallint	src/chunks.rs:1400
+search	chunks	pages	pages	61	no	*, PageInput, PageInput::default, PageRecord, PageText::null, PutPageOptions::default, +13 more	src/chunks.rs:13
+search	chunks	pages	sources	12	no	*, DEFAULT_SOURCE, sources::DEFAULT_SOURCE, sources::read_source	src/chunks.rs:14
+ops	cli_reads	access	access_rules	5	no	access_rules::has_state, access_rules::pending_covers, access_rules::stamped, pending_covers, stamped	src/cli_reads/entities.rs:8
+ops	cli_reads	pages	alias_fanout_reads	3	no	*, alias_fanout_reads::reject_nul, reject_nul	src/cli_reads/reads.rs:19
+ops	cli_reads	pages	aliases	17	no	*, alias_row_slugs, alias_row_targets, alias_rows, aliases::alias_row_slugs, aliases::alias_row_targets, +7 more	src/cli_reads/brief_reads.rs:14
+ops	cli_reads	search	chunks	40	no	*, ChunkRecord, SAFE_FENCE_CHUNKER_VERSION, chunks::ChunkRecord, chunks::SAFE_FENCE_CHUNKER_VERSION, chunks::keyed_chunks, +7 more	src/cli_reads/doctor.rs:6
+ops	cli_reads	pages	extraction	8	no	extraction::guest_sources, extraction::links_extracted_at_us, extraction::owes_link_extraction, extraction::version_us, guest_sources, links_extracted_at_us, +2 more	src/cli_reads/remote_reads.rs:19
+ops	cli_reads	facts	facts	126	no	*, EDGE_SPACE, OwnerOnlyCache, OwnerOnlyCache::default, PrivacyPolicy, access_readers, +30 more	src/cli_reads/admin_reads.rs:7
+ops	cli_reads	pages	generations	26	no	*, fact_hidden_by_rederive, generations::fact_hidden_by_rederive, generations::page_marked, generations::timeline_hidden_by_rederive, page_marked, +1 more	src/cli_reads/brief_reads.rs:21
+ops	cli_reads	access	guest_sources	6	no	guest_sources::read_guest_row, guest_sources::source_is_guest	src/cli_reads/import.rs:172
+ops	cli_reads	search	keyword	13	no	TRGM_SIMILARITY_THRESHOLD, keyword::TRGM_SIMILARITY_THRESHOLD, keyword::real_to_js, keyword::sql_ilike, keyword::sql_like, keyword::trgm_similarity, +4 more	src/cli_reads/resolve_reads.rs:11
+ops	cli_reads	links	link_queries	6	no	link_queries::ranks, link_queries::retrieval_coverage::served, ranks, served	src/cli_reads/doctor_search.rs:19
+ops	cli_reads	links	links	30	no	*, in_links, links::LinkRecord, links::in_links, links::no_nul, links::out_links, +2 more	src/cli_reads/doctor_derived_health.rs:33
+ops	cli_reads	links	mention_state	17	no	mention_due, mention_state::MENTION_COUNT_MARGIN_US, mention_state::alias_due, mention_state::all_statuses, mention_state::mention_due, mention_state::put_status, +3 more	src/cli_reads/entities.rs:329
+ops	cli_reads	access	owner_only	3	no	OwnerOnlySources::read, facts::OwnerOnlySources, owner_only::owner_only_config	src/cli_reads/admin_reads.rs:7
+ops	cli_reads	access	owner_only_marks	1	no	owner_only_marks::hold	src/cli_reads/sources.rs:591
+ops	cli_reads	pages	page_body	52	no	*, Derivation, ManifestRow, all_derivations, body_storage_columns, has_published_facts_slot, +24 more	src/cli_reads/doctor_derived_health.rs:34
+ops	cli_reads	search	page_embedding_budget	1	no	page_embedding_budget::read_state_reason	src/cli_reads/sources.rs:281
+ops	cli_reads	pages	page_extraction_state	3	no	all_states, page_extraction_state::all_states	src/cli_reads/doctor_derived_ledgers.rs:22
+ops	cli_reads	pages	page_ops	3	no	page_ops::restorable_atoms, page_ops::retrievals::last_retrieved_us, restorable_atoms	src/cli_reads/doctor_derived.rs:18
+ops	cli_reads	pages	pages	273	no	*, PageInput, PageInput::default, PageRecord, PutPageOptions::default, VersionRecord, +15 more	src/cli_reads/admin_reads.rs:8
+ops	cli_reads	pages	raw_files	8	no	*, all_file_records, page_raw_rows, raw_files::all_file_records, raw_files::page_raw_rows, raw_files::raw_rows_of, +1 more	src/cli_reads/doctor_derived.rs:20
+ops	cli_reads	search	search	1	no	search::slug_matches_hard_exclude	src/cli_reads/reads.rs:558
+ops	cli_reads	pages	sources	75	no	*, DEFAULT_SOURCE, SourceRecord, SourceRow, SourceRow::from, all_sources, +8 more	src/cli_reads/admin_reads.rs:9
+ops	cli_reads	facts	takes	4	no	all_takes, read_take, takes::all_takes, takes::read_take	src/cli_reads/doctor_facts_trust.rs:14
+ops	cli_reads	facts	timeline	17	no	TimelineRecord, eligible_page, event_visible, timeline::TimelineRecord, timeline::eligible_page, timeline::event_visible	src/cli_reads/brief_reads.rs:25
+ops	cli_reads	access	trust	29	no	*, RowTrust, TrustPolicy, TrustPolicy::parse, TrustTier, TrustTier::Unknown, +8 more	src/cli_reads/brief_reads.rs:26
+ops	cli_reads	links	wanted_links	2	no	stale_origin_page_ids, wanted_links::stale_origin_page_ids	src/cli_reads/remote_reads.rs:24
+ops	cli_reads	access	write_receipt	2	no	ActorColumns, write_receipt::ActorColumns	src/cli_reads/doctor_drift.rs:20
+links	code_edges	search	chunks	7	yes	ChunkInput, ChunkInput::default, UpsertChunksOptions, UpsertChunksOptions::default, chunks::ChunkInput, chunks::UpsertChunksOptions	src/code_edges.rs:882
+links	code_edges	facts	dream	5	no	*, dream::jsonb_check, jsonb_check	src/code_edges.rs:33
+links	code_edges	pages	pages	18	no	*, PageInput, PageInput::default, PageRecord, PutPageOptions::default, ReadScope::default, +9 more	src/code_edges.rs:38
+links	code_edges	pages	sources	5	no	*, read_source, sources::SourceInput, sources::read_source	src/code_edges.rs:39
+links	code_edges	facts	takes	11	no	*, fk_failed, int4, not_null, takes::fk_failed, takes::int4, +1 more	src/code_edges.rs:40
+links	code_edges	facts	timeline_queries	3	no	*, jsonb_field_text, timeline_queries::jsonb_field_text	src/code_edges.rs:41
+facts	concept_rebuild	access	access_policy	1	no	access_policy::kept_rule_ids	src/concept_rebuild.rs:658
+facts	concept_rebuild	pages	aliases	4	no	aliases::count_alias_rows, aliases::read_slug_alias, aliases::renamed_to	src/concept_rebuild.rs:190
+facts	concept_rebuild	search	chunks	2	no	chunks::segmented	src/concept_rebuild.rs:309
+facts	concept_rebuild	ops	cli_reads	1	no	cli_reads::entities::bounded_body_prefix	src/concept_rebuild.rs:627
+facts	concept_rebuild	links	edge_proposals	1	no	edge_proposals::person_decided_proposal_names	src/concept_rebuild.rs:258
+facts	concept_rebuild	links	entity_identities	1	no	entity_identities::record	src/concept_rebuild.rs:259
+facts	concept_rebuild	pages	generations	2	no	generations::derivation_inputs::inputs_of, generations::needs_rederive::marked_at	src/concept_rebuild.rs:59
+facts	concept_rebuild	access	guest_marks	1	no	guest_marks::read_mark	src/concept_rebuild.rs:329
+facts	concept_rebuild	access	guest_promotions	1	no	guest_promotions::page_promoted	src/concept_rebuild.rs:336
+facts	concept_rebuild	links	link_queries	1	no	link_queries::link_temporal::all_transitions	src/concept_rebuild.rs:246
+facts	concept_rebuild	links	links	17	no	LinkRecord, check_link, in_links, link_at, links::LinkRecord, links::NEXT_LINK_ID, +7 more	src/concept_rebuild.rs:23
+facts	concept_rebuild	pages	pages	22	no	PageRecord, all_pages, next_id, pages::PageRecord, pages::all_pages, pages::next_id, +4 more	src/concept_rebuild.rs:24
+facts	concept_rebuild	ops	persistence	1	no	persistence::op_checkpoint_exists	src/concept_rebuild.rs:62
+facts	concept_rebuild	pages	raw_files	2	no	raw_files::all_file_records, raw_files::raw_rows_of	src/concept_rebuild.rs:243
+facts	concept_rebuild	access	secret_store	1	no	secret_store::page_holds_last_original	src/concept_rebuild.rs:261
+facts	concept_rebuild	ops	telemetry	4	no	TIMESTAMP_END_US, TIMESTAMP_MIN_US, telemetry::TIMESTAMP_END_US, telemetry::TIMESTAMP_MIN_US	src/concept_rebuild.rs:25
+facts	concept_rebuild	access	trust	2	no	trust::label_guards::read, trust::write_gate::source_hold_slugs	src/concept_rebuild.rs:260
+core	config	access	access_flag	3	no	access_flag::RESTRICTIONS_PRESENT_KEY, access_flag::assumed_config	src/config.rs:89
+sync	content_setup	pages	sources	2	no	read_source, sources::read_source	src/content_setup.rs:7
+facts	contradictions	links	links	4	no	links::no_nul, links::out_links, no_nul	src/contradictions.rs:27
+facts	dream	links	links	4	no	links::no_nul, no_nul	src/dream.rs:19
+facts	dream_config	ops	cli_reads	2	no	cli_reads::pg_text::jsonb_text, jsonb_text	src/dream_config.rs:17
+facts	dream_config	links	links	4	no	links::no_nul, no_nul	src/dream_config.rs:21
+facts	dream_reads	access	access_rules	4	yes	AccessRuleRecord, PendingCoverageRecord, access_rules::AccessRuleRecord, access_rules::PendingCoverageRecord	src/dream_reads.rs:456
+facts	dream_reads	pages	pages	20	no	PageInput, PageRecord, PutPageOptions, all_pages, pages::PageInput, pages::PageRecord, +8 more	src/dream_reads.rs:16
+facts	dream_reads	ops	persistence	3	no	parse_timestamptz, persistence::parse_timestamptz	src/dream_reads.rs:17
+facts	drift_conflicts	ops	cli_reads	2	no	cli_reads::pg_text::fm_text, fm_text	src/drift_conflicts.rs:13
+facts	drift_conflicts	pages	pages	3	no	pages::read_page, read_page	src/drift_conflicts.rs:18
+facts	drift_conflicts	ops	persistence	6	no	all_requests, extra_bool, persistence::all_requests, persistence::extra_bool	src/drift_conflicts.rs:19
+facts	drift_conflicts	pages	sources	2	no	read_source, sources::read_source	src/drift_conflicts.rs:20
+links	edge_proposals	facts	dream	2	no	dream::int4, int4	src/edge_proposals.rs:34
+links	edge_proposals	pages	extraction	1	no	extraction::links_extracted_at_us	src/edge_proposals.rs:492
+links	edge_proposals	pages	pages	16	no	PageRecord, next_id, pages::PageRecord, pages::next_id, pages::read_page_by_id, read_page_by_id	src/edge_proposals.rs:43
+search	embedding_catalog	pages	aliases	1	no	aliases::contextual_retrieval_mode	src/embedding_catalog.rs:205
+search	embedding_catalog	facts	facts	3	no	facts::source_rows, source_rows	src/embedding_catalog.rs:25
+search	embedding_catalog	pages	pages	4	no	pages::all_pages	src/embedding_catalog.rs:156
+search	embedding_catalog	pages	sources	3	no	all_sources, sources::all_sources	src/embedding_catalog.rs:27
+search	embedding_install	pages	pages	2	no	pages::read_page_by_id, read_page_by_id	src/embedding_install.rs:13
+search	embeddings	pages	aliases	2	no	aliases::contextual_retrieval_mode, aliases::seed_cr_state	src/embeddings/stale_work.rs:358
+search	embeddings	pages	generations	5	no	*, generations::needs_rederive::page_marked, page_marked	src/embeddings.rs:32
+search	embeddings	pages	page_body	3	no	page_body::segmented_body_bytes, page_body::segmented_reference	src/embeddings/stale_work.rs:42
+search	embeddings	pages	pages	24	no	*, PageInput, PageRecord, PutPageOptions, all_pages, pages::PageInput, +6 more	src/embeddings.rs:34
+search	embeddings	pages	sources	9	no	*, DEFAULT_SOURCE, read_source, sources::DEFAULT_SOURCE, sources::all_sources, sources::read_source	src/embeddings.rs:35
+search	embeddings	facts	takes	12	no	*, TakeRecord, all_takes, read_take, takes::TakeRecord, takes::all_takes, +3 more	src/embeddings.rs:36
+search	embeddings	pages	version_prune	2	no	PAGE_INLINE_MAX_BYTES, version_prune::PAGE_INLINE_MAX_BYTES	src/embeddings/stale_work.rs:17
+sync	engine_migration	ops	cli_reads	2	no	cli_reads::doctor_facts_trust::timeline_entries	src/engine_migration.rs:124
+sync	engine_migration	facts	facts	15	no	FactRecord::default, SUPPRESSION_COLUMNS, all_rows, every_fact, facts::FactRecord, facts::doctor::every_fact, +8 more	src/engine_migration.rs:18
+sync	engine_migration	pages	generations	1	no	generations::needs_rederive::migration_marks	src/engine_migration.rs:143
+sync	engine_migration	pages	pages	7	no	all_pages, pages::all_pages, pages::read_page_by_id, read_page_by_id	src/engine_migration.rs:24
+sync	engine_migration	access	trust	2	no	WITHDRAWAL, trust::withdrawals::WITHDRAWAL	src/engine_migration.rs:25
+links	entity_identities	pages	alias_fanout_reads	7	no	alias_fanout_reads::reject_nul, reject_nul	src/entity_identities.rs:29
+links	entity_identities	facts	facts	5	no	PrivacyPolicy, facts::PrivacyPolicy, facts::page_hidden, page_hidden	src/entity_identities.rs:32
+links	entity_identities	pages	pages	10	no	PageRecord, pages::PageRecord, pages::read_page, pages::read_page_by_id, read_page, read_page_by_id	src/entity_identities.rs:34
+ops	eval_capture	pages	cascade	1	yes	cascade::remove_source_rows	src/eval_capture/calibration_profiles.rs:643
+ops	eval_capture	facts	facts	37	no	*, FactRecord, FactRecord::default, ProbeCell::opt_text, ProbeCell::text, ProbeCell::text_array, +14 more	src/eval_capture/calibration_profiles.rs:531
+ops	eval_capture	links	links	42	no	*, links::no_nul, no_nul	src/eval_capture/calibration_profiles.rs:26
+ops	eval_capture	pages	pages	31	no	*, PageInput, PutPageOptions, next_id, pages::PageInput, pages::PutPageOptions, +6 more	src/eval_capture/calibration_profiles.rs:27
+ops	eval_capture	pages	sources	7	no	*, SourceInput, require_source, sources::SourceInput, sources::require_source	src/eval_capture/calibration_profiles.rs:28
+ops	eval_capture	facts	timeline_queries	3	no	timeline_queries::timestamptz_text, timestamptz_text	src/eval_capture/decide_proposals.rs:41
+ops	eval_harness_catalog	pages	aliases	2	no	aliases::DerivedAliasValue	src/eval_harness_catalog.rs:588
+ops	eval_harness_catalog	facts	facts	1	yes	facts::FactRecord::default	src/eval_harness_catalog.rs:1303
+ops	eval_harness_catalog	pages	pages	5	no	pages::PageInput, pages::PutPageOptions, pages::SEARCH_TIMELINE	src/eval_harness_catalog.rs:691
+ops	eval_harness_reads	facts	facts	4	no	facts::for_each_source_fact, facts::read_fact, for_each_source_fact, read_fact	src/eval_harness_reads.rs:11
+ops	eval_harness_reads	links	links	2	no	links::no_nul, no_nul	src/eval_harness_reads.rs:12
+pages	extract_bookkeeping	links	links	4	no	*, links::no_nul, no_nul	src/extract_bookkeeping.rs:21
+pages	extraction	search	embeddings	1	no	embeddings::signature_key	src/extraction.rs:464
+pages	extraction	access	guest_sources	1	no	guest_sources::source_is_guest	src/extraction.rs:214
+facts	facts	access	access_flag	3	no	*, RESTRICTIONS_PRESENT_KEY, access_flag::RESTRICTIONS_PRESENT_KEY	src/facts/privacy.rs:50
+facts	facts	access	access_policy	13	no	*, AccessRuleChanges, AccessRuleInsert, access_policy::AccessRuleChanges, access_policy::AccessRuleInsert, access_policy::kept_rule_ids, +4 more	src/facts/privacy.rs:51
+facts	facts	access	access_rules	46	no	*, AccessRuleRecord, PendingCoverageRecord, access_rules::AccessRuleRecord, access_rules::PendingCoverageRecord, access_rules::folder_rules, +11 more	src/facts/held_moves.rs:20
+facts	facts	pages	alias_fanout_reads	2	no	alias_fanout_reads::alias_row_exists, alias_row_exists	src/facts/cycle.rs:23
+facts	facts	pages	aliases	21	no	*, aliases::contextual_retrieval_mode, aliases::count_alias_rows, aliases::page_alias_rows, aliases::probe_page_aliases, aliases::read_slug_alias, +5 more	src/facts/conversation_reads.rs:64
+facts	facts	pages	cascade	5	yes	cascade::remove_source_rows, cascade::rename_slug_rows	src/facts/loops.rs:1139
+facts	facts	search	chunk_queries	5	no	ChunkReadScope, PageReadPolicy::new, chunk_queries::ChunkReadScope, chunk_queries::PageReadPolicy	src/facts/quoted.rs:15
+facts	facts	search	chunks	26	no	*, ChunkInput, UpsertChunksOptions, UpsertChunksOptions::default, chunks::ChunkInput, chunks::ChunkRecord, +10 more	src/facts/label_repair.rs:13
+facts	facts	ops	cli_reads	40	no	*, cli_reads::export::jsonb_timestamptz, cli_reads::pg_text::jsonb_text, cli_reads::pg_text::pg_lower, cli_reads::pg_text::timestamptz_text, cli_reads::reads::retired, +4 more	src/facts/conversation_reads.rs:65
+facts	facts	search	embeddings	4	no	*, embeddings::clear_signature, embeddings::signature_key, signature_key	src/facts/purge_writes.rs:25
+facts	facts	ops	eval_capture	17	no	*, all_proposals, count_retrieved_slug, eval_capture::calibration_profiles::purge_probe_rows, eval_capture::count_retrieved_slug, eval_capture::decide_proposals::all_proposals, +7 more	src/facts/purge_plan.rs:20
+facts	facts	pages	generations	38	no	*, ActivationInput, GenerationKey, GenerationView, HeldInput, LedgerItemInput, +18 more	src/facts/collapse.rs:102
+facts	facts	access	guest_sources	4	no	guest_sources::GuardOp::Insert, guest_sources::GuardOp::Update, guest_sources::GuardTable::Facts, guest_sources::guard_row	src/facts.rs:762
+facts	facts	ops	jobs	13	no	AdmitSpec, CancelOpts::default, jobs::AdmitSpec, jobs::CancelOpts, jobs::purge_probe_attachment_rows, jobs::purge_probe_inbox_rows, +4 more	src/facts/part7_repair33.rs:285
+facts	facts	search	keyword	48	no	*, FtsConfig::parse, TsQuery, keyword::FtsConfig, keyword::TsQuery, keyword::deep_spawns, +15 more	src/facts/recall.rs:36
+facts	facts	links	links	412	no	*, LinkRecord, in_links, links::LinkRecord, links::in_links, links::no_nul, +5 more	src/facts/captured.rs:29
+facts	facts	links	mention_state	4	no	body_storage, mention_state::body_storage, mention_state::count_for_target, mention_state::purge_probe_rows	src/facts/purge_probe.rs:230
+facts	facts	access	owner_only	64	no	*, OwnerOnlyForm, OwnerOnlyForm::Closed, OwnerOnlyForm::Fn, OwnerOnlyForm::Off, OwnerOnlySources, +3 more	src/facts/privacy.rs:59
+facts	facts	access	owner_only_marks	1	no	owner_only_marks::mark_row_before_delete	src/facts.rs:837
+facts	facts	pages	page_body	32	no	body_storage_columns, generation_carries, live_facts_slot_rows, page_body::body_storage_columns, page_body::derivation_sweep::note_scope_entry, page_body::live_facts_slot_rows, +19 more	src/facts/collapse.rs:112
+facts	facts	pages	page_ops	2	no	page_ops::PurgeOptions::default, page_ops::write_changed	src/facts/purge_tx.rs:313
+facts	facts	pages	pages	440	no	*, PageInput, PageInput::default, PageRecord, PutPageOptions, PutPageOptions::default, +19 more	src/facts/captured.rs:30
+facts	facts	ops	persistence	43	no	*, EffectRecord, all_effects, all_requests, effect_entries_for_test, for_each_effect, +14 more	src/facts/conversation_reads.rs:73
+facts	facts	pages	raw_files	5	no	raw_files::FileRecord, raw_files::probe_files, raw_files::purge::count_detached_named, raw_files::raw_records_of, raw_records_of	src/facts/purge_plan.rs:27
+facts	facts	access	secret_store	2	no	secret_store::page_occurrence_ids, secret_store::purge	src/facts/page_purge_sweep.rs:72
+facts	facts	pages	sources	100	no	*, SourceInput, SourceInput::default, SourceRecord, all_sources, read_source, +7 more	src/facts/captured.rs:31
+facts	facts	ops	stats	1	no	stats::purge_probe_rows	src/facts/purge_probe.rs:228
+facts	facts	ops	telemetry	4	no	*, parse_timestamp, telemetry::parse_timestamp, telemetry::purge_probe_rows	src/facts/part7_repair33.rs:16
+facts	facts	access	trust	241	no	*, HoldInput, OriginStamp::Set, StampRow::Insert, StampRow::Update, TrustPolicy, +71 more	src/facts/contest.rs:10
+facts	facts	ops	volunteer_events	2	no	volunteer_events::count_for_slug, volunteer_events::purge_probe_rows	src/facts/purge_probe.rs:235
+facts	facts	links	wanted_links	2	no	wanted_links, wanted_links::all_records	src/facts/purge_plan.rs:30
+facts	facts	access	write_receipt	12	no	*, WriteReceipt, WriteReceipt::is_empty, WriteReceipt::stamp_as, float_distinct, write_receipt::WriteReceipt, +1 more	src/facts/fence_projection.rs:25
+access	federation_exposure	facts	facts	4	no	facts::names_no_readers_or_rules, facts::privacy_allows, names_no_readers_or_rules, privacy_allows	src/federation_exposure.rs:11
+access	federation_exposure	pages	pages	5	no	PageRecord, pages::PageRecord, pages::versions_of, versions_of	src/federation_exposure.rs:14
+core	fingerprint_fixture	ops	cli_reads	4	yes	cli_reads::pg_text::is_pg_space, cli_reads::pg_text::lower_char, is_pg_space, lower_char	src/fingerprint_fixture.rs:141
+pages	generations	access	access_flag	7	yes	FLAG, access_flag::RESTRICTIONS_PRESENT_KEY	src/generations.rs:1754
+pages	generations	ops	cli_reads	25	no	*, cli_reads::doctor_facts_trust::timeline_entries, cli_reads::pg_jsonb, cli_reads::pg_text::jsonb_text, cli_reads::pg_text::pg_lower, cli_reads::pg_text::timestamptz_text, +7 more	src/generations.rs:56
+pages	generations	facts	dream	12	no	*, dream::int4, dream::jsonb_check, int4, jsonb_check	src/generations.rs:58
+pages	generations	facts	facts	42	no	*, DerivationRef, EachRow, FactRecord, ProbeCell::Null, ProbeCell::jsonb, +13 more	src/generations.rs:60
+pages	generations	links	links	71	no	*, links::no_nul, no_nul	src/generations.rs:64
+pages	generations	sync	seed	1	no	seed::raise_counter	src/generations.rs:1517
+pages	generations	facts	takes	4	no	takes::fk_failed, takes::read_take	src/generations/needs_rederive.rs:136
+pages	generations	ops	telemetry	1	no	telemetry::pg_timestamptz_text	src/generations/needs_rederive.rs:172
+pages	generations	facts	timeline	1	no	timeline::TimelineRecord	src/generations/chronicle_events.rs:318
+sync	git_gap_census	search	chunks	1	no	chunks::segmented	src/git_gap_census.rs:136
+sync	git_gap_census	ops	cli_reads	1	no	cli_reads::pg_text::jsonb_value	src/git_gap_census.rs:135
+sync	git_gap_census	facts	facts	5	no	facts::privacy_allows, facts::source_rows, privacy_allows	src/git_gap_census.rs:10
+sync	git_gap_census	links	links	1	no	links::out_links	src/git_gap_census.rs:207
+sync	git_gap_census	pages	pages	5	no	PageRecord, all_pages, pages::PageRecord, pages::all_pages	src/git_gap_census.rs:13
+sync	git_gap_census	ops	persistence	2	no	persistence::all_effects, persistence::list_op_checkpoint_records_in	src/git_gap_census.rs:220
+sync	git_gap_census	pages	sources	2	no	sources::read_source	src/git_gap_census.rs:47
+access	guest_marks	links	links	2	no	links::no_nul, no_nul	src/guest_marks.rs:17
+access	guest_marks	pages	pages	4	no	PageRecord, pages::PageRecord, pages::read_page, read_page	src/guest_marks.rs:18
+access	guest_promotions	facts	concept_rebuild	2	yes	StatedKindLists::default, concept_rebuild::StatedKindLists	src/guest_promotions/holder_unproven_tests.rs:12
+access	guest_promotions	facts	facts	5	no	*, OwnerOnlyCache::default, PrivacyPolicy, facts::OwnerOnlyCache, facts::PrivacyPolicy	src/guest_promotions.rs:17
+access	guest_promotions	links	links	3	no	*, links::no_nul, no_nul	src/guest_promotions.rs:19
+access	guest_promotions	pages	pages	17	no	*, PageInput, PageRecord, PutPageOptions, pages::PageInput, pages::PageRecord, +6 more	src/guest_promotions.rs:20
+access	guest_promotions	pages	sources	2	yes	SourceInput, sources::SourceInput	src/guest_promotions/holder_unproven_tests.rs:16
+access	guest_sources	ops	cli_reads	1	no	cli_reads::import::config_says_guest	src/guest_sources.rs:66
+access	guest_sources	links	links	4	no	*, links::no_nul, no_nul	src/guest_sources.rs:22
+access	guest_sources	pages	pages	4	no	*, pages::read_page, pages::read_page_by_id, read_page	src/guest_sources.rs:23
+access	guest_sources	pages	sources	5	no	*, read_source, sources::SourceInput, sources::read_source	src/guest_sources.rs:24
+facts	handover_reads	pages	pages	10	no	PageRecord, all_pages, pages::PageRecord, pages::all_pages	src/handover_reads.rs:11
+links	identity_auto	pages	pages	10	no	*, PageRecord, pages::PageRecord, pages::read_page_by_id, read_page_by_id	src/identity_auto.rs:17
+links	identity_reviews	pages	alias_fanout_reads	9	no	*, alias_fanout_reads::reject_nul, reject_nul	src/identity_reviews.rs:16
+links	identity_reviews	ops	cli_reads	5	no	*, cli_reads::entities::is_collapsed, cli_reads::pg_text::timestamptz_text, is_collapsed, timestamptz_text	src/identity_reviews.rs:17
+links	identity_reviews	facts	facts	5	no	*, PrivacyPolicy, facts::PrivacyPolicy, facts::page_hidden, page_hidden	src/identity_reviews.rs:24
+links	identity_reviews	pages	pages	16	no	*, PageRecord, all_pages, is_retired, pages::PageRecord, pages::all_pages, +3 more	src/identity_reviews.rs:30
+links	identity_reviews	ops	persistence	1	no	persistence::projection_queue::parse_timestamptz	src/identity_reviews.rs:617
+links	identity_reviews	pages	sources	3	no	*, read_source, sources::read_source	src/identity_reviews.rs:32
+sync	import_members	pages	aliases	1	no	aliases::contextual_retrieval_mode	src/import_members.rs:312
+sync	import_members	search	chunks	17	no	*, ChunkInput, ChunkRecord, UpsertChunksOptions, chunks::ChunkInput, chunks::ChunkRecord, +4 more	src/import_members.rs:30
+sync	import_members	search	embeddings	10	no	*, embeddings::put_chunk_vector, embeddings::read_chunk_vector, embeddings::remove_chunk_vector, embeddings::text_hash, put_chunk_vector, +3 more	src/import_members.rs:31
+sync	import_members	pages	pages	22	no	*, PageInput, assert_origin_unclaimed, pages::PageInput, pages::PageRecord, pages::PutPageOptions, +10 more	src/import_members.rs:34
+sync	import_members	search	search	1	yes	search::SearchOptions::default	src/import_members.rs:488
+sync	import_members	pages	sources	6	no	*, read_source, source_key, sources::read_source, sources::source_key	src/import_members.rs:37
+ops	jobs	access	access_members	3	no	access_members::any_member, access_members::member_not_removed, any_member	src/jobs/credential_binding.rs:20
+ops	jobs	facts	dream	10	no	*, dream::jsonb, dream::jsonb_check, jsonb, jsonb_check	src/jobs/client_grants.rs:19
+ops	jobs	facts	facts	64	no	ProbeCell::Bytes, ProbeCell::Null, ProbeCell::jsonb, ProbeCell::opt_jsonb, ProbeCell::opt_jsonb_text, ProbeCell::opt_text, +12 more	src/jobs/attachments.rs:165
+ops	jobs	links	links	2	no	links::no_nul, no_nul	src/jobs/pinned_questions.rs:19
+ops	jobs	access	owner_only	1	no	owner_only::owner_only_config	src/jobs/client_grants.rs:428
+ops	jobs	access	owner_only_marks	1	no	owner_only_marks::hold	src/jobs/client_grants.rs:429
+ops	jobs	pages	pages	3	no	*, pages::read_page, read_page	src/jobs/status.rs:11
+ops	jobs	sync	seed	1	no	seed::MANIFEST	src/jobs/credential_binding.rs:391
+ops	jobs	pages	sources	13	no	*, read_source, source_key, sources::all_sources, sources::read_source, sources::source_key	src/jobs/checks.rs:697
+ops	jobs	facts	timeline_queries	93	no	*, jsonb_field_text, jsonb_text, timeline_queries::jsonb_field_text, timeline_queries::jsonb_text, timeline_queries::timestamptz_text, +1 more	src/jobs/access_tokens.rs:28
+core	journal	search	chunks	1	no	chunks::read_chunks	src/journal.rs:774
+core	journal	pages	pages	15	no	PageInput, PutPageOptions, PutPageOptions::default, pages::PageInput, pages::PutPageOptions, pages::put_page_in, +7 more	src/journal.rs:31
+core	journal	ops	persistence	2	no	persistence::fill_request_columns, persistence::guard_deferred_transition	src/journal.rs:302
+core	journal	pages	sources	5	no	DEFAULT_SOURCE, require_source, sources::DEFAULT_SOURCE, sources::require_source	src/journal.rs:32
+core	jsonb	pages	pages	6	yes	PageInput, PutPageOptions::default, ReadScope::default, pages::PageInput, pages::PutPageOptions, pages::ReadScope	src/jsonb.rs:171
+core	jsonb_exact	ops	cli_reads	61	no	*, Jsonb, Jsonb::Array, Jsonb::Bool, Jsonb::Null, Jsonb::Number, +11 more	src/jsonb_exact.rs:20
+core	keyed_index	pages	alias_fanout_reads	3	yes	TitleQuery, alias_fanout_reads::TitleQuery	src/keyed_index/tests.rs:6
+core	keyed_index	search	chunks	4	yes	ChunkInput, UpsertChunksOptions, chunks::ChunkInput, chunks::UpsertChunksOptions	src/keyed_index/tests.rs:7
+core	keyed_index	search	embeddings	4	no	embeddings::bump_generation, embeddings::has_chunk_vector, embeddings::is_generation_key	src/keyed_index.rs:367
+core	keyed_index	search	keyword	2	no	keyword::pg_lower	src/keyed_index.rs:221
+core	keyed_index	links	link_queries	16	no	ApplyTemporalInput, CoverageScope, GraphScope::default, KeysForOriginInput, TitledInput, link_queries::ApplyTemporalInput, +6 more	src/keyed_index.rs:222
+core	keyed_index	links	links	5	yes	AddLinkOptions, AddLinkOptions::default, RemoveLinkOptions::default, links::AddLinkOptions, links::RemoveLinkOptions	src/keyed_index/tests.rs:11
+core	keyed_index	pages	page_body	10	no	page_body::MANIFEST, page_body::STAGING_TEXT, page_body::from_hex	src/keyed_index.rs:104
+core	keyed_index	pages	page_ops	3	yes	DuplicateQuery, page_ops::DuplicateQuery	src/keyed_index/tests.rs:12
+core	keyed_index	pages	pages	31	no	*, PageInput, PageRecord, PutPageOptions, pages::PageFilters, pages::PageInput, +6 more	src/keyed_index.rs:40
+core	keyed_index	pages	sources	2	yes	SourceInput, sources::SourceInput	src/keyed_index/tests.rs:14
+search	keyword	ops	cli_reads	14	no	*, cli_reads::pg_text::is_pg_space, cli_reads::pg_text::pg_lower, pg_lower	src/keyword/cjk.rs:50
+search	keyword	facts	facts	5	no	*, PrivacyPolicy, facts::PrivacyPolicy, facts::page_hidden_with, page_hidden_with	src/keyword/filters.rs:22
+search	keyword	pages	generations	8	no	*, generations::needs_rederive::page_marked, page_marked	src/keyword/entity_fuzzy.rs:22
+search	keyword	links	links	1	yes	links::AddLinkOptions	src/keyword/arm.rs:387
+search	keyword	access	owner_only	5	no	*, OwnerOnlySources, OwnerOnlySources::read, facts::OwnerOnlySources, owner_only::OwnerOnlyForm::Closed	src/keyword/arm.rs:437
+search	keyword	pages	page_body	8	no	page_body::BODY, page_body::BodyFlipInput, page_body::ManifestRow, page_body::SegmentTextInput, page_body::ShellOptions, page_body::StageTextsOptions, +1 more	src/keyword/index_writer.rs:208
+search	keyword	pages	page_ops	2	yes	PurgeOptions::default, page_ops::PurgeOptions	src/keyword/prefold/tests.rs:23
+search	keyword	pages	pages	150	no	*, PageInput, PageInput::default, PageRecord, PutPageOptions, PutPageOptions::default, +20 more	src/keyword/arm.rs:193
+search	keyword	pages	sources	10	no	*, read_source, sources::DEFAULT_SOURCE, sources::SourceInput, sources::read_source	src/keyword/arm.rs:360
+search	keyword	facts	timeline	32	no	*, AddTimelineOptions::default, TimelineInput, TimelineRecord, latest_entry_micros, timeline::AddTimelineOptions, +5 more	src/keyword/arm.rs:37
+search	keyword	access	trust	8	no	*, TrustTier, TrustTier::parse, TrustTier::stored, activation_suppressed, trust::TrustTier, +1 more	src/keyword/filters.rs:26
+search	keyword	access	write_scope	2	yes	write_scope::WriteScope::default	src/keyword/index_writer/tests.rs:155
+pages	label_door	facts	facts	8	no	chronicle_depth, declared_slugs, facts::chronicle_depth, facts::declared_slugs, facts::privacy_allows, privacy_allows	src/label_door.rs:24
+pages	label_door	links	links	6	no	in_links, links::in_links, links::no_nul, no_nul	src/label_door.rs:27
+pages	label_door	facts	timeline_queries	2	no	jsonb_field_text, timeline_queries::jsonb_field_text	src/label_door.rs:30
+pages	label_door	access	trust	9	no	LabelGuardRecord, label_guards::put, label_guards::read, label_guards::remove, trust::TrustTier::parse, trust::label_guards::LabelGuardRecord, +2 more	src/label_door.rs:31
+search	legacy_postings	pages	pages	6	yes	PageInput, PutPageOptions, pages::PageInput, pages::PutPageOptions	src/legacy_postings/tests.rs:9
+links	link_queries	search	chunk_queries	2	no	chunk_queries::safe_chunks, safe_chunks	src/link_queries/site_reads.rs:20
+links	link_queries	search	chunks	18	no	*, SAFE_FENCE_CHUNKER_VERSION, chunks::SAFE_FENCE_CHUNKER_VERSION, chunks::in_live_body, chunks::read_chunks, chunks::read_segment_view, +6 more	src/link_queries.rs:38
+links	link_queries	ops	cli_reads	10	no	*, cli_reads::pg_text::fm_text, cli_reads::pg_text::is_pg_space, cli_reads::pg_text::pg_lower, cli_reads::pg_text::timestamptz_text, fm_text, +3 more	src/link_queries/atom_backlog.rs:24
+links	link_queries	facts	facts	53	no	*, OwnerOnlyCache, OwnerOnlyCache::default, PrivacyPolicy, facts::OwnerOnlyCache, facts::PrivacyPolicy, +2 more	src/link_queries.rs:41
+links	link_queries	pages	generations	21	no	*, generations::atom_reads::held_atom_inputs, generations::needs_rederive::page_marked, held_atom_inputs, page_marked	src/link_queries.rs:42
+links	link_queries	search	keyword	7	no	*, is_alnum_char, keyword::FtsConfig::parse, keyword::parser::is_alnum_char, keyword::pg_lower, keyword::to_tsvector_in	src/link_queries/retrieval_coverage.rs:28
+links	link_queries	pages	page_body	2	no	page_body::segmented_body_flags, page_body::truth_lead	src/link_queries/link_temporal.rs:2387
+links	link_queries	pages	pages	132	no	*, PageRecord, all_pages, clean, find_in_scope, next_id, +10 more	src/link_queries.rs:46
+links	link_queries	ops	persistence	5	no	*, activation_started_us, persistence::activation_started_us, persistence::queued_jobs, queued_jobs	src/link_queries/projection_backlog.rs:24
+links	link_queries	search	search	1	no	search::slug_matches_hard_exclude	src/link_queries/retrieval_coverage.rs:218
+links	link_queries	sync	seed	1	no	seed::raise_counter	src/link_queries/link_temporal.rs:1420
+links	link_queries	pages	sources	18	no	*, SourceRecord, all_sources, read_source, sources::DEFAULT_SOURCE, sources::SourceRecord, +2 more	src/link_queries.rs:49
+links	link_queries	ops	stats	4	no	EntityTypeFilter, stats::EntityTypeFilter	src/link_queries/site_reads.rs:32
+links	link_queries	facts	takes	4	no	takes::fk_failed	src/link_queries/link_temporal.rs:1917
+links	link_queries	facts	timeline_queries	2	no	jsonb_field_text, timeline_queries::jsonb_field_text	src/link_queries/site_reads.rs:33
+links	link_queries	access	trust	24	no	*, AmendmentsQuery, TrustPolicy, TrustPolicy::parse, TrustTier::stored, trust::TrustPolicy, +3 more	src/link_queries.rs:50
+links	link_slug_reads	pages	aliases	2	no	aliases::read_slug_alias, read_slug_alias	src/link_slug_reads.rs:9
+links	link_slug_reads	pages	pages	5	no	PageRecord, pages::PageRecord, pages::read_page, read_page	src/link_slug_reads.rs:13
+links	links	facts	facts	10	no	*, PrivacyPolicy, facts::PrivacyPolicy, facts::page_hidden, page_hidden	src/links.rs:33
+links	links	pages	generations	4	no	generations::needs_rederive::page_marked, page_marked	src/links.rs:23
+links	links	pages	pages	26	no	*, PageRecord, clean, double_option, next_id, pages::PageRecord, +7 more	src/links.rs:25
+links	links	pages	sources	9	no	DEFAULT_SOURCE, all_sources, sources::DEFAULT_SOURCE, sources::all_sources	src/links.rs:26
+pages	list_reads	search	chunks	7	no	*, chunks::keyed_chunks, chunks::segmented, keyed_chunks, segmented	src/list_reads.rs:11
+pages	list_reads	ops	cli_reads	16	no	*, btrim, cli_reads::pg_text::btrim, cli_reads::pg_text::fm_text, cli_reads::pg_text::jsonb_value, cli_reads::pg_text::pg_lower, +5 more	src/list_reads.rs:12
+pages	list_reads	facts	facts	14	no	*, PrivacyPolicy, facts::PrivacyPolicy, facts::page_hidden, facts::privacy::page_access_allowed, facts::privacy::page_folder_rules_allowed, +4 more	src/list_reads.rs:16
+pages	list_reads	sync	import_members	2	yes	PageOriginRefresh, import_members::PageOriginRefresh	src/list_reads.rs:1399
+pages	list_reads	search	keyword	13	no	*, keyword::plainto_tsquery_simple, keyword::sql_like, keyword::to_tsvector_simple, keyword::trgm_word_similarity, keyword::ts_matches, +5 more	src/list_reads.rs:19
+pages	list_reads	links	link_queries	4	no	*, all_links, link_queries::all_links	src/list_reads.rs:23
+pages	list_reads	access	owner_only	5	no	*, OwnerOnlyForm, OwnerOnlySources::read, owner_only::OwnerOnlyForm, owner_only::OwnerOnlySources	src/list_reads.rs:24
+pages	list_reads	facts	takes	5	no	*, all_takes, real_out, takes::all_takes, takes::real_out	src/list_reads.rs:29
+pages	list_reads	access	trust	17	no	*, EVENT, EVENTS, EventRecord, LIFETIMES, LifetimeRecord, +9 more	src/list_reads.rs:30
+pages	meeting_pages	ops	cli_reads	7	no	cli_reads::pg_text::fm_text, cli_reads::pg_text::jsonb_text, cli_reads::pg_text::pg_lower, fm_text, pg_lower	src/meeting_pages.rs:17
+pages	meeting_pages	links	links	4	no	links::no_nul, no_nul	src/meeting_pages.rs:19
+facts	memory_mutation_reads	ops	cli_reads	4	no	*, cli_reads::pg_text::fm_text, fm_text	src/memory_mutation_reads.rs:15
+facts	memory_mutation_reads	pages	generations	1	no	facts::hidden_by_rederive	src/memory_mutation_reads.rs:292
+facts	memory_mutation_reads	links	links	17	no	*, links::no_nul, no_nul	src/memory_mutation_reads.rs:26
+facts	memory_mutation_reads	access	owner_only	5	no	*, OwnerOnlyForm, fact_owner_only, owner_only::OwnerOnlyForm, owner_only::fact_owner_only	src/memory_mutation_reads.rs:27
+facts	memory_mutation_reads	pages	pages	6	no	*, pages::PageInput, pages::read_page, read_page	src/memory_mutation_reads.rs:28
+facts	memory_mutation_reads	pages	sources	4	no	*, read_source, sources::read_source	src/memory_mutation_reads.rs:29
+facts	memory_mutation_reads	access	trust	6	no	*, TrustPolicy::parse, WithdrawalMatcher::load, trust::TrustPolicy, trust::fingerprint::WithdrawalMatcher	src/memory_mutation_reads.rs:30
+links	mention_state	pages	aliases	5	no	aliases::delete_page_derived_aliases, aliases::delete_source_derived_aliases, aliases::insert_derived_alias_row, aliases::source_derived_alias_rows	src/mention_state.rs:645
+links	mention_state	ops	cli_reads	2	no	cli_reads::pg_text::fm_value, cli_reads::pg_text::pg_lower	src/mention_state.rs:447
+links	mention_state	facts	facts	8	no	ProbeCell::text, ProbeRow, facts::like, facts::purge_probe::ProbeCell, facts::purge_probe::ProbeRow	src/mention_state.rs:254
+links	mention_state	pages	page_body	1	no	page_body::purge_scan::page_is_segmented	src/mention_state.rs:437
+links	mention_state	pages	pages	27	no	*, PageRecord, all_pages, pages::PageRecord, pages::all_pages, pages::read_page, +3 more	src/mention_state.rs:28
+links	mention_state	pages	sources	6	no	*, all_sources, read_source, sources::SourceInput, sources::all_sources, sources::read_source	src/mention_state.rs:29
+pages	moved_page_reads	links	links	6	no	links::no_nul, no_nul	src/moved_page_reads.rs:20
+facts	ontology	pages	generations	4	no	*, fact_hidden_by_rederive, generations::fact_hidden_by_rederive	src/ontology.rs:23
+facts	ontology	links	links	8	no	*, links::no_nul, no_nul	src/ontology.rs:25
+facts	ontology	pages	pages	6	no	*, next_id, pages::next_id, pages::read_page_by_id	src/ontology.rs:26
+facts	ontology	pages	sources	3	no	*, all_sources, sources::all_sources	src/ontology.rs:27
+facts	ontology	access	trust	7	no	*, TrustTier::Unknown, WriteTrust, WriteTrust::default, trust::TrustTier, trust::WriteTrust	src/ontology.rs:28
+access	owner_only	facts	facts	7	no	concept_inputs, facts::FactQuery, facts::InsertFactsArgs, facts::concept_inputs, facts::read_fact, read_fact	src/owner_only.rs:36
+access	owner_only	pages	generations	7	no	generations::DerivationInputsArgs, generations::has_inputs, generations::lineage_reaches, has_inputs, lineage_reaches	src/owner_only.rs:38
+access	owner_only	search	keyword	2	yes	KeywordOptions, keyword::KeywordOptions	src/owner_only/tests.rs:7
+access	owner_only	pages	pages	8	no	PageRecord, pages::PageInput, pages::PageRecord, pages::read_page_by_id, read_page_by_id	src/owner_only.rs:41
+access	owner_only	sync	seed	1	yes	seed::SeedRow	src/owner_only/tests.rs:171
+access	owner_only	pages	sources	5	no	all_sources, read_source, sources::all_sources, sources::read_source	src/owner_only.rs:42
+access	owner_only	facts	takes	2	no	read_take, takes::read_take	src/owner_only.rs:43
+access	owner_only	facts	timeline_queries	2	no	jsonb_field_text, timeline_queries::jsonb_field_text	src/owner_only.rs:44
+access	owner_only_marks	facts	facts	3	no	facts::InsertFactArgs, facts::InsertFactsArgs, facts::ROW	src/owner_only_marks.rs:402
+access	owner_only_marks	pages	generations	6	no	*, derived_closure, generations::DerivationInputsArgs, generations::derived_closure	src/owner_only_marks.rs:33
+access	owner_only_marks	search	keyword	1	yes	keyword::KeywordOptions	src/owner_only_marks.rs:1395
+access	owner_only_marks	links	links	5	no	*, AddLinkOptions, in_links, links::AddLinkOptions, links::in_links	src/owner_only_marks.rs:36
+access	owner_only_marks	pages	pages	17	no	*, PageInput, PageRecord, PutPageOptions, pages::PageInput, pages::PageRecord, +5 more	src/owner_only_marks.rs:38
+access	owner_only_marks	sync	seed	4	no	seed::MANIFEST, seed::row_mark_dropped	src/owner_only_marks.rs:187
+access	owner_only_marks	pages	sources	15	yes	SourceInput, sources::DEFAULT_SOURCE, sources::SourceInput, sources::read_source, sources::source_key	src/owner_only_marks.rs:636
+access	owner_only_marks	facts	takes	3	no	takes::TakeInput, takes::page_takes	src/owner_only_marks.rs:507
+access	owner_only_marks	facts	timeline	4	no	timeline::AddTimelineOptions, timeline::TimelineInput, timeline::TimelineRecord, timeline::remove_entry	src/owner_only_marks.rs:46
+pages	page_body	search	chunk_queries	6	yes	ChunkReadScope::default, FrozenHit, FrozenHitsInput, chunk_queries::ChunkReadScope, chunk_queries::FrozenHit, chunk_queries::FrozenHitsInput	src/page_body.rs:3728
+pages	page_body	search	chunks	49	no	*, ChunkRecord, EmbedState, SegmentChunkInput, chunks::ChunkRecord, chunks::EmbedState, +18 more	src/page_body/segmented_embedding.rs:15
+pages	page_body	ops	cli_reads	11	no	*, cli_reads::pg_text::jsonb_text, cli_reads::pg_text::pg_lower, jsonb_text, pg_lower	src/page_body/purge_probe.rs:16
+pages	page_body	search	embeddings	3	no	embeddings::put_chunk_vector, embeddings::read_chunk_vector, embeddings::text_hash	src/page_body/segmented_embedding.rs:315
+pages	page_body	facts	facts	71	no	*, EachRow, ProbeCell, ProbeCell::Bytes, ProbeCell::Null, ProbeCell::bytea_hex, +13 more	src/page_body/purge_probe.rs:18
+pages	page_body	links	links	18	no	*, links::no_nul, no_nul	src/page_body/derivation_sweep.rs:35
+pages	page_body	ops	persistence	1	yes	persistence::WriteRequestInsert	src/page_body.rs:3983
+pages	page_body	access	trust	8	no	*, WithdrawalMatcher, WithdrawalMatcher::load, trust::fingerprint::WithdrawalMatcher, trust::fingerprint::WithdrawalMatcher::load, trust::tier_reads::all_versions	src/page_body/derivation_sweep.rs:189
+core	page_columns	pages	aliases	1	no	aliases::page_columns	src/page_columns.rs:48
+core	page_columns	pages	extraction	1	no	extraction::page_columns	src/page_columns.rs:49
+core	page_columns	pages	page_body	1	no	page_body::page_columns	src/page_columns.rs:50
+core	page_columns	pages	pages	12	no	*, PageFilters::default, PageInput, PageInput::default, PageRecord, PutPageOptions::default, +6 more	src/page_columns.rs:13
+core	page_columns	pages	salience	1	no	salience::page_columns	src/page_columns.rs:47
+core	page_columns	access	trust	1	no	trust::page_columns	src/page_columns.rs:51
+search	page_embedding_budget	pages	pages	12	no	*, PageInput, PageInput::default, PutPageOptions::default, pages::PageInput, pages::PutPageOptions, +4 more	src/page_embedding_budget.rs:25
+core	page_index	search	keyword	1	no	keyword::reindex_page	src/page_index.rs:34
+core	page_index	pages	page_ops	1	no	page_ops::reindex_page	src/page_index.rs:35
+core	page_index	pages	pages	13	no	PageInput, PageInput::default, PageRecord, PutPageOptions::default, pages::PageInput, pages::PageRecord, +5 more	src/page_index.rs:21
+pages	page_mutation_reads	access	access_rules	3	no	access_rules::AccessRuleRecord, access_rules::folder_rules, folder_rules	src/page_mutation_reads.rs:11
+pages	page_mutation_reads	facts	facts	11	no	PrivacyPolicy, facts::PrivacyPolicy, facts::page_hidden, facts::page_hidden_with, page_hidden, page_hidden_with	src/page_mutation_reads.rs:13
+pages	page_mutation_reads	access	owner_only	2	no	OwnerOnlySources::read, owner_only::OwnerOnlySources	src/page_mutation_reads.rs:15
+pages	page_ops	search	chunks	6	no	chunks::ChunkInput, chunks::ChunkInput::default, chunks::UpsertChunksOptions::default, chunks::read_chunks	src/page_ops.rs:841
+pages	page_ops	ops	cli_reads	5	no	cli_reads::pg_text::pg_lower, cli_reads::reads::retired, pg_lower, retired	src/page_ops/relational.rs:12
+pages	page_ops	ops	eval_capture	1	no	eval_capture::remove_retrieved_slugs	src/page_ops.rs:495
+pages	page_ops	facts	facts	16	no	*, OwnerOnlyCache, OwnerOnlyCache::default, PrivacyPolicy, facts::OwnerOnlyCache, facts::PrivacyPolicy, +2 more	src/page_ops.rs:33
+pages	page_ops	links	links	7	no	links::in_links, links::no_nul, no_nul	src/page_ops/atom_restore.rs:20
+pages	page_ops	links	mention_state	1	no	mention_state::scrub_purged_entries	src/page_ops.rs:496
+pages	page_ops	ops	persistence	4	no	list_op_checkpoint_records_in, persistence::identity_downgrade_open, persistence::list_op_checkpoint_records_in, persistence::origin_parked	src/page_ops/stale_atoms.rs:15
+pages	page_ops	search	retrieval_feedback	1	no	retrieval_feedback::scrub_purged_slugs	src/page_ops.rs:498
+pages	page_ops	search	search	1	no	search::slug_matches_hard_exclude	src/page_ops.rs:1329
+pages	page_ops	access	secret_store	3	no	secret_store::page_occurrence_ids, secret_store::purge_for_deleted_pages	src/page_ops.rs:507
+pages	page_ops	facts	takes	1	no	takes::proposals::remove_for_slugs	src/page_ops.rs:504
+pages	page_ops	access	trust	15	no	*, TrustPolicy, TrustPolicy::parse, TrustTier::stored, trust::TrustPolicy, trust::TrustTier, +1 more	src/page_ops.rs:38
+pages	page_ops	ops	volunteer_events	1	no	volunteer_events::scrub_purged_slugs	src/page_ops.rs:497
+core	page_projection	pages	pages	9	no	PageInput, PageInput::default, PageRecord, PutPageOptions::default, pages::PageInput, pages::PageRecord, +1 more	src/page_projection.rs:18
+core	page_projection	ops	persistence	1	no	persistence::queue_page_projection	src/page_projection.rs:31
+access	page_visibility	facts	facts	14	no	PrivacyPolicy, facts::PrivacyPolicy, facts::page_hidden, facts::privacy_allows, facts::stamped_rules, page_hidden, +2 more	src/page_visibility.rs:32
+access	page_visibility	pages	pages	8	no	pages::read_page, pages::scope_sources, read_page, scope_sources	src/page_visibility.rs:35
+pages	page_withdrawals	facts	facts	7	no	*, FactPurgeInsert, facts::purge_ledger::FactPurgeInsert, facts::purge_ledger::purges_under_subject, purges_under_subject	src/page_withdrawals.rs:20
+pages	page_withdrawals	facts	timeline_queries	1	no	timeline_queries::timestamptz_text	src/page_withdrawals.rs:31
+pages	page_withdrawals	access	trust	3	no	*, trust::withdrawals::under_subject, under_subject	src/page_withdrawals.rs:22
+pages	pages	access	access_flag	1	no	access_flag::mark_restricted	src/pages.rs:730
+pages	pages	search	chunks	20	no	*, ChunkInput, SAFE_FENCE_CHUNKER_VERSION, auto_chunks, chunks::ChunkInput, chunks::SAFE_FENCE_CHUNKER_VERSION, +7 more	src/pages.rs:10
+pages	pages	search	embeddings	1	no	embeddings::clear_page_signature	src/pages.rs:2758
+pages	pages	facts	facts	23	no	*, PrivacyPolicy, facts::PrivacyPolicy, facts::PrivacyPolicy::default, facts::caller_version_hidden, facts::live_labelled, +4 more	src/pages.rs:18
+pages	pages	access	guest_sources	7	no	GuardOp::Insert, GuardOp::Update, guard_page, guest_sources::GuardOp, guest_sources::cap_at, guest_sources::guard_page	src/pages.rs:759
+pages	pages	search	keyword	9	no	*, TRGM_SIMILARITY_THRESHOLD, keyword::TRGM_SIMILARITY_THRESHOLD, keyword::check_page_vector, keyword::check_sealed_page_vector, keyword::sql_ilike, +3 more	src/pages.rs:20
+pages	pages	links	links	5	no	links::no_nul, links::remove_page_links	src/pages.rs:2123
+pages	pages	access	owner_only_marks	1	no	owner_only_marks::mark_before_delete	src/pages.rs:2718
+pages	pages	search	search	1	no	search::slug_matches_hard_exclude	src/pages.rs:1682
+pages	pages	facts	timeline	1	no	timeline::remove_page_timeline	src/pages.rs:2730
+pages	pages	facts	timeline_queries	1	no	timeline_queries::remove_event_projections	src/pages.rs:2731
+pages	pages	access	trust	45	no	OriginStamp::Keep, OriginStamp::Set, StampRow::Insert, StampRow::Update, TrustTable::Pages, TrustTier::Unknown, +13 more	src/pages.rs:506
+pages	pages	access	write_receipt	12	no	*, ActorColumns::is_empty, RevisionReceipt, RevisionReceipt::default, VersionReceipt, VersionReceipt::is_empty, +5 more	src/pages.rs:23
+pages	pages	access	write_scope	1	no	write_scope::grant::page_upsert	src/pages.rs:1281
+pages	pages	access	write_trust	4	no	write_trust::stamp_context::current	src/pages.rs:749
+ops	persistence	pages	aliases	6	no	aliases::contextual_retrieval_mode, aliases::corpus_generation, aliases::page_alias_rows, page_alias_rows	src/persistence/identity_downgrade.rs:18
+ops	persistence	pages	cascade	2	yes	cascade::remove_source_rows	src/persistence/notifier.rs:1239
+ops	persistence	search	chunks	58	no	*, ChunkRecord, chunks::ChunkInput, chunks::ChunkInput::default, chunks::ChunkRecord, chunks::UpsertChunksOptions::default, +12 more	src/persistence/image_seal.rs:21
+ops	persistence	search	embeddings	14	no	*, embeddings::read_signature, embeddings::remove_chunk_vector, embeddings::text_hash, read_signature, remove_chunk_vector, +1 more	src/persistence/image_seal.rs:22
+ops	persistence	facts	facts	29	no	*, EachRow, ProbeCell::jsonb, ProbeCell::opt_jsonb, ProbeCell::opt_text, ProbeCell::text, +13 more	src/persistence/effects.rs:23
+ops	persistence	pages	generations	1	no	generations::needs_rederive::marked_at	src/persistence/retention_purge.rs:582
+ops	persistence	access	guest_sources	2	no	guest_sources::refuse_local_path_on_guest	src/persistence/topology_store.rs:964
+ops	persistence	search	keyword	1	no	keyword::sql_like	src/persistence/managed_sync_store.rs:546
+ops	persistence	pages	label_door	5	no	*, is_origin, label_door::is_origin	src/persistence/origin_holds.rs:19
+ops	persistence	links	link_queries	10	no	CoverageScope, CoverageScope::default, link_queries::CoverageScope, link_queries::CoverageScope::default, link_queries::retrieval_coverage::token_match, token_match	src/persistence/diagnostic_checkpoints.rs:18
+ops	persistence	links	links	24	no	*, in_links, links::in_links, links::no_nul, links::out_links, no_nul, +1 more	src/persistence/identity_downgrade.rs:24
+ops	persistence	access	owner_only	1	no	owner_only::owner_only_config	src/persistence/topology_store.rs:812
+ops	persistence	access	owner_only_marks	1	no	owner_only_marks::hold	src/persistence/topology_store.rs:813
+ops	persistence	pages	page_body	3	no	page_body::body_key, page_body::read_body_state, page_body::truth_lead	src/persistence/projection_rebuild.rs:113
+ops	persistence	pages	page_ops	4	no	*, PurgeHolds, PurgeHolds::read, page_ops::PurgeHolds	src/persistence/retention_purge.rs:28
+ops	persistence	pages	pages	201	no	*, PageInput, PageInput::default, PageRecord, PutPageOptions, PutPageOptions::default, +13 more	src/persistence/checkpoint_rows.rs:216
+ops	persistence	pages	raw_files	2	no	jsonb_order, raw_files::jsonb_order	src/persistence/trust_scan_cursor.rs:16
+ops	persistence	access	shared_skill_publication	1	no	shared_skill_publication::publication_flag_in	src/persistence/worktrees.rs:736
+ops	persistence	pages	sources	155	no	*, SourceInput, SourceInput::default, SourceRecord, all_sources, read_source, +17 more	src/persistence/binding_reads.rs:22
+ops	persistence	facts	timeline	3	no	TimelineRecord, timeline::TimelineRecord	src/persistence/managed_sync_store.rs:33
+ops	persistence	facts	timeline_queries	4	no	jsonb_text, timeline_queries::jsonb_field_text, timeline_queries::jsonb_text	src/persistence/housekeeping.rs:30
+pages	purge_version_bodies	ops	cli_reads	2	no	cli_reads::pg_text::pg_lower, pg_lower	src/purge_version_bodies.rs:21
+facts	question_reads	pages	generations	1	no	facts::hidden_by_rederive	src/question_reads.rs:59
+facts	question_reads	pages	pages	4	no	PageRecord, pages::PageRecord, pages::read_page, read_page	src/question_reads.rs:14
+pages	raw_files	facts	facts	29	no	*, EachRow, PrivacyPolicy, ProbeCell::exact, ProbeCell::opt_text, ProbeCell::text, +10 more	src/raw_files.rs:34
+pages	raw_files	links	links	21	no	*, links::no_nul, no_nul	src/raw_files.rs:36
+access	read_shared	ops	cli_reads	2	no	btrim, cli_reads::pg_text::btrim	src/read_shared.rs:13
+access	read_shared	pages	sources	2	no	all_sources, sources::all_sources	src/read_shared.rs:15
+links	remote_links	facts	facts	8	no	PrivacyPolicy, facts::PrivacyPolicy, facts::page_hidden, facts::privacy_allows, page_hidden, privacy_allows	src/remote_links.rs:17
+links	remote_links	pages	pages	7	no	PageRecord, pages::PageRecord, pages::read_page, pages::read_page_by_id, read_page, read_page_by_id	src/remote_links.rs:21
+ops	repair_attribution	facts	facts	4	no	facts::read_fact, facts::source_rows, read_fact, source_rows	src/repair_attribution.rs:16
+ops	repair_attribution	pages	pages	2	no	all_pages, pages::all_pages	src/repair_attribution.rs:19
+ops	repair_attribution	access	trust	2	no	all_versions, trust::tier_reads::all_versions	src/repair_attribution.rs:21
+ops	repair_fence_scans	search	chunks	3	no	chunks::segmented, segmented	src/repair_fence_scans.rs:12
+ops	repair_fence_scans	pages	page_body	2	no	manifest_rows, page_body::manifest_rows	src/repair_fence_scans.rs:15
+ops	repair_fence_scans	pages	pages	15	no	PageRecord, all_pages, pages::PageRecord, pages::all_pages	src/repair_fence_scans.rs:16
+ops	repair_plan_scans	pages	page_body	9	no	in_generation, manifest_rows, page_body::in_generation, page_body::manifest_rows, page_body::read_body_state, page_body::tiling, +2 more	src/repair_plan_scans.rs:17
+ops	repair_plan_scans	pages	pages	8	no	PageRecord, all_pages, pages::PageRecord, pages::all_pages	src/repair_plan_scans.rs:18
+ops	repair_plan_scans	pages	sources	4	no	all_sources, read_source, sources::all_sources, sources::read_source	src/repair_plan_scans.rs:20
+ops	repair_scans	search	chunks	4	no	SAFE_FENCE_CHUNKER_VERSION, chunks::SAFE_FENCE_CHUNKER_VERSION, chunks::segmented, segmented	src/repair_scans.rs:16
+ops	repair_scans	facts	facts	12	no	PrivacyPolicy, facts::PrivacyPolicy, facts::md5_hex, facts::privacy::page_guarded, facts::privacy::page_hidden_with, facts::purge_ledger::purges_under_subject, +4 more	src/repair_scans.rs:20
+ops	repair_scans	links	link_queries	5	no	TransitionRecord, all_transitions, link_queries::link_temporal::TransitionRecord, link_queries::link_temporal::all_transitions	src/repair_scans.rs:27
+ops	repair_scans	links	links	9	no	LinkRecord, in_links, links::LinkRecord, links::in_links, links::origin_page_links, links::out_links, +2 more	src/repair_scans.rs:28
+ops	repair_scans	access	owner_only	2	no	OwnerOnlySources::read, owner_only::OwnerOnlySources	src/repair_scans.rs:29
+ops	repair_scans	pages	pages	17	no	PageRecord, all_pages, pages::PageRecord, pages::all_pages	src/repair_scans.rs:30
+ops	repair_scans	pages	raw_files	3	no	page_raw_rows, raw_files::page_raw_rows	src/repair_scans.rs:33
+ops	repair_scans	facts	timeline	3	no	TimelineRecord, timeline::TimelineRecord	src/repair_scans.rs:34
+ops	repair_scans	access	trust	2	no	has_subject_withdrawal, trust::withdrawals::has_subject_withdrawal	src/repair_scans.rs:35
+ops	repair_secret_spans	pages	aliases	2	no	aliases::contextual_retrieval_mode, aliases::corpus_generation	src/repair_secret_spans.rs:130
+ops	repair_secret_spans	search	chunks	2	no	chunks::delete_chunks_matching, chunks::read_chunks	src/repair_secret_spans.rs:259
+ops	repair_secret_spans	facts	facts	10	no	*, FactRecord, facts::FactRecord, facts::read_fact, facts::source_rows, facts::write_fact, +3 more	src/repair_secret_spans.rs:28
+ops	repair_secret_spans	links	links	8	no	*, LinkRecord, links::LinkRecord, links::out_links, links::put_link, out_links, +1 more	src/repair_secret_spans.rs:30
+ops	repair_secret_spans	pages	page_body	5	no	ShellOptions, page_body::ShellOptions, page_body::read_body_state	src/repair_secret_spans.rs:109
+ops	repair_secret_spans	pages	pages	25	no	*, PageInput, PutPageOptions::default, pages::BODY_STORAGE_CHECK, pages::PageInput, pages::PageText::null, +10 more	src/repair_secret_spans.rs:31
+ops	repair_secret_spans	pages	raw_files	3	no	raw_files::page_raw_rows, raw_files::raw_row_data, raw_files::set_raw_row_data	src/repair_secret_spans.rs:86
+ops	repair_secret_spans	facts	takes	6	no	*, TakeRecord, page_takes, takes::TakeRecord, takes::page_takes, takes::rewrite_take_column	src/repair_secret_spans.rs:32
+ops	repair_secret_spans	facts	timeline	3	no	*, TimelineRecord, timeline::TimelineRecord	src/repair_secret_spans.rs:33
+ops	repair_secret_spans	facts	timeline_queries	3	no	timeline_queries::page_and_event_entries, timeline_queries::redaction_dedup_rows, timeline_queries::rewrite_timeline_column	src/repair_secret_spans.rs:82
+ops	repair_twin_merge	pages	aliases	1	no	aliases::move_twin_page_aliases	src/repair_twin_merge.rs:241
+ops	repair_twin_merge	facts	facts	4	no	entity_rows, facts::entity_rows, facts::write_fact, write_fact	src/repair_twin_merge.rs:31
+ops	repair_twin_merge	links	link_queries	19	no	RelationshipKey, RelationshipKey::new, RelationshipKey::of_link, TransitionRecord, all_transitions, delete_transition, +6 more	src/repair_twin_merge.rs:33
+ops	repair_twin_merge	links	links	21	no	LinkRecord, delete_link, in_links, links::LinkRecord, links::delete_link, links::in_links, +10 more	src/repair_twin_merge.rs:36
+ops	repair_twin_merge	pages	pages	18	no	TAG_ADDED, TAG_FRONTMATTER, pages::TAG_ADDED, pages::TAG_FRONTMATTER, pages::read_page_by_id, pages::tag_change, +4 more	src/repair_twin_merge.rs:40
+ops	repair_twin_merge	pages	raw_files	6	no	first_page_child_table, move_files, move_raw_data, raw_files::first_page_child_table, raw_files::move_files, raw_files::move_raw_data	src/repair_twin_merge.rs:41
+ops	repair_twin_merge	facts	timeline_queries	4	no	move_twin_timeline, timeline_queries::move_twin_timeline, timeline_queries::twin_timeline_reference, twin_timeline_reference	src/repair_twin_merge.rs:43
+ops	repair_versions	links	links	8	no	links::no_nul, no_nul	src/repair_versions.rs:32
+ops	repair_versions	pages	pages	19	no	PageRecord, VersionRecord, all_pages, pages::PageRecord, pages::VersionRecord, pages::all_pages, +4 more	src/repair_versions.rs:33
+sync	restore	access	guest_marks	1	yes	guest_marks::GuestMarkInsert	src/restore/tests.rs:1549
+sync	restore	ops	jobs	3	no	jobs::live_client_ids, jobs::live_job_count, jobs::quarantine_jobs	src/restore.rs:476
+sync	restore	pages	pages	16	no	*, PageInput, PageRecord, PutPageOptions, claimed_origin, pages::PageInput, +4 more	src/restore.rs:29
+sync	restore	ops	persistence	8	yes	PublicationEffectsSpec, TopologyChangeInsert, WriteRequestInsert, persistence::ClaimStamp, persistence::PublicationEffectsSpec, persistence::TopologyChangeInsert, +1 more	src/restore/tests.rs:6
+sync	restore	access	shared_skill_publication	1	no	shared_skill_publication::publication_activated	src/restore.rs:88
+sync	restore	pages	sources	12	no	*, SourceInput, SourceRecord, all_sources, source_key, sources::SourceInput, +3 more	src/restore.rs:30
+sync	restore	access	write_scope	1	no	write_scope::grant::topology_change	src/restore.rs:676
+search	retrieval_feedback	links	links	7	no	*, links::no_nul, no_nul	src/retrieval_feedback.rs:25
+search	retrieval_feedback	pages	pages	8	no	*, PageInput, PutPageOptions::default, pages, pages::PageInput, pages::PutPageOptions, +2 more	src/retrieval_feedback.rs:26
+pages	salience	facts	facts	10	no	*, OwnerOnlyCache, OwnerOnlyCache::default, PrivacyPolicy, facts::OwnerOnlyCache, facts::PrivacyPolicy	src/salience.rs:22
+pages	salience	links	links	4	no	*, links::no_nul, no_nul	src/salience.rs:25
+pages	salience	facts	takes	17	no	*, TakeRecord, all_takes, page_takes, real, real_out, +5 more	src/salience.rs:29
+pages	salience	access	trust	6	no	*, TrustPolicy::parse, TrustTier::stored, trust::TrustPolicy, trust::TrustTier	src/salience.rs:30
+pages	schema_detect	facts	facts	1	no	facts::like	src/schema_detect.rs:146
+access	secret_store	ops	cli_reads	4	no	*, cli_reads::pg_text::timestamptz_text, timestamptz_text	src/secret_store.rs:33
+access	secret_store	pages	page_body	2	no	page_body::read_body_state	src/secret_store.rs:1176
+access	secret_store	pages	pages	17	no	*, PageRecord, pages::PageRecord, pages::read_page, pages::read_page_by_id, read_page, +1 more	src/secret_store.rs:37
+access	secret_store	ops	repair_secret_spans	1	no	repair_secret_spans::page_stores	src/secret_store.rs:464
+access	secret_store	pages	sources	4	no	*, read_source, sources::read_source	src/secret_store.rs:38
+sync	seed	access	access_flag	1	no	access_flag::SCAN_DONE	src/seed.rs:419
+sync	seed	pages	aliases	12	no	aliases::DerivedAliasValue, aliases::SlugAliasRecord, aliases::read_slug_alias, aliases::remove_page_alias, aliases::remove_rename, aliases::remove_slug_alias, +5 more	src/seed/core.rs:264
+sync	seed	facts	chronicle_ledger	6	no	SeededLedgerRow, chronicle_ledger::ChronicleRowInput, chronicle_ledger::SeededLedgerRow, chronicle_ledger::remove_ledger_row, chronicle_ledger::seed_ledger_row, seed_ledger_row	src/seed/chronicle.rs:8
+sync	seed	facts	chronicle_state	6	yes	ChronicleLedgerRow, ChronicleRowKey, chronicle_state::ChronicleLedgerRow, chronicle_state::ChronicleRowKey	src/seed/chronicle/tests.rs:5
+sync	seed	search	chunks	16	no	ChunkRecord, EmbedState, chunks::ChunkRecord, chunks::EmbedState, chunks::GetChunksOptions, chunks::NEXT_CHUNK_ID, +2 more	src/seed/core.rs:9
+sync	seed	ops	cli_reads	9	yes	ExportPageKeyQuery, cli_reads::export::ExportPageKeyQuery, cli_reads::pg_jsonb, pg_jsonb::Jsonb, pg_jsonb::parse	src/seed/exact_numbers_tests.rs:8
+sync	seed	links	code_edges	17	no	EdgeRecord, Table, Table::Chunk, Table::Symbol, code_edges::EdgeLookup, code_edges::EdgeRecord, +6 more	src/seed/follow/remove_history.rs:191
+sync	seed	search	embeddings	10	no	InvalidateOptions::default, StaleChunkOptions, embeddings::InvalidateOptions, embeddings::StaleChunkOptions, embeddings::TakeEmbeddingInput, embeddings::put_take_vector, +2 more	src/seed/core.rs:269
+sync	seed	links	entity_identities	13	no	IdentityFilter::default, IdentityRecord, SeedIdentity::Held, SeedIdentity::OtherSource, SeedIdentity::Stored, entity_identities::IdentityFilter, +5 more	src/seed/follow/remove_state.rs:83
+sync	seed	ops	eval_capture	71	no	CALIBRATION_ID, CalibrationRecord, DecideCalibrationInput, DecideProposalInput, DecideReceiptInput, DecideReviewProposalInput, +63 more	src/seed/decide.rs:10
+sync	seed	ops	eval_harness_catalog	3	yes	eval_harness_catalog::TextScanQuery	src/seed/exact_numbers_tests.rs:519
+sync	seed	pages	extraction	3	no	ExtractionRecord, extraction::ExtractionRecord, extraction::seed_record	src/seed/core.rs:11
+sync	seed	facts	facts	78	no	AttemptRecord, FactRecord, InsertFactsArgs, LoopRecord, NEXT_OPEN_LOOP_ID, PrivacyPolicy::default, +39 more	src/seed/core.rs:12
+sync	seed	pages	generations	17	no	SeedGeneration, generations::ID_COUNTER, generations::SeedGeneration, generations::remove_generation, generations::remove_item, generations::replace_generation, +4 more	src/seed/follow/allocators.rs:79
+sync	seed	access	guest_marks	3	no	guest_marks::MarkRecord, guest_marks::remove_mark, guest_marks::seed_mark	src/seed/follow/remove_core.rs:370
+sync	seed	access	guest_promotions	46	no	Holder, Holder::None, Holder::Row, Holder::Unproven, PromotionRecord, guest_promotions::Holder, +11 more	src/seed/follow/allocators.rs:26
+sync	seed	access	guest_sources	2	no	guest_sources::remove_row, guest_sources::seed_row	src/seed/follow/remove_core.rs:366
+sync	seed	ops	jobs	46	no	ExpireScope::default, ForgetRecord, LogInsert, SeedLog, SeedReservation, SeededForget::PendingConflict, +39 more	src/seed/decide.rs:17
+sync	seed	search	keyword	2	yes	keyword::fold_pending	src/seed/follow/tests.rs:1788
+sync	seed	links	link_queries	25	no	EvidenceInput, ManualRelationship, ManualRow, ManualWriteInput, RelationshipKey, RelationshipRecord, +16 more	src/seed/follow/allocators.rs:85
+sync	seed	links	links	15	no	LinkRecord, LinkScope::default, check_link, links::LinkRecord, links::LinkScope, links::NEXT_LINK_ID, +3 more	src/seed/core.rs:14
+sync	seed	access	owner_only	8	yes	owner_only::OwnerOnlyForm::Closed, owner_only::OwnerOnlyForm::Fn, owner_only::OwnerOnlySources::read, owner_only::row_owner_only	src/seed/follow/tests/owner_only.rs:457
+sync	seed	access	owner_only_marks	34	no	owner_only_marks::MIRROR_MARKER, owner_only_marks::MIRROR_VERSION, owner_only_marks::any_marked, owner_only_marks::drop_seed_row_hold, owner_only_marks::held, owner_only_marks::hold, +10 more	src/seed/follow/remove_core.rs:323
+sync	seed	pages	page_body	2	no	page_body::purge_record::repair_done_key, page_body::seed_body_state	src/seed/core.rs:304
+sync	seed	pages	page_ops	6	yes	SourceOption::default, page_ops::DuplicateQuery, page_ops::SourceOption	src/seed/number_text_tests.rs:10
+sync	seed	pages	pages	109	no	*, NEXT_VERSION_ID, PageInput, PageInput::default, PageRecord, PageText::from, +25 more	src/seed/core.rs:15
+sync	seed	ops	persistence	4	no	persistence::JobRecord, persistence::SeedJob, persistence::read_page_job, persistence::seed_job	src/seed/core.rs:245
+sync	seed	pages	purge_version_bodies	5	yes	PurgeVersionBodyQuery, purge_version_bodies::PurgeVersionBodyQuery	src/seed/exact_numbers_tests.rs:12
+sync	seed	pages	raw_files	14	no	FileRecord, NEXT_FILE_ID, RawRecord, raw_files::FileRecord, raw_files::FileSpec, raw_files::NEXT_FILE_ID, +7 more	src/seed/exact_numbers_tests.rs:206
+sync	seed	pages	salience	1	no	salience::seed_record	src/seed/core.rs:256
+sync	seed	search	search	1	yes	search::SearchOptions::default	src/seed/tests.rs:559
+sync	seed	access	shared_skill_members	2	no	shared_skill_members::STATE, shared_skill_members::state_key	src/seed/v0_60_766_tests.rs:370
+sync	seed	pages	sources	21	no	*, SourceRecord, read_source, source_key, sources::DEFAULT_SOURCE, sources::SourceInput, +4 more	src/seed/core.rs:16
+sync	seed	facts	takes	24	no	TakeRecord, fk_failed, seed_evidence, takes::EvidenceInput, takes::NEXT_TAKE_ID, takes::ResolveTakeInput, +8 more	src/seed/core.rs:17
+sync	seed	ops	telemetry	5	no	RollupRecord, telemetry::RollupRecord, telemetry::remove_rollup, telemetry::seed_rollup, telemetry::self	src/seed/follow/remove_ops.rs:182
+sync	seed	facts	timeline	16	no	TimelineOptions::default, TimelineRecord, timeline::NEXT_TIMELINE_ID, timeline::TimelineInput, timeline::TimelineOptions, timeline::TimelineRecord, +3 more	src/seed/core.rs:18
+sync	seed	facts	timeline_queries	2	yes	timeline_queries::timestamptz_text, timestamptz_text	src/seed/decide/tests.rs:15
+sync	seed	access	trust	42	no	*, AllowRuleRecord, NEXT_ALLOW_RULE_ID, ProposalRecord, RowTrust, TrustTier::UserConfirmed, +24 more	src/seed/decode.rs:7
+sync	seed	links	wanted_links	8	no	NEXT_WANTED_LINK_ID, WantedRecord, seed_wanted, wanted_links::ID_COUNTER, wanted_links::WantedRecord, wanted_links::remove_wanted, +1 more	src/seed/follow/allocators.rs:54
+sync	seed	access	write_receipt	8	no	ActorColumns, VersionReceipt, WriteReceipt, write_receipt::ActorColumns, write_receipt::VersionReceipt, write_receipt::WriteReceipt	src/seed/decode.rs:8
+sync	seed	access	write_trust	2	yes	WRITE_TRUST_TIER, write_trust::WRITE_TRUST_TIER	src/seed/exact_numbers_tests.rs:372
+facts	session_state	links	links	3	no	*, links::no_nul, no_nul	src/session_state.rs:24
+facts	session_state	ops	persistence	3	no	*, parse_timestamptz, persistence::parse_timestamptz	src/session_state.rs:25
+access	shared_skill_catalog	pages	sources	1	no	sources::all_sources	src/shared_skill_catalog.rs:426
+access	shared_skill_members	pages	sources	1	no	sources::all_sources	src/shared_skill_members.rs:684
+access	shared_skill_publication	ops	cli_reads	3	no	cli_reads::pg_text::jsonb_text, jsonb_text	src/shared_skill_publication.rs:22
+access	shared_skill_publication	ops	jobs	1	no	jobs::cycle_lock_ids	src/shared_skill_publication.rs:348
+access	shared_skill_publication	ops	persistence	2	no	persistence::activation_blocker, persistence::pending_skill_revisions	src/shared_skill_publication.rs:175
+access	shared_skill_publication	pages	sources	2	no	sources::all_sources	src/shared_skill_publication.rs:341
+pages	slug_spelling_repair	links	link_slug_reads	3	no	link_slug_reads::source_pages, source_pages	src/slug_spelling_repair.rs:14
+pages	slug_spellings	links	link_slug_reads	3	no	link_slug_reads::source_pages, source_pages	src/slug_spellings.rs:12
+core	snapshot	sync	seed	9	no	*, MANIFEST, SeedManifest, relation_digest_stream_until, seed::DigestInput, seed::MANIFEST, +3 more	src/snapshot.rs:30
+pages	sources	search	chunks	2	no	chunks::read_chunks, read_chunks	src/sources/archive.rs:26
+pages	sources	ops	cli_reads	1	no	cli_reads::pg_text::jsonb_text	src/sources.rs:158
+pages	sources	ops	eval_capture	2	no	eval_capture::remove_source_retrieved_slugs	src/sources/archive.rs:324
+pages	sources	facts	facts	1	no	facts::source_rows	src/sources/archive.rs:294
+pages	sources	access	guest_sources	1	no	guest_sources::refuse_local_path_on_guest	src/sources.rs:386
+pages	sources	ops	jobs	1	no	jobs::remove_oauth_source_rows	src/sources/archive.rs:316
+pages	sources	links	link_slug_reads	4	no	link_slug_reads::source_pages, source_pages	src/sources/duplicate_import.rs:14
+pages	sources	access	owner_only	8	no	owner_only::owner_only_config, owner_only_config	src/sources.rs:7
+pages	sources	access	owner_only_marks	9	no	held, owner_only_marks::held, owner_only_marks::hold	src/sources/archive.rs:177
+pages	sources	ops	persistence	6	no	TopologyWrite, persistence::TopologyWrite, persistence::delete_op_checkpoint_in, persistence::list_op_checkpoint_records_in, persistence::parse_timestamptz, persistence::remove_source_binding_in	src/sources/archive.rs:322
+pages	sources	search	retrieval_feedback	2	no	retrieval_feedback::remove_source_rows	src/sources/archive.rs:325
+pages	sources	facts	timeline_queries	2	no	jsonb_field_text, timeline_queries::jsonb_field_text	src/sources/archive.rs:31
+pages	sources	access	trust	2	no	trust::write_gate::remove_source_holds	src/sources/archive.rs:323
+pages	sources	ops	volunteer_events	2	no	volunteer_events::remove_source_rows	src/sources/archive.rs:326
+ops	stats	search	chunks	6	no	*, chunks::read_chunks, read_chunks	src/stats.rs:27
+ops	stats	facts	facts	15	no	*, OwnerOnlyCache::default, PrivacyPolicy, ProbeCell::Null, ProbeCell::jsonb, ProbeCell::text, +8 more	src/stats.rs:30
+ops	stats	pages	generations	4	no	*, generations::needs_rederive::page_marked, page_marked	src/stats.rs:24
+ops	stats	links	links	11	no	*, in_links, links::in_links, links::no_nul, links::out_links, no_nul, +1 more	src/stats.rs:32
+ops	stats	pages	pages	42	no	*, PageInput, PageInput::default, PageRecord, PageText::null, PutPageOptions::default, +12 more	src/stats.rs:33
+ops	stats	pages	salience	1	no	salience::emotional_weight	src/stats.rs:722
+ops	stats	pages	sources	5	no	*, all_sources, sources::DEFAULT_SOURCE, sources::all_sources	src/stats.rs:34
+ops	stats	facts	takes	1	no	takes::all_takes	src/stats.rs:487
+ops	stats	facts	timeline	4	no	*, TimelineOptions, TimelineOptions::default, timeline::TimelineOptions	src/stats.rs:35
+core	swap_fence	pages	pages	4	yes	PageInput, PutPageOptions, pages::PageInput, pages::PutPageOptions	src/swap_fence/tests.rs:5
+sync	synopsis_tier	pages	pages	2	no	all_pages, pages::all_pages	src/synopsis_tier.rs:6
+sync	synopsis_tier	pages	source_cr_mode	2	no	source_cr_mode::source_modes, source_modes	src/synopsis_tier.rs:7
+sync	synopsis_tier	pages	sources	2	no	all_sources, sources::all_sources	src/synopsis_tier.rs:8
+facts	tail_reads	search	chunk_queries	10	no	ChunkReadScope, PageReadPolicy::new, chunk_queries::ChunkReadScope, chunk_queries::PageReadPolicy, chunk_queries::safe_chunks, chunk_queries::served, +2 more	src/tail_reads.rs:21
+facts	tail_reads	search	chunks	4	no	chunks::read_chunks, chunks::read_segment_view, read_chunks, read_segment_view	src/tail_reads.rs:22
+facts	tail_reads	pages	generations	2	no	generations::needs_rederive::is_marked	src/tail_reads.rs:160
+facts	tail_reads	pages	pages	8	no	PageRecord, all_pages, pages::PageRecord, pages::all_pages, pages::read_page_by_id, read_page_by_id	src/tail_reads.rs:25
+facts	tail_reads	access	trust	4	no	TrustPolicy::parse, trust::TrustPolicy	src/tail_reads.rs:27
+facts	takes	pages	cascade	2	yes	cascade::remove_source_rows	src/takes/proposals.rs:930
+facts	takes	ops	cli_reads	6	no	*, cli_reads::pg_text::fm_text, cli_reads::pg_text::jsonb_value, fm_text, jsonb_value	src/takes/proposals.rs:29
+facts	takes	search	embeddings	3	no	embeddings::remove_take_vector	src/takes.rs:709
+facts	takes	pages	extraction	3	no	*, extraction::guest_sources, guest_sources	src/takes/proposals.rs:31
+facts	takes	pages	generations	6	no	generations::GenerationKey, generations::held_for, generations::take_hidden_by_rederive	src/takes/reads.rs:291
+facts	takes	access	guest_sources	5	no	guest_sources::GuardOp::Insert, guest_sources::GuardOp::Update, guest_sources::GuardTable::Takes, guest_sources::guard_row, guest_sources::page_source	src/takes.rs:656
+facts	takes	search	keyword	15	no	*, TRGM_WORD_SIMILARITY_THRESHOLD, keyword::TRGM_WORD_SIMILARITY_THRESHOLD, keyword::trgm_word_similarity, trgm_word_similarity	src/takes.rs:42
+facts	takes	links	links	43	no	*, links::no_nul, no_nul	src/takes.rs:44
+facts	takes	access	owner_only	14	no	*, OwnerOnlyForm::Fn, owner_only::OwnerOnlyForm, owner_only::row_owner_only	src/takes.rs:45
+facts	takes	access	owner_only_marks	1	no	owner_only_marks::mark_row_before_delete	src/takes.rs:770
+facts	takes	pages	pages	61	no	*, PageInput, PageRecord, PutPageOptions, all_pages, next_id, +9 more	src/takes.rs:46
+facts	takes	ops	persistence	5	no	*, persistence::all_requests, persistence::projection_queue::parse_timestamptz, persistence::uuid_param, uuid_param	src/takes/prepare.rs:16
+facts	takes	pages	sources	8	no	*, SourceInput, read_source, sources::SourceInput, sources::read_source	src/takes/nudges.rs:16
+facts	takes	ops	telemetry	11	no	*, parse_timestamp, pg_timestamptz_text, telemetry::parse_timestamp, telemetry::pg_timestamptz_text	src/takes/grades.rs:19
+facts	takes	access	trust	38	no	*, RowTrust, RowTrust::default, RowTrust::is_empty, TrustPolicy::parse, TrustTable::Takes, +15 more	src/takes.rs:47
+facts	takes	access	write_receipt	22	no	*, WriteReceipt, WriteReceipt::default, WriteReceipt::is_empty, WriteReceipt::stamp, float_distinct, +2 more	src/takes.rs:49
+ops	telemetry	facts	facts	6	no	ProbeCell::opt_jsonb, ProbeCell::opt_text, ProbeRow, facts::purge_probe::ProbeCell, facts::purge_probe::ProbeRow	src/telemetry.rs:930
+ops	telemetry	links	links	8	no	*, links::no_nul, no_nul	src/telemetry.rs:29
+ops	telemetry	pages	pages	1	no	pages::next_id	src/telemetry.rs:547
+facts	timeline	pages	generations	1	no	generations::timeline_hidden_by_rederive	src/timeline.rs:654
+facts	timeline	access	guest_sources	9	no	guest_sources::GuardOp::Insert, guest_sources::GuardOp::Update, guest_sources::GuardTable::TimelineEntries, guest_sources::guard_row, guest_sources::page_source	src/timeline.rs:199
+facts	timeline	links	links	8	no	*, links::missing, links::no_nul, missing, no_nul	src/timeline.rs:22
+facts	timeline	access	owner_only	4	no	*, OwnerOnlyForm::Fn, owner_only::OwnerOnlyForm, owner_only::row_owner_only	src/timeline.rs:23
+facts	timeline	access	owner_only_marks	2	no	owner_only_marks::mark_row_before_delete, owner_only_marks::timeline_rows	src/timeline.rs:346
+facts	timeline	pages	pages	36	no	*, PageInput, PageInput::default, PageRecord, PutPageOptions, PutPageOptions::default, +15 more	src/timeline.rs:24
+facts	timeline	pages	sources	6	no	*, DEFAULT_SOURCE, sources::DEFAULT_SOURCE, sources::SourceInput	src/timeline.rs:25
+facts	timeline	access	trust	40	no	*, TimelineTrust, TimelineTrust::default, TimelineTrust::is_empty, TrustPolicy::parse, TrustTable::TimelineEntries, +17 more	src/timeline.rs:26
+facts	timeline	access	write_receipt	16	no	*, TimelineReceipt, TimelineReceipt::default, TimelineReceipt::is_empty, WriteReceipt::stamp, timeline::TimelineReceipt, +1 more	src/timeline/receipt.rs:19
+facts	timeline	access	write_trust	20	yes	WRITE_PRINCIPAL_ID, WRITE_PRINCIPAL_KIND, WRITE_REQUEST, WriteAttribution, WriteAttribution::default, stamp_context::open, +5 more	src/timeline/receipt.rs:64
+facts	timeline_queries	pages	generations	1	no	generations::timeline_hidden_by_rederive	src/timeline_queries.rs:460
+facts	timeline_queries	links	links	14	no	*, links::no_nul, no_nul	src/timeline_queries.rs:44
+facts	timeline_queries	access	owner_only	1	no	owner_only::row_owner_only	src/timeline_queries.rs:471
+facts	timeline_queries	pages	pages	49	no	*, PageInput, PageRecord, PutPageOptions::default, all_pages, pages::PageInput, +9 more	src/timeline_queries.rs:45
+facts	timeline_queries	pages	sources	6	no	*, DEFAULT_SOURCE, all_sources, sources::DEFAULT_SOURCE, sources::all_sources	src/timeline_queries.rs:46
+facts	timeline_queries	access	trust	6	no	*, TimelineTrust::default, timeline::TimelineTrust	src/timeline_queries.rs:48
+facts	timeline_queries	access	write_receipt	6	no	*, TimelineReceipt::default, timeline::TimelineReceipt	src/timeline_queries.rs:48
+core	transactions	pages	pages	21	yes	pages::PageInput, pages::next_id	src/transactions.rs:1269
+core	transactions	pages	sources	3	no	*, sources, sources::read_source	src/transactions.rs:60
+access	trust	pages	cascade	2	yes	cascade::remove_source_rows	src/trust/allow_rules/tests.rs:155
+access	trust	ops	cli_reads	9	no	cli_reads::doctor_facts_trust::timeline_entries, cli_reads::pg_text::fm_text, cli_reads::pg_text::jsonb_value, cli_reads::pg_text::pg_lower, fm_text, jsonb_value, +1 more	src/trust/fingerprint.rs:193
+access	trust	search	embeddings	2	no	embeddings::signature_key, signature_key	src/trust/withdrawal_commit.rs:25
+access	trust	ops	eval_capture	2	no	ReviewQueueOp::Enqueue, eval_capture::decide_proposals::ReviewQueueOp	src/trust/withdrawal_commit.rs:28
+access	trust	facts	facts	205	no	*, EachRow, FactPurgeInsert, FactRecord, FenceContext, InsertFactArgs, +73 more	src/trust/belief_coverage.rs:20
+access	trust	pages	generations	1	no	generations::page_marked	src/trust/tier_reads.rs:218
+access	trust	links	link_queries	8	no	*, all_links, link_queries::all_links, link_queries::link_temporal::transitions_owned_by, link_queries::origin_links, origin_links, +1 more	src/trust/belief_purge_ledger.rs:39
+access	trust	links	links	90	no	*, LinkRecord, links::LinkRecord, links::no_nul, links::out_links, no_nul, +1 more	src/trust/allow_rules.rs:20
+access	trust	facts	memory_mutation_reads	11	no	RemoteFloor, WithdrawalClaimQuery, floor_hides, memory_mutation_reads::RemoteFloor, memory_mutation_reads::WithdrawalClaimQuery, memory_mutation_reads::floor_hides, +2 more	src/trust/withdrawal_commit.rs:33
+access	trust	pages	page_body	7	no	*, page_body::purge_scan::page_is_segmented, page_body::segmented_reference, page_is_segmented, segmented_reference	src/trust/belief_state.rs:25
+access	trust	pages	pages	132	no	*, PageInput, PageInput::default, PageRecord, PutPageOptions::default, VersionRecord, +21 more	src/trust/allow_rules.rs:21
+access	trust	ops	persistence	3	no	parse_timestamptz, persistence::all_requests, persistence::parse_timestamptz	src/trust/proposals.rs:1061
+access	trust	pages	sources	44	no	*, SourceInput, SourceInput::default, all_sources, read_source, require_source, +6 more	src/trust/allow_rules.rs:22
+access	trust	facts	takes	33	no	*, TakeRecord, all_takes, page_takes, read_take, real_out, +8 more	src/trust/belief_events.rs:171
+access	trust	facts	timeline	5	no	TimelineRecord, timeline::TimelineRecord	src/trust/derivation.rs:136
+access	trust	facts	timeline_queries	4	no	*, jsonb_field_text, timeline_queries::jsonb_field_text	src/trust/write_gate.rs:26
+access	trust	pages	version_prune	3	no	*, PAGE_INLINE_MAX_BYTES, version_prune::PAGE_INLINE_MAX_BYTES	src/trust/belief_state.rs:29
+search	vectors	facts	facts	10	no	*, OwnerOnlyCache, OwnerOnlyCache::default, PrivacyPolicy, facts::OwnerOnlyCache, facts::PrivacyPolicy	src/vectors.rs:40
+search	vectors	pages	generations	7	no	*, generations::needs_rederive::MarkRederiveArgs, generations::needs_rederive::page_marked, generations::take_hidden_by_rederive, page_marked	src/vectors.rs:41
+search	vectors	links	links	2	no	links::AddLinkOptions, links::no_nul	src/vectors.rs:1495
+search	vectors	pages	pages	28	no	*, PageInput, PageRecord, PutPageOptions, pages::PageInput, pages::PageRecord, +5 more	src/vectors.rs:44
+search	vectors	pages	sources	11	no	*, SourceInput, SourceInput::default, read_source, sources::SourceInput, sources::read_source	src/vectors.rs:45
+search	vectors	facts	takes	16	no	*, TakeInput, TakeRecord, all_takes, real_out, takes::TakeInput, +4 more	src/vectors.rs:46
+search	vectors	facts	timeline	1	no	timeline::latest_entry_micros	src/vectors.rs:1441
+search	vectors	access	trust	9	no	*, TrustTier, TrustTier::stored, activation_suppressed, trust::TrustPolicy::parse, trust::TrustTier, +2 more	src/vectors.rs:47
+core	verify	search	keyword	4	no	keyword, keyword::read_index_state, keyword::verify_index	src/verify.rs:25
+ops	volunteer_events	facts	facts	10	no	ProbeCell::opt_text, ProbeCell::text, ProbeRow, facts::purge_probe::ProbeCell, facts::purge_probe::ProbeRow	src/volunteer_events.rs:306
+ops	volunteer_events	links	links	3	no	*, links::no_nul, no_nul	src/volunteer_events.rs:18
+ops	volunteer_events	pages	page_ops	3	no	*, page_ops, page_ops::retrievals::last_retrieved_us	src/volunteer_events.rs:19
+ops	volunteer_events	pages	pages	9	no	*, PageInput, PageInput::default, PutPageOptions::default, pages, pages::PageInput, +2 more	src/volunteer_events.rs:19
+links	wanted_links	pages	cascade	1	yes	cascade::remove_source_rows	src/wanted_links.rs:831
+links	wanted_links	facts	facts	2	no	facts::PrivacyPolicy, facts::page_hidden	src/wanted_links.rs:88
+links	wanted_links	pages	pages	24	no	*, PageInput, PageRecord, PutPageOptions, all_pages, next_id, +9 more	src/wanted_links.rs:23
+links	wanted_links	pages	sources	6	no	*, SourceInput, read_source, sources::SourceInput, sources::read_source	src/wanted_links.rs:24
+access	write_attribution	facts	facts	11	no	*, InsertFactArgs, OwnerOnlyCache::default, PrivacyPolicy, facts::InsertFactArgs, facts::OwnerOnlyCache, +5 more	src/write_attribution.rs:10
+access	write_attribution	pages	pages	13	no	*, PageInput, PutPageOptions::default, VersionRecord, pages::PageInput, pages::PutPageOptions, +4 more	src/write_attribution.rs:14
+access	write_attribution	ops	persistence	3	no	*, persistence::uuid_param, uuid_param	src/write_attribution.rs:15
+access	write_attribution	pages	sources	3	yes	SourceInput, SourceInput::default, sources::SourceInput	src/write_attribution.rs:513
+access	write_attribution	facts	takes	7	no	*, TakeInput, take_at, takes::TakeInput, takes::take_at	src/write_attribution.rs:16
+access	write_attribution	facts	timeline	10	no	*, AddTimelineOptions::default, TimelineInput, TimelineOptions::default, TimelineRecord, timeline::AddTimelineOptions, +3 more	src/write_attribution.rs:17
+pages	write_guards	facts	facts	1	no	facts::privacy::EDGE_SPACE	src/write_guards.rs:474
+pages	write_guards	ops	persistence	1	no	persistence::is_source_claimed	src/write_guards.rs:497
+pages	write_misc	facts	facts	2	no	access_readers, facts::privacy::access_readers	src/write_misc.rs:14
+pages	write_misc	access	guest_sources	1	no	guest_sources::refuse_local_path_on_guest	src/write_misc.rs:117
+pages	write_misc	access	owner_only	1	no	owner_only::owner_only_config	src/write_misc.rs:140
+pages	write_misc	access	owner_only_marks	1	no	owner_only_marks::hold	src/write_misc.rs:141
+access	write_scope	ops	cli_reads	3	no	*, cli_reads::pg_text::jsonb_text, jsonb_text	src/write_scope.rs:74
+access	write_scope	facts	facts	4	no	facts::FactRecord, facts::fact_key	src/write_scope.rs:452
+access	write_scope	ops	jobs	7	no	LockAcquire, LockHolder, jobs::LockAcquire, jobs::LockHolder, jobs::live_lock_token, jobs::lock_key	src/write_scope.rs:143
+access	write_scope	pages	page_body	2	no	page_body::BODY	src/write_scope.rs:179
+access	write_scope	pages	pages	15	no	*, PageInput, PageInput::default, PutPageOptions, PutPageOptions::default, pages, +4 more	src/write_scope.rs:77
+access	write_scope	ops	persistence	3	no	persistence::brain_managed_in, persistence::is_brain_mode_key	src/write_scope.rs:338
+access	write_scope	pages	sources	12	no	SourceInput, SourceInput::default, sources::SourceInput, sources::read_source	src/write_scope.rs:354
+access	write_scope	facts	takes	3	no	takes::TakeRecord, takes::read_take, takes::take_at	src/write_scope.rs:468
+access	write_scope	facts	timeline	8	yes	AddTimelineOptions::default, TimelineInput, TimelineInput::default, timeline::AddTimelineOptions, timeline::TimelineInput	src/write_scope/tests.rs:10
+access	write_trust	facts	facts	4	no	*, FenceContext, facts::FenceContext	src/write_trust.rs:53

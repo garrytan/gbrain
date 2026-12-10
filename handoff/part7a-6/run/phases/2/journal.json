@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "phase": "2",
+  "entries": [
+    {
+      "sha": "330a73c2da8c0eb67983b314371c5384374bc84b6fc85f28bbc986b18d420ed1",
+      "cmd": "gstack-ship-budget start --record /code/.generated_artifacts/part7a-ship-d728b0/record.md --mode observe --meter estimate",
+      "state": "done",
+      "started": "2026-12-10T16:51:10.679Z",
+      "log": "/code/.generated_artifacts/part7a-ship-d728b0/phases/2/1.log",
+      "pid": 22821,
+      "exit": 0,
+      "ended": "2026-12-10T16:51:11.182Z",
+      "lines": [
+        "BUDGET_RUN: id=ship-20261210T165110-8c97f2 ledger=/home/ubuntu/.gstack/ship-runs/ship-20261210T165110-8c97f2/budget.json",
+        "BUDGET: used=0 reserved=0 unknown=0 admission_cap=none tail=4480000 unit=estimate-tokens meter=estimate epoch=1 call=unknown call_floor=0 above_floor=unknown next=1 projected=0 calibration=step:prior,dispatch:prior verdict=continue"
+      ]
+    },
+    {
+      "sha": "4bb1edf81a9fb0d843891453fe0b9f450c4aeae05e954e1b80a2ba585dc6d084",
+      "cmd": "gstack-ship-preflight --base master --run part7a-ship-d728b0 --lane part7a=bash /var/tmp/part7a-lane.sh",
+      "state": "failed",
+      "started": "2026-12-10T16:51:11.182Z",
+      "log": "/code/.generated_artifacts/part7a-ship-d728b0/phases/2/2.log",
+      "pid": 22873,
+      "exit": 3,
+      "ended": "2026-12-10T16:52:15.760Z",
+      "lines": [
+        "BRANCH: vorflux/part7a-wip base=master",
+        "STATUS: modified=0 untracked=0 (uncommitted changes ship with this run)",
+        "DIFF: 202 files changed, 9894 insertions(+), 956 deletions(-); commits=133; over 200 lines: recommend /plan-eng-review or /autoplan",
+        "PR: #11384",
+        "CARRY: refused (QUEUE_RECEIPT_MISSING)",
+        "PR_REVIEW_HISTORY: pr=#11384 rounds=0 cap=2 full=0 scoped=0 fix_checks=0 rechecks=0 runs=0 stubs=0 heads_reviewed=0 first_full=none last_full=none source=pr-body",
+        "PR_REVIEW_FLAGS: --prior-rounds 0 --prior-full 0",
+        "PR_REVIEW_ROUTE: first (no full review round on this PR yet)",
+        "SCOPE: frontend=false",
+        "MERGE: skipped (queue_mode stamp-at-merge: the slot stamp merges the base; docs/ship-policy.md#ship-before-ready)",
+        "DISTRIBUTION: no new artifact paths",
+        "POLICY: bump=patch queue_mode=stamp-at-merge review_scope=frozen history=merge-only (binds Steps 12-16 and history)",
+        "RUNTIME_LINES: 4779 (gstack-ship-budget check --runtime-lines at the Step 9 and 12 boundaries)",
+        "PREGATE: fail",
+        "PREGATE_DETAIL: gstack-pregate: lanes: 7 touched file(s) with no test lane: test/part7-adopt-worker.ts test/part7-embedding-worker.ts test/part7-fence-worker.ts test/part7-lock-worker.ts test/part7-place-worker.ts …; fix: this branch edits .gstack/pregate.json, but the policy comes from origin/master@db519b4c1876:.gstack/pregate.json so a branch cannot loosen its own gate, and a lane it adds counts only once it is on master: land the policy change in its own PR first, or rerun with --policy-from head --allow-repo-commands (gstack-ship-preflight forwards it; a head policy may only add test lanes, and a [] declaration must land on master first), which records the run as policy head (unreviewed); otherwise add a test that names the file, or declare its lane (or []) under dependencies — or empty_lanes for other documentation — in .gstack/pregate.json (PREGATE_NO_LANE)",
+        "STOP: pregate fail: fix what PREGATE_DETAIL names (gstack-pregate --allow-repo-commands), then rerun --tests-only"
+      ]
+    }
+  ]
+}

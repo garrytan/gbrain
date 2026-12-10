@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/sync-all-missing-path.test.ts:
+(pass) parseMissingPathMode > defaults to fail when the flag is absent [0.33ms]
+(pass) parseMissingPathMode > parses skip and fail explicitly [0.08ms]
+(pass) parseMissingPathMode > rejects an unknown value with a paste-ready hint [0.09ms]
+(pass) parseMissingPathMode > rejects a dangling flag (no value) [0.04ms]
+(pass) parseMissingPathMode > does not swallow a following flag as its value [0.04ms]
+(pass) partitionMissingPathSources > splits sources by the injected pathExists predicate [0.10ms]
+(pass) partitionMissingPathSources > null local_path stays runnable (pure-DB sources are not "missing") [0.04ms]
+(pass) partitionMissingPathSources > all-missing and empty inputs are well-formed [0.05ms]
+(pass) partitionMissingPathSources > never consults the predicate for null paths and preserves order [0.05ms]
+
+test/write-attribution-misc.test.ts:
+  Setting up brain schema (v349)...
+(pass) remaining unmanaged writers > gbrain repair captured-facts --apply expires a database-only self-capture row, keeping its creator [64.35ms]
+(pass) remaining unmanaged writers > gbrain repair extractor-facts --apply restores an expired extractor fact, keeping its creator [49.28ms]
+(pass) remaining unmanaged writers > a calibration wave undo keeps the take creator and moves its last writer [20.98ms]
+(pass) remaining unmanaged writers > the legacy sync soft delete and a capture tombstone advance their pages under the maintenance principal; an extraction review is a page-door write attributed to its request [551.94ms]
+(pass) remaining unmanaged writers > the conversation fact index writes derived facts under the maintenance principal on an unmanaged brain [18.08ms]
+
+ 14 pass
+ 0 fail
+ 31 expect() calls
+Ran 14 tests across 2 files. [3.02s]

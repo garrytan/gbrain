@@ -1,0 +1,24 @@
+$ bun test --timeout=60000 test/cli-goldens.test.ts test/cli-dispatch-phase.test.ts test/export-surface-golden.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/export-surface-golden.test.ts:
+(pass) export-surface golden > runtime export names per subpath and engine prototype methods match master [264.52ms]
+(pass) export-surface golden > .d.ts-level type surface per subpath matches master [25900.97ms]
+(pass) export-surface golden > every registered error code (RegistryCode) is still registered [0.72ms]
+(pass) export-surface golden > external consumer fixture imports every subpath through the package name [4.16ms]
+
+test/cli-goldens.test.ts:
+(pass) A16b CLI goldens > help, version, unknown command and --help placement match the golden [0.90ms]
+(pass) A16b CLI goldens > --tools-json bytes match the golden [4.77ms]
+(pass) A16b CLI goldens > the scrubbed version is exactly package.json version [0.13ms]
+
+test/cli-dispatch-phase.test.ts:
+(pass) CLI dispatch shape (master AST) > extraction is stable and agrees with the runtime exports [155.48ms]
+(pass) CLI dispatch shape (master AST) > membership sets, alias table and known inconsistencies match the golden [74.15ms]
+(pass) CLI dispatch shape (master AST) > per-command phase, thin-client mode and subcommand routing rules match the golden [64.09ms]
+(pass) CLI dispatch shape (master AST) > every handleCliOnly case loads through a string-literal import() (EO13 baseline) [68.04ms]
+
+ 11 pass
+ 0 fail
+ 118 expect() calls
+Ran 11 tests across 3 files. [29.31s]

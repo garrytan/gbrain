@@ -1,0 +1,12 @@
+PLAN: warn the PR body has no Plan: line, which reads as Plan: required (PLAN_RECORD_MISSING); fix: copy the brief's Plan line into the PR body (gstack-approvals render --plan "<line>" writes it under ## Approvals): Plan: approved: <run id or row id>, or Plan: exempt: <reason> [mode warn from Capy crew default]
+COMMIT: nothing left to commit
+BUILD: none passed (record the inspected sources, or pass --build per declared command)
+ROUTE: reviewed=8ef75f7eef08 current=7440c466e9fa behavior=0 docs=5 metadata=1 tests=0 base=128 context=0
+DOCS: fresh against the Step 14.5 post-audit snapshot (carried: tests=0 base=11 requested=0)
+LANE: part7a pass (count unavailable) exit=0 tests_ran=unknown log=/home/ubuntu/.gstack/projects/garrytan-gbrain/logs/2026-12-10T21-42-04-166Z-part7a-125808-e3877173.log
+EVIDENCE: FRESH label=part7a exit=0 tests_ran=unknown ts=2026-12-10T21:44:55.904Z
+EVIDENCE: DEFERRED label=full (no_run: no test.yml run (workflow_dispatch, push) on 2643e7ee6427 yet): CI at the pushed head carries it in accept
+PREGATE: preflight warn on the stamped tree (the tests stage runs in accept, carried from CI)
+NEXT: Step 16 stage 5, then Step 17's guard block and gstack-ship-release push; then gstack-ship-release accept --base master --lane 'part7a=bash /var/tmp/part7a-lane.sh' --lane 'full=bun run test' carries full from CI at the pushed head
+RUN_RECORD: kept (the PR body names no entry of run part7a-ship-d728b0, so this finish is not its run's; gstack-ship-run status)
+rc=0

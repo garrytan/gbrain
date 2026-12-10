@@ -1,0 +1,52 @@
+$ bun run scripts/stress/run.ts --dry-run
+test:stress: 39 file(s) × 10 iteration(s) at 68ec373314b8 on Bun 1.4.5, changed versus db519b4c1876
+  helper test/helpers/postgres-engine-sql-cases.ts: 3 direct importer(s), stressing all
+  unit         test/chronicle-executor-sql-pin.test.ts
+  skip test/e2e/pooler-inherited-read-only-7183.test.ts (E2E file needs Postgres; re-run with --postgres; not stressed)
+  unit         test/engine-parity/chronicle-backfill.test.ts
+  unit         test/engine-parity/first-day-fact-bindings.test.ts
+  unit         test/engine-parity/part7-exact21.test.ts
+  unit         test/engine-parity/part7-facts21.test.ts
+  unit         test/engine-parity/part7-repair33-checkpoint.test.ts
+  unit         test/engine-parity/part7-repair33-replay.test.ts
+  unit         test/engine-parity/part7-repair33.test.ts
+  unit         test/engine-parity/part7-seeded-embedding-withdrawal.test.ts
+  unit         test/engine-sql-sql-text.test.ts
+  unit         test/engine-surface-coverage.test.ts
+  unit         test/eval-contradictions/no-valid-until-write.test.ts
+  unit         test/held-move-plan-gst2497.test.ts
+  unit         test/pages-prune-history-9737.test.ts
+  unit         test/part5-rule409-surface-absence.test.ts
+  unit         test/part7-exact21-caller-output-capture.test.ts
+  unit         test/part7-exact21-master-sql-pin.test.ts
+  unit         test/part7-facts-caller-output-capture.test.ts
+  unit         test/part7-facts-master-sql-pin.test.ts
+  unit         test/part7-facts-member-isolation.test.ts
+  unit         test/part7-facts-rust-adapter.test.ts
+  unit         test/part7-facts-sql-abort.test.ts
+  unit         test/part7-repair33-caller-bytes.test.ts
+  unit         test/part7-repair33-master-sql.test.ts
+  unit         test/part7-repair33-request-abort.test.ts
+  unit         test/part7-repair33-rust-adapter.test.ts
+  unit         test/part7-track2-member-registration.test.ts
+  unit         test/part7-track2-write-classification.test.ts
+  unit         test/part7-unfenced-facts-collation-report.test.ts
+  unit         test/postgres-engine-gauge-golden.test.ts
+  unit         test/postgres-rls-scope-inventory.test.ts
+  unit         test/refresh-barrier-state-audit.test.ts
+  unit         test/rust-engine-capability-classes.test.ts
+  unit         test/rust-engine-transaction-gate.test.ts
+  unit         test/rust-owner-ipc-confirming-reads.test.ts
+  unit         test/rust-owner-ipc-remote.test.ts
+  unit         test/shadow-evidence.test.ts
+  unit         test/trust-write-gate-drift.test.ts
+  note: test/engine-parity/chronicle-backfill.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too
+  note: test/engine-parity/first-day-fact-bindings.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too
+  note: test/engine-parity/part7-exact21.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too
+  note: test/engine-parity/part7-facts21.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too
+  note: test/engine-parity/part7-repair33-checkpoint.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too
+  note: test/engine-parity/part7-repair33-replay.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too
+  note: test/engine-parity/part7-repair33.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too
+  note: test/engine-parity/part7-seeded-embedding-withdrawal.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too
+  note: test/held-move-plan-gst2497.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too
+  note: test/pages-prune-history-9737.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too

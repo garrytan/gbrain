@@ -1,0 +1,108 @@
+[test/chronicle-executor-sql-pin.test.ts]  22 pass
+[test/chronicle-executor-sql-pin.test.ts]  0 fail
+[test/cli-contract.test.ts] (fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [10410.79ms]
+[test/cli-contract.test.ts] (fail) D5 json contract: one success and one failure per json-declared command > doctor --json: success shape and failure envelope [3457.16ms]
+[test/cli-contract.test.ts] (fail) D5 json contract: one success and one failure per json-declared command > value --json: success shape and failure envelope [1468.54ms]
+[test/cli-contract.test.ts] (fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [10410.79ms]
+[test/cli-contract.test.ts] (fail) D5 json contract: one success and one failure per json-declared command > doctor --json: success shape and failure envelope [3457.16ms]
+[test/cli-contract.test.ts] (fail) D5 json contract: one success and one failure per json-declared command > value --json: success shape and failure envelope [1468.54ms]
+[test/cli-contract.test.ts]  32 pass
+[test/cli-contract.test.ts]  3 fail
+FILE_FAILED test/cli-contract.test.ts rc=1
+185 |   expect(r.exitCode, `${name}: failing invocation exits non-zero`).not.toBe(0);
+                                                                             ^
+error: setup: failing invocation exits non-zero
+
+Expected: not 0
+
+      at assertFailureShape (/code/garrytan/gbrain/test/cli-contract.test.ts:185:72)
+      at <anonymous> (/code/garrytan/gbrain/test/cli-contract.test.ts:232:9)
+(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [10410.79ms]
+(pass) D5 json contract: one success and one failure per json-declared command > post-upgrade --json: success shape and failure envelope [655.30ms]
+(pass) D5 json contract: one success and one failure per json-declared command > apply-migrations --json: success shape and failure envelope [1633.34ms]
+180 | const JSON_DECLARED: ReadonlyArray<{ name: string; mode: 'document' | 'ndjson' }> = CLI_COMMANDS.flatMap(c => c.json
+181 |   ? [{ name: c.name, mode: c.json }]
+182 |   : Object.entries(c.jsonSubcommands ?? {}).map(([sub, mode]) => ({ name: `${c.name} ${sub}`, mode })));
+183 | 
+184 | function assertFailureShape(name: string, mode: 'document' | 'ndjson', r: CliResult): void {
+185 |   expect(r.exitCode, `${name}: failing invocation exits non-zero`).not.toBe(0);
+                                                                             ^
+error: doctor: failing invocation exits non-zero
+
+Expected: not 0
+
+      at assertFailureShape (/code/garrytan/gbrain/test/cli-contract.test.ts:185:72)
+      at <anonymous> (/code/garrytan/gbrain/test/cli-contract.test.ts:232:9)
+(fail) D5 json contract: one success and one failure per json-declared command > doctor --json: success shape and failure envelope [3457.16ms]
+(pass) D5 json contract: one success and one failure per json-declared command > dream --json: success shape and failure envelope [1303.96ms]
+(pass) D5 json contract: one success and one failure per json-declared command > import --json: success shape and failure envelope [1741.10ms]
+(pass) D5 json contract: one success and one failure per json-declared command > embed --json: success shape and failure envelope [1101.82ms]
+(pass) D5 json contract: one success and one failure per json-declared command > eval export --json: success shape and failure envelope [1064.54ms]
+(pass) D5 json contract: one success and one failure per json-declared command > eval replay --json: success shape and failure envelope [1100.04ms]
+(pass) D5 json contract: one success and one failure per json-declared command > eval gate --json: success shape and failure envelope [1822.03ms]
+(pass) D5 json contract: one success and one failure per json-declared command > sync --json: success shape and failure envelope [2417.11ms]
+(pass) D5 json contract: one success and one failure per json-declared command > diag --json: success shape and failure envelope [1395.30ms]
+180 | const JSON_DECLARED: ReadonlyArray<{ name: string; mode: 'document' | 'ndjson' }> = CLI_COMMANDS.flatMap(c => c.json
+181 |   ? [{ name: c.name, mode: c.json }]
+182 |   : Object.entries(c.jsonSubcommands ?? {}).map(([sub, mode]) => ({ name: `${c.name} ${sub}`, mode })));
+183 | 
+184 | function assertFailureShape(name: string, mode: 'document' | 'ndjson', r: CliResult): void {
+185 |   expect(r.exitCode, `${name}: failing invocation exits non-zero`).not.toBe(0);
+                                                                             ^
+error: value: failing invocation exits non-zero
+
+Expected: not 0
+
+      at assertFailureShape (/code/garrytan/gbrain/test/cli-contract.test.ts:185:72)
+      at <anonymous> (/code/garrytan/gbrain/test/cli-contract.test.ts:232:9)
+(fail) D5 json contract: one success and one failure per json-declared command > value --json: success shape and failure envelope [1468.54ms]
+(pass) D5 json contract: one success and one failure per json-declared command > profile --json: success shape and failure envelope [1413.22ms]
+(pass) D5 json contract: one success and one failure per json-declared command > beliefs --json: success shape and failure envelope [1093.03ms]
+(pass) D5 json contract: one success and one failure per json-declared command > trust --json: success shape and failure envelope [1197.95ms]
+
+3 tests failed:
+(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [10410.79ms]
+(fail) D5 json contract: one success and one failure per json-declared command > doctor --json: success shape and failure envelope [3457.16ms]
+(fail) D5 json contract: one success and one failure per json-declared command > value --json: success shape and failure envelope [1468.54ms]
+
+ 32 pass
+ 3 fail
+ 157 expect() calls
+Ran 35 tests across 1 file. [55.67s]
+[test/connect-headers-helper-gst6083.test.ts]  18 pass
+[test/connect-headers-helper-gst6083.test.ts]  0 fail
+[test/e2e/pooler-inherited-read-only-7183.test.ts]  11 pass
+[test/e2e/pooler-inherited-read-only-7183.test.ts]  0 fail
+[test/engine-parity/chronicle-backfill.test.ts]  4 pass
+[test/engine-parity/chronicle-backfill.test.ts]  0 fail
+[test/engine-parity/first-day-fact-bindings.test.ts]  12 pass
+[test/engine-parity/first-day-fact-bindings.test.ts]  0 fail
+[test/engine-parity/part7-exact21.test.ts]  21 pass
+[test/engine-parity/part7-exact21.test.ts]  0 fail
+[test/engine-parity/part7-facts21.test.ts]  24 pass
+[test/engine-parity/part7-facts21.test.ts]  0 fail
+[test/engine-parity/part7-repair33-checkpoint.test.ts]  1 pass
+[test/engine-parity/part7-repair33-checkpoint.test.ts]  0 fail
+[test/engine-parity/part7-repair33-replay.test.ts]  1 pass
+[test/engine-parity/part7-repair33-replay.test.ts]  0 fail
+[test/engine-parity/part7-repair33.test.ts]  12 pass
+[test/engine-parity/part7-repair33.test.ts]  0 fail
+[test/engine-parity/part7-seeded-embedding-withdrawal.test.ts]  3 pass
+[test/engine-parity/part7-seeded-embedding-withdrawal.test.ts]  0 fail
+[test/engine-surface-coverage.test.ts]  22 pass
+[test/engine-surface-coverage.test.ts]  0 fail
+[test/eval-contradictions/no-valid-until-write.test.ts]  4 pass
+[test/eval-contradictions/no-valid-until-write.test.ts]  0 fail
+[test/export-surface-normalization.test.ts]  22 pass
+[test/export-surface-normalization.test.ts]  0 fail
+[test/held-move-plan-gst2497.test.ts]  4 pass
+[test/held-move-plan-gst2497.test.ts]  2 skip
+[test/held-move-plan-gst2497.test.ts]  0 fail
+[test/pages-prune-history-9737.test.ts]  20 pass
+[test/pages-prune-history-9737.test.ts]  0 fail
+[test/part5-rule409-surface-absence.test.ts]  2 pass
+[test/part5-rule409-surface-absence.test.ts]  0 fail
+[test/part7-exact21-caller-output-capture.test.ts]  16 pass
+[test/part7-exact21-caller-output-capture.test.ts]  0 fail
+[test/part7-exact21-master-sql-pin.test.ts]  20 pass
+[test/part7-exact21-master-sql-pin.test.ts]  0 fail

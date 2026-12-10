@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "kind": "gstack-ship-budget",
+  "run": "ship-20261210T185409-a3992e",
+  "dir": "/home/ubuntu/.gstack/ship-runs/ship-20261210T185409-a3992e",
+  "file": "/home/ubuntu/.gstack/ship-runs/ship-20261210T185409-a3992e/budget.json",
+  "record": "/code/.generated_artifacts/part7a-ship-d728b0/record.md",
+  "created_at": "2026-12-10T21:29:07.914Z",
+  "cap": null,
+  "tail": 2000000,
+  "stop_overhead": 2480000,
+  "delegate": "auto",
+  "role": "parent",
+  "meter": {
+    "contract": {
+      "version": 1,
+      "meter": "estimate",
+      "unit": "estimate-tokens",
+      "host_field": "lib/ship-budget-calibration.json projections",
+      "scope": "run",
+      "descendants": true
+    },
+    "epoch": 2,
+    "baseline": 0,
+    "last": null
+  },
+  "epochs": [],
+  "carried_used": 0,
+  "estimate_used": 0,
+  "unknown": 0,
+  "next_id": 1,
+  "reservations": [],
+  "handoffs": [],
+  "cap_raises": [],
+  "marker": "/home/ubuntu/.gstack/projects/garrytan-gbrain/vorflux-part7a-wip-ship-budget.json",
+  "review_log": "/home/ubuntu/.gstack/projects/garrytan-gbrain/vorflux-part7a-wip-reviews.jsonl",
+  "mode": "observe"
+}

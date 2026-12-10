@@ -1,0 +1,38 @@
+REVIEWED_TREE: 611256c4efe2a6f35a07eceead310f94073eed5c /code/garrytan/gbrain
+REVIEW_VERDICT: blocking=7 at=src/core/rust-engine/store-members/versions.ts:56,src/core/rust-engine/store-members/takes-reads.ts:67,src/core/facts/held-fact-move.ts:257,src/core/rust-engine/store-members/facts-remember.ts:55,src/core/rust-engine/store-members/facts-trust.ts:56,src/core/embed-facts.ts:201,rust/crates/gbrain-store/src/facts/part7_repair33.rs:114
+
+1. **A cancelled Rust request can still delete page history.** `pruneHoldingPageVersions` calls native storage without checking the request signal after writer admission. A request cancelled while queued can therefore delete up to 100 saved versions when the writer becomes available. I verified with a stub that both this method and `setTakeSupersededBy` invoke their native writes with an already-aborted signal. Check cancellation after admission and before dispatch. [versions.ts:56](/code/garrytan/gbrain/src/core/rust-engine/store-members/versions.ts:56)  
+   Severity: High  
+   Blocks: yes
+
+2. **Take repair can silently write the wrong supersession pointer.** The adapter accepts any JavaScript safe integer, but the native binding takes `rowNum` and `supersededBy` as signed 32-bit integers. A fence pointer of `4294967297` can become `1` at the binding, and the store persists that value. An out-of-range row selector can likewise update an unrelated row. Validate both arguments against the signed 32-bit range before dispatch. [takes-reads.ts:67](/code/garrytan/gbrain/src/core/rust-engine/store-members/takes-reads.ts:67) · [native binding](/code/garrytan/gbrain/rust/crates/gbrain-napi/src/families/takes/reads.rs:220)  
+   Severity: High  
+   Blocks: yes
+
+3. **Postgres sync can wait past its preparation deadline.** The held-move planner overrides `engineSql`, but all three typed checks select `autocommitSql` first. An exhausted pool or a lock on `pages` therefore bypasses both the deadline signal and the statement timeout. The branch’s page-lock test holds the lock for six seconds and requires rejection within four. Route the checks through the bounded executor actually selected by the facade. [held-fact-move.ts:257](/code/garrytan/gbrain/src/core/facts/held-fact-move.ts:257) · [executor selection](/code/garrytan/gbrain/src/core/engine-sql/part7-facts-facade.ts:22) · [lock test](/code/garrytan/gbrain/test/held-move-plan-gst2497.test.ts:145)  
+   Severity: High  
+   Blocks: yes
+
+4. **A replacement lookup can report a withdrawn fact as available.** The newly exposed Rust method reads the fact from one snapshot, then opens another to list its withdrawal keys. If a source deletion commits between those reads, the first snapshot supplies the old fact and the second supplies an empty ledger. The result contains `withdrawn: false` even though the fact was withdrawn before deletion and absent afterward. Read the matching withdrawal keys through the original snapshot. [facts-remember.ts:55](/code/garrytan/gbrain/src/core/rust-engine/store-members/facts-remember.ts:55) · [second read](/code/garrytan/gbrain/rust/crates/gbrain-store/src/facts/remember_reads.rs:507)  
+   Severity: Medium  
+   Blocks: yes
+
+5. **A 200-candidate lookup can exhaust the Rust process’s memory.** The lexical conflict check used by `remember` loads every fact in the source, including its embedding, before filtering by entity and applying the limit. With 100,000 facts carrying 1,536-element vectors, the decoded vectors alone occupy about 586 MiB for one lookup. Walk the entity index in descending ID order and stop after 200 qualifying rows. [facts-trust.ts:56](/code/garrytan/gbrain/src/core/rust-engine/store-members/facts-trust.ts:56) · [full-source allocation](/code/garrytan/gbrain/rust/crates/gbrain-store/src/facts/contest.rs:43)  
+   Severity: High  
+   Blocks: yes
+
+6. **A paid embedding batch can repeatedly time out before saving any vectors.** The caller invokes `installFactEmbeddings` once per fact inside an outer transaction. Each invocation opens a savepoint and repeats the configuration and source locking reads. At the default 100 facts, that adds 100 savepoint cycles and 200 locking reads after the provider has returned. On a remote Postgres connection this can consume the 60-second budget, roll back the batch, and leave the same facts to be billed again. Pass the whole batch to the member once and retain cancellation checks during installation. [embed-facts.ts:201](/code/garrytan/gbrain/src/core/embed-facts.ts:201) · [per-call transaction](/code/garrytan/gbrain/src/core/facts/embedding-stale-members.ts:57)  
+   Severity: Medium  
+   Blocks: yes
+
+7. **Deleting a job reads the entire migration impact log inside the write transaction.** The cleanup removes the job’s index entries, then deserializes every impact record, including records for unrelated jobs. The branch’s own test counts 61 reads to clear one matching row. Pruning a batch repeats that scan for each job, and one unreadable unrelated record prevents every job deletion. Backfill the index once for legacy stores and use it to select the affected records thereafter. [part7_repair33.rs:114](/code/garrytan/gbrain/rust/crates/gbrain-store/src/facts/part7_repair33.rs:114) · [read-count test](/code/garrytan/gbrain/rust/crates/gbrain-store/src/facts/part7_repair33.rs:383)  
+   Severity: Medium  
+   Blocks: yes
+
+8. **An empty retention purge now takes write locks on `facts`.** When the page deletion returns zero rows, the new call still issues four `UPDATE facts` statements with empty arrays. A routine no-op purge can consequently wait behind a `CREATE INDEX` on `facts`. Restore the empty-result guard before invoking the expiry statements. [pages.ts:412](/code/garrytan/gbrain/src/core/engine-sql/pages.ts:412)  
+   Severity: Low  
+   Blocks: no
+
+Recommendation: Hold the merge because a cancelled Rust request can permanently prune page history and take repair can silently persist a different supersession pointer.
+
+VERDICT: FINDINGS

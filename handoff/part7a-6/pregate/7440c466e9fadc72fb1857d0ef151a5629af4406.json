@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "tree": "7440c466e9fadc72fb1857d0ef151a5629af4406",
+  "head": "2643e7ee642714274ee69a94b8d19713f4d292c9",
+  "base": "origin/master@43182fdf5324",
+  "generated_at": "2026-12-10T21:45:40.202Z",
+  "policy": "origin/master@43182fdf5324:.gstack/pregate.json",
+  "registry": "origin/master@43182fdf5324:.gstack/generated.json",
+  "scratch": "/home/ubuntu/.gstack/projects/garrytan-gbrain/pregate/runs/20261210T214456Z-130663-e5e7",
+  "stage1_ms": 43359,
+  "checks": [
+    {
+      "id": "regen",
+      "stage": "preflight",
+      "status": "pass",
+      "inputs": {
+        "tree": "7440c466e9fadc72fb1857d0ef151a5629af4406",
+        "head": "2643e7ee642714274ee69a94b8d19713f4d292c9",
+        "base": "origin/master@43182fdf5324",
+        "touched": "cd33716cf8d90f38424098f35b4d42ae5b9e8574cdc9b461a6111cd0f1406397",
+        "registry": "origin/master@43182fdf5324:.gstack/generated.json"
+      },
+      "lines": [
+        "regen llms: fresh (343 ms)"
+      ],
+      "detail": "1 entry fresh",
+      "ms": 2677
+    },
+    {
+      "id": "secrets",
+      "stage": "preflight",
+      "status": "warn",
+      "inputs": {
+        "tree": "7440c466e9fadc72fb1857d0ef151a5629af4406",
+        "head": "2643e7ee642714274ee69a94b8d19713f4d292c9",
+        "base": "origin/master@43182fdf5324",
+        "touched": "cd33716cf8d90f38424098f35b4d42ae5b9e8574cdc9b461a6111cd0f1406397",
+        "added_lines": "e1cb68af10e996688a29296fe975a6d6c6e3a0e17c0af0da0c91bd062fbb898b",
+        "allowlist": "49369b2633e23c835400b26dc309a00ccfe5ad18fac7921ff940396f8d241cfd"
+      },
+      "cause": "diff",
+      "lines": [
+        "MEDIUM pii.phone.e164 [pii]: Phone number (E.164 / common national formats; US/EU-biased) (test/part7-facts-rust-adapter.test.ts, added line 180)",
+        "MEDIUM pii.phone.e164 [pii]: Phone number (E.164 / common national formats; US/EU-biased) (test/part7-facts-rust-adapter.test.ts, added line 187)",
+        "MEDIUM pii.phone.e164 [pii]: Phone number (E.164 / common national formats; US/EU-biased) (test/part7-facts-rust-adapter.test.ts, added line 187)",
+        "MEDIUM pii.phone.e164 [pii]: Phone number (E.164 / common national formats; US/EU-biased) (test/part7-facts-rust-adapter.test.ts, added line 187)",
+        "MEDIUM pii.phone.e164 [pii]: Phone number (E.164 / common national formats; US/EU-biased) (test/part7-facts-rust-adapter.test.ts, added line 193)",
+        "MEDIUM pii.phone.e164 [pii]: Phone number (E.164 / common national formats; US/EU-biased) (test/part7-facts-rust-adapter.test.ts, added line 194)"
+      ],
+      "code": "PREGATE_SECRETS",
+      "detail": "6 MEDIUM non-credential finding(s) in added lines (pii.phone.e164)",
+      "fix": "read each listed line; gstack-post asks about the same findings when the PR body quotes them; a benign one is allowlisted by id or category, path and pattern in the policy",
+      "ms": 3661
+    },
+    {
+      "id": "strays",
+      "stage": "preflight",
+      "status": "pass",
+      "inputs": {
+        "tree": "7440c466e9fadc72fb1857d0ef151a5629af4406",
+        "head": "2643e7ee642714274ee69a94b8d19713f4d292c9",
+        "base": "origin/master@43182fdf5324",
+        "touched": "cd33716cf8d90f38424098f35b4d42ae5b9e8574cdc9b461a6111cd0f1406397"
+      },
+      "detail": "59 added file(s), none stray",
+      "ms": 55
+    },
+    {
+      "id": "literals",
+      "stage": "preflight",
+      "status": "pass",
+      "inputs": {
+        "tree": "7440c466e9fadc72fb1857d0ef151a5629af4406",
+        "head": "2643e7ee642714274ee69a94b8d19713f4d292c9",
+        "base": "origin/master@43182fdf5324",
+        "touched": "cd33716cf8d90f38424098f35b4d42ae5b9e8574cdc9b461a6111cd0f1406397",
+        "changes": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "detail": "no exported constant or named timeout literal changed in 86 modified source file(s)",
+      "ms": 206
+    },
+    {
+      "id": "policy-floor",
+      "stage": "preflight",
+      "inputs": {
+        "tree": "7440c466e9fadc72fb1857d0ef151a5629af4406",
+        "head": "2643e7ee642714274ee69a94b8d19713f4d292c9",
+        "base": "origin/master@43182fdf5324",
+        "touched": "cd33716cf8d90f38424098f35b4d42ae5b9e8574cdc9b461a6111cd0f1406397"
+      },
+      "status": "pass",
+      "detail": ".gstack/ship-policy.json unchanged",
+      "ms": 47
+    },
+    {
+      "id": "timing",
+      "stage": "preflight",
+      "status": "warn",
+      "inputs": {
+        "tree": "7440c466e9fadc72fb1857d0ef151a5629af4406",
+        "head": "2643e7ee642714274ee69a94b8d19713f4d292c9",
+        "base": "origin/master@43182fdf5324",
+        "touched": "cd33716cf8d90f38424098f35b4d42ae5b9e8574cdc9b461a6111cd0f1406397",
+        "hits": "4e40d853a42e84682f32004aaf8e0c041d850ed6a3e05ef44ce11cc382185d83"
+      },
+      "code": "PREGATE_TIMING_ASSERTION",
+      "lines": [
+        "TIMING_ASSERTION: test/held-move-plan-gst2497.test.ts:159 wall-time-bound",
+        "TIMING_ASSERTIONS: found=1 escaped=0 files=52"
+      ],
+      "detail": "1 timing-dependent assertion(s) in added test lines (1 wall-time-bound)",
+      "fix": "assert on the outcome, an injected clock or a forced deadline instead of elapsed time or a fixed sleep; when the bound is the contract, add gstack-timing-ok: <reason> in a comment on the line or the line above (docs/pregate.md#timing)",
+      "ms": 90
+    },
+    {
+      "id": "guards",
+      "stage": "preflight",
+      "status": "pass",
+      "inputs": {
+        "tree": "7440c466e9fadc72fb1857d0ef151a5629af4406",
+        "head": "2643e7ee642714274ee69a94b8d19713f4d292c9",
+        "base": "origin/master@43182fdf5324",
+        "touched": "cd33716cf8d90f38424098f35b4d42ae5b9e8574cdc9b461a6111cd0f1406397",
+        "guards": "359a37a21f01c6cfed49261cb0136955c94f2594de717ad3d4e59880fe564ff7",
+        "runtime": "bun 1.4.4 at /home/ubuntu/.gstack/runtimes/bun/1.4.4/bun (recorded by the install verdict)"
+      },
+      "lines": [
+        "runtime: bun 1.4.4 at /home/ubuntu/.gstack/runtimes/bun/1.4.4/bun (recorded by the install verdict)",
+        "GUARD: cli-goldens exit=0 (log /home/ubuntu/.gstack/projects/garrytan-gbrain/pregate/runs/20261210T214456Z-130663-e5e7/guards/cli-goldens.log)",
+        "GUARD: regen-check exit=0 (log /home/ubuntu/.gstack/projects/garrytan-gbrain/pregate/runs/20261210T214456Z-130663-e5e7/guards/regen-check.log)"
+      ],
+      "detail": "2 guard(s) passed: cli-goldens, regen-check",
+      "ms": 36623
+    }
+  ],
+  "requires_remote": [],
+  "verdict": "warn"
+}

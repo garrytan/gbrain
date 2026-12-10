@@ -1,0 +1,2 @@
+VERSION: skipped (policy: changelog_fragments replaces Step 12 items 1-4; the merge stamps it)
+NEXT: Step 13: write the entry as changelog.d/vorflux-part7a-wip.md (entry text only, no heading), never an [Unreleased] section
