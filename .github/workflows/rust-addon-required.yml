@@ -236,8 +236,9 @@ jobs:
           lane page-purge-text-sweep-parity "suite:the Rust store against PGLite" \
             test/page-purge-text-sweep-parity.test.ts "$r"
           # Round-4 caller authority regressions: every case runs on each arm the run holds (the served wire included
-          # when GBRAIN_TEST_RUST_SERVED is set), so the file's whole count is the proof.
-          lane mu10-r4-claims "all:38" \
+          # when GBRAIN_TEST_RUST_SERVED is set), so the file's whole count is the proof. The count moved 38 -> 52
+          # with the round-7 rebind cases and the round-3 test-only additions; a commit that removes a case lowers it.
+          lane mu10-r4-claims "all:52" \
             test/mu10-r4-claims.test.ts "$r"
           # Every parity file with the Rust arm. The lifecycle file checks that initSchema on an existing brain keeps
           # its data, so it runs without the PGLite snapshot. coverage.test.ts checks the suite's wiring and opens no

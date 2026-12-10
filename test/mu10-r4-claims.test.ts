@@ -46,7 +46,7 @@ function claimEngine(f: Fixture): BrainEngine {
   return (servedConnectionOf(f.engine) ? servedOwnerOf(f.engine) : f.engine) as BrainEngine;
 }
 
-type Patchable = 'readOauthClient' | 'readAccessTokenWriteGrant' | 'readLiveMember' | 'readAccessMembers' | 'readOAuthClientMemberGrant' | 'readAccessTokenMemberGrant';
+type Patchable = 'readOauthClient' | 'readAccessTokenWriteGrant' | 'readLiveMember' | 'readAccessMembers' | 'readOAuthClientMemberGrant' | 'readAccessTokenMemberGrant' | 'readOAuthClientWriteGrant';
 
 /** Run `run` with one store member wrapped on the engine the claim check reads (the served owner's engine on a served arm). */
 async function patchAround<T>(f: Fixture, method: Patchable, wrap: (orig: (...args: never[]) => Promise<unknown>) => (...args: never[]) => Promise<unknown>, run: () => Promise<T>): Promise<T> {
@@ -279,13 +279,12 @@ for (const kind of ['token', 'client'] as const) {
       const credId = f.auth.principal!.id;
       await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
       const auth = { ...f.auth, member: { id: OTHER, groups: [] } } as AuthInfo;
-      const via = kind === 'token' ? 'legacy_token' : 'oauth_client';
       // The credential is bound to a plain member; the frame claims that member with no access record.
-      // Rebind it to the owner when the store record re-reads the credential, and back once the store
-      // record has read the owner's live row: the double rebind is the window the claim check must close.
+      // Rebind it to the owner when the store record re-reads the credential, and back to the claimed member
+      // while the record build reads the member grant: the double rebind is the window the claim check must close.
       let grantReads = 0;
-      let liveReads = 0;
       let rebound = false;
+      let reboundBack = false;
       let promoted: unknown = undefined;
       await patchAround(f, kind === 'client' ? 'readOauthClient' : 'readAccessTokenWriteGrant', orig => async (...args: never[]) => {
         const row = await orig(...args);
@@ -295,18 +294,18 @@ for (const kind of ['token', 'client'] as const) {
           await bindCredential(f.store, { kind, id: credId }, { member: OWNER });
         }
         return row;
-      }, () => patchAround(f, 'readLiveMember', orig => async (viaKey: never, key: never) => {
-        const row = await orig(viaKey, key);
-        if (viaKey === via && key === credId) {
-          liveReads++;
-          if (liveReads === 2) await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
+      }, () => patchAround(f, kind === 'client' ? 'readOAuthClientMemberGrant' : 'readAccessTokenMemberGrant', orig => async (...args: never[]) => {
+        const row = await orig(...args);
+        if (rebound && !reboundBack) {
+          reboundBack = true;
+          await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
         }
         return row;
       }, async () => {
         try { promoted = await check(f, auth, null); } catch (error) { promoted = error; }
       }));
       expect(rebound).toBe(true);
-      expect(liveReads).toBeGreaterThanOrEqual(1);
+      expect(reboundBack).toBe(true);
       expect(promoted).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
     });
   });
@@ -383,11 +382,12 @@ for (const kind of ['token', 'client'] as const) {
       const forged = await record(f);
       await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
       const bobAuth = { ...f.auth, member: { id: OTHER, groups: [] } } as AuthInfo;
-      // Rebind to the owner while the store record re-reads the credential, and back once the binding
-      // reads fire again: the double rebind must not hand the forged owner record the call.
+      // Rebind to the owner while the store record re-reads the credential, and back to the claimed member
+      // while the record build reads the member grant: the double rebind must not hand the forged owner
+      // record the call, whatever the binding reads answer by the time the guards run.
       let grantReads = 0;
-      let liveReads = 0;
       let rebound = false;
+      let reboundBack = false;
       let answered: unknown = undefined;
       await patchAround(f, kind === 'client' ? 'readOauthClient' : 'readAccessTokenWriteGrant', orig => async (...args: never[]) => {
         const row = await orig(...args);
@@ -397,19 +397,56 @@ for (const kind of ['token', 'client'] as const) {
           await bindCredential(f.store, { kind, id: credId }, { member: OWNER });
         }
         return row;
-      }, () => patchAround(f, 'readLiveMember', orig => async (viaKey: never, key: never) => {
-        const row = await orig(viaKey, key);
-        if (viaKey === via && key === credId) {
-          liveReads++;
-          if (liveReads === 2) await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
+      }, () => patchAround(f, kind === 'client' ? 'readOAuthClientMemberGrant' : 'readAccessTokenMemberGrant', orig => async (...args: never[]) => {
+        const row = await orig(...args);
+        if (rebound && !reboundBack) {
+          reboundBack = true;
+          await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
         }
         return row;
       }, async () => {
         try { answered = await check(f, bobAuth, forged); answered = 'ran'; } catch (error) { answered = error; }
       }));
       expect(rebound).toBe(true);
-      expect(liveReads).toBeGreaterThanOrEqual(1);
-      expect(answered).toMatchObject({ code: 'permission_denied' });
+      expect(reboundBack).toBe(true);
+      expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+      void via;
+    });
+  });
+  test(`M3-2H ${kind}: a double rebind never runs a claimed plain record either`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      const credId = f.auth.principal!.id;
+      // A plain (empty-identity) claimed record, not a forged owner one: the double rebind must refuse it too.
+      await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
+      const plainAuth = { ...f.auth, member: { id: OTHER, groups: [] } } as AuthInfo;
+      const plain = await record({ ...f, auth: plainAuth });
+      let grantReads = 0;
+      let rebound = false;
+      let reboundBack = false;
+      let answered: unknown = undefined;
+      await patchAround(f, kind === 'client' ? 'readOauthClient' : 'readAccessTokenWriteGrant', orig => async (...args: never[]) => {
+        const row = await orig(...args);
+        grantReads++;
+        if (!rebound && grantReads === (kind === 'client' ? 1 : 2)) {
+          rebound = true;
+          await bindCredential(f.store, { kind, id: credId }, { member: OWNER });
+        }
+        return row;
+      }, () => patchAround(f, kind === 'client' ? 'readOAuthClientMemberGrant' : 'readAccessTokenMemberGrant', orig => async (...args: never[]) => {
+        const row = await orig(...args);
+        if (rebound && !reboundBack) {
+          reboundBack = true;
+          await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
+        }
+        return row;
+      }, async () => {
+        try { answered = await check(f, plainAuth, plain); answered = 'ran'; } catch (error) { answered = error; }
+      }));
+      expect(rebound).toBe(true);
+      expect(reboundBack).toBe(true);
+      expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
     });
   });
   test(`M3-2E ${kind}: a single rebind to the owner never promotes a record-less frame`, async () => {
@@ -580,6 +617,25 @@ for (const kind of ['token', 'client'] as const) {
     });
   });
 }
+
+test('M2-r3 client: a stored operation list that is not a string array grants nothing', async () => {
+  await onArms(async arm => {
+    await resetArm(arm);
+    const f = await fixture(arm.engine, arm.backend, 'client');
+    // A client row whose allowed_operations column is not a string array (here a bare string) grants no
+    // whole operation: the claim check reads it fail-closed, as the write path reads the same column, so a
+    // garbled list can never read as unrestricted.
+    await patchAround(f, 'readOAuthClientWriteGrant', orig => async (...args: never[]) => {
+      const row = await orig(...args) as Record<string, unknown> | null;
+      if (row) row.allowed_operations = 'get_page';
+      return row;
+    }, async () => {
+      let answered: unknown;
+      try { await check(f, f.auth, null, 'list_skills', { schema_version: 2 }); answered = 'ran'; } catch (error) { answered = error; }
+      expect(answered).toMatchObject({ code: 'permission_denied', reason: 'operation_not_granted' });
+    });
+  });
+});
 
 test('R7 token: an attested actor frame accepts only its own member as its claimed audience', async () => {
   await onArms(async arm => {
