@@ -17,7 +17,9 @@ import type { FactsReconcileOutcome, FactsReconcileDrainOpts } from '../facts/re
 
 export class Part7FactsSqlMembers {
   declare private readonly engineSql: SqlExecutor;
-  private get part7FactsSql() { return refuseAborted(this.engineSql); }
+  /** Postgres only: engineSql whose statement a read-only session default refused (25006) runs once more in BEGIN READ WRITE, as executeRaw's did (#7183). */
+  declare private readonly autocommitSql?: SqlExecutor;
+  private get part7FactsSql() { return refuseAborted(this.autocommitSql ?? this.engineSql); }
   clearConversationPageFacts(sourceId: string, slug: string, windows?: ClearConversationWindows) { return facts.clearConversationPageFacts(this.part7FactsSql, sourceId, slug, windows); }
   deleteConversationOutcomeRows(sourceId: string, slug: string) { return facts.deleteConversationOutcomeRows(this.part7FactsSql, sourceId, slug); }
   expireAndDetachFact(sourceId: string, id: number | string) { return facts.expireAndDetachFact(this.part7FactsSql, sourceId, id); }

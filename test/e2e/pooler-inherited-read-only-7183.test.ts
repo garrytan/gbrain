@@ -122,6 +122,11 @@ describeDb(`writes on read-only-default server connections (${pooled ? 'pgbounce
     expect(source.archived).toBe(false);
   });
 
+  test('typed autocommit writes outside any transaction write: the facts reconcile drain', async () => {
+    // The drain's first statement is an INSERT, run even when no page qualifies.
+    expect(await engine!.selectFactsReconcileDrain('default', {})).toBeDefined();
+  });
+
   test('a deliberately read-only transaction still refuses a write', async () => {
     await expect(engine!.sql.begin('read only', tx => tx.unsafe("INSERT INTO sources(id, name) VALUES ('ro-never', 'ro-never')")))
       .rejects.toMatchObject({ code: '25006' });
