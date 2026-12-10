@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 349;
+export const PGLITE_FRESH_SCHEMA_VERSION = 350;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -785,7 +785,7 @@ AS \$function\$
         SELECT n.id, min(w.withdrawn_at) AS withdrawn_at FROM n JOIN fact_withdrawals w
           ON w.source_id = n.source_id AND w.visibility = n.visibility
           AND (CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
-            ELSE (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR w.subject IN ('*', n.entity_slug) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
+    ELSE (w.subject = '*' OR w.subject = COALESCE(n.entity_slug, '*') OR (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') OR COALESCE(n.source_markdown_slug, '') = 'memory/scope') AND w.subject = n.source_markdown_slug)) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
         GROUP BY n.id) SELECT 1 FROM m) THEN
         IF pg_catalog.row_security_active('facts') THEN
           IF EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['r','w']) AS needed(cmd) WHERE NOT EXISTS (
@@ -809,7 +809,7 @@ AS \$function\$
         SELECT n.id, min(w.withdrawn_at) AS withdrawn_at FROM n JOIN fact_withdrawals w
           ON w.source_id = n.source_id AND w.visibility = n.visibility
           AND (CASE WHEN starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') THEN w.subject = n.source_markdown_slug
-            ELSE (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR w.subject IN ('*', n.entity_slug) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
+    ELSE (w.subject = '*' OR w.subject = COALESCE(n.entity_slug, '*') OR (n.unbacked AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') OR COALESCE(n.source_markdown_slug, '') = 'memory/scope') AND w.subject = n.source_markdown_slug)) END) AND w.fact_hash IN (n.fact_hash, n.fact_hash_v1)
         GROUP BY n.id)
       UPDATE facts f SET expired_at = m.withdrawn_at, valid_until = LEAST(COALESCE(f.valid_until, m.withdrawn_at), m.withdrawn_at)
         FROM m WHERE f.id = m.id;
@@ -1314,12 +1314,11 @@ AS \$function\$
         -- Serializes insertion with source-locked withdrawal, including a
         -- concurrent reimport. Ordinary row locks work on both engines.
         PERFORM id FROM sources WHERE id = NEW.source_id FOR SHARE;
-        SELECT min(withdrawn_at) INTO withdrawn FROM fact_withdrawals
-          WHERE source_id = NEW.source_id AND visibility = NEW.visibility
-            AND (CASE WHEN starts_with(COALESCE(NEW.source_markdown_slug, ''), 'memory/members/') THEN subject = NEW.source_markdown_slug
-              ELSE subject = '*' OR subject = NEW.entity_slug OR (COALESCE(strpos(NEW.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
-    WHERE unbacked_page.source_id = NEW.source_id AND unbacked_page.slug = NEW.entity_slug AND unbacked_page.deleted_at IS NULL), false) AND NOT (starts_with(subject, 'memory/members/') OR subject = 'memory/scope')) END)
-            AND fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
+        SELECT min(w.withdrawn_at) INTO withdrawn FROM fact_withdrawals w
+          WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility AND (CASE WHEN starts_with(COALESCE(NEW.source_markdown_slug, ''), 'memory/members/') THEN w.subject = NEW.source_markdown_slug
+    ELSE (w.subject = '*' OR w.subject = COALESCE(NEW.entity_slug, '*') OR (COALESCE(strpos(NEW.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = NEW.source_id AND unbacked_page.slug = NEW.entity_slug AND unbacked_page.deleted_at IS NULL), false) AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(NEW.source_markdown_slug, ''), 'memory/members/') OR COALESCE(NEW.source_markdown_slug, '') = 'memory/scope') AND w.subject = NEW.source_markdown_slug)) END)
+            AND w.fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
         IF withdrawn IS NOT NULL THEN
           NEW.expired_at := withdrawn;
           NEW.valid_until := LEAST(COALESCE(NEW.valid_until, withdrawn), withdrawn);
@@ -5358,7 +5357,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '349');
+INSERT INTO public.config (key, value) VALUES ('version', '350');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
