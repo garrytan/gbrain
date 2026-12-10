@@ -699,6 +699,17 @@ export function sourceScopeOpts(ctx: OperationContext): { sourceId?: string; sou
   return {};
 }
 
+/** Review m1 finding 4: whether this caller's reads reach `sourceId`, by sourceScopeOpts' own resolution (a trusted
+ * local caller always; else the granted read sources, then the scalar source). A citation of a page in a source the
+ * caller cannot read is graded as hidden, never judged there. Never throws: an ungranted caller reads no source. */
+export function callerReadsSource(ctx: OperationContext, sourceId: string): boolean {
+  if (ctx.remote === false) return true;
+  if (ctx.sourceId === NO_SOURCES || ctx.auth?.sourceId === NO_SOURCES) return false;
+  const allowed = ctx.auth?.allowedSources;
+  if (allowed && allowed.length > 0) return allowed.includes(sourceId);
+  return ctx.sourceId !== ALL_SOURCES && ctx.sourceId === sourceId;
+}
+
 /**
  * Confine an explicitly named source id to the caller's resolved READ scope
  * (#4433 wave-L posture; used by sources_status — the destructive

@@ -38,7 +38,7 @@ import { isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../sea
 import { ownerSpeaksForItselfForGrades, remoteTargetHiddenForRead } from '../persistence/page-visibility.ts';
 import { remoteReadStrips } from '../remote-body.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
-import { federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
+import { callerReadsSource, federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
 import { readPageEvents } from '../belief/page-at-time.ts';
 import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
@@ -60,7 +60,7 @@ import {
 } from '../page-window/segmented.ts';
 import { confirmBodyPin, hiddenBefore, openSegmentedBody, projectedLayout, type BodyPin } from '../page-body/read-range.ts';
 import { OUTLINE_MAX_HEADINGS, type FactsSlot, type OutlineHeading } from '../page-body/segmenter.ts';
-import { inlineRegions, inlineTailDigest } from '../page-body/tail-digest.ts';
+import { inlineRegions, inlineTailDigest, type HiddenSlug } from '../page-body/tail-digest.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { normalizeSectionHeading, scanMarkdownSectionsStream } from '../markdown-sections.ts';
 import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
@@ -525,13 +525,16 @@ export function partialBodyStrips(ctx: OperationContext, input: Pick<PartialRead
 /** The tail-digest guard for get_page body:'none': the caller's own full read policy decides whether a cited page in
  * the tail is withheld from it — the member-access and privacy part, the re-derivation hold and the caller's trust
  * floor, the same parts get_page itself refuses a page on. A trusted local caller is never guarded. */
-function tailDigestCites(ctx: OperationContext, page: Pick<Page, 'source_id' | 'slug'>): { sourceId: string; slug: string; hidden: (slug: string) => Promise<boolean> } | undefined {
+export function tailDigestCites(ctx: OperationContext, page: Pick<Page, 'source_id' | 'slug'>): { sourceId: string; slug: string; hidden: HiddenSlug } | undefined {
   if (ctx.remote === false) return undefined;
   // MUST 2 (carbon r7): the dangling-citation exception belongs only to the member who speaks for itself on THIS
   // call — answered through the caller-access record the dispatch established, so every on-behalf-of form (an
   // on_behalf_of header or request-meta audience, an attested actor, an enforced member) and a declared room take
   // it away — never re-derived from the auth binding alone.
-  return { sourceId: page.source_id, slug: page.slug, hidden: at => remoteTargetHiddenForRead(ctx.engine, true, ctx.auth, page.source_id, at, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))) };
+  // Review m1 finding 4: a cited page in another source is judged there, and reads as hidden unless this caller's
+  // reads reach that source.
+  return { sourceId: page.source_id, slug: page.slug, hidden: async (at, sourceId) => (sourceId !== page.source_id && !callerReadsSource(ctx, sourceId))
+    || remoteTargetHiddenForRead(ctx.engine, true, ctx.auth, sourceId, at, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))) };
 }
 
 /**

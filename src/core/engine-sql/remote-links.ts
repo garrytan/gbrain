@@ -62,7 +62,7 @@ export interface WriterReadPolicy {
  * The SQL text of `policy` over page alias `pageAlias`: member access, then privacy when `hidePrivate`. The
  * publication gate's readers test renders here, so no grant widens it — a granted_sources credential's stored
  * writer stays a reader of the private pages its grant opens (carbon r10, full-CI MUST 2); the writer's own read
- * grades widen separately (page-visibility.ts writerReadPolicyForReads → credentialPrivateSources).
+ * grades widen separately (page-visibility.ts writerReadPolicyForReads → credentialGrant).
  */
 export function renderWriterReadPolicy(policy: WriterReadPolicy, pageAlias: string, hidePrivate: boolean): string {
   // Capy 01M9G10Y20CPJ7P8C9703J1GZV, carbon r11: a fresh record built from `policy` alone, never the ambient caller's —

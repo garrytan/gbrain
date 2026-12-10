@@ -30,7 +30,7 @@ import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { segmentedHiddenCitationLineTexts } from '../src/core/persistence/page-edit.ts';
-import * as getPageBody from '../src/core/ops/get-page-body.ts';
+import { tailDigestCites } from '../src/core/ops/get-page-body.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { testBackends, type TestBackend } from './helpers/test-backends.ts';
@@ -132,6 +132,57 @@ async function citingPage(slug: string, source: string, canary: string): Promise
 
 for (const kind of testBackends()) {
   describe(`hidden-citation review m1 (${kind})`, () => {
+
+    test(`finding 4: a granted reader keeps a readable citation of a page in another source (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const member = await memberAuth('fix-member', { sources: ['default', OTHER] });
+        await engine.putPage('notes/cross-public', { type: 'note', title: 'Cross', compiled_truth: 'Cross-source readable.', timeline: '', frontmatter: {} }, { sourceId: OTHER });
+        const read = await call(member, 'get_page', { slug: 'notes/cross-public', source_id: OTHER });
+        expect(read.isError).toBe(false);
+        const slug = 'notes/cross-parent';
+        const line = await citingPage(slug, `[[${OTHER}:notes/cross-public]]`, 'CROSS_READABLE_SUMMARY');
+        expect(String(await tailSha(member, slug))).toMatch(HEX);
+        expect(String(await appendDigest(member, slug))).toMatch(HEX);
+        const edited = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: line, new_text: `${line} v2` }], request_id: randomUUID() });
+        expect([edited.isError, edited.code ?? null]).toEqual([false, null]);
+        // Control: a reader whose grant omits the other source stays hidden from the same citation.
+        const narrow = await memberAuth('fix-member');
+        expect(await tailSha(narrow, slug)).toBeUndefined();
+        expect(await appendDigest(narrow, slug)).toBeNull();
+      });
+    }, 180_000);
+
+    test(`finding 4: the owner's missing-page exception never answers for a real page in another source its reads refuse (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const owner = await memberAuth('fix-owner', { sources: ['default', OTHER] });
+        await engine.putPage('notes/cross-held', { type: 'note', title: 'Held', compiled_truth: 'Cross-source held.', timeline: '', frontmatter: {} }, { sourceId: OTHER });
+        const pageId = (await engine.readPageSnapshot('notes/cross-held', { sourceId: OTHER }))!.page.id;
+        await engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1::text, $2, 'synthetic test hold')`, [String(pageId), OTHER]);
+        const refused = await call(owner, 'get_page', { slug: 'notes/cross-held', source_id: OTHER });
+        expect([refused.isError, refused.code]).toEqual([true, 'page_not_found']);
+        const slug = 'notes/cross-held-parent';
+        const line = await citingPage(slug, `[[${OTHER}:notes/cross-held]]`, 'CROSS_HELD_SUMMARY');
+        // Read side (get-page-body.ts tailDigestCites): the digest guard judges the target in its own source.
+        expect(await tailSha(owner, slug)).toBeUndefined();
+        const cites = tailDigestCites({ engine, remote: true, auth: owner, sourceId: 'default' } as never, { source_id: 'default', slug });
+        expect(cites).toBeDefined();
+        expect(await cites!.hidden('notes/cross-held', OTHER)).toBe(true);
+        // Control: the owner's missing-page exception still answers for a slug no page holds in a source its grant
+        // reads (through get_page, where the dispatch's caller record names the owner).
+        await citingPage('notes/cross-missing-parent', `[[${OTHER}:notes/cross-missing]]`, 'CROSS_MISSING_SUMMARY');
+        expect(String(await tailSha(owner, 'notes/cross-missing-parent'))).toMatch(HEX);
+        // Write side (the stored writer's predicate): the append digest and the edit view hide the citation.
+        expect(await appendDigest(owner, slug)).toBeNull();
+        const over = await call(owner, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: line, new_text: '' }], request_id: randomUUID() });
+        expect([over.isError, over.code]).toEqual([true, 'edit_no_match']);
+        // Receipt side: the owner's own receipt diff, whose context quotes the citation, is blanked.
+        const edited = await call(owner, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], request_id: randomUUID() });
+        expect(edited.isError).toBe(false);
+        const receipt = await call(owner, 'get_write_request', { request_id: String(edited.body.request_id) });
+        expect(receipt.isError).toBe(false);
+        expect(JSON.stringify(receipt.body)).not.toContain('CROSS_HELD_SUMMARY');
+      });
+    }, 180_000);
 
     test(`finding 5: an append refusal whose stored request cannot be read withholds a cited tail's digest (${kind})`, async () => {
       await fixture(kind, async () => {

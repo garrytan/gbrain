@@ -23,8 +23,9 @@ export interface RegionTail {
   guarded: boolean;
 }
 
-/** The caller's cannot-read predicate a tail digest is guarded with (the read policy, or a stored write's full rule). */
-export type HiddenSlug = (slug: string) => Promise<boolean>;
+/** The caller's cannot-read predicate a tail digest is guarded with (the read policy, or a stored write's full rule),
+ * asked about a cited page in the source the citation names. */
+export type HiddenSlug = (slug: string, sourceId: string) => Promise<boolean>;
 
 /**
  * Whether a citation block `hidden` hides reaches the last `APPEND_TAIL_BYTES` bytes of `text`. `partial` text is a

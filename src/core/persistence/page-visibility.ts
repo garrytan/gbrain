@@ -14,7 +14,7 @@ import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { FILTER_POLICY_FLOOR, loadTrustReadConfig, resolveReadEligibility, strictestFloor } from '../eligibility/policy.ts';
 import { singleMemberAudience, type AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
-import { grantFromClient, grantFromRow, grantFromTokenRow, privatePagesSources } from '../grants/model.ts';
+import { grantFromClient, grantFromRow, grantFromTokenRow, privatePagesSources, type PrincipalGrant } from '../grants/model.ts';
 import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
@@ -60,7 +60,7 @@ export function authorizePageVisibility(engine: VisibilityEngine, authority: Wri
   // one — a partial withCallerAccess keeps the caller's hidePrivate, owner, folder coverage and grant, so a stored
   // publication answers the same under no caller scope (consumer.ts, effect-recovery.ts) and under a foreign
   // caller's dispatch, and the readers test stays the gate's rule. The writer's own read grades keep its grant
-  // (writerReadPolicyForReads gathers credentialPrivateSources separately).
+  // (writerReadPolicyForReads gathers the credential's private-pages grant separately).
   return withoutCallerAccess(() => authorizePageVisibilityInner(engine, authority, page));
 }
 
@@ -137,7 +137,7 @@ export async function writerReadPolicy(engine: FenceEngine, authority: WriteAuth
   // Carbon r10 (full-CI MUST 2): the publication gate's readers test must not widen with the credential's
   // private-pages grant — a granted reader stays a reader (member-read-access: a granted member could publish a
   // private page). The grant still widens the writer's own READ grades, which gather it separately
-  // (writerReadPolicyForReads → credentialPrivateSources).
+  // (writerReadPolicyForReads → credentialGrant).
   return { identities, satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage, owner, labelledOnly };
 }
 
@@ -168,7 +168,8 @@ export async function writerReadPolicyForReads(engine: BrainEngine, authority: W
   const audienceKindMembers = owner && lineage ? await audienceMemberIds(engine) : [];
   const folder = remotePolicy.restricted ? await folderAccessForAll(engine, identities) : { satisfiedRuleIds: [] as string[], folderCoverage: [] as FolderCoverage[] };
   const labelledOnly = !owner && remotePolicy.restricted && await anyLabelledOnlyMember(engine) && await writerLabelledOnly(engine, authority, identities);
-  const privateReadableSources = single ? await credentialPrivateSources(engine, authority.principal) : [];
+  const grant = single ? await credentialGrant(engine, authority.principal) : null;
+  const privateReadableSources = grant ? privatePagesSources(grant) : [];
   // Carbon r11: built from the writer alone and rendered outside every caller record, so no field of the caller
   // that later calls the filter (applyRemoteReadPolicy, ownerReads) carries into the writer's read grades.
   const access = {
@@ -180,19 +181,29 @@ export async function writerReadPolicyForReads(engine: BrainEngine, authority: W
   return (pageAlias: string) => withoutCallerAccess(() => withCallerAccess(access, () => privatePagesFilterForCaller(pageAlias)));
 }
 
-/** The private-pages sources the stored credential's own grant opens (GBRA-156), re-resolved live from its row, so a
- * stored writer's read policy widens exactly as its own token-verified reads do. A credential row that cannot be
- * read grants nothing. */
-async function credentialPrivateSources(engine: Pick<BrainEngine, 'executeRaw'>, principal: WriteAuthority['principal']): Promise<string[]> {
-  const { grantFromClient, grantFromRow, grantFromTokenRow, privatePagesSources } = await import('../grants/model.ts');  if (principal.kind === 'legacy_token') {
+/** The stored credential's live grant row (GBRA-156: its private-pages sources widen a stored writer's read policy
+ * exactly as its own token-verified reads; review m1 finding 4: its read sources bound which other source a citation
+ * may be judged in). A credential row that cannot be read, or another principal kind, grants nothing. */
+async function credentialGrant(engine: Pick<BrainEngine, 'executeRaw'>, principal: WriteAuthority['principal']): Promise<PrincipalGrant | null> {
+  if (principal.kind === 'legacy_token') {
     const [row] = await engine.executeRaw('SELECT * FROM access_tokens WHERE id = $1::uuid AND revoked_at IS NULL', [principal.id]);
-    return row ? privatePagesSources(grantFromTokenRow(row)) : [];
+    return row ? grantFromTokenRow(row) : null;
   }
   if (principal.kind === 'oauth_client') {
     const [row] = await engine.executeRaw('SELECT * FROM oauth_clients WHERE client_id = $1', [principal.id]);
-    return row ? privatePagesSources(grantFromClient(grantFromRow(row))) : [];
+    return row ? grantFromClient(grantFromRow(row)) : null;
   }
-  return [];
+  return null;
+}
+
+/** The sources a stored remote writer's reads reach now (credentialReadSources over its live grant and bound member):
+ * a citation of a page in another source is judged there only when this set holds that source. */
+async function writerReadSources(engine: BrainEngine, authority: WriteAuthority): Promise<string[]> {
+  const grant = await credentialGrant(engine, authority.principal);
+  if (!grant) return [];
+  const { credentialReadSources } = await import('../grants/shared-exposure.ts');
+  const member = (await memberIdentityFor(engine, authority)).find(p => p.startsWith('member:'))?.slice('member:'.length) ?? null;
+  return credentialReadSources(engine, grant, member);
 }
 
 /**
@@ -567,7 +578,7 @@ export async function writerEffectiveReadFloor(engine: BrainEngine, authority: W
  * visibility rules (owner-only sources, the owner's own-write carve-outs) answer writes, not reads, so they have no
  * vote here: a reader the read policy admits must grade as reading. A name no live page row answers as visible, as
  * the caller's own reads treat a dangling citation; a check that fails throws. */
-export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority): (slug: string) => Promise<boolean> {
+export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority): (slug: string, sourceId?: string) => Promise<boolean> {
   let floorOnce: Promise<TrustTier | undefined> | undefined;
   let policyOnce: Promise<(pageAlias: string) => string> | undefined;
   const effectiveFloor = () => floorOnce ??= writerEffectiveReadFloor(engine, authority);
@@ -586,13 +597,18 @@ export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority)
     if (error instanceof OperationError && error.code === 'page_not_found') return true;
     throw error;
   };
-  return slug => (async () => {
+  // Review m1 finding 4: a citation of a page in another source is judged in that source, and only when the writer's
+  // live read sources hold it; any other source reads as hidden, as the writer's own get_page there refuses.
+  let sourcesOnce: Promise<string[]> | undefined;
+  const readsSource = async (sourceId: string) => sourceId === authority.sourceId || (await (sourcesOnce ??= writerReadSources(engine, authority))).includes(sourceId);
+  return (slug, sourceId = authority.sourceId) => (async () => {
+    if (!await readsSource(sourceId)) return true;
     const [row] = await engine.executeRaw<{ trust_tier: string | null; readable: boolean | null }>(
       `SELECT trust_tier, ${rederiveHiddenSql('pages', 'p')} AS readable FROM pages p WHERE p.source_id=$1 AND p.slug=$2`,
-      [authority.sourceId, slug]);
+      [sourceId, slug]);
     if (!row) return !(await ownerSpeaks()); // missing and unreadable answer alike, except for the stored owner
     const [hidden] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT (${(await readPolicy())('pages')}) LIMIT 1`,
-      [authority.sourceId, slug]);
+      [sourceId, slug]);
     if (hidden) return true;
     if (row.readable === false) return true;
     const floor = await effectiveFloor();

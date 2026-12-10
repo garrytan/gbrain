@@ -2,7 +2,7 @@
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
 import { isValidSourceId } from '../source-id.ts';
-import { enforceBoundClientOpAllowList, enforceClientSlugFence, enforceSubagentSlugFence, normalizeSlugPrefix, parseSourceIdParam, readPolicyOpts, resolveRequestedScope } from './context.ts';
+import { callerReadsSource, enforceBoundClientOpAllowList, enforceClientSlugFence, enforceSubagentSlugFence, normalizeSlugPrefix, parseSourceIdParam, readPolicyOpts, resolveRequestedScope } from './context.ts';
 import { hasScope } from '../scope.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
@@ -148,11 +148,12 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   const isHidden = (source: string) => {
     let check = hidden.get(source);
     if (!check) {
-      check = resolveCitationTarget(ctx.engine, sourceId, slug, source).then(resolved => resolved
-        ? ctx.engine.resolveSlugWithAlias(resolved, sourceId).then(resolved => writer
-          ? writer(resolved)
-          : remoteTargetHiddenForRead(ctx.engine, ctx.remote !== false, ctx.auth, sourceId, resolved, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))))
-        : false);
+      // Review m1 finding 4: the cited page is judged in the source its citation names; another reader's reads must
+      // reach that source, or the citation reads as hidden.
+      check = resolveCitationTarget(ctx.engine, sourceId, slug, source).then(async target => !target ? false
+        : writer ? writer(target.slug, target.sourceId)
+        : (target.sourceId !== sourceId && !callerReadsSource(ctx, target.sourceId))
+          || remoteTargetHiddenForRead(ctx.engine, ctx.remote !== false, ctx.auth, target.sourceId, target.slug, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))));
       hidden.set(source, check);
     }
     return check;

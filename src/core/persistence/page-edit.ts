@@ -329,10 +329,21 @@ export function citationBlocks(body: string): Array<{ source: string; text: stri
  * page: a wholly-wrapped `[[wikilink]]` unwraps to its bare target, the slug takes its one normal form
  * (lowercase, NFC), and a markdown link's href resolves page-relative first (`[x](notes/a.md)` against the page's
  * directory, then each ancestor — the first candidate that is a page wins) with the root-relative slug as
- * fallback, as extractPageLinks resolves it. A caller then resolves the returned slug through
- * resolveSlugWithAlias, whose own missing-page rule answers a name that names no page.
+ * fallback, as extractPageLinks resolves it. The returned slug has followed resolveSlugWithAlias in the source the
+ * citation names (a qualified `[[src:slug]]` names its own source, else the citing page's); the caller's own
+ * missing-page rule answers a name that names no page. Null is a label, not a citation.
  */
-export async function resolveCitationTarget(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string): Promise<string> {
+export async function resolveCitationTarget(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string): Promise<CitationTarget | null> {
+  const target = await citationSlug(engine, sourceId, pageSlug, source);
+  // Review m1 finding 4: a source-qualified link (`[[src:slug]]`) cites the page in the source it names, so it is
+  // judged there (aliases included), never as a dangling name in the citing page's own source.
+  return target ? { slug: await engine.resolveSlugWithAlias(target.slug, target.sourceId), sourceId: target.sourceId } : null;
+}
+
+/** A citation's resolved page: its slug (aliases followed) and the source it lives in. */
+export interface CitationTarget { slug: string; sourceId: string }
+
+async function citationSlug(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string): Promise<CitationTarget | null> {
   // MUST 4 (carbon r2): the link extractor's own resolution — extractBodyLinks over the citation line, its five
   // entityRef passes plus the markdown-ref block's page-relative and root-relative resolution — so a citation
   // resolves exactly as the same link on the page does, every shape the extractor admits (mixed-case and .MD
@@ -355,13 +366,13 @@ export async function resolveCitationTarget(engine: BrainEngine, sourceId: strin
     };
     const { links } = await extractBodyLinks(pageSlug, source, 'note', resolver);
     for (const { candidate } of links) {
-      if (candidate.targetSourceId !== undefined && candidate.targetSourceId !== sourceId) continue;
+      const at = candidate.targetSourceId ?? sourceId;
       const [live] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`,
-        [sourceId, candidate.targetSlug]);
-      if (live) return candidate.targetSlug;
+        [at, candidate.targetSlug]);
+      if (live) return { slug: candidate.targetSlug, sourceId: at };
     }
-    const first = links.find(l => l.candidate.targetSourceId === undefined || l.candidate.targetSourceId === sourceId);
-    if (first) return first.candidate.targetSlug;
+    const first = links[0]?.candidate;
+    if (first) return { slug: first.targetSlug, sourceId: first.targetSourceId ?? sourceId };
   }
   const bare = normalizeSlug(unwrapWikilink(source));
   // Carbon r10 (full-CI MUSTs 3 and 4): a bare word with no link syntax — a timeline row's provenance label
@@ -375,28 +386,27 @@ export async function resolveCitationTarget(engine: BrainEngine, sourceId: strin
   // or not — a bare word is a label only when neither a live page nor an alias resolves it.
   if (bare && !/[/[]/.test(source)) {
     const aliased = await engine.resolveSlugWithAlias(bare, sourceId);
-    if (aliased !== bare) return aliased;
+    if (aliased !== bare) return { slug: aliased, sourceId };
     // getPage is the engine's own live-page existence read: soft-deleted rows answer null, source-scoped.
-    if (!await engine.getPage(bare, { sourceId })) return '';
+    if (!await engine.getPage(bare, { sourceId })) return null;
   }
-  return bare;
+  return bare ? { slug: bare, sourceId } : null;
 }
 
-/** The citation sources in `body` whose cited page (resolved in `sourceId`, aliases included) `hidden` reports hidden.
+/** The citation sources in `body` whose cited page (in the source it names, aliases included) `hidden` reports hidden.
  * A failure of `hidden` is thrown, never read as visible. `opts.pageSlug` resolves markdown-linked citations (`[x](/a/b.md)`)
  * to the page they point at, as extractPageLinks does; `opts.only` resolves just those sources (the append tail window). */
-export async function hiddenCitations(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string) => Promise<boolean>,
+export async function hiddenCitations(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string, sourceId: string) => Promise<boolean>,
   opts: { pageSlug?: string; only?: ReadonlySet<string> } = {}): Promise<ReadonlySet<string> | undefined> {
   if (!body.includes('|')) return undefined;
   const distinct = new Set(citationBlocks(body).map(block => block.source).filter(Boolean));
   const sources = opts.only ? [...distinct].filter(source => opts.only!.has(source)) : [...distinct];
   const out = new Set<string>();
   for (const source of sources) {
-    // A citation hides (or not) the page its link or wikilink points at, not the literal link text. An empty
+    // A citation hides (or not) the page its link or wikilink points at, not the literal link text. A null
     // resolution is a label, not a citation (resolveCitationTarget): nothing to hide.
     const target = await resolveCitationTarget(engine, sourceId, opts.pageSlug, source);
-    if (!target) continue;
-    if (await hidden(await engine.resolveSlugWithAlias(target, sourceId))) out.add(source);
+    if (target && await hidden(target.slug, target.sourceId)) out.add(source);
   }
   return out.size ? out : undefined;
 }
@@ -420,8 +430,8 @@ export async function assertEditCitationsStillReadable(tx: BrainEngine, row: Wri
       for (const source of sources) {
         if (preparedHidden?.has(source)) continue;
         const target = await resolveCitationTarget(tx, row.source_id, row.slug, source);
-        if (!target) continue; // a label, not a citation (resolveCitationTarget): nothing to re-check
-        if (await cannotRead(await tx.resolveSlugWithAlias(target, row.source_id))) {
+        // A null target is a label, not a citation (resolveCitationTarget): nothing to re-check.
+        if (target && await cannotRead(target.slug, target.sourceId)) {
           throw new OperationError('permission_denied', 'A page this edit quotes is no longer readable by this connection, so it was not published.',
             'Read the page again, then submit the edit with a new request_id.');
         }
@@ -1533,11 +1543,10 @@ export async function assertSegmentedCitationsReadable(engine: BrainEngine, auth
   const cannotRead = writerCannotRead(engine, authority);
   for (const source of sources) {
     // A citation resolves to the page its link or wikilink points at, exactly as hiddenCitations resolves it for the
-    // whole-body scan; an unresolvable name answers through cannotRead's own missing-page rule. An empty resolution
+    // whole-body scan; an unresolvable name answers through cannotRead's own missing-page rule. A null resolution
     // is a label, not a citation (resolveCitationTarget): nothing to check.
     const target = await resolveCitationTarget(engine, authority.sourceId, pageSlug, source);
-    if (!target) continue;
-    if (await cannotRead(await engine.resolveSlugWithAlias(target, authority.sourceId))) {
+    if (target && await cannotRead(target.slug, target.sourceId)) {
       throw editError('edit_protected_span', 'This page cites a page this connection cannot read, so it cannot be edited here.',
         'Ask the owner to share the cited page, or edit it from a connection that can read every page it cites.');
     }
