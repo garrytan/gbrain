@@ -26,7 +26,8 @@ import type { ChunkInput, CRMode } from './types.ts';
 import { readContentChunksEmbeddingDim } from './embedding-dim-check.ts';
 import { currentSpaceChunkPredicate, falseStampPageWhere } from './embedding-invalidation.ts';
 import { resolveActiveEmbeddingColumnFromEngine, quoteIdentifier } from './search/embedding-column.ts';
-import { eligibleFactEmbedding, staleFactEmbedding } from './facts/embedding-identity.ts';
+import { eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding } from './facts/embedding-identity.ts';
+import { factFingerprintsLateralSql } from './facts/withdrawal-join-sql.ts';
 import { AUDIT_ROW_SOURCES } from './facts/audit-sources.ts';
 import { EMBED_PROBE_TEXT } from './embed-stale.ts';
 import { healOversizedChunks } from './embed-oversize-heal.ts';
@@ -133,7 +134,9 @@ async function eachStaleFactBatch(engine: BrainEngine, plan: EmbeddingMigrationP
   let after = { source: '', id: '0' };
   for (;;) {
     const rows = await engine.executeRaw<FactRow>(`SELECT f.id::text AS id, f.source_id, f.fact FROM facts f
-      WHERE ($1::text IS NULL OR f.source_id=$1) AND ${eligibleFactEmbedding} AND ${staleFactEmbedding}
+      ${factFingerprintsLateralSql('f', 'fp')}
+      WHERE ($1::text IS NULL OR f.source_id=$1) AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
+        AND ${notWithdrawnEmbeddingFactSql('fp')}
         AND (f.source_id > $5 OR (f.source_id = $5 AND f.id > $6::bigint))
       ORDER BY f.source_id, f.id LIMIT ${SCAN_PAGE}`,
     [null, [...AUDIT_ROW_SOURCES], plan.to_model, plan.to_dims, after.source, after.id]);

@@ -76,6 +76,8 @@ export interface OpenclawSkillAgentState extends SendGuardAgentFields {
   /** The skill roots in OpenClaw's precedence, highest first (what the catalog is built from). */
   skill_dirs: string[];
   skill_roots?: OpenclawSkillRoot[];
+  /** Host-discovered skill roots from the last OpenClaw report (excludes config-owned workspace, managed, and skills.load.extraDirs). */
+  host_skill_roots?: OpenclawSkillRoot[];
   /** Each catalog skill's SKILL.md path, by id: a read of that path counts as a read of the skill. */
   skill_files?: Record<string, string>;
   path_reads?: OpenclawPathReads;
@@ -185,7 +187,8 @@ function openclawConfig(): Cfg {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {}; // silent-read-ok: no openclaw.json means OpenClaw runs on its defaults (no extra dirs, listing on, reads unrestricted)
     throw err;
   }
-  return (parseJson5ish(text) as Cfg | undefined) ?? {};
+  const parsed = parseJson5ish(text);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Cfg) : {};
 }
 
 function agentConfig(cfg: Cfg, agentId: string): Cfg {
@@ -197,7 +200,9 @@ function agentConfig(cfg: Cfg, agentId: string): Cfg {
 
 const realOr = (p: string) => { try { return realpathSync(p); } catch { return p; } };
 const isDir = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
+const isFilesystemRoot = (p: string) => dirname(p) === p;
 const within = (p: string, root: string) => p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
+const CONFIG_OWNED_SOURCES = new Set(['openclaw-workspace', 'agents-skills-project', 'openclaw-managed', 'openclaw-extra']);
 
 /**
  * OpenClaw's skill sources, highest precedence first. OpenClaw 2026.11.4 lists its roots lowest first
@@ -248,15 +253,32 @@ export function openclawAgentWorkspace(agentId: string, roster: RosterEntry[], c
     const w = resolveOpenclawWorkspace();
     if (!('error' in w)) return openclawPath(w.path);
   }
-  const fallback = (cfg ?? openclawConfig()).agents?.defaults?.workspace;
+  let fallback: unknown;
+  try { fallback = (cfg ?? openclawConfig()).agents?.defaults?.workspace; } catch { fallback = undefined; } // silent-read-ok: unreadable openclaw.json falls back to per-agent default workspace
   if (typeof fallback === 'string' && fallback.trim()) return join(openclawPath(fallback.trim()), agentId.toLowerCase());
   return join(openclawStateDir(), `workspace-${agentId.toLowerCase()}`);
 }
 
-/** skills.load.extraDirs from openclaw.json, as OpenClaw resolves them (~ expanded), in config order. */
+/** skills.load.extraDirs from openclaw.json, resolved via openclawPath (~ expanded), deduplicated in config order (last listed wins). */
 export function openclawExtraDirs(): string[] {
-  const dirs = openclawConfig().skills?.load?.extraDirs;
-  return Array.isArray(dirs) ? dirs.filter((d): d is string => typeof d === 'string' && d.trim() !== '').map((d) => openclawPath(d.trim())) : [];
+  let dirs: unknown;
+  try { dirs = openclawConfig().skills?.load?.extraDirs; } catch { return []; } // silent-read-ok: unreadable openclaw.json defines no skills.load.extraDirs
+  if (!Array.isArray(dirs)) return [];
+  const out: string[] = [];
+  const indexByKey = new Map<string, number>();
+  for (const raw of dirs) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) continue;
+    if (trimmed.startsWith('~') && trimmed !== '~' && !trimmed.startsWith('~/') && !trimmed.startsWith('~\\')) continue;
+    const resolved = openclawPath(trimmed);
+    const key = canonicalizePath(resolved);
+    if (isFilesystemRoot(resolved) || isFilesystemRoot(key)) continue;
+    const prior = indexByKey.get(key);
+    if (prior !== undefined) out[prior] = '';
+    indexByKey.set(key, out.length);
+    out.push(resolved);
+  }
+  return out.filter(Boolean);
 }
 
 /**
@@ -267,22 +289,29 @@ export function openclawExtraDirs(): string[] {
  * the host reports. With the CLI fallback (no filePath in skills list), one `openclaw skills info` per
  * such source finds its root. With no host report, the workspace, project, managed and extra roots.
  */
-export function openclawSkillRoots(agentId: string, host: HostSkills | null, deps: { run?: Run; bin?: string | null; roster?: RosterEntry[]; prior?: readonly OpenclawSkillRoot[] } = {}): { roots: OpenclawSkillRoot[]; notes: string[] } {
+export function openclawSkillRoots(agentId: string, host: HostSkills | null, deps: { run?: Run; bin?: string | null; roster?: RosterEntry[]; prior?: readonly OpenclawSkillRoot[]; priorHost?: readonly OpenclawSkillRoot[] } = {}): { roots: OpenclawSkillRoot[]; hostRoots: OpenclawSkillRoot[]; notes: string[] } {
   const roster = deps.roster ?? openclawRoster();
   const notes: string[] = [];
-  const ws = host?.workspaceDir ?? openclawAgentWorkspace(agentId, roster);
+  const localWs = openclawAgentWorkspace(agentId, roster);
+  const localManaged = join(openclawStateDir(), 'skills');
+  const ws = host?.workspaceDir ?? localWs;
   const extras = openclawExtraDirs();
+  const hostReported: OpenclawSkillRoot[] = [
+    ...(host?.workspaceDir && (!localWs || realOr(host.workspaceDir) !== realOr(localWs)) ? [{ dir: join(host.workspaceDir, 'skills'), source: 'openclaw-workspace' }, { dir: join(host.workspaceDir, '.agents', 'skills'), source: 'agents-skills-project' }] : []),
+    ...(host?.managedSkillsDir && realOr(host.managedSkillsDir) !== realOr(localManaged) ? [{ dir: host.managedSkillsDir, source: 'openclaw-managed' }] : []),
+  ];
   const known: OpenclawSkillRoot[] = [
     ...(ws ? [{ dir: join(ws, 'skills'), source: 'openclaw-workspace' }, { dir: join(ws, '.agents', 'skills'), source: 'agents-skills-project' }] : []),
-    { dir: host?.managedSkillsDir ?? join(openclawStateDir(), 'skills'), source: 'openclaw-managed' },
+    { dir: host?.managedSkillsDir ?? localManaged, source: 'openclaw-managed' },
     ...extras.map((dir) => ({ dir, source: 'openclaw-extra' })).reverse(),
   ];
   const found: OpenclawSkillRoot[] = [];
   const placed = (file: string) => [...known, ...found].some((r) => within(realOr(file), realOr(r.dir)));
   const add = (file: string, source: string) => { if (!placed(file)) found.push({ dir: dirname(dirname(file)), source }); };
   for (const s of host?.skills ?? []) if (s.filePath) add(s.filePath, s.source);
-  if (!host && deps.prior?.length) {
-    const kept = deps.prior.filter((r) => !known.some((k) => realOr(k.dir) === realOr(r.dir)) && isDir(r.dir));
+  if (!host) {
+    const priorCandidates = deps.priorHost ?? (deps.prior?.filter((r) => !CONFIG_OWNED_SOURCES.has(r.source)) ?? []);
+    const kept = priorCandidates.filter((r) => { const real = realOr(r.dir); return !isFilesystemRoot(real) && !known.some((k) => realOr(k.dir) === real) && isDir(real); });
     found.push(...kept.map((r) => ({ dir: r.dir, source: r.source })));
     if (kept.length) notes.push(`OpenClaw did not answer, so the ${kept.length} skill root(s) it reported last time (${[...new Set(kept.map((r) => r.source))].join(', ')}) were kept`);
   }
@@ -304,8 +333,10 @@ export function openclawSkillRoots(agentId: string, host: HostSkills | null, dep
   const ordered = [...known.filter((r) => r.source !== 'openclaw-extra'), ...found.filter((r) => r.source !== 'openclaw-extra'), ...extraFound, ...known.filter((r) => r.source === 'openclaw-extra')]
     .map((r, i) => ({ r, i })).sort((a, b) => rank(a.r.source) - rank(b.r.source) || a.i - b.i).map(({ r }) => r);
   const seen = new Set<string>();
-  const roots = ordered.flatMap((r) => { const real = realOr(r.dir); if (!isDir(real) || seen.has(real)) return []; seen.add(real); return [{ dir: real, source: r.source }]; });
-  return { roots, notes };
+  const roots = ordered.flatMap((r) => { const real = realOr(r.dir); if (!isDir(real) || isFilesystemRoot(real) || seen.has(real)) return []; seen.add(real); return [{ dir: real, source: r.source }]; });
+  const hostSeen = new Set<string>();
+  const hostRoots = [...hostReported, ...found].flatMap((r) => { const real = realOr(r.dir); if (!isDir(real) || isFilesystemRoot(real) || hostSeen.has(real)) return []; hostSeen.add(real); return [{ dir: real, source: r.source }]; });
+  return { roots, hostRoots, notes };
 }
 
 const OPENCLAW_INFO_CALLS_MAX = 12;
@@ -609,6 +640,10 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
     if (e instanceof ResolverError && e.code === 'skill_resolver_config_invalid') return fail({ code: 'skill_resolver_config_invalid', message: `${e.message} Nothing was written.` });
     throw e;
   }
+  try { openclawConfig(); } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code ?? 'unreadable';
+    return fail({ code: 'skill_resolver_setup_incomplete', message: `${openclawConfigPath()} could not be read (${code}). Nothing was written.` });
+  }
   const tune = opts.tuning ?? {};
   const explicit = new Set<string>([...Object.keys(tune).map((k) => (k.startsWith('owner_skills_') ? 'owner_skill_ids' : k)), ...(opts.mode ? ['mode'] : [])]);
   const guardRuns = openclawGuardRuns(opts.refreshOnly ? openclawLoaderVersion() : OPENCLAW_SKILL_PLUGIN_CODE_VERSION, openclawRunningVersion(home));
@@ -617,7 +652,7 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
   for (const id of ids) {
     const before = prior?.agents[id];
     const host = bin ? hostSkills(probe, bin, id) : null;
-    const { roots, notes: rootNotes } = openclawSkillRoots(id, host, { run: probe, bin, roster, prior: before?.skill_roots });
+    const { roots, hostRoots, notes: rootNotes } = openclawSkillRoots(id, host, { run: probe, bin, roster, prior: before?.skill_roots, priorHost: before?.host_skill_roots });
     for (const n of rootNotes) out.notes.push(`agent ${id}: ${n}`);
     const dirs = roots.map((r) => r.dir);
     const catalog = openclawCatalogName(id);
@@ -665,7 +700,7 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
     const sources: Record<string, number> = {};
     for (const [sid, p] of files) if (!hidden.includes(sid)) { const s = sourceOfPath(p, roots) ?? 'unknown'; sources[s] = (sources[s] ?? 0) + 1; }
     const entry: OpenclawBuiltAgent['entry'] = {
-      mode: opts.mode ?? before?.mode ?? 'live', catalog, skill_dirs: dirs, skill_roots: roots, skill_files: Object.fromEntries([...files].filter(([, p]) => p)),
+      mode: opts.mode ?? before?.mode ?? 'live', catalog, skill_dirs: dirs, skill_roots: roots, ...(hostRoots.length ? { host_skill_roots: hostRoots } : {}), skill_files: Object.fromEntries([...files].filter(([, p]) => p)),
       path_reads: policy.path_reads, ...(policy.workspace ? { workspace_dir: policy.workspace } : {}),
       top_k: lane.top_k, min_match: lane.min_match, ...(lane.top_gate !== undefined ? { top_gate: lane.top_gate } : {}), exclude_ids: [...new Set([...lane.exclude_ids, ...hidden])],
       live_fraction: tune.live_fraction ?? before?.live_fraction ?? 1, pins_route: tune.pins_route ?? before?.pins_route ?? 'system',
