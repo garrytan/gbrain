@@ -595,6 +595,26 @@ describe('engine parity: slug normal form', () => {
     return result;
   });
 
+  parityTest('sealChunks by a capital spelling seals the normal-form page unless the stored-slug scope names that spelling, as validateSlug does', { methods: ['putPage', 'sealChunks', 'getChunks'] }, async (engine, backend) => {
+    const stored = 'Notes/Cap-Seal';
+    const lower = 'notes/cap-seal';
+    await storeCapitalRow(engine, backend, stored, 'seed-cap-seal', '90085');
+    await engine.putPage(lower, { type: 'note', title: 'Lower', compiled_truth: 'Lower.', timeline: '' });
+    const texts = async (slug: string) => (await engine.getChunks(slug, { includeUnsealed: true })).map(c => c.chunk_text);
+    // SQL sealChunks runs validateSlug first, then reads the page snapshot and its revision at that key: with no scope the
+    // normal-form page, under withStoredSlug the row stored under the scope's exact spelling (its revision, not the twin's).
+    await engine.sealChunks(stored, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Unscoped.' }]);
+    const unscoped = { stored: await texts(stored), lower: await texts(lower) };
+    await engine.transaction(tx => withStoredSlug(stored, () =>
+      tx.sealChunks(stored, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Scoped.' }])));
+    const result = { unscoped, scoped: { stored: await texts(stored), lower: await texts(lower) } };
+    expect(result).toEqual({
+      unscoped: { stored: [], lower: ['Unscoped.'] },
+      scoped: { stored: ['Scoped.'], lower: ['Unscoped.'] },
+    });
+    return result;
+  });
+
   parityTest('a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters', { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
     const stored = 'Unicode/CAF\u00c9-\u0130';
     try {
