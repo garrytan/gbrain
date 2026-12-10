@@ -514,9 +514,10 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
       const overUncompacted = await engine.assemble({ sessionId: 'oa-sess', sessionKey: 'agent:main:oa', messages, tokenBudget: 2000 });
       expect(overUncompacted.messages).toBe(messages);
 
+      const oaKey = 'agent:main:oa';
       const over = await foldViaCompact(engine, {
         sessionId: 'oa-sess',
-        sessionKey: 'agent:main:oa',
+        sessionKey: oaKey,
         messages,
         tokenBudget: Math.max(1, under.estimatedTokens - 1000),
       });
