@@ -8,12 +8,15 @@
  *    candidate fact row behind an `OFFSET 0` fence, so Postgres cannot push the
  *    function calls back into a Nested Loop or Merge Join Filter even when
  *    `fact_withdrawals` has stale 1-row statistics.
- * 2. `notWithdrawnFactSql` splits v2 and v1 into separate `NOT EXISTS` clauses
- *    whose sole hash-/merge-joinable equality is `w.fact_hash = <fp>`
- *    (`source_id` and `visibility` are `NOT NULL` on both tables and compared
- *    with `IS NOT DISTINCT FROM`), making a visibility-only or
+ * 2. `notWithdrawnFactSql` splits v2 and v1 into separate `NOT EXISTS` clauses.
+ *    By default (`keyMatch: 'distinct'`) it compares NOT NULL `source_id` and
+ *    `visibility` with `IS NOT DISTINCT FROM` so `w.fact_hash = <fp>` is the
+ *    sole hash-/merge-joinable equality, making a visibility-only or
  *    `(source_id, visibility)`-only Merge Anti Join impossible on an unanalyzed
- *    `fact_withdrawals` table.
+ *    `fact_withdrawals` table. Point lookups and correlated SubPlans pass
+ *    `keyMatch: 'equal'` (also the default for `isWithdrawnFactSql`) to keep
+ *    the leading `(source_id, visibility)` prefix in `fact_withdrawals_pkey`
+ *    Index Cond.
  */
 
 export function factFingerprintsLateralSql(factAlias = 'f', fpAlias = 'fp'): string {
@@ -28,20 +31,20 @@ export interface FactWithdrawalMatchOpts {
   fpV1Expr?: string;
   matchVisibility?: boolean;
   /**
-   * 'equal' (default): compares source_id/visibility with = so point lookups
-   * and correlated SubPlans keep the leading (source_id, visibility) B-tree
-   * Index Cond on fact_withdrawals_pkey.
-   * 'distinct' (for bulk multi-row WHERE anti-joins): compares source_id and
-   * visibility with IS NOT DISTINCT FROM so w.fact_hash is the sole
-   * hash-/merge-joinable equality, preventing visibility-only Merge Anti Joins.
+   * 'distinct' (default for notWithdrawnFactSql): compares source_id/visibility
+   * with IS NOT DISTINCT FROM so w.fact_hash is the sole hash-/merge-joinable
+   * equality in multi-row anti-joins.
+   * 'equal' (default for isWithdrawnFactSql; explicit opt-in for point UPDATEs
+   * and correlated SubPlans): compares with = so fact_withdrawals_pkey keeps
+   * its leading (source_id, visibility) Index Cond.
    */
   keyMatch?: 'distinct' | 'equal';
 }
 
-function withdrawalExistsPair(opts: FactWithdrawalMatchOpts): [string, string] {
+function withdrawalExistsPair(opts: FactWithdrawalMatchOpts, defaultKeyMatch: 'distinct' | 'equal'): [string, string] {
   const f = opts.factAlias ?? 'f';
   const w = opts.withdrawalAlias ?? 'w';
-  const op = opts.keyMatch === 'distinct' ? 'IS NOT DISTINCT FROM' : '=';
+  const op = (opts.keyMatch ?? defaultKeyMatch) === 'distinct' ? 'IS NOT DISTINCT FROM' : '=';
   const fp = opts.fpExpr ?? `gbrain_fact_fingerprint(${f}.fact)`;
   const fpV1 = opts.fpV1Expr ?? `gbrain_fact_fingerprint_v1(${f}.fact)`;
   const vis = opts.matchVisibility === false ? '' : ` AND ${w}.visibility ${op} ${f}.visibility`;
@@ -51,11 +54,11 @@ function withdrawalExistsPair(opts: FactWithdrawalMatchOpts): [string, string] {
 }
 
 export function notWithdrawnFactSql(opts: FactWithdrawalMatchOpts): string {
-  const [v2, v1] = withdrawalExistsPair(opts);
+  const [v2, v1] = withdrawalExistsPair(opts, 'distinct');
   return `NOT ${v2} AND NOT ${v1}`;
 }
 
 export function isWithdrawnFactSql(opts: FactWithdrawalMatchOpts): string {
-  const [v2, v1] = withdrawalExistsPair(opts);
+  const [v2, v1] = withdrawalExistsPair(opts, 'equal');
   return `(${v2} OR ${v1})`;
 }

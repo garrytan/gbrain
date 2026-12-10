@@ -294,7 +294,7 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
         lateral: true,
       },
       {
-        name: 'retainedFactEmbedding bulk lateral',
+        name: 'notWithdrawnEmbeddingFactSql(fp) bulk lateral',
         sql: `SELECT count(*)::int AS n FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
                WHERE f.source_id = $1 AND ${retainedFactEmbeddingBase} AND ${notWithdrawnEmbeddingFactSql('fp')}`,
         params: [SOURCE_A, [...AUDIT_ROW_SOURCES]],
@@ -324,8 +324,8 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
       {
         name: 'open-facts countReasons',
         sql: `SELECT cls, reason, count(*)::int AS n
-                FROM (SELECT ${openFactClassSql('f')} AS cls, COALESCE(${openFactsReasonSql('f', 'fp')}, 'eligible') AS reason
-                        FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
+                FROM (SELECT ${openFactClassSql('f')} AS cls, COALESCE(${openFactsReasonSql('f')}, 'eligible') AS reason
+                        FROM facts f
                        WHERE f.source_id = $1 AND f.visibility = 'private' AND f.created_at < now()) x
                GROUP BY cls, reason ORDER BY cls, reason`,
         params: [SOURCE_A],
@@ -334,9 +334,9 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
       {
         name: 'open-facts planWindow',
         sql: `SELECT f.id, f.row_num, f.fact, f.source_markdown_slug, ${openFactClassSql('f')} AS cls
-                FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
+                FROM facts f
                WHERE f.source_id = $1 AND f.visibility = 'private' AND f.created_at < now()
-                 AND f.id > 0 AND ${openFactsReasonSql('f', 'fp')} IS NULL
+                 AND f.id > 0 AND ${openFactsReasonSql('f')} IS NULL
                ORDER BY f.id LIMIT 100`,
         params: [SOURCE_A],
         lateral: true,
@@ -390,6 +390,43 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
       expect(cond).toContain('visibility');
       expect(cond).toContain('fact_hash');
     }
+  });
+
+  test('open-facts skips fingerprinting expired rows while still fencing active rows behind OFFSET 0', async () => {
+    await seedWithdrawals('stale_one_row');
+    const expiredSource = 'withdrawal-11350-open-facts';
+    await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [expiredSource]);
+    await engine.executeRaw('DELETE FROM facts WHERE source_id = $1', [expiredSource]);
+    await engine.executeRaw(
+      `INSERT INTO facts (source_id, fact, kind, source, entity_slug, visibility, expired_at)
+       SELECT $1, 'Expired private claim ' || g || '.', 'fact', 'notes', 'people/alice-example', 'private', now()
+         FROM generate_series(1, 300) g`,
+      [expiredSource],
+    );
+    await engine.executeRaw(
+      `INSERT INTO facts (source_id, fact, kind, source, entity_slug, visibility)
+       VALUES ($1, 'Active private claim.', 'fact', 'notes', 'people/alice-example', 'private')`,
+      [expiredSource],
+    );
+    const plan = await engine.transaction(async tx => {
+      const rows = await tx.executeRaw<{ 'QUERY PLAN': unknown }>(
+        `EXPLAIN (ANALYZE, FORMAT JSON)
+          SELECT f.id FROM facts f
+           WHERE f.source_id = $1 AND f.visibility = 'private' AND f.created_at <= now() + interval '1 minute'
+             AND ${openFactsReasonSql('f')} IS NULL
+           ORDER BY f.id LIMIT 10`,
+        [expiredSource],
+      );
+      return parseExplainJson(rows);
+    });
+    expect(hasUnbarricadedFingerprintInFilter(plan)).toBe(false);
+    const resultNodes = collectNodes(plan).filter(n => n['Node Type'] === 'Result');
+    expect(resultNodes.length).toBeGreaterThanOrEqual(1);
+    // Only the 1 active private row should reach the fingerprint barrier; the 300 expired rows short-circuit in CASE.
+    for (const r of resultNodes) {
+      expect(r['Actual Loops']!).toBeLessThanOrEqual(1);
+    }
+    await engine.executeRaw('DELETE FROM facts WHERE source_id = $1', [expiredSource]);
   });
 
   test('EXPLAIN ANALYZE proves LATERAL fingerprint barrier evaluates at most once per eligible fact under stale 1-row stats', async () => {

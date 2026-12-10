@@ -38,7 +38,7 @@ import { strikeFenceRow } from '../facts/forget.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { factOnMemberPageSql, factPageReasons, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
-import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
+import { isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -90,17 +90,16 @@ export const openFactClassSql = (f: string) => `(CASE WHEN ${unpagedFactSql(f)} 
  * counts and the locked apply share. A trust contest is any pending proposal on the row (a hold, a forget, a supersession)
  * or a widening (`before_state.visibility`) the owner rejected or undid: an owner's decision is never overridden.
  */
-export function openFactsReasonSql(f: string, fpAlias?: string): string {
-  const fpExpr = fpAlias ? `${fpAlias}.fp` : `gbrain_fact_fingerprint(${f}.fact)`;
-  const fpV1Expr = fpAlias ? `${fpAlias}.fp_v1` : `gbrain_fact_fingerprint_v1(${f}.fact)`;
+export function openFactsReasonSql(f: string): string {
   return `(CASE
     WHEN ${f}.expired_at IS NOT NULL THEN 'expired'
     WHEN ${f}.superseded_by IS NOT NULL THEN 'superseded'
     WHEN ${f}.valid_until IS NOT NULL AND ${f}.valid_until <= now() THEN 'lapsed'
     WHEN ${factOnMemberPageSql(f)} THEN 'member_page'
-    WHEN ${isWithdrawnFactSql({ factAlias: f, subjectSql: `(w.subject = '*' OR w.subject = ${f}.entity_slug)`, fpExpr, fpV1Expr, matchVisibility: false })}
-      OR EXISTS (SELECT 1 FROM fact_purges x WHERE x.source_id = ${f}.source_id AND x.fact_hash = ${fpExpr}
-        AND (x.subject = '*' OR x.subject = ${f}.entity_slug)) THEN 'withdrawn'
+    WHEN EXISTS (SELECT 1 FROM (SELECT gbrain_fact_fingerprint(${f}.fact) AS fp, gbrain_fact_fingerprint_v1(${f}.fact) AS fp_v1 OFFSET 0) fp
+      WHERE ${isWithdrawnFactSql({ factAlias: f, subjectSql: `(w.subject = '*' OR w.subject = ${f}.entity_slug)`, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', matchVisibility: false })}
+        OR EXISTS (SELECT 1 FROM fact_purges x WHERE x.source_id = ${f}.source_id AND x.fact_hash = fp.fp
+          AND (x.subject = '*' OR x.subject = ${f}.entity_slug))) THEN 'withdrawn'
     WHEN EXISTS (SELECT 1 FROM trust_proposals tp WHERE ((tp.target_table = 'facts' AND tp.target_id = ${f}.id) OR (tp.related_table = 'facts' AND tp.related_id = ${f}.id))
         AND (tp.status = 'pending' OR (tp.action IN ('supersede_fact', 'confirm') AND tp.status IN ('rejected', 'undone') AND tp.before_state->'visibility' IS NOT NULL))) THEN 'contested'
     ${factPageReasons(f).map(([reason, condition]) => `WHEN ${condition} THEN '${reason}'`).join('\n    ')}
@@ -115,8 +114,8 @@ export async function planWindow(engine: BrainEngine, sel: Selection, limit: num
   requireLegacyPart5Sql(engine, 'listOpenFactsWindow');
   const rows = await engine.executeRaw<{ id: number; row_num: number | null; fact: string; source_markdown_slug: string | null; cls: string }>(
     `SELECT f.id, f.row_num, f.fact, f.source_markdown_slug, ${openFactClassSql('f')} AS cls
-    FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE ${BASE('f')} AND f.id > $4 AND ($5::bigint IS NULL OR f.id <= $5::bigint)
-      AND ${openFactClassSql('f')} = ANY($6::text[]) AND ${openFactsReasonSql('f', 'fp')} IS NULL
+    FROM facts f WHERE ${BASE('f')} AND f.id > $4 AND ($5::bigint IS NULL OR f.id <= $5::bigint)
+      AND ${openFactClassSql('f')} = ANY($6::text[]) AND ${openFactsReasonSql('f')} IS NULL
     ORDER BY f.id LIMIT $7`, [sel.source_id, sel.created_before, sel.ids, sel.after, upper, sel.classes, limit], bounded);
   return rows.map(row => {
     const rowNum = row.row_num === null ? null : Number(row.row_num);
@@ -129,8 +128,8 @@ export async function countReasons(engine: BrainEngine, sel: Selection): Promise
   let rows: Array<{ cls: string; reason: string; n: number }>;
   try {
     requireLegacyPart5Sql(engine, 'countOpenFactReasons');
-    rows = await engine.executeRaw(`SELECT cls, reason, count(*)::int AS n FROM (SELECT ${openFactClassSql('f')} AS cls, COALESCE(${openFactsReasonSql('f', 'fp')}, 'eligible') AS reason
-      FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE ${BASE('f')}) x GROUP BY cls, reason ORDER BY cls, reason`, [sel.source_id, sel.created_before, sel.ids], bounded);
+    rows = await engine.executeRaw(`SELECT cls, reason, count(*)::int AS n FROM (SELECT ${openFactClassSql('f')} AS cls, COALESCE(${openFactsReasonSql('f')}, 'eligible') AS reason
+      FROM facts f WHERE ${BASE('f')}) x GROUP BY cls, reason ORDER BY cls, reason`, [sel.source_id, sel.created_before, sel.ids], bounded);
   } catch (error) {
     rethrowCapabilityMissing(error);
     if ((error as { code?: string } | null)?.code === '57014') return null;
@@ -402,9 +401,8 @@ async function lockEligible(tx: BrainEngine, sourceId: string, rows: readonly Pi
   const locked = await tx.executeRaw<{ id: number }>(`SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.id = ANY($2::bigint[]) ORDER BY f.id FOR UPDATE OF f`, [sourceId, rows.map(r => r.id)]);
   if (!locked.length) return [];
   const eligible = await tx.executeRaw<{ id: number }>(`SELECT f.id FROM facts f JOIN jsonb_to_recordset($2::text::jsonb) AS r(id bigint, row_num integer, fact_md5 text) ON r.id = f.id
-    ${factFingerprintsLateralSql('f', 'fp')}
     WHERE f.source_id = $1 AND f.row_num IS NOT DISTINCT FROM r.row_num AND md5(f.fact) = r.fact_md5 AND f.visibility = 'private'
-      AND ${openFactsReasonSql('f', 'fp')} IS NULL`, [sourceId, JSON.stringify(rows)]);
+      AND ${openFactsReasonSql('f')} IS NULL`, [sourceId, JSON.stringify(rows)]);
   return eligible.map(row => Number(row.id));
 }
 

@@ -13,12 +13,12 @@ export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_
   AND (f.valid_until IS NULL OR f.valid_until>now())
   AND NOT (f.source = ANY($2::text[]))`;
 
-// #6960 / #11350: one anti-join per fingerprint with w.fact_hash as the sole
-// hash-/merge-joinable equality (source_id and visibility are NOT NULL and
-// compared via IS NOT DISTINCT FROM). Prevents a small, unanalyzed
-// fact_withdrawals table from planning a visibility-only or (source_id,
-// visibility)-only Merge Anti Join with gbrain_fact_fingerprint*(f.fact) in
-// Join Filter (recomputed per (fact, withdrawal) pair).
+// #6960 / #11350: one anti-join per fingerprint. Bulk scans pass fpAlias
+// (paired with factFingerprintsLateralSql) and use keyMatch: 'distinct' so
+// w.fact_hash is the sole hash-/merge-joinable equality on unanalyzed
+// fact_withdrawals tables; point UPDATEs and correlated SubPlans omit fpAlias
+// and keep '=' so fact_withdrawals_pkey keeps its (source_id, visibility)
+// index prefix.
 export function notWithdrawnEmbeddingFactSql(fpAlias?: string): string {
   return notWithdrawnFactSql({
     subjectSql: WITHDRAWAL_SUBJECT_PREDICATE,
