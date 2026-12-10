@@ -15,7 +15,6 @@ import type { VersionReasonRow } from '../../engine-sql/version-reasons.ts';
 import type { OverwriteCandidateRow, OverwriteContentRow, OverwriteLiveRow, OverwriteVersionRow } from '../../engine-sql/overwrite-reads.ts';
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { currentStoredSlug } from '../../utils.ts';
 import { storePagePolicy } from './private-provenance.ts';
 import type { PageSnapshot } from '../../page-state/types.ts';
 import { isSegmentedPage } from '../../page-body/page-shape.ts';
@@ -61,9 +60,7 @@ export const getVersions: StoreMember<[slug: string, opts?: GetVersionsOpts<bool
     ['requireSafeChunks', 'minTrust', 'suppressFlagged', 'takesHoldersAllowList']);
   // The page policy judges the page; the store judges each version by the same identity, grant and flags.
   const excludePrivate = storePagePolicy('getVersions', scope.excludePrivate, { callerReaders: true }) ?? null;
-  // A read that runs under `withStoredSlug` addresses the page held under the exact spelling, as the SQL engines do.
-  const exactSlug = currentStoredSlug() === slug;
-  const rows: PageVersion[] = await storeCall({ member: 'getVersions', slug }, () => brain.getVersions(slug, { ...scope, excludePrivate, ...(exactSlug ? { exactSlug: true } : {}) }));
+  const rows: PageVersion[] = await storeCall({ member: 'getVersions', slug }, () => brain.getVersions(slug, { ...scope, excludePrivate }));
   return rows.map((row) => toVersion(row)) as PageVersionRows<boolean>;
 };
 

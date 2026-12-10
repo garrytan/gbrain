@@ -56,6 +56,7 @@ import { randomUUID } from 'node:crypto';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { runTakes } from '../../src/commands/takes.ts';
 import { withStoredSlug } from '../../src/core/utils.ts';
+import { exaQueryForPerson, readPeople } from '../../src/core/entities/evidence/people.ts';
 
 const arms = parityArms(testBackends());
 // Write operations start a persistence consumer keyed on the engine the case receives (the harness's recording
@@ -105,15 +106,15 @@ async function rustLegacySpellingStop(engine: BrainEngine, stored: string, title
  * Stores one page under the capital spelling `stored` (and nothing else yet): a Rust seed keeps a primary's stored spelling
  * (seed/core.rs) and needs an empty store, so it runs first in its case; the SQL arms rename a normal-form row.
  */
-async function storeCapitalRow(engine: BrainEngine, backend: string, stored: string, seedId: string, id: string): Promise<void> {
+async function storeCapitalRow(engine: BrainEngine, backend: string, stored: string, seedId: string, id: string, type = 'note'): Promise<void> {
   const lower = stored.toLowerCase();
   if (backend === 'rust') {
     const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
     const now = new Date().toISOString();
-    await seedPages(store.brain, seedId, [{ id, source_id: 'default', slug: stored, type: 'note', title: 'Cap', compiled_truth: 'Stored.',
+    await seedPages(store.brain, seedId, [{ id, source_id: 'default', slug: stored, type, title: 'Cap', compiled_truth: 'Stored.',
       timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }]);
   } else {
-    await engine.putPage(lower, { type: 'note', title: 'Cap', compiled_truth: 'Stored.', timeline: '' });
+    await engine.putPage(lower, { type, title: 'Cap', compiled_truth: 'Stored.', timeline: '' });
     await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, lower]);
   }
 }
@@ -633,6 +634,51 @@ describe('engine parity: slug normal form', () => {
     expect(result).toEqual({
       written: lower,
       rows: [{ slug: lower, body: 'New.' }, { slug: stored, body: 'Stored.' }],
+    });
+    return result;
+  });
+
+  parityTest('getTags and getVersions by a capital spelling read the row stored under it, not its lowercase twin, as slug = $1 does', { methods: ['putPage', 'addTag', 'createVersion', 'getTags', 'getVersions'] }, async (engine, backend) => {
+    const stored = 'Notes/Cap-Tags';
+    const lower = 'notes/cap-tags';
+    await storeCapitalRow(engine, backend, stored, 'seed-cap-tags', '90095');
+    await engine.addTag(stored, 'held');
+    await engine.createVersion(stored);
+    await engine.putPage(lower, { type: 'note', title: 'Lower', compiled_truth: 'Lower.', timeline: '' });
+    await engine.addTag(lower, 'twin');
+    await engine.putPage('notes/lower-tags', { type: 'note', title: 'Only', compiled_truth: 'Only.', timeline: '' });
+    await engine.addTag('notes/lower-tags', 'only');
+    await engine.createVersion('notes/lower-tags');
+    const titles = async (slug: string) => (await engine.getVersions(slug)).map(v => v.title);
+    const result = {
+      tags: { stored: await engine.getTags(stored), lower: await engine.getTags(lower), unheld: await engine.getTags('Notes/Lower-Tags') },
+      versions: { stored: await titles(stored), lower: await titles(lower), unheld: await titles('Notes/Lower-Tags') },
+    };
+    expect(result).toEqual({
+      tags: { stored: ['held'], lower: ['twin'], unheld: [] },
+      versions: { stored: ['Cap'], lower: [], unheld: [] },
+    });
+    return result;
+  });
+
+  parityTest('the Exa company clue reads the sensitivity tags of the company row stored under a capital spelling, not its twin', { methods: ['putPage', 'addTag', 'removeTag', 'addLink', 'getTags', 'getLinks', 'listEntityKeyRows'] }, async (engine, backend) => {
+    const stored = 'Companies/Cap-Family';
+    const lower = 'companies/cap-family';
+    const person = 'people/cap-clue-example';
+    await storeCapitalRow(engine, backend, stored, 'seed-cap-family', '90097', 'company');
+    await engine.putPage(lower, { type: 'company', title: 'Twin', compiled_truth: 'Twin.', timeline: '' });
+    await engine.putPage(person, { type: 'person', title: 'Cap Clue Example', compiled_truth: 'Person.', timeline: '' });
+    // gbrain-allow-direct-insert: test fixture edge
+    await engine.addLink(person, stored, '', 'works_at', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId: 'default' });
+    await engine.addTag(stored, 'family');
+    const query = async () => exaQueryForPerson(engine, (await readPeople(engine, '', true)).get(`default\t${person}`)!);
+    // A family tag on the linked company keeps its title out of the query; the twin has no tag and must not stand in.
+    const tagged = await query();
+    await engine.removeTag(stored, 'family');
+    const result = { tagged, untagged: await query() };
+    expect(result).toEqual({
+      tagged: { blocked: 'no_clue' },
+      untagged: { query: 'Cap Clue Example Cap', name: 'Cap Clue Example', clue: 'Cap' },
     });
     return result;
   });

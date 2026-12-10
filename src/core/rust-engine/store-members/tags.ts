@@ -1,7 +1,6 @@
 /** Tag members (BrainEngine addTag, removeTag, getTags, pruneFrontmatterTags, addPageTagsById). */
 import { namedSourceIds, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { storePagePolicy } from './private-provenance.ts';
-import { currentStoredSlug } from '../../utils.ts';
 
 export const addTag: StoreMember<[slug: string, tag: string, opts?: { sourceId?: string; tagSource?: 'frontmatter' }], void> = async (brain, slug, tag, opts) => {
   const scope = takeOptions('addTag', opts, ['sourceId', 'tagSource']);
@@ -25,10 +24,8 @@ export const getTags: StoreMember<[slug: string, opts?: GetTagsOpts], string[]> 
   const sourceIds = namedSourceIds((scope.sourceIds as unknown[] | undefined)?.length ? (scope.sourceIds as unknown[]) : [scope.sourceId ?? 'default']);
   if (!sourceIds.length) return [];
   const excludePrivate = storePagePolicy('getTags', scope.excludePrivate, { callerReaders: true }) ?? null;
-  // A read that runs under `withStoredSlug` addresses the page held under the exact spelling, as the SQL engines do.
-  const exactSlug = currentStoredSlug() === slug;
   const tags: string[] = await storeCall({ member: 'getTags', slug }, () =>
-    brain.getTags(slug, { sourceIds, liveOnly: scope.liveOnly === true, excludePrivate, ...(exactSlug ? { exactSlug: true } : {}) }));
+    brain.getTags(slug, { sourceIds, liveOnly: scope.liveOnly === true, excludePrivate }));
   return tags.sort();
 };
 

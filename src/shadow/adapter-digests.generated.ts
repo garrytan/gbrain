@@ -511,7 +511,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/synopsis-tier.ts", "4e88ac47990e45538c728fc006cd6b746fd0dbf864ab0ad562b145e4f3cf9b93"],
 
-  ["store-members/tags.ts", "902ef161cb8c644db06eba3f2d4de9996a4bb3537583097839016d41c8a3c32b"],
+  ["store-members/tags.ts", "a7451b56a07e9a730f0437ce96636aab69f176a244fd7185bf4e5e3d3af34458"],
 
   ["store-members/tail-reads.ts", "bd8db5e5c1e38e8e200178661725474007e8478e629472106b2fa288adc4c64b"],
 
@@ -549,7 +549,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/vectors.ts", "7130f4497a0fd3324700640cd9185cb8ace56177cadbcd5d0dc25a62febd6fe0"],
 
-  ["store-members/versions.ts", "f716a08951705ab699597253bfd6c18a5d3feb1f2d35e32dc34fb116b940cac9"],
+  ["store-members/versions.ts", "19c2559ce4d105f0ca2c0e681e39a34494deead72a1a3f706e55a0f053013ebd"],
 
   ["store-members/visibility-scans.ts", "d6241fbcb7fe624e4baf15f78c007c216524097000e4464b075c82ed95fc82ee"],
 

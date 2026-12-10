@@ -13,7 +13,7 @@ use gbrain_store::Store;
 use gbrain_store::chunks::{ChunkInput, GetChunksOptions, UpsertChunksOptions};
 use gbrain_store::error::*;
 use gbrain_store::link_queries::DerivedItem;
-use gbrain_store::pages::{PageInput, PutPageOptions, ReadScope};
+use gbrain_store::pages::{PageInput, PutPageOptions, ReadScope, TagsQuery, VersionsOptions};
 use serde_json::{Value, json};
 
 fn input(slug: &str) -> PageInput {
@@ -56,9 +56,9 @@ fn chunk_texts(store: &Store, slug: &str) -> Vec<String> {
         .collect()
 }
 
+/// The tags of the page held under exactly `slug`: a tag read matches the slug as sent.
 fn tags(store: &Store, slug: &str) -> Vec<String> {
-    let scope: ReadScope = serde_json::from_value(json!({"exactSlug": true})).unwrap();
-    store.get_tags(slug, &scope).unwrap()
+    store.get_tags(slug, &ReadScope::default()).unwrap()
 }
 
 fn origin(store: &Store, slug: &str, revision: &str) -> DerivedItem {
@@ -162,6 +162,48 @@ fn tags_and_versions_by_the_stored_capital_spelling_change_that_row() {
         "the normal-form twin is untouched"
     );
     assert!(chunk_texts(&store, "Notes/Cap").is_empty());
+}
+
+#[test]
+fn tag_and_version_reads_match_the_slug_as_sent_with_no_scope() {
+    // SQL's getTags and getVersions compare `slug = $1` as sent: a capital spelling reads the row
+    // stored under it, never its lowercase twin, and a capital spelling no page holds reads nothing.
+    let dir = TempDir::new("stored-slug-tag-version-reads");
+    let store = open(&dir);
+    put(&store, "Notes/Cap", true);
+    put(&store, "notes/cap", false);
+    put(&store, LOWER, false);
+    store.add_tag("Notes/Cap", "held", None).unwrap();
+    store.add_tag("notes/cap", "twin", None).unwrap();
+    store.add_tag(LOWER, "lower", None).unwrap();
+    store.create_version("Notes/Cap", None).unwrap();
+    let query = TagsQuery::default();
+    assert_eq!(
+        store.get_tags_query("Notes/Cap", &query).unwrap(),
+        vec!["held".to_string()]
+    );
+    assert_eq!(
+        store.get_tags_query("notes/cap", &query).unwrap(),
+        vec!["twin".to_string()]
+    );
+    assert!(
+        store
+            .get_tags_query(CAPITAL_OF_LOWER, &query)
+            .unwrap()
+            .is_empty()
+    );
+    let titles = |slug: &str| -> Vec<String> {
+        store
+            .get_versions(slug, &VersionsOptions::default())
+            .unwrap()
+            .iter()
+            .map(|v| v["title"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(titles("Notes/Cap"), vec!["Notes/Cap".to_string()]);
+    assert!(titles("notes/cap").is_empty(), "the twin has no version");
+    store.create_version(LOWER, None).unwrap();
+    assert!(titles(CAPITAL_OF_LOWER).is_empty());
 }
 
 #[test]
