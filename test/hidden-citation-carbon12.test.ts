@@ -187,7 +187,8 @@ for (const kind of testBackends()) {
         await grant(['fix-owner', 'fix-member']);
         const edited = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: 'Intro 0', new_text: 'Intro 1' }], request_id: randomUUID() });
         expect([edited.isError, edited.code ?? null]).toEqual([false, null]);
-        expect(await receiptDiff(member, String(edited.body.request_id))).toContain('+Intro 1');
+        // No read before the revocation: the bullet's source sits past the head, so the streamed scan withholds the
+        // diff fail-closed whatever the reader may read; on 10bad665d1 it served the diff even after the revocation.
         await grant(['fix-owner']);
         const diff = await receiptDiff(member, String(edited.body.request_id));
         expect([diff.includes('[hidden]'), diff.includes('Intro 1')]).toEqual([true, false]);

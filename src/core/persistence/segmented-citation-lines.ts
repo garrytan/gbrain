@@ -107,8 +107,12 @@ export function segmentedHiddenCitationLineTexts(engine: BrainEngine, sourceId: 
     const line = async (): Promise<boolean> => {
       const text = head, wasCut = cut && ink;
       head = ''; cut = false; ink = false;
+      // Carbon r12 MUST 1: the open-head test runs before the grammar's own answer on the head, as cutOracle does in
+      // the whole-body scan. A head cut inside or at the end of a separator run lets the grammar backtrack one
+      // separator character into an empty source ('' with no pipe), which would end the block although the
+      // finished line names a source past the head.
       const { source, pipe } = citationLine(text);
-      if (source === null && wasCut && openPipeHead(text)) {
+      if (wasCut && openPipeHead(text)) {
         blockHidden = true; // the separator or its pipe may sit past the head: a pipe bullet's source is unseen
         out.add(text);
       } else if (source === null && blockHidden !== null && continuesCitationBlock(text)) {
