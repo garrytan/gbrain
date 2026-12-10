@@ -32,6 +32,13 @@ export const FACTS_MEMBERS = {
   settleFactsReconcile: 'implemented',
   lockReconcileRevision: 'implemented',
   selectFactsReconcileDrain: 'implemented',
+  // Exact-21 (7.1b): the purge expire, held-move reads and lock members.
+  expireFactsOfGonePages: 'implemented',
+  heldEntityPageDeleted: 'implemented',
+  heldTargetPageLive: 'implemented',
+  heldMoveDue: 'implemented',
+  lockSourceShared: 'implemented',
+  lockAgentWritebackSetting: 'implemented',
 
   deletePurgedPageHolds: 'facts',
   deleteOriginHoldRows: 'persistence_journal',

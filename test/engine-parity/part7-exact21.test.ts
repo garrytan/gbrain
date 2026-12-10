@@ -8,6 +8,7 @@ import { afterAll, expect } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { FACTS_FENCE_BEGIN } from '../../src/core/facts-fence.ts';
+import type { NewFact } from '../../src/core/engine.ts';
 
 const { parityTest } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -81,7 +82,7 @@ parityTest('selectFactsReconcileDrain bulk-settles fenceless pages, returns only
 // --- 7.1b: the purge expire, held-move reads and lock members ---
 
 /** The plain NewFact the scenarios insert directly (the same shape part7-facts21's builder makes). */
-const factRow = (text: string, extra: Record<string, unknown> = {}) =>
+const factRow = (text: string, extra: Record<string, unknown> = {}): NewFact =>
   ({ fact: text, entity_slug: 'people/exact21b', source: 'exact21b', kind: 'fact', visibility: 'world', attributed_to: 'user', ...extra });
 
 parityTest('expireFactsOfGonePages expires the gone slugs\' filed and about facts and keeps a control slug\'s', { methods: ['expireFactsOfGonePages'] }, async (e, b) => strict(b, 'expireFactsOfGonePages', async () => {

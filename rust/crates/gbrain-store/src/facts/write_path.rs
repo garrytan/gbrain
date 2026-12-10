@@ -16,7 +16,8 @@
 //! - `countSegmentedVersionsOfPage(sourceId, slug)`: the page's versions with `body_storage = 'segmented'`.
 //!
 //! `readPendingWriteReceipt` and `lockSourceShared` are served in TypeScript (store-members/facts-write-path.ts) from
-//! the request store and the writer gate. `readFactsFtsIndexState` and `swapFactsFtsIndex` read and rebuild a Postgres
+//! the request store and the writer gate; `lockAgentWritebackSetting` validates its key and leans on the store's
+//! single-writer write transaction. `readFactsFtsIndexState` and `swapFactsFtsIndex` read and rebuild a Postgres
 //! index catalog the store does not have; they stay refused. Texts compare by bytes, as the parity brains' `C`
 //! collation orders them.
 
@@ -419,5 +420,20 @@ impl Store {
             .iter()
             .filter(|v| v.body_storage.as_deref() == Some("segmented"))
             .count() as u64)
+    }
+
+    /// `lockAgentWritebackSetting(key)`: the advisory lock that serializes changes to one memory setting for the
+    /// rest of the caller's transaction (`pg_advisory_xact_lock(hashtext($1))` on the SQL engines). The store
+    /// serializes writes through its single write transaction (one writer at a time, `rust/README.md`), so the
+    /// advisory lock holds nothing more — the same guarantee the TypeScript `lockSourceShared` note documents
+    /// (src/core/rust-engine/store-members/facts-write-path.ts). The member validates the key and resolves.
+    pub fn lock_agent_writeback_setting(&self, key: &str) -> Result<()> {
+        no_nul("lockAgentWritebackSetting", &[("key", key)])?;
+        if key.trim().is_empty() {
+            return Err(StoreError::invalid(
+                "lockAgentWritebackSetting: the setting key is a non-empty string",
+            ));
+        }
+        Ok(())
     }
 }

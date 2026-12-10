@@ -222,6 +222,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // Their exact master SQL/binds are pinned by part7-exact21-master-sql-pin; parity
   // coverage is in part7-exact21 (per cut) plus the caller byte capture tests.
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
+  'expireFactsOfGonePages', 'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
+  'lockSourceShared', 'lockAgentWritebackSetting',
 ];
 
 /**

@@ -220,6 +220,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // Own-33 facts reads remain local-only because their source/fact scope is not carried by owner IPC authority.
   'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
   'maxConversationRowNum', 'scanUnfencedFactRows',
+  // Exact-21 (7.1b) held-move reads: SELECTs over facts and pages, the same local scope.
+  'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
   // The import path's source, resolver, guest, privacy-label and writer-state reads: SELECTs only.
   'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listSourceRecords', 'listActiveSourceConfigs', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow', 'ownsSchemaTables', 'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'readWriterAdminState', 'readSourceRow',
   // Typed reads that land ahead of their callers (Rust engine landing parts), as main classes them.
@@ -658,6 +660,9 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   settleFactsReconcile: 'operator inspection required',
   lockReconcileRevision: 'nothing: the FOR SHARE lock is released when the call ends, so running it again repeats no write',
   selectFactsReconcileDrain: 'operator inspection required',
+  expireFactsOfGonePages: 'operator inspection required',
+  lockSourceShared: 'nothing: the shared row lock is released when the call ends, so running it again repeats no write',
+  lockAgentWritebackSetting: 'nothing: the advisory lock is released when the transaction ends, so running it again repeats no write',
 };
 
 /**
@@ -676,6 +681,7 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence', 'clearFenceHoldRows',
   'moveKeptFactRows', 'setRowTrustTier',
   'settleFactsReconcile', 'selectFactsReconcileDrain',
+  'expireFactsOfGonePages',
 ]);
 
 /**

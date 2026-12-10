@@ -7,6 +7,7 @@ import type { SqlExecutor } from './executor.ts';
 import { refuseAborted } from './abort-aware.ts';
 import * as facts from './part7-facts.ts';
 import * as factsPurge from './facts-purge.ts';
+import * as factsTrust from './facts-trust.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type { ClearConversationWindows, ConversationFactLink, ConversationSourceWindow, EmbeddingBatchQuery, FactEmbeddingInstall, FenceFactCells, RelinkPlacement, RowTrustTable } from '../engine-members/part7-facts.ts';
 import { FACTS_DRAIN_PAGE_LIMIT } from '../facts/reconcile-watermark.ts';
@@ -38,9 +39,15 @@ export class Part7FactsSqlMembers {
   clearFenceHoldRows(key: { sourceId: string; kind: string; ownerKey: string }) { return facts.clearFenceHoldRows(this.part7FactsSql, key); }
   moveKeptFactRows(sourceId: string, slug: string, ids: readonly number[], claimed: readonly number[]) { return facts.moveKeptFactRows(this.part7FactsSql, sourceId, slug, ids, claimed); }
   setRowTrustTier(table: RowTrustTable, id: number, tier: string, decision: string) { return facts.setRowTrustTier(this.part7FactsSql, table, id, tier, decision); }
-  /** The raw read the facts-purge statements run on (master's `db.executeRaw`), still guarded for abort refusal. */
+  /** The raw read the facts-purge and facts-trust statements run on (master's `db.executeRaw`), still guarded for abort refusal. */
   private get factsPurgeRaw(): EngineRawRead { const exec = this.part7FactsSql; return exec.executeRaw.bind(exec); }
   settleFactsReconcile(sourceId: string, slug: string, outcome: FactsReconcileOutcome, revision?: string | null) { return factsPurge.settleFactsReconcile(this.factsPurgeRaw, sourceId, slug, outcome, revision); }
   lockReconcileRevision(sourceId: string, slug: string, revision: string | null) { return factsPurge.lockReconcileRevision(this.factsPurgeRaw, sourceId, slug, revision); }
   selectFactsReconcileDrain(sourceId: string, opts: FactsReconcileDrainOpts) { return factsPurge.selectFactsReconcileDrain(this.factsPurgeRaw, sourceId, opts.pageLimit ?? FACTS_DRAIN_PAGE_LIMIT); }
+  expireFactsOfGonePages(sourceIds: string[], slugs: string[]) { return factsPurge.expireFactsOfGonePages(this.factsPurgeRaw, sourceIds, slugs); }
+  heldEntityPageDeleted(sourceId: string, slug: string) { return factsPurge.heldEntityPageDeleted(this.factsPurgeRaw, sourceId, slug); }
+  heldTargetPageLive(sourceId: string, slug: string) { return factsPurge.heldTargetPageLive(this.factsPurgeRaw, sourceId, slug); }
+  heldMoveDue(sourceId: string) { return factsPurge.heldMoveDue(this.factsPurgeRaw, sourceId); }
+  lockSourceShared(sourceId: string) { return factsTrust.lockSourceShared(this.factsPurgeRaw, sourceId); }
+  lockAgentWritebackSetting(key: string) { return factsTrust.lockAgentWritebackSetting(this.factsPurgeRaw, key); }
 }
