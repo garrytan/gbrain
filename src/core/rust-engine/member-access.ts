@@ -19,6 +19,11 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readDoctorSources',
+  'readChronicleBackfillBatch',
+  'readChronicleRow',
+  'hasPendingAutoChronicleRow',
+  'countRecentChronicleReservations',
+  'readPageTruthLead',
   'countDefaultSourceFiles',
   'countOffGridTakeWeights',
   'countZeroWeightWithTakes',
@@ -289,6 +294,11 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'backfillSearchVectors',
   'ensureFactsKeywordIndex',
+  'upsertChronicleRow',
+  'reserveChronicleJudgeSlot',
+  'pruneChronicleReservations',
+  'insertConfigIfAbsent',
+  'chronicleStore',
   'lockAllSourceRows',
   'replaceSearchVectorTriggerFunction',
   'renameSource',

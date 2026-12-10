@@ -1,4 +1,6 @@
 import * as part7Facts from './part7-facts.ts';
+import * as chronicleReads from './chronicle-reads.ts';
+import * as chronicleLedger from './chronicle-ledger.ts';
 import * as track2Repair from './track2-repair.ts';
 import * as segmentedReads from './segmented-reads.ts';
 import * as catalogHoldTriple from './catalog-hold-triple.ts';
@@ -140,6 +142,8 @@ const initSchema: StoreMember<[], void> = async () => undefined;
 
 export const STORE_MEMBERS = {
   ...part7Facts,
+  ...chronicleReads,
+  ...chronicleLedger,
   ...track2Repair,
   ...segmentedReads,
   ...catalogHoldTriple,

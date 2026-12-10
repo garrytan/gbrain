@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**770 of 1079 members (71.4%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 764 served by the store. 308 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**818 of 1127 members (72.6%)** run on the Rust engine: 44 lifecycle members the engine class handles itself and 774 served by the store. 308 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -20,7 +20,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | belief_ledger | 18 | 28 | no |
 | chunks | 10 | 16 | no |
 | code_edges | 5 | 8 | no |
-| config | 10 | 10 | yes |
+| config | 11 | 11 | yes |
 | contradictions | 5 | 5 | yes |
 | dream_verdicts | 3 | 3 | yes |
 | embeddings | 10 | 10 | yes |
@@ -37,7 +37,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | ontology | 4 | 4 | yes |
 | page_body | 32 | 36 | no |
 | page_versions | 5 | 5 | yes |
-| pages | 87 | 211 | no |
+| pages | 89 | 213 | no |
 | persistence_journal | 90 | 157 | no |
 | raw_data | 2 | 2 | yes |
 | raw_sql | 1 | 51 | no |
@@ -46,7 +46,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | sources | 47 | 47 | yes |
 | tags | 5 | 5 | yes |
 | takes | 29 | 33 | no |
-| telemetry | 12 | 12 | yes |
+| telemetry | 19 | 19 | yes |
 | timeline | 14 | 19 | no |
 | transactions | 7 | 10 | no |
 | vector_search | 2 | 2 | yes |

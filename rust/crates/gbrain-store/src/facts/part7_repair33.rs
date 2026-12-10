@@ -153,13 +153,13 @@ impl Store {
         }
         let started_at_us = parse_timestamp("insertImpactLogRow", &row.started_at)?;
         self.write(|tx| {
-            if let Some(job_id) = row.job_id {
-                if tx.get(&job_key(job_id))?.is_none() {
-                    return Err(StoreError::new(
-                        CONSTRAINT_VIOLATION,
-                        format!("migration_impact_log foreign key: job {job_id} does not exist"),
-                    ));
-                }
+            if let Some(job_id) = row.job_id
+                && tx.get(&job_key(job_id))?.is_none()
+            {
+                return Err(StoreError::new(
+                    CONSTRAINT_VIOLATION,
+                    format!("migration_impact_log foreign key: job {job_id} does not exist"),
+                ));
             }
             let id = tx.allocate(&impact_sequence_key(), 1)?;
             let record = ImpactLogRecord {

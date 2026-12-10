@@ -9,6 +9,7 @@
 //! page's content hash and extractor version is extracted, or is a pending or failed backfill row with attempts left.
 
 use crate::Store;
+use crate::cli_reads::entities::is_retired;
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::kv::KvRead;
@@ -67,6 +68,9 @@ impl Store {
         for page in pages {
             if out.len() >= q.page_batch {
                 break;
+            }
+            if is_retired(&page) {
+                continue;
             }
             let mut shaped = q.types.contains(&page.page_type);
             if !shaped {

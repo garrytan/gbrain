@@ -253,6 +253,9 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readAdmissionSource', 'readEntityOpenLoops', 'readHealthMemoClock', 'readMaxTimelineEntryId',
   'readMemoryProposal', 'readOpCheckpointKeys', 'readPendingProposalSummary', 'readSourceState',
   'sampleEffectiveDateSources', 'sampleEffectiveDates', 'sharedSkillPackTablePresent', 'storedTimelineRowsByPageIds',
+  // The write-time chronicle decision's reads (engine-sql/chronicle-ledger.ts) and the backfill page batch
+  // (engine-sql/chronicle-reads.ts): SELECTs over the chronicle ledger rows, pages and reservations.
+  'readChronicleBackfillBatch', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations', 'readPageTruthLead',
 ]);
 
 const page = 'getPage for that slug and source';
@@ -267,6 +270,13 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  // The write-time chronicle decision's writes (engine-sql/chronicle-ledger.ts) and the chronicle executor's store
+  // (engine-sql/chronicle-executor.ts), served from the store's chronicle rows.
+  upsertChronicleRow: 'readChronicleRow for that page, content hash and extractor version',
+  reserveChronicleJudgeSlot: 'countRecentChronicleReservations',
+  pruneChronicleReservations: 'nothing: it deletes only reservations older than 48 hours, so running it again deletes nothing more',
+  insertConfigIfAbsent: 'readStoredConfigValue for that key',
+  chronicleStore: 'a SELECT of the rows the call writes',
   readWriteWatermarkRow: 'readWriteWatermarkRow for that source',
   readLedgerSource: 'readLedgerSource for that source',
   readSharedSkillCatalogIdentity: 'readPersistenceBrainId and readSharedSkillServingEpoch; the secret creation is idempotent, so retry only after those reads answer',

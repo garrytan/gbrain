@@ -58,6 +58,7 @@ const OOS = {
   openLoops: 'out-of-scope:open-loops (born in engine-sql/open-loops.ts; pinned by test/engine-parity/open-loops.test.ts)',
   timelineReads: 'out-of-scope:timeline-reads (born in engine-sql/timeline-reads.ts; pinned by test/engine-parity/timeline-reads.test.ts)',
   writeMisc: 'out-of-scope:write-misc (born in engine-sql/write-misc.ts; pinned by test/write-misc-sql-pin.test.ts)',
+  chronicleExecutor: 'out-of-scope:chronicle-executor (statements chronicle callers ran through executeRaw, moved into engine-sql/chronicle-executor.ts; pinned byte-identical by test/chronicle-executor-sql-pin.test.ts)',
   ownerOnly: 'out-of-scope:owner-only-marks (catalog and trigger DDL, born in engine-sql/owner-only-marks.ts; pinned by test/engine-parity/owner-only-marks.test.ts)',
   wantedLinks: 'out-of-scope:wanted-links (born in engine-sql/wanted-links.ts; pinned by test/engine-parity/wanted-links.test.ts)',
   pageWriteRows: 'out-of-scope:page-write-rows (born in engine-sql/timeline.ts and takes.ts; pinned by test/engine-parity/timeline.test.ts and takes.test.ts)',
@@ -1216,6 +1217,13 @@ export const DOMAIN_OF: Record<string, string> = {
   'logEvalCaptureFailure': OOS.eval, 'listEvalCaptureFailures': OOS.eval,
   'getDreamVerdict': OOS.dream, 'putDreamVerdict': OOS.dream, 'sweepDreamVerdicts': OOS.dream,
   'putRawData': OOS.raw, 'getRawData': OOS.raw,
+  // The chronicle typed surface (engine-sql/chronicle-ledger.ts, chronicle-executor.ts, chronicle-reads.ts), pinned by
+  // test/chronicle-executor-sql-pin.test.ts and test/engine-parity/chronicle-backfill.test.ts.
+  'upsertChronicleRow': OOS.callerRawSql, 'readChronicleRow': OOS.callerRawSql, 'hasPendingAutoChronicleRow': OOS.callerRawSql,
+  'countRecentChronicleReservations': OOS.callerRawSql, 'reserveChronicleJudgeSlot': OOS.callerRawSql,
+  'pruneChronicleReservations': OOS.callerRawSql, 'insertConfigIfAbsent': OOS.callerRawSql, 'readPageTruthLead': OOS.callerRawSql,
+  'readChronicleBackfillBatch': OOS.callerRawSql,
+  'chronicleStore': OOS.chronicleExecutor,
 };
 
 /** Every own member of PostgresEngine.prototype (methods + accessors), sorted. */
