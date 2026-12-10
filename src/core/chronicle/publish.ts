@@ -54,9 +54,9 @@ import { originGone, type EmptySourceProof } from '../generations/proofs.ts';
 import { publishGeneration, type PublishOutcome, type PublishRequest } from '../generations/publish.ts';
 import { planManagedGeneration, recordActivation, type ActivationIntent } from '../generations/managed.ts';
 import { CHRONICLE_EVENT_KIND, CHRONICLE_RETIRED_BY, chronicleEventAdapter, chronicleEventItem, chronicleOwnerKey, depthInputPin, depthPinBroken,
-  orphanedDepthKeys, ownedEventHashes, pinDepth, verifiedChronicleRetirement, type ChronicleDepthPin, type ChronicleGenerationContext } from '../generations/adapters/chronicle-events.ts';
+  eventHashesAsWritten, orphanedDepthKeys, ownedEventHashes, ownsEventPage, pinDepth, verifiedChronicleRetirement, type ChronicleDepthPin, type ChronicleGenerationContext } from '../generations/adapters/chronicle-events.ts';
 
-export { CHRONICLE_CAPTURED_VIA, CHRONICLE_RETIRED_BY, depthPinBroken, ownedEventHashes, pinDepth, type ChronicleDepthPin };
+export { CHRONICLE_CAPTURED_VIA, CHRONICLE_RETIRED_BY, depthPinBroken, eventHashesAsWritten, ownedEventHashes, pinDepth, type ChronicleDepthPin };
 export const CHRONICLE_EVENT_INTENT = 'managed_maintenance_chronicle_event';
 export const CHRONICLE_RETIRE_INTENT = 'managed_maintenance_chronicle_retire';
 
@@ -95,11 +95,11 @@ type TargetVerdict = { write: true; restore: boolean; expectedRevision: string |
 async function judgeTarget(db: BrainEngine, sourceId: string, existing: PageSnapshot | null, owned: Set<string>): Promise<TargetVerdict> {
   if (!existing) return { write: true, restore: false, expectedRevision: null };
   if (existing.page.deleted_at) {
-    return await verifiedChronicleRetirement(db, sourceId, existing.page)
+    return await verifiedChronicleRetirement(db, sourceId, existing.page, existing.tags)
       ? { write: true, restore: true, expectedRevision: existing.revision }
       : { write: false, reason: 'operator_deleted' };
   }
-  return owned.has(String(existing.page.content_hash ?? ''))
+  return ownsEventPage(existing.page, owned, existing.tags)
     ? { write: true, restore: false, expectedRevision: existing.revision }
     : { write: false, reason: 'operator_edited' };
 }
@@ -261,7 +261,7 @@ export async function prepareChronicleMutation(engine: BrainEngine, row: WriteRe
     if (reason) throw supersededError(reason);
     const target = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
     if (retire) {
-      if (!target || target.page.deleted_at || !owned.has(String(target.page.content_hash ?? ''))) throw supersededError('event_changed');
+      if (!target || target.page.deleted_at || !ownsEventPage(target.page, owned, target.tags)) throw supersededError('event_changed');
       return;
     }
     const verdict = await judgeTarget(tx, row.source_id, target, owned);

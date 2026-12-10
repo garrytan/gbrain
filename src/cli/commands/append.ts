@@ -391,6 +391,13 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     if (flags.length) {
       throw usageError(`${flags.map(key => `--${key.replace(/_/g, '-')}`).join(', ')} apply only to a page that fits one put_page request.`, `${path} is larger than one request. Drop those flags.`);
     }
+    if (!thin && params.content_origin !== undefined) {
+      const originFlag = `--${'content_origin'.replace(/_/g, '-')}`;
+      throw usageError(
+        `${originFlag} applies only to a page that fits one put_page request or uploads to a remote brain.`,
+        `${path} is larger than ${PAGE_MAX_BYTES} bytes on a local brain, so streaming cannot apply ${originFlag} trust stamping. Split the file into smaller pages or upload through remote MCP.`,
+      );
+    }
     const source = typeof params.source === 'string' ? params.source : typeof params.source_id === 'string' ? params.source_id : null;
     if (!thin) {
       const streamed = await streamLocalPage(connect, resolvedPath, String(params.slug), source, params);
@@ -411,6 +418,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     }, await fileUploadBody(resolvedPath), {
       transient: caller.transient,
       wait_ms: typeof params.wait_ms === 'number' ? params.wait_ms : Math.min(currentCliWriteWait().waitMs, 30_000),
+      ...(typeof params.content_origin === 'string' ? { content_origin: params.content_origin } : {}),
     });
     const output = opts.format('put_page', result, params);
     if (output) await writeStdoutFinal(output);

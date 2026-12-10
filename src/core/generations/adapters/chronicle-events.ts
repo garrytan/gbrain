@@ -13,7 +13,8 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { PageSnapshot } from '../../page-state/types.ts';
-import { pageBodyBytes } from '../../page-body/page-shape.ts';
+import { isSegmentedPage, pageBodyBytes } from '../../page-body/page-shape.ts';
+import type { BodyStorage } from '../../page-body/types.ts';
 import { digest } from '../../persistence/digest.ts';
 import { RESERVED_RETIREMENT_KEYS, retireDerivedPagesInTransaction } from '../../persistence/derived-retirement-hold.ts';
 import { withWriteTrust } from '../../persistence/context.ts';
@@ -24,7 +25,78 @@ import { assessTimelineForGate, type WriteGateAssessment } from '../../write-gat
 import { recordWriteGateReceipt } from '../../write-gate-store.ts';
 import type { EmptySourceProof } from '../proofs.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ItemRow, ProposedItem } from '../contract.ts';
+import { contentHash } from '../../utils.ts';
 import { markdownItem, pageIdentityHash, pagePreimage, preimageIdentity, readPageRows, type PageRowData } from './page.ts';
+
+export const EVENT_OBJECT_KEYS = ['when', 'who', 'what', 'where', 'kind', 'depth'] as const;
+export const EVENT_FRONTMATTER_KEYS = ['event', 'event_date', 'captured_via', 'visibility', 'chronicle_depth_hash'] as const;
+
+function inKeyOrder(value: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of keys) if (Object.hasOwn(value, key)) out[key] = value[key];
+  for (const key of Object.keys(value)) if (!Object.hasOwn(out, key)) out[key] = value[key];
+  return out;
+}
+
+export interface ChronicleEventHashable {
+  type?: string;
+  title?: string;
+  compiled_truth?: string | null;
+  timeline?: string | null;
+  body_storage?: BodyStorage | null;
+  body_bytes?: number | null;
+  segmented?: boolean;
+  frontmatter?: Record<string, unknown> | null;
+  content_hash?: string | null;
+  tags?: readonly string[];
+}
+
+export function eventHashesAsWritten(
+  page: ChronicleEventHashable,
+  tags?: readonly string[],
+  opts?: { stripRetirementStamps?: boolean },
+): string[] {
+  if (page.segmented || isSegmentedPage(page)) return [];
+  if (page.type === undefined || page.title === undefined) return [];
+  try {
+    const compiledTruth = page.compiled_truth;
+    if (compiledTruth == null) return [];
+    const stored: Record<string, unknown> = { ...(page.frontmatter ?? {}) };
+    delete stored.type;
+    if (opts?.stripRetirementStamps) {
+      for (const key of RESERVED_RETIREMENT_KEYS) delete stored[key];
+    }
+    const ev = stored.event;
+    if (ev && typeof ev === 'object' && !Array.isArray(ev)) {
+      stored.event = inKeyOrder(ev as Record<string, unknown>, EVENT_OBJECT_KEYS);
+    }
+    const ordered = inKeyOrder(stored, EVENT_FRONTMATTER_KEYS);
+    const resolvedTags = tags ?? page.tags ?? [];
+    const base = {
+      type: page.type,
+      title: page.title,
+      compiled_truth: compiledTruth,
+      timeline: page.timeline ?? '',
+      tags: [...resolvedTags],
+    };
+    return [
+      contentHash({ ...base, frontmatter: ordered }),
+      contentHash({ ...base, frontmatter: { type: page.type, ...ordered } }),
+    ];
+  } catch {
+    return [];
+  }
+}
+
+export function ownsEventPage(
+  page: ChronicleEventHashable,
+  owned: ReadonlySet<string>,
+  tags?: readonly string[],
+  opts?: { stripRetirementStamps?: boolean },
+): boolean {
+  if (owned.has(String(page.content_hash ?? ''))) return true;
+  return eventHashesAsWritten(page, tags, opts).some(hash => owned.has(hash));
+}
 
 export const CHRONICLE_EVENT_KIND = 'chronicle_event';
 export const CHRONICLE_RETIRED_BY = 'life-chronicle';
@@ -134,14 +206,19 @@ async function ledgerRetired(db: BrainEngine, sourceId: string, slugs: readonly 
  * names a derived retirement and either the generation ledger recorded it, or (a retirement from before the ledger) its
  * content hash is one the chronicle ledger recorded for its depth page.
  */
-export async function verifiedChronicleRetirement(db: BrainEngine, sourceId: string, page: { slug: string; content_hash?: string | null; frontmatter?: Record<string, unknown> | null }): Promise<boolean> {
+export async function verifiedChronicleRetirement(
+  db: BrainEngine,
+  sourceId: string,
+  page: ChronicleEventHashable & { slug: string },
+  tags?: readonly string[],
+): Promise<boolean> {
   const stamp = page.frontmatter?.retired_by;
   if (stamp !== CHRONICLE_RETIRED_BY && stamp !== 'generation-restore') return false;
   if ((await ledgerRetired(db, sourceId, [page.slug])).has(page.slug)) return true;
   const depth = (page.frontmatter?.event as { depth?: unknown } | undefined)?.depth;
   if (stamp !== CHRONICLE_RETIRED_BY || typeof depth !== 'string' || !page.content_hash) return false;
   const row = await depthRow(db, sourceId, depth);
-  return row !== null && (await ownedEventHashes(db, sourceId, row.id)).has(String(page.content_hash));
+  return row !== null && ownsEventPage(page, await ownedEventHashes(db, sourceId, row.id), tags, { stripRetirementStamps: true });
 }
 
 async function projectionRows(db: BrainEngine, pageIds: readonly number[]): Promise<Map<number, Projection[]>> {
@@ -181,9 +258,9 @@ async function readEventItems(db: BrainEngine, key: GenerationKey, itemKeys: rea
     if (!origin) continue;
     if (row.deleted) {
       const stamp = fm.retired_by;
-      const verified = retired.has(row.slug) || (stamp === CHRONICLE_RETIRED_BY && owned.has(String(row.content_hash ?? '')));
+      const verified = retired.has(row.slug) || (stamp === CHRONICLE_RETIRED_BY && ownsEventPage(row, owned, undefined, { stripRetirementStamps: true }));
       if (!verified || (stamp !== CHRONICLE_RETIRED_BY && stamp !== 'generation-restore')) continue;
-    } else if (!owned.has(String(row.content_hash ?? '')) && recorded.get(row.slug) !== pageIdentityHash(row) && context?.planned?.[row.slug] !== pageIdentityHash(row)) continue;
+    } else if (!ownsEventPage(row, owned) && recorded.get(row.slug) !== pageIdentityHash(row) && context?.planned?.[row.slug] !== pageIdentityHash(row)) continue;
     const rowProjections = projections.get(row.page_id) ?? [];
     out.set(row.slug, { key: row.slug, identityHash: pageIdentityHash(row), live: !row.deleted, owned: true, segmented: row.segmented, preimage: () => {
       const page = pagePreimage(row);
@@ -207,8 +284,9 @@ async function recordProjectionFlag(tx: BrainEngine, assessment: WriteGateAssess
 async function writeEventPage(tx: BrainEngine, sourceId: string, slug: string, page: { title: string; compiledTruth: string; frontmatter: Record<string, unknown>; when: unknown; contentHash?: string | null }): Promise<number> {
   const live = await tx.readPageSnapshot(slug, { sourceId });
   if (live) await tx.createVersion(slug, { sourceId, preimage: live });
+  const { type: _reservedType, ...cleanFrontmatter } = page.frontmatter ?? {};
   const written = await tx.putPage(slug, { type: 'event', title: page.title, compiled_truth: page.compiledTruth,
-    frontmatter: { type: 'event', ...page.frontmatter }, effective_date: safeDate(page.when), ...(page.contentHash ? { content_hash: page.contentHash } : {}) }, { sourceId });
+    frontmatter: cleanFrontmatter, effective_date: safeDate(page.when), ...(page.contentHash ? { content_hash: page.contentHash } : {}) }, { sourceId });
   return Number(written.id);
 }
 
