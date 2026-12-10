@@ -44,6 +44,7 @@ export const heldTargetPageLive: Member<'heldTargetPageLive'> = (brain, sourceId
 export const heldMoveDue: Member<'heldMoveDue'> = (brain, sourceId) => guarded(() => storeCall({ member: 'heldMoveDue', sourceId }, () => brain.heldMoveDue({ sourceId })));
 export const lockSourceShared: Member<'lockSourceShared'> = (brain, sourceId) => guarded(() => storeCall({ member: 'lockSourceShared', sourceId }, () => brain.readSourceMembership(sourceId)));
 export const lockAgentWritebackSetting: Member<'lockAgentWritebackSetting'> = (brain, key) => guarded(() => storeCall({ member: 'lockAgentWritebackSetting' }, () => brain.lockAgentWritebackSetting(key)));
+
 // Exact-21 (7.2+7.3): the supersede link, withdrawal expiry, Git-effect redaction, repair applies
 // and the purged-change-reasons replacement.
 export const linkSupersededFact: Member<'linkSupersededFact'> = (brain, oldId, newId) => {
@@ -61,3 +62,4 @@ export const lockApprovedFacts: Member<'lockApprovedFacts'> = (brain, sourceId, 
   // The store's write transaction already serializes writers against the source, so unlike the SQL
   // arms' `FOR UPDATE` this holds no row lock; the addon member validates the ids and answers.
   return guarded(() => storeCall({ member: 'lockApprovedFacts', sourceId }, () => brain.lockApprovedFacts({ sourceId, ids: [...factIds] })));
+};

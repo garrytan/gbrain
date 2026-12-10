@@ -1,5 +1,4 @@
 /**
-import type { BrainEngine, PageInput } from '../../src/core/engine.ts';
  * Exact-21 parity: the manifest members with no contract that 7a closes (cut 7.1 first).
  * Each case owns a positive effect and a control, reached through the public
  * BrainEngine surface only. Written fail-first: at the time this file landed,
@@ -8,6 +7,9 @@ import type { BrainEngine, PageInput } from '../../src/core/engine.ts';
 import { afterAll, expect } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import type { BrainEngine, NewFact, PageInput } from '../../src/core/engine.ts';
+import { normalizeLoweredClaim } from '../../src/core/facts/withdrawal-schema.ts';
+import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN } from '../../src/core/facts-fence.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -40,6 +42,45 @@ async function putFencedPage(e: Pick<BrainEngine, 'putPage'>, slug: string): Pro
 // Every selected arm must positively reach every named member; no terminal refusal or skipped arm is accepted.
 afterAll(() => { const expected = onlyMember ? [onlyMember] : MEMBERS; for (const backend of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) for (const member of expected) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
 
+const ENTITY = 'people/exact21-group-b';
+/** The plain NewFact the 7.2+7.3 scenarios insert directly. */
+const factOf = (text: string, extra: Partial<NewFact> = {}): NewFact =>
+  ({ fact: text, entity_slug: ENTITY, source: 'exact21', kind: 'fact', visibility: 'world', attributed_to: 'user', ...extra });
+/** The plain NewFact the 7.1b scenarios insert directly (the same shape part7-facts21's builder makes). */
+const factRow = (text: string, extra: Record<string, unknown> = {}): NewFact =>
+  ({ fact: text, entity_slug: 'people/exact21b', source: 'exact21b', kind: 'fact', visibility: 'world', attributed_to: 'user', ...extra });
+async function effectRequest(e: Pick<BrainEngine, 'readSourceMembership' | 'lockPersistenceCounters' | 'insertWriteRequestGroup'>, backend: string, requestId: string): Promise<string> {
+  let incarnation: string;
+  if (backend === 'rust') {
+    const rust = e as unknown as { openStore: (reason: string) => { brain: { readSourceState: (id: string) => Promise<{ incarnation: string }>; lockPersistenceCounters: (keys: string[]) => Promise<unknown> } } };
+    const { brain } = rust.openStore('insertWriteRequestGroup');
+    incarnation = (await brain.readSourceState('default')).incarnation;
+    await brain.lockPersistenceCounters([`exact21-${requestId}`]);
+  } else {
+    incarnation = (await e.readSourceMembership('default'))!.incarnation;
+    await e.lockPersistenceCounters([`exact21-${requestId}`]);
+  }
+  const [row] = await e.insertWriteRequestGroup({
+    principalKind: 'local_cli', principalId: 'exact21', operation: 'put', sourceId: 'default', sourceIncarnation: incarnation,
+    worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'exact21' }, admitterVersion: 'exact21', admitterHostId: null,
+    counterKeys: [`exact21-${requestId}`], items: [{ requestId, pageId: null, slug: 'notes/exact21-purge-effect', digest: 'exact21', intent: { kind: 'put' }, intentBytes: 10, terminalReservation: 1000, clientRequestId: null }],
+  });
+  return row.id; // the write-request row id the effect's request FK names (as remirror-effects-direct does)
+}
+const fingerprint = (claim: string) => createHash('sha256').update(normalizeLoweredClaim(claim.trim().toLowerCase().replace(/\s+/g, ' '))).digest('hex');
+type PageFact = import('../../src/core/engine.ts').NewFact & { row_num?: number; source_markdown_slug?: string; superseded_by_row?: number };
+type InsertedPageFact = NewFact & { row_num: number; source_markdown_slug: string; superseded_by_row?: number };
+type FactOverrides = Partial<NewFact> & Pick<PageFact, 'row_num' | 'source_markdown_slug' | 'superseded_by_row'>;
+function fact(text: string): NewFact;
+function fact<T extends FactOverrides>(text: string, extra: T): NewFact & T;
+function fact(text: string, extra: FactOverrides = {}): NewFact {
+  return { fact: text, entity_slug: 'people/exact21', source: 'exact21', kind: 'fact', visibility: 'private', ...extra };
+}
+const pageRows = (e: Pick<BrainEngine, 'insertFacts'>, rows: readonly PageFact[]) => {
+  const completed: InsertedPageFact[] = rows.map((row, index) => ({ ...row, row_num: row.row_num ?? index + 1, source_markdown_slug: row.source_markdown_slug ?? 'notes/exact21-page' }));
+  return e.insertFacts(completed, { source_id: 'default' });
+};
+afterAll(() => { const expected = onlyMember ? [onlyMember] : MEMBERS; for (const backend of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) for (const member of expected) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
 parityTest('settleFactsReconcile records a complete outcome so a fenced page stops draining, and a deferred page stays due', { methods: ['settleFactsReconcile', 'selectFactsReconcileDrain'] }, async (e, b) => strict(b, 'settleFactsReconcile', async () => {
   await putFencedPage(e, 'notes/exact21-reconcile');
   await putFencedPage(e, 'notes/exact21-reconcile-control');
@@ -56,7 +97,6 @@ parityTest('settleFactsReconcile records a complete outcome so a fenced page sto
   expect(settled).toContain('notes/exact21-reconcile-control');
   return { completeStopsDrain: true, deferredRetried: true, controlStillDue: true };
 }));
-
 parityTest('settleFactsReconcile at a stale revision records nothing for a page that moved on', { methods: ['settleFactsReconcile', 'selectFactsReconcileDrain'] }, async (e, b) => strict(b, 'settleFactsReconcile', async () => {
   await putFencedPage(e, 'notes/exact21-stale');
   const stale = '00000000-0000-0000-0000-000000000000';
@@ -68,7 +108,6 @@ parityTest('settleFactsReconcile at a stale revision records nothing for a page 
   expect(settled).not.toContain('notes/exact21-stale');
   return { staleIgnored: true, currentAccepted: true };
 }));
-
 parityTest('lockReconcileRevision confirms the live revision, rejects a stale one and a missing page', { methods: ['lockReconcileRevision'] }, async (e, b) => strict(b, 'lockReconcileRevision', async () => {
   await putFencedPage(e, 'notes/exact21-lock');
   const revision = (await e.readPageSnapshot('notes/exact21-lock'))?.revision ?? null;
@@ -77,7 +116,6 @@ parityTest('lockReconcileRevision confirms the live revision, rejects a stale on
   expect(await e.lockReconcileRevision('default', 'notes/exact21-lock-missing', revision)).toBe(false);
   return { liveHeld: true, staleRejected: true, missingRejected: true };
 }));
-
 parityTest('selectFactsReconcileDrain bulk-settles fenceless pages, returns only fenced ones and honors pageLimit', { methods: ['selectFactsReconcileDrain'] }, async (e, b) => strict(b, 'selectFactsReconcileDrain', async () => {
   await e.putPage('notes/exact21-fenceless', { type: 'note', title: 'fenceless', compiled_truth: 'plain body', timeline: '' });
   await putFencedPage(e, 'notes/exact21-fenced-a');
@@ -88,13 +126,6 @@ parityTest('selectFactsReconcileDrain bulk-settles fenceless pages, returns only
   expect(second).toEqual(['notes/exact21-fenced-a', 'notes/exact21-fenced-b']); // returned drain slugs remain due until settled
   return { fencelessBulkSettled: true, pageLimitHonored: true };
 }));
-
-// --- 7.1b: the purge expire, held-move reads and lock members ---
-
-/** The plain NewFact the scenarios insert directly (the same shape part7-facts21's builder makes). */
-const factRow = (text: string, extra: Record<string, unknown> = {}): NewFact =>
-  ({ fact: text, entity_slug: 'people/exact21b', source: 'exact21b', kind: 'fact', visibility: 'world', attributed_to: 'user', ...extra });
-
 parityTest('expireFactsOfGonePages expires the gone slugs\' filed and about facts and keeps a control slug\'s', { methods: ['expireFactsOfGonePages'] }, async (e, b) => strict(b, 'expireFactsOfGonePages', async () => {
   const [goneFiled, controlFiled] = (await e.insertFacts([
     factRow('gone filed', { source_markdown_slug: 'notes/exact21-gone', row_num: 1 }),
@@ -112,7 +143,6 @@ parityTest('expireFactsOfGonePages expires the gone slugs\' filed and about fact
   expect(controlRows.find(r => r.id === controlAbout.id)?.expired_at).toBeNull();
   return { filedExpired: true, aboutExpired: true, controlActive: true };
 }));
-
 parityTest('heldEntityPageDeleted sees a soft-deleted page and not a live or missing one', { methods: ['heldEntityPageDeleted', 'softDeletePage'] }, async (e, b) => strict(b, 'heldEntityPageDeleted', async () => {
   await e.putPage('notes/exact21-held-deleted', { type: 'note', title: 'deleted', compiled_truth: 'body', timeline: '' });
   await e.putPage('notes/exact21-held-live', { type: 'note', title: 'live', compiled_truth: 'body', timeline: '' });
@@ -122,7 +152,6 @@ parityTest('heldEntityPageDeleted sees a soft-deleted page and not a live or mis
   expect(await e.heldEntityPageDeleted('default', 'notes/exact21-held-missing')).toBe(false);
   return { deletedTrue: true, liveFalse: true, missingFalse: true };
 }));
-
 parityTest('heldTargetPageLive sees a live page and not a soft-deleted or missing one', { methods: ['heldTargetPageLive', 'softDeletePage'] }, async (e, b) => strict(b, 'heldTargetPageLive', async () => {
   await e.putPage('notes/exact21-target-live', { type: 'note', title: 'live', compiled_truth: 'body', timeline: '' });
   await e.putPage('notes/exact21-target-deleted', { type: 'note', title: 'deleted', compiled_truth: 'body', timeline: '' });
@@ -132,7 +161,6 @@ parityTest('heldTargetPageLive sees a live page and not a soft-deleted or missin
   expect(await e.heldTargetPageLive('default', 'notes/exact21-target-missing')).toBe(false);
   return { liveTrue: true, deletedFalse: true, missingFalse: true };
 }));
-
 parityTest('heldMoveDue is false for a held row no rule narrows and for a source with no rows', { methods: ['heldMoveDue'] }, async (e, b) => strict(b, 'heldMoveDue', async () => {
   // A held row on the shared holding page whose entity no folder rule covers: the EXISTS matches the row and the
   // rule term is still false. The positive narrowing case moves rows end to end in
@@ -143,7 +171,6 @@ parityTest('heldMoveDue is false for a held row no rule narrows and for a source
   expect(await e.heldMoveDue('exact21b-no-rows')).toBe(false);
   return { heldRowNotDue: true, emptyNotDue: true };
 }));
-
 parityTest('lockSourceShared resolves on a live source and a missing one and writes nothing', { methods: ['lockSourceShared'] }, async (e, b) => strict(b, 'lockSourceShared', async () => {
   await e.putPage('notes/exact21-locked', { type: 'note', title: 'locked', compiled_truth: 'body', timeline: '' });
   await e.lockSourceShared('default');
@@ -151,18 +178,12 @@ parityTest('lockSourceShared resolves on a live source and a missing one and wri
   expect(await e.getPage('notes/exact21-locked')).not.toBeNull(); // the shared lock wrote nothing
   return { liveResolved: true, missingResolved: true };
 }));
-
 parityTest('lockAgentWritebackSetting resolves on the setting key and a write lands after it', { methods: ['lockAgentWritebackSetting', 'setConfig', 'getConfig'] }, async (e, b) => strict(b, 'lockAgentWritebackSetting', async () => {
   await e.lockAgentWritebackSetting('memory.agent_writeback');
   await e.setConfig('memory.agent_writeback', 'off');
   expect(await e.getConfig('memory.agent_writeback')).toBe('off');
   return { locked: true, writeLanded: true };
 }));
-
-
-
-
-
 parityTest('linkSupersededFact points the old fact at its replacement and leaves a control pair unlinked', { methods: ['linkSupersededFact'] }, async (e, b) => strict(b, 'linkSupersededFact', async () => {
   const successor = await e.insertFact(factOf('exact21 supersede successor'), { source_id: 'default' });
   const target = await e.insertFact(factOf('exact21 supersede target'), { source_id: 'default' });
@@ -174,7 +195,6 @@ parityTest('linkSupersededFact points the old fact at its replacement and leaves
   expect(rows.find(r => r.id === successor.id)?.superseded_by).toBeNull();
   return { linked: true, controlUnlinked: true };
 }));
-
 parityTest('expireFactsByWithdrawal expires every live copy of the claim at its subject and keeps a different claim', { methods: ['expireFactsByWithdrawal'] }, async (e, b) => strict(b, 'expireFactsByWithdrawal', async () => {
   const claim = 'exact21 withdraw this claim';
   const first = await e.insertFact(factOf(claim), { source_id: 'default' });
@@ -188,7 +208,6 @@ parityTest('expireFactsByWithdrawal expires every live copy of the claim at its 
   expect(rows.find(r => r.id === control.id)?.expired_at).toBeNull();
   return { bothCopiesExpired: true, controlActive: true };
 }));
-
 parityTest('setPurgeEffectData replaces one Git effect data wholesale and leaves a control effect untouched', { methods: ['setPurgeEffectData', 'listPageGitEffectsForStrip'] }, async (e, b) => strict(b, 'setPurgeEffectData', async () => {
   const targetRequest = await effectRequest(e, b, 'a2000000-0000-4000-8000-000000000002');
   const controlRequest = await effectRequest(e, b, 'a2000000-0000-4000-8000-000000000003');
@@ -208,7 +227,6 @@ parityTest('setPurgeEffectData replaces one Git effect data wholesale and leaves
   expect(after.find(r => r.id === control.id)?.data).toEqual({ slug: 'notes/exact21-purge-effect', commit_line: 'keep me' });
   return { replaced: true, controlUntouched: true };
 }));
-
 parityTest('lockApprovedFacts holds the batch and expireApprovedFacts expires exactly the named active facts', { methods: ['lockApprovedFacts', 'expireApprovedFacts'] }, async (e, b) => strict(b, 'expireApprovedFacts', async () => {
   const targetA = await e.insertFact(factOf('exact21 approved target a'), { source_id: 'default' });
   const targetB = await e.insertFact(factOf('exact21 approved target b'), { source_id: 'default' });
@@ -222,7 +240,6 @@ parityTest('lockApprovedFacts holds the batch and expireApprovedFacts expires ex
   expect(rows.find(r => r.id === control.id)?.expired_at).toBeNull();
   return { locked: true, expiredBoth: true, controlActive: true };
 }));
-
 parityTest('replaceVersionChangeReasons replaces only the versions still holding the reason they were named with', { methods: ['replaceVersionChangeReasons'] }, async (e, b) => strict(b, 'replaceVersionChangeReasons', async () => {
   await e.putPage('notes/exact21-change-reasons', { type: 'note', title: 'reasons', compiled_truth: 'body one', timeline: '' });
   const page = await e.readPageSnapshot('notes/exact21-change-reasons');
@@ -240,11 +257,6 @@ parityTest('replaceVersionChangeReasons replaces only the versions still holding
   expect(await e.replaceVersionChangeReasons('default', [{ id: Number(first), reason: '[purged]' }], 'exact21 witness')).toEqual([Number(first)]);
   return { replaced: true, staleReasonKept: false, controlRefused: true };
 }));
-
-
-
-
-
 parityTest('supersedeDuplicateFacts expires the named live same-claim copies as superseded by the kept row and leaves the kept row alone', { methods: ['supersedeDuplicateFacts', 'insertFact', 'listFactsByEntity'] }, async (e, b) => strict(b, 'supersedeDuplicateFacts', async () => {
   const kept = await e.insertFact(fact('duplicate kept claim', { entity_slug: 'people/exact21-dup-kept' }), { source_id: 'default' });
   const target = await e.insertFact(fact('DUPLICATE   KEPT CLAIM!', { entity_slug: 'people/exact21-dup-target' }), { source_id: 'default' }); // same fingerprint, different entity
@@ -261,7 +273,6 @@ parityTest('supersedeDuplicateFacts expires the named live same-claim copies as 
   expect(keptRows.find(r => Number(r.id) === kept.id)?.expired_at).toBeNull();
   return { targetSuperseded: true, keptLive: true };
 }));
-
 parityTest('linkStruckDuplicateFacts links already-expired unlinked copies to the kept row and leaves live and linked rows alone', { methods: ['linkStruckDuplicateFacts', 'insertFacts', 'insertFact', 'listFactsByEntity'] }, async (e, b) => strict(b, 'linkStruckDuplicateFacts', async () => {
   const kept = await e.insertFact(fact('struck kept claim', { entity_slug: 'people/exact21-struck-kept' }), { source_id: 'default' });
   const struck = await pageRows(e, [fact('struck target', { entity_slug: 'people/exact21-struck-target', expired_at: new Date('2026-01-01T00:00:00.000Z'), row_num: 2, source_markdown_slug: 'notes/exact21-struck' })]);
@@ -276,7 +287,6 @@ parityTest('linkStruckDuplicateFacts links already-expired unlinked copies to th
   expect(keptRows.find(r => Number(r.id) === kept.id)?.superseded_by).toBeNull();
   return { struckLinked: true, linkedStaysLinked: true };
 }));
-
 parityTest('restoreExtractorFact revives an expired unpositioned fact only at the exact previewed expiry text', { methods: ['restoreExtractorFact', 'insertFacts', 'detachFenceRowFacts', 'listFactsByEntity'] }, async (e, b) => strict(b, 'restoreExtractorFact', async () => {
   // insertFact leaves expired_at NULL (only the fence batch stores it), so seed each fact
   // positioned and expired, then detach it to the expired, unpositioned state the repair previews.
@@ -295,7 +305,6 @@ parityTest('restoreExtractorFact revives an expired unpositioned fact only at th
   expect(rows.find(r => Number(r.id) === control)?.expired_at).not.toBeNull();
   return { restoredLive: true, staleExpiryRefused: true, positionedFactKept: true };
 }));
-
 parityTest('moveFactClaimDates moves each still-previewed database-only claim to UTC midnight of its day and leaves edited rows alone', { methods: ['moveFactClaimDates', 'insertFact', 'listFactsByEntity'] }, async (e, b) => strict(b, 'moveFactClaimDates', async () => {
   const seed = await e.insertFact(fact('dated target claim', { entity_slug: 'people/exact21-dates', valid_from: new Date('2026-02-03T04:05:06.000Z') }), { source_id: 'default' });
   const moved = await e.moveFactClaimDates('default', [{ id: seed.id, valid_from: '2026-02-03T04:05:06.000Z', date: '2026-03-01' }]);
@@ -308,7 +317,6 @@ parityTest('moveFactClaimDates moves each still-previewed database-only claim to
   expect(new Date(validFrom!).toISOString()).toBe('2026-03-01T00:00:00.000Z');
   return { movedToUtcMidnight: true, editedRowKept: true };
 }));
-
 parityTest('detachFenceRowFacts clears the row number and fence page of the named row only', { methods: ['detachFenceRowFacts', 'insertFacts', 'scanUnfencedFactRows'] }, async (e, b) => strict(b, 'detachFenceRowFacts', async () => {
   const inserted = await pageRows(e, [fact('detach fence target', { row_num: 3 }), fact('detach fence control', { row_num: 4 })]);
   const [targetId, controlId] = inserted.ids;
@@ -322,7 +330,6 @@ parityTest('detachFenceRowFacts clears the row number and fence page of the name
   expect(unfenced).not.toContain(controlId!); // the control row keeps its fence position
   return { targetDetached: true, controlKept: true };
 }));
-
 parityTest('setTakeSupersededBy points a stored take at its successor, clears it again and leaves other rows alone', { methods: ['setTakeSupersededBy', 'putPage', 'addTakesBatch', 'listTakes'] }, async (e, b) => strict(b, 'setTakeSupersededBy', async () => {
   const page = await e.putPage('notes/exact21-take-pointers', { type: 'note', title: 'take pointers', compiled_truth: 'body', timeline: '' });
   await e.addTakesBatch([{ page_id: Number(page.id), row_num: 1, claim: 'first take', kind: 'fact', holder: 'exact21' },
@@ -337,4 +344,3 @@ parityTest('setTakeSupersededBy points a stored take at its successor, clears it
   await e.setTakeSupersededBy(999_999, 1, 2); // a missing page writes nothing and refuses nothing
   return { pointed: true, cleared: true, controlUntouched: true };
 }));
-
