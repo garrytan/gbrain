@@ -17,7 +17,7 @@ beforeAll(async () => {
 afterAll(async () => { await engine.disconnect(); });
 
 test('an empty selector cannot widen a typed edge read or removal', async () => {
-  const ctx = { engine, remote: false, sourceId: 'default', config: {}, transport: 'cli' } as OperationContext;
+  const ctx = { engine, remote: false, sourceId: 'default', config: {}, transport: 'cli' } as unknown as OperationContext;
   const run = (op: string, params: Record<string, unknown>) => operationsByName[op]!.handler(ctx, params);
   const read = () => run('get_links', { slug: from, link_type: 'mentions' }) as Promise<unknown[]>;
   expect((await read()).length).toBe(1);
