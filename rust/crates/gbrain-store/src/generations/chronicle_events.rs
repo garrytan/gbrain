@@ -361,10 +361,11 @@ impl Store {
             {
                 continue;
             }
-            if let Some(source_ids) = &spec.source_ids {
-                if !source_ids.is_empty() && !source_ids.contains(&page.source_id) {
-                    continue;
-                }
+            if let Some(source_ids) = &spec.source_ids
+                && !source_ids.is_empty()
+                && !source_ids.contains(&page.source_id)
+            {
+                continue;
             }
             // The SQL's `NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived = true)`.
             if crate::sources::read_source(&*read, &page.source_id)?.is_some_and(|source| source.archived) {
