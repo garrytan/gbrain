@@ -36,7 +36,7 @@
  * apply. One server host = one skills dir = one catalog for all callers.
  */
 
-import { existsSync, readFileSync, realpathSync, statSync } from 'fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
 import { basename, dirname, join, relative, resolve } from 'path';
 import { FAILSAFE_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml as load } from './data-frontmatter.ts';
@@ -607,31 +607,64 @@ export function loadConfinedHardeningDocs(
         'Replace symlinked or out-of-folder hardening_docs with a regular file inside the skill directory.',
       );
     }
-    let st;
-    try { st = statSync(realDoc); } catch {
-      throw new OperationError('catalog_unavailable', `Skill ${name} hardening_doc ${doc} could not be stat'd.`, 'Check file permissions on the host.');
-    }
-    if (!st.isFile()) {
+    const verifiedBundled = isRemote ? (bundled ? bundledSkillAsset(bundled, `${name}/${doc}`) : undefined) : undefined;
+    if (isRemote && verifiedBundled === undefined) {
+      // Reject unapproved remote asset names before any file I/O.
       throw new OperationError(
-        'catalog_unavailable',
-        `Skill ${name} hardening_doc ${doc} is not a regular file; refusing to serve.`,
-        'Ensure every declared hardening_doc is a regular markdown file inside the skill directory.',
+        'forbidden',
+        `Skill ${name} requires hardening_doc ${doc}, which is not an approved public bundled asset under the legacy SKILL.md-only publication grant.`,
+        'Publish the skill and its hardening_docs explicitly through shared-skills (schema_version 2) or read the skill locally.',
       );
     }
-    const docContent = readFileSync(realDoc, 'utf-8');
-    if (isRemote) {
-      // Legacy mcp.publish_skills grants SKILL.md only: over remote MCP, only
-      // verified public bundled companion docs matching our embedded catalog
-      // are eligible for inline delivery; custom host files must be published
-      // explicitly via shared-skills v2 instead of broadening a SKILL.md grant.
-      const verifiedBundled = bundled ? bundledSkillAsset(bundled, `${name}/${doc}`) : undefined;
-      if (verifiedBundled === undefined || verifiedBundled !== docContent) {
+    const headerBytes = Buffer.byteLength(formatHardeningDocSection(doc, ''), 'utf8');
+    const maxDocBytes = budget - headerBytes;
+    const fd = openSync(realDoc, 'r');
+    let docContent: string;
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile()) {
         throw new OperationError(
-          'forbidden',
-          `Skill ${name} requires hardening_doc ${doc}, which is not an approved public bundled asset under the legacy SKILL.md-only publication grant.`,
-          'Publish the skill and its hardening_docs explicitly through shared-skills (schema_version 2) or read the skill locally.',
+          'catalog_unavailable',
+          `Skill ${name} hardening_doc ${doc} is not a regular file; refusing to serve.`,
+          'Ensure every declared hardening_doc is a regular markdown file inside the skill directory.',
         );
       }
+      if (maxDocBytes < 0 || st.size > maxDocBytes) {
+        throw new OperationError(
+          'payload_too_large',
+          `Skill ${name} with required hardening_docs exceeds the ${capBytes}-byte cap.`,
+          'Raise GBRAIN_MAX_SKILL_MD_BYTES if this is a legitimately large skill.',
+        );
+      }
+      // Bounded read (maxDocBytes + 1) prevents unbounded RAM allocation even if file grows concurrently.
+      const limit = maxDocBytes + 1;
+      const chunks: Buffer[] = [];
+      let totalRead = 0;
+      const chunkSize = Math.min(65536, limit);
+      while (totalRead < limit) {
+        const buf = Buffer.allocUnsafe(Math.min(chunkSize, limit - totalRead));
+        const n = readSync(fd, buf, 0, buf.length, null);
+        if (n <= 0) break;
+        chunks.push(buf.subarray(0, n));
+        totalRead += n;
+      }
+      if (totalRead > maxDocBytes) {
+        throw new OperationError(
+          'payload_too_large',
+          `Skill ${name} with required hardening_docs exceeds the ${capBytes}-byte cap.`,
+          'Raise GBRAIN_MAX_SKILL_MD_BYTES if this is a legitimately large skill.',
+        );
+      }
+      docContent = Buffer.concat(chunks, totalRead).toString('utf8');
+    } finally {
+      closeSync(fd);
+    }
+    if (isRemote && verifiedBundled !== docContent) {
+      throw new OperationError(
+        'forbidden',
+        `Skill ${name} hardening_doc ${doc} on disk differs from the verified public bundled copy under the legacy SKILL.md-only publication grant.`,
+        'Sync installed skills with the running binary (e.g. gbrain setup) or publish explicitly through shared-skills (schema_version 2).',
+      );
     }
     const rendered = formatHardeningDocSection(doc, docContent);
     const total = Buffer.byteLength(rendered, 'utf8');

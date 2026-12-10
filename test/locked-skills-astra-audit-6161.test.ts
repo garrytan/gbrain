@@ -830,6 +830,25 @@ exit 0
     expect(out.prunedLater.replay_pruned).toBe(1);
     expect(out.afterLater).toBe(0);
   });
+
+  test('Pass-3 fix: migrateLegacyLedgers propagates staging disk write errors and keeps legacy .jsonl active', () => {
+    const h = setupWebhookRunner(`#!/usr/bin/env bash
+exit 0
+`);
+    const legacyPath = writeFile(h.state, 'ledger/social.jsonl', JSON.stringify({ eventId: 'ev_disk_fail', slug: 'media/mentions/x', status: 'complete' }) + '\n');
+    expect(existsSync(legacyPath)).toBe(true);
+    // Block staging by making ledger/ read-only (0o500) so mkdirSync(.migrating-*) fails with EACCES
+    chmodSync(join(h.state, 'ledger'), 0o500);
+    try {
+      const res = runNode(h.runnerPath, 'await import(process.env.RUNNER_URL); console.log("SHOULD_NOT_REACH");', h.env);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout).not.toContain('SHOULD_NOT_REACH');
+      expect(existsSync(legacyPath)).toBe(true);
+      expect(existsSync(`${legacyPath}.migrated`)).toBe(false);
+    } finally {
+      chmodSync(join(h.state, 'ledger'), 0o700);
+    }
+  });
 });
 
 describe('Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation (preserving <4 KB lock)', () => {
@@ -894,11 +913,28 @@ describe('Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation 
     expect(() => getSkillDetail(localCtx, symRoot, 'sym-skill')).toThrow(/resolves outside the skill folder/i);
     expect(() => getSkillDetail(remoteCtx, symRoot, 'sym-skill')).toThrow(/resolves outside the skill folder/i);
 
-    // Budget cap enforcement: over-budget skill + required hardening_docs MUST fail closed with payload_too_large
+    // Budget cap enforcement: over-budget skill + required hardening_docs MUST fail closed with payload_too_large BEFORE unbounded read
     const capRoot = makeTmp('gbrain-6161-hdocs-cap-');
     writeFile(capRoot, 'cap-skill/SKILL.md', '---\nname: cap-skill\ndescription: test\nhardening_docs:\n  - hardening.md\n---\n# Cap\n');
     writeFile(capRoot, 'cap-skill/hardening.md', 'X'.repeat(2000) + '\n');
     expect(() => getSkillDetail(localCtx, capRoot, 'cap-skill', { maxBytes: 512 })).toThrow(/exceeds the 512-byte cap/);
+
+    // Pass-3 fix: remote bundled skill whose on-disk hardening.md drifted returns forbidden with actionable sync hint,
+    // and an unreadable custom host companion is rejected BEFORE any file read on remote
+    const driftRoot = makeTmp('gbrain-6161-hdocs-drift-');
+    writeFile(driftRoot, 'webhook-transforms/SKILL.md', readFileSync(join(ROOT, 'skills/webhook-transforms/SKILL.md'), 'utf8'));
+    writeFile(driftRoot, 'webhook-transforms/hardening.md', readFileSync(join(ROOT, 'skills/webhook-transforms/hardening.md'), 'utf8') + '\n# drifted\n');
+    writeFile(driftRoot, 'webhook-transforms/RUNNER.md', readFileSync(join(ROOT, 'skills/webhook-transforms/RUNNER.md'), 'utf8'));
+    expect(() => getSkillDetail(remoteCtx, driftRoot, 'webhook-transforms')).toThrow(/differs from the verified public bundled copy/i);
+    const noReadRoot = makeTmp('gbrain-6161-hdocs-noread-');
+    writeFile(noReadRoot, 'custom-noread/SKILL.md', '---\nname: custom-noread\ndescription: test\nhardening_docs:\n  - hardening.md\n---\n# Custom\n');
+    const unreadable = writeFile(noReadRoot, 'custom-noread/hardening.md', 'SECRET\n');
+    chmodSync(unreadable, 0o000);
+    try {
+      expect(() => getSkillDetail(remoteCtx, noReadRoot, 'custom-noread')).toThrow(/not an approved public bundled asset/i);
+    } finally {
+      chmodSync(unreadable, 0o600);
+    }
 
     // CLI gbrain bundled-skill webhook-transforms surfaces authoritative hardening override
     const home = makeTmp('gbrain-6161-bundled-');

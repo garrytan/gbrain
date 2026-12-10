@@ -156,43 +156,51 @@ export function migrateLegacyLedgers() {
     fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
     const persistLine = (line) => {
       if (!line.trim()) return;
+      let rec;
       try {
-        const rec = JSON.parse(line);
-        if (rec?.eventId) {
-          const dst = path.join(stageDir, `${eventKey(source, rec.eventId)}.json`);
-          writeFileAtomic(dst, JSON.stringify(rec) + "\n");
-        }
-      } catch {}
+        rec = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (rec?.eventId) {
+        const dst = path.join(stageDir, `${eventKey(source, rec.eventId)}.json`);
+        writeFileAtomic(dst, JSON.stringify(rec) + "\n");
+      }
     };
-    const fd = fs.openSync(legacy, "r");
     try {
-      const buf = Buffer.allocUnsafe(65536);
-      const decoder = new StringDecoder("utf8");
-      let leftover = "";
-      while (true) {
-        const n = fs.readSync(fd, buf, 0, buf.length, null);
-        if (n <= 0) break;
-        const text = leftover + decoder.write(buf.subarray(0, n));
-        const parts = text.split("\n");
-        leftover = parts.pop() ?? "";
-        for (const line of parts) persistLine(line);
+      const fd = fs.openSync(legacy, "r");
+      try {
+        const buf = Buffer.allocUnsafe(65536);
+        const decoder = new StringDecoder("utf8");
+        let leftover = "";
+        while (true) {
+          const n = fs.readSync(fd, buf, 0, buf.length, null);
+          if (n <= 0) break;
+          const text = leftover + decoder.write(buf.subarray(0, n));
+          const parts = text.split("\n");
+          leftover = parts.pop() ?? "";
+          for (const line of parts) persistLine(line);
+        }
+        const tail = leftover + decoder.end();
+        if (tail) persistLine(tail);
+      } finally {
+        fs.closeSync(fd);
       }
-      const tail = leftover + decoder.end();
-      if (tail) persistLine(tail);
-    } finally {
-      fs.closeSync(fd);
-    }
-    for (const file of fs.readdirSync(stageDir)) {
-      const src = path.join(stageDir, file);
-      const dst = path.join(dir, file);
-      if (!fs.existsSync(dst)) {
-        fs.renameSync(src, dst);
-      } else {
-        try { fs.unlinkSync(src); } catch {}
+      for (const file of fs.readdirSync(stageDir)) {
+        const src = path.join(stageDir, file);
+        const dst = path.join(dir, file);
+        if (!fs.existsSync(dst)) {
+          fs.renameSync(src, dst);
+        } else {
+          try { fs.unlinkSync(src); } catch {}
+        }
       }
+      try { fs.rmdirSync(stageDir); } catch {}
+      fs.renameSync(legacy, `${legacy}.migrated`);
+    } catch (err) {
+      try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+      throw err;
     }
-    try { fs.rmdirSync(stageDir); } catch {}
-    fs.renameSync(legacy, `${legacy}.migrated`);
     migratedSources += 1;
   }
   return migratedSources;
