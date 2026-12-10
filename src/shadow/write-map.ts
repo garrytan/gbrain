@@ -305,8 +305,13 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'rehomeEntityFacts', 'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes',
   'deriveAccessReaders', 'rewriteTimelineRow',
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
+<<<<<<< HEAD
   'expireFactsOfGonePages', 'lockSourceShared', 'lockAgentWritebackSetting',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
+=======
+  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
+  'detachFenceRowFacts', 'setTakeSupersededBy',
+>>>>>>> vorflux/part7a-c
   // Part 6 writes retain fail-closed invalidation until a complete relation plan exists.
   'advanceSourceCommit',
   'backfillSearchVectors',

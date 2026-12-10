@@ -680,12 +680,18 @@ export const DOMAIN_OF: Record<string, string> = {
   'rewriteTimelineRow': OOS.own33CallerRawSql,
   'settleFactsReconcile': OOS.exact21CallerRawSql, 'lockReconcileRevision': OOS.exact21CallerRawSql,
   'selectFactsReconcileDrain': OOS.exact21CallerRawSql,
+<<<<<<< HEAD
   'expireFactsOfGonePages': OOS.exact21CallerRawSql, 'heldEntityPageDeleted': OOS.exact21CallerRawSql,
   'heldTargetPageLive': OOS.exact21CallerRawSql, 'heldMoveDue': OOS.exact21CallerRawSql,
   'lockSourceShared': OOS.exact21CallerRawSql, 'lockAgentWritebackSetting': OOS.exact21CallerRawSql,
   'linkSupersededFact': OOS.exact21CallerRawSql, 'expireFactsByWithdrawal': OOS.exact21CallerRawSql,
   'setPurgeEffectData': OOS.exact21CallerRawSql, 'lockApprovedFacts': OOS.exact21CallerRawSql,
   'expireApprovedFacts': OOS.exact21CallerRawSql, 'replaceVersionChangeReasons': OOS.exact21CallerRawSql,
+=======
+  'supersedeDuplicateFacts': OOS.exact21CallerRawSql, 'linkStruckDuplicateFacts': OOS.exact21CallerRawSql,
+  'restoreExtractorFact': OOS.exact21CallerRawSql, 'moveFactClaimDates': OOS.exact21CallerRawSql,
+  'detachFenceRowFacts': OOS.exact21CallerRawSql,
+>>>>>>> vorflux/part7a-c
   'part7FactsSql': OOS.helper, 'factsPurgeRaw': OOS.helper,
 
   "writeManualLinkTransitions": "out-of-scope:links (member=writeManualLinkTransitions; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",
@@ -730,6 +736,7 @@ export const DOMAIN_OF: Record<string, string> = {
   "readSoleSourceId": "out-of-scope:sources (member=readSoleSourceId; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part6-sources-proof.test.ts:220)",
   "readSourceChunkerVersion": "out-of-scope:sources (member=readSourceChunkerVersion; SQL=src/core/engine-sql/sources.ts; parity=test/engine-parity/part6-chunks-proof.test.ts:8)",
   "readTakeRowTrust": "out-of-scope:takes (member=readTakeRowTrust; SQL=src/core/engine-sql/takes-reads.ts; parity=test/engine-parity/part6-takes-proof.test.ts:51)",
+  "setTakeSupersededBy": "out-of-scope:takes (member=setTakeSupersededBy; SQL=src/core/engine-sql/takes-reads.ts; parity=test/engine-parity/part7-exact21.test.ts; exact master SQL/binds pinned by test/part7-exact21-master-sql-pin.test.ts)",
   "readVolunteerUsage": "out-of-scope:telemetry (member=readVolunteerUsage; SQL=src/core/engine-sql/volunteer-events.ts; parity=test/engine-parity/part6-telemetry-proof.test.ts:26)",
   "removeManualLinkTransitions": "out-of-scope:links (member=removeManualLinkTransitions; SQL=src/core/engine-sql/link-temporal.ts; parity=test/engine-parity/part6-links-proof.test.ts:48)",
   "replaceSearchVectorTriggerFunction": "out-of-scope:keyword_search (member=replaceSearchVectorTriggerFunction; SQL=src/core/engine-sql/search-vector.ts; parity=test/engine-parity/part6-keyword-proof.test.ts:9)",

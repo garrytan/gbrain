@@ -660,6 +660,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   settleFactsReconcile: 'operator inspection required',
   lockReconcileRevision: 'nothing: the FOR SHARE lock is released when the call ends, so running it again repeats no write',
   selectFactsReconcileDrain: 'operator inspection required',
+<<<<<<< HEAD
   expireFactsOfGonePages: 'operator inspection required',
   lockSourceShared: 'nothing: the shared row lock is released when the call ends, so running it again repeats no write',
   lockAgentWritebackSetting: 'nothing: the advisory lock is released when the transaction ends, so running it again repeats no write',
@@ -669,6 +670,14 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   lockApprovedFacts: 'nothing: the lock writes nothing (the store serializes its writers), so running it again repeats no write',
   expireApprovedFacts: 'operator inspection required',
   replaceVersionChangeReasons: 'operator inspection required',
+=======
+  supersedeDuplicateFacts: 'operator inspection required',
+  linkStruckDuplicateFacts: 'operator inspection required',
+  restoreExtractorFact: 'operator inspection required',
+  moveFactClaimDates: 'operator inspection required',
+  detachFenceRowFacts: 'operator inspection required',
+  setTakeSupersededBy: 'operator inspection required',
+>>>>>>> vorflux/part7a-c
 };
 
 /**
@@ -687,8 +696,13 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence', 'clearFenceHoldRows',
   'moveKeptFactRows', 'setRowTrustTier',
   'settleFactsReconcile', 'selectFactsReconcileDrain',
+<<<<<<< HEAD
   'expireFactsOfGonePages',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'expireApprovedFacts', 'replaceVersionChangeReasons',
+=======
+  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
+  'detachFenceRowFacts', 'setTakeSupersededBy',
+>>>>>>> vorflux/part7a-c
 ]);
 
 /**

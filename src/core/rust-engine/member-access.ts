@@ -480,8 +480,13 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'setFactSupersededBy', 'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence',
   'clearFenceHoldRows', 'moveKeptFactRows', 'setRowTrustTier',
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
+<<<<<<< HEAD
   'expireFactsOfGonePages', 'lockSourceShared', 'lockAgentWritebackSetting',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
+=======
+  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
+  'detachFenceRowFacts', 'setTakeSupersededBy',
+>>>>>>> vorflux/part7a-c
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

@@ -218,7 +218,7 @@ const revisionConflict = (page: TakePage) => opError('revision_conflict', 'The p
 
 async function writeReprojection(tx: BrainEngine, plan: PagePlan): Promise<void> {
   for (const row of plan.reproject) {
-    await tx.executeRaw('UPDATE takes SET superseded_by = $3 WHERE page_id = $1 AND row_num = $2', [plan.page.id, row.row_num, row.to]);
+    await tx.setTakeSupersededBy(plan.page.id, row.row_num, row.to);
   }
 }
 

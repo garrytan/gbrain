@@ -45,6 +45,7 @@ readPageReferenceDate: 'links',
 readSoleSourceId: 'sources',
 readSourceChunkerVersion: 'sources',
 readTakeRowTrust: 'takes',
+setTakeSupersededBy: 'takes', // Exact-21 (7.5): the take supersession repair's stored-pointer write.
 readVolunteerUsage: 'telemetry',
 removeManualLinkTransitions: 'links',
 replaceSearchVectorTriggerFunction: 'keyword_search',

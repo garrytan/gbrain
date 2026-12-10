@@ -32,6 +32,7 @@ export const FACTS_MEMBERS = {
   settleFactsReconcile: 'implemented',
   lockReconcileRevision: 'implemented',
   selectFactsReconcileDrain: 'implemented',
+<<<<<<< HEAD
   // Exact-21 (7.1b): the purge expire, held-move reads and lock members.
   expireFactsOfGonePages: 'implemented',
   heldEntityPageDeleted: 'implemented',
@@ -47,6 +48,14 @@ export const FACTS_MEMBERS = {
   lockApprovedFacts: 'implemented',
   expireApprovedFacts: 'implemented',
   replaceVersionChangeReasons: 'implemented',
+=======
+  // Exact-21 (7.4): the repair members the gbrain repair applies close.
+  supersedeDuplicateFacts: 'implemented',
+  linkStruckDuplicateFacts: 'implemented',
+  restoreExtractorFact: 'implemented',
+  moveFactClaimDates: 'implemented',
+  detachFenceRowFacts: 'implemented',
+>>>>>>> vorflux/part7a-c
 
   deletePurgedPageHolds: 'facts',
   deleteOriginHoldRows: 'persistence_journal',

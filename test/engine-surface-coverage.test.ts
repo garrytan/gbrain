@@ -222,9 +222,14 @@ const INTERFACE_METHODS: readonly string[] = [
   // Their exact master SQL/binds are pinned by part7-exact21-master-sql-pin; parity
   // coverage is in part7-exact21 (per cut) plus the caller byte capture tests.
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
+<<<<<<< HEAD
   'expireFactsOfGonePages', 'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
   'lockSourceShared', 'lockAgentWritebackSetting',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
+=======
+  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
+  'detachFenceRowFacts', 'setTakeSupersededBy',
+>>>>>>> vorflux/part7a-c
 ];
 
 /**

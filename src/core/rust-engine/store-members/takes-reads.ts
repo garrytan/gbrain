@@ -61,3 +61,9 @@ export const readTakeRowTrust: StoreMember<[pageId: number, rowNum: number], { i
   (brain, pageId, rowNum) => storeCall({ member: 'readTakeRowTrust' }, () => brain.readTakeRowTrust(pageId, rowNum));
 export const countZeroWeightWithTakes: StoreMember<[], { zero_weight_with_takes: number; nonzero_weight: number }> = (brain) =>
   storeCall({ member: 'countZeroWeightWithTakes' }, () => brain.countZeroWeightWithTakes());
+
+/** Exact-21 7.5: the take supersession repair's stored-pointer write (positional napi args, no arg object). */
+export const setTakeSupersededBy: StoreMember<[pageId: number, rowNum: number, supersededBy: number | null], void> = async (brain, pageId, rowNum, supersededBy) => {
+  ints('setTakeSupersededBy', [pageId, rowNum, ...(supersededBy === null ? [] : [supersededBy])]);
+  await storeCall({ member: 'setTakeSupersededBy' }, () => brain.setTakeSupersededBy(pageId, rowNum, supersededBy));
+};
