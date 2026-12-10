@@ -26,7 +26,7 @@
 use super::loops::loop_fact_ids;
 use super::page_purges::source_purges;
 use super::privacy::stamped_rules;
-use super::{FactRecord, fact_fingerprint, ids_under, refs_prefix, source_rows};
+use super::{FactRecord, ids_under, refs_prefix, source_rows};
 use crate::Store;
 use crate::access_rules::pending_covers;
 use crate::error::Result;
@@ -34,7 +34,8 @@ use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::{PageRecord, read_page};
 use crate::timeline_queries::jsonb_field_text;
-use crate::trust::withdrawals::withdrawn_claim;
+use crate::trust::fingerprint::WithdrawalMatcher;
+use crate::trust::withdrawals::withdrawn_claim_with_matcher;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -219,15 +220,17 @@ fn check_scope(op: &str, source_ids: &[String], lanes: &[String]) -> Result<()> 
 /// A source's rows with their fingerprints, read once per source.
 struct SourceIndex<'a> {
     read: &'a dyn crate::kv::KvRead,
+    matcher: WithdrawalMatcher,
     sources: HashMap<String, Vec<(FactRecord, String)>>,
 }
 
 impl<'a> SourceIndex<'a> {
-    fn new(read: &'a dyn crate::kv::KvRead) -> Self {
-        Self {
+    fn new(read: &'a dyn crate::kv::KvRead) -> Result<Self> {
+        Ok(Self {
             read,
+            matcher: WithdrawalMatcher::load(read)?,
             sources: HashMap::new(),
-        }
+        })
     }
 
     fn rows(&mut self, source_id: &str) -> Result<&Vec<(FactRecord, String)>> {
@@ -235,7 +238,7 @@ impl<'a> SourceIndex<'a> {
             let rows = source_rows(self.read, source_id)?
                 .into_iter()
                 .map(|row| {
-                    let fingerprint = fact_fingerprint(&row.fact);
+                    let fingerprint = self.matcher.current(&row.fact);
                     (row, fingerprint)
                 })
                 .collect();
@@ -283,7 +286,7 @@ impl Store {
     pub fn list_session_fact_twins(&self, args: &TwinArgs) -> Result<Vec<Value>> {
         check_scope("listSessionFactTwins", &[], &args.lanes)?;
         let read = self.read()?;
-        let mut index = SourceIndex::new(&*read);
+        let mut index = SourceIndex::new(&*read)?;
         let ids: BTreeSet<u64> = args
             .ids
             .iter()
@@ -294,7 +297,7 @@ impl Store {
             let Some(row) = super::read_fact(&*read, id)? else {
                 continue;
             };
-            let fingerprint = fact_fingerprint(&row.fact);
+            let fingerprint = index.matcher.current(&row.fact);
             let mut owner_twin = false;
             let mut sessions = BTreeSet::new();
             for (a, a_fingerprint) in index.rows(&row.source_id)? {
@@ -337,10 +340,10 @@ impl Store {
             &args.lanes,
         )?;
         let read = self.read()?;
-        let mut index = SourceIndex::new(&*read);
+        let mut index = SourceIndex::new(&*read)?;
         let mut out = Vec::new();
         for r in lane_rows(&*read, args)? {
-            let fingerprint = fact_fingerprint(&r.fact);
+            let fingerprint = index.matcher.current(&r.fact);
             let legit_twin = index.rows(&r.source_id)?.iter().any(|(a, a_fingerprint)| {
                 a.id != r.id
                     && a.expired_at_us.is_none()
@@ -457,6 +460,7 @@ impl Store {
             return Ok(0);
         }
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let held = loop_fact_ids(&*read, op)?;
         let sources: BTreeSet<&str> = a.source_ids.iter().map(String::as_str).collect();
         let mut n = 0u64;
@@ -507,8 +511,9 @@ impl Store {
                 if !on_label_page
                     || held.contains(&f.id)
                     || !ids_under(&*read, &refs_prefix(f.id))?.is_empty()
-                    || withdrawn_claim(
+                    || withdrawn_claim_with_matcher(
                         &*read,
+                        &matcher,
                         source,
                         &f.visibility,
                         &f.fact,
@@ -542,6 +547,7 @@ impl Store {
             return Ok(out);
         }
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let held = loop_fact_ids(&*read, op)?;
         let sources: BTreeSet<&str> = a.source_ids.iter().map(String::as_str).collect();
         for source in sources {
@@ -578,8 +584,9 @@ impl Store {
                     || f.superseded_by.is_some()
                     || held.contains(&f.id)
                     || !ids_under(&*read, &refs_prefix(f.id))?.is_empty()
-                    || withdrawn_claim(
+                    || withdrawn_claim_with_matcher(
                         &*read,
+                        &matcher,
                         source,
                         &f.visibility,
                         &f.fact,
@@ -607,6 +614,7 @@ impl Store {
             no_nul(op, &[("sourceIds", source)])?;
         }
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let held = loop_fact_ids(&*read, op)?;
         let sources: BTreeSet<&str> = a.source_ids.iter().map(String::as_str).collect();
         let mut out = Vec::new();
@@ -653,8 +661,8 @@ impl Store {
                     "id": f.id, "source_id": f.source_id, "slug": head, "fact": f.fact,
                     "context": f.context, "entity_slug": f.entity_slug,
                     "visibility": f.visibility, "source": f.source,
-                    "withdrawn": withdrawn_claim(
-                        &*read, source, &f.visibility, &f.fact, f.entity_slug.as_deref(),
+                    "withdrawn": withdrawn_claim_with_matcher(
+                        &*read, &matcher, source, &f.visibility, &f.fact, f.entity_slug.as_deref(),
                     )?,
                     "superseded": f.superseded_by.is_some(),
                     "referenced": !ids_under(&*read, &refs_prefix(f.id))?.is_empty(),

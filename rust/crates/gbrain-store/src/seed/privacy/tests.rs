@@ -20,7 +20,30 @@ fn row(pairs: &[(&str, &str)]) -> SeedRow {
         .collect()
 }
 
+fn ensure_native_context(s: &Store) {
+    if crate::get_json::<super::super::SeedManifest>(
+        &*s.read().unwrap(),
+        &crate::keys::meta(super::super::MANIFEST),
+    )
+    .unwrap()
+    .is_none()
+    {
+        s.configure_seed_fingerprint_context(SEED, "native-v1")
+            .unwrap();
+    }
+}
+
 fn import(s: &Store, relation: &str, rows: Vec<SeedRow>) -> ImportResult {
+    if crate::get_json::<super::super::SeedManifest>(
+        &*s.read().unwrap(),
+        &crate::keys::meta(super::super::MANIFEST),
+    )
+    .unwrap()
+    .is_none()
+    {
+        s.configure_seed_fingerprint_context(SEED, "native-v1")
+            .unwrap();
+    }
     s.import_relation(SEED, relation, rows).unwrap()
 }
 
@@ -123,6 +146,7 @@ fn a_global_mark_without_the_primary_flag_does_not_hold() {
 #[test]
 fn a_global_mark_with_the_primary_flag_still_holds_after_removal() {
     let s = crate::test_support::store();
+    ensure_native_context(&s);
     assert!(s.seed_owner_only_held(SEED).unwrap());
     import(&s, "owner_only_marks", vec![mark("*", "unguarded")]);
     assert_eq!(flags(&s), (true, true, false));
@@ -199,6 +223,7 @@ fn a_mark_of_another_table_is_dropped_and_only_the_primary_flag_holds() {
     assert_eq!((r.imported, r.dropped), (0, 1));
     assert_eq!(r.losses["owner_only_mark_not_a_page"], 1);
     assert_eq!(flags(&s), (false, false, false));
+    ensure_native_context(&s);
     assert!(s.seed_owner_only_held(SEED).unwrap());
     assert_eq!(flags(&s), (true, false, false));
 }
@@ -212,6 +237,7 @@ fn an_owner_only_source_made_open_in_the_seed_is_held_only_by_the_primary_flag()
     assert_eq!(flags(&s), (false, false, false));
 
     let s = crate::test_support::store();
+    ensure_native_context(&s);
     assert!(s.seed_owner_only_held(SEED).unwrap());
     import(&s, "sources", vec![source_row(true)]);
     import(&s, "sources", vec![source_row(false)]);
@@ -222,6 +248,7 @@ fn an_owner_only_source_made_open_in_the_seed_is_held_only_by_the_primary_flag()
 fn the_seed_carry_holds_a_fresh_store_and_a_second_seed_is_refused() {
     let s = crate::test_support::store();
     assert!(!flags(&s).0);
+    ensure_native_context(&s);
     assert!(s.seed_owner_only_held(SEED).unwrap());
     assert_eq!(flags(&s), (true, false, false));
     // Writing it again changes nothing; a store of another seed refuses.
@@ -328,6 +355,7 @@ fn slug_rename_history_keeps_every_old_to_new_pair() {
 #[test]
 fn a_rename_of_a_missing_source_is_refused() {
     let s = crate::test_support::store();
+    ensure_native_context(&s);
     let err = s
         .import_relation(
             SEED,
@@ -403,11 +431,11 @@ fn fact_withdrawals_keep_the_primary_hash_and_time() {
         .unwrap()
     );
     assert!(
-        s.has_covering_fact_withdrawal("default", "world", "legacy-hash", "x", "people/alice")
+        s.has_covering_fact_withdrawal("default", "world", "legacy-hash", "", "people/alice")
             .unwrap()
     );
     assert!(
-        !s.has_covering_fact_withdrawal("default", "world", "legacy-hash", "x", "people/bob")
+        !s.has_covering_fact_withdrawal("default", "world", "legacy-hash", "", "people/bob")
             .unwrap()
     );
     let again = import(&s, "fact_withdrawals", rows());
@@ -417,6 +445,7 @@ fn fact_withdrawals_keep_the_primary_hash_and_time() {
 #[test]
 fn a_withdrawal_needs_a_source_and_a_visibility() {
     let s = crate::test_support::store();
+    ensure_native_context(&s);
     let base = [
         ("source_id", "default"),
         ("visibility", "private"),
@@ -447,6 +476,8 @@ fn a_withdrawal_needs_a_source_and_a_visibility() {
 fn assert_seeded_withdrawal_covers(claim: &str, primary_hash: &str) {
     const AT: &str = "2026-03-04 05:06:07.123456+00";
     let s = crate::test_support::store();
+    s.configure_seed_fingerprint_context(SEED, "en-us-v1")
+        .unwrap();
     let r = import(
         &s,
         "fact_withdrawals",
@@ -702,6 +733,7 @@ fn policy(form: &str) -> Value {
 fn rows_store(primary_held: bool) -> Rows {
     let s = crate::test_support::store();
     if primary_held {
+        ensure_native_context(&s);
         assert!(s.seed_owner_only_held(SEED).unwrap());
     } else {
         import(&s, "owner_only_marks", vec![]);
@@ -1377,4 +1409,325 @@ fn a_seeded_store_says_shared_only_from_a_holder_it_holds() {
         ])],
     );
     assert_eq!(nul.unwrap_err().code, INVALID_ARGUMENT);
+}
+
+// Independent primary digests: sha256 of en_US current U+0085 and ASCII current, respectively.
+const LOCALE_U85: &str = "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec";
+const LOCALE_ASCII: &str = "1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1";
+const LOCALE_AT: &str = "2026-03-04 05:06:07+00";
+
+fn locale_ledger(s: &Store, hash: &str, subject: &str) {
+    s.configure_seed_fingerprint_context(SEED, "en-us-v1")
+        .unwrap();
+    import(
+        s,
+        "fact_withdrawals",
+        vec![row(&[
+            ("source_id", "default"),
+            ("visibility", "private"),
+            ("subject", subject),
+            ("fact_hash", hash),
+            ("withdrawn_at", LOCALE_AT),
+        ])],
+    );
+}
+
+fn locale_insert(s: &Store, claim: &str) -> u64 {
+    let args = serde_json::from_value(json!({
+        "input": {"fact":claim,"visibility":"private","source":"chat"},
+        "sourceId":"default"
+    }))
+    .unwrap();
+    s.insert_fact(&args).unwrap()["id"].as_u64().unwrap()
+}
+
+#[test]
+fn locale_regression_native_ogham_does_not_expire_a_distinct_claim() {
+    let s = crate::test_support::store();
+    s.insert_fact_withdrawal("default", "private", "Alpha Beta", "*", None)
+        .unwrap();
+    let id = locale_insert(&s, "Alpha\u{1680}Beta");
+    assert!(
+        crate::facts::read_fact(&*s.read().unwrap(), id)
+            .unwrap()
+            .unwrap()
+            .expired_at_us
+            .is_none()
+    );
+    assert!(
+        !crate::trust::withdrawals::withdrawn_claim(
+            &*s.read().unwrap(),
+            "default",
+            "private",
+            "Alpha\u{1680}Beta",
+            None
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn locale_regression_native_circled_case_does_not_expire_a_distinct_claim() {
+    let s = crate::test_support::store();
+    s.insert_fact_withdrawal("default", "private", "ⓐ", "*", None)
+        .unwrap();
+    let id = locale_insert(&s, "Ⓐ");
+    assert!(
+        crate::facts::read_fact(&*s.read().unwrap(), id)
+            .unwrap()
+            .unwrap()
+            .expired_at_us
+            .is_none()
+    );
+}
+
+#[test]
+fn locale_regression_seeded_is_withdrawn_agrees_with_insert() {
+    let s = crate::test_support::store();
+    locale_ledger(&s, LOCALE_U85, "*");
+    assert!(
+        s.is_fact_withdrawn("default", Some("private"), "Alpha\u{85}Beta.", None, None)
+            .unwrap()
+    );
+    let id = locale_insert(&s, "Alpha\u{85}Beta.");
+    assert!(
+        crate::facts::read_fact(&*s.read().unwrap(), id)
+            .unwrap()
+            .unwrap()
+            .expired_at_us
+            .is_some()
+    );
+}
+
+#[test]
+fn locale_regression_seeded_member_page_guard_refuses_the_claim() {
+    let s = crate::test_support::store();
+    locale_ledger(&s, LOCALE_U85, "memory/members/member-example");
+    let args = serde_json::from_value(json!({
+        "sourceId":"default", "visibility":"private", "fact":"Alpha\u{85}Beta.",
+        "page":"memory/members/member-example", "policy":{"honorAliases":true,"entityPrivacy":true}
+    }))
+    .unwrap();
+    assert!(s.read_member_page_withdrawal(&args).unwrap().is_some());
+}
+
+#[test]
+fn locale_regression_seeded_cross_fold_claim_stays_active() {
+    let s = crate::test_support::store();
+    locale_ledger(&s, LOCALE_ASCII, "*");
+    let id = locale_insert(&s, "Alpha\u{85}Beta.");
+    assert!(
+        crate::facts::read_fact(&*s.read().unwrap(), id)
+            .unwrap()
+            .unwrap()
+            .expired_at_us
+            .is_none()
+    );
+    assert!(
+        !s.is_fact_withdrawn("default", Some("private"), "Alpha\u{85}Beta.", None, None)
+            .unwrap()
+    );
+}
+
+#[test]
+fn locale_regression_seeded_covering_includes_current_when_supplied_hash_differs() {
+    let s = crate::test_support::store();
+    locale_ledger(&s, LOCALE_U85, "people/subject-example");
+    assert!(
+        s.has_covering_fact_withdrawal(
+            "default",
+            "private",
+            "different-hash",
+            "Alpha\u{85}Beta.",
+            "people/subject-example"
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn locale_regression_seeded_dates_include_subject_scoped_en_us() {
+    let s = crate::test_support::store();
+    locale_ledger(&s, LOCALE_U85, "people/subject-example");
+    let claims = [WithdrawalClaim {
+        row_num: 1,
+        claim: "Alpha\u{85}Beta.".into(),
+        visibility: "private".into(),
+    }];
+    assert_eq!(
+        s.list_fact_withdrawal_dates("default", &claims, Some("people/subject-example"))
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn locale_regression_seeded_anchor_checks_en_us() {
+    let s = crate::test_support::store();
+    locale_ledger(&s, LOCALE_U85, "*");
+    let id = locale_insert(&s, "Alpha\u{85}Beta.");
+    let q = serde_json::from_value(json!({"factId":id,"sourceId":"default"})).unwrap();
+    assert_eq!(
+        s.read_withdrawal_anchor(&q).unwrap().unwrap()["withdrawn"],
+        true
+    );
+}
+
+#[test]
+fn locale_regression_seeded_refusal_row_checks_en_us() {
+    let s = crate::test_support::store();
+    locale_ledger(&s, LOCALE_U85, "*");
+    let q = serde_json::from_value(
+        json!({"fact":"Alpha\u{85}Beta.", "visibility":"private", "sourceId":"default"}),
+    )
+    .unwrap();
+    assert!(s.read_fact_withdrawn_row(&q).unwrap().is_some());
+}
+
+#[test]
+fn locale_seeded_local_writes_keep_the_source_fold_after_reopen() {
+    let kv = crate::test_support::mem_kv();
+    let s = Store::open_kv(
+        kv.clone(),
+        std::sync::Arc::new(crate::SystemEnv),
+        Default::default(),
+    )
+    .unwrap();
+    s.configure_seed_fingerprint_context(SEED, "en-us-v1")
+        .unwrap();
+    s.insert_fact_withdrawal("default", "private", "Alpha\u{85}Beta.", "*", None)
+        .unwrap();
+    let keys = s.list_fact_withdrawal_keys("default", 10).unwrap();
+    assert_eq!(keys[0].fact_hash, LOCALE_U85);
+    drop(s);
+    let s = Store::open_kv(
+        kv,
+        std::sync::Arc::new(crate::SystemEnv),
+        Default::default(),
+    )
+    .unwrap();
+    assert!(
+        s.is_fact_withdrawn("default", Some("private"), "Alpha\u{85}Beta.", None, None)
+            .unwrap()
+    );
+    assert!(
+        !s.is_fact_withdrawn("default", Some("private"), "Alpha\u{1680}Beta.", None, None)
+            .unwrap()
+    );
+    let id = locale_insert(&s, "Alpha\u{85}Beta.");
+    assert!(
+        crate::facts::read_fact(&*s.read().unwrap(), id)
+            .unwrap()
+            .unwrap()
+            .expired_at_us
+            .is_some()
+    );
+    let distinct = locale_insert(&s, "Alpha\u{1680}Beta.");
+    assert!(
+        crate::facts::read_fact(&*s.read().unwrap(), distinct)
+            .unwrap()
+            .unwrap()
+            .expired_at_us
+            .is_none()
+    );
+}
+
+#[test]
+fn locale_native_bulk_insert_keeps_distinct_unicode_claims_active() {
+    let s = crate::test_support::store();
+    for claim in ["Alpha Beta", "ⓐ"] {
+        s.insert_fact_withdrawal("default", "private", claim, "*", None)
+            .unwrap();
+    }
+    let batch = serde_json::from_value(json!({
+        "sourceId":"default", "rows":[
+            {"fact":"Alpha\u{1680}Beta", "visibility":"private", "source":"chat"},
+            {"fact":"Ⓐ", "visibility":"private", "source":"chat"}
+        ]
+    }))
+    .unwrap();
+    let ids = s.insert_facts(&batch).unwrap();
+    for id in ids["ids"].as_array().unwrap() {
+        let read = s.read().unwrap();
+        assert!(
+            crate::facts::read_fact(&*read, id.as_u64().unwrap())
+                .unwrap()
+                .unwrap()
+                .expired_at_us
+                .is_none()
+        );
+    }
+}
+
+fn locale_private_backing_store(claim: &str, hash: &str) -> Store {
+    let s = crate::test_support::store();
+    s.configure_seed_fingerprint_context(SEED, "en-us-v1")
+        .unwrap();
+    s.import_relation(SEED, "sources", Vec::new()).unwrap();
+    let page = serde_json::from_value(json!({
+        "type":"note", "title":"Private fixture", "compiled_truth":"fixture",
+        "frontmatter":{"visibility":"private"}
+    }))
+    .unwrap();
+    s.put_page("notes/private-example", &page, &Default::default())
+        .unwrap();
+    let args = serde_json::from_value(json!({"sourceId":"default", "rows":[{
+        "fact":claim,"visibility":"private","source":"chat","source_markdown_slug":"notes/private-example"
+    }]})).unwrap();
+    let id = s.insert_facts(&args).unwrap()["ids"][0].as_u64().unwrap();
+    s.expire_fact(&serde_json::from_value(json!({"id":id})).unwrap())
+        .unwrap();
+    locale_ledger(&s, hash, "*");
+    s
+}
+
+/// The backing check matches each fact by its own hashes, as SQL's `fact_hash IN (fp, fp_v1)` does: the ledger's v1
+/// hash is the claim's with its period, the stored fact has none, so the backing is not hidden.
+#[test]
+fn locale_regression_seeded_backing_matches_each_fact_by_its_own_hashes() {
+    let s = locale_private_backing_store(
+        "Alpha\u{85}Beta",
+        "1307b1a4c5c4075976f02e9a9e958d15637aef9411454ed9b48008db1507d28d",
+    );
+    let q = serde_json::from_value(json!({
+        "sourceId":"default", "visibility":"private", "fact":"Alpha\u{85}Beta.",
+        "remoteFloor":{"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+    }))
+    .unwrap();
+    assert_eq!(
+        s.read_fact_withdrawn_backing(&q).unwrap(),
+        json!({"visible":false,"hidden":false})
+    );
+    // No backing fact matches the ledger row, so the withdrawal itself stays in force, as SQL reads it.
+    assert_eq!(
+        s.read_fact_withdrawn_row(&q).unwrap().unwrap()["subject"],
+        "*"
+    );
+}
+
+#[test]
+fn locale_regression_seeded_claim_does_not_disclose_private_subject_through_another_fold() {
+    let s = locale_private_backing_store("Alpha\u{1680}Beta.", LOCALE_ASCII);
+    let public = serde_json::from_value(
+        json!({"type":"note","title":"Public fixture","compiled_truth":"fixture","frontmatter":{}}),
+    )
+    .unwrap();
+    s.put_page("notes/public-example", &public, &Default::default())
+        .unwrap();
+    let batch = serde_json::from_value(json!({"sourceId":"default","rows":[{
+        "fact":"Alpha\u{85}Beta.", "visibility":"private", "source":"chat", "source_markdown_slug":"notes/public-example"
+    }]})).unwrap();
+    let id = s.insert_facts(&batch).unwrap()["ids"][0].as_u64().unwrap();
+    s.expire_fact(&serde_json::from_value(json!({"id":id})).unwrap())
+        .unwrap();
+    let q = serde_json::from_value(json!({
+        "sourceId":"default", "visibility":"private", "fact":"Alpha\u{1680}Beta.",
+        "excludePrivate":{"honorAliases":true,"entityPrivacy":true,"ownerOnly":"fn"}
+    }))
+    .unwrap();
+    assert_eq!(
+        s.read_claim_withdrawal(&q).unwrap(),
+        json!({"hidden":true,"row":null})
+    );
 }

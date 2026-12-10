@@ -232,7 +232,7 @@ function boundEngine(parent: RustEngine, scope: RustTransactionScope, held: Held
   const refuseSeed = (member: string) => async (): Promise<never> => { throw capabilityMissing('transactions', member); };
   const store: RustStore = {
     brain: scope.brain, close: async () => undefined,
-    importRelation: refuseSeed('importRelation'), replaceRelationRows: refuseSeed('replaceRelationRows'), replaceInterval: refuseSeed('replaceInterval'),
+    importRelation: refuseSeed('importRelation'), configureSeedFingerprintContext: refuseSeed('configureSeedFingerprintContext'), replaceRelationRows: refuseSeed('replaceRelationRows'), replaceInterval: refuseSeed('replaceInterval'),
     relationDigest: refuseSeed('relationDigest'), relationEntries: refuseSeed('relationEntries'), allocatorCheck: refuseSeed('allocatorCheck'),
     factFingerprints: refuseSeed('factFingerprints'), seedPlan: refuseSeed('seedPlan'), holdOwnerOnly: refuseSeed('holdOwnerOnly'), storedSeedId: refuseSeed('storedSeedId'),
     restoreCensus: refuseSeed('restoreCensus'), restoreQuarantine: refuseSeed('restoreQuarantine'),

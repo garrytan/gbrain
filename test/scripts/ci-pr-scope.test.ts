@@ -306,6 +306,19 @@ esac
     for (const event_name of ['push', 'schedule', 'workflow_dispatch']) expect(evaluate(expression, { github: { event_name } })).toBe('100001');
   });
 
+  // The shadow seed suites compare text folding against the database, so a
+  // floating image tag on a gate VM or the local gate changes their result.
+  test('the VM gate and the local gate run the Postgres image digest that CI shadow jobs pin', () => {
+    const read = (path: string) => readFileSync(join(root, path), 'utf8');
+    const pinned = (load('rust-addon-required.yml').jobs['rust-addon-required'] as any).services.postgres.image as string;
+    expect(pinned).toMatch(/^pgvector\/pgvector:pg16@sha256:[0-9a-f]{64}$/);
+    expect(/PG_IMAGE="\$\{PG_IMAGE:-([^}]+)\}"/.exec(read('scripts/ubicloud/setup-ci-vm.sh'))?.[1]).toBe(pinned);
+    const compose = loadYaml(read('docker-compose.ci.yml')) as { services: Record<string, { image?: string }> };
+    const servers = Object.entries(compose.services).filter(([name]) => /^postgres-\d+$/.test(name));
+    expect(servers).toHaveLength(4);
+    for (const [, service] of servers) expect(service.image).toBe(pinned);
+  });
+
   // #4479: a local gate or VM on a different Bun than CI produced
   // runtime-only skew, so every single-version pin moves together.
   test('every single-version Bun pin matches the primary, and matrices run every supported version', () => {

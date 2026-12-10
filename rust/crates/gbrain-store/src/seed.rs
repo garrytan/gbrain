@@ -53,7 +53,7 @@ pub(crate) use follow::relation_digest_stream_until;
 pub(crate) use follow::row_mark_dropped;
 pub use follow::{
     AllocatorCheck, DigestInput, EntryInfo, FactFingerprints, FollowResult, IntervalDigest,
-    KeyInput, MAX_ENTRIES, UNSUPPORTED, fact_fingerprints, relation_digest_stream,
+    KeyInput, MAX_ENTRIES, UNSUPPORTED, relation_digest_stream,
 };
 pub use not_copied::{GapRows, LossKind, NOT_COPIED, NotCopied};
 
@@ -160,6 +160,9 @@ fn relations() -> impl Iterator<Item = (&'static str, &'static Relation)> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SeedManifest {
     pub seed_id: String,
+    /// Versioned source fingerprint semantics. Missing metadata is unsafe for a seeded store.
+    #[serde(default)]
+    pub fingerprint_context: Option<String>,
     pub started_at_us: i64,
     #[serde(default)]
     pub relations: BTreeMap<String, RelationCounts>,
@@ -238,6 +241,46 @@ fn seed_trust() -> WriteTrust {
 }
 
 impl Store {
+    /// Installs source fingerprint semantics under the same ownership claim as a seed import.
+    /// Retrying the same value is safe; a conflicting value is refused.
+    pub fn configure_seed_fingerprint_context(&self, seed_id: &str, context: &str) -> Result<()> {
+        let context = crate::withdrawal_context::SeedFingerprintContext::parse(context)?;
+        check_seed_id(seed_id)?;
+        self.write_as(seed_trust(), |tx| {
+            // A manifest that already existed without context is historical, unknown state.
+            // Do not let a later caller reclassify it from a locale guess.
+            let prior = get_json::<SeedManifest>(&*tx, &keys::meta(MANIFEST))?;
+            let mut manifest = claim(tx, seed_id)?;
+            match prior {
+                None => manifest.fingerprint_context = Some(context.version().to_owned()),
+                Some(prior) => match prior.fingerprint_context.as_deref() {
+                    Some(value) if value == context.version() => {}
+                    Some(value) => {
+                        return Err(StoreError::new(
+                            INVALID_STATE,
+                            format!(
+                                "shadow_seed: seed {seed_id} already uses fingerprint context {value:?} and refuses {:?}",
+                                context.version()
+                            ),
+                        ));
+                    }
+                    None => {
+                        return Err(crate::withdrawal_context::reseed_required(seed_id, "missing"));
+                    }
+                }
+            }
+            // `claim` moves the record format to the new seeded barrier in this
+            // same transaction, before the context can commit.
+            put_json(tx, &keys::meta(MANIFEST), &manifest)
+        })?;
+        // A bound transaction publishes its compatibility barrier at commit, never at this statement.
+        // The manifest stays transactional; the handle changes only after the records commit.
+        if self.bound.is_none() {
+            self.publish_seeded_format()?;
+        }
+        Ok(())
+    }
+
     /// `importRelation(seedId, relation, rows)`: stores `rows` of `relation` (one of [`plan`])
     /// in one write transaction, under the seed `seed_id`. Refused (`invalid_state`) when another
     /// seed owns the store, or when no seed does and the store is not fresh.
@@ -257,10 +300,13 @@ impl Store {
         check_seed_id(seed_id)?;
         let wrote = self.write_as(seed_trust(), |tx| {
             let manifest = claim(tx, seed_id)?;
+            require_fingerprint_context(&manifest)?;
             put_json(tx, &keys::meta(MANIFEST), &manifest)?;
             crate::owner_only_marks::hold(tx)
         })?;
-        self.publish_seeded_format()?;
+        if self.bound.is_none() {
+            self.publish_seeded_format()?;
+        }
         Ok(wrote)
     }
 
@@ -276,6 +322,7 @@ impl Store {
         check_seed_id(seed_id)?;
         let result = self.write_as(seed_trust(), |tx| {
             let mut manifest = claim(tx, seed_id)?;
+            require_fingerprint_context(&manifest)?;
             // The primary's flag decides whether the seed holds (`seed_owner_only_held`, called before any row), not a row.
             let held_before = crate::owner_only_marks::held(&*tx)?;
             let mut result = ImportResult::default();
@@ -311,8 +358,31 @@ impl Store {
             result.losses = losses.0;
             Ok(result)
         })?;
-        self.publish_seeded_format()?;
+        if self.bound.is_none() {
+            self.publish_seeded_format()?;
+        }
         Ok(result)
+    }
+}
+
+fn require_fingerprint_context(manifest: &SeedManifest) -> Result<()> {
+    match manifest.fingerprint_context.as_deref() {
+        Some(value) => crate::withdrawal_context::SeedFingerprintContext::parse(value).map(|_| ()).map_err(|_| {
+            StoreError::new(
+                INVALID_STATE,
+                format!(
+                    "shadow_seed: seed {} must configure a supported fingerprint context before importing rows",
+                    manifest.seed_id
+                ),
+            )
+        }),
+        None => Err(StoreError::new(
+            INVALID_STATE,
+            format!(
+                "shadow_seed: seed {} must configure a fingerprint context before importing rows",
+                manifest.seed_id
+            ),
+        )),
     }
 }
 
@@ -399,20 +469,25 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
     set_seeded_format(tx)?;
     Ok(SeedManifest {
         seed_id: seed_id.to_owned(),
+        fingerprint_context: None,
         started_at_us: crate::env::transaction_clock::transaction_now().unwrap_or_default(),
         relations: BTreeMap::new(),
     })
 }
 
-/// Moves the format record of a store at the native format to the seeded-store number (`format::SEEDED_FORMAT_VERSION`).
-/// A store already at that number is left alone; a record at an older native format is not moved here, because the open
-/// upgrades it first (`Store::open_kv_in`), and a record at any other number is not this build's to rewrite.
+/// Moves a current native or historical seeded record to `format::SEEDED_FORMAT_VERSION`.
+/// Historical seeds must have verified fingerprint context. Native upgrades happen first in `Store::open_kv_in`;
+/// a current seeded record and a number this build does not recognize are left alone.
 pub(super) fn set_seeded_format(tx: &mut dyn KvWrite) -> Result<()> {
     let key = keys::meta("format");
     let Some(mut stored) = get_json::<StoredFormat>(&*tx, &key)? else {
         return Ok(());
     };
-    if stored.format_version == format::FORMAT_VERSION {
+    if stored.format_version == format::FORMAT_VERSION
+        || (format::is_seeded(stored.format_version)
+            && stored.format_version != format::SEEDED_FORMAT_VERSION)
+    {
+        crate::withdrawal_context::context(&*tx)?;
         stored.format_version = format::SEEDED_FORMAT_VERSION;
         put_json(tx, &key, &stored)?;
     }
@@ -440,7 +515,7 @@ pub(crate) fn mark_seeded_at_open(
     kv: &dyn crate::kv::Kv,
     stored: StoredFormat,
 ) -> Result<StoredFormat> {
-    if format::is_seeded(stored.format_version)
+    if stored.format_version == format::SEEDED_FORMAT_VERSION
         || kv.is_read_only()
         || kv.snapshot()?.get(&keys::meta(MANIFEST))?.is_none()
     {
@@ -457,15 +532,42 @@ pub(crate) fn mark_seeded_at_open(
     Ok(now)
 }
 
-/// Held while a seed call publishes the seeded number: the check of the handle, the `FORMAT` write and the handle
-/// update run as one step. `format::write` goes through one temporary file, so two calls writing at once would have
-/// one rename consume the other's file and fail after their records committed. The lock is process-wide, so two
+/// Serialize each sidecar publication. The precommit FORMAT barrier and postcommit handle alignment
+/// are separate phases protected by this lock. `format::write` goes through one temporary file, so two calls writing at once would have
+/// one rename consume the other's file and fail during barrier or committed-state publication. The lock is process-wide, so two
 /// handles on one directory in this process are covered too; publishing is rare (once per store) and short.
 static PUBLISH_FORMAT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl Store {
-    /// After a seed call committed: `FORMAT` follows the committed record by atomic rename (as a restore's brain id
-    /// does), then the open handle reports the seeded-store number; the next open repairs `FORMAT` if this is cut short.
+    /// Publish only the compatibility barrier before a seed commit, never uncommitted seed data.
+    /// A failed commit may leave a conservative barrier; reopening repairs it from committed records.
+    pub(crate) fn prepare_seeded_format(&self, read: &dyn KvRead) -> Result<()> {
+        if self.info().format_version == format::SEEDED_FORMAT_VERSION {
+            return Ok(());
+        }
+        let stored: Option<StoredFormat> = get_json(read, &keys::meta("format"))?;
+        if !stored.is_some_and(|s| s.format_version == format::SEEDED_FORMAT_VERSION) {
+            return Ok(());
+        }
+        if let Some(dir) = &self.dir {
+            let _publishing = PUBLISH_FORMAT.lock().unwrap_or_else(|e| e.into_inner());
+            let mut barrier = format::read(dir)?.ok_or_else(|| {
+                StoreError::new(STORE_IO, "FORMAT is missing; seed commit refused")
+            })?;
+            if barrier.brain_id != self.brain_id() {
+                return Err(StoreError::new(
+                    STORE_IO,
+                    "FORMAT names a different brain; seed commit refused",
+                ));
+            }
+            barrier.format_version = format::SEEDED_FORMAT_VERSION;
+            format::write(dir, &barrier)?;
+        }
+        Ok(())
+    }
+    /// After a seed call committed: align `FORMAT` and the open handle with committed records. The format-28
+    /// rollback barrier was already durably published before records commit by `prepare_seeded_format`; this
+    /// publication does not establish the precommit barrier. The next open repairs an interrupted alignment.
     /// A failure to write `FORMAT`, or a `FORMAT` that is missing, fails the call (`STORE_IO`) and leaves the handle at
     /// the number `FORMAT` holds, so the retry stores nothing again and writes `FORMAT` then (after the next open, for a
     /// missing file).
@@ -474,11 +576,11 @@ impl Store {
     /// It reads the committed state, so a call inside a transaction publishes nothing until the transaction commits
     /// (`Store::commit_transaction` calls it).
     pub(crate) fn publish_seeded_format(&self) -> Result<()> {
-        if format::is_seeded(self.info().format_version) {
+        if self.info().format_version == format::SEEDED_FORMAT_VERSION {
             return Ok(());
         }
         let _publishing = PUBLISH_FORMAT.lock().unwrap_or_else(|e| e.into_inner());
-        if format::is_seeded(self.info().format_version) {
+        if self.info().format_version == format::SEEDED_FORMAT_VERSION {
             return Ok(());
         }
         let stored: Option<StoredFormat> = get_json(&*self.kv.snapshot()?, &keys::meta("format"))?;

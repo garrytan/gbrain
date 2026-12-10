@@ -7,7 +7,7 @@
 //! only reads it, through `generations::source_generation_views`.
 
 use super::purge::withdrawal_covers;
-use super::{FactRecord, fact_fingerprint, read_fact, source_rows};
+use super::{FactRecord, read_fact, source_rows};
 use crate::Store;
 use crate::env::iso;
 use crate::error::{Result, StoreError};
@@ -16,7 +16,7 @@ use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::timeline_queries::jsonb_field_text;
-use crate::trust::fingerprint::withdrawal_fingerprints;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,6 +60,7 @@ impl Store {
             no_nul(op, &[("slug", slug)])?;
         }
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let sources: BTreeSet<&str> = a.source_ids.iter().map(String::as_str).collect();
         let mut generations = Vec::new();
         for source in sources {
@@ -132,11 +133,9 @@ impl Store {
             if !withdrawals.contains_key(source) {
                 withdrawals.insert(source, self.withdrawal_keys(source)?);
             }
-            // The SQL matches the current and the v1 fingerprint. A shadow seed copies a primary's
-            // ledger hashes as they are: v1 keys from before v174 and, on an `en_US.utf8` primary,
-            // the locale's hashes, so every one of `withdrawal_fingerprints` counts.
-            let fingerprint = fact_fingerprint(&f.fact);
-            let prints = withdrawal_fingerprints(&f.fact);
+            // The ledger matches the current and v1 fingerprint under the store's validated fold.
+            let fingerprint = matcher.current(&f.fact);
+            let prints = matcher.hashes(&f.fact);
             let mut withdrawn = false;
             for (visibility, hash, subject) in &withdrawals[source] {
                 if visibility == &f.visibility
@@ -160,7 +159,7 @@ impl Store {
                     && (x.attributed_to.is_none()
                         || f.attributed_to.is_none()
                         || x.attributed_to == f.attributed_to)
-                    && fact_fingerprint(&x.fact) == fingerprint
+                    && matcher.current(&x.fact) == fingerprint
             });
             let page = read_page(&*read, source, r.slug)?;
             rows.push((

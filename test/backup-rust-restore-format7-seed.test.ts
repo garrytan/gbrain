@@ -1,28 +1,13 @@
-/**
- * Restoring a backup of a shadow store that the previous build seeded and left at store format 7.
- *
- * Protects: `restoreBackup` (src/core/backup/rust-snapshot.ts) accepts an archive whose store holds a seed manifest at
- * format 7. This build's writable open upgrades such a store and moves it to 19, so the restore's census reads 19 where
- * the archive says 7; the restore must compare the archived number with the number it verified before that open, and
- * end with a store that verifies at 19. The archive is made from the snapshot a format-7 build took
- * (test/fixtures/shadow-format7-seed/snapshot), because any writable open by this build would move the number first.
- * Regression it catches: `invalid_backup` ("the archived store format does not match the restored store") for every
- * valid backup of a seeded store made before the upgrade.
- * Not covered elsewhere: test/backup-rust-roundtrip.test.ts restores native stores, which the open never moves.
- *
- * Needs the addon `bun run rust:build` writes (rust/target/addon); skips without it, and GBRAIN_TEST_RUST_ADDON_REQUIRED=1
- * makes a missing addon an error.
- */
+/** A historical seed archive without verified text rules refuses restore without changing the archive or publishing a brain. */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { verifyStoreDir } from '../src/core/rust-engine/store.ts';
 import { readBackupManifest } from '../src/core/backup/archive.ts';
-import { restoreBackup as restore, type RustRestoreResult } from '../src/core/backup/rust-snapshot.ts';
-import { archiveFromSnapshot, brainDir, makeHome } from './helpers/rust-backup-fixture.ts';
+import { restoreBackup as restore } from '../src/core/backup/rust-snapshot.ts';
+import { archiveFromSnapshot, makeHome } from './helpers/rust-backup-fixture.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -42,7 +27,7 @@ let temporary: string;
   });
   afterAll(() => rmSync(temporary, { recursive: true, force: true }));
 
-  test('an archive of a seeded store at format 7 restores, and the restored store verifies at 19', async () => {
+  test('an archive without verified text rules refuses and keeps the archive unchanged', async () => {
     const root = join(temporary, 'home');
     makeHome(root);
     const archive = `${root}.gbrain-backup`;
@@ -52,12 +37,13 @@ let temporary: string;
     expect((readBackupManifest(archive) as Record<string, any>).store.engine_format_version).toBe(7);
 
     const into = join(temporary, 'restored');
-    const result = await restore({ archive, into, mode: 'new_brain', addon }) as RustRestoreResult;
-    expect(result.brain_id.restored).not.toBe(result.brain_id.archived);
-    const after = await verifyStoreDir(addon, brainDir(into));
-    expect(after.verdict).toBe('ok');
-    expect(after.engine_format_version).toBe(26);
-    expect(after.format_file_version).toBe(26);
-    expect(JSON.parse(readFileSync(join(brainDir(into), 'FORMAT'), 'utf8')).format_version).toBe(26);
+    const before = readFileSync(archive);
+    const error = await restore({ archive, into, mode: 'new_brain', addon }).then(() => null, error => error as Error & { code?: string });
+    expect(error?.code).toBe('shadow_reseed_required');
+    expect(error?.message).toContain('Nothing was read or changed');
+    expect(error?.message).toContain('keep the archive unchanged and make a new backup after a verified non-destructive reseed');
+    expect(error?.message).toContain('rust/docs/store/seed.md#shadow_reseed_required');
+    expect(readFileSync(archive).equals(before)).toBe(true);
+    expect(existsSync(join(into, '.gbrain', 'config.json'))).toBe(false);
   }, 120_000);
 });

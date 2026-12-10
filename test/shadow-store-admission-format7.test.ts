@@ -1,19 +1,8 @@
 /**
- * A shadow store that is refused at admission keeps its format number (src/core/rust-engine.ts `_openVerified`,
- * src/shadow/store-admission.ts `storeGuard`, src/core/rust-engine/store.ts `keepSeedFormat`).
- *
- * Protects: a writable open upgrades a seeded store at format 7 and moves it to 19 in one write transaction, and rewrites
- * its FORMAT file, so the admission must ask
- * which seed the store holds BEFORE that move. A misplaced store of another seed (a partial restore put it beside seed.json) is
- * refused `store_seed_mismatch` and stays byte for byte as it was (FORMAT and records.redb), at format 7, where an older build still reads it; a store of
- * the right seed is accepted and then moves to 19.
- * Regression it catches: the engine opens the store writable first and refuses it after, so a refused store is already at 19, or
- * asks through a writable open that keeps the number, which still rewrites records.redb.
- * Uses the real addon and the format-7 seeded store in test/fixtures/shadow-format7-seed (it holds seed `seed-1`), and the
- * damaged seeded store in test/fixtures/shadow-seed-without-format-record (seed `seed-1`, no format record): the read-only ask
- * must refuse that one as damaged (`store_corrupt`) rather than name its seed, since the usual open would then set the store up
- * as a new brain over its records.
- * Needs the addon `bun run rust:build` writes, or GBRAIN_RUST_ENGINE_ADDON; skips without one.
+ * Historical seed admission is read-only. A foreign seed refuses as store_seed_mismatch.
+ * A matching seed without verified text rules refuses as shadow_reseed_required, never an upgrade.
+ * A real file lock remains retryable until released. Every refusal preserves the fixture bytes.
+ * The fixtures retain historical format 7 and deliberately lack fingerprint context.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -46,10 +35,7 @@ const seedRecord = (id: string): SeedRecord => ({
 let addon: RustAddon;
 let temporary: string;
 
-/**
- * A shadow directory whose seed.json names `seedId`, with the format-7 fixture store beside it, as it is: no open first, because
- * any writable open of a seeded store at an older native format moves it to 19 (`keepSeedFormat` keeps only the native number).
- */
+/** Copy the historical fixture unchanged; never retrofit text rules onto an unknown seed. */
 async function shadowWith(seedId: string, fixture = FIXTURE): Promise<{ shadow: string; store: string }> {
   const shadow = mkdtempSync(join(temporary, 'shadow-'));
   const store = join(shadow, 'store');
@@ -59,10 +45,22 @@ async function shadowWith(seedId: string, fixture = FIXTURE): Promise<{ shadow: 
   return { shadow, store };
 }
 
-const connectCode = (call: Promise<unknown>): Promise<string> => call.then(() => 'connected', (error: { code?: string }) => `${error.code}`);
+function assertRecovery(error: { code?: string; message?: string }): void {
+  if (error.code !== 'shadow_reseed_required') return;
+  expect(error.message).toContain('Nothing was read or changed');
+  expect(error.message).toContain('gbrain engine shadow reseed --plan');
+  expect(error.message).toContain('--yes --expect <plan_hash>');
+  expect(error.message).toContain('rust/docs/store/seed.md#shadow_reseed_required');
+}
+const connectCode = (call: Promise<unknown>): Promise<string> => call.then(() => 'connected', (error: { code?: string; message?: string }) => {
+  assertRecovery(error);
+  return `${error.code}`;
+});
 /** The code and, for `rust_store_unreadable`, the store's own reason (`store_corrupt`, ...). */
-const connectRefusal = (call: Promise<unknown>): Promise<string> => call.then(() => 'connected', (error: { code?: string; reason?: string; details?: { reason?: string } }) =>
-  [error.code, error.reason ?? error.details?.reason].filter(Boolean).join('/'));
+const connectRefusal = (call: Promise<unknown>): Promise<string> => call.then(() => 'connected', (error: { code?: string; message?: string; reason?: string; details?: { reason?: string } }) => {
+  assertRecovery(error);
+  return [error.code, error.reason ?? error.details?.reason].filter(Boolean).join('/');
+});
 const storeFiles = (store: string): Buffer[] => ['FORMAT', 'records.redb'].map((name) => readFileSync(join(store, name)));
 /** The addon with a pool that has no read-only ask, as an addon built before `storedSeedIdAt`. */
 const noAsk = (): RustAddon => {
@@ -89,7 +87,7 @@ const askRejects = (code: string): RustAddon => {
   } as unknown as RustAddon;
 };
 
-(HAVE_ADDON ? describe : describe.skip)('the admission asks which seed a format-7 store holds before the open moves its format', () => {
+(HAVE_ADDON ? describe : describe.skip)('historical format-7 seed admission refuses missing text rules without rewriting the store', () => {
   beforeAll(async () => {
     temporary = mkdtempSync(join(tmpdir(), 'gbrain-admission-f7-'));
     addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
@@ -116,26 +114,21 @@ const askRejects = (code: string): RustAddon => {
     expect(after.format_file_version).toBe(7);
   }, 120_000);
 
-  test('a store of the right seed is accepted and then moves to format 26', async () => {
+  test('a historical seed without fingerprint context refuses unchanged even with the right seed id', async () => {
     const { shadow, store } = await shadowWith(FIXTURE_SEED);
-    expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(7);
+    const before = storeFiles(store);
     const guard = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
     const rust = openRustEngine({ addon, databasePath: store, admit: guard.admit, verifyStore: guard.verifyStore });
     try {
-      expect(await connectCode(rust.connect({}))).toBe('connected');
-      expect(rust.ownerRole).toBe('owner');
+      expect(await connectCode(rust.connect({}))).toBe('shadow_reseed_required');
     } finally { await rust.disconnect(); }
-    const after = await verifyStoreDir(addon, store);
-    expect(after.verdict).toBe('ok');
-    expect(after.engine_format_version).toBe(26);
-    expect(after.format_file_version).toBe(26);
-    expect(JSON.parse(readFileSync(join(store, 'FORMAT'), 'utf8')).format_version).toBe(26);
+    const after = storeFiles(store);
+    expect(after[0]!.equals(before[0]!)).toBe(true);
+    expect(after[1]!.equals(before[1]!)).toBe(true);
+    expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(7);
   }, 120_000);
-  // The store another process holds (here `flock`, which redb's own lock honours) cannot be asked through the read-only open, so
-  // the admission asks through the open that keeps the format number. That open must say the store is held
-  // (`rust_store_locked`, which the shadow child asks again), not refuse it for good from FORMAT (`format_upgrade_refused`, which
-  // the child would never ask again). The store stays at format 7 and is admitted once the other process lets go.
-  test.skipIf(!HAVE_FLOCK)(`a format-7 store another process holds is rust_store_locked, keeps its format, and is admitted once it is let go${HAVE_FLOCK ? '' : ' (skipped: util-linux flock is not installed)'}`, async () => {
+  // A real lock remains retryable. After release the missing-context refusal wins without writes.
+  test.skipIf(!HAVE_FLOCK)(`a format-7 store another process holds is rust_store_locked, keeps its format, and refuses unknown context once released${HAVE_FLOCK ? '' : ' (skipped: util-linux flock is not installed)'}`, async () => {
     const { shadow, store } = await shadowWith(FIXTURE_SEED);
     const holder = Bun.spawn(['flock', '-o', '-x', join(store, 'records.redb'), 'cat'], { stdin: 'pipe', stdout: 'pipe' });
     try {
@@ -158,16 +151,13 @@ const askRejects = (code: string): RustAddon => {
     const guard = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
     const rust = openRustEngine({ addon, databasePath: store, admit: guard.admit, verifyStore: guard.verifyStore });
     try {
-      expect(await connectCode(rust.connect({}))).toBe('connected');
+      expect(await connectCode(rust.connect({}))).toBe('shadow_reseed_required');
     } finally { await rust.disconnect(); }
-    expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(26);
+    expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(7);
   }, 120_000);
 
-  // The read-only ask found the store held, and the holder let go before the open that keeps the format number ran. That open
-  // then sees a seeded store of an older build and refuses it (`format_upgrade_refused`), which the shadow child would never
-  // ask again; but the refusal is about the moment, not the store, so it stays `rust_store_locked` and the next ask, which
-  // reads the seed read-only, admits it. The store is held here only for the read-only ask (its pool rejects `store_locked`).
-  test('a store the read-only ask found held stays rust_store_locked when the holder lets go before the open that keeps the format number', async () => {
+  // A simulated transient lock cannot authorize a writable historical upgrade.
+  test('a transient ask lock still refuses unknown text rules without writing', async () => {
     const { shadow, store } = await shadowWith(FIXTURE_SEED);
     const { Pool } = addon as unknown as { Pool: new (threads: number) => Record<string, unknown> };
     const heldAtTheAsk = {
@@ -181,27 +171,25 @@ const askRejects = (code: string): RustAddon => {
     const guard = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
     const rust = openRustEngine({ addon: heldAtTheAsk, databasePath: store, admit: guard.admit, verifyStore: guard.verifyStore });
     try {
-      expect(await connectCode(rust.connect({}))).toBe('rust_store_locked');
+      expect(await connectCode(rust.connect({}))).toBe('shadow_reseed_required');
     } finally { await rust.disconnect(); }
     expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(7);
     const again = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
     const next = openRustEngine({ addon, databasePath: store, admit: again.admit, verifyStore: again.verifyStore });
     try {
-      expect(await connectCode(next.connect({}))).toBe('connected');
+      expect(await connectCode(next.connect({}))).toBe('shadow_reseed_required');
     } finally { await next.disconnect(); }
-    expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(26);
+    expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(7);
   }, 120_000);
 
-  // A seeded store whose format record is gone is damaged. The read-only ask once named its seed, the admission accepted it,
-  // and the usual open then found no format record and set the store up as a new brain (a new brain id, source and config)
-  // over the seed's records. The ask must refuse it as damaged, and nothing at all may be written to it.
-  test('a seeded store with no format record is refused as damaged at the read-only ask and keeps every byte', async () => {
+  // The missing-context barrier also preserves a damaged historical store without writing over it.
+  test('a historical seed with no format record refuses unknown context and keeps every byte', async () => {
     const { shadow, store } = await shadowWith(FIXTURE_SEED, DAMAGED);
     const before = storeFiles(store);
     const guard = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
     const rust = openRustEngine({ addon, databasePath: store, admit: guard.admit, verifyStore: guard.verifyStore });
     try {
-      expect(await connectRefusal(rust.connect({}))).toBe('rust_store_unreadable/store_corrupt');
+      expect(await connectRefusal(rust.connect({}))).toBe('shadow_reseed_required');
     } finally { await rust.disconnect(); }
     expect(existsSync(storeAdmissionPath(shadow))).toBe(false);
     const now = storeFiles(store);
@@ -209,21 +197,19 @@ const askRejects = (code: string): RustAddon => {
     expect(now[1]!.equals(before[1]!)).toBe(true); // records.redb
   }, 120_000);
 
-  // A read-only ask that ran and failed for any reason (here a short `store_io`) is no verdict on the store, so a later
-  // `format_upgrade_refused` from the open that keeps the format number stays `rust_store_locked`, which the shadow child asks
-  // again. Only an addon with no read-only ask keeps `format_upgrade_refused`, and a held damaged store stays damaged.
-  test('a read-only ask that failed is rust_store_locked, an addon without the ask keeps format_upgrade_refused, and a held damaged store stays store_corrupt', async () => {
+  // An older or failed ask never bypasses the required-context barrier.
+  test('failed and missing read-only asks cannot bypass historical context refusal', async () => {
     const older = await shadowWith(FIXTURE_SEED);
     const olderBefore = storeFiles(older.store);
     const guard = storeGuard(older.shadow, { waitMs: 150, pollMs: 10 });
     const rust = openRustEngine({ addon: askRejects('store_io'), databasePath: older.store, admit: guard.admit, verifyStore: guard.verifyStore });
     try {
-      expect(await connectCode(rust.connect({}))).toBe('rust_store_locked');
+      expect(await connectCode(rust.connect({}))).toBe('shadow_reseed_required');
     } finally { await rust.disconnect(); }
     const unasked = storeGuard(older.shadow, { waitMs: 150, pollMs: 10 });
     const oldAddon = openRustEngine({ addon: noAsk(), databasePath: older.store, admit: unasked.admit, verifyStore: unasked.verifyStore });
     try {
-      expect(await connectCode(oldAddon.connect({}))).toBe('format_upgrade_refused');
+      expect(await connectCode(oldAddon.connect({}))).toBe('shadow_reseed_required');
     } finally { await oldAddon.disconnect(); }
     const olderNow = storeFiles(older.store);
     expect(olderNow[0]!.equals(olderBefore[0]!)).toBe(true);
@@ -234,7 +220,7 @@ const askRejects = (code: string): RustAddon => {
     const held = storeGuard(damaged.shadow, { waitMs: 150, pollMs: 10 });
     const next = openRustEngine({ addon: askRejects('store_locked'), databasePath: damaged.store, admit: held.admit, verifyStore: held.verifyStore });
     try {
-      expect(await connectRefusal(next.connect({}))).toBe('rust_store_unreadable/store_corrupt');
+      expect(await connectRefusal(next.connect({}))).toBe('shadow_reseed_required');
     } finally { await next.disconnect(); }
     const damagedNow = storeFiles(damaged.store);
     expect(damagedNow[0]!.equals(damagedBefore[0]!)).toBe(true);
