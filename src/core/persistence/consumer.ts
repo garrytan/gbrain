@@ -1309,7 +1309,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       const rows = [row, ...followers];
       for (const member of rows) this.executing.add(member.id);
       try {
-        return await executeClaimedGroup(this.engine, rows, { hostId: this.hostId, lane,
+        return await executeClaimedGroup(this.engine, rows, { hostId: this.hostId, lane, signal: this.abort.signal,
           prepare: (member, engine, signal, clock) => this.prepare(engine, member, this.config, signal, clock),
           lease: this.leaseTiming(), policy: this.policy, foregroundMs: this.opts.preparationMs ?? 30_000,
           publication: this.publicationBound(row, await readPublicationCeilingMs(this.engine)),

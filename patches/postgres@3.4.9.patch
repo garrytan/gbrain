@@ -1135,7 +1135,7 @@ index 07f6716..820e544 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c..d6837ad 100644
+index f09c61c..ca87988 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -27,6 +27,7 @@ const largeObject = require('./large.js')
@@ -1195,7 +1195,7 @@ index f09c61c..d6837ad 100644
    Object.assign(sql, {
      get parameters() { return options.parameters },
      largeObject: largeObject.bind(null, sql),
-@@ -200,58 +238,248 @@ function Postgres(a, b) {
+@@ -200,58 +238,249 @@ function Postgres(a, b) {
      return await sql`select pg_notify(${ channel }, ${ '' + payload })`
    }
  
@@ -1241,6 +1241,7 @@ index f09c61c..d6837ad 100644
 +      if (c.reserved !== reservation)
 +        return
 +      c.reserved = null
++      c.queue !== ended && move(c, ended)
 +      reservation.reject(Errors.generic('CONNECTION_CLOSED', 'Connection was discarded'))
 +      c.terminate()
 +    }
@@ -1468,7 +1469,7 @@ index f09c61c..d6837ad 100644
        let uncaughtError
          , result
  
-@@ -281,6 +509,8 @@ function Postgres(a, b) {
+@@ -281,6 +510,8 @@ function Postgres(a, b) {
        return result
  
        function savepoint(name, fn) {
@@ -1477,7 +1478,7 @@ index f09c61c..d6837ad 100644
          if (name && Array.isArray(name.raw))
            return savepoint(sql => sql.apply(sql, arguments))
  
-@@ -290,18 +520,33 @@ function Postgres(a, b) {
+@@ -290,18 +521,33 @@ function Postgres(a, b) {
  
        function handler(q) {
          q.catch(e => uncaughtError || (uncaughtError = e))
@@ -1517,7 +1518,7 @@ index f09c61c..d6837ad 100644
      }
    }
  
-@@ -330,8 +575,10 @@ function Postgres(a, b) {
+@@ -330,8 +576,10 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -1529,7 +1530,7 @@ index f09c61c..d6837ad 100644
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -351,7 +598,7 @@ function Postgres(a, b) {
+@@ -351,7 +599,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -1538,7 +1539,7 @@ index f09c61c..d6837ad 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +609,25 @@ function Postgres(a, b) {
+@@ -362,6 +610,25 @@ function Postgres(a, b) {
      })
    }
  
@@ -1564,7 +1565,7 @@ index f09c61c..d6837ad 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,7 +664,14 @@ function Postgres(a, b) {
+@@ -398,18 +665,29 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -1580,7 +1581,22 @@ index f09c61c..d6837ad 100644
      if (queries.length === 0)
        return move(c, open)
  
-@@ -418,15 +691,105 @@ function Postgres(a, b) {
+     let max = Math.ceil(queries.length / (connecting.length + 1))
+       , ready = true
++      , executed = false
+ 
+     while (ready && queries.length && max-- > 0) {
++      if (executed && queries.peek().reserve)
++        break
+       const query = queries.shift()
+       if (query.reserve)
+         return query.reserve(c)
+ 
++      executed = true
+       ready = c.execute(query)
+     }
+ 
+@@ -418,15 +696,105 @@ function Postgres(a, b) {
        : move(c, full)
    }
  
@@ -1687,7 +1703,7 @@ index f09c61c..d6837ad 100644
  function parseOptions(a, b) {
    if (a && a.shared)
      return a
-@@ -440,19 +803,29 @@ function parseOptions(a, b) {
+@@ -440,19 +808,29 @@ function parseOptions(a, b) {
        , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
  
    o.no_prepare && (o.prepare = false)
@@ -1721,7 +1737,7 @@ index f09c61c..d6837ad 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -468,6 +841,9 @@ function parseOptions(a, b) {
+@@ -468,6 +846,9 @@ function parseOptions(a, b) {
      path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
      database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
      user            : user,
@@ -1731,7 +1747,7 @@ index f09c61c..d6837ad 100644
      pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
      ...Object.entries(defaults).reduce(
        (acc, [k, d]) => {
-@@ -484,18 +860,26 @@ function parseOptions(a, b) {
+@@ -484,18 +865,26 @@ function parseOptions(a, b) {
      connection      : {
        application_name: env.PGAPPNAME || 'postgres.js',
        ...o.connection,
@@ -2979,7 +2995,7 @@ index 1b1cccd..7322e4e 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/src/index.js b/src/index.js
-index c7fba3d..4c878d2 100644
+index c7fba3d..ccae390 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -27,6 +27,7 @@ import largeObject from './large.js'
@@ -3039,7 +3055,7 @@ index c7fba3d..4c878d2 100644
    Object.assign(sql, {
      get parameters() { return options.parameters },
      largeObject: largeObject.bind(null, sql),
-@@ -200,58 +238,248 @@ function Postgres(a, b) {
+@@ -200,58 +238,249 @@ function Postgres(a, b) {
      return await sql`select pg_notify(${ channel }, ${ '' + payload })`
    }
  
@@ -3085,6 +3101,7 @@ index c7fba3d..4c878d2 100644
 +      if (c.reserved !== reservation)
 +        return
 +      c.reserved = null
++      c.queue !== ended && move(c, ended)
 +      reservation.reject(Errors.generic('CONNECTION_CLOSED', 'Connection was discarded'))
 +      c.terminate()
 +    }
@@ -3312,7 +3329,7 @@ index c7fba3d..4c878d2 100644
        let uncaughtError
          , result
  
-@@ -281,6 +509,8 @@ function Postgres(a, b) {
+@@ -281,6 +510,8 @@ function Postgres(a, b) {
        return result
  
        function savepoint(name, fn) {
@@ -3321,7 +3338,7 @@ index c7fba3d..4c878d2 100644
          if (name && Array.isArray(name.raw))
            return savepoint(sql => sql.apply(sql, arguments))
  
-@@ -290,18 +520,33 @@ function Postgres(a, b) {
+@@ -290,18 +521,33 @@ function Postgres(a, b) {
  
        function handler(q) {
          q.catch(e => uncaughtError || (uncaughtError = e))
@@ -3361,7 +3378,7 @@ index c7fba3d..4c878d2 100644
      }
    }
  
-@@ -330,8 +575,10 @@ function Postgres(a, b) {
+@@ -330,8 +576,10 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -3373,7 +3390,7 @@ index c7fba3d..4c878d2 100644
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -351,7 +598,7 @@ function Postgres(a, b) {
+@@ -351,7 +599,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -3382,7 +3399,7 @@ index c7fba3d..4c878d2 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +609,25 @@ function Postgres(a, b) {
+@@ -362,6 +610,25 @@ function Postgres(a, b) {
      })
    }
  
@@ -3408,7 +3425,7 @@ index c7fba3d..4c878d2 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,7 +664,14 @@ function Postgres(a, b) {
+@@ -398,18 +665,29 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -3424,7 +3441,22 @@ index c7fba3d..4c878d2 100644
      if (queries.length === 0)
        return move(c, open)
  
-@@ -418,15 +691,105 @@ function Postgres(a, b) {
+     let max = Math.ceil(queries.length / (connecting.length + 1))
+       , ready = true
++      , executed = false
+ 
+     while (ready && queries.length && max-- > 0) {
++      if (executed && queries.peek().reserve)
++        break
+       const query = queries.shift()
+       if (query.reserve)
+         return query.reserve(c)
+ 
++      executed = true
+       ready = c.execute(query)
+     }
+ 
+@@ -418,15 +696,105 @@ function Postgres(a, b) {
        : move(c, full)
    }
  
@@ -3531,7 +3563,7 @@ index c7fba3d..4c878d2 100644
  function parseOptions(a, b) {
    if (a && a.shared)
      return a
-@@ -440,19 +803,29 @@ function parseOptions(a, b) {
+@@ -440,19 +808,29 @@ function parseOptions(a, b) {
        , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
  
    o.no_prepare && (o.prepare = false)
@@ -3565,7 +3597,7 @@ index c7fba3d..4c878d2 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -468,6 +841,9 @@ function parseOptions(a, b) {
+@@ -468,6 +846,9 @@ function parseOptions(a, b) {
      path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
      database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
      user            : user,
@@ -3575,7 +3607,7 @@ index c7fba3d..4c878d2 100644
      pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
      ...Object.entries(defaults).reduce(
        (acc, [k, d]) => {
-@@ -484,18 +860,26 @@ function parseOptions(a, b) {
+@@ -484,18 +865,26 @@ function parseOptions(a, b) {
      connection      : {
        application_name: env.PGAPPNAME || 'postgres.js',
        ...o.connection,

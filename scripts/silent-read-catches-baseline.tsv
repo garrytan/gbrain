@@ -1582,7 +1582,6 @@ src/core/persistence/sync-status.ts#workingHashOf	catch_empty	1
 src/core/persistence/sync-stop-class.ts#fileUnchangedSinceFreeze	catch_empty	1
 src/core/persistence/sync-tail.ts#runSyncTail	capability_refusal_swallowed	2
 src/core/persistence/sync-tail.ts#runSyncTail	promise_catch_empty	1
-src/core/persistence/sync-tree-reuse.ts#readTreeLevelReusing	promise_catch_empty	1
 src/core/persistence/sync-waivers.ts#unchangedSyncImport	catch_empty	1
 src/core/persistence/sync-waivers.ts#waiveNoopRun	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/sync-waivers.ts#waivePrescreenedRun	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)

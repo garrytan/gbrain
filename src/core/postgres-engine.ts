@@ -162,7 +162,7 @@ import type {
   DomainBankSampleOpts, CorpusSampleOpts, DomainBankRow,
 } from './types.ts';
 import { DREAM_VERDICT_TTL_SECONDS, clampSearchLimit, type CycleLockFilter, type TransactionOptions } from './engine.ts';
-import { transactionAborted, withTransactionAbort, type Discardable } from './postgres-engine/transaction-abort.ts';
+import { runReservedSession, transactionAborted, withTransactionAbort, type AbortableReservedHandle, type Discardable } from './postgres-engine/transaction-abort.ts';
 import { rlsScopeBindingEnabled as isRlsScopeBindingEnabled } from './postgres-engine/rls-scope-binding.ts';
 import { readWriteTransactions, retryReadOnlyAutocommit } from './postgres-engine/read-write-transactions.ts';
 import { searchLimitCap } from './search/eval-pool-depth.ts';
@@ -1070,7 +1070,9 @@ export class PostgresEngine implements BrainEngine {
   }
 
   /** Long holds share a budget across every engine that uses the same physical pool. */
-  async withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: 'ordinary'; selfContained?: boolean }): Promise<T> {
+  async withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: 'ordinary'; selfContained?: boolean; signal?: AbortSignal }): Promise<T> {
+    const sessionSignal = opts?.signal;
+    if (sessionSignal?.aborted) throw new DOMException('aborted', 'AbortError');
     let pool = this.sql;
     let releasePermit: (() => void) | null = null;
     if (!this._pageTransaction && opts?.route !== 'ordinary' && this.connectionManager?.isDualPoolActive()) {
@@ -1089,7 +1091,9 @@ export class PostgresEngine implements BrainEngine {
     this.checkoutGauge.acquire('reserved');
     let reserved: Awaited<ReturnType<typeof pool.reserve>>;
     try {
-      reserved = await pool.reserve();
+      reserved = sessionSignal
+        ? await reserveWithCancellation(reserveOpts => pool.reserve(reserveOpts), sessionSignal)
+        : await pool.reserve();
     } catch (e) {
       this.checkoutGauge.release('reserved');
       releasePermit();
@@ -1097,33 +1101,12 @@ export class PostgresEngine implements BrainEngine {
     }
     this.checkoutGauge.checkedOut();
     try {
-      const conn: ReservedConnection = {
-        async executeRaw<R = Record<string, unknown>>(
-          query: string,
-          params?: unknown[],
-          opts?: { signal?: AbortSignal; prepare?: boolean },
-        ): Promise<R[]> {
-          // ReservedConnection.executeRaw doesn't wire AbortSignal today (migrations and cycle-lock writes
-          // don't want cancellation); opts.signal is ignored. GBRA-75 w9: `prepare` names a parameterized
-          // statement (bounded read sessions); postgres.js ANDs it with the connection option, as runUnsafe does.
-          // Without it the statement stays unnamed, as before.
-          void opts;
-          const rows = params === undefined
-            ? await reserved.unsafe(query)
-            : await reserved.unsafe(query, params as Parameters<typeof reserved.unsafe>[1], { prepare: opts?.prepare === true });
-          return rows as unknown as R[];
-        },
-      };
-      return await fn(Object.assign(conn, { transaction: <R>(run: (engine: BrainEngine) => Promise<R>, opts?: TransactionOptions) => this.transactionOn(reservedTransactions(reserved), run, opts) } satisfies ReservedTransactions));
+      return await runReservedSession(
+        reserved as unknown as AbortableReservedHandle,
+        executeRaw => fn(Object.assign({ executeRaw } satisfies ReservedConnection, { transaction: <R>(run: (engine: BrainEngine) => Promise<R>, txOpts?: TransactionOptions) => this.transactionOn(reservedTransactions(reserved), run, txOpts) } satisfies ReservedTransactions)),
+        { signal: sessionSignal, cancelSettleMs },
+      );
     } finally {
-      // Counter/gauge decrements run regardless of release() throwing
-      // (double-release or socket error must not permanently leak a permit
-      // of the small direct-reserve budget — data-migration review).
-      try {
-        reserved.release();
-      } catch {
-        // best-effort; the pool's own lifecycle handles a broken reservation
-      }
       this.checkoutGauge.release('reserved');
       releasePermit();
     }

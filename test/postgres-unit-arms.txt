@@ -1076,6 +1076,7 @@ test/serve-head-watcher-managed.serial.test.ts
 test/serve-http-access.test.ts
 test/serve-http-member-handover.test.ts
 test/serve-http-memory-proposals.test.ts
+test/serve-sync-abort-pool-wedge-6165.serial.test.ts
 test/setup-company-access.test.ts
 test/setup-serves-several.test.ts
 test/share-about-member-gst2897.test.ts

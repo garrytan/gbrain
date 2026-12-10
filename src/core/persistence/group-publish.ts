@@ -271,7 +271,7 @@ export type TransactionRunner = <T>(fn: (tx: BrainEngine) => Promise<T>) => Prom
 const publishingBeside = new Set<string>();
 
 export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], prepared: PreparedMutation[], hostId = hostIdFor(engine),
-  hooks: GroupHooks = {}, lane: LaneState | null = null, transaction: TransactionRunner = fn => publicationTransaction(engine, fn)): Promise<GroupPublication> {
+  hooks: GroupHooks = {}, lane: LaneState | null = null, transaction: TransactionRunner = fn => publicationTransaction(engine, fn), signal?: AbortSignal): Promise<GroupPublication> {
   const head = rows[0];
   const none: GroupPublication = { done: null, requeued: [] };
   const beliefReport = { appended: 0 };
@@ -338,7 +338,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       for (const [i, member] of files) recorded.set(i, member);
       for (const member of files.values()) await seam('prepared', member.row);
     }
-    const markBegun = lane ? await awaitLaneBegin(lane, rows) : null;
+    const markBegun = lane ? await awaitLaneBegin(lane, rows, undefined, signal) : null;
     const done = await transaction(async opened => {
       markBegun?.();
       hooks.began?.();
@@ -438,7 +438,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
         try { await effects?.(); } catch (error) { throw tag(error, rows.length - 1); }
       }, publicationAttribution(head, prepared[0]!.trust));
       // #5984 lanes: applied concurrently, committed in manifest order.
-      if (lane) { timed.apply?.turn(); await faultPoint('lane:applied', { requestId: head.request_id, sourceId: head.source_id, operation: head.operation }); await awaitLaneTurn(tx, lane, rows); timed.apply?.turned(); }
+      if (lane) { timed.apply?.turn(); await faultPoint('lane:applied', { requestId: head.request_id, sourceId: head.source_id, operation: head.operation }); await awaitLaneTurn(tx, lane, rows, undefined, signal); timed.apply?.turned(); }
       // G2: one path-only commit for every member's file, in commit order, before the rows commit; a shared lease never reclaims an index lock.
       if (strict && recorded.size) {
         // GBRA-217: notes are settled after every member applied, so a member a later one made private carries no reason.
@@ -685,6 +685,8 @@ export interface GroupExecution {
   leftRunning?(work: Promise<unknown>, blocksRoot: boolean, abandoned?: { row: WriteRequest; clock: ClaimPhaseClock }): void;
   /** #6288 (P2.3): the publication ceiling and what the owner does at it and past it (publication-deadline.ts); absent, unbounded. */
   publication?: PublicationBound;
+  /** Consumer shutdown signal: aborts lane order waits and stops further preparation waves so disconnect settles cleanly. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -745,6 +747,13 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
   // The first member whose deadline passed in an ordered group: nothing after it is dispatched or published this pass.
   let cut: number | null = null;
   const abandon = (i: number, work: Promise<unknown>) => run.leftRunning?.(work, true, { row: rows[i]!, clock: clocks[i]! });
+  const onStop = () => {
+    if (ordered && cut === null) cut = 0;
+    for (const prep of inFlight.values()) prep.abort({ code: 'group_member_waiting' });
+  };
+  const laneAbortSignal = run.lane?.abort?.signal;
+  const prepStopSignal = run.signal && laneAbortSignal ? AbortSignal.any([run.signal, laneAbortSignal]) : run.signal ?? laneAbortSignal;
+  prepStopSignal?.addEventListener('abort', onStop, { once: true });
   try {
     // GBRA-75 wave 10: an import group's members read their pages and duplicate candidates through one batch each (import-reads.ts).
     const reads = preparationReads(engine, publicationGroupKey(rows[0]!)?.startsWith('import:') ? importGroupReads(engine, rows) : undefined);
@@ -752,7 +761,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
     const width = ordered ? 4 : PAGE_BATCH_GROUP_MAX;
     // GBRA-75 wave 10: the members' preparations share one memo of root-level path facts; publication re-checks every path.
     const preparing = withScreeningPaths(async () => {
-      for (let start = 0; start < rows.length && (!ordered || cut === null); start += width) {
+      for (let start = 0; start < rows.length && (!ordered || cut === null) && !prepStopSignal?.aborted; start += width) {
         const wave = rows.slice(start, start + width);
         const now = Date.now();
         const cancels = wave.map(() => new AbortController());
@@ -854,9 +863,9 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
       for (;;) {
         const publishRows = publishing.map(({ row }) => row);
         // #6278 lanes: a prefix publishes under the original group's order key, then drops its own begun mark.
-        const markOriginal = run.lane && publishRows.length < rows.length ? await awaitLaneBegin(run.lane, rows) : null;
+        const markOriginal = run.lane && publishRows.length < rows.length ? await awaitLaneBegin(run.lane, rows, undefined, run.signal) : null;
         const hooks = markOriginal ? { ...run.hooks, began: () => { markOriginal(); run.hooks?.began?.(); } } : run.hooks;
-        const result = await bounded(() => publishGroup(engine, publishRows, publishing.map(({ i }) => (prepared[i] as { ok: PreparedMutation }).ok), run.hostId, hooks, run.lane ?? null));
+        const result = await bounded(() => publishGroup(engine, publishRows, publishing.map(({ i }) => (prepared[i] as { ok: PreparedMutation }).ok), run.hostId, hooks, run.lane ?? null, undefined, run.signal));
         if (run.lane && publishRows.length < rows.length) run.lane.begun.delete(publishRows.at(-1)!.request_id);
         if (result.done) { for (const row of result.done) run.settled(row); return true; }
         requeued = new Set(result.requeued);
@@ -897,6 +906,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
     }
     return progressed;
   } finally {
+    prepStopSignal?.removeEventListener('abort', onStop);
     if (run.lane) laneFinished(run.lane, rows);
     const renewal = lease.end();
     if (renewal) run.leftRunning?.(renewal, false);

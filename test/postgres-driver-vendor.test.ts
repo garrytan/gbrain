@@ -119,4 +119,13 @@ describe('vendored Postgres driver packaging', () => {
     expect(types).toContain("ssl_min_protocol_version?: 'TLSv1.2' | 'TLSv1.3';");
     expect(types).toContain('allow_md5_auth?: boolean;');
   });
+
+  test('GST-6165: all three shipped copies prevent onopen from handing a busy connection to reserve and move discarded reservations out of reserved immediately', () => {
+    for (const path of ['src', 'cjs/src', 'cf/src']) {
+      const index = readFileSync(new URL(`../vendor/postgres/${path}/index.js`, import.meta.url), 'utf8');
+      expect(index).toContain(', executed = false');
+      expect(index).toContain('if (executed && queries.peek().reserve)');
+      expect(index).toContain('c.queue !== ended && move(c, ended)');
+    }
+  });
 });

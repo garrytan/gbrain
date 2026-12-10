@@ -278,6 +278,7 @@ function Postgres(a, b) {
       if (c.reserved !== reservation)
         return
       c.reserved = null
+      c.queue !== ended && move(c, ended)
       reservation.reject(Errors.generic('CONNECTION_CLOSED', 'Connection was discarded'))
       c.terminate()
     }
@@ -678,12 +679,16 @@ function Postgres(a, b) {
 
     let max = Math.ceil(queries.length / (connecting.length + 1))
       , ready = true
+      , executed = false
 
     while (ready && queries.length && max-- > 0) {
+      if (executed && queries.peek().reserve)
+        break
       const query = queries.shift()
       if (query.reserve)
         return query.reserve(c)
 
+      executed = true
       ready = c.execute(query)
     }
 

@@ -929,10 +929,12 @@ ${bootstrapFromEnv
     // #6858 ask 6: on-commit sync of this host's managed checkouts while `sync.on_commit` is on (serve-head-watcher.ts).
     const { startServeHeadWatcher } = await import('../core/serve-head-watcher.ts');
     const headWatcher = startServeHeadWatcher(engine, { log: (line) => console.error(line), resident: 'serve-http' });
+    const stopDelegatedSync = () => import('../core/serve-sync-runner.ts').then(m => m.shutdownDelegatedSync());
     const deregisterEngineCleanup = registerCleanup('pglite-engine-disconnect', async () => {
       await headWatcher.stop();
       movementWatch.stop();
       await factsDrain.stop();
+      await stopDelegatedSync();
       await engine.disconnect();
     });
     try {
@@ -941,6 +943,7 @@ ${bootstrapFromEnv
       await headWatcher.stop();
       movementWatch.stop();
       await factsDrain.stop();
+      await stopDelegatedSync();
       // Close the IPC listener + reap the socket file on orderly shutdown
       // (abnormal termination goes through the registered cleanup above).
       ipcBinding.close();
