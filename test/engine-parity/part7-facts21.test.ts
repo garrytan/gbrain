@@ -5,7 +5,9 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { RustEngine } from '../../src/core/rust-engine.ts';
 import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
 
-const { parityTest } = parityArms(testBackends());
+// The completion checks below expect exactly the arms this file registered (the census lane has no Postgres arm,
+// a Postgres-only selection no PGLite arm); every registered arm must still reach every named member.
+const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
 const MEMBERS = ['clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace', 'expireFactsByIds', 'factsOrAliasesMayMatch', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById', 'maxConversationRowNum', 'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact', 'scanUnfencedFactRows', 'setFactSupersededBy', 'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence', 'clearFenceHoldRows', 'moveKeptFactRows', 'setRowTrustTier'] as const;
 const onlyMember = process.env.FACTS21_ONLY_MEMBER as typeof MEMBERS[number] | undefined;
@@ -57,7 +59,7 @@ const pageRows = (e: Pick<BrainEngine, 'insertFacts'>, rows: readonly PageFact[]
 };
 
 // Every selected arm must positively reach every named member; no terminal refusal or skipped arm is accepted.
-afterAll(() => { const expected = onlyMember ? [onlyMember] : MEMBERS; for (const backend of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) for (const member of expected) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
+afterAll(() => { const expected = onlyMember ? [onlyMember] : MEMBERS; for (const backend of selected()) for (const member of expected) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
 
 parityTest('expireFactInPlace expires target and preserves control', { methods: ['expireFactInPlace'] }, async (e, b) => strict(b, 'expireFactInPlace', async () => {
   const target = await e.insertFact(fact('expire target'), { source_id: 'default' }); const control = await e.insertFact(fact('expire control'), { source_id: 'default' });

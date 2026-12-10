@@ -12,7 +12,9 @@ import { normalizeLoweredClaim } from '../../src/core/facts/withdrawal-schema.ts
 import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN } from '../../src/core/facts-fence.ts';
 
-const { parityTest } = parityArms(testBackends());
+// The completion checks below expect exactly the arms this file registered (the census lane has no Postgres arm,
+// a Postgres-only selection no PGLite arm); every registered arm must still reach every named member.
+const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
 const MEMBERS = ['settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
   // Exact-21 (7.1b): the purge expire, held-move reads and lock members.
@@ -40,7 +42,7 @@ async function putFencedPage(e: Pick<BrainEngine, 'putPage'>, slug: string): Pro
 }
 
 // Every selected arm must positively reach every named member; no terminal refusal or skipped arm is accepted.
-afterAll(() => { const expected = onlyMember ? [onlyMember] : MEMBERS; for (const backend of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) for (const member of expected) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
+afterAll(() => { const expected = onlyMember ? [onlyMember] : MEMBERS; for (const backend of selected()) for (const member of expected) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
 
 const ENTITY = 'people/exact21-group-b';
 /** The plain NewFact the 7.2+7.3 scenarios insert directly. */
@@ -99,7 +101,7 @@ const stableRows = <T extends object>(rows: readonly T[], labels: Record<string,
     if (NOW_FIELDS.has(field) && typeof value === 'string' && ISO_LIKE.test(value)) return [field, '<now>'];
     return [field, value];
   })));
-afterAll(() => { const expected = onlyMember ? [onlyMember] : MEMBERS; for (const backend of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) for (const member of expected) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
+afterAll(() => { const expected = onlyMember ? [onlyMember] : MEMBERS; for (const backend of selected()) for (const member of expected) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
 parityTest('settleFactsReconcile records a complete outcome so a fenced page stops draining, and a deferred page stays due', { methods: ['settleFactsReconcile', 'selectFactsReconcileDrain'] }, async (e, b) => strict(b, 'settleFactsReconcile', async () => {
   await putFencedPage(e, 'notes/exact21-reconcile');
   await putFencedPage(e, 'notes/exact21-reconcile-control');

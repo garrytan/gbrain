@@ -11,7 +11,9 @@ import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { archiveSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
-const { parityTest } = parityArms(testBackends());
+// The completion checks below expect exactly the arms this file registered (the census lane has no Postgres arm,
+// a Postgres-only selection no PGLite arm); every registered arm must still reach every named member.
+const { parityTest, selected } = parityArms(testBackends());
 const request = '00000000-0000-4000-8000-000000000001';
 const reached = new Set<string>();
 
@@ -32,7 +34,7 @@ async function strict<T>(backend: string, name: string, body: () => Promise<T>):
   return result;
 }
 
-afterAll(() => { for (const backend of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) expect(reached.has(`${backend}:replaceOpCheckpointAtVersion`), `${backend}:replaceOpCheckpointAtVersion not reached`).toBe(true); });
+afterAll(() => { for (const backend of selected()) expect(reached.has(`${backend}:replaceOpCheckpointAtVersion`), `${backend}:replaceOpCheckpointAtVersion not reached`).toBe(true); });
 const nativeFixtureBrain = (engine: BrainEngine) =>
   (engine as unknown as RustEngine).openStore('part7Repair33Fixture').brain;
 
