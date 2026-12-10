@@ -655,6 +655,9 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   clearFenceHoldRows: 'operator inspection required',
   moveKeptFactRows: 'operator inspection required',
   setRowTrustTier: 'operator inspection required',
+  settleFactsReconcile: 'operator inspection required',
+  lockReconcileRevision: 'nothing: the FOR SHARE lock is released when the call ends, so running it again repeats no write',
+  selectFactsReconcileDrain: 'operator inspection required',
 };
 
 /**
@@ -672,6 +675,7 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact', 'setFactSupersededBy',
   'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence', 'clearFenceHoldRows',
   'moveKeptFactRows', 'setRowTrustTier',
+  'settleFactsReconcile', 'selectFactsReconcileDrain',
 ]);
 
 /**

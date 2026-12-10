@@ -71,8 +71,8 @@ describe('the confirming read for each forwarded write', () => {
     expect(confirmingReadAdvice('lockPageKeys')).toContain('there is nothing: the lock is released');
   });
 
-  test('Own-33 writes without a public confirmation read require operator inspection and never promise a retry', () => {
-    expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size).toBe(26);
+  test('Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry', () => {
+    expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size).toBe(28);
     for (const member of OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED) {
       expect(writes).toContain(member);
       expect(OWNER_IPC_CONFIRMING_READS[member]).toBe('operator inspection required');

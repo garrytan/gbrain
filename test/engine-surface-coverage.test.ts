@@ -218,6 +218,10 @@ const INTERFACE_METHODS: readonly string[] = [
   'writeReasonPurgeTombstones', 'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts',
   'rehomeEntityFacts', 'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes',
   'deriveAccessReaders', 'rewriteTimelineRow',
+  // Exact-21 typed caller replacements (7a's second half): the manifest members with no contract.
+  // Their exact master SQL/binds are pinned by part7-exact21-master-sql-pin; parity
+  // coverage is in part7-exact21 (per cut) plus the caller byte capture tests.
+  'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
 ];
 
 /**
@@ -260,6 +264,7 @@ const ENGINE_INTERNAL_HELPERS: readonly string[] = [
   'chunkRead', 'linkRead',
   // Private executor accessor supplied by the installed Part 7 facts facade.
   'part7FactsSql',
+  'factsPurgeRaw',
 ];
 
 /**

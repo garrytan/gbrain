@@ -2,6 +2,9 @@
 import type { Part7FactsMembers } from '../../engine-members/part7-facts.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { FACTS_FENCE_BEGIN } from '../../facts-fence.ts';
+import { FACTLESS_SETTLE_LIMIT } from '../../engine-sql/facts-purge.ts';
+import { FACTS_DRAIN_PAGE_LIMIT } from '../../facts/reconcile-watermark.ts';
 
 type Member<K extends keyof Part7FactsMembers> = Part7FactsMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 const integer = (member: string, value: number) => { if (!Number.isSafeInteger(value)) refuseMember(member, 'an id that is not a safe integer'); };
@@ -30,3 +33,6 @@ export const adoptFactIntoFence: Member<'adoptFactIntoFence'> = (brain, sourceId
 export const clearFenceHoldRows: Member<'clearFenceHoldRows'> = (brain, key) => guarded(() => storeCall({ member: 'clearFenceHoldRows', sourceId: key.sourceId }, () => brain.clearFenceHoldRows(key)));
 export const moveKeptFactRows: Member<'moveKeptFactRows'> = (brain, sourceId, slug, ids, claimed) => guarded(() => storeCall({ member: 'moveKeptFactRows', sourceId }, () => brain.moveKeptFactRows(sourceId, slug, [...ids], [...claimed])));
 export const setRowTrustTier: Member<'setRowTrustTier'> = (brain, table, id, tier, decision) => { integer('setRowTrustTier', id); return guarded(() => storeCall({ member: 'setRowTrustTier' }, () => brain.setRowTrustTier(table, id, tier, decision))); };
+export const settleFactsReconcile: Member<'settleFactsReconcile'> = (brain, sourceId, slug, outcome, revision) => guarded(() => storeCall({ member: 'settleFactsReconcile', sourceId }, () => brain.settleFactsReconcile({ sourceId, slug, outcome, revision: revision ?? null, anyRevision: revision === undefined })));
+export const lockReconcileRevision: Member<'lockReconcileRevision'> = (brain, sourceId, slug, revision) => guarded(() => storeCall({ member: 'lockReconcileRevision', sourceId }, () => brain.lockReconcileRevision({ sourceId, slug, revision })));
+export const selectFactsReconcileDrain: Member<'selectFactsReconcileDrain'> = (brain, sourceId, opts) => guarded(() => storeCall({ member: 'selectFactsReconcileDrain', sourceId }, () => brain.selectFactsReconcileDrain({ sourceId, marker: FACTS_FENCE_BEGIN, settleLimit: FACTLESS_SETTLE_LIMIT, pageLimit: opts.pageLimit ?? FACTS_DRAIN_PAGE_LIMIT })));

@@ -28,6 +28,10 @@ export const FACTS_MEMBERS = {
   clearFenceHoldRows: 'implemented',
   moveKeptFactRows: 'implemented',
   setRowTrustTier: 'implemented',
+  // Exact-21 (7.1): the reconcile watermark members extract_facts drives.
+  settleFactsReconcile: 'implemented',
+  lockReconcileRevision: 'implemented',
+  selectFactsReconcileDrain: 'implemented',
 
   deletePurgedPageHolds: 'facts',
   deleteOriginHoldRows: 'persistence_journal',

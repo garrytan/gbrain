@@ -70,6 +70,7 @@ const OOS = {
   withdrawalDiscovery: 'out-of-scope:withdrawal-discovery (born in engine-sql/withdrawal-discovery.ts; master text pinned by test/n3-sql-move-parity.test.ts)',
   callerRawSql: 'out-of-scope:caller-raw-sql (statements callers ran through executeRaw, now typed members; pinned byte-identical by test/engine-sql-caller-raw-sql-pins.test.ts)',
   own33CallerRawSql: 'out-of-scope:own33-caller-raw-sql (Own-33 33 caller conversions plus readStaleFactEmbeddingCensus/listStaleFactEmbeddingBatch support reads; exact master SQL/binds pinned by test/part7-facts-master-sql-pin.test.ts and test/part7-repair33-master-sql.test.ts; behavior exercised by test/engine-parity/part7-facts21.test.ts and test/engine-parity/part7-repair33.test.ts)',
+  exact21CallerRawSql: 'out-of-scope:exact21-caller-raw-sql (Exact-21 7a members with no prior contract, installed through the Part 7 facts facade; exact master SQL/binds pinned by test/part7-exact21-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7-exact21.test.ts)',
   factsPurge: 'out-of-scope:facts-purge (born in engine-sql/facts-purge.ts; pinned by test/engine-parity/facts-purge.test.ts)',
   factPurgeSites: 'out-of-scope:fact-purge-sites (the fact purge plan, transaction and segment-storage statements of engine-sql/facts-purge.ts; pinned by test/fact-purge-sites-sql-pin.test.ts and test/engine-parity/fact-purge-sites.test.ts)',
   factsPurgePlan: 'out-of-scope:facts-purge-plan (born in engine-sql/facts-purge-plan.ts; pinned by test/engine-parity/purge-plan.test.ts and test/purge-plan-sql-pin.test.ts)',
@@ -677,7 +678,9 @@ export const DOMAIN_OF: Record<string, string> = {
   'replaceOpCheckpointAtVersion': OOS.own33CallerRawSql, 'restoreOntologyFact': OOS.own33CallerRawSql,
   'retireSessionTakes': OOS.own33CallerRawSql, 'deriveAccessReaders': OOS.own33CallerRawSql,
   'rewriteTimelineRow': OOS.own33CallerRawSql,
-  'part7FactsSql': OOS.helper,
+  'settleFactsReconcile': OOS.exact21CallerRawSql, 'lockReconcileRevision': OOS.exact21CallerRawSql,
+  'selectFactsReconcileDrain': OOS.exact21CallerRawSql,
+  'part7FactsSql': OOS.helper, 'factsPurgeRaw': OOS.helper,
 
   "writeManualLinkTransitions": "out-of-scope:links (member=writeManualLinkTransitions; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",
   "writeLinkRelationshipState": "out-of-scope:links (member=writeLinkRelationshipState; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",
