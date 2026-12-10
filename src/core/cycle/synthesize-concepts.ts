@@ -39,7 +39,7 @@ import { privatePagesFilterFragment, strictestVisibility, type Visibility } from
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-through.ts';
 import { addSpellingRedirects, canonicalConceptStem, loadConceptRedirects, loadLiveConceptStems } from './concept-redirects.ts';
-import { conceptProvenanceCovers, conceptPublicationHold, stripFenceSections } from './concept-publication.ts';
+import { conceptProvenanceCovers, conceptPublicationHold, conceptPublishesDatabaseOnly, stripFenceSections } from './concept-publication.ts';
 import { conceptWriter, type ConceptWrite } from './concept-writes.ts';
 import { heldConceptRebuild, keptReason, submitHeldConceptPurge, type ConceptRebuild, type RebuildKept } from '../persistence/concept-rebuild.ts';
 import { readPhaseConfigNumber, SYNTHESIZE_CONCEPTS_BUDGET_KEY, SYNTHESIZE_CONCEPTS_DEFAULT_BUDGET_USD } from './phase-config-values.ts';
@@ -426,7 +426,7 @@ export async function runPhaseSynthesizeConcepts(
       continue;
     }
     // #6643 (B1): a drifted concept would only add a conflict receipt per publication; checked live before any spend.
-    if (!rebuild && await driftSkips.skip(conceptSlug, existingSnapshot)) continue;
+    if (!rebuild && !conceptPublishesDatabaseOnly(conceptSlug, existingSnapshot, opts.brainDir) && await driftSkips.skip(conceptSlug, existingSnapshot)) continue;
     const held = existing && conceptPublicationHold(existing); // checked before any spend
     if (held) { publicationHeld.push({ concept: group.conceptSlug, reason: held }); continue; }
     // A page hashed by the pre-D-N3 formula (full atom bodies) whose inputs are
