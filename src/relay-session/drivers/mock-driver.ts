@@ -509,6 +509,338 @@ export interface CreateLocalMockBridgeOpts {
   notifySession?: (sessionId: string) => void;
 }
 
+interface PendingDeltaStream {
+  sanitizer: RelayV2StreamSanitizer;
+  turnId: string | null;
+  itemId: string | null;
+  textKey: 'delta' | 'text';
+  emittedBytes: number;
+  lastEventId: string;
+  emittedAny: boolean;
+  emittedRedacted: boolean;
+}
+
+interface LocalBridgeRuntime {
+  opts: CreateLocalMockBridgeOpts;
+  targetId: string;
+  workerIncarnationId: string;
+  handles: Map<string, DriverSessionHandle>;
+  inFlightStarts: Map<string, Promise<void>>;
+  stopRequested: Set<string>;
+  deltaStreams: Map<string, PendingDeltaStream>;
+  drainingSessions: Set<string>;
+  bridgeClosed: boolean;
+}
+
+function bridgeStreamKey(sessionId: string, itemId: string | null): string {
+  return sessionId + '::' + (itemId ?? '__default__');
+}
+
+function isBridgeSessionStoppedOrCancelled(rt: LocalBridgeRuntime, sessionId: string): boolean {
+  if (rt.stopRequested.has(sessionId)) return true;
+  const row = rt.opts.store.getSession(sessionId);
+  return !row || row.status === 'stopping' || row.status === 'cancelled';
+}
+
+function renewBridgeLeaseIfOwned(rt: LocalBridgeRuntime, sessionId: string, leaseEpoch: number): void {
+  if (rt.bridgeClosed) return;
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const newLeaseExpiresAt = new Date(now + 30_000).toISOString();
+  try {
+    rt.opts.store
+      .prepareStatement(
+        "UPDATE relay_v2_sessions SET lease_expires_at = ?, updated_at = ? WHERE session_id = ? AND lease_owner_target_id = ? AND lease_epoch = ? AND status NOT IN ('completed', 'failed', 'cancelled')",
+      )
+      .run(newLeaseExpiresAt, nowIso, sessionId, rt.targetId, leaseEpoch);
+  } catch { // silent-read-ok: store may already be closed during teardown
+  }
+}
+
+function flushBridgeDeltaStreams(
+  rt: LocalBridgeRuntime,
+  session: RelayV2SessionRecord,
+  onlyItemId?: string | null,
+): void {
+  const prefix = session.session_id + '::';
+  for (const [key, entry] of Array.from(rt.deltaStreams.entries())) {
+    if (!key.startsWith(prefix)) continue;
+    if (onlyItemId !== undefined && entry.itemId !== onlyItemId) continue;
+    rt.deltaStreams.delete(key);
+    const fin = entry.sanitizer.finish();
+    if (fin.redacted) {
+      if (!entry.emittedRedacted) {
+        rt.opts.store.appendEvents(session.session_id, session.lease_epoch, [
+          {
+            event_id: entry.lastEventId + ':redacted',
+            ts: new Date().toISOString(),
+            kind: 'message.delta',
+            turn_id: entry.turnId,
+            item_id: entry.itemId,
+            payload_json: null,
+            redacted: true,
+          },
+        ]);
+      }
+    } else if (fin.emit.length > 0) {
+      const outPayload =
+        entry.textKey === 'delta'
+          ? { delta: fin.emit, delta_offset: entry.emittedBytes, turn_id: entry.turnId, item_id: entry.itemId }
+          : { text: fin.emit };
+      entry.emittedBytes += Buffer.byteLength(fin.emit, 'utf8');
+      rt.opts.store.appendEvents(session.session_id, session.lease_epoch, [
+        {
+          event_id: entry.emittedAny ? entry.lastEventId + ':tail' : entry.lastEventId,
+          ts: new Date().toISOString(),
+          kind: 'message.delta',
+          turn_id: entry.turnId,
+          item_id: entry.itemId,
+          payload_json: JSON.stringify(outPayload),
+        },
+      ]);
+    }
+  }
+}
+
+function scheduleBridgeHeldSteerDrain(rt: LocalBridgeRuntime, sessionId: string): void {
+  if (rt.bridgeClosed || rt.drainingSessions.has(sessionId)) return;
+  rt.drainingSessions.add(sessionId);
+  queueMicrotask(() => {
+    void (async () => {
+      try {
+        while (!rt.bridgeClosed && !isBridgeSessionStoppedOrCancelled(rt, sessionId)) {
+          const handle = rt.handles.get(sessionId);
+          if (!handle) break;
+          const live = rt.opts.store.getSession(sessionId);
+          if (!live || live.status !== 'idle' || live.lease_owner_target_id !== rt.targetId) break;
+          const nowIso = new Date().toISOString();
+          if (getPendingApprovalRecords(rt.opts.store, sessionId, nowIso).length > 0) break;
+
+          const nextCmd = rt.opts.store.runInImmediateTx(() => {
+            rt.opts.store
+              .prepareStatement(
+                "UPDATE relay_v2_commands SET status = 'expired', updated_at = ? WHERE session_id = ? AND kind = 'steer' AND status = 'queued' AND expires_at <= ?",
+              )
+              .run(nowIso, sessionId, nowIso);
+            const row = rt.opts.store
+              .prepareStatement(
+                "SELECT command_id, idempotency_key, payload_json, expected_epoch FROM relay_v2_commands WHERE session_id = ? AND target_id = ? AND kind = 'steer' AND status = 'queued' AND expires_at > ? ORDER BY created_at ASC, rowid ASC LIMIT 1",
+              )
+              .get(sessionId, rt.targetId, nowIso) as {
+              command_id: string;
+              idempotency_key: string;
+              payload_json: string;
+              expected_epoch: number | null;
+            } | null;
+            if (!row) return null;
+            if (row.expected_epoch !== null && row.expected_epoch !== live.lease_epoch) {
+              rt.opts.store
+                .prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'epoch_mismatch', updated_at = ? WHERE command_id = ? AND status = 'queued'")
+                .run(nowIso, row.command_id);
+              return { skipped: true as const };
+            }
+            const claimed = rt.opts.store
+              .prepareStatement("UPDATE relay_v2_commands SET status = 'leased', updated_at = ? WHERE command_id = ? AND status = 'queued' AND expires_at > ?")
+              .run(nowIso, row.command_id, nowIso);
+            if (claimed.changes !== 1) return null;
+            return { skipped: false as const, row };
+          });
+
+          if (!nextCmd) break;
+          if (nextCmd.skipped) continue;
+          let parsedPayload: { text?: unknown; mode?: unknown } = {};
+          try {
+            parsedPayload = JSON.parse(nextCmd.row.payload_json) as { text?: unknown; mode?: unknown };
+          } catch { // silent-read-ok: malformed command payload
+          }
+          const steerText = typeof parsedPayload.text === 'string' ? parsedPayload.text : '';
+          const steerMode =
+            parsedPayload.mode === 'steer_now' ||
+            parsedPayload.mode === 'queue' ||
+            parsedPayload.mode === 'interrupt_and_steer'
+              ? parsedPayload.mode
+              : 'auto';
+          try {
+            renewBridgeLeaseIfOwned(rt, live.session_id, live.lease_epoch);
+            const res = await rt.opts.driver.steer(handle, {
+              text: steerText,
+              mode: steerMode,
+              idempotency_key: nextCmd.row.idempotency_key,
+            });
+            rt.opts.store
+              .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', result_json = ?, updated_at = ? WHERE command_id = ?")
+              .run(JSON.stringify(res), new Date().toISOString(), nextCmd.row.command_id);
+            rt.opts.notifySession?.(live.session_id);
+          } catch {
+            rt.opts.store
+              .prepareStatement("UPDATE relay_v2_commands SET status = 'queued', updated_at = ? WHERE command_id = ? AND status = 'leased'")
+              .run(new Date().toISOString(), nextCmd.row.command_id);
+            break;
+          }
+        }
+      } catch { // silent-read-ok: store may have closed during teardown
+      } finally {
+        rt.drainingSessions.delete(sessionId);
+      }
+    })();
+  });
+}
+
+function buildBridgeEventSink(rt: LocalBridgeRuntime, session: RelayV2SessionRecord): NormalizedEventSink {
+  const { opts } = rt;
+  return {
+    emit: async (ev) => {
+      if (isBridgeSessionStoppedOrCancelled(rt, session.session_id)) {
+        return;
+      }
+      if (rt.handles.has(session.session_id)) {
+        renewBridgeLeaseIfOwned(rt, session.session_id, session.lease_epoch);
+      }
+      const deltaTextKey =
+        ev.kind === 'message.delta' && !ev.redacted && ev.payload
+          ? typeof ev.payload.delta === 'string'
+            ? 'delta'
+            : typeof ev.payload.text === 'string'
+              ? 'text'
+              : null
+          : null;
+      if (deltaTextKey && ev.payload) {
+        const chunkText = String(ev.payload[deltaTextKey]);
+        const key = bridgeStreamKey(session.session_id, ev.item_id ?? null);
+        let entry = rt.deltaStreams.get(key);
+        if (!entry) {
+          const sanOpts = opts.store.getSanitizeOptsForSession(session.session_id);
+          entry = {
+            sanitizer: new RelayV2StreamSanitizer({
+              env: sanOpts.env,
+              extraNeedles: sanOpts.extraNeedles,
+              gbrainHome: sanOpts.gbrainHome,
+              homeDir: sanOpts.homeDir,
+              allowedWorkspaceRoots: sanOpts.allowedWorkspaceRoots,
+            }),
+            turnId: ev.turn_id ?? null,
+            itemId: ev.item_id ?? null,
+            textKey: deltaTextKey,
+            emittedBytes: 0,
+            lastEventId: ev.event_id,
+            emittedAny: false,
+            emittedRedacted: false,
+          };
+          rt.deltaStreams.set(key, entry);
+        }
+        entry.lastEventId = ev.event_id;
+        entry.turnId = ev.turn_id ?? entry.turnId;
+        const pushed = entry.sanitizer.push(chunkText);
+        if (pushed.redacted) {
+          if (!entry.emittedRedacted) {
+            entry.emittedRedacted = true;
+            opts.store.appendEvents(session.session_id, session.lease_epoch, [
+              {
+                event_id: ev.event_id,
+                ts: ev.ts ?? new Date().toISOString(),
+                kind: 'message.delta',
+                turn_id: ev.turn_id ?? null,
+                item_id: ev.item_id ?? null,
+                payload_json: null,
+                redacted: true,
+              },
+            ]);
+            opts.notifySession?.(session.session_id);
+          }
+          return;
+        }
+        if (pushed.emit.length > 0) {
+          entry.emittedAny = true;
+          const outPayload =
+            deltaTextKey === 'delta'
+              ? { ...ev.payload, delta: pushed.emit, delta_offset: entry.emittedBytes }
+              : { ...ev.payload, text: pushed.emit };
+          entry.emittedBytes += Buffer.byteLength(pushed.emit, 'utf8');
+          opts.store.appendEvents(session.session_id, session.lease_epoch, [
+            {
+              event_id: ev.event_id,
+              ts: ev.ts ?? new Date().toISOString(),
+              kind: 'message.delta',
+              turn_id: ev.turn_id ?? null,
+              item_id: ev.item_id ?? null,
+              payload_json: JSON.stringify(outPayload),
+            },
+          ]);
+          opts.notifySession?.(session.session_id);
+        }
+        return;
+      }
+
+      if (ev.kind === 'message.complete') {
+        flushBridgeDeltaStreams(rt, session, ev.item_id ?? null);
+      } else if (ev.kind === 'session.state' && ev.payload && typeof ev.payload.status === 'string') {
+        const st = ev.payload.status;
+        if (st === 'idle' || st === 'completed' || st === 'failed' || st === 'cancelled') {
+          flushBridgeDeltaStreams(rt, session);
+        }
+      }
+
+      const payloadJson = ev.payload === null ? null : JSON.stringify(ev.payload);
+      opts.store.appendEvents(session.session_id, session.lease_epoch, [
+        {
+          event_id: ev.event_id,
+          ts: ev.ts ?? new Date().toISOString(),
+          kind: ev.kind,
+          turn_id: ev.turn_id ?? null,
+          item_id: ev.item_id ?? null,
+          payload_json: payloadJson,
+          redacted: ev.redacted,
+        },
+      ]);
+      if (ev.kind === 'session.state' && ev.payload && typeof ev.payload.status === 'string') {
+        const nextStatus = ev.payload.status;
+        const current = opts.store.getSession(session.session_id);
+        if (current && (current.status === 'starting' || current.status === 'running' || current.status === 'idle')) {
+          if (nextStatus === 'running' || nextStatus === 'idle' || nextStatus === 'completed' || nextStatus === 'failed') {
+            opts.store.updateSessionStatus(session.session_id, nextStatus);
+            if (nextStatus === 'completed' || nextStatus === 'failed') {
+              rt.handles.delete(session.session_id);
+            } else if (nextStatus === 'idle') {
+              scheduleBridgeHeldSteerDrain(rt, session.session_id);
+            }
+          }
+        }
+      }
+      opts.notifySession?.(session.session_id);
+    },
+    requestApproval: async (req) => {
+      const created = createSessionApproval(opts.store, {
+        session_id: session.session_id,
+        lease_epoch: session.lease_epoch,
+        worker_incarnation_id: rt.workerIncarnationId,
+        native_request_id: req.native_request_id,
+        action_kind: req.action_kind,
+        action: req.action,
+        display_title: req.display_title,
+        display_summary: req.display_summary,
+        form_schema: req.form_schema ?? null,
+        expires_at: req.expires_at,
+        turn_id: req.turn_id ?? null,
+        item_id: req.item_id ?? null,
+      });
+      if (opts.driver instanceof MockDriver) {
+        opts.driver.registerPendingApprovalHash(req.native_request_id, created.approval.canonical_action_sha256);
+      }
+      opts.notifySession?.(session.session_id);
+      return created.approval.approval_id;
+    },
+    recordArtifact: async (artifact) => {
+      storeVerifiedArtifactInStore(opts.store, {
+        session_id: session.session_id,
+        artifact_ref: artifact.artifact_ref,
+        kind: artifact.kind,
+        parts: [artifact.content],
+      });
+      opts.notifySession?.(session.session_id);
+    },
+  };
+}
+
 /** Register a local in-process SessionDriverAdapter as an online target and bridge Core commands to it. */
 export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): Promise<RelayV2DriverExecutionBridge> {
   const targetId = opts.target_id ?? 'local-mock';
@@ -561,91 +893,22 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
     status: 'online',
   });
 
-  const handles = new Map<string, DriverSessionHandle>();
-  const inFlightStarts = new Map<string, Promise<void>>();
-  const stopRequested = new Set<string>();
-  interface PendingDeltaStream {
-    sanitizer: RelayV2StreamSanitizer;
-    turnId: string | null;
-    itemId: string | null;
-    textKey: 'delta' | 'text';
-    emittedBytes: number;
-    lastEventId: string;
-    emittedAny: boolean;
-    emittedRedacted: boolean;
-  }
-  const deltaStreams = new Map<string, PendingDeltaStream>();
-  const drainingSessions = new Set<string>();
-  let bridgeClosed = false;
-
-  const streamKey = (sessionId: string, itemId: string | null): string => sessionId + '::' + (itemId ?? '__default__');
-
-  const isSessionStoppedOrCancelled = (sessionId: string): boolean => {
-    if (stopRequested.has(sessionId)) return true;
-    const row = opts.store.getSession(sessionId);
-    return !row || row.status === 'stopping' || row.status === 'cancelled';
-  };
-
-  const flushDeltaStreamsForSession = (session: RelayV2SessionRecord, onlyItemId?: string | null): void => {
-    const prefix = session.session_id + '::';
-    for (const [key, entry] of Array.from(deltaStreams.entries())) {
-      if (!key.startsWith(prefix)) continue;
-      if (onlyItemId !== undefined && entry.itemId !== onlyItemId) continue;
-      deltaStreams.delete(key);
-      const fin = entry.sanitizer.finish();
-      if (fin.redacted) {
-        if (!entry.emittedRedacted) {
-          opts.store.appendEvents(session.session_id, session.lease_epoch, [
-            {
-              event_id: entry.lastEventId + ':redacted',
-              ts: new Date().toISOString(),
-              kind: 'message.delta',
-              turn_id: entry.turnId,
-              item_id: entry.itemId,
-              payload_json: null,
-              redacted: true,
-            },
-          ]);
-        }
-      } else if (fin.emit.length > 0) {
-        const outPayload =
-          entry.textKey === 'delta'
-            ? { delta: fin.emit, delta_offset: entry.emittedBytes, turn_id: entry.turnId, item_id: entry.itemId }
-            : { text: fin.emit };
-        entry.emittedBytes += Buffer.byteLength(fin.emit, 'utf8');
-        opts.store.appendEvents(session.session_id, session.lease_epoch, [
-          {
-            event_id: entry.emittedAny ? entry.lastEventId + ':tail' : entry.lastEventId,
-            ts: new Date().toISOString(),
-            kind: 'message.delta',
-            turn_id: entry.turnId,
-            item_id: entry.itemId,
-            payload_json: JSON.stringify(outPayload),
-          },
-        ]);
-      }
-    }
-  };
-
-  const renewLeaseIfOwned = (sessionId: string, leaseEpoch: number): void => {
-    if (bridgeClosed) return;
-    const now = Date.now();
-    const nowIso = new Date(now).toISOString();
-    const newLeaseExpiresAt = new Date(now + 30_000).toISOString();
-    try {
-      opts.store
-        .prepareStatement(
-          "UPDATE relay_v2_sessions SET lease_expires_at = ?, updated_at = ? WHERE session_id = ? AND lease_owner_target_id = ? AND lease_epoch = ? AND status NOT IN ('completed', 'failed', 'cancelled')",
-        )
-        .run(newLeaseExpiresAt, nowIso, sessionId, targetId, leaseEpoch);
-    } catch { // silent-read-ok: store may already be closed during teardown
-    }
+  const rt: LocalBridgeRuntime = {
+    opts,
+    targetId,
+    workerIncarnationId,
+    handles: new Map<string, DriverSessionHandle>(),
+    inFlightStarts: new Map<string, Promise<void>>(),
+    stopRequested: new Set<string>(),
+    deltaStreams: new Map<string, PendingDeltaStream>(),
+    drainingSessions: new Set<string>(),
+    bridgeClosed: false,
   };
 
   const leaseTimer = setInterval(() => {
-    if (bridgeClosed) return;
-    for (const handle of handles.values()) {
-      renewLeaseIfOwned(handle.session_id, handle.lease_epoch);
+    if (rt.bridgeClosed) return;
+    for (const handle of rt.handles.values()) {
+      renewBridgeLeaseIfOwned(rt, handle.session_id, handle.lease_epoch);
     }
     try {
       opts.store
@@ -656,241 +919,14 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
   }, 10_000);
   if (typeof leaseTimer.unref === 'function') leaseTimer.unref();
 
-  const buildSink = (session: RelayV2SessionRecord): NormalizedEventSink => ({
-    emit: async (ev) => {
-      if (isSessionStoppedOrCancelled(session.session_id)) {
-        return;
-      }
-      if (handles.has(session.session_id)) {
-        renewLeaseIfOwned(session.session_id, session.lease_epoch);
-      }
-      const deltaTextKey =
-        ev.kind === 'message.delta' && !ev.redacted && ev.payload
-          ? typeof ev.payload.delta === 'string'
-            ? 'delta'
-            : typeof ev.payload.text === 'string'
-              ? 'text'
-              : null
-          : null;
-      if (deltaTextKey && ev.payload) {
-        const chunkText = String(ev.payload[deltaTextKey]);
-        const key = streamKey(session.session_id, ev.item_id ?? null);
-        let entry = deltaStreams.get(key);
-        if (!entry) {
-          const sanOpts = opts.store.getSanitizeOptsForSession(session.session_id);
-          entry = {
-            sanitizer: new RelayV2StreamSanitizer({
-              env: sanOpts.env,
-              extraNeedles: sanOpts.extraNeedles,
-              gbrainHome: sanOpts.gbrainHome,
-              homeDir: sanOpts.homeDir,
-              allowedWorkspaceRoots: sanOpts.allowedWorkspaceRoots,
-            }),
-            turnId: ev.turn_id ?? null,
-            itemId: ev.item_id ?? null,
-            textKey: deltaTextKey,
-            emittedBytes: 0,
-            lastEventId: ev.event_id,
-            emittedAny: false,
-            emittedRedacted: false,
-          };
-          deltaStreams.set(key, entry);
-        }
-        entry.lastEventId = ev.event_id;
-        entry.turnId = ev.turn_id ?? entry.turnId;
-        const pushed = entry.sanitizer.push(chunkText);
-        if (pushed.redacted) {
-          if (!entry.emittedRedacted) {
-            entry.emittedRedacted = true;
-            opts.store.appendEvents(session.session_id, session.lease_epoch, [
-              {
-                event_id: ev.event_id,
-                ts: ev.ts ?? new Date().toISOString(),
-                kind: 'message.delta',
-                turn_id: ev.turn_id ?? null,
-                item_id: ev.item_id ?? null,
-                payload_json: null,
-                redacted: true,
-              },
-            ]);
-            opts.notifySession?.(session.session_id);
-          }
-          return;
-        }
-        if (pushed.emit.length > 0) {
-          entry.emittedAny = true;
-          const outPayload =
-            deltaTextKey === 'delta'
-              ? { ...ev.payload, delta: pushed.emit, delta_offset: entry.emittedBytes }
-              : { ...ev.payload, text: pushed.emit };
-          entry.emittedBytes += Buffer.byteLength(pushed.emit, 'utf8');
-          opts.store.appendEvents(session.session_id, session.lease_epoch, [
-            {
-              event_id: ev.event_id,
-              ts: ev.ts ?? new Date().toISOString(),
-              kind: 'message.delta',
-              turn_id: ev.turn_id ?? null,
-              item_id: ev.item_id ?? null,
-              payload_json: JSON.stringify(outPayload),
-            },
-          ]);
-          opts.notifySession?.(session.session_id);
-        }
-        return;
-      }
-
-      if (ev.kind === 'message.complete') {
-        flushDeltaStreamsForSession(session, ev.item_id ?? null);
-      } else if (ev.kind === 'session.state' && ev.payload && typeof ev.payload.status === 'string') {
-        const st = ev.payload.status;
-        if (st === 'idle' || st === 'completed' || st === 'failed' || st === 'cancelled') {
-          flushDeltaStreamsForSession(session);
-        }
-      }
-
-      const payloadJson = ev.payload === null ? null : JSON.stringify(ev.payload);
-      opts.store.appendEvents(session.session_id, session.lease_epoch, [
-        {
-          event_id: ev.event_id,
-          ts: ev.ts ?? new Date().toISOString(),
-          kind: ev.kind,
-          turn_id: ev.turn_id ?? null,
-          item_id: ev.item_id ?? null,
-          payload_json: payloadJson,
-          redacted: ev.redacted,
-        },
-      ]);
-      if (ev.kind === 'session.state' && ev.payload && typeof ev.payload.status === 'string') {
-        const nextStatus = ev.payload.status;
-        const current = opts.store.getSession(session.session_id);
-        if (current && (current.status === 'starting' || current.status === 'running' || current.status === 'idle')) {
-          if (nextStatus === 'running' || nextStatus === 'idle' || nextStatus === 'completed' || nextStatus === 'failed') {
-            opts.store.updateSessionStatus(session.session_id, nextStatus);
-            if (nextStatus === 'completed' || nextStatus === 'failed') {
-              handles.delete(session.session_id);
-            } else if (nextStatus === 'idle') {
-              scheduleHeldSteerDrain(session.session_id);
-            }
-          }
-        }
-      }
-      opts.notifySession?.(session.session_id);
-    },
-    requestApproval: async (req) => {
-      const created = createSessionApproval(opts.store, {
-        session_id: session.session_id,
-        lease_epoch: session.lease_epoch,
-        worker_incarnation_id: workerIncarnationId,
-        native_request_id: req.native_request_id,
-        action_kind: req.action_kind,
-        action: req.action,
-        display_title: req.display_title,
-        display_summary: req.display_summary,
-        form_schema: req.form_schema ?? null,
-        expires_at: req.expires_at,
-        turn_id: req.turn_id ?? null,
-        item_id: req.item_id ?? null,
-      });
-      if (opts.driver instanceof MockDriver) {
-        opts.driver.registerPendingApprovalHash(req.native_request_id, created.approval.canonical_action_sha256);
-      }
-      opts.notifySession?.(session.session_id);
-      return created.approval.approval_id;
-    },
-    recordArtifact: async (artifact) => {
-      storeVerifiedArtifactInStore(opts.store, {
-        session_id: session.session_id,
-        artifact_ref: artifact.artifact_ref,
-        kind: artifact.kind,
-        parts: [artifact.content],
-      });
-      opts.notifySession?.(session.session_id);
-    },
-  });
-
-  const scheduleHeldSteerDrain = (sessionId: string): void => {
-    if (bridgeClosed || drainingSessions.has(sessionId)) return;
-    drainingSessions.add(sessionId);
-    queueMicrotask(() => {
-      void (async () => {
-        try {
-          while (!bridgeClosed && !isSessionStoppedOrCancelled(sessionId)) {
-            const handle = handles.get(sessionId);
-            if (!handle) break;
-            const live = opts.store.getSession(sessionId);
-            if (!live || live.status !== 'idle' || live.lease_owner_target_id !== targetId) break;
-            const nowIso = new Date().toISOString();
-            if (getPendingApprovalRecords(opts.store, sessionId, nowIso).length > 0) break;
-
-            const nextCmd = opts.store.runInImmediateTx(() => {
-              opts.store
-                .prepareStatement(
-                  "UPDATE relay_v2_commands SET status = 'expired', updated_at = ? WHERE session_id = ? AND kind = 'steer' AND status = 'queued' AND expires_at <= ?",
-                )
-                .run(nowIso, sessionId, nowIso);
-              const row = opts.store
-                .prepareStatement(
-                  "SELECT command_id, idempotency_key, payload_json, expected_epoch FROM relay_v2_commands WHERE session_id = ? AND target_id = ? AND kind = 'steer' AND status = 'queued' AND expires_at > ? ORDER BY created_at ASC, rowid ASC LIMIT 1",
-                )
-                .get(sessionId, targetId, nowIso) as {
-                command_id: string;
-                idempotency_key: string;
-                payload_json: string;
-                expected_epoch: number | null;
-              } | null;
-              if (!row) return null;
-              if (row.expected_epoch !== null && row.expected_epoch !== live.lease_epoch) {
-                opts.store
-                  .prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'epoch_mismatch', updated_at = ? WHERE command_id = ? AND status = 'queued'")
-                  .run(nowIso, row.command_id);
-                return { skipped: true as const };
-              }
-              const claimed = opts.store
-                .prepareStatement("UPDATE relay_v2_commands SET status = 'leased', updated_at = ? WHERE command_id = ? AND status = 'queued' AND expires_at > ?")
-                .run(nowIso, row.command_id, nowIso);
-              if (claimed.changes !== 1) return null;
-              return { skipped: false as const, row };
-            });
-
-            if (!nextCmd) break;
-            if (nextCmd.skipped) continue;
-            let parsedPayload: { text?: unknown; mode?: unknown } = {};
-            try {
-              parsedPayload = JSON.parse(nextCmd.row.payload_json) as { text?: unknown; mode?: unknown };
-            } catch { // silent-read-ok: malformed command payload
-            }
-            const steerText = typeof parsedPayload.text === 'string' ? parsedPayload.text : '';
-            const steerMode =
-              parsedPayload.mode === 'steer_now' ||
-              parsedPayload.mode === 'queue' ||
-              parsedPayload.mode === 'interrupt_and_steer'
-                ? parsedPayload.mode
-                : 'auto';
-            try {
-              renewLeaseIfOwned(live.session_id, live.lease_epoch);
-              const res = await opts.driver.steer(handle, {
-                text: steerText,
-                mode: steerMode,
-                idempotency_key: nextCmd.row.idempotency_key,
-              });
-              opts.store
-                .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', result_json = ?, updated_at = ? WHERE command_id = ?")
-                .run(JSON.stringify(res), new Date().toISOString(), nextCmd.row.command_id);
-              opts.notifySession?.(live.session_id);
-            } catch {
-              opts.store
-                .prepareStatement("UPDATE relay_v2_commands SET status = 'queued', updated_at = ? WHERE command_id = ? AND status = 'leased'")
-                .run(new Date().toISOString(), nextCmd.row.command_id);
-              break;
-            }
-          }
-        } catch { // silent-read-ok: store may have closed during teardown
-        } finally {
-          drainingSessions.delete(sessionId);
-        }
-      })();
-    });
-  };
+  const { handles, inFlightStarts, stopRequested, deltaStreams } = rt;
+  const isSessionStoppedOrCancelled = (sessionId: string): boolean => isBridgeSessionStoppedOrCancelled(rt, sessionId);
+  const flushDeltaStreamsForSession = (session: RelayV2SessionRecord, onlyItemId?: string | null): void =>
+    flushBridgeDeltaStreams(rt, session, onlyItemId);
+  const renewLeaseIfOwned = (sessionId: string, leaseEpoch: number): void =>
+    renewBridgeLeaseIfOwned(rt, sessionId, leaseEpoch);
+  const buildSink = (session: RelayV2SessionRecord): NormalizedEventSink => buildBridgeEventSink(rt, session);
+  const scheduleHeldSteerDrain = (sessionId: string): void => scheduleBridgeHeldSteerDrain(rt, sessionId);
 
   return {
     target_id: targetId,
@@ -1019,7 +1055,7 @@ export async function createLocalDriverBridge(opts: CreateLocalMockBridgeOpts): 
       opts.notifySession?.(session.session_id);
     },
     async close() {
-      bridgeClosed = true;
+      rt.bridgeClosed = true;
       clearInterval(leaseTimer);
       handles.clear();
       deltaStreams.clear();

@@ -312,16 +312,16 @@ function claimQueuedCommand(
   const nowIso = new Date(nowMs).toISOString();
   const staleIso = new Date(nowMs - COMMAND_LEASE_STALE_MS).toISOString();
   return store.runInImmediateTx(() => {
-    // Only steer and handoff_export carry a delivery-deadline TTL; accepted start, approve, and stop commands must remain redeliverable so sessions cannot strand.
+    // Only steer, resume, and handoff_export carry a delivery-deadline TTL; accepted start, approve, and stop commands must remain redeliverable so sessions cannot strand.
     store
       .prepareStatement(
-        "UPDATE relay_v2_commands SET status = 'expired', updated_at = ? WHERE command_id = ? AND kind IN ('steer', 'handoff_export') AND status IN ('queued', 'leased') AND expires_at <= ?",
+        "UPDATE relay_v2_commands SET status = 'expired', updated_at = ? WHERE command_id = ? AND kind IN ('steer', 'resume', 'handoff_export') AND status IN ('queued', 'leased') AND expires_at <= ?",
       )
       .run(nowIso, commandId, nowIso);
     const clauses = [
       'command_id = ?',
       "(status = 'queued' OR (status = 'leased' AND updated_at <= ?))",
-      "(kind NOT IN ('steer', 'handoff_export') OR expires_at > ?)",
+      "(kind NOT IN ('steer', 'resume', 'handoff_export') OR expires_at > ?)",
     ];
     const params: Array<string | number> = [nowIso, commandId, staleIso, nowIso];
     if (fence?.targetId !== undefined) {
@@ -465,6 +465,100 @@ function handleCapabilities(opts: ExecuteRelayV2ToolOpts): RelayV2ToolCallResult
   });
 }
 
+async function replayExistingSessionStart(
+  opts: ExecuteRelayV2ToolOpts,
+  ctx: {
+    existingRow: Record<string, unknown>;
+    idempotencyKey: string;
+    requestHash: string;
+    cleanPrompt: string;
+    mcpProfile: string | undefined;
+    now: Date;
+    nowMs: number;
+    nowIso: string;
+  },
+): Promise<RelayV2ToolCallResult> {
+  const { store, grant } = opts;
+  const { existingRow, idempotencyKey, requestHash, cleanPrompt, mcpProfile, now, nowMs, nowIso } = ctx;
+  const existingSess = mapSessionRow(existingRow);
+  const replayAuth = authorizeSessionAccess(store, grant, existingSess.session_id, 'control', nowMs);
+  if (!replayAuth.ok) return replayAuth.result;
+  if (existingSess.request_hash !== requestHash) {
+    throw relayIdempotencyConflictError(idempotencyKey);
+  }
+  let retryGrantId: string | undefined;
+  if (existingSess.status === 'starting') {
+    let cmdRow = store
+      .prepareStatement('SELECT command_id, status, payload_json FROM relay_v2_commands WHERE session_id = ? AND idempotency_key = ?')
+      .get(existingSess.session_id, 'start:' + idempotencyKey) as { command_id: string; status: string; payload_json: string } | null;
+    if (!cmdRow) {
+      const recovered = enqueueStartCommandInStore(store, {
+        session: existingSess,
+        grant,
+        prompt: cleanPrompt,
+        idempotency_key: idempotencyKey,
+        mcp_passthrough_profile: mcpProfile,
+        now,
+      });
+      cmdRow = { command_id: recovered.command_id, status: recovered.status, payload_json: JSON.stringify(recovered.payload) };
+    }
+    const bridge = opts.driverBridges?.get(existingSess.lease_owner_target_id);
+    if (cmdRow && bridge && claimQueuedCommand(store, cmdRow.command_id, nowMs)) {
+      let retryToken: string | undefined;
+      if (mcpProfile) {
+        const prevInjectedId = extractCommandInjectedGrantId(cmdRow.payload_json);
+        if (prevInjectedId) {
+          store
+            .prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
+            .run(nowIso, prevInjectedId);
+        }
+        const minted = mintBoundSessionObserverGrant(store, {
+          session_id: existingSess.session_id,
+          owner_principal_id: grant.principal_id,
+          target_id: existingSess.lease_owner_target_id,
+          harness_id: existingSess.harness_id,
+          now,
+        });
+        retryGrantId = minted.grant.grant_id;
+        retryToken = minted.token;
+        setCommandInjectedGrantId(store, cmdRow.command_id, retryGrantId, nowIso);
+      }
+      try {
+        await bridge.onSessionStarted(existingSess, cmdRow.command_id, cleanPrompt, idempotencyKey, {
+          mcp_passthrough_profile: mcpProfile,
+          injected_relay_grant_token: retryToken,
+        });
+      } catch (err) {
+        if (retryGrantId) {
+          store
+            .prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
+            .run(new Date().toISOString(), retryGrantId);
+        }
+        releaseLeasedCommand(store, cmdRow.command_id, new Date().toISOString());
+        throw err;
+      }
+      opts.pubsub?.notifySession(existingSess.session_id);
+    }
+  }
+  const freshReplay = store.getSession(existingSess.session_id) ?? existingSess;
+  const pendingReplay = getPendingApprovalRecords(store, freshReplay.session_id, nowIso);
+  return sanitizeToolOutput(store, {
+    session_id: freshReplay.session_id,
+    status: freshReplay.status,
+    effective_status: getSessionEffectiveStatus(store, freshReplay, nowIso),
+    lease_epoch: freshReplay.lease_epoch,
+    target_id: freshReplay.lease_owner_target_id,
+    harness: freshReplay.harness_id,
+    driver_id: freshReplay.driver_id,
+    lane: freshReplay.lane,
+    last_seq: freshReplay.last_seq,
+    taint_flags: freshReplay.taint_flags,
+    idempotent_replay: true,
+    ...(retryGrantId ? { injected_observer_grant_id: retryGrantId } : {}),
+    pending_approvals: pendingReplay.map(formatPendingApprovalWire),
+  }, freshReplay.session_id);
+}
+
 async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2ToolCallResult> {
   const { store, grant, args } = opts;
   const nowMs = (opts.now ?? Date.now)();
@@ -563,83 +657,16 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
     .prepareStatement('SELECT * FROM relay_v2_sessions WHERE owner_principal_id = ? AND idempotency_key = ?')
     .get(grant.principal_id, idempotencyKey) as Record<string, unknown> | null;
   if (existingRow) {
-    const existingSess = mapSessionRow(existingRow);
-    const replayAuth = authorizeSessionAccess(store, grant, existingSess.session_id, 'control', nowMs);
-    if (!replayAuth.ok) return replayAuth.result;
-    if (existingSess.request_hash !== requestHash) {
-      throw relayIdempotencyConflictError(idempotencyKey);
-    }
-    let retryGrantId: string | undefined;
-    if (existingSess.status === 'starting') {
-      let cmdRow = store
-        .prepareStatement('SELECT command_id, status, payload_json FROM relay_v2_commands WHERE session_id = ? AND idempotency_key = ?')
-        .get(existingSess.session_id, 'start:' + idempotencyKey) as { command_id: string; status: string; payload_json: string } | null;
-      if (!cmdRow) {
-        const recovered = enqueueStartCommandInStore(store, {
-          session: existingSess,
-          grant,
-          prompt: cleanPrompt,
-          idempotency_key: idempotencyKey,
-          mcp_passthrough_profile: mcpProfile,
-          now,
-        });
-        cmdRow = { command_id: recovered.command_id, status: recovered.status, payload_json: JSON.stringify(recovered.payload) };
-      }
-      const bridge = opts.driverBridges?.get(existingSess.lease_owner_target_id);
-      if (cmdRow && bridge && claimQueuedCommand(store, cmdRow.command_id, nowMs)) {
-        let retryToken: string | undefined;
-        if (mcpProfile) {
-          const prevInjectedId = extractCommandInjectedGrantId(cmdRow.payload_json);
-          if (prevInjectedId) {
-            store
-              .prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
-              .run(nowIso, prevInjectedId);
-          }
-          const minted = mintBoundSessionObserverGrant(store, {
-            session_id: existingSess.session_id,
-            owner_principal_id: grant.principal_id,
-            target_id: existingSess.lease_owner_target_id,
-            harness_id: existingSess.harness_id,
-            now,
-          });
-          retryGrantId = minted.grant.grant_id;
-          retryToken = minted.token;
-          setCommandInjectedGrantId(store, cmdRow.command_id, retryGrantId, nowIso);
-        }
-        try {
-          await bridge.onSessionStarted(existingSess, cmdRow.command_id, cleanPrompt, idempotencyKey, {
-            mcp_passthrough_profile: mcpProfile,
-            injected_relay_grant_token: retryToken,
-          });
-        } catch (err) {
-          if (retryGrantId) {
-            store
-              .prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL')
-              .run(new Date().toISOString(), retryGrantId);
-          }
-          releaseLeasedCommand(store, cmdRow.command_id, new Date().toISOString());
-          throw err;
-        }
-        opts.pubsub?.notifySession(existingSess.session_id);
-      }
-    }
-    const freshReplay = store.getSession(existingSess.session_id) ?? existingSess;
-    const pendingReplay = getPendingApprovalRecords(store, freshReplay.session_id, nowIso);
-    return sanitizeToolOutput(store, {
-      session_id: freshReplay.session_id,
-      status: freshReplay.status,
-      effective_status: getSessionEffectiveStatus(store, freshReplay, nowIso),
-      lease_epoch: freshReplay.lease_epoch,
-      target_id: freshReplay.lease_owner_target_id,
-      harness: freshReplay.harness_id,
-      driver_id: freshReplay.driver_id,
-      lane: freshReplay.lane,
-      last_seq: freshReplay.last_seq,
-      taint_flags: freshReplay.taint_flags,
-      idempotent_replay: true,
-      ...(retryGrantId ? { injected_observer_grant_id: retryGrantId } : {}),
-      pending_approvals: pendingReplay.map(formatPendingApprovalWire),
-    }, freshReplay.session_id);
+    return replayExistingSessionStart(opts, {
+      existingRow,
+      idempotencyKey,
+      requestHash,
+      cleanPrompt,
+      mcpProfile,
+      now,
+      nowMs,
+      nowIso,
+    });
   }
 
   const online = store.listTargets({ status: 'online' });

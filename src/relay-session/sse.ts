@@ -220,12 +220,43 @@ export async function handleSessionEventsRequest(opts: HandleSessionEventsOpts):
 
   opts.onDisableIdleTimeout?.();
 
+  const stream = createSseEventStream({
+    opts,
+    streamAbort,
+    initialAfterSeq,
+    view,
+    from,
+    kindsFilter: kinds && kinds.length > 0 ? new Set(kinds) : null,
+    limits,
+    nowFn,
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-store, no-transform',
+      'x-content-type-options': 'nosniff',
+      connection: 'keep-alive',
+    },
+  });
+}
+
+function createSseEventStream(params: {
+  opts: HandleSessionEventsOpts;
+  streamAbort: AbortController;
+  initialAfterSeq: number;
+  view: 'events' | 'compact';
+  from: 'latest' | 'min_retained';
+  kindsFilter: Set<string> | null;
+  limits: RelayV2SseLimits;
+  nowFn: () => number;
+}): ReadableStream<Uint8Array> {
+  const { opts, streamAbort, initialAfterSeq, view, from, kindsFilter, limits, nowFn } = params;
   const encoder = new TextEncoder();
   const combinedSignal = AbortSignal.any([opts.req.signal, streamAbort.signal]);
-  const kindsFilter = kinds && kinds.length > 0 ? new Set(kinds) : null;
-
   let pullWake: (() => void) | null = null;
-  const stream = new ReadableStream<Uint8Array>(
+  return new ReadableStream<Uint8Array>(
     {
       start(controller) {
         let closed = false;
@@ -458,16 +489,6 @@ export async function handleSessionEventsRequest(opts: HandleSessionEventsOpts):
     },
     new ByteLengthQueuingStrategy({ highWaterMark: limits.maxBufferedBytes }),
   );
-
-  return new Response(stream, {
-    status: 200,
-    headers: {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-cache, no-store, no-transform',
-      'x-content-type-options': 'nosniff',
-      connection: 'keep-alive',
-    },
-  });
 }
 
 async function handleLongPollEvents(opts: HandleSessionEventsOpts & {
