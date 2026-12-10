@@ -974,8 +974,11 @@ async function runLockedMigrations(
       // Persist the terminal outcome. appendCompletedMigration no-ops when
       // the last entry for this version is already 'complete' (idempotency
       // guard), so repeated clean runs don't spam the ledger.
+      // A thin-client skip is not recorded: 'complete' would win in the ledger and
+      // stop a later host conversion from running the work.
+      const thinClientSkip = result.phases.length > 0 && result.phases.every(p => p.status === 'skipped' && p.detail === 'thin_client');
       try {
-        if (recordCheckpoint) appendCompletedMigration({
+        if (recordCheckpoint && !thinClientSkip) appendCompletedMigration({
           version: m.version,
           status: result.status, // 'complete' | 'partial'
           phases: result.phases,
