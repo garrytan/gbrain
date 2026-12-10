@@ -37,6 +37,7 @@ import { readStdinPayload } from '../core/stdin-read.ts';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig, isThinClient } from '../core/config.ts';
+import { resolveCallerPath } from '../core/caller-path.ts';
 import { callRemoteTool, unpackToolResult, RemoteMcpError } from '../core/mcp-client.ts';
 import { computeContentHash } from '../core/ingestion/types.ts';
 import { operations, opError } from '../core/operations.ts';
@@ -295,6 +296,7 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
     console.log(HELP);
     return;
   }
+  if (parsed.filePath) parsed.filePath = resolveCallerPath(parsed.filePath, process.env, process.cwd());
 
   // v0.39.3.0 CV7: thin-client installs cannot scope --source via put_page
   // params. The server's auth/transport layer (OAuth client registration's
