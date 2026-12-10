@@ -93,6 +93,7 @@ const capabilities: Operation = {
   idempotent: true,
   agentCallable: true,
   outputRedaction: 'no_stored_text',
+  cliHints: { name: 'capabilities' },
   annotations: { title: 'capabilities (what this connection can call)', readOnlyHint: true },
   handler: async (ctx: OperationContext, p) => {
     const wanted = Array.isArray(p.ops) && p.ops.length ? [...new Set(p.ops.map(String))].slice(0, MAX_PROBE_OPS) : [...AGENT_PLATFORM_OPS];
