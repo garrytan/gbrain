@@ -272,18 +272,25 @@ describe('uploadPageBody', () => {
 
 describe('local oversized put --file refuses --content-origin fail-closed', () => {
   test('runPutFile fails closed when local file exceeds PAGE_MAX_BYTES with --content-origin', async () => {
-    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+    const { mkdtempSync, mkdirSync, rmSync, truncateSync, writeFileSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
     const { runPutFile } = await import('../src/cli/commands/append.ts');
+    const { _resetCliExitVerdictForTests, currentExitCode } = await import('../src/core/cli-force-exit.ts');
     const { PAGE_MAX_BYTES } = await import('../src/core/page-size-policy.ts');
     const { withEnv } = await import('./helpers/with-env.ts');
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-put-file-local-origin-'));
+    const priorExitCode = process.exitCode;
+    const origStderrWrite = process.stderr.write.bind(process.stderr);
+    let stderr = '';
+    _resetCliExitVerdictForTests();
+    process.stderr.write = ((chunk: string | Uint8Array) => { stderr += String(chunk); return true; }) as typeof process.stderr.write;
     try {
       mkdirSync(join(dir, '.gbrain'), { recursive: true });
       writeFileSync(join(dir, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite' }));
       const bigFile = join(dir, 'big-local.md');
-      writeFileSync(bigFile, '# Big Local Origin\n\n' + 'x'.repeat(PAGE_MAX_BYTES + 1024));
+      writeFileSync(bigFile, '# Big Local Origin\n\n');
+      truncateSync(bigFile, PAGE_MAX_BYTES + 1024);
       let connectCalled = false;
       let formatCalled = false;
       await withEnv({ GBRAIN_HOME: dir, HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
@@ -301,9 +308,15 @@ describe('local oversized put --file refuses --content-origin fail-closed', () =
         );
         expect(handled).toBe(true);
       });
+      expect(currentExitCode()).toBe(2);
+      expect(stderr).toContain('invalid_params');
+      expect(stderr).toContain('--content-origin');
       expect(connectCalled).toBe(false);
       expect(formatCalled).toBe(false);
     } finally {
+      process.stderr.write = origStderrWrite;
+      _resetCliExitVerdictForTests();
+      process.exitCode = priorExitCode ?? 0;
       rmSync(dir, { recursive: true, force: true });
     }
   });
