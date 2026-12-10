@@ -1,0 +1,80 @@
+/**
+ * p7 outside-voice #3 and #4 reproductions (not committed to the PR). ROOT is replaced with the checkout under test.
+ * #3: a read held behind an operator-confirmation write (acquirePeoplePromotionLease) times out with advice that
+ *     says the read's answer is final, but the receipt omits lease_holder/lease_until, so it cannot confirm the write.
+ * #4: a held read waits for every running write of a member that holds it, including writes that arrived after it.
+ */
+import { afterEach, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from 'ROOT/src/core/engine.ts';
+import { serveOwnerEngine } from 'ROOT/src/core/rust-engine/owner-ipc/server.ts';
+import { connectOwner, installOwnerClient } from 'ROOT/src/core/rust-engine/owner-ipc/client.ts';
+import { withReadDeadline } from 'ROOT/src/core/read-deadline.ts';
+import type { OperationError } from 'ROOT/src/core/ops/contract.ts';
+
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
+type Client = Record<string, (...args: unknown[]) => Promise<unknown>>;
+async function clientOf(socketPath: string): Promise<Client> {
+  const connection = await connectOwner(socketPath);
+  const engine = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
+  const close = installOwnerClient(engine, connection);
+  cleanups.push(() => close());
+  return engine as unknown as Client;
+}
+async function until(done: () => boolean): Promise<void> { for (let i = 0; i < 200 && !done(); i++) await Bun.sleep(10); }
+
+/** An owner whose `writes` each wait for their own gate (by first argument) and whose `read` answers at once. */
+async function gatedOwner(writes: string[], read: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-ov34-'));
+  const gates = new Map<string, () => void>();
+  const done: string[] = [];
+  const owner: Record<string, unknown> = { kind: 'pglite', capabilities: new Set<string>(), [read]: async () => [...done] };
+  for (const w of writes) owner[w] = async (key: string) => { await new Promise<void>(r => gates.set(key, r)); done.push(key); return true; };
+  const server = await serveOwnerEngine(owner as unknown as BrainEngine, join(dir, 'owner.sock'), { permits: 4 });
+  if (!server) throw new Error('no socket');
+  cleanups.push(async () => { for (const g of gates.values()) g(); await server.close(); rmSync(dir, { recursive: true, force: true }); });
+  return { server, done, open: async (key: string) => { await until(() => gates.has(key)); gates.get(key)!(); } };
+}
+
+test('p7-OV#3: a read held behind an operator-confirmation write keeps the operator-inspection advice on its timeout', async () => {
+  const owner = await gatedOwner(['acquirePeoplePromotionLease'], 'readPeoplePromotionReceipt');
+  const writer = await clientOf(owner.server.socketPath);
+  const reader = await clientOf(owner.server.socketPath);
+  const lost = await withReadDeadline(Date.now() + 80, () => writer.acquirePeoplePromotionLease!('w1')).then(() => null, e => e as OperationError);
+  expect(lost).toMatchObject({ code: 'owner_unavailable', reason: 'outcome_unknown' });
+  console.log('LOST ADVICE:', lost!.suggestion);
+  const held = await withReadDeadline(Date.now() + 120, () => reader.readPeoplePromotionReceipt!('r')).then(() => null, e => e as OperationError);
+  expect(held).toMatchObject({ code: 'owner_unavailable', reason: 'earlier_call_running' });
+  console.log('HELD ADVICE:', held!.suggestion);
+  console.log('HELD WHY:', held!.why);
+  // The receipt read cannot confirm a lease acquisition, so its timeout must not present its next answer as final.
+  expect(held!.suggestion).not.toContain('its answer is final');
+  expect(held!.suggestion).toContain('operator');
+  await owner.open('w1');
+});
+
+test('p7-OV#4: a held read runs once the writes that were running when it queued have ended', async () => {
+  const owner = await gatedOwner(['insertPeoplePromotionReceipt'], 'readPeoplePromotionReceipt');
+  const a = await clientOf(owner.server.socketPath);
+  const b = await clientOf(owner.server.socketPath);
+  const c = await clientOf(owner.server.socketPath);
+  const w1 = a.insertPeoplePromotionReceipt!('w1');
+  await until(() => owner.server.stats().active === 1);
+  let answered: unknown = null;
+  const read = b.readPeoplePromotionReceipt!('r').then(v => { answered = v; return v; });
+  await until(() => owner.server.stats().queued === 1);
+  // A later write for another id arrives after the read and starts, since the held read is passed over.
+  const w2 = c.insertPeoplePromotionReceipt!('w2');
+  await until(() => owner.server.stats().active === 2);
+  await owner.open('w1');
+  await w1;
+  await Bun.sleep(150);
+  // Every write that preceded the read has ended; the read should have answered (with w1's row) by now.
+  const answeredBeforeW2 = answered;
+  await owner.open('w2');
+  await Promise.all([read, w2]);
+  expect(answeredBeforeW2).toEqual(['w1']);
+});

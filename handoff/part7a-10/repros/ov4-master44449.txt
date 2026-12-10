@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-repro-ov34.test.ts:
+74 |   await Bun.sleep(150);
+75 |   // Every write that preceded the read has ended; the read should have answered (with w1's row) by now.
+76 |   const answeredBeforeW2 = answered;
+77 |   await owner.open('w2');
+78 |   await Promise.all([read, w2]);
+79 |   expect(answeredBeforeW2).toEqual(['w1']);
+                                ^
+error: expect(received).toEqual(expected)
+
+- [
+-   "w1",
+- ]
++ null
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/master44/test/zz-repro-ov34.test.ts:79:28)
+(fail) p7-OV#4: a held read runs once the writes that were running when it queued have ended [192.31ms]
+
+ 0 pass
+ 1 filtered out
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [398.00ms]

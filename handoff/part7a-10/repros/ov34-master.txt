@@ -1,0 +1,44 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-repro-ov34.test.ts:
+LOST ADVICE: Before you rerun acquirePeoplePromotionLease, run readPeoplePromotionReceipt; do not retry a lease before its holder expires to see whether it committed; rerun it only if it did not. The owner answers that read only after the earlier acquirePeoplePromotionLease call has ended, so what it finds is final. If calls keep timing out, the owner process is busy: check its log.
+HELD ADVICE: Wait for the earlier acquirePeoplePromotionLease call to end, then run readPeoplePromotionReceipt again; its answer is final then. Do not rerun acquirePeoplePromotionLease before that read answers. If it never ends, check the owner process log.
+HELD WHY: The owner does not stop a store call it started, so a write whose caller timed out or cancelled can still commit. A read that confirms it waits until it has ended, so an empty answer can never come from a write that is about to commit.
+49 |   const held = await withReadDeadline(Date.now() + 120, () => reader.readPeoplePromotionReceipt!('r')).then(() => null, e => e as OperationError);
+50 |   expect(held).toMatchObject({ code: 'owner_unavailable', reason: 'earlier_call_running' });
+51 |   console.log('HELD ADVICE:', held!.suggestion);
+52 |   console.log('HELD WHY:', held!.why);
+53 |   // The receipt read cannot confirm a lease acquisition, so its timeout must not present its next answer as final.
+54 |   expect(held!.suggestion).not.toContain('its answer is final');
+                                    ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "its answer is final"
+Received: "Wait for the earlier acquirePeoplePromotionLease call to end, then run readPeoplePromotionReceipt again; its answer is final then. Do not rerun acquirePeoplePromotionLease before that read answers. If it never ends, check the owner process log."
+
+      at <anonymous> (/var/tmp/master-wt/test/zz-repro-ov34.test.ts:54:32)
+(fail) p7-OV#3: a read held behind an operator-confirmation write keeps the operator-inspection advice on its timeout [225.15ms]
+74 |   await Bun.sleep(150);
+75 |   // Every write that preceded the read has ended; the read should have answered (with w1's row) by now.
+76 |   const answeredBeforeW2 = answered;
+77 |   await owner.open('w2');
+78 |   await Promise.all([read, w2]);
+79 |   expect(answeredBeforeW2).toEqual(['w1']);
+                                ^
+error: expect(received).toEqual(expected)
+
+- [
+-   "w1",
+- ]
++ null
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/master-wt/test/zz-repro-ov34.test.ts:79:28)
+(fail) p7-OV#4: a held read runs once the writes that were running when it queued have ended [191.46ms]
+
+ 0 pass
+ 2 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [1272.00ms]

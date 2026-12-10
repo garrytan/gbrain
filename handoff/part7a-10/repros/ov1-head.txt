@@ -1,0 +1,58 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/zz-repro-ov1.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[pglite] OV1a {"outcome":{"error":"AbortError"},"staleBefore":1,"staleAfter":1}
+[postgres] OV1a {"outcome":{"error":"AbortError"},"staleBefore":1,"staleAfter":1}
+[rust] OV1a {"outcome":{"error":"AbortError"},"staleBefore":1,"staleAfter":1}
+(pass) OV1a root: a signal that fires after the call is made [218.91ms]
+[pglite] OV1c {"outcome":{"error":"AbortError"},"reads":2,"staleBefore":1,"staleAfter":1}
+[postgres] OV1c {"outcome":{"error":"AbortError"},"reads":2,"staleBefore":1,"staleAfter":1}
+[rust] OV1c {"outcome":{"value":{"installed":1}},"reads":1,"staleBefore":1,"staleAfter":0}
+520 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+521 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+522 |   const reference = c.reference!;
+523 |   let same = true;
+524 |   try {
+525 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "value": {
+      "outcome": {
+-       "error": "AbortError",
++       "value": {
++         "installed": 1,
++       },
+      },
+-     "staleAfter": 1,
++     "staleAfter": 0,
+    },
+  }
+
+- Expected  - 2
++ Received  + 4
+
+      at checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:525:55)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:414:19)
+(fail) OV1c root: a signal that fires as the store call is dispatched [114.76ms]
+[pglite] OV1d {"outcome":{"error":"AbortError"},"reads":2,"staleBefore":1,"staleAfter":1}
+[postgres] OV1d {"outcome":{"error":"AbortError"},"reads":2,"staleBefore":1,"staleAfter":1}
+[rust] OV1d {"outcome":{"error":"AbortError"},"reads":1,"staleBefore":1,"staleAfter":1}
+(pass) OV1d backfill shape with the dispatch-time signal [120.31ms]
+[pglite] OV1b {"outcome":{"error":"AbortError"},"staleBefore":1,"staleAfter":1}
+[postgres] OV1b {"outcome":{"error":"AbortError"},"staleBefore":1,"staleAfter":1}
+[rust] OV1b {"outcome":{"error":"AbortError"},"staleBefore":1,"staleAfter":1}
+(pass) OV1b backfill shape: the same call inside a transaction with a post-call check [112.11ms]
+[pglite arm] test/engine-parity/zz-repro-ov1.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-repro-ov1.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-repro-ov1.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 1 fail
+ 33 expect() calls
+Ran 4 tests across 1 file. [7.44s]

@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-repro-ov34.test.ts:
+LOST ADVICE: Do not retry acquirePeoplePromotionLease: no public confirming-read member verifies every affected row and the lost response for this call. Wait until the earlier owner call has ended before an operator inspects the durable store state to decide what to do next. If calls keep timing out, the owner process is busy: check its log.
+HELD ADVICE: Do not rerun acquirePeoplePromotionLease, and do not take readPeoplePromotionReceipt's answer as final for it: no public confirming-read member verifies every affected row and the lost response for that call. Wait until the earlier owner call has ended before an operator inspects the durable store state to decide what to do next. If it never ends, check the owner process log.
+HELD WHY: The owner does not stop a store call it started, so a write whose caller timed out or cancelled can still commit. A read that confirms it waits until it has ended, so an empty answer can never come from a write that is about to commit.
+(pass) p7-OV#3: a read held behind an operator-confirmation write keeps the operator-inspection advice on its timeout [212.13ms]
+74 |   await Bun.sleep(150);
+75 |   // Every write that preceded the read has ended; the read should have answered (with w1's row) by now.
+76 |   const answeredBeforeW2 = answered;
+77 |   await owner.open('w2');
+78 |   await Promise.all([read, w2]);
+79 |   expect(answeredBeforeW2).toEqual(['w1']);
+                                ^
+error: expect(received).toEqual(expected)
+
+- [
+-   "w1",
+- ]
++ null
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/zz-repro-ov34.test.ts:79:28)
+(fail) p7-OV#4: a held read runs once the writes that were running when it queued have ended [184.93ms]
+
+ 1 pass
+ 1 fail
+ 5 expect() calls
+Ran 2 tests across 1 file. [612.00ms]
