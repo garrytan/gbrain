@@ -1,0 +1,170 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+751 |           const under: string[][] = [], bare: string[][] = [];
+752 |           for (const { name, access, slug } of scene.ambient) {
+753 |             under.push([name, await withCallerAccess(access, () => gate(slug))]);
+754 |             bare.push([name, await gate(slug)]);
+755 |           }
+756 |           expect(under).toEqual(bare);
+                              ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "hidePrivate:false",
+-     "page_not_found",
++     "allowed",
+    ],
+    [
+      "owner:true",
+-     "page_not_found",
++     "allowed",
+    ],
+    [
+      "folderCoverage",
+-     "allowed",
++     "page_not_found",
+    ],
+  ]
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:756:25)
+      at async <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:745:15)
+      at async fixture (/code/wt11321/test/carbon-fixbatch.test.ts:104:11)
+      at async <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:738:13)
+(fail) carbon fix batch (pglite) > the publication gate never inherits the ambient caller's privacy, owner or folder-coverage fields (carbon r11 MUST 1, GZV) (pglite) [222.97ms]
+777 |               const under = withCallerAccess(access, () => renderWriterReadPolicy(policy, 'p', hidePrivate));
+778 |               underRows.push([name, hidePrivate, await rows(slug, under)]);
+779 |               bareRows.push([name, hidePrivate, await rows(slug, bare)]);
+780 |               underText.push([name, hidePrivate, under === bare]);
+781 |             }
+782 |             expect(underRows).toEqual(bareRows);
+                                    ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "hidePrivate:false",
+      true,
+-     [],
++     [
++       "notes/gate-private",
++     ],
+    ],
+    [
+      "owner:true",
+      true,
+-     [],
++     [
++       "notes/gate-derived",
++     ],
+    ],
+    [
+      "folderCoverage",
+      true,
+      [
+        "notes/gate-public",
+      ],
+    ],
+  ]
+
+- Expected  - 2
++ Received  + 6
+
+      at <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:782:31)
+      at async <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:765:15)
+      at async fixture (/code/wt11321/test/carbon-fixbatch.test.ts:104:11)
+      at async <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:764:13)
+(fail) carbon fix batch (pglite) > the writer read policy renders the same text and rows under any ambient caller record (carbon r11 MUST 1, GZV) (pglite) [124.51ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+751 |           const under: string[][] = [], bare: string[][] = [];
+752 |           for (const { name, access, slug } of scene.ambient) {
+753 |             under.push([name, await withCallerAccess(access, () => gate(slug))]);
+754 |             bare.push([name, await gate(slug)]);
+755 |           }
+756 |           expect(under).toEqual(bare);
+                              ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "hidePrivate:false",
+-     "page_not_found",
++     "allowed",
+    ],
+    [
+      "owner:true",
+-     "page_not_found",
++     "allowed",
+    ],
+    [
+      "folderCoverage",
+-     "allowed",
++     "page_not_found",
+    ],
+  ]
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:756:25)
+      at async <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:745:15)
+      at async fixture (/code/wt11321/test/carbon-fixbatch.test.ts:99:32)
+      at async <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:738:13)
+(fail) carbon fix batch (postgres) > the publication gate never inherits the ambient caller's privacy, owner or folder-coverage fields (carbon r11 MUST 1, GZV) (postgres) [4944.97ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+777 |               const under = withCallerAccess(access, () => renderWriterReadPolicy(policy, 'p', hidePrivate));
+778 |               underRows.push([name, hidePrivate, await rows(slug, under)]);
+779 |               bareRows.push([name, hidePrivate, await rows(slug, bare)]);
+780 |               underText.push([name, hidePrivate, under === bare]);
+781 |             }
+782 |             expect(underRows).toEqual(bareRows);
+                                    ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "hidePrivate:false",
+      true,
+-     [],
++     [
++       "notes/gate-private",
++     ],
+    ],
+    [
+      "owner:true",
+      true,
+-     [],
++     [
++       "notes/gate-derived",
++     ],
+    ],
+    [
+      "folderCoverage",
+      true,
+      [
+        "notes/gate-public",
+      ],
+    ],
+  ]
+
+- Expected  - 2
++ Received  + 6
+
+      at <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:782:31)
+      at async <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:765:15)
+      at async fixture (/code/wt11321/test/carbon-fixbatch.test.ts:99:32)
+      at async <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:764:13)
+(fail) carbon fix batch (postgres) > the writer read policy renders the same text and rows under any ambient caller record (carbon r11 MUST 1, GZV) (postgres) [5127.48ms]
+
+ 0 pass
+ 56 filtered out
+ 4 fail
+ 8 expect() calls
+Ran 4 tests across 1 file. [12.64s]

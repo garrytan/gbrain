@@ -1,0 +1,86 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+751 |           const under: string[][] = [], bare: string[][] = [];
+752 |           for (const { name, access, slug } of scene.ambient) {
+753 |             under.push([name, await withCallerAccess(access, () => gate(slug))]);
+754 |             bare.push([name, await gate(slug)]);
+755 |           }
+756 |           expect(under).toEqual(bare);
+                              ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "hidePrivate:false",
+      "page_not_found",
+    ],
+    [
+      "owner:true",
+-     "page_not_found",
++     "allowed",
+    ],
+    [
+      "folderCoverage",
+-     "allowed",
++     "page_not_found",
+    ],
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:756:25)
+      at async <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:745:15)
+      at async fixture (/code/wt11321/test/carbon-fixbatch.test.ts:104:11)
+      at async <anonymous> (/code/wt11321/test/carbon-fixbatch.test.ts:738:13)
+(fail) carbon fix batch (pglite) > the publication gate never inherits the ambient caller's privacy, owner or folder-coverage fields (carbon r11 MUST 1, GZV) (pglite) [213.18ms]
+(pass) carbon fix batch (pglite) > the writer read policy renders the same text and rows under any ambient caller record (carbon r11 MUST 1, GZV) (pglite) [141.34ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+751 |           const under: string[][] = [], bare: string[][] = [];
+752 |           for (const { name, access, slug } of scene.ambient) {
+753 |             under.push([name, await withCallerAccess(access, () => gate(slug))]);
+754 |             bare.push([name, await gate(slug)]);
+755 |           }
+756 |           expect(under).toEqual(bare);
+      ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "hidePrivate:false",
+      "page_not_found",
+    ],
+    [
+      "owner:true",
+-     "page_not_found",
++     "allowed",
+    ],
+    [
+      "folderCoverage",
+-     "allowed",
++     "page_not_found",
+    ],
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at toEqual (unknown:1:1)
+      at /code/wt11321/test/carbon-fixbatch.test.ts:756:25
+      at /code/wt11321/test/carbon-fixbatch.test.ts:745:15
+      at fixture (/code/wt11321/test/carbon-fixbatch.test.ts:99:32)
+      at /code/wt11321/test/carbon-fixbatch.test.ts:738:13
+      at processTicksAndRejections (native:7:39)
+(fail) carbon fix batch (postgres) > the publication gate never inherits the ambient caller's privacy, owner or folder-coverage fields (carbon r11 MUST 1, GZV) (postgres) [5033.44ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the writer read policy renders the same text and rows under any ambient caller record (carbon r11 MUST 1, GZV) (postgres) [4899.92ms]
+
+ 2 pass
+ 56 filtered out
+ 2 fail
+ 18 expect() calls
+Ran 4 tests across 1 file. [12.48s]

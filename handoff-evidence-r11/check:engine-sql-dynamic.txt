@@ -1,0 +1,2 @@
+$ bun scripts/check-engine-sql-dynamic.ts
+check-engine-sql-dynamic: ok (217 files)

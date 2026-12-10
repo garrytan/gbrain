@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+(pass) carbon fix batch (pglite) > the publication gate never inherits the ambient caller's privacy, owner or folder-coverage fields (carbon r11 MUST 1, GZV) (pglite) [223.04ms]
+(pass) carbon fix batch (pglite) > the writer read policy renders the same text and rows under any ambient caller record (carbon r11 MUST 1, GZV) (pglite) [141.39ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the publication gate never inherits the ambient caller's privacy, owner or folder-coverage fields (carbon r11 MUST 1, GZV) (postgres) [5062.02ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the writer read policy renders the same text and rows under any ambient caller record (carbon r11 MUST 1, GZV) (postgres) [4882.95ms]
+
+ 4 pass
+ 56 filtered out
+ 0 fail
+ 20 expect() calls
+Ran 4 tests across 1 file. [12.49s]

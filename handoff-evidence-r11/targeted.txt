@@ -1,0 +1,1300 @@
+bun test v1.4.5 (a7733435c)
+
+test/cold-read-module-graph.test.ts:
+(pass) a cold read loads no write path > the get_page module loads neither the page write path nor PGLite WAL repair [177.85ms]
+(pass) a cold read loads no write path > the active-pack loader does not load the pack mutation module [45.77ms]
+
+test/publication-failure-owner-exception.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=TypeError frame=src/core/persistence/page-prepare.ts:120" request_id=b76e213a-df45-4dce-bc9b-facb59e44704 operation=put_page source=owner-exc-a696cccd slug=notes/418bba48 principal=local_cli elapsed_ms=139; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #5929 owner exceptions keep a bounded identity > a TypeError is stored with its class and repo-relative frame, the attempt is stamped, and its message never leaves the owner [223.55ms]
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=Error errno=ENOSPC" request_id=4e7bb8bb-8465-43d6-a64a-28c3c6fd17cc operation=put_page source=owner-exc-a696cccd slug=notes/6bb3466f principal=local_cli elapsed_ms=57; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #5929 owner exceptions keep a bounded identity > an errno-bearing error keeps the errno [71.12ms]
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=RangeError" request_id=6dccdb0e-4ea1-4e82-8648-ffb111cc4886 operation=put_page source=owner-exc-a696cccd slug=notes/ecbe4992 principal=local_cli elapsed_ms=46; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #5929 owner exceptions keep a bounded identity > the receipt any caller reads carries none of the owner-only fields [51.20ms]
+(pass) #5929 owner exceptions keep a bounded identity > the public view of today's detail shapes is unchanged [0.24ms]
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=TypeError" request_id=b5bb1c59-a398-4602-b5a5-f023ef010e73 operation=put_page source=owner-exc-a696cccd slug=notes/7606ef4a principal=local_cli elapsed_ms=28; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #5929 owner exceptions keep a bounded identity > write-request names an owner build that differs from this CLI, with a restart fix [50.57ms]
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=Error errno=0A000" request_id=45f9edb0-3fb1-4df0-a105-ed2ca7c8769b operation=put_page source=owner-exc-a696cccd slug=notes/626b39a1 principal=local_cli elapsed_ms=27; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #6719 owner_exception diagnostics > writer status recent_failures gives an owner exception its own next_action, never the database-trigger hint [48.49ms]
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=RangeError" request_id=17df07ff-aefa-4e49-a9d5-2cac6ceb447b operation=put_page source=owner-exc-a696cccd slug=notes/8041b3e8 principal=local_cli elapsed_ms=21; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #6719 owner_exception diagnostics > an origin that names no database refusal stays unknown instead of guessing a trigger; trigger and guard origins keep their hints [40.96ms]
+(pass) #6719 owner_exception diagnostics > a failed checkpoint receipt is historical once a later checkpoint of the source commits (already on master via #6834) [43.66ms]
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=C errno=42601 error_text='syntax error at or near \'JSONX\'' statement='SELECT id FROM sources WHERE name = $1 AND config->>'…' = '…' AND (config #>> '…') IS JSONX' position=102" request_id=6d4254d5-3032-410e-9a86-3dc132f5719a operation=put_page source=owner-exc-a696cccd slug=notes/1950d948 principal=local_cli elapsed_ms=22; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #7112 a database error keeps its redacted server text and statement, owner-only > a syntax error names the token, the statement with literals replaced and the position; parameters never appear [30.89ms]
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=C errno=22P02 error_text='invalid input syntax for type uuid: \'…\'' statement='SELECT $1::uuid AS id WHERE '…' <> '…''" request_id=207b452a-7a95-41dd-9a21-64e164e6d1f0 operation=put_page source=owner-exc-a696cccd slug=notes/1acf4ac7 principal=local_cli elapsed_ms=16; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=C errno=23502 error_text='null value in column \'id\' of relation \'sources\' violates not-null constraint' statement='INSERT INTO sources(id, name) VALUES (NULL, '…')'" request_id=7a3e83b3-2fb2-4e06-8ff4-3aa8cc86f4c7 operation=put_page source=owner-exc-a696cccd slug=notes/f480cfa6 principal=local_cli elapsed_ms=16; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #7112 a database error keeps its redacted server text and statement, owner-only > a value the server quotes into its message is replaced, an object it names is kept [38.72ms]
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=C errno=22P02 error_text='invalid input syntax for type uuid: \'…\'' statement='SELECT $1::uuid'" request_id=a0d39fc5-e354-40bb-954e-795b85333a04 operation=put_page source=owner-exc-a696cccd slug=notes/2a7f72ea principal=local_cli elapsed_ms=23; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #7112 a database error keeps its redacted server text and statement, owner-only > a bound value with its own quotes is replaced whole: Postgres does not escape them [25.76ms]
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=C errno=42704 error_text='type \'…\' does not exist' statement='SELECT $1::regtype'" request_id=1c892073-e8d0-4a48-b77b-0e3a95d17927 operation=put_page source=owner-exc-a696cccd slug=notes/11772176 principal=local_cli elapsed_ms=17; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #7112 a database error keeps its redacted server text and statement, owner-only > a bound value the server reports as an object name is replaced: the statement does not name it [20.40ms]
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=C errno=22P02 error_text='invalid input syntax for type uuid: \'…\'' statement='SELECT E'…'::uuid' position=8" request_id=74fe658e-53ea-4bc8-ad46-45a35c7b5efa operation=put_page source=owner-exc-a696cccd slug=notes/539c0293 principal=local_cli elapsed_ms=15; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=C errno=22P02 error_text='invalid input syntax for type uuid: \'…\'' statement='SELECT $…$::uuid' position=8" request_id=877f07c6-bf0b-4d59-98af-e617dee68e62 operation=put_page source=owner-exc-a696cccd slug=notes/8f4f718e principal=local_cli elapsed_ms=15; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=C errno=22P02 error_text='invalid input syntax for type uuid: \'…\'' statement='SELECT ? AS PRIVATE_x, $1::uuid'" request_id=ceb04aaf-afc1-4be7-b838-00a2cea1ad1a operation=put_page source=owner-exc-a696cccd slug=notes/6bdf2c56 principal=local_cli elapsed_ms=15; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=C errno=22P02 error_text='invalid input syntax for type uuid: \'…\'' statement='SELECT $1::uuid, U&'…''" request_id=0c489b39-472f-4334-a15f-e437bc890b98 operation=put_page source=owner-exc-a696cccd slug=notes/287e93d1 principal=local_cli elapsed_ms=15; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #7112 a database error keeps its redacted server text and statement, owner-only > escape strings, Unicode dollar tags, numbers and comments never reach the statement [70.39ms]
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=C errno=P0004" request_id=1eb944d5-3f1f-4f64-88c2-fc7a55ee2c5d operation=put_page source=owner-exc-a696cccd slug=notes/4c7ba3ec principal=local_cli elapsed_ms=56; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #7112 a database error keeps its redacted server text and statement, owner-only > a PL/pgSQL ASSERT keeps no text: its message is the caller's [67.37ms]
+[persistence] phase=publication reason=storage_error message="Publication failed on an unexpected owner exception. On the brain host, gbrain write-request <request_id> and the persistence consumer log name its class, database error text, statement, source frame and owner build. class=C errno=22023" request_id=93d2e522-93e2-4df3-8510-925f35f456c3 operation=put_page source=owner-exc-a696cccd slug=notes/7c19cfec principal=local_cli elapsed_ms=56; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #7112 a database error keeps its redacted server text and statement, owner-only > a PL/pgSQL RAISE keeps no text: it carries caller values [66.73ms]
+
+test/member-read-access.test.ts:
+  Setting up brain schema (v349)...
+(pass) member read access (pglite, repo-less) > the brain records that it holds restrictions [0.42ms]
+(pass) member read access (pglite, repo-less) > fixture control: a trusted local caller reads every restricted page [35.70ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) member read access (pglite, repo-less) > an unbound token, a bot with granted_sources, an unknown member and an unlisted member see no restricted page on any path [7819.01ms]
+(pass) member read access (pglite, repo-less) > a listed member reads their page on the core paths, and only theirs [5747.25ms]
+(pass) member read access (pglite, repo-less) > a member's hybrid search keeps its vector arm (the index walk projects page_readers) [223.23ms]
+(pass) member read access (pglite, repo-less) > readers never relax visibility: private; a private_pages grant opens it to a listed member only [2169.45ms]
+(pass) member read access (pglite, repo-less) > GBRAIN_REMOTE_PRIVATE_PAGES=1 relaxes visibility only: restricted pages stay with their readers [4623.37ms]
+(pass) member read access (pglite, repo-less) > search.remote_private_pages=visible relaxes visibility only: restricted pages stay with their readers [2936.30ms]
+(pass) member read access (pglite, repo-less) > the publication gate applies the readers test to the stored principal, under every widening arm [290.46ms]
+(pass) member read access (pglite, repo-less) > a derivative or fact made while its origin was world stays hidden from every remote caller once the origin names readers [6624.82ms]
+(pass) member read access (pglite, repo-less) > slug enumeration answers a restricted page exactly like a missing one [776.29ms]
+(pass) member read access (pglite, repo-less) > a disabled member loses access on the next request [1001.24ms]
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) member read access (postgres, repo-less) > the brain records that it holds restrictions [1.50ms]
+(pass) member read access (postgres, repo-less) > fixture control: a trusted local caller reads every restricted page [23.90ms]
+(pass) member read access (postgres, repo-less) > an unbound token, a bot with granted_sources, an unknown member and an unlisted member see no restricted page on any path [5021.75ms]
+(pass) member read access (postgres, repo-less) > a listed member reads their page on the core paths, and only theirs [5602.87ms]
+(pass) member read access (postgres, repo-less) > a member's hybrid search keeps its vector arm (the index walk projects page_readers) [175.33ms]
+(pass) member read access (postgres, repo-less) > readers never relax visibility: private; a private_pages grant opens it to a listed member only [2202.28ms]
+(pass) member read access (postgres, repo-less) > GBRAIN_REMOTE_PRIVATE_PAGES=1 relaxes visibility only: restricted pages stay with their readers [4413.07ms]
+(pass) member read access (postgres, repo-less) > search.remote_private_pages=visible relaxes visibility only: restricted pages stay with their readers [3764.13ms]
+(pass) member read access (postgres, repo-less) > the publication gate applies the readers test to the stored principal, under every widening arm [269.57ms]
+(pass) member read access (postgres, repo-less) > a derivative or fact made while its origin was world stays hidden from every remote caller once the origin names readers [3476.06ms]
+(pass) member read access (postgres, repo-less) > slug enumeration answers a restricted page exactly like a missing one [645.17ms]
+(pass) member read access (postgres, repo-less) > a disabled member loses access on the next request [1341.87ms]
+
+test/edit-hidden-citations.test.ts:
+  Setting up brain schema (v349)...
+(pass) edit_page never matches inside or across a hidden citation, and keeps its bytes (pglite) [741.89ms]
+(pass) no extra newline when a hidden citation ends the body or opens the timeline (pglite) [271.45ms]
+(pass) a section holding a hidden citation is refused as a missing section (pglite) [461.77ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) edit_page never matches inside or across a hidden citation, and keeps its bytes (postgres) [5101.42ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) no extra newline when a hidden citation ends the body or opens the timeline (postgres) [5077.51ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a section holding a hidden citation is refused as a missing section (postgres) [5060.66ms]
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append no longer has the expected sha256, so nothing was appended." request_id=c1132b12-9783-4983-84ba-0ea8eca23b64 operation=append_page source=default slug=notes/parent-append principal=legacy_token elapsed_ms=105; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append no longer has the expected sha256, so nothing was appended." request_id=74954514-31d9-4bcf-9225-771efdf2a1e3 operation=append_page source=default slug=notes/parent-append principal=legacy_token elapsed_ms=45; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append no longer has the expected sha256, so nothing was appended." request_id=a8013719-8b62-49cc-8b3b-27404de46589 operation=append_page source=default slug=notes/parent-append principal=legacy_token elapsed_ms=39; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/parent-append-segmented no longer has the expected sha256, so nothing was appended." request_id=f3680e1e-a077-4afa-a470-2827e4f5703e operation=append_page source=default slug=notes/parent-append-segmented principal=legacy_token elapsed_ms=66; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/parent-append-segmented no longer has the expected sha256, so nothing was appended." request_id=b14f7055-5e9d-4919-a38a-163cd525b27a operation=append_page source=default slug=notes/parent-append-segmented principal=legacy_token elapsed_ms=42; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/parent-append-segmented no longer has the expected sha256, so nothing was appended." request_id=73240be0-d21c-4cb6-a231-ba7413aee428 operation=append_page source=default slug=notes/parent-append-segmented principal=legacy_token elapsed_ms=43; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain] content-sanity warn: notes/parent-append-segmented (1440082 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) append_page tail checks never grade a guess of a hidden citation (pglite) [2121.67ms]
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-token-floor no longer has the expected sha256, so nothing was appended." request_id=b4767c94-6a50-4008-94c1-8ff5b70032f0 operation=append_page source=default slug=notes/parent-append-token-floor principal=legacy_token elapsed_ms=98; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-token-floor no longer has the expected sha256, so nothing was appended." request_id=03d78b32-3b48-41fb-bfdf-949cae8b2d1e operation=append_page source=default slug=notes/parent-append-token-floor principal=legacy_token elapsed_ms=57; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-token-floor no longer has the expected sha256, so nothing was appended." request_id=aef0e318-1b26-4330-b06e-2376326e2186 operation=append_page source=default slug=notes/parent-append-token-floor principal=legacy_token elapsed_ms=41; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) append_page tail digest withheld for a token-floor citation (pglite) [485.49ms]
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-held-rederive no longer has the expected sha256, so nothing was appended." request_id=a879c71a-81f9-4e00-8410-31fbc6ec7a6d operation=append_page source=default slug=notes/parent-append-held-rederive principal=legacy_token elapsed_ms=92; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-held-rederive no longer has the expected sha256, so nothing was appended." request_id=6db25874-d741-4914-9689-45f9f7e49092 operation=append_page source=default slug=notes/parent-append-held-rederive principal=legacy_token elapsed_ms=71; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-held-rederive no longer has the expected sha256, so nothing was appended." request_id=a3a537e1-5424-40f8-a3e7-026ef7ddfb0d operation=append_page source=default slug=notes/parent-append-held-rederive principal=legacy_token elapsed_ms=47; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) append_page tail digest withheld for a held-rederive citation (pglite) [391.70ms]
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-global-filter no longer has the expected sha256, so nothing was appended." request_id=c47300e8-c53c-4133-a16c-b8ba7cda05a2 operation=append_page source=default slug=notes/parent-append-global-filter principal=legacy_token elapsed_ms=104; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-global-filter no longer has the expected sha256, so nothing was appended." request_id=65d77d0f-dc18-46b8-8365-db6c0deafa2a operation=append_page source=default slug=notes/parent-append-global-filter principal=legacy_token elapsed_ms=63; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-global-filter no longer has the expected sha256, so nothing was appended." request_id=0adbe912-07b8-4e4d-9171-32c9c373a568 operation=append_page source=default slug=notes/parent-append-global-filter principal=legacy_token elapsed_ms=40; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) append_page tail digest withheld for a global-filter citation (pglite) [363.56ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append no longer has the expected sha256, so nothing was appended." request_id=f0b5fa5d-6015-4fca-815d-e36f67f77b0b operation=append_page source=default slug=notes/parent-append principal=legacy_token elapsed_ms=38; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append no longer has the expected sha256, so nothing was appended." request_id=ed9fe4fd-32ed-4d8c-a900-db15ac1d3dbf operation=append_page source=default slug=notes/parent-append principal=legacy_token elapsed_ms=24; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append no longer has the expected sha256, so nothing was appended." request_id=973a1960-52ab-4ff0-be25-32359689b876 operation=append_page source=default slug=notes/parent-append principal=legacy_token elapsed_ms=22; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/parent-append-segmented no longer has the expected sha256, so nothing was appended." request_id=423ff594-2fc8-4b37-a8b0-ef4238e3d184 operation=append_page source=default slug=notes/parent-append-segmented principal=legacy_token elapsed_ms=34; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/parent-append-segmented no longer has the expected sha256, so nothing was appended." request_id=e29fb812-64ce-464e-9c5e-0446292b63a9 operation=append_page source=default slug=notes/parent-append-segmented principal=legacy_token elapsed_ms=32; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/parent-append-segmented no longer has the expected sha256, so nothing was appended." request_id=da76a392-d6b2-42d7-8cf3-348dd30f32a8 operation=append_page source=default slug=notes/parent-append-segmented principal=legacy_token elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain] content-sanity warn: notes/parent-append-segmented (1440082 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) append_page tail checks never grade a guess of a hidden citation (postgres) [6272.31ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-token-floor no longer has the expected sha256, so nothing was appended." request_id=06b31604-87e4-4b9b-828c-dedaf5fb2c0e operation=append_page source=default slug=notes/parent-append-token-floor principal=legacy_token elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-token-floor no longer has the expected sha256, so nothing was appended." request_id=514e799a-d2e6-40c9-8cf9-78df11d0d987 operation=append_page source=default slug=notes/parent-append-token-floor principal=legacy_token elapsed_ms=26; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-token-floor no longer has the expected sha256, so nothing was appended." request_id=89a67a81-b9e1-4b64-86b3-571ce311a2aa operation=append_page source=default slug=notes/parent-append-token-floor principal=legacy_token elapsed_ms=24; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) append_page tail digest withheld for a token-floor citation (postgres) [5066.46ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-held-rederive no longer has the expected sha256, so nothing was appended." request_id=831165f7-427a-4aaf-a854-80044e2f8b4c operation=append_page source=default slug=notes/parent-append-held-rederive principal=legacy_token elapsed_ms=35; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-held-rederive no longer has the expected sha256, so nothing was appended." request_id=fcda5797-ddb9-4336-9cff-6ea19f758d2b operation=append_page source=default slug=notes/parent-append-held-rederive principal=legacy_token elapsed_ms=27; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-held-rederive no longer has the expected sha256, so nothing was appended." request_id=135224e0-7c51-48ae-8c4d-11e1a263465c operation=append_page source=default slug=notes/parent-append-held-rederive principal=legacy_token elapsed_ms=24; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) append_page tail digest withheld for a held-rederive citation (postgres) [4970.48ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-global-filter no longer has the expected sha256, so nothing was appended." request_id=c156400d-399c-452f-b32a-62a599fe111e operation=append_page source=default slug=notes/parent-append-global-filter principal=legacy_token elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-global-filter no longer has the expected sha256, so nothing was appended." request_id=370a7898-c72f-4394-a3ad-34951998eb44 operation=append_page source=default slug=notes/parent-append-global-filter principal=legacy_token elapsed_ms=21; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-global-filter no longer has the expected sha256, so nothing was appended." request_id=927e2e4c-c283-4d66-85fa-9589ab21e90f operation=append_page source=default slug=notes/parent-append-global-filter principal=legacy_token elapsed_ms=25; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) append_page tail digest withheld for a global-filter citation (postgres) [4998.13ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=a90b003a-d440-41d1-81a5-954dc4bc4109 operation=edit_page source=default slug=notes/parent-edit-segmented principal=legacy_token elapsed_ms=123; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain] content-sanity warn: notes/parent-edit-segmented (1440083 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) a segmented page with a hidden citation refuses the remote edit whole (pglite) [1788.06ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=1fb3e37a-87d3-4843-8e6a-0a1f2c010741 operation=edit_page source=default slug=notes/parent-edit-segmented principal=legacy_token elapsed_ms=63; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain] content-sanity warn: notes/parent-edit-segmented (1440083 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) a segmented page with a hidden citation refuses the remote edit whole (postgres) [6075.91ms]
+(pass) the edit view equals the page bytes with the hidden citation removed [1.81ms]
+
+test/engine-landing-members.test.ts:
+  Setting up brain schema (v349)...
+(pass) trust proposals > insert files one pending proposal per target, get reads it back, list filters by status, source and action [6.50ms]
+(pass) trust proposals > a proposal inserted in a transaction carries its attribution settings, and a locking read sees it [1.49ms]
+(pass) write gate holds and receipts > a repeated hold bumps its count, get and list read it back, and the list filters by status, kind and source [9.56ms]
+(pass) write gate holds and receipts > a hold on an existing page is bound to its permanent id, so a rename does not make a second hold [16.74ms]
+(pass) write gate holds and receipts > a fact hold that was released opens again on the same row when the same content is held once more [2.18ms]
+(pass) write gate holds and receipts > a fact hold that was dropped opens again on the same row when the same content is held once more [1.45ms]
+(pass) write gate holds and receipts > a take hold that was released opens again on the same row when the same content is held once more [0.96ms]
+(pass) write gate holds and receipts > a take hold that was dropped opens again on the same row when the same content is held once more [0.94ms]
+(pass) write gate holds and receipts > listing receipts of a target returns its receipts newest first, within the limit [2.40ms]
+(pass) page embedding budget > a held page refuses a grant until its hold opens, then grants the newest chunks that fit the cap and settles the spend [14.12ms]
+(pass) page embedding budget > a junk verdict holds an open page, and an approved grant raises the cap by the approved amount [6.25ms]
+(pass) page embedding budget > a lease is taken once, renewed and released only by its token, and an expired one is taken over [4.52ms]
+(pass) write requests > lockWriteRequest and lockWriteRequestsById return the rows they lock and nothing for an unknown id [8.30ms]
+(pass) write requests > renewWriteClaim extends a claim held under its token and records the phase, and refuses another token [5.19ms]
+(pass) write requests > compactTerminalIntent drops the intent, shrinks the reservation and releases the counters, and answers null for an unknown id [4.10ms]
+(pass) write requests > readCounterRows reads the existing counters of the keys in byte order and leaves out a missing key [1.50ms]
+(pass) write credentials > the grant of an OAuth client is read with its columns, null for an unknown client, and held FOR SHARE on request [3.10ms]
+(pass) write credentials > the grant of a legacy token is read with its grant columns and its revocation, null for an unknown token [3.45ms]
+(pass) write credentials > shareLockWriteCredential holds the OAuth client row and the token row for the rest of the transaction [2.61ms]
+(pass) publication effects > insertPublicationEffects queues the effects in order, skips one already queued and a gated one while auto-linking is off [6.86ms]
+(pass) publication effects > completeEffectRow and failEffectRow finish a claimed effect, readRequestEffects reports each, and a wrong token changes nothing [16.56ms]
+(pass) publication effects > lockEffectGuard share-locks the brain row and answers the owner and state of the effect worktree [2.44ms]
+(pass) transaction settings > beginSnapshotRead starts a repeatable-read transaction, read-only on request [1.16ms]
+(pass) transaction settings > requireSynchronousCommit turns synchronous commit on and setEffectTransactionLimits sets the lock and statement limits, for the transaction only [1.48ms]
+(pass) owned links > readOwnedLinks lists the edges a producer owns from a page and deleteOwnedLinks removes only the named ones of that producer [22.06ms]
+(pass) owned links > readLinkTargetPages answers the live pages among the slugs, readable for a trusted writer, and a page that names readers readable only to them [31.62ms]
+(pass) calibration profiles > insertCalibrationProfile stores a row and getLatestCalibrationProfile answers the newest one the filter allows [3.77ms]
+(pass) facts and purges > insertFactPurge stores one tombstone per source, visibility, subject and claim, and isFactPurged finds it [4.66ms]
+(pass) facts and purges > upsertPagePurges tombstones each content hash and a hash purged again takes the new slug [2.18ms]
+(pass) facts and purges > countPurgeProbe counts the rows a probe finds up to the bound and listPurgeProbeItems names them [25.50ms]
+(pass) facts and purges > listFactProvenance reads the stored source of the named facts of one source [5.19ms]
+(pass) facts and purges > listSlotRows answers the active conversation facts of the named slots in valid-from order under the pool scope [21.84ms]
+(pass) takes and page lookups > findTakeId answers the id of a page take by row number and readLivePageIdBySlug the id of a live page [9.91ms]
+(pass) op checkpoints > deleteOpCheckpoint removes one checkpoint and its paths and leaves the others, and a missing one is a no-op [2.33ms]
+(pass) belief ledger > markBeliefCommits marks each publication with a committed event once, and never replaces a mark [3.82ms]
+(pass) belief ledger > readBeliefStateRows reads the stream pages with their takes, and the writer trust tier set in the transaction [29.88ms]
+(pass) segmented pages > readSegmentedEmbedPage answers a live sealed segmented page by id or by source and slug, and nothing for an unsealed, inline or missing page [40.06ms]
+(pass) sources > readSourceRow and lockSourceRow answer the source row and null for an unknown source, and the lock holds the row [2.34ms]
+(pass) sources > readScopeSourceConfigs reads the configs of the named sources, with or without a row lock, and leaves out a missing source [2.47ms]
+(pass) sources > readOwnerOnlySourcesPresent turns true once a source is marked owner-only, and readOwnerOnlySourceConfig reads one source config [2.21ms]
+(pass) sources > listGuestSourceIds answers the guest sources among the ids, by config flag or by a guest_sources row [1.91ms]
+(pass) access reads > readOauthClient reads the whole client row and answers null for an unknown client [1.41ms]
+(pass) access reads > readWriterSlugFence reads the slug prefixes of an OAuth client, its delegated ones, or a local writer, and null where none is stored [2.34ms]
+(pass) access reads > readMayActFor reads the list of a live token or client and the stdio config text, and null once revoked or deleted [2.83ms]
+(pass) access reads > readAudiencePrincipals answers the enabled members with their groups and the existing groups among the asserted ids [4.58ms]
+(pass) write request completion and reads > readWriteRequest and readWriteRequestById read an admitted request and answer null for an unknown one [3.22ms]
+(pass) write request completion and reads > completeWriteRow records the terminal state, releases the counters, reports purge tombstones on request, and refuses a result over the reservation [7.28ms]
+(pass) write gate receipts > upsertWriteGateReceipt records a receipt once per target, hash and detector version, and a repeat refreshes it and keeps the request id [2.51ms]
+(pass) purge statements > loadPurgeTarget reads a live fact of the source with its fingerprint and nothing for another source or an unknown id [3.07ms]
+(pass) purge statements > insertTakePurge stores a tombstone by claim hash or one per take claim of a page, and says whether it stored anything [8.38ms]
+(pass) purge statements > countPagePurgeTombstones counts the tombstones of one slug in one source [1.56ms]
+(pass) purge statements > listPurgeEffects lists the effects of a request in kind order and flags the ones that parked targets [2.69ms]
+(pass) purge statements > the review queue, review proposal and decide proposal deletes remove only the rows that name the facts, and say how many [4.43ms]
+(pass) purge statements > setPurgeProbeTimeout bounds the statements of its transaction only [0.83ms]
+(pass) purge statements > probePurgeDerivations counts the derivation rows after the cursor that hold a claim [12.68ms]
+(pass) embedding install > installChunkEmbeddings writes the vectors of the batch onto the chunks that still hold its text, and readEmbeddingCompletion reports each chunk [14.09ms]
+(pass) embedding install > lockEffectClaimRow answers the state and token of an effect and holds its row, and null for an unknown effect [3.05ms]
+(pass) embedding install > lockEmbeddingSwitch share-locks the embedding_disabled config row for the rest of the transaction [1.37ms]
+(pass) identity and page reads > listSlugAliases answers the aliases of one source with their canonical slugs [1.78ms]
+(pass) identity and page reads > readFolderAccess answers the folder rules the readers meet and every prefix that reads as nobody [4.41ms]
+(pass) identity and page reads > readLiveMember answers a live member with its groups through each binding and null for a disabled, unbound or unknown one [6.19ms]
+(pass) identity and page reads > readPageTrustRows reads the trust fields of pages by id and by source and slug, and leaves out a deleted page unless asked [13.17ms]
+(pass) identity and page reads > readReflexLiveKeys and readReflexPages answer the live pages of the scope that the slugs, titles or names pick out [15.50ms]
+(pass) identity and page reads > readWriteVisibilityProbe reports whether a hidden page names readers, whether any member is labelled-only, and whether the source is owner-only [25.63ms]
+(pass) writer administration > readWriterAdminState reads the topology as one document and takes the table locks on request inside a transaction [4.60ms]
+(pass) writer administration > writerAdminStore reads and records the operator lock and a worktree transfer inside the transaction it is taken in [7.37ms]
+(pass) writer administration > writerAdminStore refuses while the operator lock is set, and a rolled-back transaction leaves no lock behind [1.69ms]
+(pass) writer administration > worktreeClaimStore records a worktree, its host binding and its source binding, and reads them back inside the claim transaction [6.36ms]
+
+test/edit-page.test.ts:
+  Setting up brain schema (v349)...
+(pass) edit_page schema and catalog > tools/list shows the nested, closed edit and section schemas (expect_matches hidden on starter) [74.26ms]
+(pass) edit_page receipt diff > each change block lists removed lines before added lines [41.17ms]
+(pass) edit_page matching > a unique match publishes one new revision with a caller-view diff and write-through [448.80ms]
+(pass) edit_page matching > zero and multiple matches refuse with the edit index and match count, admitting nothing [237.98ms]
+(pass) edit_page matching > edits apply in order against the previous result, and a failing third edit rolls back all three [372.11ms]
+(pass) edit_page matching > a large edit still commits; its retained diff is capped at 8 KB encoded and marked truncated [418.60ms]
+[gbrain] content-sanity warn: notes/long (1388889 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) edit_page matching > a one-line edit on a 50k-line page commits with a windowed line diff [2291.32ms]
+(pass) edit_page matching > a stale revision is a revision_conflict that carries the current revision [498.71ms]
+(pass) edit_page matching > a bound client cannot edit outside its slug prefix [241.22ms]
+(pass) edit_page protected fences and privacy > protected text never matches; canonical fences stay in place; private rows never reach diff, receipt, replay or poll [502.63ms]
+(pass) edit_page protected fences and privacy > the edit surface is byte-equal to get_page content for remote and local readers [632.68ms]
+(pass) edit_page timeline semantics > removing a materialized timeline bullet deletes its row in one version; replay changes nothing [525.96ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section replace, append, prepend preserve outside bytes, horizontal rules, and timeline [664.31ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section create_if_missing appends ## heading before timeline; miss without it lists headings [337.30ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > duplicate headings require explicit occurrence on write [374.99ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section refuses protected_fence_in_section when target contains takes/facts fence and never leaks hidden headings [404.74ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > mutual exclusivity between edits and section, and OCC conflict on section edit [335.28ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > expect_matches replaces exact non-overlapping count and aborts atomically on mismatch [487.14ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section.content strips U+0000 and section.heading refuses U+0000; explicit inline ceilings refuse cleanly [351.96ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section edit refuses timeline delimiters (marker, dash+Timeline, cross-boundary dash, bare dated Timeline) and preserves siblings past nested code fences [454.50ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > explicit expect_matches: 1 uses non-overlapping count while omitted expect_matches keeps legacy uniqueness refusal [364.40ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > missing-section refusal redacts credential-like tokens in stored headings before persisting error details [205.62ms]
+  Setting up brain schema (v349)...
+(pass) repo-less keyless PGLite parity for get_page section + edit_page section & expect_matches > full read/write section symmetry and expect_matches work with zero git checkout configured [548.89ms]
+
+test/access-labelled-only.test.ts:
+(pass) labelled-only grant: the cache keys > the semantic cache and the caller identity key separate a labelled-only caller from an ordinary one [0.76ms]
+  Setting up brain schema (v349)...
+(pass) labelled-only grant: who may set it > a remote caller cannot set or clear it, and no operation reaches it [3.39ms]
+(pass) labelled-only grant: who may set it > never on the owner: setting it there, or naming a labelled-only member the owner, refuses with exit 3 and asks the user [2.07ms]
+  Setting up brain schema (v349)...
+gbrain: results limited to what GBRAIN_ENFORCED_MEMBER=group-bot-example may read
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > no grant anywhere (the default): every caller, the future labelled-only member included, reads as before [15638.11ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > on, lineage off: only the labelled pages, on every path; no derived page or fact, whatever its origin [10245.68ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > on: the enforced member CLI shows the labelled page on every read op and the unlabelled one on none; stats count only labelled pages [966.49ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > on, lineage on: derived pages and facts of labelled origins only; never of an unlabelled, unreadable or mixed origin [4301.66ms]
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [group-bot-example] (or one of its groups) to the frontmatter of notes/bot-new, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=e9b43797-0fc0-40f6-81f8-8ad3429dfb43 operation=put_page source=lo-src slug=notes/bot-new principal=legacy_token elapsed_ms=90; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[import] WARNING: notes/bot-open shares content_hash with team/bot-new (ebcef1fa) but not its frontmatter.id. Indexing both.
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > writes: an unreadable target is refused; a create must name the member [483.93ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > access check, who-can-read and doctor report it; the grant off restores every view [2215.96ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > an older version that named nobody stays hidden after the page is relabelled; ordinary readers still see it [23.20ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > enforced member writes: an unlabelled target is hidden, and a new slug is writable only under a rule naming the member [38.29ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > on: a recorded-time read (get_page and get_versions with known_as_of) of an unlabelled page is page_not_found; an as_of read names no unlabelled amendment [345.99ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > on: a fact on an unlabelled page is not_found by id, like a fact that does not exist [38.16ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > on: recall returns the member's own facts with lineage off and on, and still no fact of another page [604.16ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > attested reads: a scope read for a labelled-only person is refused before anything is read; the person read stays labelled-only [41.57ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > GST-2407: a context_pack scope read for a labelled-only person is refused before anything is read, like every other scope read [358.95ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > the owner is never labelled-only, whatever the stored flag says, on the attested door too [15.27ms]
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > creates: a webhook capture must name the member, as put_page does [29.13ms]
+[gbrain] content-sanity warn: notes/bot-upload-new (26218046 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [group-bot-example] (or one of its groups) to the frontmatter of notes/bot-upload-new, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=746d2559-78de-4c0d-9841-2a98dc10e229 operation=put_page source=lo-src slug=notes/bot-upload-new principal=legacy_token elapsed_ms=1600; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) labelled-only grant (pglite, rules in the database, repo-less) > creates: a streamed upload over the single-string ceiling must name the member; nothing is written [2397.94ms]
+  Setting up brain schema (v349)...
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-lineage-UuxFSQ...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-lineage-UuxFSQ strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 119ms imported=4 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-lineage-UuxFSQ...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-lineage-UuxFSQ strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 82ms imported=4 skipped=0 errors=0
+(pass) labelled-only grant (pglite, rules in access.yml) > no grant anywhere (the default): every caller, the future labelled-only member included, reads as before [15264.19ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > on, lineage off: only the labelled pages, on every path; no derived page or fact, whatever its origin [10170.19ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > on: the enforced member CLI shows the labelled page on every read op and the unlabelled one on none; stats count only labelled pages [958.61ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > on, lineage on: derived pages and facts of labelled origins only; never of an unlabelled, unreadable or mixed origin [4233.24ms]
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [group-bot-example] (or one of its groups) to the frontmatter of notes/bot-new, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=972fb52e-3b62-481f-b71d-fb62e160ca37 operation=put_page source=lo-src slug=notes/bot-new principal=legacy_token elapsed_ms=52; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[import] WARNING: notes/bot-open shares content_hash with team/bot-new (d83286fc) but not its frontmatter.id. Indexing both.
+(pass) labelled-only grant (pglite, rules in access.yml) > writes: an unreadable target is refused; a create must name the member [548.05ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > access check, who-can-read and doctor report it; the grant off restores every view [2177.28ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > an older version that named nobody stays hidden after the page is relabelled; ordinary readers still see it [26.13ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > enforced member writes: an unlabelled target is hidden, and a new slug is writable only under a rule naming the member [37.59ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > on: a recorded-time read (get_page and get_versions with known_as_of) of an unlabelled page is page_not_found; an as_of read names no unlabelled amendment [328.04ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > on: a fact on an unlabelled page is not_found by id, like a fact that does not exist [34.47ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > on: recall returns the member's own facts with lineage off and on, and still no fact of another page [631.79ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > attested reads: a scope read for a labelled-only person is refused before anything is read; the person read stays labelled-only [47.08ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > GST-2407: a context_pack scope read for a labelled-only person is refused before anything is read, like every other scope read [325.71ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > the owner is never labelled-only, whatever the stored flag says, on the attested door too [14.42ms]
+(pass) labelled-only grant (pglite, rules in access.yml) > creates: a webhook capture must name the member, as put_page does [29.07ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > no grant anywhere (the default): every caller, the future labelled-only member included, reads as before [10700.21ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > on, lineage off: only the labelled pages, on every path; no derived page or fact, whatever its origin [7554.06ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > on: the enforced member CLI shows the labelled page on every read op and the unlabelled one on none; stats count only labelled pages [563.20ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > on, lineage on: derived pages and facts of labelled origins only; never of an unlabelled, unreadable or mixed origin [3049.83ms]
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [group-bot-example] (or one of its groups) to the frontmatter of notes/bot-new, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=4ec30962-7e39-4056-a8e7-d6dcaf3a9a48 operation=put_page source=lo-src slug=notes/bot-new principal=legacy_token elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[import] WARNING: notes/bot-open shares content_hash with team/bot-new (ebcef1fa) but not its frontmatter.id. Indexing both.
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > writes: an unreadable target is refused; a create must name the member [265.44ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > access check, who-can-read and doctor report it; the grant off restores every view [1581.98ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > an older version that named nobody stays hidden after the page is relabelled; ordinary readers still see it [31.34ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > enforced member writes: an unlabelled target is hidden, and a new slug is writable only under a rule naming the member [34.46ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > on: a recorded-time read (get_page and get_versions with known_as_of) of an unlabelled page is page_not_found; an as_of read names no unlabelled amendment [361.11ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > on: a fact on an unlabelled page is not_found by id, like a fact that does not exist [39.93ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > on: recall returns the member's own facts with lineage off and on, and still no fact of another page [329.46ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > attested reads: a scope read for a labelled-only person is refused before anything is read; the person read stays labelled-only [49.66ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > GST-2407: a context_pack scope read for a labelled-only person is refused before anything is read, like every other scope read [185.94ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > the owner is never labelled-only, whatever the stored flag says, on the attested door too [15.57ms]
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > creates: a webhook capture must name the member, as put_page does [31.67ms]
+[gbrain] content-sanity warn: notes/bot-upload-new (26218046 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [group-bot-example] (or one of its groups) to the frontmatter of notes/bot-upload-new, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=e2b5e9a9-cbb1-4781-8868-c7ddbc6885d2 operation=put_page source=lo-src slug=notes/bot-upload-new principal=legacy_token elapsed_ms=1421; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) labelled-only grant (postgres, rules in the database, repo-less) > creates: a streamed upload over the single-string ceiling must name the member; nothing is written [2024.44ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-lineage-bv5qNt...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-lineage-bv5qNt strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 115ms imported=4 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-lineage-bv5qNt...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-lineage-bv5qNt strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 86ms imported=4 skipped=0 errors=0
+(pass) labelled-only grant (postgres, rules in access.yml) > no grant anywhere (the default): every caller, the future labelled-only member included, reads as before [9018.04ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > on, lineage off: only the labelled pages, on every path; no derived page or fact, whatever its origin [4153.38ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > on: the enforced member CLI shows the labelled page on every read op and the unlabelled one on none; stats count only labelled pages [565.81ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > on, lineage on: derived pages and facts of labelled origins only; never of an unlabelled, unreadable or mixed origin [1656.79ms]
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [group-bot-example] (or one of its groups) to the frontmatter of notes/bot-new, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=bf58a034-74f7-43f0-b304-7f6669b6e36f operation=put_page source=lo-src slug=notes/bot-new principal=legacy_token elapsed_ms=36; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[import] WARNING: notes/bot-open shares content_hash with team/bot-new (ebcef1fa) but not its frontmatter.id. Indexing both.
+(pass) labelled-only grant (postgres, rules in access.yml) > writes: an unreadable target is refused; a create must name the member [265.68ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > access check, who-can-read and doctor report it; the grant off restores every view [856.32ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > an older version that named nobody stays hidden after the page is relabelled; ordinary readers still see it [27.35ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > enforced member writes: an unlabelled target is hidden, and a new slug is writable only under a rule naming the member [28.38ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > on: a recorded-time read (get_page and get_versions with known_as_of) of an unlabelled page is page_not_found; an as_of read names no unlabelled amendment [348.48ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > on: a fact on an unlabelled page is not_found by id, like a fact that does not exist [42.98ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > on: recall returns the member's own facts with lineage off and on, and still no fact of another page [286.10ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > attested reads: a scope read for a labelled-only person is refused before anything is read; the person read stays labelled-only [31.16ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > GST-2407: a context_pack scope read for a labelled-only person is refused before anything is read, like every other scope read [140.03ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > the owner is never labelled-only, whatever the stored flag says, on the attested door too [16.05ms]
+(pass) labelled-only grant (postgres, rules in access.yml) > creates: a webhook capture must name the member, as put_page does [33.45ms]
+
+test/access-members-read-lineage.test.ts:
+  Setting up brain schema (v349)...
+(pass) members read lineage: who may set it, and the cache keys > a remote caller cannot turn it on [1.25ms]
+(pass) members read lineage: who may set it, and the cache keys > the semantic cache and the caller key differ for a member read with lineage [0.82ms]
+  Setting up brain schema (v349)...
+(pass) members read lineage (pglite, rules in the database, repo-less) > off (the default): no member but the owner reads a derived page or fact of a page kept to readers [12208.31ms]
+(pass) members read lineage (pglite, rules in the database, repo-less) > on: a member speaking for itself reads the derived pages and facts of every origin it reads, on every path [11009.16ms]
+(pass) members read lineage (pglite, rules in the database, repo-less) > on: the owner, another member, an audience of several, and unbound credentials (granted_sources included) read the same [6045.91ms]
+(pass) members read lineage (pglite, rules in the database, repo-less) > on: whoami, access check, who-can-read and doctor report it; no write widens [163.34ms]
+(pass) members read lineage (pglite, rules in the database, repo-less) > on: the enforced member CLI output guard withholds no derived page the member reads, and still one it does not [24.26ms]
+(pass) members read lineage (pglite, rules in the database, repo-less) > the owner opt-in stays the owner's: it changes nothing for a member reading with lineage [6467.92ms]
+  Setting up brain schema (v349)...
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-lineage-jc4kw6...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-lineage-jc4kw6 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 114ms imported=4 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-lineage-jc4kw6...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-lineage-jc4kw6 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 76ms imported=4 skipped=0 errors=0
+(pass) members read lineage (pglite, rules in access.yml) > off (the default): no member but the owner reads a derived page or fact of a page kept to readers [12263.50ms]
+(pass) members read lineage (pglite, rules in access.yml) > on: a member speaking for itself reads the derived pages and facts of every origin it reads, on every path [11035.04ms]
+(pass) members read lineage (pglite, rules in access.yml) > on: the owner, another member, an audience of several, and unbound credentials (granted_sources included) read the same [6201.87ms]
+(pass) members read lineage (pglite, rules in access.yml) > on: whoami, access check, who-can-read and doctor report it; no write widens [165.45ms]
+(pass) members read lineage (pglite, rules in access.yml) > on: the enforced member CLI output guard withholds no derived page the member reads, and still one it does not [25.21ms]
+(pass) members read lineage (pglite, rules in access.yml) > the owner opt-in stays the owner's: it changes nothing for a member reading with lineage [6670.89ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) members read lineage (postgres, rules in the database, repo-less) > off (the default): no member but the owner reads a derived page or fact of a page kept to readers [8360.17ms]
+(pass) members read lineage (postgres, rules in the database, repo-less) > on: a member speaking for itself reads the derived pages and facts of every origin it reads, on every path [4046.90ms]
+(pass) members read lineage (postgres, rules in the database, repo-less) > on: the owner, another member, an audience of several, and unbound credentials (granted_sources included) read the same [2733.77ms]
+(pass) members read lineage (postgres, rules in the database, repo-less) > on: whoami, access check, who-can-read and doctor report it; no write widens [132.70ms]
+(pass) members read lineage (postgres, rules in the database, repo-less) > on: the enforced member CLI output guard withholds no derived page the member reads, and still one it does not [24.46ms]
+(pass) members read lineage (postgres, rules in the database, repo-less) > the owner opt-in stays the owner's: it changes nothing for a member reading with lineage [2954.45ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-lineage-hoQAsl...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-lineage-hoQAsl strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 116ms imported=4 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-lineage-hoQAsl...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-lineage-hoQAsl strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 103ms imported=4 skipped=0 errors=0
+(pass) members read lineage (postgres, rules in access.yml) > off (the default): no member but the owner reads a derived page or fact of a page kept to readers [8756.47ms]
+(pass) members read lineage (postgres, rules in access.yml) > on: a member speaking for itself reads the derived pages and facts of every origin it reads, on every path [6581.65ms]
+(pass) members read lineage (postgres, rules in access.yml) > on: the owner, another member, an audience of several, and unbound credentials (granted_sources included) read the same [4184.16ms]
+(pass) members read lineage (postgres, rules in access.yml) > on: whoami, access check, who-can-read and doctor report it; no write widens [131.78ms]
+(pass) members read lineage (postgres, rules in access.yml) > on: the enforced member CLI output guard withholds no derived page the member reads, and still one it does not [21.27ms]
+(pass) members read lineage (postgres, rules in access.yml) > the owner opt-in stays the owner's: it changes nothing for a member reading with lineage [4268.56ms]
+
+test/hidden-citation-links-and-floors.test.ts:
+  Setting up brain schema (v349)...
+(pass) markdown root citation stays absent from visible-edit receipt (pglite) [536.46ms]
+(pass) markdown relative citation stays absent from visible-edit receipt (pglite) [318.29ms]
+(pass) control: readable markdown citation is still editable (pglite) [266.72ms]
+(pass) token-floor citation stays absent from visible-edit receipt (pglite) [286.44ms]
+(pass) held-rederive citation stays absent from visible-edit receipt (pglite) [266.40ms]
+(pass) global-filter citation stays absent from visible-edit receipt (pglite) [263.74ms]
+(pass) editing the separator before a leading hidden timeline citation cannot declassify it (pglite) [102.70ms]
+(pass) editing the separator before a leading hidden truth citation cannot declassify it (pglite) [90.98ms]
+(pass) missing-section refusal never lists hidden indented heading (pglite) [84.64ms]
+(pass) probing across a hidden citation is indistinguishable from a page without it (pglite) [116.47ms]
+(pass) first visible character after an opening hidden citation is editable (pglite) [248.97ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) markdown root citation stays absent from visible-edit receipt (postgres) [5009.93ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) markdown relative citation stays absent from visible-edit receipt (postgres) [5140.75ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) control: readable markdown citation is still editable (postgres) [4938.77ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) token-floor citation stays absent from visible-edit receipt (postgres) [4966.32ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) held-rederive citation stays absent from visible-edit receipt (postgres) [4883.65ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) global-filter citation stays absent from visible-edit receipt (postgres) [5031.48ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) editing the separator before a leading hidden timeline citation cannot declassify it (postgres) [4848.50ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) editing the separator before a leading hidden truth citation cannot declassify it (postgres) [4892.09ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) missing-section refusal never lists hidden indented heading (postgres) [4841.63ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) probing across a hidden citation is indistinguishable from a page without it (postgres) [4956.47ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) first visible character after an opening hidden citation is editable (postgres) [5104.56ms]
+
+test/derived-page-visibility.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) #5525 derived pages without visibility are private to remote readers > row-side rule matches the SQL rule [0.19ms]
+(pass) #5525 derived pages without visibility are private to remote readers > remote list_pages omits unstamped atoms and concepts; local lists them [23.63ms]
+(pass) #5525 derived pages without visibility are private to remote readers > remote get_page refuses unstamped atoms and concepts; local reads them [212.98ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) #5525 derived pages without visibility are private to remote readers > remote search omits unstamped atoms and concepts; local finds them [244.49ms]
+(pass) #5525 derived pages without visibility are private to remote readers > remote publication rechecks treat unstamped derived pages as private [51.58ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.34ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [0.78ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.21ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [778.18ms]
+  Setting up brain schema (v349)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.04ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.17ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [4.98ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [3.81ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.87ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [5.15ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [0.88ms]
+
+test/persistence-publication-refusal-5974.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) #5974 database refusal diagnostics > a cross-source write inside publication fails with a structured, redacted diagnostic [147.13ms]
+(pass) #5974 database refusal diagnostics > a refusal after the canonical file was replaced restores it and records the stage [170.59ms]
+(pass) #5974 database refusal diagnostics > a guarded tag write outside any coordinator names the table and missing allowlist [17.04ms]
+(pass) #5974 database refusal diagnostics > another P0001 raiser stays storage_error but names its function; other errors are not classified [1.28ms]
+
+test/run-child-engine-scope.test.ts:
+  Setting up brain schema (v349)...
+(pass) runChildJobEntry engine scope (#10988) [pglite] > handler runs inside engine scope: public visibility succeeds while owner-only and private pages stay refused [67.20ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) runChildJobEntry engine scope (#10988) [postgres] > handler runs inside engine scope: public visibility succeeds while owner-only and private pages stay refused [31.87ms]
+
+test/owner-reads-restricted.test.ts:
+  Setting up brain schema (v349)...
+(pass) owner reads and the owner opt-in (pglite, rules in the database, repo-less) > fixture control: a trusted local caller reads every page and fact [119.94ms]
+(pass) owner reads and the owner opt-in (pglite, rules in the database, repo-less) > with no setting, the owner reads the derived pages and facts of every origin it reads, and nothing kept to other members [2043.47ms]
+(pass) owner reads and the owner opt-in (pglite, rules in the database, repo-less) > the opt-in extends that to pages and rules kept to other members, never another member's member page [2045.62ms]
+(pass) owner reads and the owner opt-in (pglite, rules in the database, repo-less) > the local --as owner preview reads what the owner's key reads, off and on [9400.30ms]
+(pass) owner reads and the owner opt-in (pglite, rules in the database, repo-less) > every other caller reads exactly the same with the opt-in off and on [8502.23ms]
+(pass) owner reads and the owner opt-in (pglite, rules in the database, repo-less) > the opt-in widens no write: the publication gate keeps the owner to the pages its readers and rules name [72.89ms]
+(pass) owner reads and the owner opt-in (pglite, rules in the database, repo-less) > only the operator on the brain host sets the opt-in; a remote caller is refused and nothing changes [0.37ms]
+  Setting up brain schema (v349)...
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-optin-OVqqvW...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-optin-OVqqvW strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=7
+Found 7 markdown files
+[import.files] start
+[import.files] 7/7 (100%) imported=7 skipped=0 errors=0
+[import.files] 7/7 (100%) done
+
+Import complete (0.1s):
+  7 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  7 chunks created
+[gbrain phase] sync.fullsync.import done 153ms imported=7 skipped=0 errors=0
+(pass) owner reads and the owner opt-in (pglite, rules in access.yml) > fixture control: a trusted local caller reads every page and fact [116.15ms]
+(pass) owner reads and the owner opt-in (pglite, rules in access.yml) > with no setting, the owner reads the derived pages and facts of every origin it reads, and nothing kept to other members [3795.02ms]
+(pass) owner reads and the owner opt-in (pglite, rules in access.yml) > the opt-in extends that to pages and rules kept to other members, never another member's member page [1706.22ms]
+(pass) owner reads and the owner opt-in (pglite, rules in access.yml) > the local --as owner preview reads what the owner's key reads, off and on [11423.15ms]
+(pass) owner reads and the owner opt-in (pglite, rules in access.yml) > every other caller reads exactly the same with the opt-in off and on [8079.11ms]
+(pass) owner reads and the owner opt-in (pglite, rules in access.yml) > the opt-in widens no write: the publication gate keeps the owner to the pages its readers and rules name [72.45ms]
+(pass) owner reads and the owner opt-in (pglite, rules in access.yml) > only the operator on the brain host sets the opt-in; a remote caller is refused and nothing changes [0.12ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) owner reads and the owner opt-in (postgres, rules in the database, repo-less) > fixture control: a trusted local caller reads every page and fact [85.18ms]
+(pass) owner reads and the owner opt-in (postgres, rules in the database, repo-less) > with no setting, the owner reads the derived pages and facts of every origin it reads, and nothing kept to other members [1622.45ms]
+(pass) owner reads and the owner opt-in (postgres, rules in the database, repo-less) > the opt-in extends that to pages and rules kept to other members, never another member's member page [781.70ms]
+(pass) owner reads and the owner opt-in (postgres, rules in the database, repo-less) > the local --as owner preview reads what the owner's key reads, off and on [2859.95ms]
+(pass) owner reads and the owner opt-in (postgres, rules in the database, repo-less) > every other caller reads exactly the same with the opt-in off and on [7422.92ms]
+(pass) owner reads and the owner opt-in (postgres, rules in the database, repo-less) > the opt-in widens no write: the publication gate keeps the owner to the pages its readers and rules name [49.74ms]
+(pass) owner reads and the owner opt-in (postgres, rules in the database, repo-less) > only the operator on the brain host sets the opt-in; a remote caller is refused and nothing changes [0.15ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-optin-clZ1XY...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-optin-clZ1XY strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=7
+Found 7 markdown files
+[import.files] start
+[import.files] 7/7 (100%) imported=7 skipped=0 errors=0
+[import.files] 7/7 (100%) done
+
+Import complete (0.1s):
+  7 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  7 chunks created
+[gbrain phase] sync.fullsync.import done 163ms imported=7 skipped=0 errors=0
+(pass) owner reads and the owner opt-in (postgres, rules in access.yml) > fixture control: a trusted local caller reads every page and fact [87.53ms]
+(pass) owner reads and the owner opt-in (postgres, rules in access.yml) > with no setting, the owner reads the derived pages and facts of every origin it reads, and nothing kept to other members [1434.22ms]
+(pass) owner reads and the owner opt-in (postgres, rules in access.yml) > the opt-in extends that to pages and rules kept to other members, never another member's member page [1090.66ms]
+(pass) owner reads and the owner opt-in (postgres, rules in access.yml) > the local --as owner preview reads what the owner's key reads, off and on [4689.06ms]
+(pass) owner reads and the owner opt-in (postgres, rules in access.yml) > every other caller reads exactly the same with the opt-in off and on [6198.81ms]
+(pass) owner reads and the owner opt-in (postgres, rules in access.yml) > the opt-in widens no write: the publication gate keeps the owner to the pages its readers and rules name [53.55ms]
+(pass) owner reads and the owner opt-in (postgres, rules in access.yml) > only the operator on the brain host sets the opt-in; a remote caller is refused and nothing changes [0.15ms]
+  Setting up brain schema (v349)...
+[import] memory/members/alice-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] memory/members/alice-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] memory/members/bob-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/bob-atom: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/bob-derived: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] memory/members/dan-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/dan-atom: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) owner opt-in and other members' member pages (pglite, repo-less) > opt-in off: an older version of another member's member page kept from the owner stays hidden [27.34ms]
+(pass) owner opt-in and other members' member pages (pglite, repo-less) > opt-in off: derived pages of another member's member page follow that page's rules for the owner [86.39ms]
+(pass) owner opt-in and other members' member pages (pglite, repo-less) > opt-in on: an older version of another member's member page kept from the owner stays hidden [15.17ms]
+(pass) owner opt-in and other members' member pages (pglite, repo-less) > opt-in on: derived pages of another member's member page follow that page's rules for the owner [73.01ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[import] memory/members/alice-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] memory/members/alice-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] memory/members/bob-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/bob-atom: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] notes/bob-derived: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] memory/members/dan-example: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+[import] atoms/dan-atom: embedding failed (OpenAI embedding requires OPENAI_API_KEY.); text saved, chunks queued for `gbrain embed --stale`.
+(pass) owner opt-in and other members' member pages (postgres, repo-less) > opt-in off: an older version of another member's member page kept from the owner stays hidden [17.84ms]
+(pass) owner opt-in and other members' member pages (postgres, repo-less) > opt-in off: derived pages of another member's member page follow that page's rules for the owner [73.26ms]
+(pass) owner opt-in and other members' member pages (postgres, repo-less) > opt-in on: an older version of another member's member page kept from the owner stays hidden [19.00ms]
+(pass) owner opt-in and other members' member pages (postgres, repo-less) > opt-in on: derived pages of another member's member page follow that page's rules for the owner [62.22ms]
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/forced-cut-read no longer has the expected sha256, so nothing was appended." request_id=42aab0ca-d46e-4822-9a1a-1f0426f5a20d operation=append_page source=default slug=notes/forced-cut-read principal=legacy_token elapsed_ms=231; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > get_page body:'none' withholds a forced-cut tail digest whose hidden citation opens before the window (pglite) [6820.47ms]
+(pass) carbon fix batch (pglite) > the digest guard uses the full read policy: floors, re-derivation holds and the filter policy withhold it (pglite) [13559.07ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=f2545ad2-63a7-436a-896d-6b4d07e5b0e1 operation=edit_page source=default slug=notes/cut-hyphen-year principal=legacy_token elapsed_ms=123; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=16823a4d-42f8-42c9-9e53-706bf1703bdf operation=edit_page source=default slug=notes/cut-hyphen-month principal=legacy_token elapsed_ms=61; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=f3adaf3b-56bc-4d35-b383-ec0ce6141043 operation=edit_page source=default slug=notes/cut-dashed-hyphen principal=legacy_token elapsed_ms=44; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=84d40e1d-5d66-44a9-9aaa-d675bcadd0db operation=edit_page source=default slug=notes/cut-open-stars principal=legacy_token elapsed_ms=35; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=35fd5920-aa58-4742-a6cb-9cf4adbaf6b7 operation=edit_page source=default slug=notes/cut-dash-stars principal=legacy_token elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=d0dcbe80-f66f-4fae-a728-26c0f4d0380d operation=edit_page source=default slug=notes/cut-spaces-only principal=legacy_token elapsed_ms=28; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=ad5f2500-0ff9-4496-b89e-fd5393d0189f operation=edit_page source=default slug=notes/cut-cn-stars principal=legacy_token elapsed_ms=28; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=c58303ec-b12d-4b53-a5b9-c79e544c7240 operation=edit_page source=default slug=notes/cut-cn-no-ri principal=legacy_token elapsed_ms=19; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=b40c91ed-4a11-493b-9821-b57983503eca operation=edit_page source=default slug=notes/cut-en-nbsp-4096 principal=legacy_token elapsed_ms=19; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=1c599583-e9b1-43c7-98c3-95ab32c148b9 operation=edit_page source=default slug=notes/cut-cn-fwsp-pipe principal=legacy_token elapsed_ms=18; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a segmented scan classifies a cut citation line with no dash or a cut year (pglite) [19161.47ms]
+(pass) carbon fix batch (pglite) > a citation's target resolves like a link: page-relative hrefs, wikilinks and mixed case (pglite) [753.03ms]
+(pass) carbon fix batch (pglite) > the owner's receipt diff after a later edit is master's real diff, not blanked (pglite) [404.53ms]
+(pass) carbon fix batch (pglite) > the citation guard judges by the caller's read policy and bounds only hidable callers (pglite) [952.45ms]
+(pass) carbon fix batch (pglite) > a citation's mixed-case basename resolves and no crowd of public pages pushes its target out (pglite) [417.18ms]
+(pass) carbon fix batch (pglite) > an owner's stale receipt over plain indented markdown is master's bytes, not blanked (MUST A) (pglite) [350.58ms]
+(pass) carbon fix batch (pglite) > an owner's stale receipt over plain indented SEGMENTED markdown is master's bytes (MUST A) (pglite) [3938.04ms]
+(pass) carbon fix batch (pglite) > a revoked reader's stale segmented receipt stays blanked over its archived base (MUST A) (pglite) [4307.17ms]
+(pass) carbon fix batch (pglite) > a writer's own citation cannot probe whether a slug exists (Capy) (pglite) [484.33ms]
+(pass) carbon fix batch (pglite) > a missing cited slug and an unreadable one answer the same through every on-behalf-of form (carbon r7 MUST 2) (pglite) [304.20ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=37d94ae3-f8ee-4c24-878b-4a6e1d5e26ea operation=edit_page source=default slug=notes/sep-later-row-0 principal=legacy_token elapsed_ms=117; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=f252ebec-c830-4438-89d1-08fa230dda0b operation=edit_page source=default slug=notes/sep-later-row-1 principal=legacy_token elapsed_ms=65; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=7926b716-2487-483e-9adf-d386bb0c8b46 operation=edit_page source=default slug=notes/sep-later-row-2 principal=legacy_token elapsed_ms=49; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=780f8d6e-aa7b-4f54-bf98-cf7fd5e35183 operation=edit_page source=default slug=notes/sep-split-row principal=legacy_token elapsed_ms=52; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a separator arriving on a later row never begins the source it seeds (carbon r8 MUST 1) (pglite) [16564.66ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/alias-parent no longer has the expected sha256, so nothing was appended." request_id=64fe8e33-c3de-4e1b-be8f-02a7b3aaa428 operation=append_page source=default slug=notes/alias-parent principal=legacy_token elapsed_ms=100; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a bare alias of a hidden page is a citation, never a label (Capy 01M9G10Y20CPJ7P8C9703J1GZS) (pglite) [562.08ms]
+(pass) carbon fix batch (pglite) > the bare-name oracle stays exactly as ruled: folder and link probes answer missing == unreadable, only a bare probe differs (Capy 01M9G10Y20CPJ7P8C9703J1GZT) (pglite) [309.77ms]
+(pass) carbon fix batch (pglite) > the publication gate never reads the ambient caller's grant, and the writer's own read grades keep its grant (Capy 01M9G10Y20CPJ7P8C9703J1GZV) (pglite) [312.85ms]
+(pass) carbon fix batch (pglite) > the publication gate never inherits the ambient caller's privacy, owner or folder-coverage fields (carbon r11 MUST 1, GZV) (pglite) [154.96ms]
+(pass) carbon fix batch (pglite) > the writer read policy renders the same text and rows under any ambient caller record (carbon r11 MUST 1, GZV) (pglite) [131.35ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=4d2dc1f2-a564-440a-94ff-a5e973306f0d operation=edit_page source=default slug=notes/cut-dash-head principal=legacy_token elapsed_ms=109; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=53dca7ea-b130-46f8-9032-9d5d0e30099f operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=153; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=3f4eb56a-0dee-48f5-b46e-ee3fe4f9884a operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=55; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a delimiter at the head boundary and on a row boundary still names its source (Capy) (pglite) [9966.12ms]
+(pass) carbon fix batch (pglite) > ordinary long prose with a short year token does not open a cut (Capy) (pglite) [593.36ms]
+(pass) carbon fix batch (pglite) > the floorless owner's segmented edit keeps master's result on unclassifiable prose (Capy) (pglite) [583.50ms]
+(pass) carbon fix batch (pglite) > pipe-free CJK prose that names a year and a page refuses no edit (carbon r7 MUST 1) (pglite) [411.27ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=04dedd63-a8c5-4739-858c-1cb061db6ca2 operation=edit_page source=default slug=notes/rowpipe-header principal=legacy_token elapsed_ms=120; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=d9a7384e-ba7b-427d-8558-b81b8f448b6f operation=edit_page source=default slug=notes/rowpipe-header principal=legacy_token elapsed_ms=51; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a cut-open header whose pipe lands on a later row still guards the citation it names (carbon r7 MUST 1) (pglite) [3486.21ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=bad3aefb-f041-45eb-8d53-b439640994a0 operation=edit_page source=default slug=notes/owner-drop-window principal=legacy_token elapsed_ms=111; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=8b4a4288-ee40-4d4c-8e0b-9d76b5489699 operation=edit_page source=default slug=notes/owner-drop-window principal=legacy_token elapsed_ms=42; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > the floorless owner's scan never drops cut-line bytes past the 8 KB window (Capy) (pglite) [558.89ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=b4213002-0dd4-4aed-b691-156dd980b8d4 operation=edit_page source=default slug=notes/cut-postdash-indent principal=legacy_token elapsed_ms=96; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a post-dash indent classifies in one pass, not past the prepare budget (carbon r4) (pglite) [2617.64ms]
+(pass) carbon fix batch (pglite) > a stored on_behalf_of writer's read policy mirrors its own reads (MUST B) (pglite) [306.25ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/forced-cut-read no longer has the expected sha256, so nothing was appended." request_id=60d184af-0a28-4c2e-a5dc-212e356aeb98 operation=append_page source=default slug=notes/forced-cut-read principal=legacy_token elapsed_ms=52; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > get_page body:'none' withholds a forced-cut tail digest whose hidden citation opens before the window (postgres) [11306.29ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the digest guard uses the full read policy: floors, re-derivation holds and the filter policy withhold it (postgres) [18069.44ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=6e7cd833-d40f-4cc5-bce0-f3966e016250 operation=edit_page source=default slug=notes/cut-hyphen-year principal=legacy_token elapsed_ms=57; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=2a24585b-6065-49eb-8522-72efe2e537d3 operation=edit_page source=default slug=notes/cut-hyphen-month principal=legacy_token elapsed_ms=39; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=febfc0e7-b5c8-46d8-bec0-c6c62c763782 operation=edit_page source=default slug=notes/cut-dashed-hyphen principal=legacy_token elapsed_ms=38; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=2b6fa5ec-8dc8-4f1a-a194-1ccfcdb78420 operation=edit_page source=default slug=notes/cut-open-stars principal=legacy_token elapsed_ms=34; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=502aca1b-a200-4de1-976a-6e8fb037f82d operation=edit_page source=default slug=notes/cut-dash-stars principal=legacy_token elapsed_ms=34; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=aa2587cd-72d4-4095-9e2c-0b6f3e4eb093 operation=edit_page source=default slug=notes/cut-spaces-only principal=legacy_token elapsed_ms=24; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=86887d12-1d18-4d84-8e8d-27ce8061365d operation=edit_page source=default slug=notes/cut-cn-stars principal=legacy_token elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=d0a7b01d-1a37-46e5-beb1-f54f36373ff0 operation=edit_page source=default slug=notes/cut-cn-no-ri principal=legacy_token elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=078808b3-f98f-4d42-b511-b6459c50f828 operation=edit_page source=default slug=notes/cut-en-nbsp-4096 principal=legacy_token elapsed_ms=24; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=5094f058-a2d1-4353-85ef-05bd234c8e2a operation=edit_page source=default slug=notes/cut-cn-fwsp-pipe principal=legacy_token elapsed_ms=25; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a segmented scan classifies a cut citation line with no dash or a cut year (postgres) [23591.57ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a citation's target resolves like a link: page-relative hrefs, wikilinks and mixed case (postgres) [5564.59ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the owner's receipt diff after a later edit is master's real diff, not blanked (postgres) [4961.82ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the citation guard judges by the caller's read policy and bounds only hidable callers (postgres) [5937.16ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a citation's mixed-case basename resolves and no crowd of public pages pushes its target out (postgres) [5269.47ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > an owner's stale receipt over plain indented markdown is master's bytes, not blanked (MUST A) (postgres) [5054.40ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > an owner's stale receipt over plain indented SEGMENTED markdown is master's bytes (MUST A) (postgres) [8526.73ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a revoked reader's stale segmented receipt stays blanked over its archived base (MUST A) (postgres) [8730.38ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a writer's own citation cannot probe whether a slug exists (Capy) (postgres) [4993.54ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a missing cited slug and an unreadable one answer the same through every on-behalf-of form (carbon r7 MUST 2) (postgres) [4850.70ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=5032ffe3-174b-4c7e-b1c1-579082c06a97 operation=edit_page source=default slug=notes/sep-later-row-0 principal=legacy_token elapsed_ms=59; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=80d4906c-9c57-41b4-8be6-b26b0a990739 operation=edit_page source=default slug=notes/sep-later-row-1 principal=legacy_token elapsed_ms=39; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=106dc838-5b5c-41fe-b1e9-4a1be7f7da22 operation=edit_page source=default slug=notes/sep-later-row-2 principal=legacy_token elapsed_ms=38; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=7bff740c-306c-492a-ad1d-f04176b415ce operation=edit_page source=default slug=notes/sep-split-row principal=legacy_token elapsed_ms=41; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a separator arriving on a later row never begins the source it seeds (carbon r8 MUST 1) (postgres) [21024.79ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/alias-parent no longer has the expected sha256, so nothing was appended." request_id=79e3b375-a02b-4854-9f36-28ccfee98a22 operation=append_page source=default slug=notes/alias-parent principal=legacy_token elapsed_ms=35; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a bare alias of a hidden page is a citation, never a label (Capy 01M9G10Y20CPJ7P8C9703J1GZS) (postgres) [5001.18ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the bare-name oracle stays exactly as ruled: folder and link probes answer missing == unreadable, only a bare probe differs (Capy 01M9G10Y20CPJ7P8C9703J1GZT) (postgres) [5093.28ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the publication gate never reads the ambient caller's grant, and the writer's own read grades keep its grant (Capy 01M9G10Y20CPJ7P8C9703J1GZV) (postgres) [4983.79ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the publication gate never inherits the ambient caller's privacy, owner or folder-coverage fields (carbon r11 MUST 1, GZV) (postgres) [4931.89ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the writer read policy renders the same text and rows under any ambient caller record (carbon r11 MUST 1, GZV) (postgres) [4997.78ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=5154ddbb-167a-4836-bf57-7296dbdcc2e1 operation=edit_page source=default slug=notes/cut-dash-head principal=legacy_token elapsed_ms=51; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=fe5002e2-e69e-4ae3-811b-ad3beaa4fce8 operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=121; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=a87a438f-596c-4055-943c-15981c9317a0 operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=34; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a delimiter at the head boundary and on a row boundary still names its source (Capy) (postgres) [14509.52ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > ordinary long prose with a short year token does not open a cut (Capy) (postgres) [5066.82ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the floorless owner's segmented edit keeps master's result on unclassifiable prose (Capy) (postgres) [5211.07ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > pipe-free CJK prose that names a year and a page refuses no edit (carbon r7 MUST 1) (postgres) [5163.62ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=92960900-8e73-48c8-ad06-45ae1cdbb807 operation=edit_page source=default slug=notes/rowpipe-header principal=legacy_token elapsed_ms=51; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=66a16431-32f7-4f5c-8aed-c2cf792038fc operation=edit_page source=default slug=notes/rowpipe-header principal=legacy_token elapsed_ms=35; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a cut-open header whose pipe lands on a later row still guards the citation it names (carbon r7 MUST 1) (postgres) [8136.44ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=95db92da-024d-4d7a-a28a-31d413fbd59f operation=edit_page source=default slug=notes/owner-drop-window principal=legacy_token elapsed_ms=39; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=8dda3bda-5a21-49f3-a8c3-30324bb123bc operation=edit_page source=default slug=notes/owner-drop-window principal=legacy_token elapsed_ms=28; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > the floorless owner's scan never drops cut-line bytes past the 8 KB window (Capy) (postgres) [5020.36ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=8f9ecb44-4325-4eda-884e-32b2e4faf05e operation=edit_page source=default slug=notes/cut-postdash-indent principal=legacy_token elapsed_ms=45; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a post-dash indent classifies in one pass, not past the prepare budget (carbon r4) (postgres) [7256.20ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a stored on_behalf_of writer's read policy mirrors its own reads (MUST B) (postgres) [5017.22ms]
+(pass) carbon r2 fix batch (pglite) > a receipt never leaks revoked citation bytes removed or quoted mid-block (MUST 1) (pglite) [673.21ms]
+(pass) carbon r2 fix batch (pglite) > the citation guard covers pages the owner's own reads refuse (MUST 2) (pglite) [149.95ms]
+(pass) carbon r2 fix batch (pglite) > the owner's appends, receipts and floored edits stay master's bytes (MUST 5) (pglite) [4558.07ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=868c082c-c9f3-4d38-8249-afb177883311 operation=edit_page source=default slug=notes/linkshape-seg principal=legacy_token elapsed_ms=123; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon r2 fix batch (pglite) > link-shaped citations stay hidden on segmented admission, publication and the receipt (MUST 6) (pglite) [4913.35ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon r2 fix batch (postgres) > a receipt never leaks revoked citation bytes removed or quoted mid-block (MUST 1) (postgres) [5212.95ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon r2 fix batch (postgres) > the citation guard covers pages the owner's own reads refuse (MUST 2) (postgres) [4894.52ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon r2 fix batch (postgres) > the owner's appends, receipts and floored edits stay master's bytes (MUST 5) (postgres) [8625.29ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=24ec73b8-b228-4e15-bd95-7d2d2de07d3f operation=edit_page source=default slug=notes/linkshape-seg principal=legacy_token elapsed_ms=54; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon r2 fix batch (postgres) > link-shaped citations stay hidden on segmented admission, publication and the receipt (MUST 6) (postgres) [9472.26ms]
+
+test/dangling-link-advisories.test.ts:
+  Setting up brain schema (v349)...
+(pass) dangling-link advisories (pglite, repo-less) > detects broken [text](path) and [[wikilink]] targets while passing valid targets & ignoring code/external URLs [542.91ms]
+(pass) dangling-link advisories (pglite, repo-less) > linkValidator also validates [[wikilink]] targets and enforces excludePrivate + quarantine [134.05ms]
+(pass) dangling-link advisories (pglite, repo-less) > ZERO EXISTENCE ORACLE: private & quarantined targets return identical target_unavailable to missing slug for restricted caller, resolve cleanly for owner [589.43ms]
+[import] WARNING: notes/trust-check-owner shares content_hash with notes/trust-check-1 (de550ddd) but not its frontmatter.id. Indexing both.
+(pass) dangling-link advisories (pglite, repo-less) > ZERO EXISTENCE ORACLE: minTrust floor & out-of-scope qualified wikilink return identical target_unavailable to missing slug [565.61ms]
+(pass) dangling-link advisories (pglite, repo-less) > pending write (wait_ms=0 / write_pending) is unchanged; authorized terminal get_write_request computes live advisories per polling caller policy [502.48ms]
+(pass) dangling-link advisories (pglite, repo-less) > caps findings at 5 with truncated_count and caps unique targets checked at 50 [269.09ms]
+(pass) dangling-link advisories (pglite, repo-less) > edit_page, append_page, and capture emit dangling_links and never consume durable edit diff reservation [413.12ms]
+(pass) dangling-link advisories (pglite, repo-less) > non-blocking save guarantee: advisory failure never blocks or rolls back a save [141.13ms]
+(pass) dangling-link advisories (pglite, repo-less) > MCP per-session warning dedup surfaces only newly introduced warnings and isolates sessions/principals [886.64ms]
+(pass) dangling-link advisories (pglite, repo-less) > remote privacy fence inside edited page never leaks hidden link targets in dangling_links [355.69ms]
+[import] WARNING: notes/bob-note shares content_hash with notes/alice-note (ffd378a6) but not its frontmatter.id. Indexing both.
+(pass) dangling-link advisories (pglite, repo-less) > member readable_by access: authorized member resolves private target cleanly while unauthorized member gets identical target_unavailable [479.31ms]
+[import] WARNING: wiki/a/rel-owner shares content_hash with wiki/a/rel-probe-1 (f1e6fd88) but not its frontmatter.id. Indexing both.
+(pass) dangling-link advisories (pglite, repo-less) > ZERO EXISTENCE ORACLE: pageRelativeMarkdownSlugs private target, needs_rederive target, and writer_lint=true all hide private targets [1180.26ms]
+(pass) dangling-link advisories (pglite, repo-less) > Round 1 review regressions: emoji UTF-16 mask, external URL wikilink, relative vs root dedup, strict validator uncapped, linear O(n) scan [1109.76ms]
+(pass) dangling-link advisories (pglite, repo-less) > Round 1 review regressions: global_basename + dir path-suffix wikilinks honor caller visibility [676.42ms]
+(pass) dangling-link advisories (pglite, repo-less) > Round 1 review regressions: write-only token, requester-scope gate, memberFloorScope, held fact rows, redaction, safe fix source, and audience dedup [518.69ms]
+(pass) dangling-link advisories (pglite, repo-less) > Round 1 review regressions: held fact row inside facts fence (heldRowsForCaller omitRows) never leaks link target [643.12ms]
+(pass) dangling-link advisories (pglite, repo-less) > Round 2 review regressions: source_id secret redaction, O(n) unclosed links, and strict linkValidator basename/suffix/alias parity [230.65ms]
+(pass) dangling-link advisories (pglite, repo-less) > Round 2 review regressions: hard 500ms timeout, privatePages write grant, aliases + cross-source fallback, 30+ substring siblings, real replay & safe dedup fix [1980.59ms]
+(pass) dangling-link advisories (pglite, repo-less) > Pass 3 Captain waiver regressions: multi-member on_behalf_of boundIdentity, quarantined origin skip, 4-scan cap, upfront maxChars, readOnly access parity, markdown aliases, federated || fallback, missing revision, shown-only dedup, dedup fail-open [1474.17ms]
+(pass) dangling-link advisories (pglite, repo-less) > Pass 4 Astra regressions: visibility-before-limit suffix lookup, O(n) backtick scan, concurrency slot retention on error, cross_source 3rd source, concurrent replay, core-surface fix, and skipped-scan dedup preservation [3116.51ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > detects broken [text](path) and [[wikilink]] targets while passing valid targets & ignoring code/external URLs [5097.89ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > linkValidator also validates [[wikilink]] targets and enforces excludePrivate + quarantine [4865.14ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > ZERO EXISTENCE ORACLE: private & quarantined targets return identical target_unavailable to missing slug for restricted caller, resolve cleanly for owner [5033.99ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[import] WARNING: notes/trust-check-owner shares content_hash with notes/trust-check-1 (de550ddd) but not its frontmatter.id. Indexing both.
+(pass) dangling-link advisories (postgres, repo-less) > ZERO EXISTENCE ORACLE: minTrust floor & out-of-scope qualified wikilink return identical target_unavailable to missing slug [5185.21ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > pending write (wait_ms=0 / write_pending) is unchanged; authorized terminal get_write_request computes live advisories per polling caller policy [5191.15ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > caps findings at 5 with truncated_count and caps unique targets checked at 50 [5004.23ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > edit_page, append_page, and capture emit dangling_links and never consume durable edit diff reservation [5145.04ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > non-blocking save guarantee: advisory failure never blocks or rolls back a save [4882.14ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > MCP per-session warning dedup surfaces only newly introduced warnings and isolates sessions/principals [5084.82ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > remote privacy fence inside edited page never leaks hidden link targets in dangling_links [5035.80ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[import] WARNING: notes/bob-note shares content_hash with notes/alice-note (ffd378a6) but not its frontmatter.id. Indexing both.
+(pass) dangling-link advisories (postgres, repo-less) > member readable_by access: authorized member resolves private target cleanly while unauthorized member gets identical target_unavailable [5059.50ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[import] WARNING: wiki/a/rel-owner shares content_hash with wiki/a/rel-probe-1 (f1e6fd88) but not its frontmatter.id. Indexing both.
+(pass) dangling-link advisories (postgres, repo-less) > ZERO EXISTENCE ORACLE: pageRelativeMarkdownSlugs private target, needs_rederive target, and writer_lint=true all hide private targets [5326.17ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > Round 1 review regressions: emoji UTF-16 mask, external URL wikilink, relative vs root dedup, strict validator uncapped, linear O(n) scan [5326.83ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > Round 1 review regressions: global_basename + dir path-suffix wikilinks honor caller visibility [5344.99ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > Round 1 review regressions: write-only token, requester-scope gate, memberFloorScope, held fact rows, redaction, safe fix source, and audience dedup [5196.00ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > Round 1 review regressions: held fact row inside facts fence (heldRowsForCaller omitRows) never leaks link target [5574.78ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > Round 2 review regressions: source_id secret redaction, O(n) unclosed links, and strict linkValidator basename/suffix/alias parity [4950.51ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > Round 2 review regressions: hard 500ms timeout, privatePages write grant, aliases + cross-source fallback, 30+ substring siblings, real replay & safe dedup fix [6006.01ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > Pass 3 Captain waiver regressions: multi-member on_behalf_of boundIdentity, quarantined origin skip, 4-scan cap, upfront maxChars, readOnly access parity, markdown aliases, federated || fallback, missing revision, shown-only dedup, dedup fail-open [5625.49ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) dangling-link advisories (postgres, repo-less) > Pass 4 Astra regressions: visibility-before-limit suffix lookup, O(n) backtick scan, concurrency slot retention on error, cross_source 3rd source, concurrent replay, core-surface fix, and skipped-scan dedup preservation [6018.36ms]
+
+test/hidden-citation-segmented-and-caps.test.ts:
+  Setting up brain schema (v349)...
+SEGMENTED_REVOKED_VALIDATE_pglite {"refusal":"edit_protected_span"}
+(pass) a citation revoked between segmented edit preparation and publication refuses the edit (pglite) [1593.39ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/forced-cut-tail no longer has the expected sha256, so nothing was appended." request_id=fae542a4-5112-433f-9d6a-616b51d9ec9e operation=append_page source=default slug=notes/forced-cut-tail principal=legacy_token elapsed_ms=240; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) eof tail after a preceding forced cut never returns a hidden citation digest (pglite) [6813.28ms]
+[gbrain] content-sanity warn: notes/three-row-tail (3400119 bytes) — exceeds warn threshold; stored and searchable, no action needed
+TAIL_ROWS_DEBUG [[118,"forced","lf"],[1048576,"forced","lf"],[1048576,"forced","mid"],[1048576,"forced","mid"],[254273,"eof","mid"]]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/three-row-tail no longer has the expected sha256, so nothing was appended." request_id=7f292ae9-2af3-40ef-ad35-ccf387febe8b operation=append_page source=default slug=notes/three-row-tail principal=legacy_token elapsed_ms=168; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/three-row-tail no longer has the expected sha256, so nothing was appended." request_id=eb015912-7d43-47ff-a5c3-afcc3489e8df operation=append_page source=default slug=notes/three-row-tail principal=legacy_token elapsed_ms=82; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) a final line spanning several segment rows after an edit still grades the tail for a reader who can read the citation (pglite) [2170.72ms]
+[gbrain] content-sanity warn: notes/always-load-fallback (1200073 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[persistence] phase=preparation reason=edit_no_match message="Edit 0's old_text was not found in the page." request_id=d26e9427-a944-452b-8618-83d3df6ddf97 operation=edit_page source=default slug=notes/always-load-fallback principal=legacy_token elapsed_ms=128; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) the always-loaded segmented fallback still masks a hidden citation (pglite) [1748.29ms]
+LONG_LINE_SAMPLE {"mib":1,"ms":98.5698609999381,"splitChars":2097151,"maxLineChars":1048576,"segmentBytes":1048619,"externalMemoryGrowth":9798750,"rssGrowth":10747904}
+LONG_LINE_SAMPLE {"mib":2,"ms":136.65065199998207,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":2097195,"externalMemoryGrowth":33618062,"rssGrowth":34496512}
+LONG_LINE_SAMPLE {"mib":4,"ms":162.85309900017455,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":3145771,"externalMemoryGrowth":43036799,"rssGrowth":53342208}
+LONG_LINE_SAMPLE {"mib":8,"ms":152.6398320000153,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":4194347,"externalMemoryGrowth":66907258,"rssGrowth":75628544}
+LONG_LINE_SAMPLE {"mib":16,"ms":174.07004799996503,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":6291499,"externalMemoryGrowth":95248791,"rssGrowth":115601408}
+LONG_LINE_SAMPLE {"mib":32,"ms":220.91582100000232,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":10485803,"externalMemoryGrowth":151931939,"rssGrowth":195428352}
+(pass) segmented citation scan keeps long-line scan work and transient line state bounded (pglite) [2675.12ms]
+CITATION_CAP_SAMPLE {"count":100,"aliases":100,"visibility":0,"maxActive":1,"refusal":"none"}
+CITATION_CAP_SAMPLE {"count":512,"aliases":512,"visibility":0,"maxActive":1,"refusal":"none"}
+CITATION_CAP_SAMPLE {"count":513,"aliases":0,"visibility":0,"maxActive":0,"refusal":"edit_citation_limit"}
+(pass) one remote edit checks at most 512 distinct citation sources, refusing beyond the cap (pglite) [302.18ms]
+REGION_JOIN_pglite {"recognized":true}
+(pass) a segmented region join separates a timeline bullet from an unterminated truth line (pglite) [109.69ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=b9b53a41-6b6a-4ce5-af72-ed4d1816f10a operation=edit_page source=default slug=notes/carry-boundary principal=legacy_token elapsed_ms=104; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+CARRY_BOUNDARY_pglite {"refused":[true,"edit_protected_span"]}
+(pass) a segmented scan still classifies a citation bullet cut at the carry boundary (pglite) [6732.30ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/tail-scope no longer has the expected sha256, so nothing was appended." request_id=c79d0df6-23cd-4a9c-b664-c837ecbfeee0 operation=append_page source=default slug=notes/tail-scope principal=legacy_token elapsed_ms=63; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) inline append tail does not resolve citations outside the final 4096 bytes (pglite) [453.30ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=9016fe60-4d74-43cb-9ca7-b5ce39cfb93d operation=edit_page source=default slug=notes/pipe-cut-boundary principal=legacy_token elapsed_ms=97; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+PIPE_CUT_pglite {"refused":[true,"edit_protected_span"]}
+(pass) a segmented scan still classifies a citation bullet cut exactly after its pipe (pglite) [6743.21ms]
+(pass) get_page body:'none' withholds a segmented tail digest its hidden citation guards (pglite) [336.99ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+SEGMENTED_REVOKED_VALIDATE_postgres {"refusal":"edit_protected_span"}
+(pass) a citation revoked between segmented edit preparation and publication refuses the edit (postgres) [6134.64ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/forced-cut-tail no longer has the expected sha256, so nothing was appended." request_id=64c69117-6d3e-4f2e-a96b-4d199e157a08 operation=append_page source=default slug=notes/forced-cut-tail principal=legacy_token elapsed_ms=56; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) eof tail after a preceding forced cut never returns a hidden citation digest (postgres) [11182.56ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/three-row-tail (3400119 bytes) — exceeds warn threshold; stored and searchable, no action needed
+TAIL_ROWS_DEBUG [[118,"forced","lf"],[1048576,"forced","lf"],[1048576,"forced","mid"],[1048576,"forced","mid"],[254273,"eof","mid"]]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/three-row-tail no longer has the expected sha256, so nothing was appended." request_id=ba72e82c-cb78-4a6e-9c8a-0ff5deca6a73 operation=append_page source=default slug=notes/three-row-tail principal=legacy_token elapsed_ms=156; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/three-row-tail no longer has the expected sha256, so nothing was appended." request_id=453ce59a-e42d-47d8-83bc-cb3ae3df7264 operation=append_page source=default slug=notes/three-row-tail principal=legacy_token elapsed_ms=55; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) a final line spanning several segment rows after an edit still grades the tail for a reader who can read the citation (postgres) [6254.27ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/always-load-fallback (1200073 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[persistence] phase=preparation reason=edit_no_match message="Edit 0's old_text was not found in the page." request_id=824d87c2-8366-4d93-8132-f34d19c22327 operation=edit_page source=default slug=notes/always-load-fallback principal=legacy_token elapsed_ms=118; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) the always-loaded segmented fallback still masks a hidden citation (postgres) [6128.68ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+LONG_LINE_SAMPLE {"mib":1,"ms":109.46849799994379,"splitChars":2097151,"maxLineChars":1048576,"segmentBytes":1048619,"externalMemoryGrowth":3459646,"rssGrowth":6025216}
+LONG_LINE_SAMPLE {"mib":2,"ms":136.10232800012454,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":2097195,"externalMemoryGrowth":6546667,"rssGrowth":15728640}
+LONG_LINE_SAMPLE {"mib":4,"ms":135.72452699998394,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":3145771,"externalMemoryGrowth":9828340,"rssGrowth":24772608}
+LONG_LINE_SAMPLE {"mib":8,"ms":143.38100399984978,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":4194347,"externalMemoryGrowth":13682907,"rssGrowth":33021952}
+LONG_LINE_SAMPLE {"mib":16,"ms":154.06641800003126,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":6291499,"externalMemoryGrowth":20041010,"rssGrowth":50958336}
+LONG_LINE_SAMPLE {"mib":32,"ms":182.15981600014493,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":10485803,"externalMemoryGrowth":8466438,"rssGrowth":83640320}
+(pass) segmented citation scan keeps long-line scan work and transient line state bounded (postgres) [7074.71ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+CITATION_CAP_SAMPLE {"count":100,"aliases":100,"visibility":0,"maxActive":1,"refusal":"none"}
+CITATION_CAP_SAMPLE {"count":512,"aliases":512,"visibility":0,"maxActive":1,"refusal":"none"}
+CITATION_CAP_SAMPLE {"count":513,"aliases":0,"visibility":0,"maxActive":0,"refusal":"edit_citation_limit"}
+(pass) one remote edit checks at most 512 distinct citation sources, refusing beyond the cap (postgres) [4931.11ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+REGION_JOIN_postgres {"recognized":true}
+(pass) a segmented region join separates a timeline bullet from an unterminated truth line (postgres) [4729.49ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=a226a67e-20c9-46d9-a14d-73c546101848 operation=edit_page source=default slug=notes/carry-boundary principal=legacy_token elapsed_ms=51; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+CARRY_BOUNDARY_postgres {"refused":[true,"edit_protected_span"]}
+(pass) a segmented scan still classifies a citation bullet cut at the carry boundary (postgres) [11279.82ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/tail-scope no longer has the expected sha256, so nothing was appended." request_id=ef18f2e1-8796-4689-9b7c-501bd86a096e operation=append_page source=default slug=notes/tail-scope principal=legacy_token elapsed_ms=32; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) inline append tail does not resolve citations outside the final 4096 bytes (postgres) [4786.42ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=ddf4091c-3e9f-43b0-95cd-c382d68fe7d2 operation=edit_page source=default slug=notes/pipe-cut-boundary principal=legacy_token elapsed_ms=52; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+PIPE_CUT_postgres {"refused":[true,"edit_protected_span"]}
+(pass) a segmented scan still classifies a citation bullet cut exactly after its pipe (postgres) [11183.38ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) get_page body:'none' withholds a segmented tail digest its hidden citation guards (postgres) [4981.43ms]
+
+test/access-labelled-only-fail-closed.test.ts:
+(pass) liveIdentity fails closed: the error code > access_identity_unavailable is registered as retryable [0.07ms]
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+(pass) labelled-only grant fails closed (pglite) > fix 1 red-first: a labelled-only credential whose identity lookup fails twice never reads an unlabelled page as a guest (get_page, list_pages, search; principal lookup and stdio binding) [62.72ms]
+(pass) labelled-only grant fails closed (pglite) > fix 1 red-first: a labelled-only credential whose identity lookup fails twice can neither create nor update an unlabelled page as a guest (put_page and the stored-write checks) [52.37ms]
+(pass) labelled-only grant fails closed (pglite) > fix 1: a lookup missing access_members, access_group_members or member_id (a schema older than the member tables) still reads as unbound; a transient failure is rethrown unchanged; any other failure throws access_identity_unavailable [3.75ms]
+(pass) labelled-only grant fails closed (pglite) > fix 1 (transient): an owner put_page whose stored-write lookup meets one lock timeout is released and retried, and commits [938.57ms]
+(pass) labelled-only grant fails closed (pglite) > fix 1 red-first (submission): an owner put_page whose submission lookup meets one lock timeout gets the retryable access_identity_unavailable, writes nothing, and commits when sent again with the same request_id [122.67ms]
+(pass) labelled-only grant fails closed (pglite) > fix 1 red-first (stored audience and attested actor): a write for a labelled-only member stays labelled-only when re-resolving who it writes for fails [50.93ms]
+(pass) labelled-only grant fails closed (pglite) > fix 1 (R94): with lookups working, the owner credential and an unbound credential read as before [47.31ms]
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [acme-example-writer] (or one of its groups) to the frontmatter of notes/q1b-second, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=e7e9c1fa-6080-414b-bd5c-7765d456cf3c operation=put_page source=lofc-src slug=notes/q1b-second principal=legacy_token elapsed_ms=39; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) labelled-only grant fails closed (pglite) > Q1(b): the grant set on an existing member after it has written refuses its next unnamed create [154.03ms]
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [acme-example-bot] (or one of its groups) to the frontmatter of notes/q1flag-new, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=585d55cd-88fa-49ee-b8c5-eb115a3c9d51 operation=put_page source=lofc-src slug=notes/q1flag-new principal=legacy_token elapsed_ms=19; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) labelled-only grant fails closed (pglite) > Q1(flag): with access.restrictions_present deleted by hand while a labelled-only member exists, its unnamed create is still refused [26.41ms]
+(pass) labelled-only grant fails closed (pglite) > Q2 inside a transaction: a combined probe that fails aborts it, so the write check errors and never passes (labelled-only and unbound writers; open, labelled and missing pages) [5.40ms]
+(pass) labelled-only grant fails closed (pglite) > Q2 outside a transaction: a combined probe that fails counts as labelled-only; the labelled-only writer is refused the unlabelled page and allowed the page naming it, and an unbound writer is unaffected [42.66ms]
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [acme-example-bot] (or one of its groups) to the frontmatter of notes/q1a-new, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=9b0766a8-8a7c-4436-8f25-cd745612b2c5 operation=put_page source=lofc-src slug=notes/q1a-new principal=legacy_token elapsed_ms=76; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) labelled-only grant fails closed (pglite) > Q1(a): on one long-lived engine, after an unrestricted remote write, the first member added with the grant and bound to a credential has its unnamed create refused [243.08ms]
+(skip) labelled-only grant fails closed (pglite) > Q1(c): a second serve process (its own engine and pool on the same database) that served the brain unrestricted refuses the unnamed create of a member granted through the first
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) labelled-only grant fails closed (postgres) > fix 1 red-first: a labelled-only credential whose identity lookup fails twice never reads an unlabelled page as a guest (get_page, list_pages, search; principal lookup and stdio binding) [50.59ms]
+(pass) labelled-only grant fails closed (postgres) > fix 1 red-first: a labelled-only credential whose identity lookup fails twice can neither create nor update an unlabelled page as a guest (put_page and the stored-write checks) [59.22ms]
+(pass) labelled-only grant fails closed (postgres) > fix 1: a lookup missing access_members, access_group_members or member_id (a schema older than the member tables) still reads as unbound; a transient failure is rethrown unchanged; any other failure throws access_identity_unavailable [3.07ms]
+(pass) labelled-only grant fails closed (postgres) > fix 1 (transient): an owner put_page whose stored-write lookup meets one lock timeout is released and retried, and commits [861.92ms]
+(pass) labelled-only grant fails closed (postgres) > fix 1 red-first (submission): an owner put_page whose submission lookup meets one lock timeout gets the retryable access_identity_unavailable, writes nothing, and commits when sent again with the same request_id [69.28ms]
+(pass) labelled-only grant fails closed (postgres) > fix 1 red-first (stored audience and attested actor): a write for a labelled-only member stays labelled-only when re-resolving who it writes for fails [41.10ms]
+(pass) labelled-only grant fails closed (postgres) > fix 1 (R94): with lookups working, the owner credential and an unbound credential read as before [38.80ms]
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [acme-example-writer] (or one of its groups) to the frontmatter of notes/q1b-second, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=bc796bde-2cdf-41af-a9d8-ea32cb2ce277 operation=put_page source=lofc-src slug=notes/q1b-second principal=legacy_token elapsed_ms=24; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) labelled-only grant fails closed (postgres) > Q1(b): the grant set on an existing member after it has written refuses its next unnamed create [97.95ms]
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [acme-example-bot] (or one of its groups) to the frontmatter of notes/q1flag-new, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=444e1fff-c26d-408c-8f99-8c2afe6d7115 operation=put_page source=lofc-src slug=notes/q1flag-new principal=legacy_token elapsed_ms=25; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) labelled-only grant fails closed (postgres) > Q1(flag): with access.restrictions_present deleted by hand while a labelled-only member exists, its unnamed create is still refused [37.24ms]
+(pass) labelled-only grant fails closed (postgres) > Q2 inside a transaction: a combined probe that fails aborts it, so the write check errors and never passes (labelled-only and unbound writers; open, labelled and missing pages) [8.68ms]
+(pass) labelled-only grant fails closed (postgres) > Q2 outside a transaction: a combined probe that fails counts as labelled-only; the labelled-only writer is refused the unlabelled page and allowed the page naming it, and an unbound writer is unaffected [45.15ms]
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [acme-example-bot] (or one of its groups) to the frontmatter of notes/q1a-new, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=47631c90-f86d-4b71-aff8-76a0775e099e operation=put_page source=lofc-src slug=notes/q1a-new principal=legacy_token elapsed_ms=27; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) labelled-only grant fails closed (postgres) > Q1(a): on one long-lived engine, after an unrestricted remote write, the first member added with the grant and bound to a credential has its unnamed create refused [173.79ms]
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [acme-example-late] (or one of its groups) to the frontmatter of notes/q1c-new, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=cbd8ce66-1f67-4b5c-9d80-67d6fcd9f633 operation=put_page source=lofc-src slug=notes/q1c-new principal=legacy_token elapsed_ms=28; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) labelled-only grant fails closed (postgres) > Q1(c): a second serve process (its own engine and pool on the same database) that served the brain unrestricted refuses the unnamed create of a member granted through the first [182.48ms]
+
+test/append-page-operation-lists.test.ts:
+(pass) append_page in operation lists > src/core/repair/attribution-backfill.ts names append_page beside edit_page [0.19ms]
+(pass) append_page in operation lists > src/core/trust/backfill.ts names append_page beside edit_page [0.08ms]
+(pass) append_page in operation lists > src/core/write-gate-scan.ts names append_page beside edit_page [0.03ms]
+(pass) append_page in operation lists > src/core/chronicle/ledger.ts names append_page beside edit_page [0.03ms]
+(pass) append_page in operation lists > an append publishes as a single write and offers the facts backstop as edit_page does [0.15ms]
+(pass) append_page in operation lists > append_page stays out of the owner-edit and whole-page remote-mention lists [0.13ms]
+
+test/write-authority-revocation.test.ts:
+  Setting up brain schema (v349)...
+(pass) A: a credential rebound between admission and locked publication must refuse the queued request (pglite) [164.58ms]
+(pass) A2: an oauth client rebound between admission and locked publication must refuse the queued request (pglite) [110.14ms]
+(pass) A3: a credential unbound between admission and locked publication must refuse the queued request (pglite) [99.64ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=deaf5c21-5443-4e35-b1e8-ce81e7170bf0 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=222; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=87f26f96-14ee-46bb-a431-31e4e287f068 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=57; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=ab22c85a-8e84-4558-8987-b49418173624 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=41; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) B: tail_changed detail recomputation answers under the stored request's own write authority (pglite) [465.80ms]
+(pass) C: a cited page revoked between edit preparation and publication refuses publication and hides the retained diff (pglite) [180.75ms]
+REDACTED_DIFF_pglite {"blanked":true}
+(pass) a committed receipt's diff blanks a citation revoked after the edit (pglite) [317.95ms]
+(pass) a stored receipt's diff blanks a citation hidden by a later floor raise (pglite) [300.31ms]
+[gbrain] content-sanity warn: notes/f-edit-target (1440211 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) a segmented receipt's diff blanks a hunk that opens inside a hidden citation (pglite) [2055.15ms]
+DRIFT_DIFF_pglite {"blankedB":true,"blankedB4":true}
+(pass) a receipt's diff blanks a revoked citation even when an admission-hidden block shifts its lines (pglite) [418.27ms]
+(pass) an inline receipt's diff blanks a hunk that opens below a hidden citation's bullet (pglite) [342.10ms]
+(pass) an inline receipt's diff blanks a hunk that opens inside a block after an earlier hunk shrank the body (pglite) [293.91ms]
+(pass) an earlier receipt's diff still blanks after a later edit moved the block's lines (pglite) [429.82ms]
+(pass) a receipt's diff never blanks an added line by matching a hidden citation line (pglite) [281.71ms]
+(pass) a receipt's diff is withheld whole once the edited page's snapshot cannot be read back (pglite) [276.74ms]
+(pass) get_page body:'none' withholds a tail digest the tail's hidden citation guards (pglite) [110.95ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) A: a credential rebound between admission and locked publication must refuse the queued request (postgres) [4888.72ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) A2: an oauth client rebound between admission and locked publication must refuse the queued request (postgres) [4725.26ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) A3: a credential unbound between admission and locked publication must refuse the queued request (postgres) [4945.61ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=f5630e83-8bdc-4478-8625-01e959ea140f operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=41; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=41bbf2d8-25b1-4334-9327-c936ef02a0e2 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=26; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=c7c7d46d-10ef-4d44-9744-e087038bb369 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=24; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) B: tail_changed detail recomputation answers under the stored request's own write authority (postgres) [4969.84ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) C: a cited page revoked between edit preparation and publication refuses publication and hides the retained diff (postgres) [4929.60ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+REDACTED_DIFF_postgres {"blanked":true}
+(pass) a committed receipt's diff blanks a citation revoked after the edit (postgres) [5109.33ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a stored receipt's diff blanks a citation hidden by a later floor raise (postgres) [5136.58ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/f-edit-target (1440211 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) a segmented receipt's diff blanks a hunk that opens inside a hidden citation (postgres) [6377.12ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+DRIFT_DIFF_postgres {"blankedB":true,"blankedB4":true}
+(pass) a receipt's diff blanks a revoked citation even when an admission-hidden block shifts its lines (postgres) [5157.42ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) an inline receipt's diff blanks a hunk that opens below a hidden citation's bullet (postgres) [5014.11ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) an inline receipt's diff blanks a hunk that opens inside a block after an earlier hunk shrank the body (postgres) [5222.56ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) an earlier receipt's diff still blanks after a later edit moved the block's lines (postgres) [5055.00ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a receipt's diff never blanks an added line by matching a hidden citation line (postgres) [5040.48ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a receipt's diff is withheld whole once the edited page's snapshot cannot be read back (postgres) [4861.70ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) get_page body:'none' withholds a tail digest the tail's hidden citation guards (postgres) [4911.57ms]
+
+test/access-audience-members.test.ts:
+  Setting up brain schema (v349)...
+(pass) audience member kind: who may set it > a remote caller cannot set or add an audience kind; ids and kinds are validated [10.64ms]
+(pass) audience member kind: who may set it > the semantic cache and the caller key change with the owner's audience members [0.74ms]
+  Setting up brain schema (v349)...
+(pass) audience members (pglite, rules in the database, repo-less) > while the member is a person, the owner reads no member page but its own, opt-in off or on [7231.68ms]
+(pass) audience members (pglite, rules in the database, repo-less) > as an audience, the owner reads its member page, versions, derived pages and facts with the opt-in off [2153.70ms]
+(pass) audience members (pglite, rules in the database, repo-less) > with the opt-in on, the owner also reads pages that list the audience, and never a person member's page [3092.47ms]
+(pass) audience members (pglite, rules in the database, repo-less) > every other caller reads exactly the same whatever the kind, and no write widens [4559.76ms]
+  Setting up brain schema (v349)...
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-lineage-gB6BQ3...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-lineage-gB6BQ3 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 122ms imported=4 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-lineage-gB6BQ3...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-lineage-gB6BQ3 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 82ms imported=4 skipped=0 errors=0
+(pass) audience members (pglite, rules in access.yml) > while the member is a person, the owner reads no member page but its own, opt-in off or on [7402.80ms]
+(pass) audience members (pglite, rules in access.yml) > as an audience, the owner reads its member page, versions, derived pages and facts with the opt-in off [2132.84ms]
+(pass) audience members (pglite, rules in access.yml) > with the opt-in on, the owner also reads pages that list the audience, and never a person member's page [3185.21ms]
+(pass) audience members (pglite, rules in access.yml) > every other caller reads exactly the same whatever the kind, and no write widens [4929.32ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) audience members (postgres, rules in the database, repo-less) > while the member is a person, the owner reads no member page but its own, opt-in off or on [4577.63ms]
+(pass) audience members (postgres, rules in the database, repo-less) > as an audience, the owner reads its member page, versions, derived pages and facts with the opt-in off [1009.67ms]
+(pass) audience members (postgres, rules in the database, repo-less) > with the opt-in on, the owner also reads pages that list the audience, and never a person member's page [1486.66ms]
+(pass) audience members (postgres, rules in the database, repo-less) > every other caller reads exactly the same whatever the kind, and no write widens [2953.77ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-lineage-3qV0hQ...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-lineage-3qV0hQ strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 118ms imported=4 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-lineage-3qV0hQ...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-lineage-3qV0hQ strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 96ms imported=4 skipped=0 errors=0
+(pass) audience members (postgres, rules in access.yml) > while the member is a person, the owner reads no member page but its own, opt-in off or on [4584.61ms]
+(pass) audience members (postgres, rules in access.yml) > as an audience, the owner reads its member page, versions, derived pages and facts with the opt-in off [1038.29ms]
+(pass) audience members (postgres, rules in access.yml) > with the opt-in on, the owner also reads pages that list the audience, and never a person member's page [1497.50ms]
+(pass) audience members (postgres, rules in access.yml) > every other caller reads exactly the same whatever the kind, and no write widens [3001.10ms]
+
+1 tests skipped:
+(skip) labelled-only grant fails closed (pglite) > Q1(c): a second serve process (its own engine and pool on the same database) that served the brain unrestricted refuses the unnamed create of a member granted through the first
+
+ 523 pass
+ 1 skip
+ 0 fail
+ 3671 expect() calls
+Ran 524 tests across 21 files. [1330.44s]

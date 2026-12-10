@@ -1,0 +1,2 @@
+$ bun scripts/check-silent-read-catches.ts
+check-silent-read-catches: ok (2408 sites in 1814 files: catch_empty 1250, promise_catch_empty 458, capability_refusal_swallowed 700)

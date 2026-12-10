@@ -1,0 +1,2 @@
+$ bun scripts/check-page-body-readers.ts
+check-page-body-readers: ok (827 baseline rows)
