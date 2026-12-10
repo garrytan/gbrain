@@ -574,10 +574,15 @@ never the folder it points to.
 Every agent on the gateway gets the plugin's rule, so a `--workspace` run leaves
 it when it would name another server and `--no-instructions` there keeps it.
 
-OpenClaw lists no gbrain tool after `openclaw mcp set`: the model reaches them
-only through `tool_search`, whose results it frames as external data. With an
-MCP connection the rule therefore names the tools (`recall`, `entity`, `search`,
-`query`) and says to find them with `tool_search` and run them with `tool_call`.
+OpenClaw lists no gbrain tool after `openclaw mcp set`: on the Tool Search
+surface the model reaches them only through `tool_search`, whose results it
+frames as external data, loads the schema with `tool_describe`, and calls one
+with `dispatch_action` (OpenClaw has no `tool_call` tool). On a Code Mode run
+(`tools.codeMode`), `tool_search`, `tool_describe`, and `dispatch_action` are
+not model-visible and MCP tools are reached inside `exec` through
+`catalog.search` and `MCP.<server>`. Because setup cannot know which surface a
+run gets, the rule names the tools (`recall`, `entity`, `search`, `query`) and
+both routes.
 With `openclaw` on PATH, setup runs
 `openclaw plugins inspect gbrain-turn-rule --runtime --json` and exits non-zero
 with `turn_hook_not_loaded` unless the plugin shows as loaded with

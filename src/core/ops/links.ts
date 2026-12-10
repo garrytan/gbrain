@@ -188,6 +188,14 @@ const add_link: Operation = {
   cliHints: { name: 'link', aliases: ['link-add'], positional: ['from', 'to'] },
 };
 
+function requireNonemptySelector(ctx: OperationContext, op: string, param: string, value: unknown): void {
+  if (typeof value === 'string' && value.trim() === '') {
+    throw invalidParam(ctx, op, param, `${op}: omit ${param} for unrestricted selection or pass a non-empty value.`, {
+      example: param === 'link_source' ? 'manual' : 'mentions',
+    });
+  }
+}
+
 const remove_link: Operation = {
   name: 'remove_link',
   idempotent: true,
@@ -203,6 +211,8 @@ const remove_link: Operation = {
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
+    requireNonemptySelector(ctx, 'remove_link', 'link_type', p.link_type);
+    requireNonemptySelector(ctx, 'remove_link', 'link_source', p.link_source);
     enforceClientSlugFence(ctx, p.from as string, 'remove_link');
     if (ctx.dryRun) return { dry_run: true, action: 'remove_link', from: p.from, to: p.to };
     const writeSource = ctx.sourceId || 'default';
@@ -309,6 +319,7 @@ async function readLinkEdges(
   opName: 'get_links' | 'get_backlinks',
   direction: 'out' | 'in',
 ): Promise<{ links: Link[]; nextCursor?: string }> {
+  requireNonemptySelector(ctx, opName, 'link_type', p.link_type);
   const slug = p.slug as string;
   const { requested, policy } = await resolveLinkReadScope(ctx, p, opName);
   const temporal = await resolveEdgeTemporal(ctx, p, opName);
@@ -636,6 +647,7 @@ const traverse_graph: Operation = {
   handler: async (ctx, p) => {
     const slug = p.slug as string;
     if (p.hops !== undefined) return traverseChain(ctx, p, slug);
+    requireNonemptySelector(ctx, 'traverse_graph', 'link_type', p.link_type);
     const linkType = p.link_type as string | undefined;
     // #4666: remote callers (ctx.remote !== false — fail-closed) default to
     // direction=both, so a node with only INBOUND typed edges stops reading
