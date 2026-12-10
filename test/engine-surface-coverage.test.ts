@@ -190,6 +190,11 @@ const INTERFACE_METHODS: readonly string[] = [
   'readPendingProposalSummary', 'readSourceState', 'sharedSkillPackTablePresent',
   // Held members the member layer adds before any caller moves (engine-sql/trust-tier-reads.ts, engine-sql/op-checkpoint.ts)
   'listPendingCoreEditNotices', 'purgeStaleAppliedCaptures',
+  // The chronicle typed surface (engine-sql/chronicle-ledger.ts, chronicle-executor.ts, chronicle-reads.ts; pinned by
+  // test/chronicle-executor-sql-pin.test.ts, parity by test/engine-parity/chronicle-backfill.test.ts)
+  'upsertChronicleRow', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations',
+  'reserveChronicleJudgeSlot', 'pruneChronicleReservations', 'chronicleStore', 'insertConfigIfAbsent', 'readPageTruthLead',
+  'readChronicleBackfillBatch',
   // Members that land ahead of their callers (Rust engine landing parts), as on the main branch.
   'beginSnapshotRead', 'compactTerminalIntent', 'completeEffectRow', 'completeWriteRow', 'countPagePurgeTombstones', 'countPurgeProbe', 'declarePersistence', 'deleteOpCheckpoint', 'deleteOwnedLinks', 'deletePurgeDecideProposals', 'deletePurgeReviewProposals', 'deletePurgeReviewQueue', 'failEffectRow', 'findTakeId', 'getLatestCalibrationProfile', 'getTrustProposal', 'getWriteGateHoldRow', 'insertCalibrationProfile', 'insertFactPurge', 'insertPublicationEffects', 'insertTakePurge', 'insertTrustProposal', 'insertWriteRequest', 'installChunkEmbeddings', 'isFactPurged', 'listFactProvenance', 'listGuestSourceIds', 'listPurgeEffects', 'listPurgeProbeItems', 'listSlotRows', 'listSlugAliases', 'listTrustProposals', 'listWriteGateHoldRows', 'listWriteGateReceiptsFor', 'loadPurgeTarget', 'lockEffectClaimRow', 'lockEffectGuard', 'lockEmbeddingSwitch', 'lockPersistenceCounters', 'lockSourceRow', 'lockWriteRequest', 'lockWriteRequestsById', 'markBeliefCommits', 'openPageEmbeddingHold', 'probePurgeDerivations', 'readAccessTokenWriteGrant', 'readAudiencePrincipals', 'readBeliefStateRows', 'readCounterRows', 'readEmbeddingCompletion', 'readFolderAccess', 'readLinkTargetPages', 'readLinkedMember', 'readLiveMember', 'readLivePageIdBySlug', 'readMayActFor', 'readOAuthClientWriteGrant', 'readOauthClient', 'readOwnedLinks', 'readOwnerOnlySourceConfig', 'readOwnerOnlySourcesPresent', 'readPageEmbeddingBudget', 'readPageIndexingState', 'readPageTrustRows', 'readReflexLiveKeys', 'readReflexPages', 'readRequestEffects', 'readScopeSourceConfigs', 'readSegmentedEmbedPage', 'readSegmentedGateEvidence', 'readSourceMembership', 'readSourceRow', 'readWriteRequest', 'readWriteRequestById', 'readWriteVisibilityProbe', 'readWriterAdminState', 'readWriterSlugFence', 'recordPageEmbeddingHold', 'releasePageEmbeddingLease', 'renewEffectClaim', 'renewPageEmbeddingLease', 'renewWriteClaim', 'requireSynchronousCommit', 'reservePageEmbedding', 'setEffectTransactionLimits', 'setPurgeProbeTimeout', 'settlePageEmbeddingReservation', 'shareLockWriteCredential', 'stampWriteClaim', 'takePageEmbeddingLease', 'upsertPagePurges', 'upsertWriteGateHold', 'upsertWriteGateReceipt', 'worktreeClaimStore', 'writerAdminStore',
   // Members that land ahead of their callers (Rust engine landing parts), as on the main branch.
@@ -305,7 +310,14 @@ const ENGINE_INTERNAL_HELPERS: readonly string[] = [
  *     (test/engine-parity/sync-aliases.test.ts) began calling it on every
  *     engine arm. Its PGLite smoke stays below as an ex-UNCALLED shape pin.
  */
-const UNCALLED: readonly string[] = ['readSyncConversionRows'];
+const UNCALLED: readonly string[] = [
+  'readSyncConversionRows',
+  // The chronicle typed surface (engine-sql/chronicle-{reads,executor,ledger}.ts): the callers move one at a time,
+  // so until then the members are held with a smoke each (the pins and parity suites land with their caller moves).
+  'upsertChronicleRow', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations',
+  'reserveChronicleJudgeSlot', 'pruneChronicleReservations', 'chronicleStore', 'insertConfigIfAbsent',
+  'readPageTruthLead', 'readChronicleBackfillBatch',
+];
 
 function methodNames(): string[] {
   return Object.getOwnPropertyNames(PGLiteEngine.prototype).filter((n) => n !== 'constructor');
@@ -464,6 +476,55 @@ const SMOKES: Record<string, () => Promise<void>> = {
   readSyncConversionRows: async () => {
     // The store’s typed read short-circuits empty source sets; this pins the facade-installed method without inventing a database row.
     expect(await engine.readSyncConversionRows([])).toEqual([]);
+  },
+  upsertChronicleRow: async () => {
+    // A decision row keyed like the ledger's (chronicle_page_state's primary key); true when written.
+    expect(await engine.upsertChronicleRow({
+      sourceId: 'default', pageId: fundAPageId, contentHash: 'surface-smoke-upsert', extractorVersion: 2,
+      slug: 'wiki/vc/fund-a', state: 'skipped', reason: 'too_short', trigger: 'auto', principalKind: null,
+      principalId: null, requestId: null, noExtract: false, nextAttemptAt: null,
+    })).toBe(true);
+  },
+  readChronicleRow: async () => {
+    const row = await engine.readChronicleRow({ sourceId: 'default', pageId: fundAPageId, contentHash: 'surface-smoke-upsert', extractorVersion: 2 });
+    expect(row?.state).toBe('skipped');
+    expect(row?.reason).toBe('too_short');
+  },
+  hasPendingAutoChronicleRow: async () => {
+    // The smoke's row is skipped, so no automatic extraction of the page is pending.
+    expect(await engine.hasPendingAutoChronicleRow('default', fundAPageId, 2)).toBe(false);
+  },
+  countRecentChronicleReservations: async () => {
+    expect(await engine.countRecentChronicleReservations()).toBeGreaterThanOrEqual(0);
+  },
+  reserveChronicleJudgeSlot: async () => {
+    // A fresh page key takes a slot under a generous limit.
+    expect(await engine.reserveChronicleJudgeSlot(99, { sourceId: 'default', pageId: fundAPageId, contentHash: 'surface-smoke-reserve' })).toBe(true);
+  },
+  pruneChronicleReservations: async () => {
+    await engine.pruneChronicleReservations();
+  },
+  chronicleStore: async () => {
+    // The executor store answers an unknown campaign with the aggregate's zero row.
+    expect(await (await engine.chronicleStore()).campaignSpentUsd('surface-smoke-campaign')).toEqual({ usd: 0 });
+  },
+  insertConfigIfAbsent: async () => {
+    await engine.insertConfigIfAbsent('chronicle.surface-smoke', 'v1');
+    // An existing value stays.
+    await engine.insertConfigIfAbsent('chronicle.surface-smoke', 'v2');
+    expect(await engine.getConfig('chronicle.surface-smoke')).toBe('v1');
+  },
+  readPageTruthLead: async () => {
+    // An inline-body page has no truth_lead (that column stages a segmented page's body prefix).
+    expect(await engine.readPageTruthLead(fundAPageId)).toBeNull();
+  },
+  readChronicleBackfillBatch: async () => {
+    const rows = await engine.readChronicleBackfillBatch({ types: ['note'], slugPatterns: [], extractorVersion: 2, afterId: 0 });
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) {
+      expect(typeof r.slug).toBe('string');
+      expect(typeof r.done).toBe('boolean');
+    }
   },
 };
 

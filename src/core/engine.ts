@@ -1,6 +1,9 @@
 import type { Part6aProducers } from './engine-members/part6a-producers.ts';
 import type { Part6aMembers } from './engine-members/part6a.ts';
 import type { CoreEditNoticeRow } from './engine-sql/trust-tier-reads.ts';
+import type { ChronicleJudgeKey, ChronicleRowKey, ChronicleRowUpsert } from './engine-sql/chronicle-ledger.ts';
+import type { ChronicleLedgerRow } from './chronicle/contract.ts';
+import type { ChronicleStore } from './engine-sql/chronicle-executor.ts';
 import type { ExportPageKey, ExportPageKeyQuery, ExportPageRow, ExportWithdrawalRow, NormalizedFenceLines, SegmentedPageHead, BodyManifestRow, BodyManifestMeta, BodyManifestOutline } from './engine-sql/export-reads.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
 import type * as DecideStoreSql from './engine-sql/decide-store.ts';
@@ -1448,12 +1451,30 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * `writerAdminTransaction(engine, body)` opens the transaction and the store.
    */
   writerAdminStore(): Promise<WriterAdminStore>;
+  /** The chronicle executor's ledger, campaign and event reads and writes (engine-sql/chronicle-executor.ts); on a transaction engine, in that transaction. */
+  chronicleStore(): Promise<ChronicleStore>;
   /**
    * The request-row reads and writes of a bound (worktree) publication around its files (engine-sql/publication-journal.ts).
    * Called on a transaction engine, every store call runs in that transaction.
    */
   publicationJournalStore(): Promise<PublicationJournalStore>;
   hasExtractedEvents(sourceId: string, pageId: number): Promise<boolean>;
+  /** Records one chronicle ledger decision; false when its guards leave the existing row as it was. */
+  upsertChronicleRow(w: ChronicleRowUpsert): Promise<boolean>;
+  /** The chronicle ledger row at its primary key, every column, or null. */
+  readChronicleRow(key: ChronicleRowKey): Promise<ChronicleLedgerRow | null>;
+  /** Whether an automatic, extractable decision of the page at the extractor version is still pending. */
+  hasPendingAutoChronicleRow(sourceId: string, pageId: number, extractorVersion: number): Promise<boolean>;
+  /** The automatic chronicle judge reservations taken in the last 24 hours. */
+  countRecentChronicleReservations(): Promise<number>;
+  /** Takes one automatic chronicle judge slot when fewer than `limit` were taken in the last 24 hours; false at the limit. Serialized across hosts. */
+  reserveChronicleJudgeSlot(limit: number, key: ChronicleJudgeKey): Promise<boolean>;
+  /** Deletes the chronicle judge reservations older than 48 hours. */
+  pruneChronicleReservations(): Promise<void>;
+  /** Sets a config key only when it has none (`ON CONFLICT (key) DO NOTHING`). */
+  insertConfigIfAbsent(key: string, value: string): Promise<void>;
+  /** The stored `truth_lead` of a page by id (a segmented page's body prefix), or null. */
+  readPageTruthLead(pageId: number): Promise<string | null>;
   listActiveAccessMembers(): Promise<string[]>;
   /** Whether any access member, live or not, carries the labelled-only grant; a failed read throws (engine-sql/write-misc.ts). */
   hasLabelledOnlyMember(): Promise<boolean>;

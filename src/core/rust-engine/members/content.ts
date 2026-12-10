@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const CONTENT_MEMBERS = {
+  // The chronicle activation stamp's insert (engine-sql/chronicle-ledger.ts CHRONICLE_ACTIVATION_SQL).
+  insertConfigIfAbsent: 'config',
   readChatUsage: 'telemetry',
   renameSource: 'sources',
 writeManualLinkTransitions: 'links',

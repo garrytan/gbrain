@@ -27,6 +27,8 @@ import * as timelineRepairImpl from '../engine-sql/timeline-repair-reads.ts';
 import * as oauthRevocation from '../engine-sql/oauth-revocation.ts';
 import * as connectorAttempts from '../engine-sql/connector-attempts.ts';
 import * as clientGrants from '../engine-sql/client-grants.ts';
+import * as chronicleLedger from '../engine-sql/chronicle-ledger.ts';
+import * as chronicleExecutorImpl from '../engine-sql/chronicle-executor.ts';
 import type {OauthCodeInsert} from '../engine-sql/access-credentials.ts';
 import * as accessSetupImpl from '../engine-sql/access-setup.ts';
 import * as repairPlanScansImpl from '../engine-sql/repair-plan-scans.ts';
@@ -371,6 +373,16 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     readWorktreeManifest(worktreeId: string): Promise<StoredWorktreeManifest | null> { return writerAdminImpl.readWorktreeManifest(this, worktreeId); }
     writerAdminStore(): Promise<WriterAdminStore> { return writerAdminImpl.writerAdminStore(this); }
     publicationJournalStore() { return publicationJournalImpl.publicationJournalStore(this); }
+    /** The chronicle executor's ledger, campaign and event reads and writes (engine-sql/chronicle-executor.ts); on a transaction engine, in that transaction. */
+    chronicleStore() { return chronicleExecutorImpl.chronicleStore(this); }
+    async upsertChronicleRow(w: chronicleLedger.ChronicleRowUpsert) { return chronicleLedger.upsertChronicleRow(this, w); }
+    async readChronicleRow(key: chronicleLedger.ChronicleRowKey) { return chronicleLedger.readChronicleRow(this, key); }
+    async hasPendingAutoChronicleRow(sourceId: string, pageId: number, extractorVersion: number) { return chronicleLedger.hasPendingAutoChronicleRow(this, sourceId, pageId, extractorVersion); }
+    async countRecentChronicleReservations() { return chronicleLedger.countRecentChronicleReservations(this); }
+    async reserveChronicleJudgeSlot(limit: number, key: chronicleLedger.ChronicleJudgeKey) { return chronicleLedger.reserveChronicleJudgeSlot(this, limit, key); }
+    async pruneChronicleReservations() { return chronicleLedger.pruneChronicleReservations(this); }
+    async insertConfigIfAbsent(key: string, value: string) { return chronicleLedger.insertConfigIfAbsent(this, key, value); }
+    async readPageTruthLead(pageId: number) { return chronicleLedger.readPageTruthLead(this, pageId); }
     addPersistenceCounters(key: string, delta: Partial<Record<CounterColumn, number>>): Promise<void> { return writerReleaseImpl.addPersistenceCounters(this, key, delta); }
     hasExtractedEvents(sourceId: string, pageId: number) { return writeMiscImpl.hasExtractedEvents(this.writeMiscReads, sourceId, pageId); }
     listActiveAccessMembers() { return writeMiscImpl.listActiveAccessMembers(this.writeMiscReads); }

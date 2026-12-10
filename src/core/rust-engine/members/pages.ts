@@ -3,6 +3,10 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PAGES_MEMBERS = {
+  // The chronicle backfill page batch (engine-sql/chronicle-reads.ts) and the truth-lead read the write-time
+  // decision makes, served from the store's pages (rust/docs/store/chronicle-reads.md).
+  readChronicleBackfillBatch: 'pages',
+  readPageTruthLead: 'pages',
   listUntiledSegmentedPages: 'pages',
   readChatCensusRows: 'pages',
   listSourceIds: 'sources',
