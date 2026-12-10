@@ -106,6 +106,10 @@ pub const TELEMETRY_KINDS: &[KeyKind] = &[
         keys::TELEMETRY_MIGRATION_IMPACT_SEQUENCE,
         "migration_impact_log_sequence",
     ),
+    k(
+        keys::TELEMETRY_MIGRATION_IMPACT_BY_JOB,
+        "migration_impact_log_by_job",
+    ),
 ];
 
 /// The `keyword` family's kind bytes (`keys::KW_*`).

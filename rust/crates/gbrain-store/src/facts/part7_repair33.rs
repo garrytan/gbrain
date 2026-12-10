@@ -6,8 +6,8 @@
 //! `rewriteTimelineRowById` is intentionally distinct from the existing page-scoped repair API;
 //! its caller already locked and scoped the row before this id-only mutation.
 //!
-//! `insertImpactLogRow` owns the allocated telemetry sub-tags `0x12` (rows) and `0x13` (the
-//! sequence). Shared integration registers those tags in the key registry and restore classifier.
+//! `insertImpactLogRow` owns the allocated telemetry sub-tags `0x12` (rows), `0x13` (the
+//! sequence) and `0x14` (the job-id index, master's `migration_impact_log_attribution_idx`). Shared integration registers those tags in the key registry and restore classifier.
 
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, StoreError};
 use crate::facts::privacy::access_readers;
@@ -15,7 +15,7 @@ use crate::kv::scan_prefix;
 use crate::links::no_nul;
 use crate::telemetry::parse_timestamp;
 use crate::timeline::{TimelineRecord, put_entry, read_entry};
-use crate::{Store, keys, put_json};
+use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -72,6 +72,19 @@ fn signed_key(id: i64) -> [u8; 8] {
     ((id as u64) ^ (1 << 63)).to_be_bytes()
 }
 
+/// `0x14 <job id> <row id>`: the row ids of one job, so a job delete reads only its own rows.
+fn impact_by_job_prefix(job_id: i64) -> Vec<u8> {
+    let mut key = vec![keys::TELEMETRY, keys::TELEMETRY_MIGRATION_IMPACT_BY_JOB];
+    key.extend_from_slice(&signed_key(job_id));
+    key
+}
+
+fn impact_by_job_key(job_id: i64, id: u64) -> Vec<u8> {
+    let mut key = impact_by_job_prefix(job_id);
+    key.extend_from_slice(&id.to_be_bytes());
+    key
+}
+
 fn job_key(id: i64) -> Vec<u8> {
     let mut key = vec![keys::JOBS, 0x01];
     key.extend_from_slice(&signed_key(id));
@@ -79,34 +92,25 @@ fn job_key(id: i64) -> Vec<u8> {
 }
 
 /// The native equivalent of `migration_impact_log.job_id REFERENCES minion_jobs ON DELETE SET NULL`.
-/// Called by `jobs::delete_row` while it still holds that delete's write transaction.
+/// Called by `jobs::delete_row` while it still holds that delete's write transaction. As master
+/// does through `migration_impact_log_attribution_idx`, it reads only the job's own rows.
 pub(crate) fn clear_impact_job_id_in(tx: &mut dyn crate::kv::KvWrite, job_id: i64) -> Result<()> {
-    let prefix = [keys::TELEMETRY, keys::TELEMETRY_MIGRATION_IMPACT];
-    let mut rows = Vec::new();
-    let mut failure = None;
-    scan_prefix(
-        tx,
-        &prefix,
-        false,
-        &mut |key, value| match serde_json::from_slice::<ImpactLogRecord>(value) {
-            Ok(record) => {
-                if record.job_id == Some(job_id) {
-                    rows.push((key.to_vec(), record));
-                }
-                true
-            }
-            Err(error) => {
-                failure = Some(StoreError::from(error));
-                false
-            }
-        },
-    )?;
-    if let Some(failure) = failure {
-        return Err(failure);
-    }
-    for (key, mut record) in rows {
-        record.job_id = None;
-        put_json(tx, &key, &record)?;
+    let prefix = impact_by_job_prefix(job_id);
+    let mut ids = Vec::new();
+    scan_prefix(tx, &prefix, false, &mut |key, _| {
+        ids.extend(key.get(prefix.len()..).and_then(keys::be8));
+        true
+    })?;
+    for id in ids {
+        tx.delete(&impact_by_job_key(job_id, id))?;
+        let key = impact_key(id);
+        let Some(mut record) = get_json::<ImpactLogRecord>(tx, &key)? else {
+            continue;
+        };
+        if record.job_id == Some(job_id) {
+            record.job_id = None;
+            put_json(tx, &key, &record)?;
+        }
     }
     Ok(())
 }
@@ -177,6 +181,9 @@ impl Store {
                 applied_by: row.applied_by.clone(),
                 details: row.details.clone(),
             };
+            if let Some(job_id) = row.job_id {
+                tx.put(&impact_by_job_key(job_id, id), &[])?;
+            }
             put_json(tx, &impact_key(id), &record)
         })
     }
@@ -329,6 +336,49 @@ mod tests {
                 |row| row.metric_before == Some(3.5) && row.details == json!({"durable": true})
             )
         );
+    }
+
+    /// Master clears a deleted job's impact rows through `migration_impact_log_attribution_idx`,
+    /// so a job deletion reads only that job's rows, never every other job's (review finding
+    /// outside-voice#14).
+    #[test]
+    fn deleting_a_job_reads_only_its_own_impact_rows() {
+        let (store, kv) = crate::test_support::counting_store(&[
+            keys::TELEMETRY,
+            keys::TELEMETRY_MIGRATION_IMPACT,
+        ]);
+        let job = admit_terminal_job(&store);
+        let control_job = admit_terminal_job(&store);
+        for _ in 0..30 {
+            store
+                .insert_impact_log_row(&impact(Some(control_job)))
+                .unwrap();
+            store.insert_impact_log_row(&impact(None)).unwrap();
+        }
+        store.insert_impact_log_row(&impact(Some(job))).unwrap();
+        store.cancel_jobs(&[job], &CancelOpts::default()).unwrap();
+
+        kv.take();
+        assert!(store.delete_terminal_job(job).unwrap());
+        assert_eq!(kv.take(), 1);
+
+        let rows = impacts(&store);
+        assert_eq!(rows.len(), 61);
+        assert_eq!(rows.iter().filter(|row| row.job_id.is_none()).count(), 31);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.job_id == Some(control_job))
+                .count(),
+            30
+        );
+        // The control job's rows still clear through the index when it goes.
+        store
+            .cancel_jobs(&[control_job], &CancelOpts::default())
+            .unwrap();
+        kv.take();
+        assert!(store.delete_terminal_job(control_job).unwrap());
+        assert_eq!(kv.take(), 30);
+        assert!(impacts(&store).iter().all(|row| row.job_id.is_none()));
     }
 
     #[test]

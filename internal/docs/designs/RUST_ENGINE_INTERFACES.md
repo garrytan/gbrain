@@ -263,6 +263,7 @@ in its module header:
 | `0x11` | `TELEMETRY_ACCESS_READ_LOG` | `access_read_log` (`access_read_log.rs`) |
 | `0x12` | `TELEMETRY_MIGRATION_IMPACT` | `migration_impact_log` (`insertImpactLogRow`) |
 | `0x13` | `TELEMETRY_MIGRATION_IMPACT_SEQUENCE` | the `migration_impact_log` id counter |
+| `0x14` | `TELEMETRY_MIGRATION_IMPACT_BY_JOB` | `migration_impact_log_attribution_idx`: job id, then row id (a job delete clears only its rows) |
 
 `eval_candidates` stays with eval_capture (`Z`). A new telemetry table takes the next unused sub-tag in a reviewed
 change to this table and to `keys.rs`.
