@@ -752,7 +752,8 @@ export const DOMAIN_OF: Record<string, string> = {
   'detachFenceRowFacts': OOS.exact21CallerRawSql,
   'listRestatedPrivateCopies': OOS.part5_facts_trust, 'readPendingWriteReceipt': OOS.part5_facts_trust,
   'listFactsToRetireFromPage': OOS.part5_facts_trust,
-  
+  'readClaimWithdrawal': OOS.part5_facts_trust, 'listLexicalContestCandidates': OOS.part5_facts_trust,
+
   'readMemberPageWithdrawal': OOS.part5_facts_trust, 'readFactVisibility': OOS.part5_facts_trust,
   'readReplacementTarget': OOS.part5_facts_trust, 'readFactForForget': OOS.part5_facts_trust,
   'pruneHoldingPageVersions': OOS.helper, 'countPageVersionRows': OOS.helper,
