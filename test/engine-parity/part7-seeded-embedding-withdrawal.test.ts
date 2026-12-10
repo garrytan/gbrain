@@ -24,6 +24,7 @@ import { readFactsEmbeddingDim } from '../../src/core/embedding-dim-check.ts';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parityArms } from './harness.ts';
+import { isCapabilityRefusal } from './arm-capabilities.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
 import { RustEngine } from '../../src/core/rust-engine.ts';
@@ -108,7 +109,8 @@ parityTest('a seeded en_US withdrawal keeps an already-active fact out of the st
  * the provider, still stale), and the batch installs through ONE installFactEmbeddings call, so the install's config
  * and source checks run once per batch, not once per fact (p3 outside-voice #6).
  */
-parityTest('embedStaleFacts embeds the eligible stale facts in one install call and skips a withdrawn one', { methods: ['readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch', 'installFactEmbeddings', 'insertFactWithdrawal'] }, async (e) => {
+parityTest('embedStaleFacts embeds the eligible stale facts in one install call and skips a withdrawn one (the Rust arm stops on raw_sql)', { methods: ['readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch', 'installFactEmbeddings', 'insertFactWithdrawal'] }, async (e, backend) => {
+  if (backend === 'rust') return rustBackfillStop(e);
   const dims = (await readFactsEmbeddingDim(e)).dims!;
   configureGateway({ embedding_model: E2E_MODEL, embedding_dimensions: dims, env: { OPENAI_API_KEY: 'test-key' } });
   const sent: string[] = [];
@@ -148,3 +150,44 @@ parityTest('embedStaleFacts embeds the eligible stale facts in one install call 
     resetGateway();
   }
 });
+
+/**
+ * The Rust arm of the end-to-end case (p6/outside-voice#8). Not converted in this PR: embedStaleFacts reads the source,
+ * the writer grant, the column shape and the config locks with `engine.executeRaw` (src/core/embed-facts.ts), as
+ * master's command did, so the Rust engine refuses its first raw read before any provider call or install. The harness
+ * would count any typed refusal as a pass, including one from a fixture read, so this arm seeds with typed members only
+ * and owns the stop: the refusal must be the typed raw_sql one, raised inside embedStaleFacts, with nothing sent to the
+ * provider and no install. A Rust arm that completes the command fails here, so converting it updates this case.
+ */
+async function rustBackfillStop(e: BrainEngine): Promise<never> {
+  const sent: string[] = [];
+  const installs: number[] = [];
+  const counted = new Proxy(e, { get: (t, k) => {
+    const v = Reflect.get(t, k, t);
+    if (k === 'installFactEmbeddings') return (q: { rows: unknown[] }) => { installs.push(q.rows.length); return (v as (q: unknown) => Promise<unknown>).call(t, q); };
+    return typeof v === 'function' ? v.bind(t) : v;
+  } });
+  configureGateway({ embedding_model: E2E_MODEL, embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'test-key' } });
+  __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+    sent.push(...values);
+    return { values, usage: { tokens: values.length }, warnings: [], embeddings: values.map(() => Array(1536).fill(0.25)) };
+  }) as never);
+  try {
+    await e.setConfig('embedding_model', E2E_MODEL);
+    await e.setConfig('embedding_dimensions', '1536');
+    await e.insertFact({ fact: WITHDRAWN, entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'default' });
+    await e.insertFact({ fact: CONTROL, entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'default' });
+    expect(await e.insertFactWithdrawal('default', 'private', WITHDRAWN, '*', WITHDRAWN_AT)).toBe(true);
+    await embedStaleFacts(counted, { sourceId: 'default', yes: true, maxCostUsd: 1 });
+    throw new Error('[rust] embedStaleFacts completed, but the command still reads with engine.executeRaw and must stop on the typed raw_sql refusal');
+  } catch (error) {
+    const frames = String((error as Error | null)?.stack ?? '').split('\n').slice(1);
+    expect({ code: (error as { code?: unknown } | null)?.code, namesRawSql: isCapabilityRefusal(error, 'raw_sql'),
+      raisedInCommand: frames.some(frame => /\bat embedStaleFacts \(.*embed-facts\.ts:/.test(frame)), sent, installs })
+      .toEqual({ code: 'engine_capability_missing', namesRawSql: true, raisedInCommand: true, sent: [], installs: [] });
+    throw error;
+  } finally {
+    __setEmbedTransportForTests(null);
+    resetGateway();
+  }
+}
