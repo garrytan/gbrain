@@ -567,9 +567,10 @@ export class PostgresEngine implements BrainEngine {
     opts?: { alwaysTransaction?: boolean; jitOff?: boolean; settings?: SearchSettings | (() => SearchSettings) },
   ): Promise<T> {
     const deadlineAt = this._pageTransaction ? undefined : readDeadline();
-    const signal = this._pageTransaction ? undefined : (readDeadlineSignal() && requestSignal() ? AbortSignal.any([readDeadlineSignal()!, requestSignal()!]) : readDeadlineSignal() ?? requestSignal());
-    // Flag off + no pre-existing transaction need: call through on the shared pool; under a read deadline take its reserved transaction.
-    if (deadlineAt !== undefined && !this.rlsScopeBindingEnabled) return await runDeadlineRead(this.sql, deadlineAt, tx => withSearchSettings(tx, false, deadlineReadSettings(opts, deadlineAt), () => callback(tx)), this.checkoutGauge, cancelSettleMs(), signal);
+    const rdSignal = this._pageTransaction ? undefined : readDeadlineSignal();
+    const signal = this._pageTransaction ? undefined : (rdSignal && requestSignal() ? AbortSignal.any([rdSignal, requestSignal()!]) : rdSignal ?? requestSignal());
+    // Flag off + no pre-existing transaction need: call through on the shared pool; under a read deadline or explicit read signal take its reserved transaction.
+    if ((deadlineAt !== undefined || rdSignal) && !this.rlsScopeBindingEnabled) return await runDeadlineRead(this.sql, deadlineAt, tx => withSearchSettings(tx, false, deadlineAt !== undefined ? deadlineReadSettings(opts, deadlineAt) : { ...(opts?.jitOff ? SEARCH_JIT_OFF : {}), ...(typeof opts?.settings === 'function' ? opts.settings() : opts?.settings) }, () => callback(tx)), this.checkoutGauge, cancelSettleMs(), signal);
     if (!this.rlsScopeBindingEnabled && !opts?.alwaysTransaction) {
       return await callback(this.sql);
     }
@@ -591,12 +592,13 @@ export class PostgresEngine implements BrainEngine {
   private preparationRead<T>(fn: (exec: SqlExecutor) => Promise<T>, unbounded?: boolean): Promise<T> {
     try { throwIfRequestAborted(); } catch (error) { return Promise.reject(error); } // a cancelled request reserves no connection and sends no BEGIN, as executeRaw refused it (R2)
     const deadlineAt = this._pageTransaction || unbounded ? undefined : readDeadline();
-    if (deadlineAt === undefined) return fn(refuseWrites(refuseAborted(this.autocommitSql))); // before every statement, as executeRaw refused an aborted request
-    return runDeadlineRead(this.sql, deadlineAt, tx => fn(refuseWrites(refuseAborted(this.engineSqlOn(tx)))), this.checkoutGauge, cancelSettleMs(), readDeadlineSignal());
+    const rdSignal = this._pageTransaction || unbounded ? undefined : readDeadlineSignal();
+    if (deadlineAt === undefined && !rdSignal) return fn(refuseWrites(refuseAborted(this.autocommitSql))); // before every statement, as executeRaw refused an aborted request
+    return runDeadlineRead(this.sql, deadlineAt, tx => fn(refuseWrites(refuseAborted(this.engineSqlOn(tx)))), this.checkoutGauge, cancelSettleMs(), rdSignal);
   }
   /** A typed read master ran on `engineSql`: still so, or `preparationRead` under a read deadline. */
   private engineSqlRead<T>(fn: (exec: SqlExecutor) => Promise<T>): Promise<T> {
-    return this._pageTransaction || readDeadline() === undefined ? fn(refuseWrites(refuseAborted(this.engineSql))) : this.preparationRead(fn);
+    return this._pageTransaction || (readDeadline() === undefined && !readDeadlineSignal()) ? fn(refuseWrites(refuseAborted(this.engineSql))) : this.preparationRead(fn);
   }
   listHeldFenceCells(keys: readonly cliReadsOpsImpl.HeldFenceCellKey[]) { return cliReadsOpsImpl.listHeldFenceCells(this.executeRaw.bind(this), keys); }
   readFenceOverlayRows(page: { sourceId: string; slug: string }, incoming: readonly cliReadsOpsImpl.FenceOverlayIncomingRow[], opts: { hideHeld: boolean }) { return this.ownRawRead(raw => cliReadsOpsImpl.readFenceOverlayRows(raw.executeRaw.bind(raw), page, incoming, opts)); } // a preparation's read: ends at its deadline (TYPED_PREPARATION_READS)
@@ -717,7 +719,7 @@ export class PostgresEngine implements BrainEngine {
   private async engineRead<T>(fn: (exec: ReturnType<typeof unscopedExecutor>) => Promise<T>): Promise<T> { throwIfRequestAborted(); return this.preparationRead(exec => fn(unscopedExecutor(abortGuarded(exec), 'N3 typed read: master engine.executeRaw, unscoped (it refused an aborted request and kept its deadline)'))); } // master's executeRaw reads: refuse an aborted request (GBRA-156); end at a doctor deadline or preparation clock (BOUNDED_TYPED_READS, TYPED_PREPARATION_READS)
   /** A typed read master ran through this engine's executeRaw (a statement fault a test injects reaches it): still so, or `preparationRead` under a read deadline. */
   private ownRawRead<T>(fn: (exec: Pick<BrainEngine, 'executeRaw'>) => Promise<T>): Promise<T> {
-    return this._pageTransaction || readDeadline() === undefined ? fn(refuseRawWrites(this)) : this.preparationRead(fn);
+    return this._pageTransaction || (readDeadline() === undefined && !readDeadlineSignal()) ? fn(refuseRawWrites(this)) : this.preparationRead(fn);
   }
   /** An unscoped read in its own transaction with JIT off (search-settings.ts); a savepoint inside a caller's transaction. */
   private jitOffRead<T>(callback: (tx: ReturnType<typeof postgres>) => Promise<T>): Promise<T> {
@@ -3374,8 +3376,9 @@ export class PostgresEngine implements BrainEngine {
   private configRead<T>(run: (sql: ReturnType<typeof postgres>) => Promise<T>): Promise<T> {
     throwIfRequestAborted(); // a cancelled request starts no config read, as executeRaw refused it (R2)
     const deadlineAt = this._pageTransaction ? undefined : readDeadline();
-    if (deadlineAt === undefined) return this.connRetry(() => { throwIfRequestAborted(); return run(this.sql); }); // every attempt: a request that aborts during the reconnect sends no retry
-    return runDeadlineRead(this.sql, deadlineAt, run, this.checkoutGauge, cancelSettleMs(), readDeadlineSignal());
+    const rdSignal = this._pageTransaction ? undefined : readDeadlineSignal();
+    if (deadlineAt === undefined && !rdSignal) return this.connRetry(() => { throwIfRequestAborted(); return run(this.sql); }); // every attempt: a request that aborts during the reconnect sends no retry
+    return runDeadlineRead(this.sql, deadlineAt, run, this.checkoutGauge, cancelSettleMs(), rdSignal);
   }
 
   async setConfig(key: string, value: string): Promise<void> {
@@ -3564,7 +3567,14 @@ export class PostgresEngine implements BrainEngine {
         // describe round trip plus an execute round trip.
         const driverOpts = { cancelFence: !!signal, prepare: opts?.prepare ?? true, ...(opts?.simple === undefined ? {} : { simple: opts.simple }) };
         pending = conn.unsafe(sql, params as Parameters<typeof conn.unsafe>[1], driverOpts);
-        try { return await pending as unknown as T[]; } finally { settled = true; }
+        try { return await pending as unknown as T[]; }
+        catch (err) {
+          if (cancellation && err && typeof err === 'object') {
+            try { Object.defineProperty(err, Symbol.for('gbrain.callerCancelled'), { value: true, configurable: true }); } catch { /* frozen error */ }
+          }
+          throw err;
+        }
+        finally { settled = true; }
       } finally {
         signal?.removeEventListener('abort', onAbort);
         clearTimeout(settleTimer);

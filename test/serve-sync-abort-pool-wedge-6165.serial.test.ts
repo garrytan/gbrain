@@ -31,6 +31,9 @@ import { executeClaimedGroup } from '../src/core/persistence/group-publish.ts';
 import { getWriteRequestById } from '../src/core/persistence/journal.ts';
 import { isConfirmedCallerAbort } from '../src/core/persistence/sync-pass-run.ts';
 import { performSync } from '../src/commands/sync/perform.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { readDeadlineSignal } from '../src/core/read-deadline.ts';
+import { requestSignal } from '../src/core/request-signal.ts';
 import { runReservedSession, type AbortableReservedHandle } from '../src/core/postgres-engine/transaction-abort.ts';
 import { awaitLaneBegin, awaitLaneTurn, closeLaneRun, LaneAbort, laneClaimed, laneFinished, laneOf, laneTask, openLanes } from '../src/core/persistence/sync-lanes.ts';
 import { poolHealthSnapshot } from '../src/core/postgres-engine/pool-stats.ts';
@@ -501,6 +504,9 @@ describe('serve-sync abort bounds (unit)', () => {
     aborted.abort(new Error('deadline'));
 
     const userCancel = Object.assign(new Error('canceling statement due to user request'), { code: '57014' });
+    const localizedTimeout = Object.assign(new Error('annulation de la requete pour cause de depassement de delai'), { code: '57014' });
+    const markedLocalizedCancel = Object.assign(new Error('annulation de la requete'), { code: '57014' });
+    Object.defineProperty(markedLocalizedCancel, Symbol.for('gbrain.callerCancelled'), { value: true });
     const stmtTimeout = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
     const destroyed = Object.assign(new Error('write CONNECTION_DESTROYED'), { code: 'CONNECTION_DESTROYED' });
     const closed = Object.assign(new Error('write CONNECTION_CLOSED'), { code: 'CONNECTION_CLOSED' });
@@ -508,41 +514,238 @@ describe('serve-sync abort bounds (unit)', () => {
 
     expect(isConfirmedCallerAbort(new DOMException('aborted', 'AbortError'), aborted.signal)).toBe(true);
     expect(isConfirmedCallerAbort(userCancel, aborted.signal)).toBe(true);
+    expect(isConfirmedCallerAbort(markedLocalizedCancel, aborted.signal)).toBe(true);
     expect(isConfirmedCallerAbort(destroyed, aborted.signal)).toBe(true);
     expect(isConfirmedCallerAbort(closed, aborted.signal)).toBe(true);
     expect(isConfirmedCallerAbort(stmtTimeout, aborted.signal)).toBe(false);
+    expect(isConfirmedCallerAbort(localizedTimeout, aborted.signal)).toBe(false);
     expect(isConfirmedCallerAbort(uniqueViolation, aborted.signal)).toBe(false);
     expect(isConfirmedCallerAbort(userCancel, live.signal)).toBe(false);
     expect(isConfirmedCallerAbort(userCancel, undefined)).toBe(false);
   });
 
-  test('performSync skips outer changedSlugs/listPages post-sync queries when caller signal is aborted', async () => {
-    let listPagesCalled = 0;
+  test('withBoundedReadSession forwards session signal to PGLite fallback raw reads even without timeoutMs', async () => {
     const ac = new AbortController();
-    ac.abort(new Error('deadline'));
-    const fakeEngine = {
+    const seenSignals: Array<AbortSignal | undefined> = [];
+    const fakePglite = {
       kind: 'pglite',
-      executeRaw: async (sql: string) => {
-        if (sql.includes('clock_timestamp')) return [{ at: new Date().toISOString() }];
-        if (sql.includes('persistence_brain')) return [{ enabled: false }];
-        if (sql.includes('sources')) return [{ id: 'src-a', config: {}, local_path: null }];
-        if (sql.includes('sync_state')) return [];
-        return [];
-      },
-      listPages: async () => {
-        listPagesCalled++;
-        return [];
+      executeRaw: async (_sql: string, _params?: unknown[], opts?: { signal?: AbortSignal }) => {
+        seenSignals.push(opts?.signal);
+        if (opts?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+        return [{ ok: 1 }];
       },
     };
-    const res = await performSync(fakeEngine as never, {
-      sourceId: 'src-a',
-      noPull: true,
-      noEmbed: true,
-      noExtract: true,
-      signal: ac.signal,
-    });
-    expect(res.reason).toBe('timeout');
-    expect(listPagesCalled).toBe(0);
+    const err = await withBoundedReadSession(fakePglite as never, async view => {
+      await view.executeRaw('SELECT 1');
+      ac.abort(new Error('deadline'));
+      return await view.executeRaw('SELECT 2');
+    }, ac.signal).then(() => null, (e: unknown) => e);
+
+    expect(err instanceof Error && err.name === 'AbortError').toBe(true);
+    expect(seenSignals.length).toBe(2);
+    expect(seenSignals[0]).toBe(ac.signal);
+    expect(seenSignals[1]).toBe(ac.signal);
+  });
+
+  test('executeClaimedGroup cancels parked markDispatched and skips publishGroup when abort fires during holdClaimForPublication', async () => {
+    // Subcase A: abort lands while markDispatched is parked on SQL -> cancels via prepStopSignal and releases claims uncharged.
+    {
+      const ac = new AbortController();
+      const sqlLog: Array<{ sql: string; hadSignal: boolean }> = [];
+      const releases: Array<{ id: string; token: string | null; reason: string; charge: boolean }> = [];
+      const fakeEngine = {
+        kind: 'postgres',
+        releaseUnpublishedClaim: async (args: { id: string; token: string | null; reason: string; charge: boolean }) => {
+          releases.push(args);
+        },
+        executeRaw: async (sql: string, _params?: unknown[], opts?: { signal?: AbortSignal }) => {
+          sqlLog.push({ sql, hadSignal: Boolean(opts?.signal) });
+          if (sql.includes('SET claim_phase=jsonb_set')) {
+            return await new Promise((_resolve, reject) => {
+              opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+              queueMicrotask(() => ac.abort(new Error('deadline')));
+            });
+          }
+          return [];
+        },
+      };
+      const row = {
+        id: randomUUID(),
+        request_id: randomUUID(),
+        principal_kind: 'local_cli',
+        principal_id: 'writer-1',
+        source_id: 'src-a',
+        source_incarnation: randomUUID(),
+        worktree_id: randomUUID(),
+        operation: 'submit_job',
+        slug: 'notes/mark-dispatch-abort',
+        execution_token: randomUUID(),
+        state: 'running',
+        intent: { kind: 'managed_sync_import', group: 'run-md:0', run_id: 'run-md' },
+        authority: { version: 1, principal: { kind: 'local_cli', id: 'writer-1' }, remote: false },
+        preparation_attempts: 0,
+      } as unknown as WriteRequest;
+
+      const progressed = await executeClaimedGroup(fakeEngine as never, [row], {
+        hostId: 'host-1',
+        signal: ac.signal,
+        prepare: async () => { throw new Error('must not prepare after cancelled markDispatched'); },
+        settled: () => undefined,
+      });
+      expect(progressed).toBe(false);
+      expect(sqlLog.some(entry => entry.sql.includes('SET claim_phase=jsonb_set') && entry.hadSignal)).toBe(true);
+      expect(releases).toEqual([{ id: row.id, token: row.execution_token, reason: 'group_member_waiting', charge: false }]);
+    }
+
+    // Subcase B: abort lands during holdClaimForPublication's renewGroupClaims -> never enters publishGroup and releases live rows.
+    {
+      const ac = new AbortController();
+      let renewSawSignal = false;
+      let publishedAttempts = 0;
+      const releases: Array<{ id: string; token: string | null; reason: string; charge: boolean }> = [];
+      const fakeEngine = {
+        kind: 'postgres',
+        releaseUnpublishedClaim: async (args: { id: string; token: string | null; reason: string; charge: boolean }) => {
+          releases.push(args);
+        },
+        executeRaw: async (sql: string, _params?: unknown[], opts?: { signal?: AbortSignal }) => {
+          if (sql.includes('SET claim_expires_at=')) {
+            renewSawSignal = Boolean(opts?.signal);
+            ac.abort(new Error('deadline'));
+            throw new DOMException('aborted', 'AbortError');
+          }
+          if (sql.includes('SELECT * FROM persistence_worktrees') || sql.includes('FROM persistence_worktrees')) {
+            publishedAttempts++;
+            return [];
+          }
+          return [];
+        },
+        transaction: async () => {
+          publishedAttempts++;
+          throw new Error('must not enter publication transaction after abort in holdClaimForPublication');
+        },
+      };
+      const row = {
+        id: randomUUID(),
+        request_id: randomUUID(),
+        principal_kind: 'local_cli',
+        principal_id: 'writer-1',
+        source_id: 'src-a',
+        source_incarnation: randomUUID(),
+        worktree_id: randomUUID(),
+        operation: 'submit_job',
+        slug: 'notes/pub-stamp-abort',
+        execution_token: randomUUID(),
+        state: 'running',
+        intent: { kind: 'put_pages', group: 'batch-1' },
+        authority: { version: 1, principal: { kind: 'local_cli', id: 'writer-1' }, remote: false },
+        preparation_attempts: 0,
+      } as unknown as WriteRequest;
+
+      const progressed = await executeClaimedGroup(fakeEngine as never, [row], {
+        hostId: 'host-1',
+        signal: ac.signal,
+        publication: { ceilingMs: 5_000 },
+        prepare: async () => ({ observedRevision: null, noop: true, apply: async () => ({ ok: true }) } as never),
+        settled: () => undefined,
+      });
+      expect(progressed).toBe(false);
+      expect(renewSawSignal).toBe(true);
+      expect(publishedAttempts).toBe(0);
+      expect(releases).toEqual([{ id: row.id, token: row.execution_token, reason: 'group_member_waiting', charge: false }]);
+    }
+  });
+
+  test('performSync skips outer changedSlugs/listPages post-sync queries when caller signal is aborted before or during tail', async () => {
+    // Subcase A: already aborted when performSync finishes routing.
+    {
+      let listPagesCalled = 0;
+      const ac = new AbortController();
+      ac.abort(new Error('deadline'));
+      const fakeEngine = {
+        kind: 'pglite',
+        executeRaw: async (sql: string) => {
+          if (sql.includes('clock_timestamp')) return [{ at: new Date().toISOString() }];
+          if (sql.includes('persistence_brain')) return [{ enabled: false }];
+          if (sql.includes('sources')) return [{ id: 'src-a', config: {}, local_path: null }];
+          if (sql.includes('sync_state')) return [];
+          return [];
+        },
+        listPages: async () => {
+          listPagesCalled++;
+          return [];
+        },
+      };
+      const res = await performSync(fakeEngine as never, {
+        sourceId: 'src-a',
+        noPull: true,
+        noEmbed: true,
+        noExtract: true,
+        signal: ac.signal,
+      });
+      expect(res.reason).toBe('timeout');
+      expect(listPagesCalled).toBe(0);
+    }
+
+    // Subcase B: abort arrives DURING changedSlugs -> propagates signal into tail context and skips syncIdentityDecisions + privacy notice.
+    {
+      const pglite = new PGLiteEngine();
+      await pglite.connect({});
+      await pglite.initSchema();
+      try {
+        const ac = new AbortController();
+        // Plain-folder sync (no .git) returns status='synced' with empty pagesAffected, exercising changedSlugs().
+        const folder = makeTempDir('gbrain-tail-abort-');
+        writeFileSync(join(folder, 'seed.md'), '---\ntitle: Seed\n---\nBody\n');
+        await pglite.executeRaw("INSERT INTO sources(id, name, local_path, config) VALUES('src-tail', 'src-tail', $1, '{}')", [folder]);
+
+        let listPagesCalls = 0;
+        let listPagesSawSignal = false;
+        let identityCalled = false;
+        let privacyCalledAfterAbort = false;
+        const wrapped = new Proxy(pglite, {
+          get(target, key) {
+            if (key === 'listPages') {
+              return async (...args: Parameters<PGLiteEngine['listPages']>) => {
+                listPagesCalls++;
+                listPagesSawSignal = Boolean(requestSignal() && readDeadlineSignal());
+                ac.abort(new Error('deadline-mid-tail'));
+                return await target.listPages(...args);
+              };
+            }
+            if (key === 'listIdentityDecisions') {
+              return async (...args: Parameters<PGLiteEngine['listIdentityDecisions']>) => {
+                identityCalled = true;
+                return await target.listIdentityDecisions(...args);
+              };
+            }
+            if (key === 'readIgnoredPrivacyLabelPages') {
+              return async (...args: Parameters<PGLiteEngine['readIgnoredPrivacyLabelPages']>) => {
+                if (ac.signal.aborted) privacyCalledAfterAbort = true;
+                return await target.readIgnoredPrivacyLabelPages(...args);
+              };
+            }
+            const value = Reflect.get(target, key, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        const err = await performSync(wrapped, {
+          sourceId: 'src-tail',
+          repoPath: folder,
+          noPull: true,
+          noEmbed: true,
+          noExtract: true,
+          signal: ac.signal,
+        }).then(() => null, (e: unknown) => e);
+        expect((err as Error | null)?.message).toBe('deadline-mid-tail');
+        expect(listPagesCalls).toBe(1);
+        expect(listPagesSawSignal).toBe(true);
+        expect(identityCalled).toBe(false);
+        expect(privacyCalledAfterAbort).toBe(false);
+      } finally {
+        await pglite.disconnect();
+      }
+    }
   });
 });
 
@@ -729,6 +932,45 @@ describe.skipIf(!DATABASE_URL)('serve-sync deadline abort and pool health (Postg
       // Pool must recover immediately for the next ordinary query after discard.
       const probe = await sql.unsafe('SELECT 42 AS ok');
       expect(probe[0]?.ok).toBe(42);
+    } finally {
+      await sql.end({ timeout: 2 });
+    }
+  }, 15_000);
+
+  test('vendored driver same-turn begin({ signal }) + immediate abort on a warm 1-slot pool never wedges the idle socket in full', async () => {
+    const sql = postgres(DATABASE_URL!, { max: 1, idle_timeout: 5 });
+    try {
+      // Warm up the single connection so open.length === 1.
+      const warm = await sql.unsafe('SELECT 1 AS ok');
+      expect(warm[0]?.ok).toBe(1);
+      const readPool = () =>
+        (sql as unknown as { pool?: { open: number; full: number; busy: number; queued: number } }).pool;
+      expect(readPool()?.open).toBe(1);
+
+      // Start begin({ signal }) and abort synchronously in the SAME turn before Query.handle() runs.
+      const ac = new AbortController();
+      let entered = false;
+      const txPromise = sql.begin({ signal: ac.signal }, async () => {
+        entered = true;
+        return 'unreachable';
+      });
+      ac.abort(new Error('same-turn-abort'));
+      const err = await txPromise.then(() => null, (e: unknown) => e);
+      expect(entered).toBe(false);
+      expect((err as { code?: string } | null)?.code).toBe('57014');
+
+      // Yield a tick so deferred Query.handle() microtask runs; open must remain 1 and full must stay 0.
+      await Bun.sleep(20);
+      expect(readPool()?.open).toBe(1);
+      expect(readPool()?.full).toBe(0);
+      expect(readPool()?.queued).toBe(0);
+
+      // Next query on the 1-slot pool must succeed immediately (proves no permanent pool wedge).
+      const started = Date.now();
+      const probe = await sql.unsafe('SELECT 99 AS ok');
+      expect(probe[0]?.ok).toBe(99);
+      // gstack-timing-ok: proves warm 1-slot pool did not wedge after same-turn begin abort
+      expect(Date.now() - started).toBeLessThan(1_000);
     } finally {
       await sql.end({ timeout: 2 });
     }

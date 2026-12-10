@@ -128,6 +128,8 @@ describe('vendored Postgres driver packaging', () => {
       expect(index).toContain('busy.length && !(query.options && query.options.onexecute)');
       expect(index).toContain('const signal = typeof options === \'object\' && options ? options.signal : null');
       expect(index).toContain('c.queue !== ended && move(c, ended)');
+      expect(index).toContain('if (query.cancelled)');
+      expect(index).toContain('if (!executed)');
       const connection = readFileSync(new URL(`../vendor/postgres/${path}/connection.js`, import.meta.url), 'utf8');
       expect(connection).toContain('if (!reserving && (query || terminated))');
     }

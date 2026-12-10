@@ -182,13 +182,13 @@ export const BOUNDED_SESSION_SLACK_MS = 25;
  * or when the pool has no long-hold capacity left, `fn` gets `engine` itself; inside a session (a waiver run's,
  * sync-run.ts `waiveRun`), `fn` joins it.
  */
-function signalBoundedEngine(engine: BrainEngine, signal: AbortSignal): BrainEngine {
+function signalBoundedEngine(engine: BrainEngine, signal: AbortSignal, forwardUnbounded: boolean): BrainEngine {
   return registerEngineView(new Proxy(engine, { get: (target, key) => {
     const value = Reflect.get(target, key, target);
     if (key === 'executeRaw' && typeof value === 'function') {
       return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number }) => {
-        if (opts?.timeoutMs === undefined) return value.call(target, sql, params, opts);
-        const activeSignal = opts.signal && opts.signal !== signal ? AbortSignal.any([signal, opts.signal]) : signal;
+        if (!forwardUnbounded && opts?.timeoutMs === undefined) return value.call(target, sql, params, opts);
+        const activeSignal = opts?.signal && opts.signal !== signal ? AbortSignal.any([signal, opts.signal]) : signal;
         return value.call(target, sql, params, { ...opts, signal: activeSignal });
       };
     }
@@ -198,8 +198,9 @@ function signalBoundedEngine(engine: BrainEngine, signal: AbortSignal): BrainEng
 
 export async function withBoundedReadSession<T>(engine: BrainEngine, fn: (engine: BrainEngine) => Promise<T>, signal?: AbortSignal): Promise<T> {
   if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
-  const fallback = () => fn(signal ? signalBoundedEngine(engine, signal) : engine);
-  if (engine.kind !== 'postgres' || sessionViews.has(engine)) return fallback();
+  const isPostgres = engine.kind === 'postgres';
+  const fallback = () => fn(signal ? signalBoundedEngine(engine, signal, !isPostgres) : engine);
+  if (!isPostgres || sessionViews.has(engine)) return fallback();
   let started = false;
   try {
     return await engine.withReservedConnection(async conn => {

@@ -24,6 +24,7 @@ import { getWriteRequestById } from './journal.ts';
 import type { WriteRequest } from './model.ts';
 import { managedSyncWriteDiagnostic } from './sync-write-diagnostic.ts';
 import { abortStop, recordedStop, replaysUnchangedRefusal, resumableRowStop } from './sync-stop-class.ts';
+import { isConfirmedCallerAbort } from './sync-lanes.ts';
 import { adoptLegacyPage, incomingId, partialCloneTreeRefusal, syncExcludePatterns, syncGit, type LegacyIdentity, type ManagedSyncContext, type SyncDiscovery, type SyncEntry, type SyncFileRefusal, type SyncSlugCollision } from './sync-discovery.ts';
 import { assertSyncDispatchActive, type SyncAuthority, type SyncProcessingOptions } from './sync-authority.ts';
 import { readFenceTrendPrefix, recordPassFenceTrend, type PassStamp, type SyncCursorOptions, type SyncIntent } from './sync-prepare.ts';
@@ -1153,16 +1154,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
  * The pin's start time from the database clock: `sync.admission`'s `effective` compares it with `set_at` (the database's
  * `clock_timestamp()`), so a host clock running ahead cannot make a restriction look effective early.
  */
-/** True when a signalled pass query failed due to confirmed caller abort rather than an independent DB error. */
-export function isConfirmedCallerAbort(error: unknown, signal: AbortSignal | undefined): boolean {
-  if (!signal?.aborted) return false;
-  if (error instanceof Error && error.name === 'AbortError') return true;
-  if (!error || typeof error !== 'object') return false;
-  const code = (error as { code?: unknown }).code;
-  const msg = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? '');
-  if (code === '57014' && !/statement timeout/i.test(msg)) return true;
-  return code === 'CONNECTION_DESTROYED' || code === 'CONNECTION_CLOSED';
-}
+export { isConfirmedCallerAbort };
 
 async function databaseNow(tx: Pick<BrainEngine, 'executeRaw'>): Promise<string> {
   const [row] = await tx.executeRaw<{ at: string | Date }>('SELECT now() AS at');

@@ -241,3 +241,19 @@ function predecessorOf(rows: WriteRequest[]): string | null {
   const after = (rows[0]?.intent as Record<string, unknown> | null | undefined)?.after;
   return typeof after === 'string' ? after : null;
 }
+
+const CALLER_CANCELLED = Symbol.for('gbrain.callerCancelled');
+
+/** True when a signalled query failed due to confirmed caller abort rather than an independent DB or timeout error. */
+export function isConfirmedCallerAbort(error: unknown, signal: AbortSignal | undefined): boolean {
+  if (!signal?.aborted) return false;
+  if (error instanceof Error && error.name === 'AbortError') return true;
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === '57014') {
+    if ((error as Record<symbol, unknown>)[CALLER_CANCELLED] === true) return true;
+    const msg = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? '');
+    return /canceling statement due to user request/i.test(msg);
+  }
+  return code === 'CONNECTION_DESTROYED' || code === 'CONNECTION_CLOSED';
+}

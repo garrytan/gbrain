@@ -597,6 +597,9 @@ function Postgres(a, b) {
     if (ending)
       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
 
+    if (query.cancelled)
+      return
+
     // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
     // connection and the rest close through idle_timeout instead of each being touched in turn.
     if (open.length)
@@ -702,6 +705,10 @@ function Postgres(a, b) {
       , executed = false
 
     while (ready && queries.length && max-- > 0) {
+      if (queries.peek().cancelled) {
+        queries.shift()
+        continue
+      }
       if (executed && (queries.peek().reserve || queries.peek().options && queries.peek().options.onexecute))
         break
       const query = queries.shift()
@@ -711,6 +718,9 @@ function Postgres(a, b) {
       executed = true
       ready = c.execute(query)
     }
+
+    if (!executed)
+      return move(c, open)
 
     ready
       ? move(c, busy)

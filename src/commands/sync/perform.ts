@@ -31,6 +31,8 @@ import { performSyncInner } from './incremental.ts';
 import { syncIdentityDecisions } from '../../core/entities/identity-decisions.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
 import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
+import { withReadDeadline } from '../../core/read-deadline.ts';
+import { withRequestSignal } from '../../core/request-signal.ts';
 import { extractIncrementalF6ForSync, isF6IncrementalEnabled, withF6SyncCommittedTracker, type ExpectedPageRevision } from '../../core/facts/f6-incremental.ts';
 
 export async function performSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult> {
@@ -38,7 +40,10 @@ export async function performSync(engine: BrainEngine, opts: SyncOpts): Promise<
 }
 
 async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts, fromLockRecursion: boolean): Promise<SyncResult> {
-  const since = opts.dryRun ? null : await syncStartedAt(engine);
+  const inheritedSignal = currentSourceFilesystemSignal();
+  const baseSignal = opts.signal && inheritedSignal ? AbortSignal.any([opts.signal, inheritedSignal]) : opts.signal ?? inheritedSignal;
+  const deadlineExceeded = () => opts.deadlineAtMs !== undefined && Date.now() >= opts.deadlineAtMs;
+  const since = opts.dryRun ? null : await syncStartedAt(engine, baseSignal);
   const trackF6 = !fromLockRecursion && !opts.dryRun && isF6IncrementalEnabled();
   let result: SyncResult;
   let f6Committed: Map<string, ExpectedPageRevision> | undefined;
@@ -50,47 +55,69 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
     result = await routeSync(engine, opts);
   }
   const sourceId = opts.sourceId ?? 'default';
-  if (opts.signal?.aborted || result.drain?.stop_reason === 'deadline' || (opts.deadlineAtMs !== undefined && Date.now() >= opts.deadlineAtMs)) {
+  if (baseSignal?.aborted || result.drain?.stop_reason === 'deadline' || deadlineExceeded()) {
     return result;
   }
-  if (!opts.dryRun && result.status !== 'dry_run') await syncIdentityDecisions(engine, sourceId, serr, result.status === 'first_sync' ? 'all' : await changedSlugs(engine, sourceId, result, since));
-  const effectiveNoExtract = Boolean(opts.noExtract || result.inherited_options?.includes('noExtract') || currentCompanyBrainSync(sourceId));
-  const effectiveNoEmbed = Boolean(opts.noEmbed || result.inherited_options?.includes('noEmbed'));
-  if (
-    trackF6
-    && !effectiveNoExtract
-    && result.status !== 'dry_run'
-    && result.status !== 'up_to_date'
-    && result.status !== 'blocked_by_failures'
-  ) {
-    try {
-      if (!(await getCompanyBrainProfile(engine, sourceId))) {
-        await extractIncrementalF6ForSync(engine, {
-          sourceId,
-          pagesAffected: result.pagesAffected ?? [],
-          committedPages: f6Committed,
-          since,
-          changedCount: (result.added ?? 0) + (result.modified ?? 0) + (result.renamed ?? 0),
-          firstSync: result.status === 'first_sync',
-          noExtract: effectiveNoExtract,
-          noEmbed: effectiveNoEmbed,
-          dryRun: opts.dryRun,
-          deadlineAtMs: opts.deadlineAtMs,
-          signal: opts.signal,
-        });
-      }
-    } catch (err) { // capability-refusal-ok: incremental F6 extraction is strictly fail-open so sync never fails
-      serr(`[f6-incremental] post-sync skipped (${sourceId}): ${err instanceof Error ? err.message : String(err)}`);
+  const tailAbort = opts.deadlineAtMs !== undefined ? new AbortController() : null;
+  const tailTimer = tailAbort ? setTimeout(() => tailAbort.abort(new DOMException('deadline', 'AbortError')), Math.max(0, opts.deadlineAtMs! - Date.now())) : null;
+  const tailSignal = tailAbort && baseSignal ? AbortSignal.any([baseSignal, tailAbort.signal]) : tailAbort?.signal ?? baseSignal;
+  const stopped = () => tailSignal?.aborted === true || deadlineExceeded();
+  const runTail = <T>(fn: () => Promise<T>): Promise<T> => {
+    const wrapped = () => opts.deadlineAtMs !== undefined || tailSignal
+      ? withReadDeadline(opts.deadlineAtMs, fn, tailSignal)
+      : fn();
+    return tailSignal ? withRequestSignal(tailSignal, wrapped) : wrapped();
+  };
+  try {
+    if (!opts.dryRun && result.status !== 'dry_run') {
+      const slugs = result.status === 'first_sync' ? 'all' : await runTail(() => changedSlugs(engine, sourceId, result, since, tailSignal));
+      if (stopped()) return result;
+      await runTail(() => syncIdentityDecisions(engine, sourceId, serr, slugs));
     }
+    if (stopped()) return result;
+    const effectiveNoExtract = Boolean(opts.noExtract || result.inherited_options?.includes('noExtract') || currentCompanyBrainSync(sourceId));
+    const effectiveNoEmbed = Boolean(opts.noEmbed || result.inherited_options?.includes('noEmbed'));
+    if (
+      trackF6
+      && !effectiveNoExtract
+      && result.status !== 'dry_run'
+      && result.status !== 'up_to_date'
+      && result.status !== 'blocked_by_failures'
+    ) {
+      try {
+        if (!(await runTail(() => getCompanyBrainProfile(engine, sourceId)))) {
+          if (stopped()) return result;
+          await extractIncrementalF6ForSync(engine, {
+            sourceId,
+            pagesAffected: result.pagesAffected ?? [],
+            committedPages: f6Committed,
+            since,
+            changedCount: (result.added ?? 0) + (result.modified ?? 0) + (result.renamed ?? 0),
+            firstSync: result.status === 'first_sync',
+            noExtract: effectiveNoExtract,
+            noEmbed: effectiveNoEmbed,
+            dryRun: opts.dryRun,
+            deadlineAtMs: opts.deadlineAtMs,
+            signal: tailSignal,
+          });
+        }
+      } catch (err) { // capability-refusal-ok: incremental F6 extraction is strictly fail-open so sync never fails
+        if (!stopped()) serr(`[f6-incremental] post-sync skipped (${sourceId}): ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (stopped()) return result;
+    if (!since || result.privacy_label_notice || result.status === 'up_to_date' || result.status === 'dry_run') return result;
+    const notice = await runTail(() => ignoredPrivacyLabelRunNotice(engine, sourceId, result.pagesAffected?.length ? { slugs: result.pagesAffected } : { since }, 'sync'));
+    if (stopped()) return result;
+    return notice ? { ...result, privacy_label_notice: notice } : result;
+  } finally {
+    if (tailTimer) clearTimeout(tailTimer);
   }
-  if (!since || result.privacy_label_notice || result.status === 'up_to_date' || result.status === 'dry_run') return result;
-  const notice = await ignoredPrivacyLabelRunNotice(engine, sourceId, result.pagesAffected?.length ? { slugs: result.pagesAffected } : { since }, 'sync');
-  return notice ? { ...result, privacy_label_notice: notice } : result;
 }
 
 /** The pages a sync changed: its list, or for a managed or plain-folder sync, which keeps none, the source's pages updated since it started. */
-async function changedSlugs(engine: BrainEngine, sourceId: string, result: SyncResult, since: string | null): Promise<readonly string[] | 'all'> {
-  if (result.pagesAffected.length || !since || result.status === 'up_to_date') return result.pagesAffected;
+async function changedSlugs(engine: BrainEngine, sourceId: string, result: SyncResult, since: string | null, signal?: AbortSignal): Promise<readonly string[] | 'all'> {
+  if (signal?.aborted || result.pagesAffected.length || !since || result.status === 'up_to_date') return result.pagesAffected;
   try {
     const pages = await engine.listPages({ sourceId, updated_after: since, includeDeleted: true, listColumnsOnly: true, sort: 'slug', limit: 1000 });
     return pages.length === 1000 ? 'all' : pages.map(p => p.slug);
@@ -98,8 +125,9 @@ async function changedSlugs(engine: BrainEngine, sourceId: string, result: SyncR
 }
 
 /** GST-2462: the database clock when a sync starts; a managed sync lists no pages, so its notice reads the pages updated since. */
-async function syncStartedAt(engine: BrainEngine): Promise<string | null> {
-  try { return (await engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at'))[0]?.at ?? null; } catch { return null; }
+async function syncStartedAt(engine: BrainEngine, signal?: AbortSignal): Promise<string | null> {
+  if (signal?.aborted) return null;
+  try { return (await engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at', undefined, signal ? { signal } : undefined))[0]?.at ?? null; } catch { return null; }
 }
 
 async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult> {
