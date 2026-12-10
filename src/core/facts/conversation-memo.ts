@@ -47,17 +47,26 @@ export const conversationTriedSql = `EXISTS (SELECT 1 FROM fact_relink_attempts 
 export const conversationPaidSql = `EXISTS (SELECT 1 FROM fact_relink_attempts pa JOIN pages pp ON pp.source_id = pa.source_id AND pp.slug = pa.target_slug AND pp.deleted_at IS NULL
   WHERE pa.source_id = f.source_id AND pa.tier = '${PAID_REEXTRACT}' AND pa.target_slug = f.source_markdown_slug AND pa.reason = COALESCE(pp.content_hash, ''))`;
 
-/** After a page's extraction completes: its paid-attempt memo for the current content (replacing older ones). */
+function inlineTerminalContentHash(slug: string, sourceSession: string | null): string | null {
+  const prefix = `${TERMINAL_AUDIT_SOURCE}:${slug}:page-`;
+  if (!sourceSession?.startsWith(prefix)) return null;
+  const match = /^(.*)-(?:\d{4}-\d{2}-\d{2}|none)$/.exec(sourceSession.slice(prefix.length));
+  return match ? match[1]! : null;
+}
+
+/** After a page's extraction completes: its paid-attempt memo for the content version that completed (replacing older ones). */
 export async function recordReextractMemo(db: BrainEngine, sourceId: string, slug: string): Promise<void> {
   const [table] = await db.executeRaw<{ t: string | null }>(`SELECT to_regclass('fact_relink_attempts')::text AS t`);
   if (!table?.t) return;
-  const [outcome] = await db.executeRaw<{ id: number | string; hash: string }>(
-    `SELECT f.id, COALESCE(p.content_hash, '') AS hash FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
+  const [outcome] = await db.executeRaw<{ id: number | string; hash: string; source_session: string | null }>(
+    `SELECT f.id, f.source_session, COALESCE(p.content_hash, '') AS hash FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
       WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source = $3 AND f.expired_at IS NULL ORDER BY f.id DESC LIMIT 1`, [sourceId, slug, TERMINAL_AUDIT_SOURCE]);
   if (!outcome) return;
+  const terminalHash = inlineTerminalContentHash(slug, outcome.source_session);
+  const memoHash = outcome.hash && terminalHash !== null ? terminalHash : outcome.hash;
   await db.executeRaw(`DELETE FROM fact_relink_attempts WHERE source_id = $1 AND tier = $2 AND target_slug = $3`, [sourceId, PAID_REEXTRACT, slug]);
   await db.executeRaw(`INSERT INTO fact_relink_attempts (source_id, fact_id, outcome, reason, tier, model, target_slug, run_id, attempted_at)
     VALUES ($1, $2, $3, $4, $3, NULL, $5, NULL, now())
     ON CONFLICT (source_id, fact_id) DO UPDATE SET outcome = EXCLUDED.outcome, reason = EXCLUDED.reason, tier = EXCLUDED.tier, target_slug = EXCLUDED.target_slug, attempted_at = EXCLUDED.attempted_at`,
-  [sourceId, Number(outcome.id), PAID_REEXTRACT, outcome.hash, slug]);
+  [sourceId, Number(outcome.id), PAID_REEXTRACT, memoHash, slug]);
 }

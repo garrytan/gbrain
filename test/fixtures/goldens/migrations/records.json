@@ -72,9 +72,9 @@
       "backfillChunkVectors": "1c8cc09a28aa3e906fe2f112b71cd3aa61f750a99984e35a029cff9458272aa1",
       "backfillPageVectors": "a325a5eee3bab49723af311f21b38a1ee4a0eaff1fb3c7e1539aa4dcb287ed66",
       "buildHashIndex": "c34dfce66c3ac9d323ba298220dcad7c507a9481c663053f4833dbe158dfabe5",
-      "buildIndexOnline": "aea86be06da261a76f6fad15def8f417cb5318c7991d2ded3cd86aeed82fb2cc",
-      "buildIndexesOnlineOrStop": "eb8eac4e5ba3265ee09d2945c46787e02c45e2919b7b145a62495efd6b68cae2",
-      "buildOriginIndexIfClean": "cc6d16f50a4b5e303b87338700b9cded9784fc9cc9391c795bdd755e32385e6c",
+      "buildIndexOnline": "a554dd2c87d60ad8a270f628bfcbedb8813c1c7108188b4407a1e28e8b9500a8",
+      "buildIndexesOnlineOrStop": "5bb0366555d39381a408c7c0bd51d5195f551b9facd16cc9c2ea06290b7e35f3",
+      "buildOriginIndexIfClean": "54b4950801b3cba5e4e8d52aceadc120804c912ae038b6e05c50e24df2b1b5c2",
       "buildSpellingIndex": "5dc1389b1e2a6992bd0474c93830d6aad6a4155a534b20e211570a4c8185e9f7",
       "checkpointKey": "337ef776b18f428542093e27c4d570249d6a5856e5a17e4499d26a22877af34b",
       "chunkSearchVectorTriggerFnSql": "9ac61adf64b64fdef7c0b786d093bc7aeb51c561fd680823d2fc4fc720b2bc33",
@@ -82,7 +82,7 @@
       "drainConcurrency": "cc9ad7c1c52f503c765eff106f9ac06ab3cb926d2dbced37ebc9a8682cdbada7",
       "dropInvalidConcurrentIndex": "6864d844b7dfb2fbecdd0fb9c73e06248473376feb794b3fe58f036c70d2d44c",
       "enableRlsSql": "b7901b3d5231fcfacd3260ce0f59d4701d8c0bee902808ff48b1d8affbd444b6",
-      "ensureFactsFtsIndex": "95e723314ac30cea2db48e0e167c554ef1fa06df80cae765faa2a080a3a655c2",
+      "ensureFactsFtsIndex": "be82cc360a9b0beff07d3a168be5fa202711b04d0b55f6869ba480e812e7b2a7",
       "failClosedLedgerGuards": "8a095ef92247a83e7d569c0a721facf0bb4c4213bd2ed5149a81947469bbd5e6",
       "getFtsLanguage": "0d790b4c4af1f67a2a1bbd59470beb13f434917b381931baf8404a41c5d903db",
       "grantFromRow": "5e476f2df993a1de223727c72ddad3351462a1981c9a02285a2d847f7c29188d",
@@ -5439,8 +5439,8 @@
         "idempotent": true,
         "name": "hold_page_id",
         "sql": {
-          "length": 4358,
-          "sha256": "60e825768d1388056a1310a19a3d3cf639a8bebda3334f78b4f319d98434f924"
+          "length": 3940,
+          "sha256": "35c576d9248c34d95f7d8b8ef0bad709edb3a970ffc519961ef90a994f717fe9"
         },
         "sqlFor": "absent",
         "transaction": "absent",

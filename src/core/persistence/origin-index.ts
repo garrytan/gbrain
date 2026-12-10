@@ -43,12 +43,17 @@ export type OriginIndexOutcome = { state: Exclude<OnlineIndexOutcome, 'building'
  * the sources that still hold twins. A twin written between the check and a concurrent build fails the build: the
  * INVALID remnant (which would still enforce uniqueness) is dropped and the index stays pending. Never throws for twins.
  */
-export async function buildOriginIndexIfClean(engine: BrainEngine, version: number, notice?: (line: string) => void): Promise<OriginIndexOutcome> {
+export async function buildOriginIndexIfClean(
+  engine: BrainEngine,
+  version: number,
+  notice?: (line: string) => void,
+  opts: { reportBuilding?: boolean } = {},
+): Promise<OriginIndexOutcome> {
   if (await originIndexState(engine) === 'present') return { state: 'present' };
   const sources = await originTwinCounts(engine);
   if (sources.length) return { state: 'pending', sources };
   try {
-    return { state: await buildIndexOnline(engine, version, ORIGIN_INDEX, { notice, rebuild: 'gbrain repair origin-twins --source <id> --apply' }) };
+    return { state: await buildIndexOnline(engine, version, ORIGIN_INDEX, { notice, reportBuilding: opts.reportBuilding, rebuild: 'gbrain repair origin-twins --source <id> --apply' }) };
   } catch (error) {
     const again = await originTwinCounts(engine);
     if (!again.length) throw error;

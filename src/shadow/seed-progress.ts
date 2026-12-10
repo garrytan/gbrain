@@ -328,6 +328,12 @@ export function removeSeedIncomplete(dir: string): void {
   fsyncDir(dir);
 }
 
+/** True when seed-incomplete.json records an interrupted --reseed retirement (seed.json moved, store still in place). */
+export function isInterruptedRetirement(dir: string): boolean {
+  const marker = readSeedIncomplete(dir);
+  return !!marker && marker !== 'damaged' && !!marker.retiring;
+}
+
 /** A short, safe summary of a partial seed for `status` and the stop messages. */
 export interface SeedProgressSummary {
   seed_id: string;
