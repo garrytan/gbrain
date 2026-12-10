@@ -26,4 +26,12 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
    NOT red: parity served/config and claim 'locked existing/new key'. Reason: the owner drops the lockPageKeys frame's
    stored_slug claim (args[0] is an array, so storedSlugClaimHolds is false), the lock holds the lowercase key, and the
    fallback never fires. Re-run this revert-red after N1 adds lockPageKeys to the claim allowlist.
-3. CARBON-3 + N3 + CARBON-7: in progress.
+3. CARBON-3 + N3 + CARBON-7: DONE.
+   - N3/CARBON-3 049d02fe4c: get_tags, get_tags_query, get_versions match the slug verbatim; exactSlug removed from
+     TagsQuery/VersionsOptions and the TS gating. Tests: cargo tag_and_version_reads_match_the_slug_as_sent_with_no_scope
+     (+ tags() helper now unscoped), parity "getTags and getVersions by a capital spelling ..." and "the Exa company clue
+     reads the sensitivity tags ...". Green 24/0 x5 (addon-n3 md5 8243592668ce687762b295fb1e7e2401). Red: old store code
+     cargo 8/2; parity with addon-41ef 22/2 on embedded/served/config (the Exa case sends the family-tagged company).
+   - N3/CARBON-7 a8f8cc3b9a: putPage catch reads currentRevision at exactSlug ? slug : normalizeSlug(slug), exactSlug read.
+     Parity "a rejected revision check ..." green 25/0 x5; red (old pages.ts) 24/1 on the 3 Rust arms.
+4. N1 + CARBON-1: in progress.
