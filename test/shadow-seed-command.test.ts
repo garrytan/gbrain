@@ -303,7 +303,7 @@ describe('stops', () => {
   });
 
   for (const withFormat of [true, false]) {
-    withAddon(`a partial store an older build wrote is refused as incompatible_build and keeps every byte${withFormat ? '' : ', also with no FORMAT file'}`, async () => {
+    withAddon(`a partial seed without verified text rules refuses and keeps every byte${withFormat ? '' : ', also with no FORMAT file'}`, async () => {
       await inHome(async (dir, run) => {
         // A partial seed of this build: Ctrl-C after the first import call leaves a progress file beside the store.
         let fire: (() => void) | null = null;
@@ -328,9 +328,8 @@ describe('stops', () => {
         if (format) expect(readFileSync(join(store, 'FORMAT')).equals(format)).toBe(true);
         else expect(existsSync(join(store, 'FORMAT'))).toBe(false);
         const doc = JSON.parse(r.out);
-        expect(doc.error).toMatchObject({ code: 'seed_progress_mismatch', reason: 'incompatible_build' });
-        expect(doc.seed).toMatchObject({ store_format: 7, build_format: 25 }); // the store's records and this build's native number
-        expect(r.code).toBe(exitCodeForCode('seed_progress_mismatch', 'incompatible_build'));
+        expect(doc.error).toMatchObject({ code: 'seed_progress_mismatch', reason: 'fingerprint_context_missing' });
+        expect(r.code).toBe(exitCodeForCode('seed_progress_mismatch', 'fingerprint_context_missing'));
         expect(r.errLines.at(-1)).toContain('--restart');
       });
     });
@@ -356,7 +355,7 @@ describe('stops', () => {
       expect(restarted.code).toBe(0);
       expect(restarted.err).toContain('--restart deleted the partial Rust store');
       expect(readSeedRecord(dir)).not.toBeNull();
-      expect(JSON.parse(readFileSync(join(store, 'FORMAT'), 'utf8')).format_version).toBe(26);
+      expect(JSON.parse(readFileSync(join(store, 'FORMAT'), 'utf8')).format_version).toBe(28);
     });
   });
 

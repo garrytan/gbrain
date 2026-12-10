@@ -18,8 +18,9 @@ use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::persistence::projection_queue::parse_timestamptz;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::trust::proposals::open_fact_contested;
-use crate::trust::withdrawals::withdrawn_claim;
+use crate::trust::withdrawals::withdrawn_claim_with_matcher;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,7 +91,12 @@ fn page_reason(
 }
 
 /// `openFactsReasonSql`: why fact `f` stays private, or none when it may open.
-fn reason_of(read: &dyn KvRead, f: &FactRecord, now: i64) -> Result<Option<&'static str>> {
+fn reason_of(
+    read: &dyn KvRead,
+    matcher: &WithdrawalMatcher,
+    f: &FactRecord,
+    now: i64,
+) -> Result<Option<&'static str>> {
     if f.expired_at_us.is_some() {
         return Ok(Some("expired"));
     }
@@ -113,8 +119,9 @@ fn reason_of(read: &dyn KvRead, f: &FactRecord, now: i64) -> Result<Option<&'sta
         return Ok(Some("member_page"));
     }
     for visibility in ["private", "world"] {
-        if withdrawn_claim(
+        if withdrawn_claim_with_matcher(
             read,
+            matcher,
             &f.source_id,
             visibility,
             &f.fact,
@@ -201,6 +208,7 @@ impl Store {
         let after = a.after.unwrap_or(0);
         let limit = usize::try_from(a.limit.unwrap_or(0)).unwrap_or(0);
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let now = self.env.now_micros();
         let mut out = Vec::new();
         for f in self.open_facts_selection(&*read, a)? {
@@ -212,7 +220,7 @@ impl Store {
                 continue;
             }
             let cls = class_of(&f);
-            if !classes.contains(cls.as_str()) || reason_of(&*read, &f, now)?.is_some() {
+            if !classes.contains(cls.as_str()) || reason_of(&*read, &matcher, &f, now)?.is_some() {
                 continue;
             }
             out.push(json!({ "id": f.id, "row_num": f.row_num, "fact": f.fact, "source_markdown_slug": f.source_markdown_slug, "cls": cls }));
@@ -224,10 +232,11 @@ impl Store {
     /// by class then reason in byte order.
     pub fn count_open_fact_reasons(&self, a: &OpenFactsArgs) -> Result<Vec<Value>> {
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let now = self.env.now_micros();
         let mut counts: BTreeMap<(String, String), u64> = BTreeMap::new();
         for f in self.open_facts_selection(&*read, a)? {
-            let reason = reason_of(&*read, &f, now)?.unwrap_or("eligible");
+            let reason = reason_of(&*read, &matcher, &f, now)?.unwrap_or("eligible");
             *counts
                 .entry((class_of(&f), reason.to_string()))
                 .or_default() += 1;

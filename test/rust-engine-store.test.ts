@@ -67,6 +67,33 @@ afterEach(async () => {
 const page = { type: 'note', title: 'A', compiled_truth: 'Body.', timeline: '' } as const;
 
 describe('Rust engine on the store', () => {
+  withAddon('seeded en_US remember guards and insertFact agree without cross-fold expiry', async () => {
+    const { engine } = await open();
+    const store = engine.openStore('withdrawal-locale-test');
+    const seed = 'withdrawal-locale-test';
+    await store.configureSeedFingerprintContext(seed, 'en-us-v1');
+    await store.importRelation(seed, 'fact_withdrawals', [{
+      source_id: 'default', visibility: 'private', subject: 'memory/members/member-example',
+      fact_hash: 'aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec',
+      withdrawn_at: '2026-03-04 05:06:07+00',
+    }]);
+    const fact = 'Alpha\u0085Beta.';
+    const page = 'memory/members/member-example';
+    expect(await store.brain.isFactWithdrawn('default', 'private', fact, null, page)).toBe(true);
+    expect(await store.brain.readMemberPageWithdrawal({
+      sourceId: 'default', visibility: 'private', fact, page,
+      policy: { honorAliases: true, entityPrivacy: true },
+    })).toMatchObject({ subject: page, visibility: 'private' });
+    await store.importRelation(seed, 'fact_withdrawals', [{
+      source_id: 'default', visibility: 'private', subject: '*',
+      fact_hash: 'aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec',
+      withdrawn_at: '2026-03-04 05:06:07+00',
+    }]);
+    const saved = await engine.insertFact({ fact, visibility: 'private', source: 'chat' }, { source_id: 'default' });
+    expect(await store.brain.readWithdrawalAnchor({ factId: saved.id, sourceId: 'default' })).toEqual({ withdrawn: true });
+    expect(await store.brain.isFactWithdrawn('default', 'private', 'Alpha\u1680Beta.', null, null)).toBe(false);
+  });
+
   withAddon('opens a brain, serves a page and config, closes, and finds both after reopening', async () => {
     const first = await open();
     await first.engine.putPage('notes/a', page);
