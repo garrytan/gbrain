@@ -952,6 +952,7 @@ impl Store {
         while let Some(layer) = state.savepoints.pop() {
             state.merge_down(layer)?;
         }
+        self.prepare_seeded_format(&**state.base.as_ref().ok_or_else(closed)?)?;
         let base = state.base.take().ok_or_else(closed)?;
         state.root_locks.clear();
         state.counters.clear();
@@ -966,8 +967,8 @@ impl Store {
         // The pages the transaction wrote are visible now (or it failed and wrote none).
         state.in_flight = None;
         let version = committed?;
-        // A seed call inside the transaction wrote the seeded number in the transaction's own view, so its publication
-        // (`FORMAT`, the handle) found nothing committed then. The commit is durable here, so a failure to write `FORMAT`
+        // The format-28 rollback barrier was published before base.commit(). This post-commit publication
+        // aligns the sidecar and handle with committed records. The commit is durable here, so a failure to write `FORMAT`
         // does not fail it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`. A
         // panic there does not fail it either: the caller would roll back a commit that is already durable. The panic's
         // payload is dropped inside its own catch, since a payload's destructor may panic too; the payload that destructor

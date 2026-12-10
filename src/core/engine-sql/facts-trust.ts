@@ -74,6 +74,7 @@ export const FACT_POOL_COLUMNS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_
  * renders it (`poolPredicate`) for its arms that still run through executeRaw; the placeholders number the same way.
  */
 export function poolWhere(scope: FactPoolScope, filters: FactPoolFilters | undefined): SqlFragment {
+  if (Array.isArray(scope.sourceIds) && scope.sourceIds.length === 0) return sqlFragment`FALSE`;
   const sources = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
   const clauses: SqlFragment[] = [
     filters?.includeExpired

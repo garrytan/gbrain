@@ -12,6 +12,7 @@
  * committed `managed_sync_delete` receipt; once that receipt is compacted it is no longer recognized.
  */
 import type { BrainEngine } from '../engine.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export const SYNC_DELETE_TOMBSTONE_OP = 'sync-delete-tombstone';
 
@@ -45,6 +46,7 @@ export const syncDeleteOrigin = (alias: string): string => `(EXISTS (SELECT 1 FR
  */
 export async function readUnreviewedSyncTombstones(engine: Pick<BrainEngine, 'executeRaw'>, olderThanHours: number):
   Promise<Array<{ id: number; source_id: string; slug: string; expired: boolean }>> {
+  requireLegacyPart5Sql(engine, 'listUnreviewedSyncTombstones');
   const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; expired: boolean }>(
     `SELECT p.id, p.source_id, p.slug, p.deleted_at < now() - ($1 || ' hours')::interval AS expired FROM pages p
       WHERE p.deleted_at IS NOT NULL AND ${syncDeleteOrigin('p')}

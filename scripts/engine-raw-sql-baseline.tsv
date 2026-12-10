@@ -302,7 +302,7 @@ src/core/access/owner.ts	execute_raw	1
 src/core/access/policy-migrate.ts	execute_raw	4
 src/core/access/policy.ts	execute_raw	31
 src/core/access/read-log.ts	execute_raw	3	GST-2476 gap 1: the access read log writer (batched insert, two retention deletes) over access_read_log (v331); the access area is still raw SQL (caller.ts, members.ts) and converts with it
-src/core/access/requester-scope.ts	execute_raw	4
+src/core/access/requester-scope.ts	execute_raw	3
 src/core/access/room.ts	execute_raw	2
 src/core/access/serves.ts	execute_raw	2	brainServes' member read and unlabeledPeopleFolders; they move with the access area (brainShared's whoami shared read moved behind the typed hasNonOwnerAccessHolder)
 src/core/access/token-member-status.ts	sql_template	1
@@ -326,7 +326,7 @@ src/core/attendance-repair.ts	execute_raw	17
 src/core/backfill-base.ts	execute_raw	12
 src/core/backfill-effective-date.ts	execute_raw	6
 src/core/backfill-skips.ts	execute_raw	2
-src/core/backup/coverage.ts	execute_raw	2
+src/core/backup/coverage.ts	execute_raw	1
 src/core/backup/quarantine.ts	execute_raw	9
 src/core/backup/snapshot.ts	execute_raw	5
 src/core/behavior-change-notice.ts	execute_raw	1
@@ -771,7 +771,7 @@ src/core/people/synthesize.ts	execute_raw	4	#9906 people candidates: new tables 
 src/core/persistence/activation.ts	execute_raw	9
 src/core/persistence/admin-lock.ts	execute_raw	7
 src/core/persistence/administration.ts	execute_raw	8
-src/core/persistence/applied-watermark.ts	execute_raw	4
+src/core/persistence/applied-watermark.ts	execute_raw	3
 src/core/persistence/atom-maintenance.ts	execute_raw	32	GST-4061: the managed atom origin reads the newest world withdrawal of the page's claims for its run key, beside the origin's generation read; GST-4135 / #10886: reuseManagedAtomCompletion pins the page and verifies its newest managed completion, live atoms, generation items and optional pre-upgrade receipt before recording the reused completion under the new drain key and contentHash; #10922: managed_atom_delete locks sibling/rename replacement slugs and verifies live settled replacement atoms under locks (generationReplacementReady, liveGenerationReplacementReady)
 src/core/persistence/authority.ts	execute_raw	4
 src/core/persistence/blocking-effects.ts	execute_raw	2
@@ -878,7 +878,7 @@ src/core/persistence/memory-mutations.ts	execute_raw	6	GST-2897 B (#9670, opened
 src/core/persistence/memory-prepare.ts	execute_raw	4
 src/core/persistence/memory-proposals.ts	execute_raw	16
 src/core/persistence/mirror-read-only.ts	execute_raw	3
-src/core/persistence/moved-pages.ts	execute_raw	8	GST-3623: readMoveCandidates reads the live pages a ghost may have moved to (by file name, renamed path or blob path) in one query; the moved-pages area is still raw SQL and converts with it
+src/core/persistence/moved-pages.ts	execute_raw	7	GST-3623: readMoveCandidates reads the live pages a ghost may have moved to (by file name, renamed path or blob path) in one query; the moved-pages area is still raw SQL and converts with it
 src/core/persistence/noop-kernel.ts	execute_raw	2
 src/core/persistence/onboarding.ts	execute_raw	1
 src/core/persistence/origin-guard.ts	execute_raw	9
@@ -1136,7 +1136,6 @@ src/core/schema-pack/unify-types-handler.ts	execute_raw	1
 src/core/schema-verify.ts	execute_raw	2
 src/core/search-vector-backfill.ts	execute_raw	3
 src/core/search/alias-fanout.ts	execute_raw	1
-src/core/search/dedup.ts	execute_raw	1
 src/core/search/embedding-column.ts	execute_raw	1
 src/core/search/entity-anchor.ts	execute_raw	5
 src/core/search/entity-facts.ts	execute_raw	1
@@ -1164,7 +1163,7 @@ src/core/search/transcript-quote.ts	execute_raw	2
 src/core/search/two-pass.ts	execute_raw	5
 src/core/secret-store/restore.ts	execute_raw	3	secret restore reads the page revision and live knowledge_revision and flips secret_store.status; no typed engine method for the secret store exists yet
 src/core/secret-store/spool.ts	execute_raw	1	GST-2988 PR 2 spool: reads every allowed (restored) key_id and value_mac from secret_store to rebuild allowed.json; branched before the #9641 ratchet; no typed engine method for the secret store exists yet
-src/core/secret-store/store.ts	execute_raw	24	secret_store and secret_store_occurrence inserts and reads (dedupe by value_mac, entry, occurrences, list, key summary); GST-2988 PR 2 adds +5: drain inserts a spooled original by id (exists check, value_mac lookup, insert), the per-rule counts for secrets list, and the allowed value_macs one source restored; branched before the #9641 ratchet; no typed engine method for the secret store exists yet; GST-2988 PR 3 adds +3: backup export reads every entry and occurrence row in one statement (one snapshot) and restore inserts them in one transaction; GST-3074 adds +5: restore reads whether an entry it did not insert is the same one, so it adds that entry's missing occurrences; the purge cascade deletes a purged page's occurrences, locks the entries they pointed at, and deletes those nothing else references; doctor counts unreferenced originals; GST-3178 adds +2: restore reads which backed-up slugs name a page holding the marker, and takes back out an entry it wrote whose every place failed to land because its page was purged while the restore ran; all move behind typed engine methods with the rest after gbrain#9694
+src/core/secret-store/store.ts	execute_raw	23	secret_store and secret_store_occurrence inserts and reads (dedupe by value_mac, entry, occurrences, list, key summary); GST-2988 PR 2 adds +5: drain inserts a spooled original by id (exists check, value_mac lookup, insert), the per-rule counts for secrets list, and the allowed value_macs one source restored; branched before the #9641 ratchet; no typed engine method for the secret store exists yet; GST-2988 PR 3 adds +3: backup export reads every entry and occurrence row in one statement (one snapshot) and restore inserts them in one transaction; GST-3074 adds +5: restore reads whether an entry it did not insert is the same one, so it adds that entry's missing occurrences; the purge cascade deletes a purged page's occurrences, locks the entries they pointed at, and deletes those nothing else references; doctor counts unreferenced originals; GST-3178 adds +2: restore reads which backed-up slugs name a page holding the marker, and takes back out an entry it wrote whose every place failed to land because its page was purged while the restore ran; all move behind typed engine methods with the rest after gbrain#9694
 src/core/serve-sync-runner.ts	execute_raw	1
 src/core/session-lane.ts	execute_raw	3
 src/core/shared-skills/adopted-packs.ts	execute_raw	1
@@ -1256,7 +1255,7 @@ src/core/trust/marker-repair.ts	execute_raw	4
 src/core/trust/min-trust.ts	execute_raw	3
 src/core/trust/owner-actions.ts	execute_raw	7
 src/core/trust/page-handlers.ts	execute_raw	7
-src/core/trust/page-write.ts	execute_raw	9
+src/core/trust/page-write.ts	execute_raw	8
 src/core/trust/privacy-hold-reply.ts	execute_raw	1	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
 src/core/trust/propagation.ts	execute_raw	4
 src/core/trust/proposals.ts	execute_raw	4
@@ -1312,7 +1311,8 @@ src/shadow/pg-capture.ts	execute_raw	7	the Postgres capture reader on its own on
 src/shadow/read-pool.ts	execute_raw	1	before each shadow read transaction, one catalog statement asks the primary whether owner_only_marks exists (to_regclass), so the read can lock that table ACCESS SHARE before its snapshot; it runs on its own because inside the transaction it would fix the snapshot before the lock, and no typed engine member reads catalog presence; only the primary's catalog can answer
 src/shadow/replay-copy.ts	execute_raw	10	shadow replay: writes seed rows into a fresh PGLite replay copy (the Rust copy takes the same rows through importRelation); +1 the copy skips its triggers while it loads, so it sets the owner-only held flag through gbrain_owner_only_hold() the way a mark write does
 src/shadow/schema-bound.ts	execute_raw	1	queryOf: the one query function over a transaction that pins and checks the approved PostgreSQL schema (SET LOCAL search_path, then current_schemas) before a reseed's seed and writer-hook transactions read or write; the pin and the resolved list are the primary's own session state, which no typed engine member reads or sets
-src/shadow/seed-pieces.ts	execute_raw	9	the piece seed reads the primary's rows in short read-only transactions: each piece's set_config timeouts and backend pid, the digest session settings, pg_control_*() for restore detection, the pg_stat_activity poll that confirms a timed-out piece was released, the deadline fence over the piece's statements, and the byte-size column that keeps one oversized row from being read; only the primary's rows can seed the Rust store
+src/shadow/seed-pieces.ts	execute_raw	8	the piece seed reads the primary's rows in short read-only transactions: each piece's set_config timeouts and backend pid, the digest session settings, pg_control_*() for restore detection, the pg_stat_activity poll that confirms a timed-out piece was released, the deadline fence over the piece's statements, and the byte-size column that keeps one oversized row from being read; only the primary's rows can seed the Rust store
+src/shadow/seed-piece-limits.ts	execute_raw	1	the piece seed deadline fence moved from seed-pieces.ts: it adds the per-piece AbortSignal to every primary read without adding a read of its own; only the primary's rows can seed the Rust store
 src/shadow/seed-reads.ts	execute_raw	1	the seed's finish-line read (the highest key of each primary table) moved here from seed-pieces.ts with the reads-complete test in the same statement, so a membership revoked for that read stops the seed; only the primary's rows can seed the Rust store
 src/shadow/write-capture.ts	execute_raw	7	the write-comparison preimage copies the rows a sampled page or link write touches from the primary in one read-only snapshot, exactly as the seed reads them; only the primary's rows can seed the scratch Rust store; +1 the same snapshot counts the withdrawn and purged facts that overlay the copied pages' bodies (an overlay the scratch store does not have makes the sample uncomparable); +2 (061a42cf) two read-only reads on the primary, made only while the shadow write comparison is on and only for a sampled write (Postgres only; a PGLite brain samples none), so their cost is per sampled write while shadow runs: the id-to-page lookup in targetsOf (only for a write that names pages by id; source and slug by page id, before the write and inside the same 2 s preimage deadline, in a read-only transaction the database ends at that deadline) and readStateColumns (the three compared state columns links_extracted_at, links_attendance_blocked_revision and embedding_signature, in the text form the scratch store is read in: read back after the write returns, off the request path, and for a sampled putPage inside a transaction also once in that transaction's pre-commit pin, in a savepoint bounded by the same 2 s deadline, which the commit waits on); +1 readLinksAmong, the read-back's links among the written and copied pages in one statement bounded to MAX_PRE_LINKS + 1 rows (it replaces a getLinks call per page, which read each page's whole link list), made with readStateColumns after the write returns in one read-only transaction the database ends at the same 2 s deadline (Postgres only, only for a sampled write while shadow runs); +2 the preimage read's deadline wrapper (boundedBy): each preimage executeRaw is sent led by its own SET LOCAL statement_timeout set to what is left of the same 2 s deadline, in one pipeline, so no preimage statement outlives the deadline; it wraps the reads counted above and adds no read of its own (Postgres only, only for a sampled write while shadow runs)
 src/shadow/writer-hooks.ts	execute_raw	21	the maintainer-approved writer hooks on a Postgres primary while a Rust shadow runs: catalog reads of the brain's tables and triggers, CREATE/DROP TRIGGER, the hooks advisory lock and lock timeout inside each install, repair and removal transaction, the gap rows (a repair's, and the one a removal records), and the one-transaction replace of every hook with its server-version and effectiveness checks; trigger DDL has no typed engine method and Rust never holds these hooks

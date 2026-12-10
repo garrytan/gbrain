@@ -14,11 +14,13 @@
  * lock, makes this engine a client of that owner: its data members then run on the owner, and the members that need a
  * transaction refuse (owner-ipc/routes.ts). A client never opens the store.
  */
+import { bindRelationshipRefreshRoot } from './rust-engine/relationship-refresh.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine, TransactionOptions } from './engine.ts';
 import type { Capability, EngineCapabilities } from './engine-capabilities.ts';
 import type { EngineConfig } from './types.ts';
 import { capabilityMissing } from './rust-engine/errors.ts';
+import { requireUtcSession } from './rust-engine/session-zone.ts';
 import { opError } from './ops/contract.ts';
 import { transactionAborted } from './postgres-engine/transaction-abort.ts';
 import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
@@ -277,6 +279,7 @@ export class RustEngine implements BrainEngine {
    * `engine_closed` instead of resolving into an engine that was told to close.
    */
   async connect(config: EngineConfig): Promise<void> {
+    requireUtcSession(config);
     this._savedConfig = config;
     if (this._connected) return;
     await this._electOnce();
@@ -691,6 +694,7 @@ export class RustEngine implements BrainEngine {
     const { Pool, Brain } = this.addon as { Pool: new (threads: number) => { shutdown(waitMs: number): Promise<unknown> }; Brain: new (pool: unknown) => StoreBrain };
     this._txPool ??= new Pool(TRANSACTION_POOL_THREADS);
     const brain = new Brain(this._txPool);
+    bindRelationshipRefreshRoot(brain, rootBrain);
     const scope: RustTransactionScope = { root: this, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() };
     const release = (): void => {
       if (this._writer?.scope === scope) this._writer = null;

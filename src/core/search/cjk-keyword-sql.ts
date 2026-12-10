@@ -175,7 +175,13 @@ export function buildCJKCandidateSql(
   }
   params.push(stage.cap);
   const capIndex = params.length;
-  const { whereLikeClause } = likeClauses(terms, likeParamIndices, any, groups);
+  // #10613: inside candidate narrowing AND-groups, test longer (more selective / trigram-indexable)
+  // CJK terms first so short 1-2 character terms don't scan before selective terms short-circuit.
+  const orderedGroups = groups.map((group) => ({
+    terms: [...group.terms].sort((a, b) => b.length - a.length),
+    phrases: [...group.phrases].sort((a, b) => b.length - a.length),
+  }));
+  const { whereLikeClause } = likeClauses(terms, likeParamIndices, any, orderedGroups);
   return {
     // chunk-visibility-ok: ctx.visibilityClause is buildVisibilityClause(..., { chunkAlias: 'cc' }) (engine searchKeywordCJK)
     sql: `SELECT cc.id AS chunk_id

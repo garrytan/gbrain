@@ -414,7 +414,7 @@ impl Store {
             if let Some(row) = read_fact(&*read, id)?
                 && pool.admits(&*read, &row, &mut owner_only)?
             {
-                out.push(row.to_json(false, false));
+                out.push(row.to_json(None, false));
             }
         }
         Ok(out)

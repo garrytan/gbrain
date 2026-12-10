@@ -583,12 +583,26 @@ fn edge_names(key: &str, slugs: &[String]) -> bool {
 /// The retrieval rows of a hard-deleted page's slugs go with it (`scrubPurgedSlugs`, src/core/feedback/store.ts):
 /// of `source_id`, the event pages naming a slug, the event links whose target or an edge end is one, and the ratings
 /// and weights of a page key or an edge naming one.
+#[derive(Debug, Serialize)]
+pub struct PurgedSlugCounts {
+    pub retrieval_event_pages: u64,
+    pub retrieval_event_links: u64,
+    pub retrieval_feedback: u64,
+    pub retrieval_weights: u64,
+}
+
 pub(crate) fn scrub_purged_slugs(
     tx: &mut dyn crate::kv::KvWrite,
     source_id: &str,
     slugs: &[String],
-) -> Result<()> {
+) -> Result<PurgedSlugCounts> {
     let mut doomed: Vec<Vec<u8>> = Vec::new();
+    let mut counts = PurgedSlugCounts {
+        retrieval_event_pages: 0,
+        retrieval_event_links: 0,
+        retrieval_feedback: 0,
+        retrieval_weights: 0,
+    };
     for (sub, keep) in [
         (keys::TELEMETRY_RETRIEVAL_EVENT_PAGE, 3usize),
         (keys::TELEMETRY_RETRIEVAL_EVENT_LINK, 4),
@@ -632,6 +646,12 @@ pub(crate) fn scrub_purged_slugs(
             };
             if gone {
                 doomed.push(k.to_vec());
+                match sub {
+                    keys::TELEMETRY_RETRIEVAL_EVENT_PAGE => counts.retrieval_event_pages += 1,
+                    keys::TELEMETRY_RETRIEVAL_EVENT_LINK => counts.retrieval_event_links += 1,
+                    keys::TELEMETRY_FEEDBACK => counts.retrieval_feedback += 1,
+                    _ => counts.retrieval_weights += 1,
+                }
             }
             true
         })?;
@@ -639,7 +659,22 @@ pub(crate) fn scrub_purged_slugs(
     for k in doomed {
         tx.delete(&k)?;
     }
-    Ok(())
+    Ok(counts)
+}
+
+impl Store {
+    /// `scrubPurgedRetrievalRows(sourceId, slugs)`: deletes retrieval rows naming the slugs and returns receipt counts.
+    pub fn scrub_purged_retrieval_rows(
+        &self,
+        source_id: &str,
+        slugs: &[String],
+    ) -> Result<PurgedSlugCounts> {
+        no_nul("scrubPurgedRetrievalRows", &[("sourceId", source_id)])?;
+        for slug in slugs {
+            no_nul("scrubPurgedRetrievalRows", &[("slugs", slug)])?;
+        }
+        self.write(|tx| scrub_purged_slugs(tx, source_id, slugs))
+    }
 }
 
 /// The rows of a removed source (`removedSourceScrubCtes`, src/core/engine-sql/sources.ts): its event pages, event

@@ -17,9 +17,8 @@
 //! The fixture comes from PGLite (rust/scripts/fact-fingerprint-fixture.ts) and
 //! test/fact-fingerprint-corpus.test.ts recomputes it on PGLite in every test run.
 
-use super::fingerprint::{
-    fact_fingerprint, fact_fingerprint_v1, fact_normalize, pg_lower_char, pg_space,
-};
+use super::fingerprint::native::{fact_fingerprint, fact_fingerprint_v1, fact_normalize};
+use super::fingerprint::{pg_lower_char, pg_space};
 use crate::fingerprint_fixture::{fixture, lower_mismatches, space_mismatches};
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};

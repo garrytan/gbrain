@@ -958,9 +958,7 @@ impl Store {
     }
 
     /// `clearTieHeldGenerationRows(sourceId, kind, ownerPrefix)`: deletes the held rows of `kind`
-    /// in `source_id` held `tie` whose owner key starts with `owner_prefix`, with their items. The
-    /// prefix is compared as `left(owner_key, <UTF-16 length of the prefix>)`, as the caller sends
-    /// Postgres its JavaScript length.
+    /// in `source_id` held `tie` whose owner key starts with `owner_prefix`, with their items.
     pub fn clear_tie_held_generation_rows(
         &self,
         source_id: &str,
@@ -975,7 +973,6 @@ impl Store {
                 ("ownerPrefix", owner_prefix),
             ],
         )?;
-        let width = owner_prefix.encode_utf16().count();
         self.write(|tx| {
             let mut held = Vec::new();
             for (k, v) in
@@ -988,7 +985,7 @@ impl Store {
             for id in held {
                 let record = read_record(&*tx, id)?.ok_or_else(|| corrupt("pointer target"))?;
                 if record.held_reason.as_deref() == Some("tie")
-                    && record.owner_key.chars().take(width).collect::<String>() == owner_prefix
+                    && record.owner_key.starts_with(owner_prefix)
                 {
                     delete_row(tx, &record)?;
                 }
@@ -2320,6 +2317,25 @@ mod tests {
             vec![false, false, true, true]
         );
         assert!(kept(&proof));
+    }
+
+    #[test]
+    fn clearing_ties_accepts_a_non_bmp_owner_prefix() {
+        let store = store();
+        let matching = consolidation("default", "consolidation", "entity:𠮷:cluster:1");
+        let other = consolidation("default", "consolidation", "entity:𠮶:cluster:1");
+        store
+            .record_held_generation_row(&matching, &held("h1", "tie"))
+            .unwrap();
+        store
+            .record_held_generation_row(&other, &held("h2", "tie"))
+            .unwrap();
+        store
+            .clear_tie_held_generation_rows("default", "consolidation", "entity:𠮷:cluster:")
+            .unwrap();
+        let read = store.read().unwrap();
+        assert!(pointed_record(&*read, &matching, "held").unwrap().is_none());
+        assert!(pointed_record(&*read, &other, "held").unwrap().is_some());
     }
 
     /// The table probe prints the preserved jsonb text, so `1.50` and `8675309.00` stay as Postgres's `column::text` keeps

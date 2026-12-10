@@ -154,7 +154,7 @@ The brain page stays the source of truth; the PDF is a clean, stripped rendering
 
 1. Validate `SLUG` strictly (`^[a-z0-9][a-z0-9/_-]*$`, no `..`, no leading `/`) and read the **authoritative** page directly from GBrain (`gbrain get "$SLUG"`) so stale local checkouts never render older or unredacted revisions.
 2. Strip structured private sections **first** via `gbrain publish --markdown` (never hand-strip). Note that `gbrain publish --markdown` removes structured blocks (frontmatter, Timeline, facts/takes, comments, private links) but does not inspect arbitrary body prose — have the user confirm body prose is safe for the target recipient before sharing externally. Let `make-pdf` extract the running header title from the rendered HTML `<h1>` (avoiding naive Markdown `#` regexes that misfire on code comments or raw links); only pass `--title` / `--author` when explicitly supplied by the user (rejecting values starting with `-`).
-3. Strip only unmapped pictographic/emoji presentation blocks (preserving CJK Unified Ideographs, CJK Extension B, and mathematical alphanumerics), then assert non-empty text **after** sanitization.
+3. Map checklist indicators (`☐`/`☑`/`☒` -> `[ ]`/`[x]`) before stripping unmapped pictographic/emoji presentation blocks (preserving CJK Unified Ideographs, CJK Extension B, and mathematical alphanumerics), then assert non-empty text **after** sanitization.
 4. Keep Chromium sandboxing enabled on desktops; pass `CONTAINER=1` **only** when running as root or inside a container.
 5. Delete raw/intermediate temporary files via an `EXIT` trap while keeping the rendered PDF in `$OUT`.
 
@@ -190,10 +190,12 @@ awk 'NR==1 && /^\[outside guest /{next} {print}' "$WORK/get.md" > "$WORK/page.md
 # 2. Strip private sections via gbrain publish --markdown (before extracting any title)
 gbrain publish "$WORK/page.md" --markdown --out "$WORK/clean.md" || exit 1
 
-# 3. Strip unmapped emoji blocks (preserving CJK + math symbols) and assert non-empty output
+# 3. Map checklist indicators to ASCII before stripping unmapped emoji blocks (preserving CJK + math symbols)
 python3 - "$WORK/clean.md" "$WORK/sanitized.md" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
+for glyph, repl in (("\u2610", "[ ]"), ("\u2611", "[x]"), ("\u2612", "[x]")):
+    text = text.replace(glyph + "\uFE0F", repl).replace(glyph, repl)
 clean = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2700-\u27BF\uFE0F]", "", text)
 open(sys.argv[2], "w", encoding="utf-8").write(clean)
 PY

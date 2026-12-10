@@ -54,23 +54,29 @@ The `fact_withdrawals` ledger (src/core/facts/withdrawal-schema.ts). One record 
 
 `t 0x01 source \0 visibility \0 subject \0 fact_hash` -> `{"withdrawn_at_us": <i64>}`
 
-`fact_hash` is `gbrain_fact_fingerprint(claim)` (`trust::fingerprint::fact_fingerprint`). Rows written before v174
-hold `gbrain_fact_fingerprint_v1(claim)`, and every read matches both. Postgres rows written before v341 can hold
-`gbrain_fact_fingerprint_v2(claim)` (whitespace by the database locale); the SQL reads match that hash too. The store
-never wrote one: it folds the explicit `is_pg_space` list, which `gbrain_fact_fingerprint` folds on every engine.
-A Postgres primary on glibc `en_US.utf8` hashes a claim holding U+0085, U+1680 or one of a few letters its `lower()` maps
-(for example U+24B6) by the locale, and a shadow seed copies those ledger hashes as they are. `trust::fingerprint::withdrawal_fingerprints`
-lists every hash that names a claim: the current and v1 fingerprints and those `en_US.utf8` hashes (of both forms), once each. The
-write-time guard (`withdrawals_of`), `withdrawn_claim` (repair, label repair, open facts), the doctor embedding check and
-`listUnwithdrawnFacts` match a ledger row on any of them. The other reads here and in facts.md (`hasCoveringFactWithdrawal`,
-`isFactWithdrawn`, `readWithdrawalAnchor` and the remember reads) still match the current and v1 hashes only. Deleting a source removes its rows (the table's
-`ON DELETE CASCADE`, through `cascade::remove_source_rows`). A slug rename (`updateSlug`) moves them in its own
-transaction (`move_subject_in`, the same move `moveFactWithdrawalSubject` makes).
+`fact_hash` records the source's current or v1 fingerprint. At this schema, current normalizes punctuation
+and sentence dots before hashing; v1 lowercases and collapses whitespace. These are the two supported
+fingerprint definitions.
+
+`trust::fingerprint::WithdrawalMatcher` selects one validated fingerprint context from seed metadata.
+Unseeded native stores use the native fold. Verified `en_US.utf8` seeds use that primary's fold for
+both lookups and new local withdrawals. The matcher never unions hashes from different folds. Every
+withdrawal guard, remember refusal, discovery read, backing check and retired-fact read uses the matcher.
+When claim text is nonempty, lookup uses only its validated current/v1 hashes and ignores the supplied hash.
+When claim text is empty, lookup uses only the supplied hash. That hash does not prove two backing texts name the same claim.
+Privacy backing requires the same normalized claim under the validated fold, with punctuation variants preserved.
+
+Availability loss: a seeded store with missing, unknown or incompatible text rules refuses use until a
+verified non-destructive reseed. No logical record changes. A writable open after an unclean close can rewrite redb housekeeping pages before refusal; unchanged bytes are not guaranteed. Older addons refuse seeded stores
+that require the new metadata. Native store format behavior does not change.
+
+Deleting a source removes its withdrawals through `cascade::remove_source_rows`. A slug rename moves
+withdrawal subjects in its own transaction through `move_subject_in`.
 
 | Member | Store method | PGLite statement |
 | --- | --- | --- |
-| `hasCoveringFactWithdrawal` | `has_covering_fact_withdrawal`: four point reads (`*` and the subject, the hash and the v1 hash of the claim) | `SELECT 1 … fact_hash IN ($3, v2($5), v1($5)) AND (subject='*' OR subject=$4)` |
-| `isFactWithdrawn` | `is_fact_withdrawn`: point reads for each visibility (the given one, or both when null), the hash and the v1 hash of the claim, and subject `*`, the entity and the member page; then the purge tombstones (hash only; `*` and the entity). A null entity or member page matches nothing | `SELECT 1 FROM fact_withdrawals … UNION ALL SELECT 1 FROM fact_purges … LIMIT 1` |
+| `hasCoveringFactWithdrawal` | `has_covering_fact_withdrawal`: point reads under `*` and the subject for the validated matcher's current/v1 hashes when claim text is nonempty; only the supplied hash when text is empty | `SELECT 1 … fact_hash IN ($3, gbrain_fact_fingerprint($5), gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4)` |
+| `isFactWithdrawn` | `is_fact_withdrawn`: point reads for each visibility (the given one, or both when null), the validated matcher's hashes of the claim, and subject `*`, the entity and the member page; then the purge tombstones (hash only; `*` and the entity). A null entity or member page matches nothing | `SELECT 1 FROM fact_withdrawals … UNION ALL SELECT 1 FROM fact_purges … LIMIT 1` |
 | `isFactPurged` | `is_fact_purged` (facts/purge_ledger.rs): point reads for subject `*` and the entity; a visibility outside the CHECK matches nothing | `SELECT 1 FROM fact_purges … AND (subject='*' OR subject=$4) LIMIT 1` |
 | `insertFactWithdrawal` | `insert_fact_withdrawal`: false when the key exists, which keeps its time | `INSERT … COALESCE($5::timestamptz, now()) ON CONFLICT DO NOTHING RETURNING` |
 | `listFactWithdrawalDates` | `list_fact_withdrawal_dates`: per claim, point reads (subject given) or a scan of source and visibility (subject null); the minimum time per row number, sorted by row number | `min(withdrawn_at) … GROUP BY row_num` (no order) |
@@ -80,7 +86,7 @@ transaction (`move_subject_in`, the same move `moveFactWithdrawalSubject` makes)
 | `readFactCacheWatermark` | `read_fact_cache_watermark`: a scan of the source's withdrawals for the count and the newest time (ISO, microseconds); the access digest is `md5` of every folder rule (`source_id/rule_id/prefix/readers/revision`, by source and rule id in byte order) and `md5` of every pending or invalid prefix (`source_id/prefix/reason/revision`, by source, prefix and reason), joined by `:` | `SELECT count(*)::int, to_char(max(withdrawn_at) AT TIME ZONE 'UTC', …), md5(… access_rules) \|\| ':' \|\| md5(… access_pending_coverage) FROM fact_withdrawals WHERE source_id = $1` |
 | `readTrustGeneration` | `read_trust_generation`: the store's commit sequence as decimal text; it moves on every commit, a superset of the trigger events that bump the SQL generation, so a cache keyed on it rebuilds after any write | `SELECT generation::text AS generation FROM trust_policy_state WHERE id = 1`, bumped by deferred WHEN-guarded triggers (eligibility/generation-schema.ts) |
 | `readSourcePurgeFlags` | `read_source_purge_flags`: `facts` from the fact purge ledger (any tombstone of the source, [facts.md](facts.md) "The fact purge ledger"); `takes` from the take purge ledger (any tombstone of the source, [facts.md](facts.md) "The take purge ledger"), read in the same snapshot | `EXISTS (… fact_purges …), EXISTS (… take_purges …)` |
-| `listPurgedTakeRows` | `list_purged_take_rows` (facts/take_purges.rs): per take row, the claim's fingerprint, then point reads for subject `*` and the subject, or one scan of the source's take tombstones when the subject is null; each matched row number once, ascending. The TS member refuses a row number outside 32 bits, which the SQL's `row_num integer` column refuses | `SELECT DISTINCT i.row_num FROM jsonb_to_recordset($2…) JOIN take_purges p …` (no set order) |
+| `listPurgedTakeRows` | `list_purged_take_rows` (facts/take_purges.rs): per take row, the claim's current hash under the validated fingerprint context, then point reads for subject `*` and the subject, or one scan of the source's take tombstones when the subject is null; each matched row number once, ascending. The TS member refuses a row number outside 32 bits, which the SQL's `row_num integer` column refuses | `SELECT DISTINCT i.row_num FROM jsonb_to_recordset($2…) JOIN take_purges p …` (no set order) |
 
 ### The forget commit (`trust::withdrawal_commit`)
 
@@ -96,7 +102,7 @@ The statements a `forget` commits around the ledger writes (`recordFactWithdrawa
 | `bumpWithdrawnPageRevisions` | `bump_withdrawn_page_revisions`: a new knowledge revision for each inline page, its projection revision and embedding signature cleared | `UPDATE pages SET knowledge_revision = gen_random_uuid() … RETURNING` |
 | `readPageRevisions` | `read_page_revisions`: point reads by id, by id | `SELECT id, slug, knowledge_revision … id = ANY($1)` |
 | `appendFactForgetReason` | `append_fact_forget_reason`: the `concat_ws(' \| ', NULLIF(context, ''), note)` rule through `write_fact` | `UPDATE facts SET context = concat_ws(…)` |
-| `readFactWithdrawnRow` | `read_fact_withdrawn_row`: point reads for subject `*`, the entity and the owned page and both fingerprints; the most specific subject first, then the newest; under the floor only a withdrawal some row of which the caller sees, or that no row backs | `SELECT subject, visibility, withdrawn_at … GROUP BY … ORDER BY` |
+| `readFactWithdrawnRow` | `read_fact_withdrawn_row`: point reads for subject `*`, the entity and the owned page and the validated matcher's current/v1 hashes; the most specific subject first, then the newest; under the floor only a withdrawal some row of which the caller sees, or that no row backs | `SELECT subject, visibility, withdrawn_at … GROUP BY … ORDER BY` |
 | `readFactWithdrawnBacking` | `read_fact_withdrawn_backing`: whether the caller sees one (`visible`) and fails to see one (`hidden`) of the expired rows the withdrawal reached; requires the floor | `SELECT bool_or(…) AS visible, bool_or(NOT …) AS hidden …` |
 
 ### The forget commit (`trust::withdrawal_commit`)
@@ -113,7 +119,7 @@ The statements a `forget` commits around the ledger writes (`recordFactWithdrawa
 | `bumpWithdrawnPageRevisions` | `bump_withdrawn_page_revisions`: a new knowledge revision for each inline page, its projection revision and embedding signature cleared | `UPDATE pages SET knowledge_revision = gen_random_uuid() … RETURNING` |
 | `readPageRevisions` | `read_page_revisions`: point reads by id, by id | `SELECT id, slug, knowledge_revision … id = ANY($1)` |
 | `appendFactForgetReason` | `append_fact_forget_reason`: the `concat_ws(' \| ', NULLIF(context, ''), note)` rule through `write_fact` | `UPDATE facts SET context = concat_ws(…)` |
-| `readFactWithdrawnRow` | `read_fact_withdrawn_row`: point reads for subject `*`, the entity and the owned page and both fingerprints; the most specific subject first, then the newest; under the floor only a withdrawal some row of which the caller sees, or that no row backs | `SELECT subject, visibility, withdrawn_at … GROUP BY … ORDER BY` |
+| `readFactWithdrawnRow` | `read_fact_withdrawn_row`: point reads for subject `*`, the entity and the owned page and the validated matcher's current/v1 hashes; the most specific subject first, then the newest; under the floor only a withdrawal some row of which the caller sees, or that no row backs | `SELECT subject, visibility, withdrawn_at … GROUP BY … ORDER BY` |
 | `readFactWithdrawnBacking` | `read_fact_withdrawn_backing`: whether the caller sees one (`visible`) and fails to see one (`hidden`) of the expired rows the withdrawal reached; requires the floor | `SELECT bool_or(…) AS visible, bool_or(NOT …) AS hidden …` |
 
 ## Trust proposals (`trust::proposals`)
@@ -156,7 +162,7 @@ Not built (they still run through `executeRaw`, which the Rust engine refuses): 
 the ambiguous-fence check, the export snapshot), the reads that join `facts` (the effect-target
 request, the single-fact prepare, the repair and review lanes) and the meta-hook watermark. The `facts` guard
 `gbrain_preserve_fact_withdrawal` is built (`facts/withdrawal_guard.rs`): every fact write (`write_fact`) saves a row
-that is not expired and matches a withdrawal of its claim (under any of its `withdrawal_fingerprints`) as expired at the earliest such withdrawal, with
+that is not expired and matches a withdrawal of its claim under the validated matcher's current or v1 hash as expired at the earliest such withdrawal, with
 `valid_until` no later than it (`facts::purge::earliest_withdrawal`; a member-page row matches only its page's
 withdrawals, an unbacked name key any subject but an owned memory page). Every update member that sets a watched
 column on a row it can leave active runs it too (facts.md, "Captured-facts and rehome repair").
@@ -169,8 +175,9 @@ Rust guesses and gaps (1x parity):
   refuses with `invalid_argument`, where Postgres casts many spellings to `timestamptz`.
 - A NUL byte in any text argument refuses with `invalid_argument`, as Postgres refuses one in `text`.
 - A negative `limit` refuses with `invalid_argument`; Postgres raises `LIMIT must not be negative`.
-- The fingerprint is a copy of the facts family's (facts.rs on the facts-sites line). `pg_lower_char` follows the code
-  points probed on PGLite (`LOWER_KEEP`); a Postgres built with a different Unicode table can differ.
+- The shared `WithdrawalMatcher` supplies the facts family's current and v1 hashes from the persisted seed context.
+  Its native fold's `pg_lower_char` follows the code points probed on PGLite (`LOWER_KEEP`); a Postgres built with a
+  different Unicode table can differ.
 
 `listPendingContradictions` (the `trust review` read of a pending `decide_proposals` pair of two active facts) is the
 decide-proposals family's `list_pending_contradictions` (eval-capture, `eval_capture/decide_proposals.rs`): the pending
@@ -493,7 +500,7 @@ The statements read an event by id and events by lifetime alone; the store reads
   source whose page is in the source, and links with a context whose origin page's source, else from page's, is the
   source.
 - `listPageBeliefLifetimes`, `listPagePurgeLiveClaims`, `listPageVersionFenceBodies`, `listLifetimeClaimEvents`: the page
-  purge's lifetimes and claim inventory. The live claims carry the store's `gbrain_fact_fingerprint`.
+  purge's lifetimes and claim inventory. The live claims carry the current hash from the store's validated fingerprint context.
 - `listPurgeCarrierVersions`: the versions among the ids whose page is in the source, with whether the page passes the
   no-caller page policy (`privatePagesFilterFragment('p')`, sent as its flags).
 - `listKnownBeliefSubjectKeys`: the keys with an event of any kind in the source, in key order.

@@ -18,8 +18,9 @@ import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, re
 import { dirname, join } from 'node:path';
 import { flushDirectory } from '../core/fs-durable.ts';
 import type { ManagedStorageRecord } from './managed-gate.ts';
+import type { SeedFingerprintContext } from './seed-fingerprint-context.ts';
 
-export const SEED_PROGRESS_VERSION = 1;
+export const SEED_PROGRESS_VERSION = 2;
 export const SEED_PROGRESS_FILE = 'seed-progress.json';
 /** The largest progress file the decoder reads. */
 export const SEED_PROGRESS_MAX_BYTES = 1024 * 1024;
@@ -117,6 +118,8 @@ export interface SeedProgress {
   seed_id: string;
   started_at: string;
   primary_engine: string;
+  /** Validated source fingerprint semantics; version 1 progress cannot resume safely. */
+  fingerprint_context: SeedFingerprintContext;
   storage?: ManagedStorageRecord;
   binding: SeedProgressBinding;
   relations: Record<string, SeedProgressRelation>;
@@ -177,6 +180,7 @@ export function progressShapeError(p: unknown, arity: ReadonlyMap<string, number
   const o = p as Partial<SeedProgress>;
   if (o.version !== SEED_PROGRESS_VERSION) return 'unknown version';
   if (!isText(o.seed_id) || !o.seed_id || !isText(o.started_at) || !isText(o.primary_engine)) return 'missing identity';
+  if (o.fingerprint_context !== 'native-v1' && o.fingerprint_context !== 'en-us-v1') return 'missing fingerprint context';
   const b = o.binding;
   if (!b || !b.store || !isText(b.store.dev) || !isText(b.store.ino) || !b.primary || !isText(b.primary.brain) || !isText(b.compat)) return 'missing binding';
   if (typeof o.relations !== 'object' || o.relations === null) return 'missing relations';

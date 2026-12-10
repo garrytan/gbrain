@@ -22,8 +22,9 @@ import { readManagedMode } from './persistence/managed-mode.ts';
 import { previewHash } from './persistence/preview-approval.ts';
 import { canonicalOriginPage, pickCanonicalOrigin } from './persistence/origin-guard.ts';
 import { resolveSlugForPath, type DowngradedRename, type RenameDowngradeReason } from './sync.ts';
+export { IDENTITY_DOWNGRADE_OP, identityDowngradeOpen, identityDowngradePurgeHold } from './engine-sql/identity-downgrade-purge-hold.ts';
+import { IDENTITY_DOWNGRADE_OP, identityDowngradeOpen } from './engine-sql/identity-downgrade-purge-hold.ts';
 
-export const IDENTITY_DOWNGRADE_OP = 'sync-identity-downgrade';
 
 export interface IdentityDowngrade extends DowngradedRename {
   source_id: string;
@@ -52,16 +53,6 @@ export async function identityRestoreAvailable(engine: RestoreProbeEngine, sourc
   if (!source?.local_path || isConnectorSourceKind(source.kind)) return true;
   if (await getWorktreeBinding(engine as never, sourceId, null)) return true;
   return engine.kind === 'pglite' && !(await readDatabaseOnlyActivatedSources(engine)).includes(sourceId);
-}
-
-/** SQL: the downgrade record `dg` is open for the page aliased `alias` (no disposition, old page still soft-deleted by that sync). */
-export const identityDowngradeOpen = (alias: string): string =>
-  `dg.completed_keys->0->>'disposition' IS NULL AND ${alias}.deleted_at = (dg.completed_keys->0->>'old_deleted_at')::timestamptz`;
-
-/** SQL predicate for a purge scan over `pages` aliased `alias`: the page has no open downgrade record. */
-export function identityDowngradePurgeHold(alias: string): string {
-  return `NOT EXISTS (SELECT 1 FROM op_checkpoints dg WHERE dg.op = '${IDENTITY_DOWNGRADE_OP}' AND dg.fingerprint = ${alias}.id::text
-    AND ${identityDowngradeOpen(alias)})`;
 }
 
 const REASON_TEXT: Record<RenameDowngradeReason, string> = {

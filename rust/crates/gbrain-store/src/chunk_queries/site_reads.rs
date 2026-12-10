@@ -31,7 +31,7 @@ use crate::chunks::{
     ChunkRecord, clear_chunks, delete_chunks_matching, in_live_body, read_chunks, read_segment_view,
 };
 use crate::error::Result;
-use crate::facts::{PrivacyPolicy, like, page_hidden, pg_lower_char};
+use crate::facts::{PrivacyPolicy, like, page_hidden};
 use crate::generations::needs_rederive::page_marked;
 use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
@@ -559,6 +559,7 @@ impl Store {
     /// `listWithdrawalChunks(sourceId, keys, { after, limit, subjects })`.
     pub fn list_withdrawal_chunks(&self, input: &WithdrawalChunksInput) -> Result<Vec<Value>> {
         let read = self.read()?;
+        let matcher = crate::trust::fingerprint::WithdrawalMatcher::load(&*read)?;
         let mut hits: Vec<(u64, Value)> = Vec::new();
         for page in all_pages(&*read)? {
             if page.source_id != input.source_id
@@ -581,7 +582,7 @@ impl Store {
                 if i128::from(chunk.id) <= i128::from(input.after) {
                     continue;
                 }
-                let lowered: String = chunk.chunk_text.chars().map(pg_lower_char).collect();
+                let lowered = matcher.lower(&chunk.chunk_text);
                 let mut matched = false;
                 for key in &keys {
                     let mut all = true;

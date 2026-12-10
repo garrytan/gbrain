@@ -486,6 +486,15 @@ fn parse_generation(text: &str) -> Result<i64> {
 }
 
 impl Store {
+    /// `scrubPurgedGazetteerEntries(sourceId, slugs)`: deletes saved mention names targeting purged slugs and returns the count.
+    pub fn scrub_purged_gazetteer_entries(&self, source_id: &str, slugs: &[String]) -> Result<u64> {
+        refuse_nul("scrubPurgedGazetteerEntries", &[source_id])?;
+        for slug in slugs {
+            refuse_nul("scrubPurgedGazetteerEntries", &[slug])?;
+        }
+        self.write(|tx| scrub_purged_entries(tx, source_id, slugs))
+    }
+
     /// `listMentionSourceIds()`: every source id, in byte order.
     pub fn list_mention_source_ids(&self) -> Result<Vec<Value>> {
         let read = self.read()?;
@@ -1173,4 +1182,60 @@ fn uuid_text(text: &str) -> Option<String> {
         &h[16..20],
         &h[20..32]
     ))
+}
+
+#[cfg(test)]
+mod purge_tests {
+    use super::*;
+
+    #[test]
+    fn scrub_purged_gazetteer_entries_only_removes_matching_source_and_slug() {
+        let store = crate::test_support::store();
+        store
+            .upsert_source(&crate::sources::SourceInput {
+                id: "other".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let default_rows = vec![
+            EntryKeyRow {
+                source_id: "default".into(),
+                name_norm: "doomed".into(),
+                target_slug: "notes/doomed".into(),
+                case_sensitive: false,
+            },
+            EntryKeyRow {
+                source_id: "default".into(),
+                name_norm: "keeper".into(),
+                target_slug: "notes/keeper".into(),
+                case_sensitive: false,
+            },
+        ];
+        let other_row = EntryKeyRow {
+            source_id: "other".into(),
+            name_norm: "doomed".into(),
+            target_slug: "notes/doomed".into(),
+            case_sensitive: false,
+        };
+        store
+            .apply_gazetteer_entry_changes("default", &[], &default_rows)
+            .unwrap();
+        store
+            .apply_gazetteer_entry_changes("other", &[], std::slice::from_ref(&other_row))
+            .unwrap();
+        assert_eq!(
+            store
+                .scrub_purged_gazetteer_entries("default", &["notes/doomed".into()])
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store.list_gazetteer_entry_keys("default").unwrap(),
+            vec![default_rows[1].clone()]
+        );
+        assert_eq!(
+            store.list_gazetteer_entry_keys("other").unwrap(),
+            vec![other_row]
+        );
+    }
 }

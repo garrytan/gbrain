@@ -36,7 +36,7 @@ use crate::error::{Result, StoreError};
 use crate::links::no_nul;
 use crate::pages::{read_page, versions_of};
 use crate::sources::read_source;
-use crate::trust::fingerprint::fact_fingerprint;
+use crate::trust::fingerprint::WithdrawalMatcher;
 
 /// `OVERSIZED_SCAN_CAP` (src/core/facts/embedding-identity.ts).
 const OVERSIZED_SCAN_CAP: usize = 10_000;
@@ -224,9 +224,10 @@ impl Store {
                 "{OP}: LIMIT must not be negative"
             )));
         }
-        let print = fact_fingerprint(&a.fact);
         let now = self.env.now_micros();
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
+        let print = matcher.current(&a.fact);
         let mut rows: Vec<_> = source_rows(&*read, &a.source_id)?
             .into_iter()
             .filter(|r| {
@@ -242,7 +243,7 @@ impl Store {
                     })
                     && !r.on_owned_memory_page()
             })
-            .filter(|r| fact_fingerprint(&r.fact) == print)
+            .filter(|r| matcher.current(&r.fact) == print)
             .collect();
         rows.sort_by_key(|x| std::cmp::Reverse((x.created_at_us, x.id)));
         rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
@@ -260,7 +261,8 @@ impl Store {
         for text in texts {
             no_nul("computeFactFingerprints", &[("texts", text.as_str())])?;
         }
-        Ok(texts.iter().map(|t| fact_fingerprint(t)).collect())
+        let matcher = WithdrawalMatcher::load(&*self.read()?)?;
+        Ok(texts.iter().map(|t| matcher.current(t)).collect())
     }
 
     /// `listOversizedStaleFacts({ sourceId?, model, dims, maxTokens })`: `{ id, source_id, slug, fact }` (`id` as
