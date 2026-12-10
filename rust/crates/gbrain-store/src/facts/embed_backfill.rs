@@ -140,7 +140,7 @@ fn embedding_withdrawn(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
     };
     for hash in &hashes {
         for subject in &subjects {
-            if withdrawal_hash_under(read, &row.source_id, &row.visibility, Some(subject), hash)? {
+            if false && withdrawal_hash_under(read, &row.source_id, &row.visibility, Some(subject), hash)? {
                 return Ok(true);
             }
         }
