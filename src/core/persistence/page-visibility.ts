@@ -1,7 +1,9 @@
 import { OperationError, opError } from '../ops/contract.ts';
 import { admitsTrust, isTrustTier, type TrustTier } from '../trust/tier.ts';
+import { remotePrivacyRelaxed, requestRemotePolicy, type FolderCoverage } from '../search/private-visibility.ts';
 import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
+import { audienceMemberIds } from '../access/members.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { folderAccessForAll, memberIdentityFor, resolveAudienceIdentities } from '../access/caller.ts';
@@ -124,6 +126,36 @@ export async function writerReadPolicy(engine: FenceEngine, authority: WriteAuth
   const labelledOnly = restricted && await anyLabelledOnlyMember(engine) && await writerLabelledOnly(engine, authority, identities);
   const privateReadableSources = await credentialPrivateSources(engine, authority.principal);
   return { identities, satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage, owner, labelledOnly, privateReadableSources };
+}
+
+/**
+ * MUST 5 (carbon r2): the read policy the writer's own get_page applies, as a page-alias predicate, recomputed
+ * ALS-free for a stored authority. It is the ONE shared helper for every stored-writer read judgment (the citation
+ * guard, the digest guard, the receipt-diff redaction): the flags remoteCallerAccess gives a read — the owner's
+ * privacy relaxation (hidePrivate false for the owner), the owner's lineage and access.owner_reads_restricted
+ * opt-in, an audience's member pages, the credential's private-pages grant — recomputed from the engine and the
+ * authority, never from the ambient caller record, so a background publication judges by its writer's reads. No
+ * resolveExcludePrivatePages call: it reads the ambient caller record, which a worker context does not hold.
+ */
+export async function writerReadPolicyForReads(engine: BrainEngine, authority: WriteAuthority): Promise<(pageAlias: string) => string> {
+  const [relaxed, remotePolicy] = await Promise.all([remotePrivacyRelaxed(engine), requestRemotePolicy(engine)]);
+  const identities = await writerIdentities(engine, authority);
+  const flat = identities.flat();
+  const owner = await storedOwnerSpeaksForItself(engine, authority);
+  const lineage = flat.some(p => p.startsWith('member:')) && (owner || remotePolicy.membersReadLineage === true);
+  const ownerReadsRestricted = owner && lineage && remotePolicy.ownerReadsRestricted === true;
+  const audienceKindMembers = owner && lineage ? await audienceMemberIds(engine) : [];
+  const folder = remotePolicy.restricted ? await folderAccessForAll(engine, identities) : { satisfiedRuleIds: [] as string[], folderCoverage: [] as FolderCoverage[] };
+  const labelledOnly = !owner && remotePolicy.restricted && await anyLabelledOnlyMember(engine) && await labelledOnlyFor(engine, identities);
+  const privateReadableSources = await credentialPrivateSources(engine, authority.principal);
+  const base = currentCallerAccess();
+  const access = {
+    ...base, identity: flat, audience: null, audienceIdentities: [], actor: null,
+    satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage,
+    privateReadableSources, hidePrivate: !relaxed && !owner, owner, lineage, ownerReadsRestricted,
+    audienceKindMembers, labelledOnly, restricted: remotePolicy.restricted, remotePolicy,
+  };
+  return (pageAlias: string) => withCallerAccess(access, () => privatePagesFilterForCaller(pageAlias));
 }
 
 /** The private-pages sources the stored credential's own grant opens (GBRA-156), re-resolved live from its row, so a

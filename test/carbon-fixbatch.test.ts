@@ -189,8 +189,13 @@ for (const kind of testBackends()) {
       await fixture(kind, async () => {
         const member = await memberAuth('fix-member');
         const canaries = [
-          ['dashless', ' '.repeat(4081) + `**2024-01-01** | ${CITED} — TOP_SECRET_DASHLESS_CANARY `],
-          ['dashed', ' '.repeat(4090) + `- **2024-01-01** | ${CITED} — TOP_SECRET_DASHED_CANARY `],
+          ['hyphen-year', ' '.repeat(4089) + `**2024-01-01** | ${CITED} — CANARY_HYPHEN_YEAR `],
+          ['hyphen-month', ' '.repeat(4086) + `**2024-01-01** | ${CITED} — CANARY_HYPHEN_MONTH `],
+          ['dashed-hyphen', ' '.repeat(4087) + `- **2024-01-01** | ${CITED} — CANARY_DASHED_HYPHEN `],
+          ['open-stars', ' '.repeat(4094) + `**2024-01-01** | ${CITED} — CANARY_OPEN_STARS `],
+          ['dash-stars', ' '.repeat(4092) + `- **2024-01-01** | ${CITED} — CANARY_DASH_STARS `],
+          ['spaces-only', ' '.repeat(4096) + `- **2024-01-01** | ${CITED} — CANARY_4096_SPACES `],
+          ['cn-stars', ' '.repeat(4094) + `**2024年1月2日** | ${CITED} — CANARY_CN_STARS `],
         ] as const;
         for (const [name, line] of canaries) {
           const slug = `notes/cut-${name}`;
@@ -216,15 +221,31 @@ for (const kind of testBackends()) {
         await engine.putPage('notes/cited-private', { type: 'note', title: 'Mixed', compiled_truth: 'MIXED private.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default' });
         const revisionCited = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
         await engine.putPage(CITED, { type: 'note', title: 'Hidden', compiled_truth: 'Private synthetic content.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default', expectedRevision: revisionCited });
+        // All nine link shapes the carbon r2 reviewer listed, each with its own canary.
+        const shapes = [
+          ['[[notes/cited-private.md]]', 'WIKILINK_MD_TAIL_CANARY'],
+          ['[[notes/cited-private.md|Hidden]]', 'WIKILINK_MD_PIPE_CANARY'],
+          ['[[default:notes/cited-private]]', 'WIKILINK_QUALIFIED_CANARY'],
+          ['[Rel](<notes/rel-private.md>)', 'ANGLE_BRACKET_CANARY'],
+          ['[Priv](Notes/Cited-Private.md)', 'MIXED_CASE_MD_CANARY'],
+          ['[Rel](notes/rel-private.MD)', 'UPPER_MD_CANARY'],
+          ['[Priv](/notes/cited-private.MD)', 'ABSOLUTE_UPPER_MD_CANARY'],
+          ['[Priv](./cited-private.MD)', 'SAMEDIR_UPPER_MD_CANARY'],
+          ['[Rel](notes/rel-private.md?v=1)', 'QUERY_STRING_CANARY'],
+        ] as const;
+        await engine.putPage('teams/eng/cited-private', { type: 'note', title: 'Same-dir', compiled_truth: 'SAME-DIR private.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default' });
         const truth = [
           `**2025-06-18** | [Rel](notes/rel-private.md) — REL_MD_SECRET_CANARY`,
           `**2025-06-18** | [[${CITED}]] — WIKILINK_SECRET_CANARY`,
           `**2025-06-18** | Notes/Cited-Private — MIXED_CASE_SECRET_CANARY`,
+          ...shapes.map(([shape, canary]) => `**2025-06-18** | ${shape} — ${canary}`),
         ].join('\n');
         await engine.putPage('teams/eng/parent', { type: 'note', title: 'Parent', timeline: '', compiled_truth: `Intro line.\n${truth}`, frontmatter: {} }, { sourceId: 'default' });
         const member = await memberAuth('fix-member');
         // None of the hidden summaries matches as old_text: each citation block is zero-view for this writer.
-        for (const canary of ['REL_MD_SECRET_CANARY', 'WIKILINK_SECRET_CANARY', 'MIXED_CASE_SECRET_CANARY']) {
+        const canaries = ['REL_MD_SECRET_CANARY', 'WIKILINK_SECRET_CANARY', 'MIXED_CASE_SECRET_CANARY',
+          ...shapes.map(([, canary]) => canary)];
+        for (const canary of canaries) {
           const revision = (await engine.readPageSnapshot('teams/eng/parent', { sourceId: 'default' }))!.revision;
           const probe = await call(member, 'edit_page', { slug: 'teams/eng/parent', expected_revision: revision, edits: [{ old_text: canary, new_text: 'guessed' }], request_id: randomUUID() });
           expect([probe.isError, probe.code, canary]).toEqual([true, 'edit_no_match', canary]);
@@ -300,6 +321,209 @@ for (const kind of testBackends()) {
     }, 300_000);
   });
 }
+
+
+/** Re-grant or revoke a cited page's readers through its frontmatter (the row's readers set is derived from
+ * there), then wait (bounded) until the derived row shows the intended set twice: a putPage-based change rides the
+ * pending-write queue under write_through=false and can publish after a newer state, so this path never queues. */
+async function setReaders(slug: string, readers: string[]): Promise<void> {
+  const want = readers.map(r => `member:${r}`).sort().join(',');
+  const read = async (): Promise<string | null> => {
+    const row = (await engine.executeRaw<{ page_readers: string[] | string | null }>(
+      'SELECT page_readers FROM pages WHERE source_id=\'default\' AND slug=$1', [slug]))[0];
+    const value = row?.page_readers;
+    if (value == null) return null;
+    const list = typeof value === 'string' ? value.replace(/^\{|\}$/g, '').split(',').filter(Boolean) : [...value];
+    return list.sort().join(',');
+  };
+  for (let i = 0; i < 60; i++) {
+    await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{readable_by}', $1::text::jsonb), page_readers = $2::text[] WHERE source_id='default' AND slug=$3`,
+      [JSON.stringify(readers), readers.map(r => `member:${r}`), slug]);
+    const first = await read();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const second = await read();
+    if (first === want && second === want) return;
+  }
+  throw new Error(`readers never settled on ${slug}: expected ${want}`);
+}
+
+/** Drive the background persistence consumer until `requestId` leaves the pending states (MUST 6: the publication path). */
+async function publishAndWait(requestId: string): Promise<string> {
+  const { startPersistenceConsumer, stopPersistenceConsumer } = await import('../src/core/persistence/service.ts');
+  startPersistenceConsumer(engine, { engine: engine.kind === 'pglite' ? 'pglite' : 'postgres', embedding_disabled: true } as never);
+  try {
+    for (let i = 0; i < 150; i++) {
+      const [row] = await engine.executeRaw<{ state: string }>(`SELECT state FROM persistence_requests WHERE request_id=$1::uuid`, [requestId]);
+      if (row && !['pending', 'preparing', 'admitted'].includes(row.state)) return row.state;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    return 'timeout';
+  } finally {
+    await stopPersistenceConsumer(engine);
+  }
+}
+
+for (const kind of testBackends()) {
+  describe(`carbon r2 fix batch (${kind})`, () => {
+
+    test(`a receipt never leaks revoked citation bytes removed or quoted mid-block (MUST 1) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const member = await memberAuth('fix-member');
+        // Repro (1): the edit removes a two-line citation block; after revocation the receipt must not quote it.
+        await engine.putPage('notes/revocable-a', { type: 'note', title: 'A', compiled_truth: 'A body.', timeline: '', frontmatter: { readable_by: ['fix-owner', 'fix-member'] } }, { sourceId: 'default' });
+        await engine.putPage('notes/receipt-leak-a', { type: 'note', title: 'LA', timeline: '', compiled_truth: 'Intro\n- **2025-06-18** | notes/revocable-a — REVOKED_REMOVED_SECRET_CANARY\n  indented REVOKED_CONT_SECRET_CANARY\nOutro', frontmatter: {} }, { sourceId: 'default' });
+        let revision = (await engine.readPageSnapshot('notes/receipt-leak-a', { sourceId: 'default' }))!.revision;
+        const removed = await call(member, 'edit_page', { slug: 'notes/receipt-leak-a', expected_revision: revision, edits: [{ old_text: '- **2025-06-18** | notes/revocable-a — REVOKED_REMOVED_SECRET_CANARY\n  indented REVOKED_CONT_SECRET_CANARY', new_text: 'Cleaned line' }], request_id: randomUUID() });
+        expect([removed.isError, 'repro1 commit']).toEqual([false, 'repro1 commit']);
+        const revokedA = (await engine.readPageSnapshot('notes/revocable-a', { sourceId: 'default' }))!.revision;
+        await engine.putPage('notes/revocable-a', { type: 'note', title: 'A', compiled_truth: 'A body.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default', expectedRevision: revokedA });
+        const receiptA = await call(member, 'get_write_request', { request_id: String(removed.body.request_id) });
+        expect(receiptA.isError).toBe(false);
+        const diffA = String((receiptA.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+        expect(diffA).not.toContain('REVOKED_REMOVED_SECRET_CANARY');
+        expect(diffA).not.toContain('REVOKED_CONT_SECRET_CANARY');
+        // Repro (2): a later edit makes the first receipt stale while its hunk quotes a mid-block continuation.
+        await engine.putPage('notes/revocable-b', { type: 'note', title: 'B', compiled_truth: 'B body.', timeline: '', frontmatter: { readable_by: ['fix-owner', 'fix-member'] } }, { sourceId: 'default' });
+        await engine.putPage('notes/receipt-leak-b', { type: 'note', title: 'LB', timeline: '', compiled_truth: '- **2025-06-18** | notes/revocable-b — Top summary\n  c1\n  c2\n  c3\n  cont REVOKED_MIDBLOCK_HUNK_CANARY\n  c5\nFooter target', frontmatter: {} }, { sourceId: 'default' });
+        revision = (await engine.readPageSnapshot('notes/receipt-leak-b', { sourceId: 'default' }))!.revision;
+        const first = await call(member, 'edit_page', { slug: 'notes/receipt-leak-b', expected_revision: revision, edits: [{ old_text: 'Footer target', new_text: 'Footer v2' }], request_id: randomUUID() });
+        expect([first.isError, 'repro2 commit']).toEqual([false, 'repro2 commit']);
+        const revokedB = (await engine.readPageSnapshot('notes/revocable-b', { sourceId: 'default' }))!.revision;
+        await engine.putPage('notes/revocable-b', { type: 'note', title: 'B', compiled_truth: 'B body.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default', expectedRevision: revokedB });
+        const ownerForStale = await memberAuth('fix-owner');
+        revision = (await engine.readPageSnapshot('notes/receipt-leak-b', { sourceId: 'default' }))!.revision;
+        const second = await call(ownerForStale, 'edit_page', { slug: 'notes/receipt-leak-b', expected_revision: revision, edits: [{ old_text: '- **2025-06-18** | notes/revocable-b — Top summary\n  c1\n  c2\n  c3\n  cont REVOKED_MIDBLOCK_HUNK_CANARY\n  c5\nFooter v2', new_text: 'Header\nFooter v2' }], request_id: randomUUID() });
+        expect(second.isError).toBe(false);
+        const receiptB = await call(member, 'get_write_request', { request_id: String(first.body.request_id) });
+        expect(receiptB.isError).toBe(false);
+        const diffB = String((receiptB.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+        expect(diffB).not.toContain('REVOKED_MIDBLOCK_HUNK_CANARY');
+      });
+    }, 300_000);
+
+    test(`the citation guard covers pages the owner's own reads refuse (MUST 2) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const owner = await memberAuth('fix-owner');
+        // Repro (1): under the opt-in, another member's personal memory page stays closed to the owner.
+        await engine.setConfig('access.owner_reads_restricted', '1');
+        __resetPrivateVisibilityCacheForTests();
+        await addMember(engine, 'reader-example');
+        await engine.putPage('memory/members/reader-example', { type: 'note', title: 'MM', compiled_truth: 'Member memory.', timeline: '', frontmatter: { readable_by: ['reader-example'] } }, { sourceId: 'default' });
+        await engine.putPage('notes/cites-mm', { type: 'note', title: 'CitesMM', timeline: '', compiled_truth: 'Top\n- **2025-06-18** | memory/members/reader-example — MEMBER_MEMORY_SECRET_CANARY\nBottom', frontmatter: {} }, { sourceId: 'default' });
+        const refusedRead = await call(owner, 'get_page', { slug: 'memory/members/reader-example' });
+        expect([refusedRead.isError, refusedRead.code]).toEqual([true, 'page_not_found']);
+        const revision = (await engine.readPageSnapshot('notes/cites-mm', { sourceId: 'default' }))!.revision;
+        const probe = await call(owner, 'edit_page', { slug: 'notes/cites-mm', expected_revision: revision, edits: [{ old_text: 'MEMBER_MEMORY_SECRET_CANARY', new_text: 'guessed' }], request_id: randomUUID() });
+        expect([probe.isError, probe.code]).toEqual([true, 'edit_no_match']);
+        await engine.setConfig('access.owner_reads_restricted', '0');
+        __resetPrivateVisibilityCacheForTests();
+        // Repro (2): with the opt-in off (default), a readers-list page omitting the owner stays closed to it.
+        await engine.putPage('notes/reader-only', { type: 'note', title: 'RO', compiled_truth: 'Reader only.', timeline: '', frontmatter: { readable_by: ['reader-example'] } }, { sourceId: 'default' });
+        await engine.putPage('notes/cites-ro-owner', { type: 'note', title: 'CitesRO', timeline: '', compiled_truth: 'Top\n- **2025-06-18** | notes/reader-only — OWNER_REFUSED_SUMMARY_CANARY\nBottom', frontmatter: {} }, { sourceId: 'default' });
+        const refusedRo = await call(owner, 'get_page', { slug: 'notes/reader-only' });
+        expect([refusedRo.isError, refusedRo.code]).toEqual([true, 'page_not_found']);
+        const roRevision = (await engine.readPageSnapshot('notes/cites-ro-owner', { sourceId: 'default' }))!.revision;
+        const roProbe = await call(owner, 'edit_page', { slug: 'notes/cites-ro-owner', expected_revision: roRevision, edits: [{ old_text: 'OWNER_REFUSED_SUMMARY_CANARY', new_text: 'guessed' }], request_id: randomUUID() });
+        expect([roProbe.isError, roProbe.code]).toEqual([true, 'edit_no_match']);
+      });
+    }, 300_000);
+
+    test(`the owner's appends, receipts and floored edits stay master's bytes (MUST 5) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const owner = await memberAuth('fix-owner');
+        await addMember(engine, 'reader-example');
+        // Byte case (1): a visibility-private cited page; the owner appends both shapes and master commits both.
+        await engine.putPage('notes/cited-private', { type: 'note', title: 'Priv', compiled_truth: 'Private cited.', timeline: '', frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
+        for (const [slug, segmented] of [['notes/priv-owner-inline', false], ['notes/priv-seg', true]] as const) {
+          const bullet = `**2025-06-18** | notes/cited-private — priv-summary`;
+          const truth = segmented
+            ? `Intro line\n${'q'.repeat(MiB + 8192 - Buffer.byteLength(bullet) - 66)}\n${bullet}\n${'q'.repeat(64)}`
+            : `Intro.\n${'filler line\n'.repeat(400)}${bullet}\n  tail-continuation`;
+          if (segmented) await forcedCutPageTailCited(slug, bullet);
+          else await engine.putPage(slug, { type: 'note', title: slug, timeline: '', compiled_truth: truth, frontmatter: {} }, { sourceId: 'default' });
+          const digest = await tailSha(owner, slug);
+          expect(String(digest)).toMatch(/^[0-9a-f]{64}$/);
+          const appended = await call(owner, 'append_page', { slug, text: 'owner append', region: 'truth', expected_tail_sha256: digest, request_id: randomUUID() });
+          expect([appended.isError, `${slug} append`]).toEqual([false, `${slug} append`]);
+        }
+        // Byte case (2): the opt-in on, a readers-list page the owner reads; the owner's append commits.
+        await engine.setConfig('access.owner_reads_restricted', '1');
+        __resetPrivateVisibilityCacheForTests();
+        await engine.putPage('notes/cited-ro', { type: 'note', title: 'CRO', compiled_truth: 'Cited RO.', timeline: '', frontmatter: { readable_by: ['reader-example'] } }, { sourceId: 'default' });
+        await engine.putPage('notes/ro-inline', { type: 'note', title: 'RO-inline', timeline: '', compiled_truth: `Intro.\n${'filler line\n'.repeat(400)}**2025-06-18** | notes/cited-ro — ro-summary\n  tail-continuation`, frontmatter: {} }, { sourceId: 'default' });
+        const roDigest = await tailSha(owner, 'notes/ro-inline');
+        expect(String(roDigest)).toMatch(/^[0-9a-f]{64}$/);
+        const roAppend = await call(owner, 'append_page', { slug: 'notes/ro-inline', text: 'owner ro append', region: 'truth', expected_tail_sha256: roDigest, request_id: randomUUID() });
+        expect([roAppend.isError, 'ro append']).toEqual([false, 'ro append']);
+        // Byte case (3): two edits, then the first receipt keeps master's real diff (citation lines visible).
+        let revision = (await engine.readPageSnapshot('notes/ro-inline', { sourceId: 'default' }))!.revision;
+        const roFirst = await call(owner, 'edit_page', { slug: 'notes/ro-inline', expected_revision: revision, edits: [{ old_text: 'ro-summary', new_text: 'ro-summary v2' }], request_id: randomUUID() });
+        expect(roFirst.isError).toBe(false);
+        revision = (await engine.readPageSnapshot('notes/ro-inline', { sourceId: 'default' }))!.revision;
+        const roSecond = await call(owner, 'edit_page', { slug: 'notes/ro-inline', expected_revision: revision, edits: [{ old_text: 'Intro.', new_text: 'Top ro v2' }], request_id: randomUUID() });
+        expect(roSecond.isError).toBe(false);
+        const roReceipt = await call(owner, 'get_write_request', { request_id: String(roFirst.body.request_id) });
+        expect(roReceipt.isError).toBe(false);
+        const roDiff = String((roReceipt.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+        expect(roDiff).toContain('ro-summary v2');
+        expect(roDiff).not.toContain('[hidden]');
+        await engine.setConfig('access.owner_reads_restricted', '0');
+        __resetPrivateVisibilityCacheForTests();
+        // Byte case (4): under the filter policy the owner reads the cited page; its edit commits.
+        await engine.setConfig('trust.read_policy', 'filter');
+        const privRevision = (await engine.readPageSnapshot('notes/priv-owner-inline', { sourceId: 'default' }))!.revision;
+        const filterEdit = await call(owner, 'edit_page', { slug: 'notes/priv-owner-inline', expected_revision: privRevision, edits: [{ old_text: 'priv-summary', new_text: 'priv-summary v2' }], request_id: randomUUID() });
+        expect([filterEdit.isError, 'filter edit']).toEqual([false, 'filter edit']);
+        await engine.setConfig('trust.read_policy', 'label');
+      });
+    }, 300_000);
+
+    test(`link-shaped citations stay hidden on segmented admission, publication and the receipt (MUST 6) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const member = await memberAuth('fix-member');
+        await engine.putPage('notes/cited-private', { type: 'note', title: 'Priv', compiled_truth: 'Private cited.', timeline: '', frontmatter: { readable_by: ['fix-owner', 'fix-member'] } }, { sourceId: 'default' });
+        const bullet = `**2025-06-18** | [[notes/cited-private.md]] — LINKSHAPE_ADMIT_CANARY`;
+        // (a) The segmented admission guard (page-edit.ts assertSegmentedCitationsReadable) refuses while the
+        // cited page is unreadable at admission.
+        await forcedCutPageTailCited('notes/linkshape-seg', bullet);
+        const rev = (await engine.readPageSnapshot('notes/linkshape-seg', { sourceId: 'default' }))!.revision;
+        await setReaders('notes/cited-private', ['fix-owner']);
+        const admission = await call(member, 'edit_page', { slug: 'notes/linkshape-seg', expected_revision: rev, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        expect([admission.isError, admission.code]).toEqual([true, 'edit_protected_span']);
+        // (b) The publication re-check (assertEditCitationsStillReadable) refuses a citation revoked after
+        // admission: the consumer publishes and the write ends failed.
+        await setReaders('notes/cited-private', ['fix-owner', 'fix-member']);
+        const rev2 = (await engine.readPageSnapshot('notes/linkshape-seg', { sourceId: 'default' }))!.revision;
+        const pending = await call(member, 'edit_page', { slug: 'notes/linkshape-seg', expected_revision: rev2, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        expect(pending.isError).toBe(false);
+        await setReaders('notes/cited-private', ['fix-owner']);
+        // The publication re-check (page-edit.ts assertEditCitationsStillReadable) exactly as the consumer runs
+        // it: on the stored row, inside a transaction. A citation revoked after admission refuses the publication.
+        const { assertEditCitationsStillReadable } = await import('../src/core/persistence/page-edit.ts');
+        const { getWriteRequest } = await import('../src/core/persistence/journal.ts');
+        const pendingRow = await getWriteRequest(engine, member.principal, String(pending.body.request_id));
+        expect(pendingRow).not.toBeNull();
+        let pubRefusal: string | null = null;
+        try { await engine.transaction(tx => assertEditCitationsStillReadable(tx, pendingRow!, undefined)); }
+        catch (error) { pubRefusal = (error as { code?: string }).code ?? String(error); }
+        expect([pubRefusal, 'publication refused']).toEqual(['permission_denied', 'publication refused']);
+        // (c) The receipt's stored diff (persistence.ts redactHiddenCitationDiff) blanks a citation revoked
+        // after a committed edit quoted it.
+        await setReaders('notes/cited-private', ['fix-owner', 'fix-member']);
+        const rev3 = (await engine.readPageSnapshot('notes/linkshape-seg', { sourceId: 'default' }))!.revision;
+        const quoted = await call(member, 'edit_page', { slug: 'notes/linkshape-seg', expected_revision: rev3, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        expect(quoted.isError).toBe(false);
+        await publishAndWait(String(quoted.body.request_id));
+        await setReaders('notes/cited-private', ['fix-owner']);
+        const receipt = await call(member, 'get_write_request', { request_id: String(quoted.body.request_id) });
+        expect(receipt.isError).toBe(false);
+        const diff = String((receipt.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+        expect(diff).not.toContain('LINKSHAPE_ADMIT_CANARY');
+      });
+    }, 300_000);
+  });
+}
+
 
 /** Master's diff for the MUST 5 repro, byte-exact: pinned from a run of master d2a98f77cf (the PR's Testing
  * section records the master-against-fixed byte-identity run). */

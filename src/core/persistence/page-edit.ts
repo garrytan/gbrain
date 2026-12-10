@@ -32,14 +32,13 @@ import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { stageBatchBytes } from '../page-body/limits.ts';
 import { readEntryState } from '../page-body/entry-state.ts';
 import { hiddenBefore, openSegmentedBody, projectedLayout, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
-import { storedOwnerSpeaksForItself, storedWriterReadsHeld, writerReadPolicySql } from './page-visibility.ts';
-import { TIMELINE_LINE_CUT_RE, TIMELINE_LINE_CUT_RE_CN, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
-import { findTimelineSourceDelimiter, pageRelativeMarkdownSlugs, resolveMarkdownLinkSlug, unwrapWikilink } from '../link-extraction.ts';
+import { storedOwnerSpeaksForItself, storedWriterReadsHeld, writerReadPolicyForReads } from './page-visibility.ts';
+import { TIMELINE_LINE_CUT_RE, TIMELINE_LINE_CUT_RE_CN, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, TIMELINE_LINE_SEP_RE, TIMELINE_LINE_SEP_RE_CN } from '../timeline-citations.ts';
+import { extractBodyLinks, findTimelineSourceDelimiter, unwrapWikilink, type SlugResolver } from '../link-extraction.ts';
 import { normalizeSlug } from '../utils.ts';
 import { admitsTrust, isTrustTier, type TrustTier } from '../trust/tier.ts';
 import { FILTER_POLICY_FLOOR, loadTrustReadConfig, strictestFloor } from '../eligibility/policy.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
@@ -337,13 +336,30 @@ export function citationBlocks(body: string): Array<{ source: string; text: stri
  * resolveSlugWithAlias, whose own missing-page rule answers a name that names no page.
  */
 export async function resolveCitationTarget(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string): Promise<string> {
-  const href = /\]\(([^)]+)\)/.exec(source)?.[1];
-  if (pageSlug && href !== undefined) {
-    for (const candidate of pageRelativeMarkdownSlugs(pageSlug, href)) {
-      const [live] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`, [sourceId, candidate]);
-      if (live) return candidate;
+  // MUST 4 (carbon r2): the link extractor's own resolution — extractBodyLinks over the citation line, its five
+  // entityRef passes plus the markdown-ref block's page-relative and root-relative resolution — so a citation
+  // resolves exactly as the same link on the page does, every shape the extractor admits (mixed-case and .MD
+  // targets, angle brackets, ?query tails, .md and display-pipe and source-qualified wikilinks). No second grammar
+  // here: only the extractor and its resolvers. A candidate that is not a live page falls to the missing-page rule
+  // downstream, exactly as a dangling citation always has.
+  if (pageSlug) {
+    const matches = async (name: string): Promise<string[]> =>
+      (await engine.executeRaw<{ slug: string }>(
+        `SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (slug=$2 OR slug LIKE '%/' || $2) LIMIT 8`,
+        [sourceId, name])).map(r => String(r.slug));
+    const resolver: SlugResolver = {
+      resolve: async name => (await matches(name))[0] ?? null,
+      resolveBasenameMatches: matches,
+    };
+    const { links } = await extractBodyLinks(pageSlug, source, 'note', resolver);
+    for (const { candidate } of links) {
+      if (candidate.targetSourceId !== undefined && candidate.targetSourceId !== sourceId) continue;
+      const [live] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`,
+        [sourceId, candidate.targetSlug]);
+      if (live) return candidate.targetSlug;
     }
-    return resolveMarkdownLinkSlug(pageSlug, href) ?? normalizeSlug(unwrapWikilink(source));
+    const first = links.find(l => l.candidate.targetSourceId === undefined || l.candidate.targetSourceId === sourceId);
+    if (first) return first.candidate.targetSlug;
   }
   return normalizeSlug(unwrapWikilink(source));
 }
@@ -409,15 +425,17 @@ export const MAX_CITED_SOURCES_CHECKED = 512;
  * the caller's own reads treat a dangling citation; a check that fails throws. */
 export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority): (slug: string) => Promise<boolean> {
   let floorOnce: Promise<TrustTier | undefined> | undefined;
-  let policyOnce: Promise<string> | undefined;
+  let policyOnce: Promise<(pageAlias: string) => string> | undefined;
   const effectiveFloor = () => floorOnce ??= (async () => {
     const config = await loadTrustReadConfig(engine);
     const live = await liveCredentialFloor(engine, authority.principal);
     return strictestFloor(isTrustTier(authority.minTrust) ? authority.minTrust : undefined, live,
       config.mode === 'filter' ? FILTER_POLICY_FLOOR : undefined);
   })();
-  const readPolicy = () => policyOnce ??= (async () =>
-    writerReadPolicySql(engine, authority, 'pages', await resolveExcludePrivatePages(engine, true)))();
+  // MUST 5 (carbon r2): the writer's own READ policy, with every widening a get_page of its credential gets
+  // (writerReadPolicyForReads) — the owner's privacy relaxation, lineage and owner_reads_restricted opt-in, the
+  // credential's private-pages grant — recomputed ALS-free so a background publication judges by its writer's reads.
+  const readPolicy = () => policyOnce ??= writerReadPolicyForReads(engine, authority);
   const missing = (error: unknown): boolean => {
     if (error instanceof OperationError && error.code === 'page_not_found') return true;
     throw error;
@@ -427,25 +445,13 @@ export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority)
       `SELECT trust_tier, ${rederiveHiddenSql('pages', 'p')} AS readable FROM pages p WHERE p.source_id=$1 AND p.slug=$2`,
       [authority.sourceId, slug]);
     if (!row) return false; // a name no live page row answers as visible, exactly as the caller's own reads treat a dangling citation
-    const [hidden] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT (${await readPolicy()}) LIMIT 1`,
+    const [hidden] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT (${(await readPolicy())('pages')}) LIMIT 1`,
       [authority.sourceId, slug]);
     if (hidden) return true;
     if (row.readable === false) return true;
     const floor = await effectiveFloor();
     return floor !== undefined && !admitsTrust(isTrustTier(row.trust_tier) ? row.trust_tier : 'unknown', floor);
   })().catch(missing);
-}
-
-/** Whether the citation guard can refuse this writer at all: the owner speaking for itself reads the whole brain
- * (GST-2059: the owner's own agents read private pages too), so with no effective trust floor no cited page is
- * hidden from it and its edits take master's path — no citation refusal and no source bound. Every other remote
- * caller, and the owner under a floor, keeps the guard and its bound. */
-async function citationGuardApplies(engine: BrainEngine, authority: WriteAuthority): Promise<boolean> {
-  if (!await storedOwnerSpeaksForItself(engine, authority)) return true;
-  const config = await loadTrustReadConfig(engine);
-  const live = await liveCredentialFloor(engine, authority.principal);
-  return strictestFloor(isTrustTier(authority.minTrust) ? authority.minTrust : undefined, live,
-    config.mode === 'filter' ? FILTER_POLICY_FLOOR : undefined) !== undefined;
 }
 
 /** The current per-credential read floor of a legacy token or OAuth client (none for any other principal). */
@@ -458,15 +464,14 @@ async function liveCredentialFloor(engine: BrainEngine, principal: WriteAuthorit
   return isTrustTier(row?.min_trust) ? row.min_trust : undefined;
 }
 
-/** The citation sources in a page body the stored remote writer cannot read (none for a trusted local writer, and
- * none for a caller the guard cannot hide a cited page from — the owner with no trust floor, which takes master's
- * path). A page citing more than MAX_CITED_SOURCES_CHECKED distinct pages refuses the remote edit whole, so the
- * check stays bounded. */
+/** The citation sources in a page body the stored remote writer cannot read (none for a trusted local writer). The
+ * guard judges every remote caller — the owner included — by its own read policy, so a cited page its get_page
+ * refuses hides the citation; only the 512-source bound is skipped for the owner speaking for itself (master's
+ * path: no bound), so its per-citation check stays complete. */
 export async function hiddenCitationSources(engine: BrainEngine, authority: WriteAuthority, body: string, pageSlug?: string): Promise<ReadonlySet<string> | undefined> {
   if (!authority.remote) return undefined;
-  if (!(await citationGuardApplies(engine, authority))) return undefined;
   const distinct = new Set(citationBlocks(body).map(block => block.source).filter(Boolean));
-  if (distinct.size > MAX_CITED_SOURCES_CHECKED) {
+  if (distinct.size > MAX_CITED_SOURCES_CHECKED && !(await storedOwnerSpeaksForItself(engine, authority))) {
     throw editError('edit_citation_limit', `This page cites ${distinct.size} distinct pages, over the ${MAX_CITED_SOURCES_CHECKED} one edit of this connection can check.`,
       'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
   }
@@ -1567,7 +1572,7 @@ export async function assertSegmentedCitationsReadable(engine: BrainEngine, auth
  * no page-sized line is ever held or re-read, and the scan's transient line state stays bounded. More than
  * MAX_CITED_SOURCES_CHECKED distinct sources refuses the edit whole, as the whole-body scan refuses it. */
 async function segmentedCitationSources(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>): Promise<Set<string>> {
-  if (!(await citationGuardApplies(engine, authority))) return new Set(); // the owner with no trust floor: master's path
+  const ownerCapExempt = await storedOwnerSpeaksForItself(engine, authority); // master's path: the per-citation check still runs
   const sources = new Set<string>();
   let decoder = new TextDecoder('utf-8');
   let carry = '';
@@ -1602,24 +1607,24 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
     // at a line start as that regex anchors it — still opens a cut line. Without this the remainder would start
     // mid-header, no line would match the bullet, and its source would be dropped unscanned.
     const cutOpen = TIMELINE_LINE_CUT_RE.test(line) || TIMELINE_LINE_CUT_RE_CN.test(line);
-    if (cutOpen && !/[|\-–—][ \t]*$/.test(line)) {
-      const pipe = remainder.indexOf('|');
-      if (pipe < 0) {
-        throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
-          'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
-      }
-      const seeded = remainder.slice(pipe + 1, pipe + 1 + SOURCE_MAX_CHARS);
-      let depth = 0;
-      const walked = delimiterAt(seeded, 0, depth);
+    if (cutOpen) {
+      // MUST 3 (carbon r2): the head cut inside a bullet header — every prefix of the TIMELINE_LINE_RE shape,
+      // including before the year's first digit and inside a date hyphen, opens the cut. The source begins at the
+      // remainder's start when the header is complete through its closing bold (EN) or day unit (CN) — a trailing
+      // hyphen before the closing bold is a date hyphen, never a separator — else past the remainder's next pipe.
+      const tooLong = () => editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
+        'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+      const atSeparator = TIMELINE_LINE_SEP_RE.test(line) || TIMELINE_LINE_SEP_RE_CN.test(line);
+      const pipe = atSeparator ? -1 : remainder.indexOf('|');
+      if (!atSeparator && pipe < 0) throw tooLong();
+      const from = atSeparator ? 0 : pipe + 1;
+      const seeded = remainder.slice(from, from + SOURCE_MAX_CHARS).replace(/^[|\-–—\s]+/, '');
+      const walked = delimiterAt(seeded, 0, 0);
       if (walked.at >= 0) { const source = seeded.slice(0, walked.at).trim(); if (source) sources.add(source); }
-      else if (remainder.length - pipe - 1 > SOURCE_MAX_CHARS) {
-        throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
-          'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
-      } else cut = { source: seeded, scanned: seeded.length, depth: walked.depth };
+      else if (remainder.length - from > SOURCE_MAX_CHARS) throw tooLong();
+      else cut = { source: seeded, scanned: seeded.length, depth: walked.depth };
       return;
     }
-    // A dated bullet whose separator the head cut right at (the line ends with it) keeps its source entirely in the
-    // remainder: the seeding path below attaches it instead of dropping the line's bytes unscanned.
     if (rest === '' && !cutOpen) return; // no bullet, or the source is already named in the head
     if (findTimelineSourceDelimiter(rest) >= 0) return; // the source is already named
     // The line's bytes past the head belong to its rest: seed the source with them (capped), so a delimiter between
@@ -1674,13 +1679,13 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
     carry = lines.pop() ?? '';
     carryStep();
     scan(lines.join('\n'));
-    if (sources.size > MAX_CITED_SOURCES_CHECKED) {
+    if (sources.size > MAX_CITED_SOURCES_CHECKED && !ownerCapExempt) {
       throw editError('edit_citation_limit', `This page cites more than ${MAX_CITED_SOURCES_CHECKED} distinct pages, over the limit one edit of this connection can check.`,
         'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
     }
   }
   scan(carry + decoder.decode());
-  if (sources.size > MAX_CITED_SOURCES_CHECKED) {
+  if (sources.size > MAX_CITED_SOURCES_CHECKED && !ownerCapExempt) {
     throw editError('edit_citation_limit', `This page cites more than ${MAX_CITED_SOURCES_CHECKED} distinct pages, over the limit one edit of this connection can check.`,
       'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
   }

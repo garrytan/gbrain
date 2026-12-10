@@ -166,28 +166,32 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   // citation it carries, so a caller who can read them all — the owner, an allowed reader, a citation-free page's
   // author — gets the diff unchanged, exactly as master serves it, whether or not the page changed since. A caller
   // one quoted citation is hidden from keeps the fail-closed paths below.
-  const diffCited = new Set(citationBlocks(diff).map(block => block.source).filter(Boolean));
+  // MUST 1 (carbon r2): the diff's own lines name every citation it quotes — read with the leading +/-/space
+  // marker stripped (content), or a removed dashed bullet ('-- **2025-06-18** | ...') or an added one would never
+  // match the citation grammar and the diff would read as citation-free.
+  const diffContent = diff.split('\n').map(content).filter((l): l is string => l !== null).join('\n');
+  const diffCited = new Set(citationBlocks(diffContent).map(block => block.source).filter(Boolean));
+  let diffHidden = false;
   for (const source of diffCited) {
-    if (await isHidden(source)) {
-      // The ranges are the diff's new side only while the page still sits at the revision this request produced: any
-      // later write (another edit, a tag change, a deletion) shifts the lines below it, so a stored hunk that opens
-      // inside a hidden block would then check positions the block no longer occupies and quote its continuation
-      // text. The page row records the request that wrote its current revision; when that is not this request — a
-      // later edit, a write the journal did not stamp, or a body this read cannot attribute at all — the mapping is
-      // untrustworthy, so the whole diff's content is withheld (fail closed; the receipt itself stays readable).
-      const sameRevision = await (async (): Promise<'same' | 'changed'> => {
-        try {
-          const [page] = await ctx.engine.executeRaw<{ writer: string | null }>(
-            'SELECT revision_write_request_id::text AS writer FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
-          return page?.writer === String(row.id) ? 'same' : 'changed';
-        } catch { // capability-refusal-ok: on every engine the fallback is the same fail-closed blank — a body whose writer cannot be read back is all unknown
-          return 'changed';
-        }
-      })();
-      if (sameRevision !== 'same') return blankContent(diff);
-      break;
-    }
+    if (await isHidden(source)) { diffHidden = true; break; }
   }
+  // The ranges are the diff's new side only while the page still sits at the revision this request produced: any
+  // later write (another edit, a tag change, a deletion) shifts the lines below it, so a stored hunk that opens
+  // inside a hidden block would then check positions the block no longer occupies and quote its continuation
+  // text. The page row records the request that wrote its current revision; when that is not this request — a
+  // later edit, a write the journal did not stamp, or a body this read cannot attribute at all — the mapping is
+  // untrustworthy, so the whole diff's content is withheld (fail closed; the receipt itself stays readable).
+  const sameRevision = await (async (): Promise<'same' | 'changed'> => {
+    try {
+      const [page] = await ctx.engine.executeRaw<{ writer: string | null }>(
+        'SELECT revision_write_request_id::text AS writer FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
+      return page?.writer === String(row.id) ? 'same' : 'changed';
+    } catch { // capability-refusal-ok: on every engine the fallback is the same fail-closed blank — a body whose writer cannot be read back is all unknown
+      return 'changed';
+    }
+  })();
+  const stale = sameRevision !== 'same';
+  if (diffHidden && stale) return blankContent(diff);
   let segmented = false;
   const hiddenLines = await (async (): Promise<ReadonlySet<string>> => {
     const { hiddenCitationLineTexts, segmentedHiddenCitationLineTexts } = await import('../persistence/page-edit.ts');
@@ -209,6 +213,26 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
       return new Set(['\u0000every-line-hidden']);
     }
   })();
+  // A stale hunk that opens inside an indented continuation block — its bullet sits outside the hunk, so no diff
+  // line names the cited page and the stored body may no longer carry the block — quotes hidden bytes nothing
+  // else can account for; that hunk's content is withheld (MUST 1 carbon r2).
+  const midBlockHunks = (text: string): boolean => {
+    const lines = text.split('\n');
+    let hunkHasBullet = false;
+    let midBlock = false;
+    let inHeader = true;
+    for (const line of lines) {
+      if (line.startsWith('@@')) { hunkHasBullet = false; inHeader = false; continue; }
+      const body = content(line);
+      if (inHeader || body === null) continue;
+      if (citationBlocks(body)[0]?.source) hunkHasBullet = true;
+      else if (/^\s+\S/.test(body) && !hunkHasBullet) midBlock = true;
+    }
+    return midBlock;
+  };
+  if (stale && !diffHidden && (hiddenLines.size > 0 || midBlockHunks(diff))) return blankContent(diff);
+  // A citation-free diff over a body with no hidden lines serves unchanged — master's bytes for the owner and
+  // for allowed readers, stale or not.
   if (diffCited.size === 0 && !segmented && hiddenLines.size === 0) return diff;
   if (segmented && hiddenLines.size > 0) {
     return blankContent(diff);
