@@ -86,11 +86,11 @@ export interface PluginFoldingConfigInput {
 }
 interface EvictedDigestRecord { callKey: string; bodyHash: string; digest: string; }
 interface PersistedSessionIndex { version: number; next: number; entries: FoldedEntryMeta[]; evictedDigests?: EvictedDigestRecord[]; }
-interface ObservedFoldables { foldableCount: number; foldableSavingsTokens: number; assembledTokens: number; unfoldUnavailable: boolean; }
+interface ObservedFoldables { foldableCount: number; foldableSavingsTokens: number; assembledTokens: number; unfoldUnavailable: boolean; maxRoom?: number; }
 interface SessionFoldState {
   dirKey: string; next: number; entries: FoldedEntryMeta[];
   byId: Map<string, FoldedEntryMeta>; byContentKey: Map<string, FoldedEntryMeta>; evictedDigests: Map<string, EvictedDigestRecord>;
-  totalBytes: number; pending: PendingFoldBudget | null; fellShort: boolean; loadedFromDisk: boolean;
+  totalBytes: number; fellShort: boolean; loadedFromDisk: boolean; indexStatSig: string | null;
   lastTouchedAt: number; lastDiskTouchAt: number; lastObserved: ObservedFoldables | null;
 }
 interface KeyAliasEntry { dirKey: string; generation: number; }
@@ -551,6 +551,7 @@ export class ContextFoldStore {
   private readonly maxSessions: number;
   private readonly sessionTtlMs: number;
   private readonly sessions = new Map<string, SessionFoldState>();
+  private readonly pendingFolds = new Map<string, PendingFoldBudget>();
   private readonly sessionKeyAliases = new Map<string, KeyAliasEntry>();
   private readonly highWaterNext = new Map<string, number>();
   private rootEnsured = false;
@@ -647,6 +648,25 @@ export class ContextFoldStore {
     }
   }
 
+  private readIndexStatSig(dirKey: string): string | null {
+    const dir = this.sessionPath(dirKey);
+    if (!isOwnedSessionDir(dir)) return null;
+    const indexPath = join(dir, 'index.json');
+    try {
+      const st = lstatSync(indexPath, { bigint: true });
+      if (!st.isFile() || st.isSymbolicLink()) return null;
+      return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`;
+    } catch {
+      return null;
+    }
+  }
+
+  private refreshIndexIfChangedOnDisk(state: SessionFoldState): void {
+    const sig = this.readIndexStatSig(state.dirKey);
+    if (sig === null || sig === state.indexStatSig) return;
+    this.reloadIndexFromDisk(state);
+  }
+
   private touchSessionOnDisk(state: SessionFoldState): void {
     const now = Date.now();
     if (state.lastDiskTouchAt > 0 && now - state.lastDiskTouchAt < DISK_TOUCH_INTERVAL_MS) return;
@@ -657,6 +677,7 @@ export class ContextFoldStore {
     for (const p of [join(dir, 'index.json'), join(dir, SESSION_MARKER_FILE), dir]) {
       try { utimesSync(p, sec, sec); } catch { /* best-effort */ }
     }
+    state.indexStatSig = this.readIndexStatSig(state.dirKey);
   }
 
   private sessionPath(dirKey: string): string {
@@ -679,9 +700,9 @@ export class ContextFoldStore {
       byContentKey: new Map(),
       evictedDigests: new Map(),
       totalBytes: 0,
-      pending: null,
       fellShort: false,
       loadedFromDisk: false,
+      indexStatSig: null,
       lastTouchedAt: Date.now(),
       lastDiskTouchAt: 0,
       lastObserved: null,
@@ -713,6 +734,7 @@ export class ContextFoldStore {
       if (hw > state.next) state.next = hw;
       return;
     }
+    const sigBeforeRead = this.readIndexStatSig(state.dirKey);
     try {
       const raw = JSON.parse(readFileSync(indexPath, 'utf8')) as Partial<PersistedSessionIndex>;
       if (raw?.version !== INDEX_VERSION || !Array.isArray(raw.entries)) return;
@@ -768,6 +790,7 @@ export class ContextFoldStore {
       state.byContentKey = byContentKey;
       state.evictedDigests = evictedDigests;
       state.totalBytes = totalBytes;
+      state.indexStatSig = sigBeforeRead;
       this.recordHighWater(state.dirKey, state.next);
     } catch { // silent-read-ok: corrupt or unreadable fold index degrades fail-open so assemble() never crashes
       /* corrupt index degrades cleanly */
@@ -788,6 +811,7 @@ export class ContextFoldStore {
     atomicWriteOwnerFile(join(dir, 'index.json'), JSON.stringify(payload));
     this.recordHighWater(state.dirKey, state.next);
     state.lastDiskTouchAt = Date.now();
+    state.indexStatSig = this.readIndexStatSig(state.dirKey);
   }
 
   private ensureStoreRootAndPrune(activeDirKey: string): void {
@@ -872,21 +896,27 @@ export class ContextFoldStore {
 
   stagePendingFold(sessionId: SessionIdArg, sessionKey: SessionIdArg, budget: PendingFoldBudget): void {
     const dirKey = this.resolveDirKey(sessionId, sessionKey, { recordAlias: true });
-    if (dirKey) this.getOrLoadSession(dirKey).pending = budget;
+    if (!dirKey) return;
+    this.pendingFolds.delete(dirKey);
+    this.pendingFolds.set(dirKey, budget);
+    const pendingCap = Math.max(this.maxSessions * 8, 256);
+    while (this.pendingFolds.size > pendingCap) {
+      const oldest = this.pendingFolds.keys().next().value;
+      if (oldest === undefined) break;
+      this.pendingFolds.delete(oldest);
+    }
   }
 
   hasPendingFold(sessionId: SessionIdArg, sessionKey: SessionIdArg): boolean {
     const dirKey = this.resolveDirKey(sessionId, sessionKey, { recordAlias: true });
-    const pending = dirKey ? this.sessions.get(dirKey)?.pending : null;
-    return pending !== null && pending !== undefined;
+    return Boolean(dirKey && this.pendingFolds.has(dirKey));
   }
 
   consumePendingFold(sessionId: SessionIdArg, sessionKey: SessionIdArg): PendingFoldBudget | null {
     const dirKey = this.resolveDirKey(sessionId, sessionKey, { recordAlias: true });
     if (!dirKey) return null;
-    const state = this.getOrLoadSession(dirKey);
-    const pending = state.pending;
-    state.pending = null;
+    const pending = this.pendingFolds.get(dirKey) ?? null;
+    if (pending !== null) this.pendingFolds.delete(dirKey);
     return pending;
   }
 
@@ -897,11 +927,10 @@ export class ContextFoldStore {
 
   clearFellShort(sessionId: SessionIdArg, sessionKey: SessionIdArg): void {
     const dirKey = this.resolveDirKey(sessionId, sessionKey, { recordAlias: true });
-    const state = dirKey ? this.sessions.get(dirKey) : undefined;
-    if (state) {
-      state.fellShort = false;
-      state.pending = null;
-    }
+    if (!dirKey) return;
+    this.pendingFolds.delete(dirKey);
+    const state = this.sessions.get(dirKey);
+    if (state) state.fellShort = false;
   }
 
   getLastObserved(sessionId: SessionIdArg, sessionKey: SessionIdArg): ObservedFoldables | null {
@@ -947,6 +976,7 @@ export class ContextFoldStore {
     sessionKey: SessionIdArg,
     appliedMessages: ReadonlyArray<T>,
     config: ResolvedContextFoldingConfig,
+    maxRoom?: number,
   ): void {
     const dirKey = this.resolveDirKey(sessionId, sessionKey, { recordAlias: true });
     if (!dirKey) return;
@@ -969,6 +999,7 @@ export class ContextFoldStore {
       foldableSavingsTokens,
       assembledTokens: estimateMessageTokens(appliedMessages as T[]),
       unfoldUnavailable: false,
+      ...(typeof maxRoom === 'number' && Number.isFinite(maxRoom) && maxRoom > 0 ? { maxRoom } : {}),
     };
   }
 
@@ -982,6 +1013,7 @@ export class ContextFoldStore {
     const dirKey = this.resolveDirKey(sessionId, sessionKey, { recordAlias: true });
     if (!dirKey) return messages;
     const state = this.getOrLoadSession(dirKey);
+    this.refreshIndexIfChangedOnDisk(state);
     if (state.byContentKey.size === 0 && state.evictedDigests.size === 0) return messages;
 
     let changed = false;
@@ -1014,12 +1046,18 @@ export class ContextFoldStore {
     messages: T[],
     budget: PendingFoldBudget,
     config: ResolvedContextFoldingConfig,
-    opts: { fromCompact?: boolean } = {},
+    opts: { fromCompact?: boolean; maxRoom?: number } = {},
   ): FoldRunResult<T> {
+    const computeRoom = (tokens: number): number => {
+      const overhead = Math.max(0, budget.currentTokenCount - tokens);
+      const compactRoom = Math.max(0, budget.tokenBudget - overhead);
+      return typeof opts.maxRoom === 'number' && Number.isFinite(opts.maxRoom) && opts.maxRoom > 0
+        ? Math.min(compactRoom, opts.maxRoom)
+        : compactRoom;
+    };
     const failResult = (baseMsgs: T[], total = 0): FoldRunResult<T> => {
       const tokens = estimateMessageTokens(baseMsgs);
-      const overhead = Math.max(0, budget.currentTokenCount - tokens);
-      const room = Math.max(0, budget.tokenBudget - overhead);
+      const room = computeRoom(tokens);
       return {
         messages: baseMsgs,
         foldedNow: 0,
@@ -1070,8 +1108,7 @@ export class ContextFoldStore {
 
       const appliedUnderLock = this.applyFolds(sessionId, sessionKey, messages);
       const tokensBefore = estimateMessageTokens(appliedUnderLock);
-      const overhead = Math.max(0, budget.currentTokenCount - tokensBefore);
-      const room = Math.max(0, budget.tokenBudget - overhead);
+      const room = computeRoom(tokensBefore);
       const targetTokens = Math.floor(config.targetRatio * room);
       const need = Math.max(1, tokensBefore - targetTokens);
 
@@ -1281,8 +1318,9 @@ export function unfoldWithConfig(params: { store?: ContextFoldStore | null; conf
 }
 
 /**
- * Context-engine helper for `assemble()`: executes a pending compaction fold,
- * applies active folds, or folds when messages directly exceed `tokenBudget`.
+ * Context-engine helper for `assemble()`: executes a pending compaction fold
+ * staged by `compact()`, or replays already-persisted folds byte-identically
+ * without creating new prefix-mutating folds on ordinary turns.
  * Skips folding when `availableTools` explicitly excludes `unfold`, and always
  * fails open (#2880) on store/filesystem errors.
  */
@@ -1304,18 +1342,13 @@ export function assembleMessagesWithFolding<T extends FoldableMessage>(params: {
       return messages;
     }
     const pending = store.consumePendingFold(sessionId, sessionKey);
-    let out: T[];
-    if (pending) {
-      out = store.foldMessages(sessionId, sessionKey, messages, pending, config, { fromCompact: true }).messages;
-    } else {
-      const applied = store.applyFolds(sessionId, sessionKey, messages);
-      if (typeof tokenBudget === 'number' && Number.isFinite(tokenBudget) && tokenBudget > 0 && estimateMessageTokens(applied) > tokenBudget) {
-        out = store.foldMessages(sessionId, sessionKey, messages, { currentTokenCount: estimateMessageTokens(applied), tokenBudget }, config, { fromCompact: false }).messages;
-      } else {
-        out = applied;
-      }
-    }
-    store.observeMessages(sessionId, sessionKey, out, config);
+    const out = pending
+      ? store.foldMessages(sessionId, sessionKey, messages, pending, config, {
+          fromCompact: true,
+          maxRoom: tokenBudget,
+        }).messages
+      : store.applyFolds(sessionId, sessionKey, messages);
+    store.observeMessages(sessionId, sessionKey, out, config, tokenBudget);
     return out;
   } catch { // silent-read-ok: assemble() must fail open (#2880) if the fold store cannot read or write
     return messages;
@@ -1396,7 +1429,11 @@ export function planCompactWithFolding(params: {
       return { action: 'delegate', reason: 'nothing_to_fold' };
     }
     const overhead = Math.max(0, currentTokenCount - observed.assembledTokens);
-    const room = Math.max(0, tokenBudget - overhead);
+    const compactRoom = Math.max(0, tokenBudget - overhead);
+    const room =
+      typeof observed.maxRoom === 'number' && Number.isFinite(observed.maxRoom) && observed.maxRoom > 0
+        ? Math.min(compactRoom, observed.maxRoom)
+        : compactRoom;
     if (observed.assembledTokens - observed.foldableSavingsTokens > room) {
       return { action: 'delegate', reason: 'fold_insufficient' };
     }
