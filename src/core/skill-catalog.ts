@@ -37,7 +37,7 @@
  */
 
 import { existsSync, readFileSync, realpathSync, statSync } from 'fs';
-import { basename, join, relative, resolve } from 'path';
+import { basename, dirname, join, relative, resolve } from 'path';
 import { FAILSAFE_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml as load } from './data-frontmatter.ts';
 import {
@@ -135,6 +135,7 @@ export interface GetSkillResult {
     tools?: string[];
     writes_pages?: boolean;
     mutating?: boolean;
+    hardening_docs?: string[];
   };
   body: string;
   usable_tools: string[];
@@ -545,6 +546,45 @@ export function buildSkillCatalog(
   };
 }
 
+function loadConfinedHardeningDocs(
+  skillMdPath: string,
+  docs: readonly string[] | undefined,
+  remainingBytes: number,
+): { safeDocs: string[]; appendedBody: string } {
+  if (!docs?.length) return { safeDocs: [], appendedBody: '' };
+  let realSkillDir: string;
+  try { realSkillDir = realpathSync(dirname(skillMdPath)); } catch { return { safeDocs: [], appendedBody: '' }; }
+  const safeDocs: string[] = [];
+  const sections: string[] = [];
+  let budget = Math.max(0, remainingBytes);
+  for (const rawDoc of docs) {
+    const doc = rawDoc.trim();
+    if (!doc || doc.startsWith('/') || doc.includes('\\') || doc.includes('\0') || doc.split('/').includes('..') || !doc.endsWith('.md')) continue;
+    const candidate = join(realSkillDir, doc);
+    let realDoc: string;
+    try { realDoc = realpathSync(candidate); } catch { continue; }
+    const rel = relative(realSkillDir, realDoc);
+    if (relativeEscapesRoot(rel) || resolve(realSkillDir, rel) !== realDoc) continue; // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- rel comes from relative() of two realpaths; resolve only confirms containment
+    let st;
+    try { st = statSync(realDoc); } catch { continue; }
+    if (!st.isFile()) continue;
+    safeDocs.push(doc);
+    const header = `\n\n---\n\n## Authoritative Hardening Doc: ${doc}\n\n_(Loaded from frontmatter \`hardening_docs\`; supersedes any conflicting summary lines in SKILL.md above.)_\n\n`;
+    const headerBytes = Buffer.byteLength(header, 'utf8');
+    if (st.size + headerBytes <= budget) {
+      const docContent = readFileSync(realDoc, 'utf-8');
+      const total = headerBytes + Buffer.byteLength(docContent, 'utf8');
+      if (total <= budget) {
+        sections.push(header + docContent.trimEnd());
+        budget -= total;
+        continue;
+      }
+    }
+    sections.push(`${header}*(Companion hardening doc exceeds inline response budget; read \`${doc}\` in the skill folder before executing.)*`);
+  }
+  return { safeDocs, appendedBody: sections.join('') };
+}
+
 /** Fetch one skill's full instructions (prose only, size-capped, sanitized). */
 export function getSkillDetail(
   ctx: OperationContext,
@@ -563,14 +603,17 @@ export function getSkillDetail(
     );
   }
   const content = readFileSync(path, 'utf-8');
-  if (Buffer.byteLength(content, 'utf8') > MAX_SKILL_MD_BYTES) {
+  const contentBytes = Buffer.byteLength(content, 'utf8');
+  if (contentBytes > MAX_SKILL_MD_BYTES) {
     throw new OperationError('payload_too_large', `Skill ${name} exceeds the size cap.`,
       `Skill ${name} is over ${MAX_SKILL_MD_BYTES} bytes, so it is not served. The brain host's operator can raise GBRAIN_MAX_SKILL_MD_BYTES if it is legitimately large.`);
   }
 
   const parsed = parseSkillFrontmatter(content);
   const raw = parsed?.raw ?? '';
-  const body = stripFrontmatterFence(content);
+  const baseBody = stripFrontmatterFence(content);
+  const { safeDocs, appendedBody } = loadConfinedHardeningDocs(path, parsed?.hardening_docs, MAX_SKILL_MD_BYTES - contentBytes);
+  const body = appendedBody ? baseBody.trimEnd() + appendedBody : baseBody;
   const { usable_tools, unavailable_tools } = resolveSkillTools(parsed, ctx, opts.gateDisabled);
   const mutating = parsed?.mutating ?? false;
 
@@ -579,11 +622,12 @@ export function getSkillDetail(
     name,
     frontmatter: {
       name: parsed?.name,
-      description: oneLineDescription(raw, body) || undefined,
+      description: oneLineDescription(raw, baseBody) || undefined,
       triggers: parsed?.triggers,
       tools: parsed?.tools,
       writes_pages: parsed?.writes_pages,
       mutating: parsed?.mutating,
+      ...(safeDocs.length ? { hardening_docs: safeDocs } : {}),
     },
     body,
     usable_tools,

@@ -50,6 +50,8 @@ export interface ParsedFrontmatter {
   tools?: string[];
   /** Routing triggers list. */
   triggers?: string[];
+  /** Companion hardening docs in the skill's own folder (authoritative overrides for locked <4 KB SKILL.md prefixes). */
+  hardening_docs?: string[];
   /** `deprecated: true`: the skill loads when named and is left out of the trigger index. */
   deprecated?: boolean;
   /**
@@ -117,6 +119,7 @@ export function parseSkillFrontmatter(content: string): ParsedFrontmatter | null
   out.tools = parseArrayField(raw, 'tools');
   out.triggers = parseArrayField(raw, 'triggers');
   out.requires = parseArrayField(raw, 'requires');
+  out.hardening_docs = parseArrayField(raw, 'hardening_docs');
 
   // --- brain_first (strict canonical) ---
   parseBrainFirst(raw, out);

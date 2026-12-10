@@ -254,23 +254,29 @@ cutoff = (now - datetime.timedelta(days=90)).strftime("%Y%m%d")
 kept, recurring_kept, recurring_skipped, cancelled_skipped, sample, records = 0, 0, 0, 0, [], []
 in_ev, buf = False, []
 masters, master_by_uid, overrides, override_dates_by_uid, range_cutoffs_by_uid = [], {}, {}, {}, {}
-def expand_dates(d0, rr, exdates):
-    if not rr: return ([d0] if cutoff <= d0 <= today and d0 not in exdates else []), False
-    parts = dict(kv.split("=", 1) for kv in rr.strip().split(";") if "=" in kv)
-    fr, iv = parts.get("FREQ", ""), int(parts.get("INTERVAL", "1"))
-    if fr not in ("DAILY", "WEEKLY") or any(k.startswith("BY") for k in parts) or ("UNTIL" in parts and "T" in parts["UNTIL"]): return [], True
-    end = min(today, parts["UNTIL"][:8]) if "UNTIL" in parts else today
-    step = 1 if fr == "DAILY" else 7
-    if d0 > end: return [], False
-    cur = datetime.datetime.strptime(d0, "%Y%m%d")
-    lim = int(parts["COUNT"]) if "COUNT" in parts else 10000
-    out, n = [], 0
-    while n < lim:
-        s = cur.strftime("%Y%m%d")
-        if s > end: break
-        if s >= cutoff and s not in exdates: out.append(s)
-        cur += datetime.timedelta(days=step * iv); n += 1
-    return out, False
+def expand_dates(d0, rr, exdates, rdates=(), rdate_complex=False):
+    if rdate_complex: return [], True
+    out = set()
+    if not rr:
+        if cutoff <= d0 <= today and d0 not in exdates: out.add(d0)
+    else:
+        parts = dict(kv.split("=", 1) for kv in rr.strip().split(";") if "=" in kv)
+        fr, iv = parts.get("FREQ", ""), int(parts.get("INTERVAL", "1"))
+        if fr not in ("DAILY", "WEEKLY") or any(k.startswith("BY") for k in parts) or ("UNTIL" in parts and "T" in parts["UNTIL"]): return [], True
+        end = min(today, parts["UNTIL"][:8]) if "UNTIL" in parts else today
+        step = 1 if fr == "DAILY" else 7
+        if d0 <= end:
+            cur = datetime.datetime.strptime(d0, "%Y%m%d")
+            lim = int(parts["COUNT"]) if "COUNT" in parts else 10000
+            n = 0
+            while n < lim:
+                s = cur.strftime("%Y%m%d")
+                if s > end: break
+                if s >= cutoff and s not in exdates: out.add(s)
+                cur += datetime.timedelta(days=step * iv); n += 1
+    for rd in rdates:
+        if cutoff <= rd <= today and rd not in exdates: out.add(rd)
+    return sorted(out), False
 def parse_event(lines):
     blk = re.sub(r"\r?\n[ \t]", "", "\n".join(lines))
     uid = (re.search(r"^UID[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
@@ -285,13 +291,19 @@ def parse_event(lines):
     if not dt and status != "CANCELLED": return
     seq_m = re.search(r"^SEQUENCE[^:]*:(\d+)", blk, re.M)
     rrule = re.search(r"^RRULE:(.*)$", blk, re.M)
+    rdate_lines = re.findall(r"^RDATE([^:]*):(.*)$", blk, re.M)
+    rdates = sorted({d for _, v in rdate_lines for d in re.findall(r"\d{8}", v)})
+    rdate_complex = bool(rdate_lines) and (
+        not rdates or any(re.search(r"(?:^|;)VALUE=PERIOD(?:$|;)", p, re.I) or "/" in v for p, v in rdate_lines)
+    )
     exd = {d for m in re.findall(r"^EXDATE[^:]*:(.*)$", blk, re.M) for d in re.findall(r"\d{8}", m)}
     title = (re.search(r"^SUMMARY[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
     attendees = re.findall(r"^ATTENDEE[^\n]*?:mailto:([^\s;\r\n]+)", blk, re.I | re.M)
     ev = {
         "uid": uid, "status": status, "rec_date": rec_date, "rec_id": rec_id, "rec_future": rec_future,
         "seq": int(seq_m.group(1)) if seq_m else 0, "dt": dt.group(1) if dt else None,
-        "rrule": rrule.group(1) if rrule else None, "exd": exd, "title": title, "attendees": attendees,
+        "rrule": rrule.group(1) if rrule else None, "rdates": rdates, "rdate_complex": rdate_complex,
+        "exd": exd, "title": title, "attendees": attendees,
     }
     if uid and ev["rec_id"]:
         key = (uid, ev["rec_id"])
@@ -322,16 +334,17 @@ for ev in list(master_by_uid.values()) + masters:
         if ev["uid"]: cancelled_uids.add(ev["uid"])
         continue
     exd = ev["exd"] | override_dates_by_uid.get(ev["uid"], set())
-    dates, skipped = expand_dates(ev["dt"], ev["rrule"], exd)
+    dates, skipped = expand_dates(ev["dt"], ev["rrule"], exd, ev["rdates"], ev["rdate_complex"])
     if skipped: recurring_skipped += 1; continue
     rcut = range_cutoffs_by_uid.get(ev["uid"])
     if rcut:
         dates = [d for d in dates if d < rcut]
     if not dates: continue
-    if ev["rrule"]: recurring_kept += len(dates)
+    is_rec = bool(ev["rrule"] or ev["rdates"])
+    if is_rec: recurring_kept += len(dates)
     for d in dates:
-        kept += 1; records.append({"date": d, "uid": ev["uid"], "title": ev["title"], "recurring": bool(ev["rrule"]), "attendees": ev["attendees"]})
-        if len(sample) < 5: sample.append({"date": d, "recurring": bool(ev["rrule"]), "attendee_count": len(ev["attendees"])})
+        kept += 1; records.append({"date": d, "uid": ev["uid"], "title": ev["title"], "recurring": is_rec, "attendees": ev["attendees"]})
+        if len(sample) < 5: sample.append({"date": d, "recurring": is_rec, "attendee_count": len(ev["attendees"])})
 for ov in overrides.values():
     if ov["status"] == "CANCELLED" or ov["uid"] in cancelled_uids:
         cancelled_skipped += 1; continue
