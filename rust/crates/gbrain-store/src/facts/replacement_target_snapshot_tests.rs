@@ -73,7 +73,10 @@ fn replacement_target_reads_fact_and_withdrawals_in_one_snapshot() {
         json!(expired),
         "the fact row and its withdrawal flag come from different states: {row}"
     );
-    assert_eq!(opened, 1, "readReplacementTarget opened more than one snapshot");
+    assert_eq!(
+        opened, 1,
+        "readReplacementTarget opened more than one snapshot"
+    );
 }
 
 #[test]
@@ -87,5 +90,8 @@ fn withdrawal_anchor_reads_fact_and_withdrawals_in_one_snapshot() {
             .unwrap()
     });
     assert_eq!(anchor, json!({ "withdrawn": false }));
-    assert_eq!(opened, 1, "readWithdrawalAnchor opened more than one snapshot");
+    assert_eq!(
+        opened, 1,
+        "readWithdrawalAnchor opened more than one snapshot"
+    );
 }
