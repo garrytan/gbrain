@@ -50,6 +50,9 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
     result = await routeSync(engine, opts);
   }
   const sourceId = opts.sourceId ?? 'default';
+  if (opts.signal?.aborted || result.drain?.stop_reason === 'deadline' || (opts.deadlineAtMs !== undefined && Date.now() >= opts.deadlineAtMs)) {
+    return result;
+  }
   if (!opts.dryRun && result.status !== 'dry_run') await syncIdentityDecisions(engine, sourceId, serr, result.status === 'first_sync' ? 'all' : await changedSlugs(engine, sourceId, result, since));
   const effectiveNoExtract = Boolean(opts.noExtract || result.inherited_options?.includes('noExtract') || currentCompanyBrainSync(sourceId));
   const effectiveNoEmbed = Boolean(opts.noEmbed || result.inherited_options?.includes('noEmbed'));

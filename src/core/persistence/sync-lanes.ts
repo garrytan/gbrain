@@ -54,19 +54,20 @@ export function openLanes(worktreeId: string, run: string, lanes: number, coordi
  * is true (deadline abort or shutdown), in-flight lane order waits (`awaitLaneBegin`, `awaitLaneTurn`) abort
  * immediately so open lane transactions roll back and release their Postgres pool slots instead of stalling.
  */
-export async function closeLaneRun(run: string, maxMs = 90_000, opts?: { abort?: boolean; signal?: AbortSignal }): Promise<LaneStats | null> {
+export async function closeLaneRun(run: string, maxMs = 90_000, opts?: { abort?: boolean; signal?: AbortSignal; abortMaxMs?: number }): Promise<LaneStats | null> {
   const open = [...policies].filter(([, state]) => state.run === run);
+  let deadlineAt = Date.now() + maxMs;
   const abortOpen = () => {
     for (const [, state] of open) {
-      if (state.abort && !state.abort.signal.aborted) state.abort.abort(new LaneAbort('wounded'));
+      if (state.abort && !state.abort.signal.aborted) state.abort.abort(new LaneAbort('aborted'));
     }
+    if (opts?.abortMaxMs !== undefined) deadlineAt = Math.min(deadlineAt, Date.now() + opts.abortMaxMs);
   };
   for (const [, state] of open) state.closing = true;
   if (opts?.abort || opts?.signal?.aborted) abortOpen();
   else opts?.signal?.addEventListener('abort', abortOpen, { once: true });
   try {
-    const started = Date.now();
-    while ((claiming > 0 || open.some(([, state]) => state.tasks > 0)) && Date.now() - started < maxMs) await sleep(20);
+    while ((claiming > 0 || open.some(([, state]) => state.tasks > 0)) && Date.now() < deadlineAt) await sleep(20);
   } finally {
     opts?.signal?.removeEventListener('abort', abortOpen);
     for (const [worktreeId, state] of open) if (policies.get(worktreeId) === state) policies.delete(worktreeId);
@@ -163,7 +164,7 @@ export function laneClaimed(state: LaneState, rows: WriteRequest[]): void { stat
 export function laneFinished(state: LaneState, rows: WriteRequest[]): void { state.claimed.delete(groupKey(rows)); state.begun.delete(groupKey(rows)); }
 
 export class LaneAbort extends Error {
-  constructor(readonly reason: 'predecessor_requeued' | 'wounded' | 'order_timeout') { super(`lane ${reason}`); }
+  constructor(readonly reason: 'predecessor_requeued' | 'wounded' | 'aborted' | 'order_timeout') { super(`lane ${reason}`); }
 }
 const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
   if (signal?.aborted) { resolve(); return; }
@@ -187,12 +188,12 @@ function laneWaitSignal(state: LaneState, signal?: AbortSignal): AbortSignal | u
  */
 export async function awaitLaneBegin(state: LaneState, rows: WriteRequest[], maxMs = 10_000, signal?: AbortSignal): Promise<() => void> {
   const waitSignal = laneWaitSignal(state, signal);
-  if (waitSignal?.aborted) throw new LaneAbort('wounded');
+  if (waitSignal?.aborted) throw new LaneAbort('aborted');
   const after = predecessorOf(rows);
   const started = Date.now();
   while (after && state.claimed.has(after) && !state.begun.has(after) && Date.now() - started < maxMs) {
     await sleep(20, waitSignal);
-    if (waitSignal?.aborted) throw new LaneAbort('wounded');
+    if (waitSignal?.aborted) throw new LaneAbort('aborted');
   }
   if (after && state.claimed.has(after)) state.overlapped++;
   const key = groupKey(rows);
@@ -210,26 +211,27 @@ export async function awaitLaneBegin(state: LaneState, rows: WriteRequest[], max
  */
 export async function awaitLaneTurn(tx: BrainEngine, state: LaneState, rows: WriteRequest[], maxMs = 60_000, signal?: AbortSignal): Promise<void> {
   const waitSignal = laneWaitSignal(state, signal);
-  if (waitSignal?.aborted) throw new LaneAbort('wounded');
+  if (waitSignal?.aborted) throw new LaneAbort('aborted');
   const after = predecessorOf(rows);
   if (!after) return;
   const head = rows[0]!;
   const started = Date.now();
   for (let poll = 0; ; poll++) {
-    if (waitSignal?.aborted) throw new LaneAbort('wounded');
+    if (waitSignal?.aborted) throw new LaneAbort('aborted');
     let prior: { state: string } | undefined;
     try {
       [prior] = await tx.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=$3::uuid',
         [head.principal_kind, head.principal_id, after], waitSignal ? { signal: waitSignal } : undefined);
     } catch (err) {
       rethrowCapabilityRefusal(err);
-      if (waitSignal?.aborted) throw new LaneAbort('wounded');
+      if (waitSignal?.aborted) throw new LaneAbort('aborted');
       throw err;
     }
     if (prior && ['committed', 'failed', 'conflict', 'cancelled'].includes(prior.state)) return;
     // A released (or not yet admitted) predecessor goes first: this lane gives its slot and claims back, rather than wait on it.
     if (!prior || prior.state === 'queued') throw new LaneAbort('predecessor_requeued');
-    if (waitSignal?.aborted || (state.coordinationPath && leaseWounded(state.coordinationPath))) throw new LaneAbort('wounded');
+    if (waitSignal?.aborted) throw new LaneAbort('aborted');
+    if (state.coordinationPath && leaseWounded(state.coordinationPath)) throw new LaneAbort('wounded');
     if (Date.now() - started >= maxMs) throw new LaneAbort('order_timeout');
     await sleep(Math.min(200, 25 * (poll + 1)), waitSignal);
   }

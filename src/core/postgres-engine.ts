@@ -1046,9 +1046,11 @@ export class PostgresEngine implements BrainEngine {
     try {
       // GBRA-156: the pool's begin takes `first`; a nested transaction's begin (a savepoint) takes only the callback.
       const mode = opts?.readOnly ? { mode: 'read only' } : {};
+      const sig = opts?.signal ? { signal: opts.signal } : {};
       const begin = (run: (handle: unknown) => Promise<unknown>) => this._pageTransaction ? conn.begin(run)
-        : opts?.pipelineEarly ? conn.begin({ ...mode, early: opts.pipelineEarly }, run)
-        : opts?.pipelineFirst ? conn.begin({ ...mode, first: opts.pipelineFirst }, run)
+        : opts?.pipelineEarly ? conn.begin({ ...mode, ...sig, early: opts.pipelineEarly }, run)
+        : opts?.pipelineFirst ? conn.begin({ ...mode, ...sig, first: opts.pipelineFirst }, run)
+        : opts?.signal ? conn.begin({ ...mode, ...sig }, run)
         : opts?.readOnly ? conn.begin('read only', run) : conn.begin(run);
       return await holdSearchConnection(() => withCommitChecks(checks => withTransactionAbort(opts?.signal, attach => withHeldPageKeys(this._pageTransaction ? this._heldPageKeys : null, held => begin(async (handle) => {
         attach(handle as Discardable);

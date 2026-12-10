@@ -866,15 +866,53 @@ export async function drainManagedSync(engine: BrainEngine, opts: SyncOpts, anno
     if (laneRun) {
       // #6706 / GST-6165: a caller abort or deadline aborts in-flight lane waits and bounds lane teardown so open
       // lane transactions release their Postgres pool slots instead of sitting for up to 90s.
-      const aborted = opts.signal?.aborted === true || result?.drain?.stop_reason === 'deadline' || deadlinePassed(opts.deadlineAtMs);
-      const left = aborted
-        ? Math.min(opts.deadlineAtMs === undefined ? 2_000 : Math.max(200, opts.deadlineAtMs - Date.now()), 2_000)
-        : opts.deadlineAtMs === undefined ? null : Math.max(0, opts.deadlineAtMs - Date.now());
-      const closing = closeLaneRun(laneRun, left ?? undefined, { abort: aborted, signal: opts.signal });
-      const stats = left === null ? await closing
-        : await Promise.race([closing, new Promise<undefined>(resolve => { const t: ReturnType<typeof setTimeout> = setTimeout(() => resolve(undefined), left); t.unref?.(); })]);
-      const lanes = result?.drain?.bulk?.lanes;
-      if (lanes && stats) Object.assign(lanes, { busy: stats.busy, apply_ms_per_page: stats.applyMsPerPage, turn_wait_share: stats.turnWaitShare });
+      const abortedAtEntry = opts.signal?.aborted === true || result?.drain?.stop_reason === 'deadline' || deadlinePassed(opts.deadlineAtMs);
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      let deadlineCtrl: AbortController | undefined;
+      if (!abortedAtEntry && opts.deadlineAtMs !== undefined) {
+        deadlineCtrl = new AbortController();
+        deadlineTimer = setTimeout(() => deadlineCtrl!.abort(new DOMException('deadline', 'AbortError')), Math.max(0, opts.deadlineAtMs - Date.now()));
+        deadlineTimer.unref?.();
+      }
+      const closeSignal = opts.signal && deadlineCtrl
+        ? AbortSignal.any([opts.signal, deadlineCtrl.signal])
+        : opts.signal ?? deadlineCtrl?.signal;
+      try {
+        const left = abortedAtEntry
+          ? Math.min(opts.deadlineAtMs === undefined ? 2_000 : Math.max(200, opts.deadlineAtMs - Date.now()), 2_000)
+          : opts.deadlineAtMs === undefined ? null : Math.max(200, opts.deadlineAtMs - Date.now() + 200);
+        const closing = closeLaneRun(laneRun, left ?? undefined, { abort: abortedAtEntry, signal: closeSignal, abortMaxMs: 2_000 });
+        const stats = left === null && !closeSignal ? await closing
+          : await new Promise<Awaited<typeof closing> | undefined>(resolve => {
+              let settled = false;
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const done = (v: Awaited<typeof closing> | undefined) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                closeSignal?.removeEventListener('abort', onAbortDuringClose);
+                resolve(v);
+              };
+              const arm = (ms: number) => {
+                clearTimeout(timer);
+                timer = setTimeout(() => done(undefined), Math.max(0, ms));
+                timer.unref?.();
+              };
+              const onAbortDuringClose = () => {
+                arm(opts.deadlineAtMs === undefined ? 2_000 : Math.min(2_000, Math.max(200, opts.deadlineAtMs - Date.now())));
+              };
+              if (left !== null) arm(left);
+              if (closeSignal) {
+                if (closeSignal.aborted) onAbortDuringClose();
+                else closeSignal.addEventListener('abort', onAbortDuringClose, { once: true });
+              }
+              closing.then(done, () => done(undefined));
+            });
+        const lanes = result?.drain?.bulk?.lanes;
+        if (lanes && stats) Object.assign(lanes, { busy: stats.busy, apply_ms_per_page: stats.applyMsPerPage, turn_wait_share: stats.turnWaitShare });
+      } finally {
+        clearTimeout(deadlineTimer);
+      }
     }
   }
   // #6340: on a live checkout HEAD moves while the run drains its pinned manifest. One bounded extra pass imports the commits

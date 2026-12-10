@@ -1136,10 +1136,10 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
   } catch (error) {
     assertSyncDispatchActive();
     if (error instanceof SyncAdmissionPaused) { await save('resumable', 'admission_paused').catch(() => undefined); return result('partial', 'admission_paused'); }
-    if (input.signal?.aborted && error instanceof Error && error.name === 'AbortError') {
+    if (isConfirmedCallerAbort(error, input.signal)) {
       // A folded stamp with nothing since ended the pass: the abort stops nothing it owes.
       if (folded?.done === doneKey()) return synced(true);
-      await save('resumable', abortStop(input.signal), false, true, true).catch(() => undefined); return result('partial', 'timeout');
+      await save('resumable', abortStop(input.signal!), false, true, true).catch(() => undefined); return result('partial', 'timeout');
     }
     // A Git listing that did not finish cleanly classifies nothing (design v3.2 §9): the pass stops blocked, having written nothing for that round.
     if (error instanceof SyncTreeReadIncomplete) { await save('blocked', 'reconcile_read_incomplete').catch(() => undefined); const refusal = partialCloneTreeRefusal(context.gitRoot, sourceId, head); if (refusal) throw refusal; return result('blocked_by_failures', 'reconcile_read_incomplete'); }
@@ -1153,6 +1153,17 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
  * The pin's start time from the database clock: `sync.admission`'s `effective` compares it with `set_at` (the database's
  * `clock_timestamp()`), so a host clock running ahead cannot make a restriction look effective early.
  */
+/** True when a signalled pass query failed due to confirmed caller abort rather than an independent DB error. */
+export function isConfirmedCallerAbort(error: unknown, signal: AbortSignal | undefined): boolean {
+  if (!signal?.aborted) return false;
+  if (error instanceof Error && error.name === 'AbortError') return true;
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  const msg = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? '');
+  if (code === '57014' && !/statement timeout/i.test(msg)) return true;
+  return code === 'CONNECTION_DESTROYED' || code === 'CONNECTION_CLOSED';
+}
+
 async function databaseNow(tx: Pick<BrainEngine, 'executeRaw'>): Promise<string> {
   const [row] = await tx.executeRaw<{ at: string | Date }>('SELECT now() AS at');
   return new Date(row!.at).toISOString();

@@ -182,9 +182,24 @@ export const BOUNDED_SESSION_SLACK_MS = 25;
  * or when the pool has no long-hold capacity left, `fn` gets `engine` itself; inside a session (a waiver run's,
  * sync-run.ts `waiveRun`), `fn` joins it.
  */
+function signalBoundedEngine(engine: BrainEngine, signal: AbortSignal): BrainEngine {
+  return registerEngineView(new Proxy(engine, { get: (target, key) => {
+    const value = Reflect.get(target, key, target);
+    if (key === 'executeRaw' && typeof value === 'function') {
+      return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number }) => {
+        if (opts?.timeoutMs === undefined) return value.call(target, sql, params, opts);
+        const activeSignal = opts.signal && opts.signal !== signal ? AbortSignal.any([signal, opts.signal]) : signal;
+        return value.call(target, sql, params, { ...opts, signal: activeSignal });
+      };
+    }
+    return typeof value === 'function' ? value.bind(target) : value;
+  } }), viewedEngine(engine));
+}
+
 export async function withBoundedReadSession<T>(engine: BrainEngine, fn: (engine: BrainEngine) => Promise<T>, signal?: AbortSignal): Promise<T> {
   if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
-  if (engine.kind !== 'postgres' || sessionViews.has(engine)) return fn(engine);
+  const fallback = () => fn(signal ? signalBoundedEngine(engine, signal) : engine);
+  if (engine.kind !== 'postgres' || sessionViews.has(engine)) return fallback();
   let started = false;
   try {
     return await engine.withReservedConnection(async conn => {
@@ -193,7 +208,7 @@ export async function withBoundedReadSession<T>(engine: BrainEngine, fn: (engine
       try { return await fn(session.view); } finally { await session.close(); }
     }, { route: 'ordinary', ...(signal ? { signal } : {}) });
   } catch (error) {
-    if (!started && error instanceof PoolCapacityError) return fn(engine);
+    if (!started && error instanceof PoolCapacityError) return fallback();
     throw error;
   }
 }
