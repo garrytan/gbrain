@@ -38,6 +38,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { NOT_CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
+import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { OperationError } from '../ops/contract.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { coordinatedDatabaseWrite } from '../persistence/database-write.ts';
@@ -78,12 +79,11 @@ export async function classifyOntologyFacts(db: BrainEngine, sourceIds: string[]
   const rows = await db.executeRaw<CandidateRow>(`
     SELECT f.id, f.source_id, f.entity_slug, f.dimension, f.source, f.source_markdown_slug AS page, f.row_num,
            ${EXPIRY_TEXT('f.expired_at')} AS expired_at,
-           EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility
-             AND (w.subject='*' OR w.subject=f.entity_slug)
-             AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact))) AS withdrawn,
+           ${isWithdrawnFactSql({ subjectSql: "(w.subject='*' OR w.subject=f.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })} AS withdrawn,
            f.consolidated_into IS NOT NULL AS consolidated,
            ${DUPLICATE_SQL('f')} AS duplicate
       FROM facts f
+      ${factFingerprintsLateralSql('f', 'fp')}
      WHERE f.source_id=ANY($1::text[]) AND f.dimension IS NOT NULL AND f.entity_slug IS NOT NULL AND f.source IS NOT NULL
        AND (f.row_num IS NOT NULL OR f.source_markdown_slug IS DISTINCT FROM f.source) AND ${NOT_CONVERSATION_SLOT_SQL}
      ORDER BY f.id`, [sourceIds]);

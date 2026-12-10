@@ -2,24 +2,43 @@ import type { BrainEngine } from '../engine.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { EMBED_MAX_CHARS } from '../ai/embed-batch-plan.ts';
 import { estimateTokens } from '../chunkers/token-estimate.ts';
+import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
 
 // GST-2346: the withdrawal subjects that cover a fact (access/member-facts.ts withdrawalCoversFactSql): a fact on a member
 // page is covered by its page's own withdrawals alone.
 const WITHDRAWAL_SUBJECTS = "CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN ARRAY[f.source_markdown_slug] ELSE ARRAY['*', f.entity_slug] END";
+const WITHDRAWAL_SUBJECT_PREDICATE = `w.subject = ANY(${WITHDRAWAL_SUBJECTS})`;
 
-// #6960: one anti-join per fingerprint, each an equality on fact_hash, so the
-// planner hashes or index-probes the fingerprint once per fact. A single
-// `fact_hash IN (fp, fp_v1)` left both fingerprints in the join filter,
-// recomputed for every (fact, withdrawal) pair.
-export const retainedFactEmbedding = `f.expired_at IS NULL AND f.superseded_by IS NULL
+export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_by IS NULL
   AND (f.valid_until IS NULL OR f.valid_until>now())
-  AND NOT (f.source = ANY($2::text[]))
-  AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id
-    AND w.visibility=f.visibility AND w.subject = ANY(${WITHDRAWAL_SUBJECTS})
-    AND w.fact_hash = gbrain_fact_fingerprint(f.fact))
-  AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id
-    AND w.visibility=f.visibility AND w.subject = ANY(${WITHDRAWAL_SUBJECTS})
-    AND w.fact_hash = gbrain_fact_fingerprint_v1(f.fact))`;
+  AND NOT (f.source = ANY($2::text[]))`;
+
+// #6960 / #11350: one anti-join per fingerprint. Bulk scans pass fpAlias
+// (paired with factFingerprintsLateralSql) and use keyMatch: 'distinct' so
+// w.fact_hash is the sole hash-/merge-joinable equality on unanalyzed
+// fact_withdrawals tables; point UPDATEs and correlated SubPlans omit fpAlias
+// and keep '=' so fact_withdrawals_pkey keeps its (source_id, visibility)
+// index prefix.
+export function notWithdrawnEmbeddingFactSql(
+  fpAlias?: string,
+  opts: { sourceIdExpr?: string; keyMatch?: 'distinct' | 'equal' } = {},
+): string {
+  return notWithdrawnFactSql({
+    subjectSql: WITHDRAWAL_SUBJECT_PREDICATE,
+    ...(opts.sourceIdExpr ? { sourceIdExpr: opts.sourceIdExpr } : {}),
+    ...(fpAlias
+      ? { fpExpr: `${fpAlias}.fp`, fpV1Expr: `${fpAlias}.fp_v1`, keyMatch: opts.keyMatch ?? 'distinct' }
+      : { keyMatch: opts.keyMatch ?? 'equal' }),
+  });
+}
+
+export const retainedFactEmbedding = `${retainedFactEmbeddingBase}
+  AND ${notWithdrawnEmbeddingFactSql()}`;
+
+export const eligibleFactEmbeddingBase = `${retainedFactEmbeddingBase}
+  AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
+  AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
+    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL)`;
 
 export const eligibleFactEmbedding = `${retainedFactEmbedding}
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
@@ -41,7 +60,9 @@ export const partiallyEmbeddedFact = `(octet_length(f.fact) > ${EMBED_MAX_CHARS}
 export async function countStaleFactEmbeddings(engine: Pick<BrainEngine, 'executeRaw'>, model: string, dimensions: number, sourceId?: string) {
   const [row] = await engine.executeRaw<{ count: number; chars: string }>(`SELECT count(*)::int AS count,
     COALESCE(sum(length(f.fact)),0)::text AS chars FROM facts f
-    WHERE ($1::text IS NULL OR f.source_id=$1) AND ${eligibleFactEmbedding} AND ${staleFactEmbedding}`,
+    ${factFingerprintsLateralSql('f', 'fp')}
+    WHERE ($1::text IS NULL OR f.source_id=$1) AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
+      AND ${notWithdrawnEmbeddingFactSql('fp')}`,
   [sourceId ?? null, [...AUDIT_ROW_SOURCES], model, dimensions]);
   return { count: Number(row.count), chars: Number(row.chars) };
 }
@@ -62,8 +83,9 @@ export async function readOversizedStaleFacts(engine: Pick<BrainEngine, 'execute
   opts: { sourceId?: string; model: string; dims: number; maxTokens: number }): Promise<OversizedFact[]> {
   const rows = await engine.executeRaw<{ id: string; source_id: string; slug: string | null; fact: string }>(
     `SELECT f.id::text, f.source_id, f.source_markdown_slug AS slug, f.fact FROM facts f
-      WHERE ($1::text IS NULL OR f.source_id = $1) AND ${eligibleFactEmbedding} AND ${staleFactEmbedding}
-        AND octet_length(f.fact) > $5::int ORDER BY f.id LIMIT ${OVERSIZED_SCAN_CAP}`,
+      ${factFingerprintsLateralSql('f', 'fp')}
+      WHERE ($1::text IS NULL OR f.source_id = $1) AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
+        AND octet_length(f.fact) > $5::int AND ${notWithdrawnEmbeddingFactSql('fp')} ORDER BY f.id LIMIT ${OVERSIZED_SCAN_CAP}`,
     [opts.sourceId ?? null, [...AUDIT_ROW_SOURCES], opts.model, opts.dims, opts.maxTokens]);
   return rows.map(row => ({ id: row.id, source_id: row.source_id, slug: row.slug, tokens: estimateTokens(row.fact) }))
     .filter(row => row.tokens > opts.maxTokens);
