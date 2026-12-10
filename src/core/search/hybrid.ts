@@ -643,7 +643,7 @@ export async function runPostFusionStages(
     }
   }
 
-  if (opts.query) applyTemporalDateBoostInPlace(results, opts.query);
+  if (opts.query) applyTemporalDateBoostInPlace(results, opts.query, undefined, floorThreshold);
 
   // v0.40.4 — graph-signals stage (4th post-fusion stage). Runs AFTER
   // backlink/salience/recency so it stacks on top of metadata boosts;

@@ -206,6 +206,35 @@ describe('GST-6154: OpenClaw tail_ephemeral delivery + #11374 prefix stability',
       });
       const tail = coordinator.resolveForModelRequest({ sessionId: 'sess-empty-tail', turnId: 't1' });
       expect(tail).toBeNull();
+
+      // A notice-only tail (e.g. backup note with no recalled/live context) must also skip the cue.
+      const noticeCoord = new TurnTailCoordinator({ initialMode: 'model_request' });
+      await assembleTurn({
+        sessionId: 'sess-notice-only',
+        turnId: 't1',
+        messages,
+        effectiveMessages: messages,
+        hasCurrentPrompt: true,
+        currentPrompt: 'Hello there',
+        tokenBudget: 8000,
+        checkpointSid: null,
+        workspaceDir: dir,
+        hasHostResolver: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: noticeCoord,
+        turnMemory: new TurnMemory(),
+        lastCoreIdentityBySession: new Map(),
+        buildLiveContextBlock: () => '',
+        getCheckpointState: async () => ({ block: null, pending: false, settled: true }),
+        buildMemoryAddition: () => undefined,
+        buildReflex: async () => ({ text: '', degraded: false }),
+        buildCoreParts: async () => ({ coreText: 'core', identity: 'id-1', failed: false, dynamicNotices: ['Backup reminder'] }),
+        readBackupNote: () => null,
+        foldMessages: (msgs) => msgs,
+      });
+      const noticeTail = noticeCoord.resolveForModelRequest({ sessionId: 'sess-notice-only', turnId: 't1' });
+      expect(noticeTail).toContain('Backup reminder');
+      expect(noticeTail).not.toContain(PROACTIVE_CONTEXT_VERIFICATION_CUE);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

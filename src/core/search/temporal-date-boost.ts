@@ -194,9 +194,17 @@ interface RawCalendarMention {
   specificity: CalendarSpecificity;
 }
 
+/** Directional/exclusion boundary qualifiers right before a date: abstain rather than boost the excluded boundary. */
+const DIRECTIONAL_BOUNDARY_PREFIX_RE =
+  /\b(?:before|prior\s+to|earlier\s+than|after|following|since|until|till|up\s+to|except|excluding|not\s+in|not\s+on)\s+(?:the\s+)?$/i;
+
+/** Ordinary numbering words before a bare Day Month Year (e.g. "top 10 Jan 2024", "page 12 May 2023"). */
+const NUMBERING_PREFIX_RE =
+  /\b(?:top|bottom|first|last|next|prev(?:ious)?|page|pages|chapter|section|item|items|no\.?|part|step|version|v|list|best|worst)\s+$/i;
+
 interface CalendarRule {
   re: RegExp;
-  resolve: (m: RegExpMatchArray) => { windows: DayRange[]; specificity: CalendarSpecificity } | null;
+  resolve: (m: RegExpMatchArray, text: string, index: number, isQuery: boolean) => { windows: DayRange[]; specificity: CalendarSpecificity } | null;
 }
 
 const CALENDAR_RULES: CalendarRule[] = [
@@ -224,7 +232,12 @@ const CALENDAR_RULES: CalendarRule[] = [
   // Day Month Year: 4 December 2023 / the 4th of Dec, 2023
   {
     re: new RegExp(String.raw`\b(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?${MONTH_PATTERN},?\s+${YEAR_PATTERN}\b`, 'gi'),
-    resolve: (m) => {
+    resolve: (m, text, index, isQuery) => {
+      const matched = m[0];
+      if (isQuery && !/^(?:the\s+)|\d(?:st|nd|rd|th)\b|\bof\b/i.test(matched)) {
+        const before = text.slice(Math.max(0, index - 24), index);
+        if (NUMBERING_PREFIX_RE.test(before) || /#\s*$/.test(before)) return null;
+      }
       const d = Number(m[1]), mo = MONTH_INDEX[m[2]!.toLowerCase()], y = Number(m[3]);
       if (mo === undefined || !isRealDay(y, mo, d)) return null;
       const day = ymd(y, mo, d);
@@ -282,7 +295,8 @@ function extractMentions(text: string, ignoreQuotes: boolean): RawCalendarMentio
     for (const m of text.matchAll(rule.re)) {
       const index = m.index ?? 0;
       if (ignoreQuotes && inSpans(index, quotes)) continue;
-      const resolved = rule.resolve(m);
+      if (ignoreQuotes && DIRECTIONAL_BOUNDARY_PREFIX_RE.test(text.slice(Math.max(0, index - 32), index))) continue;
+      const resolved = rule.resolve(m, text, index, ignoreQuotes);
       if (!resolved) continue;
       raw.push({
         index,
@@ -468,10 +482,17 @@ export function matchCalendarDate(
 
   const titleRanges = parseTitleCalendarDates(row.title);
   for (const tr of titleRanges) {
+    const isCoarseTitle = tr.start !== tr.end;
+    // Never let a coarse month/season title override a contradictory exact content date on a day query.
+    if (allowNear && isCoarseTitle && contentDay) continue;
     if (parsed.windows.some(w => rangesOverlap(tr, w))) {
+      if (allowNear && isCoarseTitle) {
+        if (!best) best = { strength: 'near', via: 'title', boost: TEMPORAL_NEAR_DAY_BOOST };
+        continue;
+      }
       return { strength: 'exact', via: 'title', boost: exactBoost };
     }
-    if (allowNear && tr.start === tr.end && !best && parsed.windows.some(w => dayWithinOneDay(tr.start, w))) {
+    if (allowNear && !isCoarseTitle && !best && parsed.windows.some(w => dayWithinOneDay(tr.start, w))) {
       best = { strength: 'near', via: 'title', boost: TEMPORAL_NEAR_DAY_BOOST };
     }
   }
@@ -492,7 +513,8 @@ function intersectWithCallerBounds(
   callerBounds: Pick<SearchOpts, 'afterDate' | 'afterDateInclusive' | 'beforeDate' | 'beforeDateInclusive'>,
 ): BoundedDateRange | null {
   const winStartIso = `${addDays(window.start, -slackDays)}T00:00:00.000Z`;
-  const winEndIso = `${addDays(window.end, slackDays)}T23:59:59.999Z`;
+  // Exclusive next-day midnight covers the full final 999 microseconds of the end day in Postgres.
+  const winEndIso = `${addDays(window.end, slackDays + 1)}T00:00:00.000Z`;
   const winStartMs = Date.parse(winStartIso);
   const winEndMs = Date.parse(winEndIso);
 
@@ -503,29 +525,26 @@ function intersectWithCallerBounds(
     const ms = Date.parse(callerBounds.afterDate);
     const callerInc = Boolean(callerBounds.afterDateInclusive);
     if (Number.isFinite(ms)) {
-      if (ms > afterMs) {
+      // At equal millisecond (e.g. Postgres sub-ms .000500Z), keep the caller's exact string so precision is never widened.
+      if (ms >= afterMs) {
         afterDate = callerBounds.afterDate;
+        afterDateInclusive = ms > afterMs ? callerInc : (afterDateInclusive && callerInc);
         afterMs = ms;
-        afterDateInclusive = callerInc;
-      } else if (ms === afterMs) {
-        afterDateInclusive = afterDateInclusive && callerInc;
       }
     }
   }
 
   let beforeDate = winEndIso;
   let beforeMs = winEndMs;
-  let beforeDateInclusive = true;
+  let beforeDateInclusive = false;
   if (callerBounds.beforeDate) {
     const ms = Date.parse(callerBounds.beforeDate);
     const callerInc = Boolean(callerBounds.beforeDateInclusive);
     if (Number.isFinite(ms)) {
-      if (ms < beforeMs) {
+      if (ms <= beforeMs) {
         beforeDate = callerBounds.beforeDate;
+        beforeDateInclusive = ms < beforeMs ? callerInc : (beforeDateInclusive && callerInc);
         beforeMs = ms;
-        beforeDateInclusive = callerInc;
-      } else if (ms === beforeMs) {
-        beforeDateInclusive = beforeDateInclusive && callerInc;
       }
     }
   }
@@ -567,10 +586,16 @@ export async function fetchTemporalDateRescue(
     ...(searchOpts.cjkKeyword ? { cjkKeyword: { ...searchOpts.cjkKeyword, onMeta: undefined } } : {}),
   };
 
+  const callerRequestedDateBound = Boolean(searchOpts.afterDate || searchOpts.beforeDate);
   const tasks: Array<Promise<SearchResult[]>> = [];
-  const runSafe = (work: Promise<SearchResult[]>): Promise<SearchResult[]> =>
+  // Auxiliary date rescue injects afterDate/beforeDate even when the caller asked for none;
+  // fail open on engine_capability_missing for those injected bounds (e.g. Rust searchVector),
+  // while still propagating capability refusals when the caller explicitly requested date bounds.
+  const runSafe = (work: Promise<SearchResult[]>, allowCapabilityFailOpen = false): Promise<SearchResult[]> =>
     work.catch((err: unknown) => {
-      rethrowCapabilityRefusal(err);
+      if (!allowCapabilityFailOpen || callerRequestedDateBound) {
+        rethrowCapabilityRefusal(err);
+      }
       return [];
     });
 
@@ -581,13 +606,13 @@ export async function fetchTemporalDateRescue(
         ...rescueBaseOpts,
         limit: rescueLimit,
         offset: 0,
-        orFallback: true,
+        orFallback: searchOpts.orFallback ?? true,
         afterDate: bw.afterDate,
         afterDateInclusive: bw.afterDateInclusive,
         beforeDate: bw.beforeDate,
         beforeDateInclusive: bw.beforeDateInclusive,
       };
-      tasks.push(runSafe(engine.searchKeyword(parsed.residualQuery, kwOpts)));
+      tasks.push(runSafe(engine.searchKeyword(parsed.residualQuery, kwOpts), true));
     }
   }
 
@@ -600,12 +625,13 @@ export async function fetchTemporalDateRescue(
         offset: 0,
         orFallback: false,
       };
-      tasks.push(runSafe(engine.searchTitles(tq, titleOpts)));
+      tasks.push(runSafe(engine.searchTitles(tq, titleOpts), false));
     }
   }
 
   // 3. Date-bounded vector rescue reusing the already-computed query embedding (0 extra embed calls).
-  if (opts?.queryEmbedding) {
+  // Skip on Rust engine where searchVector rejects afterDate/beforeDate by design.
+  if (opts?.queryEmbedding && engine.kind !== 'rust') {
     for (const bw of boundedWindows) {
       const vecOpts: SearchOpts = {
         ...rescueBaseOpts,
@@ -617,7 +643,7 @@ export async function fetchTemporalDateRescue(
         beforeDate: bw.beforeDate,
         beforeDateInclusive: bw.beforeDateInclusive,
       };
-      tasks.push(runSafe(engine.searchVector(opts.queryEmbedding, vecOpts)));
+      tasks.push(runSafe(engine.searchVector(opts.queryEmbedding, vecOpts), true));
     }
   }
 
@@ -746,6 +772,7 @@ export function applyTemporalDateBoostInPlace(
   results: SearchResult[],
   query: string | undefined,
   parsedArg?: ParsedCalendarQuery | null,
+  floorThreshold = 0,
 ): void {
   try {
     if (!query || results.length === 0) return;
@@ -753,6 +780,7 @@ export function applyTemporalDateBoostInPlace(
     if (!parsed) return;
     for (const r of results) {
       if (r.temporal_date_boost !== undefined) continue;
+      if (floorThreshold > 0 && r.score < floorThreshold) continue;
       const match = matchCalendarDate(r, parsed);
       if (!match) continue;
       r.base_score ??= r.score;

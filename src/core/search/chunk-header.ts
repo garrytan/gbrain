@@ -2,18 +2,20 @@
  * Production chunk title + content-derived date headers (GST-6064).
  *
  * Surfaces a page's validated content-derived date (`effective_date` when
- * `effective_date_source` is a content date, never a row-write fallback like
- * `created`/`updated`) alongside its sanitized title so CLI, recall, and
+ * `effective_date_source` is an authored content date — `event_date`, `date`,
+ * `published`, `filename`, or frontmatter `created` — never a row-timestamp
+ * `fallback`/`updated`) alongside its sanitized title so CLI, recall, and
  * temporal reranking preserve relative-time anchors without bloating payloads.
  */
 import { evidenceTitle } from './evidence-date.ts';
 
-/** Effective-date sources that describe the content rather than when the row was written. */
+/** Effective-date sources that describe authored content rather than row-write fallbacks. */
 export const CONTENT_DATE_SOURCES: ReadonlySet<string> = new Set([
   'event_date',
   'date',
   'published',
   'filename',
+  'created',
 ]);
 
 const ISO_DAY_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|T)/;
@@ -57,11 +59,13 @@ export function contentChunkDate(
   return `${m[1]}-${m[2]}-${m[3]}`;
 }
 
-/** Sanitize and bound a page title for one-line chunk headers (control/bidi/tag safe). */
+/** Sanitize and bound a page title for one-line chunk headers (control/bidi/tag/UTF-16 safe). */
 export function normalizeChunkTitle(title: string | null | undefined, maxLen = DEFAULT_TITLE_MAX_CHARS): string | null {
   const clean = evidenceTitle(title);
   if (!clean) return null;
-  return clean.length > maxLen ? `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : clean;
+  const codePoints = Array.from(clean);
+  if (codePoints.length <= maxLen) return clean;
+  return `${codePoints.slice(0, Math.max(1, maxLen - 1)).join('').trimEnd()}…`;
 }
 
 /**

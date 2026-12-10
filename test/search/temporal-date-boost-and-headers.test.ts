@@ -13,7 +13,7 @@ import { operationsByName, type OperationContext } from '../../src/core/operatio
 import type { SearchOpts, SearchResult } from '../../src/core/types.ts';
 import { formatSearchRow } from '../../src/cli/search-row-format.ts';
 import { parseFlags, renderRecallVerbResult, type RecallVerbResult } from '../../src/commands/recall.ts';
-import { contentChunkDate, formatChunkHeader } from '../../src/core/search/chunk-header.ts';
+import { contentChunkDate, formatChunkHeader, normalizeChunkTitle } from '../../src/core/search/chunk-header.ts';
 import {
   applyTemporalDateBoost,
   fetchTemporalDateRescue,
@@ -31,9 +31,11 @@ describe('chunk-header: contentChunkDate & formatChunkHeader', () => {
     expect(contentChunkDate({ effective_date: new Date('2023-05-08T14:30:00Z'), effective_date_source: 'event_date' })).toBe('2023-05-08');
     expect(contentChunkDate({ effective_date: '2023-08-25', effective_date_source: 'published' })).toBe('2023-08-25');
     expect(contentChunkDate({ effective_date: '2023-08-25', effective_date_source: 'filename' })).toBe('2023-08-25');
+    // Authored frontmatter creation date ('created') IS a content date.
+    expect(contentChunkDate({ effective_date: '2023-12-04', effective_date_source: 'created' })).toBe('2023-12-04');
 
-    // Row-write fallbacks must NEVER render as content dates.
-    expect(contentChunkDate({ effective_date: '2023-12-04', effective_date_source: 'created' })).toBeNull();
+    // Row-timestamp fallbacks must NEVER render as content dates.
+    expect(contentChunkDate({ effective_date: '2023-12-04', effective_date_source: 'fallback' })).toBeNull();
     expect(contentChunkDate({ effective_date: '2023-12-04', effective_date_source: 'updated' })).toBeNull();
     expect(contentChunkDate({ effective_date: '2023-12-04', effective_date_source: null })).toBeNull();
     // Invalid / impossible dates rejected.
@@ -61,6 +63,12 @@ describe('chunk-header: contentChunkDate & formatChunkHeader', () => {
     })).toBe('[Session 1 tag]');
 
     expect(formatChunkHeader({ effective_date: null, effective_date_source: null, title: '' })).toBeNull();
+
+    // Unicode-safe truncation: emoji at boundary must never leave a lone UTF-16 surrogate.
+    const emojiTitle = 'a'.repeat(78) + '🎉 extra words';
+    const truncated = normalizeChunkTitle(emojiTitle, 80)!;
+    expect(truncated.endsWith('…')).toBe(true);
+    expect(/[\uD800-\uDFFF]/.test(truncated.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ''))).toBe(false);
   });
 
   test('CLI formatSearchRow surfaces [YYYY-MM-DD | Title] on content-dated rows and keeps undated rows identical', () => {
@@ -351,12 +359,12 @@ describe('temporal-date-boost + recall headers: end-to-end PGLite retrieval regr
       { date: '2026-12-10', dateSource: 'updated', embedding: unitVec(1536, 3, 1.0) },
     );
 
-    // Guard #4: Undated page whose row-write fallback updated_at is 2023-12-04 — must NOT be boosted/rescued
+    // Guard #4: Undated page whose row-timestamp fallback is 2023-12-04 — must NOT be boosted/rescued
     await addSession(
       'notes/row-write-dec04',
       'Unrelated Scratchpad',
       'Sam: General grocery reminder list.',
-      { date: '2023-12-04', dateSource: 'updated', embedding: unitVec(1536, 0, 0.5) },
+      { date: '2023-12-04', dateSource: 'fallback', embedding: unitVec(1536, 0, 0.5) },
     );
 
     // Guard #5: Private page on December 4, 2023 — must NEVER leak under excludePrivate: true
@@ -526,6 +534,109 @@ describe('temporal-date-boost + recall headers: end-to-end PGLite retrieval regr
       expect(o.cjkKeyword?.onMeta).toBeUndefined();
     }
     expect(seenVecOpts[0]!.embeddingColumn).toBe(fakeDescriptor);
+  });
+
+  test('abstains on directional boundaries, numbering prefixes, and coarse titles contradicting exact content dates', () => {
+    // Directional boundaries must abstain rather than boosting the excluded boundary period.
+    expect(parseQueryCalendarDate('Which invoices were issued before May 2023?')).toBeNull();
+    expect(parseQueryCalendarDate('What changed after December 4, 2023?')).toBeNull();
+    expect(parseQueryCalendarDate('Projects started since summer 2023')).toBeNull();
+    expect(parseQueryCalendarDate('Notes written until Jan 2024')).toBeNull();
+
+    // Ordinary numbering prefixes before bare Day Month Year fall through to month (not day 10/12).
+    const top10 = parseQueryCalendarDate('top 10 Jan 2024 notes');
+    expect(top10).not.toBeNull();
+    expect(top10!.specificity).toBe('month');
+    expect(top10!.windows).toEqual([{ start: '2024-01-01', end: '2024-01-31' }]);
+
+    // Coarse month title must NOT override a contradictory exact content date on a day query.
+    const may8 = parseQueryCalendarDate('What happened on May 8, 2023?')!;
+    expect(matchCalendarDate({
+      effective_date: '2023-05-31',
+      effective_date_source: 'event_date',
+      title: 'May 2023 review',
+    }, may8)).toBeNull();
+
+    // Without an exact content date, a coarse month title on a day query earns at most 'near', never 'exact'.
+    const coarseOnly = matchCalendarDate({
+      effective_date: null,
+      effective_date_source: null,
+      title: 'May 2023 review',
+    }, may8);
+    expect(coarseOnly?.strength).toBe('near');
+
+    // Row-timestamp 'fallback' is never matched, while authored 'created' IS matched.
+    expect(matchCalendarDate({
+      effective_date: '2023-05-08',
+      effective_date_source: 'fallback',
+      title: 'Untimely scratchpad',
+    }, may8)).toBeNull();
+    expect(matchCalendarDate({
+      effective_date: '2023-05-08',
+      effective_date_source: 'created',
+      title: 'Imported note',
+    }, may8)?.strength).toBe('exact');
+  });
+
+  test('preserves sub-millisecond since bounds, exclusive next-day end, orFallback=false, and Rust capability fail-open', async () => {
+    const seenKw: SearchOpts[] = [];
+    let rustVecCalled = false;
+    const rustLikeReq = {
+      engine: {
+        kind: 'rust',
+        searchKeyword: async (_q: string, o: SearchOpts) => { seenKw.push(o); return []; },
+        searchTitles: async () => [],
+        searchVector: async () => {
+          rustVecCalled = true;
+          throw Object.assign(new Error('afterDate unsupported'), { code: 'engine_capability_missing' });
+        },
+      },
+      query: 'Sam notes from May 2023',
+      limit: 5,
+      operators: null,
+      searchOpts: {
+        limit: 5,
+        orFallback: false,
+        afterDate: '2023-05-01T00:00:00.000500Z',
+        afterDateInclusive: true,
+      },
+    } as unknown as Parameters<typeof fetchTemporalDateRescue>[0];
+
+    const parsed = parseQueryCalendarDate('Sam notes from May 2023');
+    const out = await fetchTemporalDateRescue(rustLikeReq, parsed, {
+      earlyModality: 'text',
+      queryEmbedding: new Float32Array(4),
+    });
+    expect(out).toEqual([]);
+    // Rust engine skips date-bounded vector rescue completely instead of crashing with engine_capability_missing.
+    expect(rustVecCalled).toBe(false);
+    expect(seenKw.length).toBe(1);
+    expect(seenKw[0]!.orFallback).toBe(false);
+    // Sub-ms caller afterDate preserved verbatim; upper bound is exclusive next-day midnight (2023-06-01T00:00:00.000Z).
+    expect(seenKw[0]!.afterDate).toBe('2023-05-01T00:00:00.000500Z');
+    expect(seenKw[0]!.beforeDate).toBe('2023-06-01T00:00:00.000Z');
+    expect(seenKw[0]!.beforeDateInclusive).toBe(false);
+
+    // Non-rust engine whose vector rescue throws engine_capability_missing when caller passed NO date filter also fails open.
+    const capRefuseReq = {
+      engine: {
+        kind: 'pglite',
+        searchKeyword: async () => [],
+        searchTitles: async () => [],
+        searchVector: async () => {
+          throw Object.assign(new Error('afterDate unsupported'), { code: 'engine_capability_missing' });
+        },
+      },
+      query: 'Sam notes from May 2023',
+      limit: 5,
+      operators: null,
+      searchOpts: { limit: 5 },
+    } as unknown as Parameters<typeof fetchTemporalDateRescue>[0];
+    expect(await fetchTemporalDateRescue(capRefuseReq, parsed, {
+      earlyModality: 'text',
+      queryEmbedding: new Float32Array(4),
+      vectorOnly: true,
+    })).toEqual([]);
   });
 
   test('hybrid + reranker path: passes [date | title] header to reranker on temporal queries and preserves rank', async () => {
