@@ -1,6 +1,0 @@
-**Replaced per-row LATERAL probes in the 7-day write-capacity query with a set-based grouped effects join, added a cross-process disk cache for capacity snapshots, and skipped the walk when `write_capacity_low` is muted.**
-
-### Fixed
-- Rewrote `CAPACITY_PRINCIPAL_DAYS_SQL` in `src/core/engine-sql/persistence-housekeeping.ts` to pre-project narrow request and effect byte columns via `OFFSET 0` and aggregate `persistence_effects` once over the 7-day window instead of running per-row `LEFT JOIN LATERAL` index probes and spilling wide JSONB sorts to disk (reported by @onchito-walks in #11380).
-- Added an atomic `0600` cross-process shared snapshot cache (`capacity-snapshot.json` under `GBRAIN_HOME`, keyed by database identity hash and configured via `GBRAIN_CAPACITY_SHARED_TTL_MS` with a 5-minute default) in `src/cli/capacity-shared-cache.ts` so one-shot CLI invocations reuse fresh snapshots on both git-backed and repo-less brains and invalidate immediately when capacity config keys change.
-- Skipped running the 7-day capacity forecast walk on write receipts, sync receipts, `gbrain sync status`, and cycle output when `write_capacity_low` is muted while preserving degraded `write_capacity_backpressure` warnings via a lightweight counter-only check and keeping `gbrain doctor`, Prometheus metrics, and maintenance upkeep reading live numbers.

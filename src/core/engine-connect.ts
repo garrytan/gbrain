@@ -236,9 +236,14 @@ function resolveConfigUrl(raw: unknown, env: NodeJS.ProcessEnv): ResolvedEntryUr
   return url ? { kind: 'url', url } : { kind: 'invalid' };
 }
 
+function hasGbrainHeadersHelper(value: unknown): boolean {
+  return typeof value === 'string' && /\bgbrain\b/.test(value) && /\bheaders-helper\b/.test(value);
+}
+
 function hasGbrainIdentityWithoutUrl(name: string, entry: Record<string, unknown>): boolean {
   if (name === 'gbrain') return true;
   if (entry.bearer_token_env_var === 'GBRAIN_REMOTE_TOKEN') return true;
+  if (hasGbrainHeadersHelper(entry.http_headers_helper) || hasGbrainHeadersHelper(entry.headersHelper)) return true;
   return hasGbrainAuthHeader(entry.headers) || hasGbrainAuthHeader(entry.http_headers);
 }
 

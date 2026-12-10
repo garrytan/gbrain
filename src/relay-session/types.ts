@@ -50,6 +50,18 @@ export const RELAY_V2_TERMINAL_SESSION_STATUSES: readonly RelayV2SessionStatus[]
   'cancelled',
 ] as const;
 
+export const RELAY_V2_ACP_HARNESSES = [
+  'claude-code',
+  'codex',
+  'gemini-cli',
+  'antigravity',
+  'opencode',
+  'hermes',
+  'openclaw',
+] as const;
+
+export type RelayV2ApprovalDecision = 'approve' | 'deny' | 'allow_once' | 'allow_session' | 'cancel';
+
 export type RelayV2EventKind =
   | 'session.state'
   | 'message.delta'
