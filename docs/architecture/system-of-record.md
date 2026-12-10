@@ -257,6 +257,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/facts/backstop.ts` (1)
 - `src/core/facts/conversation-publication.ts` (2)
 - `src/core/facts/derivation-inputs.ts` (3)
+- `src/core/facts/embedding-stale-members.ts` (2)
 - `src/core/facts/fence-fact-append.ts` (1)
 - `src/core/facts/fence-write.ts` (1)
 - `src/core/facts/file-body-guard.ts` (2)

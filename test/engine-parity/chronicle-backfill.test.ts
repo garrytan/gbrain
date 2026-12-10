@@ -23,6 +23,22 @@ import { operations } from '../../src/core/operations.ts';
 
 const { parityTest } = parityArms(testBackends());
 
+/**
+ * Every member this file names is served on the Rust arm (readChronicleBackfillBatch included), so a typed
+ * capability refusal is a parity failure, not a stopped case: rethrow it as an ordinary test failure naming
+ * the member, before the harness can classify the case as harmlessly stopped.
+ */
+async function served<T>(name: string, call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') {
+      throw new Error(`${name}: native capability refusal is a parity failure, not a stopped case: ${(error as Error).message}`);
+    }
+    throw error;
+  }
+}
+
 const BODY = 'Alice and Bob reviewed the launch plan and agreed on the next steps for the beta release. '.repeat(3);
 const today = new Date().toISOString().slice(0, 10);
 /** The calendar event starts yesterday at 09:00 UTC: a start later today would wait as not_yet_happened. */
@@ -51,8 +67,8 @@ describe('engine parity: the chronicle-backfill page batch', () => {
   parityTest('chronicle_backfill --dry-run reports the same candidates and queues nothing',
     { methods: ['readChronicleBackfillBatch', 'putPage'], timeout: 120_000 }, async (engine) => {
       await seedPages(engine);
-      const dry = stable(await cli(engine, { dry_run: true }));
-      const again = stable(await cli(engine, { dry_run: true }));
+      const dry = stable(await served('readChronicleBackfillBatch', () => cli(engine, { dry_run: true })));
+      const again = stable(await served('readChronicleBackfillBatch', () => cli(engine, { dry_run: true })));
       expect(dry).toMatchObject({ dry_run: true, scanned: 3, eligible: 3, queued: 3, already_done: 0, ask_user: true });
       expect(again).toEqual(dry);
       return { dry, again };
@@ -61,13 +77,15 @@ describe('engine parity: the chronicle-backfill page batch', () => {
   parityTest('the source-list, one-source, unscoped and since scans agree, and a future since scans nothing',
     { methods: ['readChronicleBackfillBatch', 'putPage'], timeout: 120_000 }, async (engine) => {
       await seedPages(engine);
+      const run = (opts: Parameters<typeof runChronicleBackfill>[1]) =>
+        served('readChronicleBackfillBatch', () => runChronicleBackfill(engine, opts));
       const out = {
-        unscoped: stable(await runChronicleBackfill(engine, { dryRun: true })),
-        listed: stable(await runChronicleBackfill(engine, { dryRun: true, sourceIds: ['default'] })),
-        one: stable(await runChronicleBackfill(engine, { dryRun: true, sourceId: 'default' })),
-        elsewhere: stable(await runChronicleBackfill(engine, { dryRun: true, sourceId: 'other' })),
-        future: stable(await runChronicleBackfill(engine, { dryRun: true, since: '2999-01-01' })),
-        recent: stable(await runChronicleBackfill(engine, { dryRun: true, since: today, recent: true })),
+        unscoped: stable(await run({ dryRun: true })),
+        listed: stable(await run({ dryRun: true, sourceIds: ['default'] })),
+        one: stable(await run({ dryRun: true, sourceId: 'default' })),
+        elsewhere: stable(await run({ dryRun: true, sourceId: 'other' })),
+        future: stable(await run({ dryRun: true, since: '2999-01-01' })),
+        recent: stable(await run({ dryRun: true, since: today, recent: true })),
       };
       expect({ listed: out.listed, one: out.one }).toEqual({ listed: out.unscoped, one: out.unscoped });
       expect({ elsewhere: (out.elsewhere as { scanned: number }).scanned, future: (out.future as { scanned: number }).scanned }).toEqual({ elsewhere: 0, future: 0 });

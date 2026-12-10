@@ -775,6 +775,13 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   'restoreExtractorFact',
   'setTakeSupersededBy',
   'supersedeDuplicateFacts',
+  // The people-promotion receipt writes and the no-op embedding settle: no public Rust member
+  // verifies their lost response yet (the people-promotion receipt reads are a named backlog
+  // item), so their advice stays the operator-inspection wording and they join the set that
+  // wording describes.
+  'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt',
+  'acquirePeoplePromotionLease', 'releasePeoplePromotionLease',
+  'settleNoopEmbeddingRows', 'lockNoopEmbeddingWindow',
 ]);
 
 /**

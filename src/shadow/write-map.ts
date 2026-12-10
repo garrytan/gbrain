@@ -198,6 +198,9 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   transitionDecideReviewProposal: { tables: ['decide_review_proposals'] },
   applyDecideReviewQueue: { tables: ['decide_review_queue'] },
   applyDecideSweepDeferred: { tables: ['decide_sweep_deferred'] },
+  // A tracked read's retrieval stamp: the raw statement it replaced (last-retrieved.ts BUMP_LAST_RETRIEVED_SQL) wrote only
+  // page_retrievals, a table the follower does not copy, so a read never invalidates the follower's coverage.
+  bumpPageRetrievals: { tables: ['page_retrievals'] },
 };
 
 /** A schema change: the copied tables may no longer match what the follower expects. */
@@ -249,6 +252,8 @@ const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosine
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
   'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
+  // These C1a members select rows (including locking reads) and never commit a write.
+  'probeTargetRows', 'projectionRebuildProgress', 'maxFenceRowNum', 'probeNoopEmbeddingSettle', 'selectClaimableEffect', 'lockNoopEmbeddingWindow',
   // Part 6 diagnostics: these probes do not change stored rows.
   'edgeValidityCounts', 'linkRelationshipKeysForPages', 'probePageTypes', 'staleLinkRelationshipKeys',
   'probePurgeDerivations', 'lockLivePagesByKey', 'pickValidTimeEdition', 'pageAwaitsRederive',

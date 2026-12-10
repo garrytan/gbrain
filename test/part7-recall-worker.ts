@@ -13,6 +13,15 @@ try {
     const original = intercepted.factsOrAliasesMayMatch.bind(engine);
     intercepted.factsOrAliasesMayMatch = async (...args: unknown[]) => { calls.push(args); return original(...args); };
   }
+  // Freeze the wall clock the fact decay reads (effectiveConfidence's default `new Date()`), so the
+  // frozen output hash is stable across days; created_at is pinned to 2026-01-02 in this worker.
+  {
+    const FIXED_NOW = Date.parse('2026-12-10T00:00:00.000Z');
+    const RealDate = Date;
+    class FrozenDate extends RealDate { constructor(...args: unknown[]) { super(...((args.length ? args : [FIXED_NOW]) as unknown as [])); } }
+    FrozenDate.now = () => FIXED_NOW;
+    (globalThis as { Date: typeof RealDate }).Date = FrozenDate as unknown as typeof RealDate;
+  }
   const stdout = process.stdout.write.bind(process.stdout);
   const interceptedStdout = process.stdout as unknown as { write: (chunk: string | Uint8Array) => boolean };
   interceptedStdout.write = (chunk: string | Uint8Array) => { written.push(String(chunk)); return true; };

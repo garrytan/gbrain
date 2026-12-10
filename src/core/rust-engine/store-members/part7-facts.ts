@@ -1,7 +1,8 @@
 /** Track 2 facts adapters. Integration adds these exports to STORE_MEMBERS. */
-import type { Part7FactsMembers } from '../../engine-members/part7-facts.ts';
+import type { Part7FactsMembers, UnfencedFactScanRow } from '../../engine-members/part7-facts.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { withDates } from '../store-codec.ts';
 import { FACTS_FENCE_BEGIN } from '../../facts-fence.ts';
 import { FACTLESS_SETTLE_LIMIT } from '../../engine-sql/facts-purge.ts';
 import { FACTS_DRAIN_PAGE_LIMIT } from '../../facts/reconcile-watermark.ts';
@@ -25,7 +26,9 @@ export const maxConversationRowNum: Member<'maxConversationRowNum'> = (brain, so
 export const moveConversationSourceWindows: Member<'moveConversationSourceWindows'> = (brain, sourceId, slug, moves) => guarded(() => storeCall({ member: 'moveConversationSourceWindows', sourceId }, () => brain.moveConversationSourceWindows({ sourceId, slug, moves: moves.map(move => ({ from: move.from, to: move.to })) })));
 export const narrowConversationExpiredCopies: Member<'narrowConversationExpiredCopies'> = (brain, sourceId, slug, facts) => guarded(() => storeCall({ member: 'narrowConversationExpiredCopies', sourceId }, () => brain.narrowConversationExpiredCopies({ sourceId, slug, facts: [...facts] })));
 export const placeRelinkedFact: Member<'placeRelinkedFact'> = (brain, sourceId, placement) => { integer('placeRelinkedFact', placement.factId); return guarded(() => storeCall({ member: 'placeRelinkedFact', sourceId }, () => brain.placeRelinkedFact(sourceId, placement))); };
-export const scanUnfencedFactRows: Member<'scanUnfencedFactRows'> = (brain, sourceId) => guarded(() => storeCall({ member: 'scanUnfencedFactRows', sourceId }, () => brain.scanUnfencedFactRows({ sourceId })));
+// The scan's date-typed columns: the store sends timestamptz values as ISO text, while PGLite hands a `Date` back.
+const SCAN_UNFENCED_FACT_DATES = ['valid_from', 'valid_until', 'expired_at'] as const;
+export const scanUnfencedFactRows: Member<'scanUnfencedFactRows'> = (brain, sourceId) => guarded(() => storeCall({ member: 'scanUnfencedFactRows', sourceId }, async () => (await brain.scanUnfencedFactRows({ sourceId })).map((row: UnfencedFactScanRow) => withDates(row, SCAN_UNFENCED_FACT_DATES))));
 export const setFactSupersededBy: Member<'setFactSupersededBy'> = (brain, sourceId, id, supersededBy) => { integer('setFactSupersededBy', Number(id)); return guarded(() => storeCall({ member: 'setFactSupersededBy', sourceId }, () => brain.setFactSupersededBy({ sourceId, id: Number(id), supersededBy }))); };
 export const stampConversationSourceWindows: Member<'stampConversationSourceWindows'> = (brain, pairs) => { pairs.forEach(pair => integer('stampConversationSourceWindows', pair.id)); return guarded(() => storeCall({ member: 'stampConversationSourceWindows' }, () => brain.stampConversationSourceWindows({ pairs: pairs.map(pair => ({ id: pair.id, w: pair.w ?? null })) }))); };
 export const updateFenceFactCells: Member<'updateFenceFactCells'> = (brain, sourceId, id, cells) => { integer('updateFenceFactCells', Number(id)); return guarded(() => storeCall({ member: 'updateFenceFactCells', sourceId }, () => brain.updateFenceFactCells({ sourceId, id: Number(id), ...cells }))); };

@@ -169,29 +169,54 @@ test('trust tier static table variants retain master update text and return shap
   }
 });
 
-test('embedding census, batch, and both vector install variants retain master text, binds, and count', async () => {
-  const eligibility = `f.source_id = $1 AND f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until>now())
-  AND NOT (f.source = ANY($2::text[])) AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
-  AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL)
-  AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility AND w.subject = ANY(CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN ARRAY[f.source_markdown_slug] ELSE ARRAY['*', f.entity_slug] END) AND w.fact_hash = gbrain_fact_fingerprint(f.fact))
-  AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility AND w.subject = ANY(CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN ARRAY[f.source_markdown_slug] ELSE ARRAY['*', f.entity_slug] END) AND w.fact_hash = gbrain_fact_fingerprint_v1(f.fact))
-  AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3 OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int)`;
+test('embedding census, batch, and both vector install variants pin master PR #11356 text, binds, and count', async () => {
+  // Master commit 17838ef5cb (#11350/#11356): one anti-join per fingerprint behind an OFFSET 0
+  // lateral (factFingerprintsLateralSql), so Postgres never recomputes gbrain_fact_fingerprint*
+  // per (fact, withdrawal) pair; the batch row carries not_withdrawn for the caller's filter.
+  const censusText = `SELECT count(*)::text AS count, COALESCE(max(f.id),0)::text AS last_id FROM facts f CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp WHERE f.source_id = $1 AND f.expired_at IS NULL AND f.superseded_by IS NULL
+  AND (f.valid_until IS NULL OR f.valid_until>now())
+  AND NOT (f.source = ANY($2::text[]))
+  AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
+  AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
+    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL) AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
+  OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int) AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $1 AND w.visibility IS NOT DISTINCT FROM f.visibility AND w.subject = ANY(CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN ARRAY[f.source_markdown_slug] ELSE ARRAY['*', f.entity_slug] END) AND w.fact_hash = fp.fp) AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $1 AND w.visibility IS NOT DISTINCT FROM f.visibility AND w.subject = ANY(CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN ARRAY[f.source_markdown_slug] ELSE ARRAY['*', f.entity_slug] END) AND w.fact_hash = fp.fp_v1)`;
+  const batchText = `WITH candidate AS MATERIALIZED (
+         SELECT f.id, f.source_id, f.fact, f.entity_slug, f.source_markdown_slug, f.visibility, f.xmin::text AS version
+           FROM facts f
+          WHERE f.source_id = $1 AND f.expired_at IS NULL AND f.superseded_by IS NULL
+  AND (f.valid_until IS NULL OR f.valid_until>now())
+  AND NOT (f.source = ANY($2::text[]))
+  AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
+  AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
+    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL) AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
+  OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int) AND f.id > $5::bigint AND f.id <= $6::bigint
+          ORDER BY f.id LIMIT $7
+       )
+       SELECT f.id::text, f.fact, f.version, (NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $1 AND w.visibility = f.visibility AND w.subject = ANY(CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN ARRAY[f.source_markdown_slug] ELSE ARRAY['*', f.entity_slug] END) AND w.fact_hash = fp.fp) AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $1 AND w.visibility = f.visibility AND w.subject = ANY(CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN ARRAY[f.source_markdown_slug] ELSE ARRAY['*', f.entity_slug] END) AND w.fact_hash = fp.fp_v1)) AS not_withdrawn
+         FROM candidate f CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp
+        ORDER BY f.id`;
+  const installWhere = `f.source_id = $1 AND f.expired_at IS NULL AND f.superseded_by IS NULL
+  AND (f.valid_until IS NULL OR f.valid_until>now())
+  AND NOT (f.source = ANY($2::text[]))
+  AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility AND w.subject = ANY(CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN ARRAY[f.source_markdown_slug] ELSE ARRAY['*', f.entity_slug] END) AND w.fact_hash = gbrain_fact_fingerprint(f.fact)) AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility AND w.subject = ANY(CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN ARRAY[f.source_markdown_slug] ELSE ARRAY['*', f.entity_slug] END) AND w.fact_hash = gbrain_fact_fingerprint_v1(f.fact))
+  AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
+  AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
+    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL) AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
+  OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int)`;
   const auditSources = ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'];
-  const { exec, calls } = recorder([[{ count: '2', last_id: '9' }], [{ id: '7', fact: 'a', version: '11' }], [{ id: '7' }], []]);
+  const { exec, calls } = recorder([[{ count: '2', last_id: '9' }], [{ id: '7', fact: 'a', version: '11', not_withdrawn: true }], [{ id: '7' }], []]);
   expect(await facts.readStaleFactEmbeddingCensus(exec, { sourceId: 'src', model: 'model', dims: 3, afterId: '0', lastId: '0', limit: 0 })).toEqual({ count: 2, lastId: '9' });
-  expect(await facts.listStaleFactEmbeddingBatch(exec, { sourceId: 'src', model: 'model', dims: 3, afterId: '2', lastId: '9', limit: 4 })).toEqual([{ id: '7', fact: 'a', version: '11' }]);
+  expect(await facts.listStaleFactEmbeddingBatch(exec, { sourceId: 'src', model: 'model', dims: 3, afterId: '2', lastId: '9', limit: 4 })).toEqual([{ id: '7', fact: 'a', version: '11', not_withdrawn: true }]);
   expect(await facts.installFactEmbeddings(exec, { sourceId: 'src', incarnation: 'inc', model: 'model', dims: 3, columnType: 'halfvec', expect: { model: 'model', dims: '3' }, rows: [{ id: '7', version: '11', embedding: '[1,2,3]' }] })).toEqual({ installed: 1 });
   expect(await facts.installFactEmbeddings(exec, { sourceId: 'src', incarnation: 'inc', model: 'model', dims: 3, columnType: 'vector', expect: { model: 'model', dims: '3' }, rows: [{ id: '8', version: '12', embedding: '[4,5,6]' }] })).toEqual({ installed: 0 });
   expect(calls).toEqual([
-    { text: `SELECT count(*)::text AS count, COALESCE(max(f.id),0)::text AS last_id FROM facts f WHERE ${eligibility}`, params: ['src', auditSources, 'model', 3] },
-    { text: `SELECT f.id::text, f.fact, f.xmin::text AS version FROM facts f
-       WHERE ${eligibility} AND f.id > $5::bigint AND f.id <= $6::bigint
-       ORDER BY f.id LIMIT $7`, params: ['src', auditSources, 'model', 3, '2', '9', 4] },
+    { text: censusText, params: ['src', auditSources, 'model', 3] },
+    { text: batchText, params: ['src', auditSources, 'model', 3, '2', '9', 4] },
     { text: `UPDATE facts f SET embedding=$7::halfvec, embedded_at=now(),
              embedding_model=$3,embedded_text_hash=md5(f.fact)
-             WHERE ${eligibility} AND f.id=$5::bigint AND f.xmin::text=$6 RETURNING f.id::text`, params: ['src', auditSources, 'model', 3, '7', '11', '[1,2,3]'] },
+             WHERE ${installWhere} AND f.id=$5::bigint AND f.xmin::text=$6 RETURNING f.id::text`, params: ['src', auditSources, 'model', 3, '7', '11', '[1,2,3]'] },
     { text: `UPDATE facts f SET embedding=$7::vector, embedded_at=now(),
              embedding_model=$3,embedded_text_hash=md5(f.fact)
-             WHERE ${eligibility} AND f.id=$5::bigint AND f.xmin::text=$6 RETURNING f.id::text`, params: ['src', auditSources, 'model', 3, '8', '12', '[4,5,6]'] },
+             WHERE ${installWhere} AND f.id=$5::bigint AND f.xmin::text=$6 RETURNING f.id::text`, params: ['src', auditSources, 'model', 3, '8', '12', '[4,5,6]'] },
   ]);
 });

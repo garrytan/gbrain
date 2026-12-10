@@ -82,7 +82,7 @@ describe('the confirming read for each forwarded write', () => {
   });
 
   test('Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry', () => {
-    expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size).toBe(40);
+    expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size).toBe(46);
     for (const member of OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED) {
       expect(writes).toContain(member);
       expect(OWNER_IPC_CONFIRMING_READS[member]).toBe('operator inspection required');
@@ -93,6 +93,29 @@ describe('the confirming read for each forwarded write', () => {
       expect(advice).not.toContain('The owner answers that read');
       expect(advice).not.toContain('rerun it only if it did not');
       expect([...membersWaitingFor(member)]).toEqual([]);
+    }
+  });
+
+  test('every advice row is either operator inspection, a safe rerun, or names real read members', () => {
+    const MEMBER_TOKEN = /\b[a-z]+[A-Z]\w*\b/g;
+    const allReads = new Set([...Object.keys(OWNER_IPC_LOCAL_ONLY_READS), ...Object.keys(RUST_ENGINE_MEMBERS)]);
+    for (const [member, advice] of Object.entries(OWNER_IPC_CONFIRMING_READS)) {
+      if (advice.startsWith('nothing:')) continue;
+      if (advice === 'operator inspection required') {
+        // The wording describes the operator set exactly: it must be in it (and the set's own test checks the reverse).
+        expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.has(member), `${member} says 'operator inspection required' but is not in the operator set`).toBe(true);
+        continue;
+      }
+      // Master's legacy rows that predate the operator set: they tell the operator what to inspect or
+      // recover, or describe a generic read (a SELECT, a keyword search, the doctor report), naming
+      // the object instead of a member. Everything else must name at least one real read member.
+      if (advice.includes('ask the operator to inspect') || advice.includes('ask the operator to recover')
+        || advice.startsWith('inspect ') || advice.startsWith('a read of') || advice.startsWith('a keyword search')
+        || advice.startsWith('a SELECT of') || advice.startsWith('the brain schema version')
+        || advice.startsWith('the trigger state') || advice.startsWith('transaction-local only')) continue;
+      const named = [...advice.matchAll(MEMBER_TOKEN)].map((m) => m[0]).filter((token) => allReads.has(token));
+      expect(named.length, `${member}'s advice names no read member: ${advice}`).toBeGreaterThan(0);
+      for (const read of named) expect(OWNER_IPC_LOCAL_ONLY_READS.has(read) || read in RUST_ENGINE_MEMBERS, `${member}'s advice names ${read}, which is not a member`).toBe(true);
     }
   });
 

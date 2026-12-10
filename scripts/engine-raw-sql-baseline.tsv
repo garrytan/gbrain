@@ -486,6 +486,7 @@ src/core/facts/dead-absorb-retry.ts	execute_raw	2
 src/core/facts/derivation-inputs.ts	execute_raw	7	#9653: releaseHiddenMoment, a delete of an already-hidden page ends the automatic purge hold
 src/core/facts/drain.ts	execute_raw	2
 src/core/facts/embedding-identity.ts	execute_raw	2
+src/core/facts/embedding-stale-members.ts	execute_raw	3	master's embed --stale --facts statements (PR #11356, commit 17838ef5cb) moved from src/core/embed-facts.ts behind the typed readStaleFactEmbeddingCensus/listStaleFactEmbeddingBatch/installFactEmbeddings members; the Track 2 conversion of the remaining two embed-facts executeRaw sites is 7b's, and the three moved statements keep master's composed positional text verbatim (pinned by test/part7-facts-master-sql-pin.test.ts)
 src/core/facts/facts-home.ts	execute_raw	2
 src/core/facts/fence-fact-append.ts	execute_raw	2
 src/core/facts/fence-write.ts	execute_raw	1

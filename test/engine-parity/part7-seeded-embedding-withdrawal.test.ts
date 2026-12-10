@@ -8,19 +8,19 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
-import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { openRustEngine, RustEngine } from '../src/core/rust-engine.ts';
+import { loadRustAddon, type RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
+import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
+import { openRustEngine, RustEngine } from '../../src/core/rust-engine.ts';
 
 const target = detectAddonTarget();
 // The addon loader's production override is GBRAIN_RUST_ENGINE_ADDON. The
 // GBRAIN_TEST_* name is the parity harness's explicit test-artifact override.
 const addonPath = process.env.GBRAIN_RUST_ENGINE_ADDON
   ?? process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
-  ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${target ?? 'unsupported'}.node`);
+  ?? join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${target ?? 'unsupported'}.node`);
 const haveAddon = target !== null && existsSync(addonPath);
-if (!haveAddon && (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' || process.env.GBRAIN_TEST_RUST_ARM === '1')) {
-  throw new Error(`GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and ${addonPath} does not exist; run bun run rust:build`);
+if (!haveAddon && (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' || process.env.GBRAIN_TEST_RUST_ARM === '1' || process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1')) {
+  throw new Error(`GBRAIN_TEST_RUST_ARM=1 (or GBRAIN_TEST_REQUIRE_RUST_ADDON=1) needs the Rust addon, and ${addonPath} does not exist; run bun run rust:build`);
 }
 const testWithAddon = test.skipIf(!haveAddon);
 const dirs: string[] = [];

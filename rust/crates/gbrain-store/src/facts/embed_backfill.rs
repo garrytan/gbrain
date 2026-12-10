@@ -208,7 +208,9 @@ impl Store {
 
     /// `listStaleFactEmbeddingBatch({ sourceId, model, dims, afterId, lastId, limit })`: the stale
     /// embeddable facts of the source with `afterId < id <= lastId`, by id, at most `limit`, each
-    /// as `{ id, fact, version }`.
+    /// as `{ id, fact, version, not_withdrawn }`. `not_withdrawn` is always true here: the scan
+    /// (`embeddable_staleness`) drops a withdrawn fact before it reaches a row, so — as master's
+    /// SQL, whose batch row carries the same recheck — no returned row is withdrawn.
     pub fn list_stale_fact_embedding_batch(&self, q: &StaleFactQuery) -> Result<Vec<Value>> {
         const OP: &str = "listStaleFactEmbeddingBatch";
         let after = fact_id(OP, &q.after_id)?.unwrap_or(0);
@@ -230,7 +232,7 @@ impl Store {
             }
             match fact_write_token(&*read, row.id) {
                 Ok(Some(version)) => out.push(
-                    json!({ "id": row.id.to_string(), "fact": row.fact, "version": version }),
+                    json!({ "id": row.id.to_string(), "fact": row.fact, "version": version, "not_withdrawn": true }),
                 ),
                 Ok(None) => {}
                 Err(error) => {

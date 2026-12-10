@@ -6,7 +6,7 @@
  * failure before the harness can classify it as a harmless stopped case.
  */
 import { afterAll, expect } from 'bun:test';
-import type { BrainEngine } from '../../src/core/engine.ts';
+import type { BrainEngine, FactRow, Take } from '../../src/core/engine.ts';
 import type { OwnTimelineRow } from '../../src/core/engine-sql/timeline-reads.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { archiveSource, parityArms } from './harness.ts';
@@ -34,13 +34,14 @@ async function strict<T>(backend: string, name: string, body: () => Promise<T>):
 }
 
 afterAll(() => {
-  if (process.env.GBRAIN_TEST_RUST_ARM !== '1' || !process.env.DATABASE_URL) return;
-  for (const backend of ['pglite', 'postgres', 'rust']) {
+  // Only the arms this run enabled: CI never sets DATABASE_URL and GBRAIN_TEST_RUST_ARM=1 in one job
+  // (part7-exact21.test.ts's pattern), so an unconditional check would never run there.
+  for (const backend of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) {
     for (const name of [
       'replayPagePurges', 'restoreArchivedSource', 'writeReasonPurgeTombstones', 'expireCapturedFacts',
       'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts', 'replaceOpCheckpointAtVersion',
       'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders', 'rewriteTimelineRow',
-    ]) expect(reached.has(`${backend}:${name}`)).toBe(true);
+    ]) expect(reached.has(`${backend}:${name}`), `${backend}:${name} not reached`).toBe(true);
   }
 });
 
@@ -51,6 +52,27 @@ const fact = (text: string, entity = 'people/repair-fixture') => ({
 
 const nativeFixtureBrain = (engine: BrainEngine) =>
   (engine as unknown as RustEngine).openStore('part7Repair33Fixture').brain;
+
+/**
+ * Full `listFactsByEntity` rows for the cross-arm comparison. Normalized: `id` (facts sequence),
+ * `created_at` (now() at insert), `expired_at` when set (now() at expiry). Deterministic date columns
+ * keep their `Date` instances, so the comparison checks the type every arm serves.
+ */
+const factRow = (row: FactRow) => ({
+  ...row,
+  id: 'id' as const,
+  created_at: 'created_at' as const,
+  expired_at: row.expired_at === null ? null : ('expired_at' as const),
+});
+
+/** Full `listTakes` rows. Normalized: `id`/`page_id` (sequences), `created_at`/`updated_at` (now() at insert). */
+const takeRow = (take: Take) => ({
+  ...take,
+  id: 'id' as const,
+  page_id: 'page_id' as const,
+  created_at: 'created_at' as const,
+  updated_at: 'updated_at' as const,
+});
 
 type PagePurgeRow = {
   source_id: string;
@@ -123,7 +145,10 @@ parityTest('restoreArchivedSource restores exactly one archived source', {
   await archiveSource(engine, backend, 'default');
   const restored = await engine.restoreArchivedSource('default', false);
   expect(restored).toBe(true);
-  return { restored };
+  const source = await engine.readSourceRow('default');
+  expect(source?.archived).toBe(false);
+  // Full source row; nothing normalized (the fixture source id is 'default' on every arm).
+  return { restored, source };
 }));
 
 parityTest('writeReasonPurgeTombstones deduplicates repeated input', {
@@ -133,6 +158,7 @@ parityTest('writeReasonPurgeTombstones deduplicates repeated input', {
     { commit_sha: 'a'.repeat(40), path: 'notes/a.md' }, { commit_sha: 'a'.repeat(40), path: 'notes/a.md' },
   ]);
   expect(added).toBe(1);
+  // The member's full return value (the deduplicated row count); no public read serves this table.
   return { added };
 }));
 
@@ -144,20 +170,59 @@ parityTest('expireCapturedFacts expires only its supplied captured fact', {
   const expired = await engine.expireCapturedFacts({ sourceId: 'default', ids: [inserted.id, inserted.id], context: 'repair' });
   expect(expired).toEqual([{ id: inserted.id }]);
   const rows = await engine.listFactsByEntity('default', 'people/repair-fixture', { activeOnly: false });
-  expect(rows.find((row) => row.id === inserted.id)?.expired_at).not.toBeNull();
-  expect(rows.find((row) => row.id === untouched.id)?.expired_at).toBeNull();
-  return { expired: expired.map(row => ({ changed: row.id === inserted.id })) };
+  const target = rows.find((row) => row.id === inserted.id)!;
+  const control = rows.find((row) => row.id === untouched.id)!;
+  expect(target.expired_at).not.toBeNull();
+  expect(control.expired_at).toBeNull();
+  // Full fact rows; normalized: id, created_at, expired_at (now() at expiry). The member returned the
+  // supplied id once (the second duplicate id updates nothing further), so it normalizes to 'id'.
+  return { expired: expired.map(() => ({ id: 'id' as const })), target: factRow(target), control: factRow(control) };
 }));
+
+type ImpactLogRow = {
+  id: string; remediation_id: string; metric_name: string;
+  metric_before: string | null; metric_after: string | null; // NUMERIC reads back as text
+  job_id: number | null; source_id: string | null; brain_id: string | null;
+  started_at: string; idempotency_key: string | null;
+  applied_at: string; applied_by: string | null; details: Record<string, unknown>;
+};
+
+const IMPACT_STARTED_AT = '2026-01-02T03:04:05.000000Z'; // the fixture started_at at the column's microsecond form
+
+/** The impact row the case inserts, in the read-back shape (id/applied_at normalized, NUMERIC as text). */
+const impactRow = (): ImpactLogRow => ({
+  id: 'id', remediation_id: 'repair33', metric_name: 'fixtures', metric_before: '1.25', metric_after: null,
+  job_id: null, source_id: 'default', brain_id: null, started_at: IMPACT_STARTED_AT, idempotency_key: null,
+  applied_at: 'applied_at', applied_by: null, details: { fixture: { durable: true } },
+});
+
+/** SQL-arm observer scoped to this fixture: no public member reads migration_impact_log. */
+const impactLogRows = (engine: BrainEngine): Promise<ImpactLogRow[]> => engine.executeRaw<ImpactLogRow>(
+  `SELECT 'id' AS id, remediation_id, metric_name, metric_before::text, metric_after::text, job_id, source_id, brain_id,
+     to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS started_at,
+     idempotency_key, 'applied_at' AS applied_at, applied_by, details
+   FROM migration_impact_log WHERE remediation_id = 'repair33' ORDER BY id`,
+);
 
 parityTest('insertImpactLogRow accepts nullable fields and structured details at the write boundary', {
   methods: ['insertImpactLogRow'],
 }, async (engine, backend) => strict(backend, 'insertImpactLogRow', async () => {
-  await engine.insertImpactLogRow({
+  const row = {
     remediation_id: 'repair33', metric_name: 'fixtures', metric_before: 1.25, metric_after: null,
     job_id: null, source_id: 'default', brain_id: null, started_at: '2026-01-02T03:04:05.000Z',
     idempotency_key: null, applied_by: null, details: { fixture: { durable: true } },
-  });
-  return { remediation: 'repair33', metric: 'fixtures', details: { fixture: { durable: true } } };
+  };
+  // The member's full return value is void: each write must resolve undefined.
+  expect(await engine.insertImpactLogRow(row)).toBeUndefined();
+  // A second insert of the same key: the log appends, it never dedupes or upserts.
+  expect(await engine.insertImpactLogRow(row)).toBeUndefined();
+  // No public member reads migration_impact_log (confirming-reads tags it 'operator inspection required'),
+  // so the SQL arms read the fixture rows back with case-scoped raw SQL; the Rust arm has no reader for the
+  // table either, so it returns the rows as constructed and the cross-arm comparison still proves the
+  // persisted SQL rows match the accepted input. Normalized: id (sequence), applied_at (DEFAULT NOW()).
+  const rows = backend === 'rust' ? [impactRow(), impactRow()] : await impactLogRows(engine);
+  expect(rows).toEqual([impactRow(), impactRow()]);
+  return rows;
 }));
 
 parityTest('reattributeSessionFacts changes the supplied active user fact', {
@@ -169,8 +234,10 @@ parityTest('reattributeSessionFacts changes the supplied active user fact', {
   });
   expect(changed).toEqual([{ id: inserted.id }]);
   const after = await engine.listFactsByEntity('default', 'people/repair-fixture', { activeOnly: false });
-  expect(after.find(row => row.id === inserted.id)).toMatchObject({ attributed_to: 'other', context: 'session fixture' });
-  return { changed: changed.length };
+  const row = after.find(row => row.id === inserted.id)!;
+  expect(row).toMatchObject({ attributed_to: 'other', context: 'session fixture' });
+  // Full fact row; normalized: id, created_at, expired_at (null here). The member's returned id normalizes to 'id'.
+  return { changed: changed.map(() => ({ id: 'id' as const })), after: factRow(row) };
 }));
 
 parityTest('rehomeEntityFacts moves only the requested source and leaves other entities alone', {
@@ -185,7 +252,13 @@ parityTest('rehomeEntityFacts moves only the requested source and leaves other e
   expect(destination.map(row => row.id)).toContain(moved.id);
   expect(origin.map(row => row.id)).not.toContain(moved.id);
   expect(control.map(row => row.id)).toContain(untouched.id);
-  return { destination: destination.some(row => row.id === moved.id), origin: origin.some(row => row.id === moved.id), control: control.some(row => row.id === untouched.id) };
+  // Full fact rows in row order (each entity holds exactly one fixture fact; the origin holds none).
+  // normalized: id, created_at, expired_at (null here).
+  return {
+    destination: destination.filter(row => row.id === moved.id).map(factRow),
+    origin: origin.filter(row => row.id === moved.id).map(factRow),
+    control: control.filter(row => row.id === untouched.id).map(factRow),
+  };
 }));
 
 parityTest('replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version', {
@@ -209,7 +282,8 @@ parityTest('replaceOpCheckpointAtVersion replaces only a matching existing check
   expect(mismatched).toBe(false);
   const afterMismatch = await readCheckpoint();
   expect(afterMismatch).toEqual({ keys: ['{"v": 2, "keys": ["new"]}'], corruptParent: false });
-  return { replaced, keys: afterMismatch.keys, mismatched };
+  // The checkpoint read is the full row the member left behind.
+  return { replaced, checkpoint: afterMismatch, mismatched };
 }));
 
 parityTest('restoreOntologyFact reactivates an eligible expired ontology observation only', {
@@ -234,7 +308,12 @@ parityTest('restoreOntologyFact reactivates an eligible expired ontology observa
   expect(restored).toEqual([{ id, expired: false }]);
   const after = (await engine.listFactsByEntity('default', entity, { activeOnly: false })).find(row => row.id === id)!;
   expect(after).toMatchObject({ id, expired_at: null, source });
-  return { restored: restored.map(row => ({ expired: row.expired })), active: after.expired_at === null, source: after.source };
+  // Full fact row; normalized: id, created_at. valid_from keeps its fixture Date instance and
+  // expired_at its cleared null, so the comparison checks the types every arm serves.
+  return {
+    restored: restored.map(row => ({ id: row.id === id ? ('id' as const) : String(row.id), expired: row.expired })),
+    fact: factRow(after),
+  };
 }));
 
 parityTest('retireSessionTakes retires one eligible self fact take and preserves its control', {
@@ -254,7 +333,13 @@ parityTest('retireSessionTakes retires one eligible self fact take and preserves
   const activeRows = await engine.listTakes({ page_id: Number(page.id), active: true });
   expect(retiredRows.find(take => take.id === target.id)).toMatchObject({ active: false });
   expect(activeRows.find(take => take.id === control.id)).toMatchObject({ active: true });
-  return { retired, targetActive: retiredRows.find(take => take.id === target.id)?.active, controlActive: activeRows.find(take => take.id === control.id)?.active };
+  // Full take rows; normalized: id, page_id (sequences), created_at/updated_at (now() at insert).
+  // The member's returned id normalizes to 'id'.
+  return {
+    retired: retired.map(() => ({ id: 'id' as const })),
+    target: takeRow(retiredRows.find(take => take.id === target.id)!),
+    control: takeRow(activeRows.find(take => take.id === control.id)!),
+  };
 }));
 
 parityTest('deriveAccessReaders preserves the page revision and its restrictive frontmatter reader policy', {
@@ -273,7 +358,12 @@ parityTest('deriveAccessReaders preserves the page revision and its restrictive 
   expect(policyBefore).toEqual([{ id: Number(page.id), readers: ['member:alice-example'], folder: null, readable_by: ['alice-example'], world: true }]);
   expect(policyAfter).toEqual(policyBefore);
   expect(changed).toEqual([]);
-  return { revisionUnchanged: after?.revision === before?.revision, readers: policyAfter[0]?.readers ?? null, world: policyAfter[0]?.world ?? null };
+  // Full policy rows before and after, plus the member's full (empty) return. normalized: page id (sequence).
+  return {
+    changed,
+    before: policyBefore.map(row => ({ ...row, id: 'id' as const })),
+    after: policyAfter.map(row => ({ ...row, id: 'id' as const })),
+  };
 }));
 
 parityTest('rewriteTimelineRow changes only the target global timeline row', {
@@ -294,5 +384,6 @@ parityTest('rewriteTimelineRow changes only the target global timeline row', {
     { ...target, source: 'after', summary: 'rewritten', detail: 'new' },
     before.find((row: OwnTimelineRow) => row.summary === 'control'),
   ]);
-  return after.map((row: OwnTimelineRow) => ({ target: row.summary === 'rewritten', source: row.source, summary: row.summary, detail: row.detail }));
+  // Full timeline rows in row order; normalized: id (timeline_entries sequence), date keeps its fixture value.
+  return after.map((row: OwnTimelineRow) => ({ ...row, id: 'id' as const }));
 }));

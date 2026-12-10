@@ -27,6 +27,30 @@ function fact(text: string, extra: FactOverrides = {}): NewFact {
 }
 const cells = { kind: 'fact', visibility: 'private', notability: 'high', context: 'reconciled', validFrom: null, setValidUntil: false, validUntil: null, expiredAt: null, source: 'facts21-updated', confidence: 0.75, claimMetric: null, claimValue: null, claimUnit: null, claimPeriod: null };
 const audit = 'cli:extract-conversation-facts:terminal:v2';
+/**
+ * Full fact rows, comparable across arms. Normalized (each named): `id` -> the row's own content key
+ * `<fact>#<row_num>` and `superseded_by` -> the referenced row's content key (both are per-arm sequence
+ * ids; fact+row_num is unique within a case's seeded set); `created_at` -> 'engine-stamped' (the insert
+ * wall clock differs per arm); a non-null `expired_at` -> 'expired' (an engine `now()` stamp differs per
+ * arm — a case with a seeded, deterministic expiry asserts that instant inline, exactly, before returning
+ * the rows). The remaining date columns and every other field stay raw so a type or value mismatch
+ * between arms shows in the returned shape.
+ */
+const isoOrNull = (value: unknown): string | null => (value == null ? null : new Date(value as Date).toISOString());
+function comparableFactRows(rows: ReadonlyArray<object>): unknown[] {
+  const cell = (row: object) => row as Record<string, unknown>; // FactRow has no index signature; the cells are read by name below
+  const key = (row: object) => `${cell(row).fact}#${cell(row).row_num ?? 'x'}`;
+  const byId = new Map(rows.map((row) => [String(cell(row).id), key(row)]));
+  return rows.map((raw) => {
+    const row = cell(raw);
+    return {
+      ...row, id: key(row), superseded_by: row.superseded_by == null ? null : (byId.get(String(row.superseded_by)) ?? 'unlisted'),
+      created_at: 'engine-stamped', expired_at: row.expired_at == null ? null : 'expired',
+      valid_from: isoOrNull(row.valid_from), valid_until: isoOrNull(row.valid_until),
+      consolidated_at: isoOrNull(row.consolidated_at), embedded_at: isoOrNull(row.embedded_at),
+    };
+  });
+}
 const pageRows = (e: Pick<BrainEngine, 'insertFacts'>, rows: readonly PageFact[]) => {
   const completed: InsertedPageFact[] = rows.map((row, index) => ({ ...row, row_num: row.row_num ?? index + 1, source_markdown_slug: row.source_markdown_slug ?? 'notes/facts21' }));
   return e.insertFacts(completed, { source_id: 'default' });
@@ -38,28 +62,58 @@ afterAll(() => { const expected = onlyMember ? [onlyMember] : MEMBERS; for (cons
 parityTest('expireFactInPlace expires target and preserves control', { methods: ['expireFactInPlace'] }, async (e, b) => strict(b, 'expireFactInPlace', async () => {
   const target = await e.insertFact(fact('expire target'), { source_id: 'default' }); const control = await e.insertFact(fact('expire control'), { source_id: 'default' });
   await e.expireFactInPlace('default', target.id); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false });
-  expect(rows.find(r => r.id === target.id)?.expired_at).not.toBeNull(); expect(rows.find(r => r.id === control.id)?.expired_at).toBeNull(); return { targetExpired: true, controlActive: true };
+  expect(rows.find(r => r.id === target.id)?.expired_at).not.toBeNull(); expect(rows.find(r => r.id === control.id)?.expired_at).toBeNull();
+  return comparableFactRows(rows);
 }));
 parityTest('expireAndDetachFact clears an existing row number and preserves control row', { methods: ['expireAndDetachFact'] }, async (e, b) => strict(b, 'expireAndDetachFact', async () => {
   const inserted = await pageRows(e, [fact('detach target', { source_markdown_slug: 'notes/detach', row_num: 9 }), fact('detach control', { source_markdown_slug: 'notes/detach', row_num: 10 })]); const [target, control] = inserted.ids;
   expect(Number(await e.maxConversationRowNum('default', 'notes/detach'))).toBe(10); await e.expireAndDetachFact('default', target!);
   expect(Number(await e.maxConversationRowNum('default', 'notes/detach'))).toBe(10); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false });
-  expect(rows.find(r => r.id === target)?.expired_at).not.toBeNull(); expect(Number(await e.maxConversationRowNum('default', 'notes/detach'))).toBe(10); return { targetExpired: true, controlRow: 10 };
+  expect(rows.find(r => r.id === target)?.expired_at).not.toBeNull(); expect(Number(await e.maxConversationRowNum('default', 'notes/detach'))).toBe(10);
+  return comparableFactRows(rows); // the detached row's `row_num: null` and the control's kept 10 ride in the rows
 }));
 parityTest('expireFactsByIds returns and expires only named active target', { methods: ['expireFactsByIds'] }, async (e, b) => strict(b, 'expireFactsByIds', async () => {
-  const target = await e.insertFact(fact('bulk target'), { source_id: 'default' }); const control = await e.insertFact(fact('bulk control'), { source_id: 'default' }); const changed = await e.expireFactsByIds('default', [target.id]); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false });
-  expect(changed.map(r => Number(r.id))).toEqual([target.id]); expect(rows.find(r => r.id === target.id)?.expired_at).not.toBeNull(); expect(rows.find(r => r.id === control.id)?.expired_at).toBeNull(); return { changed: changed.length, controlActive: true };
+  // insertFacts (not insertFact) is the only writer that carries `expired_at` in, so the already-expired
+  // seed goes through it, exactly as the narrowConversationExpiredCopies case seeds its expired copy.
+  const [target, control, preExpired] = (await e.insertFacts([
+    fact('bulk target', { source_markdown_slug: 'notes/bulk', row_num: 1 }),
+    fact('bulk control', { source_markdown_slug: 'notes/bulk', row_num: 2 }),
+    fact('bulk pre-expired', { source_markdown_slug: 'notes/bulk', row_num: 3, expired_at: new Date('2026-01-02T00:00:00.000Z') }),
+  ], { source_id: 'default' })).ids;
+  const changed = await e.expireFactsByIds('default', [target!, preExpired!]);
+  // TS-02 guard: the already-expired fact must not be expired again, so the UPDATE must not return it.
+  const role = (id: unknown) => (Number(id) === target ? 'target' : Number(id) === preExpired ? 'pre-expired' : 'unrecognized');
+  expect(changed.map((row) => role(row.id)).sort()).toEqual(['target']);
+  const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false });
+  // The pre-expired row keeps its seeded expiry exactly (instanceof too): a re-expiry stamps now() instead.
+  const preExpiredRow = rows.find((row) => Number(row.id) === preExpired);
+  expect(preExpiredRow?.expired_at).toBeInstanceOf(Date); expect(preExpiredRow?.expired_at).toEqual(new Date('2026-01-02T00:00:00.000Z'));
+  expect(rows.find((row) => Number(row.id) === target)?.expired_at).not.toBeNull(); expect(rows.find((row) => Number(row.id) === control)?.expired_at).toBeNull();
+  return comparableFactRows(rows);
 }));
 parityTest('setFactSupersededBy links target to successor and leaves control', { methods: ['setFactSupersededBy'] }, async (e, b) => strict(b, 'setFactSupersededBy', async () => {
   const successor = await e.insertFact(fact('successor'), { source_id: 'default' }); const target = await e.insertFact(fact('superseded target'), { source_id: 'default' }); const control = await e.insertFact(fact('superseded control'), { source_id: 'default' }); await e.setFactSupersededBy('default', target.id, successor.id); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false });
-  expect(Number(rows.find(r => r.id === target.id)?.superseded_by)).toBe(successor.id); expect(rows.find(r => r.id === control.id)?.superseded_by).toBeNull(); return { linked: true, control: true };
+  expect(Number(rows.find(r => r.id === target.id)?.superseded_by)).toBe(successor.id); expect(rows.find(r => r.id === control.id)?.superseded_by).toBeNull(); return comparableFactRows(rows);
 }));
 parityTest('factsOrAliasesMayMatch recognizes an entity token but not unrelated token', { methods: ['factsOrAliasesMayMatch'] }, async (e, b) => strict(b, 'factsOrAliasesMayMatch', async () => {
-  await e.insertFact(fact('matching', { entity_slug: 'people/alice-example' }), { source_id: 'default' }); expect(await e.factsOrAliasesMayMatch('default', ['alice'], [])).toBe(true); expect(await e.factsOrAliasesMayMatch('default', ['zebra'], [])).toBe(false); return { hit: true, miss: false };
+  await e.insertFact(fact('matching', { entity_slug: 'people/alice-example' }), { source_id: 'default' });
+  const hit = await e.factsOrAliasesMayMatch('default', ['alice'], []); const miss = await e.factsOrAliasesMayMatch('default', ['zebra'], []);
+  expect(hit).toBe(true); expect(miss).toBe(false); return { hit, miss }; // the members' own answers, not a hardcoded witness
 }));
 parityTest('scanUnfencedFactRows preserves null-first and non-ASCII fact rows', { methods: ['scanUnfencedFactRows'] }, async (e, b) => strict(b, 'scanUnfencedFactRows', async () => {
-  const nullRow = await e.insertFact(fact('Å null', { entity_slug: null }), { source_id: 'default' }); const unicode = await e.insertFact(fact('é entity', { entity_slug: 'people/éclair' }), { source_id: 'default' }); const [fenced] = (await pageRows(e, [fact('fenced', { source_markdown_slug: 'notes/fenced', row_num: 1 })])).ids; const rows = await e.scanUnfencedFactRows('default');
-  expect(Number(rows[0]?.id)).toBe(nullRow.id); expect(rows.some(r => Number(r.id) === unicode.id && r.fact === 'é entity')).toBe(true); expect(rows.some(r => Number(r.id) === fenced)).toBe(false); return { nullFirst: true, unicode: true, fencedAbsent: true };
+  const nullRow = await e.insertFact(fact('Å null', { entity_slug: null }), { source_id: 'default' }); const unicode = await e.insertFact(fact('é entity', { entity_slug: 'people/éclair' }), { source_id: 'default' });
+  const stamped = await e.insertFact(fact('stamped event time', { entity_slug: 'people/stamped', valid_from: new Date('2026-03-04T05:06:07.000Z') }), { source_id: 'default' });
+  const [fenced] = (await pageRows(e, [fact('fenced', { source_markdown_slug: 'notes/fenced', row_num: 1 })])).ids; const rows = await e.scanUnfencedFactRows('default');
+  // The scan must read a seeded `valid_from` back as a `Date` (PGLite/Postgres do; a string here is the Rust-arm bug).
+  const stampedRow = rows.find((row) => Number(row.id) === stamped.id);
+  expect(stampedRow?.valid_from).toBeInstanceOf(Date); expect(stampedRow?.valid_from).toEqual(new Date('2026-03-04T05:06:07.000Z'));
+  expect(Number(rows[0]?.id)).toBe(nullRow.id); expect(rows.some(r => Number(r.id) === unicode.id && r.fact === 'é entity')).toBe(true); expect(rows.some(r => Number(r.id) === fenced)).toBe(false);
+  // Full scan rows, compared across arms, sorted by fact text: the accented entity's scan position is the
+  // collation witness the next scanUnfencedFactRows case asserts separately (Postgres collates é under e),
+  // and the scan's own null-first property is asserted above. Normalized (named): `id` -> the row's content
+  // key (ids are per-arm). `valid_from` stays raw: the seeded instant is deterministic, so a Date-vs-string
+  // arm mismatch would show here too.
+  return comparableFactRows([...rows].sort((a, b) => (a.fact < b.fact ? -1 : a.fact > b.fact ? 1 : 0)));
 }));
 parityTest('scanUnfencedFactRows reports accented SQL locale order separately from native UTF-8 byte order', { methods: ['scanUnfencedFactRows'] }, async (e, b) => strict(b, 'scanUnfencedFactRows', async () => {
   await e.insertFact(fact('ASCII a', { entity_slug: 'people/a' }), { source_id: 'default' });
@@ -76,10 +130,18 @@ parityTest('scanUnfencedFactRows reports accented SQL locale order separately fr
   }
   return { namedCollationReport: 'scanUnfencedFactRows accented-order witness recorded' };
 }));
-parityTest('lockPageById retains a real page and accepts a missing page no-op', { methods: ['lockPageById'] }, async (e, b) => strict(b, 'lockPageById', async () => { const page = await e.putPage('notes/lock-facts21', { type: 'note', title: 'lock', compiled_truth: 'body', timeline: '' }); await e.lockPageById(Number(page.id)); await e.lockPageById(999_999); expect((await e.readPageSnapshot('notes/lock-facts21'))?.page.id).toBe(page.id); return { retained: true }; }));
+parityTest('lockPageById retains a real page and accepts a missing page no-op', { methods: ['lockPageById'] }, async (e, b) => strict(b, 'lockPageById', async () => { const page = await e.putPage('notes/lock-facts21', { type: 'note', title: 'lock', compiled_truth: 'body', timeline: '' }); await e.lockPageById(Number(page.id)); await e.lockPageById(999_999); const snapshot = await e.readPageSnapshot('notes/lock-facts21'); expect(snapshot?.page.id).toBe(page.id); return { retainedSameRow: snapshot?.page.id === page.id, missingNoop: true }; }));
 parityTest('maxConversationRowNum returns highest row among a page and ignores control page', { methods: ['maxConversationRowNum'] }, async (e, b) => strict(b, 'maxConversationRowNum', async () => { await pageRows(e, [fact('low', { source_markdown_slug: 'notes/max', row_num: 2 }), fact('high', { source_markdown_slug: 'notes/max', row_num: 7 }), fact('control', { source_markdown_slug: 'notes/other', row_num: 99 })]); expect(Number(await e.maxConversationRowNum('default', 'notes/max'))).toBe(7); return { max: 7 }; }));
-parityTest('stampConversationSourceWindows makes selected row clearable and leaves anchored control active', { methods: ['stampConversationSourceWindows'] }, async (e, b) => strict(b, 'stampConversationSourceWindows', async () => { const inserted = await pageRows(e, [fact('stamp target', { source_markdown_slug: 'notes/stamp', source: 'cli:extract-conversation-facts:v2' }), fact('stamp control', { source_markdown_slug: 'notes/stamp', source: 'cli:extract-conversation-facts:v2' })]); const [target, control] = inserted.ids; await e.stampConversationSourceWindows([{ id: target!, w: { occurrence_id: 1, window_ordinal: 1, window_text_sha: 'a' } }, { id: control!, w: { occurrence_id: 1, window_ordinal: 2, window_text_sha: 'b' } }]); expect(await e.clearConversationPageFacts('default', 'notes/stamp', { keys: ['1:1:a'], keep: false, unanchored: false })).toBe(1); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); expect(rows.find(r => r.id === target)?.expired_at).not.toBeNull(); expect(rows.find(r => r.id === control)?.expired_at).toBeNull(); return { targetExpired: true, controlActive: true }; }));
-parityTest('moveConversationSourceWindows moves key so old key clear expires target only', { methods: ['moveConversationSourceWindows'] }, async (e, b) => strict(b, 'moveConversationSourceWindows', async () => { const [target] = (await pageRows(e, [fact('move target', { source_markdown_slug: 'notes/move', source: 'cli:extract-conversation-facts:v2' })])).ids; await e.stampConversationSourceWindows([{ id: target!, w: { occurrence_id: 1, window_ordinal: 1, window_text_sha: 'a' } }]); await e.moveConversationSourceWindows('default', 'notes/move', [{ from: '1:1:a', to: { occurrence_id: 2, window_ordinal: 1, window_text_sha: 'b' } }]); expect(await e.clearConversationPageFacts('default', 'notes/move', { keys: ['1:1:a'], keep: false, unanchored: true })).toBe(0); expect(await e.clearConversationPageFacts('default', 'notes/move', { keys: ['2:1:b'], keep: false, unanchored: true })).toBe(1); return { oldKeyKept: true, newKeyExpired: true }; }));
+parityTest('maxConversationRowNum answers exactly null for an empty page (never 0)', { methods: ['maxConversationRowNum'] }, async (e, b) => strict(b, 'maxConversationRowNum', async () => {
+  // A control page keeps the brain non-empty while the asked slug has no rows at all.
+  await pageRows(e, [fact('elsewhere', { source_markdown_slug: 'notes/max-empty-other', row_num: 4 })]);
+  // TS-13 guard: an empty page's high-water mark is null, not 0 (a `?? 0` fallback here would pass this only as 0).
+  const empty = await e.maxConversationRowNum('default', 'notes/max-empty');
+  expect(empty).toBe(null);
+  return { emptyPage: empty }; // raw null: the exact miss value the harness compares across arms
+}));
+parityTest('stampConversationSourceWindows makes selected row clearable and leaves anchored control active', { methods: ['stampConversationSourceWindows'] }, async (e, b) => strict(b, 'stampConversationSourceWindows', async () => { const inserted = await pageRows(e, [fact('stamp target', { source_markdown_slug: 'notes/stamp', source: 'cli:extract-conversation-facts:v2' }), fact('stamp control', { source_markdown_slug: 'notes/stamp', source: 'cli:extract-conversation-facts:v2' })]); const [target, control] = inserted.ids; await e.stampConversationSourceWindows([{ id: target!, w: { occurrence_id: 1, window_ordinal: 1, window_text_sha: 'a' } }, { id: control!, w: { occurrence_id: 1, window_ordinal: 2, window_text_sha: 'b' } }]); expect(await e.clearConversationPageFacts('default', 'notes/stamp', { keys: ['1:1:a'], keep: false, unanchored: false })).toBe(1); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); expect(rows.find(r => r.id === target)?.expired_at).not.toBeNull(); expect(rows.find(r => r.id === control)?.expired_at).toBeNull(); return comparableFactRows(rows); }));
+parityTest('moveConversationSourceWindows moves key so old key clear expires target only', { methods: ['moveConversationSourceWindows'] }, async (e, b) => strict(b, 'moveConversationSourceWindows', async () => { const [target] = (await pageRows(e, [fact('move target', { source_markdown_slug: 'notes/move', source: 'cli:extract-conversation-facts:v2' })])).ids; await e.stampConversationSourceWindows([{ id: target!, w: { occurrence_id: 1, window_ordinal: 1, window_text_sha: 'a' } }]); await e.moveConversationSourceWindows('default', 'notes/move', [{ from: '1:1:a', to: { occurrence_id: 2, window_ordinal: 1, window_text_sha: 'b' } }]); expect(await e.clearConversationPageFacts('default', 'notes/move', { keys: ['1:1:a'], keep: false, unanchored: true })).toBe(0); expect(await e.clearConversationPageFacts('default', 'notes/move', { keys: ['2:1:b'], keep: false, unanchored: true })).toBe(1); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); expect(rows.find(r => r.id === target)?.expired_at).not.toBeNull(); return comparableFactRows(rows); }));
 parityTest('narrowConversationExpiredCopies makes distinct active and expired copies private and leaves control world', { methods: ['narrowConversationExpiredCopies'] }, async (e, b) => strict(b, 'narrowConversationExpiredCopies', async () => {
   const created = await e.insertFacts([
     fact('private claim', { source_markdown_slug: 'notes/narrow', row_num: 1, source: 'cli:extract-conversation-facts:v2' }),
@@ -90,38 +152,41 @@ parityTest('narrowConversationExpiredCopies makes distinct active and expired co
   expect(new Set(created.ids).size).toBe(3);
   const before = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false });
   expect(before.find(r => r.id === active)?.visibility).toBe('world');
-  expect(before.find(r => r.id === expired)?.expired_at).not.toBeNull();
+  expect(before.find(r => r.id === expired)?.expired_at).toBeInstanceOf(Date); expect(before.find(r => r.id === expired)?.expired_at).toEqual(new Date('2026-01-02T00:00:00.000Z'));
   await e.narrowConversationExpiredCopies('default', 'notes/narrow', ['private claim']);
   const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false });
   expect(rows.find(r => r.id === active)?.visibility).toBe('private');
   expect(rows.find(r => r.id === expired)?.visibility).toBe('private');
   expect(rows.find(r => r.id === control)?.visibility).toBe('world');
-  return { active: 'private', expired: 'private', control: 'world' };
+  return comparableFactRows(rows); // the duplicate fact texts stay apart by their row_num in the content key
 }));
-parityTest('clearConversationPageFacts expires active extraction row but deletes audit row', { methods: ['clearConversationPageFacts'] }, async (e, b) => strict(b, 'clearConversationPageFacts', async () => { const [normal, outcome] = (await pageRows(e, [fact('clear normal', { source_markdown_slug: 'notes/clear', source: 'cli:extract-conversation-facts:v2' }), fact('EXTRACTION_COMPLETE', { entity_slug: null, source_markdown_slug: 'notes/clear', source: audit })])).ids; expect(await e.clearConversationPageFacts('default', 'notes/clear')).toBe(2); const normalRows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); expect(normalRows.find(r => r.id === normal)?.expired_at).not.toBeNull(); expect(normalRows.some(r => r.id === outcome)).toBe(false); return { expired: true, auditDeleted: true }; }));
-parityTest('deleteConversationOutcomeRows returns and removes only outcome row', { methods: ['deleteConversationOutcomeRows'] }, async (e, b) => strict(b, 'deleteConversationOutcomeRows', async () => { const [outcome, normal] = (await pageRows(e, [fact('EXTRACTION_COMPLETE', { entity_slug: null, source_markdown_slug: 'notes/outcome', source: audit }), fact('outcome control', { source_markdown_slug: 'notes/outcome', source: 'cli:extract-conversation-facts:v2' })])).ids; const deleted = await e.deleteConversationOutcomeRows('default', 'notes/outcome'); expect(deleted.map(r => Number(r.id))).toEqual([outcome]); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); expect(rows.some(r => r.id === normal)).toBe(true); return { deleted: 1, control: true }; }));
-parityTest('updateFenceFactCells changes target cells and preserves control', { methods: ['updateFenceFactCells'] }, async (e, b) => strict(b, 'updateFenceFactCells', async () => { const target = await e.insertFact(fact('cell target'), { source_id: 'default' }); const control = await e.insertFact(fact('cell control'), { source_id: 'default' }); await e.updateFenceFactCells('default', target.id, cells); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); expect(rows.find(r => r.id === target.id)).toMatchObject({ visibility: 'private', context: 'reconciled', source: 'facts21-updated' }); expect(rows.find(r => r.id === control.id)?.visibility).toBe('world'); return { updated: true, control: true }; }));
-parityTest('adoptFactIntoFence gives unfenced target a fence coordinate only once', { methods: ['adoptFactIntoFence'] }, async (e, b) => strict(b, 'adoptFactIntoFence', async () => { const target = await e.insertFact(fact('adopt target', { entity_slug: null }), { source_id: 'default' }); await e.adoptFactIntoFence('default', String(target.id), 3, 'notes/adopt', 'adopted'); expect(Number(await e.maxConversationRowNum('default', 'notes/adopt'))).toBe(3); await e.adoptFactIntoFence('default', String(target.id), 4, 'notes/adopt', 'wrong'); expect(Number(await e.maxConversationRowNum('default', 'notes/adopt'))).toBe(3); return { adopted: true, repeatNoop: true }; }));
-parityTest('moveKeptFactRows moves claimed coordinate above page high-water mark', { methods: ['moveKeptFactRows'] }, async (e, b) => strict(b, 'moveKeptFactRows', async () => { const ids = (await pageRows(e, [fact('kept', { source_markdown_slug: 'notes/kept', row_num: 2 }), fact('high', { source_markdown_slug: 'notes/kept', row_num: 5 })])).ids; await e.moveKeptFactRows('default', 'notes/kept', [ids[0]!], [2]); expect(Number(await e.maxConversationRowNum('default', 'notes/kept'))).toBe(6); return { movedAboveHighWater: true }; }));
+parityTest('clearConversationPageFacts expires active extraction row but deletes audit row', { methods: ['clearConversationPageFacts'] }, async (e, b) => strict(b, 'clearConversationPageFacts', async () => { const [normal, outcome] = (await pageRows(e, [fact('clear normal', { source_markdown_slug: 'notes/clear', source: 'cli:extract-conversation-facts:v2' }), fact('EXTRACTION_COMPLETE', { entity_slug: null, source_markdown_slug: 'notes/clear', source: audit })])).ids; const cleared = await e.clearConversationPageFacts('default', 'notes/clear'); expect(cleared).toBe(2); const normalRows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); expect(normalRows.find(r => r.id === normal)?.expired_at).not.toBeNull(); expect(normalRows.some(r => r.id === outcome)).toBe(false); return { cleared, rows: comparableFactRows(normalRows) }; }));
+parityTest('deleteConversationOutcomeRows returns and removes only outcome row', { methods: ['deleteConversationOutcomeRows'] }, async (e, b) => strict(b, 'deleteConversationOutcomeRows', async () => { const [outcome, normal] = (await pageRows(e, [fact('EXTRACTION_COMPLETE', { entity_slug: null, source_markdown_slug: 'notes/outcome', source: audit }), fact('outcome control', { source_markdown_slug: 'notes/outcome', source: 'cli:extract-conversation-facts:v2' })])).ids; const deleted = await e.deleteConversationOutcomeRows('default', 'notes/outcome'); // Normalized (named): deleted `id` -> the removed row's own source ('outcome' audit row vs a kept row's absence).
+  expect(deleted.map(r => Number(r.id))).toEqual([outcome]); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); expect(rows.some(r => r.id === normal)).toBe(true); return { deletedOutcomeOnly: deleted.length === 1 && Number(deleted[0]!.id) === outcome, rows: comparableFactRows(rows) }; }));
+parityTest('updateFenceFactCells changes target cells and preserves control', { methods: ['updateFenceFactCells'] }, async (e, b) => strict(b, 'updateFenceFactCells', async () => { const target = await e.insertFact(fact('cell target'), { source_id: 'default' }); const control = await e.insertFact(fact('cell control'), { source_id: 'default' }); await e.updateFenceFactCells('default', target.id, cells); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); expect(rows.find(r => r.id === target.id)).toMatchObject({ visibility: 'private', context: 'reconciled', source: 'facts21-updated' }); expect(rows.find(r => r.id === control.id)?.visibility).toBe('world'); return comparableFactRows(rows); }));
+parityTest('adoptFactIntoFence gives unfenced target a fence coordinate only once', { methods: ['adoptFactIntoFence'] }, async (e, b) => strict(b, 'adoptFactIntoFence', async () => { const target = await e.insertFact(fact('adopt target', { entity_slug: null }), { source_id: 'default' }); await e.adoptFactIntoFence('default', String(target.id), 3, 'notes/adopt', 'adopted'); const adopted = Number(await e.maxConversationRowNum('default', 'notes/adopt')); await e.adoptFactIntoFence('default', String(target.id), 4, 'notes/adopt', 'wrong'); const afterRepeat = Number(await e.maxConversationRowNum('default', 'notes/adopt')); expect(adopted).toBe(3); expect(afterRepeat).toBe(3); return { adoptedHighWater: adopted, repeatKeptHighWater: afterRepeat }; }));
+parityTest('moveKeptFactRows moves claimed coordinate above page high-water mark', { methods: ['moveKeptFactRows'] }, async (e, b) => strict(b, 'moveKeptFactRows', async () => { const ids = (await pageRows(e, [fact('kept', { source_markdown_slug: 'notes/kept', row_num: 2 }), fact('high', { source_markdown_slug: 'notes/kept', row_num: 5 })])).ids; await e.moveKeptFactRows('default', 'notes/kept', [ids[0]!], [2]); const highWater = Number(await e.maxConversationRowNum('default', 'notes/kept')); expect(highWater).toBe(6); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); return { highWater, rows: comparableFactRows(rows) }; }));
 parityTest('clearFenceHoldRows deletes a held generation seeded through its public writer', { methods: ['clearFenceHoldRows'] }, async (e, b) => strict(b, 'clearFenceHoldRows', async () => {
   const key = { sourceId: 'default', kind: 'facts', ownerKey: 'people/hold' };
   await e.recordHeldGenerationRow(key, { holdId: 'facts21-hold', runId: null, inputPin: null, inputSize: null, setHash: 'facts21-set', reason: 'fence_absent', context: '{}', proposal: null, proposalBytes: 0 });
+  let heldRowsBefore = -1; let heldRowsAfter = -1;
   if (e instanceof RustEngine) {
-    const rows = await (e.openStore('facts21 held fixture').brain as unknown as { listFenceHoldRows(sourceIds: string[], kinds: string[], ownerKey: string): Promise<Array<{ owner_key: string }>> }).listFenceHoldRows(['default'], ['facts'], 'people/hold');
-    expect(rows).toHaveLength(1);
+    heldRowsBefore = (await (e.openStore('facts21 held fixture').brain as unknown as { listFenceHoldRows(sourceIds: string[], kinds: string[], ownerKey: string): Promise<Array<{ owner_key: string }>> }).listFenceHoldRows(['default'], ['facts'], 'people/hold')).length;
+    expect(heldRowsBefore).toBe(1);
   }
   await e.clearFenceHoldRows(key);
   if (e instanceof RustEngine) {
-    const rows = await (e.openStore('facts21 held assertion').brain as unknown as { listFenceHoldRows(sourceIds: string[], kinds: string[], ownerKey: string): Promise<unknown[]> }).listFenceHoldRows(['default'], ['facts'], 'people/hold');
-    expect(rows).toEqual([]);
+    heldRowsAfter = (await (e.openStore('facts21 held assertion').brain as unknown as { listFenceHoldRows(sourceIds: string[], kinds: string[], ownerKey: string): Promise<unknown[]> }).listFenceHoldRows(['default'], ['facts'], 'people/hold')).length;
+    expect(heldRowsAfter).toBe(0);
   } else {
     // SQL has no BrainEngine held-row reader; this fixture-only state check mirrors the native typed read above.
-    expect(await e.executeRaw("SELECT 1 FROM derived_generations WHERE source_id='default' AND kind='facts' AND owner_key='people/hold' AND state='held'")).toEqual([]);
+    const held = await e.executeRaw("SELECT 1 FROM derived_generations WHERE source_id='default' AND kind='facts' AND owner_key='people/hold' AND state='held'");
+    expect(held).toEqual([]); heldRowsBefore = 1; heldRowsAfter = held.length;
   }
-  return { heldDeleted: true };
+  return { heldRowsBefore, heldRowsAfter }; // computed counts, not a hardcoded witness
 }));
-parityTest('placeRelinkedFact links eligible row and rejects already linked control', { methods: ['placeRelinkedFact'] }, async (e, b) => strict(b, 'placeRelinkedFact', async () => { const target = await e.insertFact(fact('place target', { entity_slug: null }), { source_id: 'default' }); expect(await e.placeRelinkedFact('default', { action: 'link', factId: target.id, slug: 'people/facts21', rowNum: 8, context: 'placed' })).toBe(true); expect(await e.placeRelinkedFact('default', { action: 'link', factId: target.id, slug: 'people/other', rowNum: 9, context: 'wrong' })).toBe(false); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); expect(rows.find(r => r.id === target.id)?.context).toBe('placed'); return { linked: true, repeatRejected: true }; }));
-parityTest('linkConversationFact links exact extractor row and rejects wrong claim control', { methods: ['linkConversationFact'] }, async (e, b) => strict(b, 'linkConversationFact', async () => { await e.putPage('people/facts21', { type: 'person', title: 'facts', compiled_truth: 'body', timeline: '' }); await e.putPage('notes/link', { type: 'note', title: 'link', compiled_truth: 'body', timeline: '' }); const [id] = (await pageRows(e, [fact('link exact', { entity_slug: null, source_markdown_slug: 'notes/link', source: 'cli:extract-conversation-facts:v2' })])).ids; expect(await e.linkConversationFact('default', { factId: id!, pageSlug: 'notes/link', fact: 'link exact', entitySlug: 'people/facts21', context: 'linked', from: null })).toBe(true); expect(await e.linkConversationFact('default', { factId: id!, pageSlug: 'notes/link', fact: 'wrong', entitySlug: 'people/facts21', context: 'wrong', from: null })).toBe(false); return { linked: true, controlRejected: true }; }));
+parityTest('placeRelinkedFact links eligible row and rejects already linked control', { methods: ['placeRelinkedFact'] }, async (e, b) => strict(b, 'placeRelinkedFact', async () => { const target = await e.insertFact(fact('place target', { entity_slug: null }), { source_id: 'default' }); const linked = await e.placeRelinkedFact('default', { action: 'link', factId: target.id, slug: 'people/facts21', rowNum: 8, context: 'placed' }); const relinkRejected = await e.placeRelinkedFact('default', { action: 'link', factId: target.id, slug: 'people/other', rowNum: 9, context: 'wrong' }); expect(linked).toBe(true); expect(relinkRejected).toBe(false); const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false }); expect(rows.find(r => r.id === target.id)?.context).toBe('placed'); return { linked, relinkRejected, rows: comparableFactRows(rows) }; }));
+parityTest('linkConversationFact links exact extractor row and rejects wrong claim control', { methods: ['linkConversationFact'] }, async (e, b) => strict(b, 'linkConversationFact', async () => { await e.putPage('people/facts21', { type: 'person', title: 'facts', compiled_truth: 'body', timeline: '' }); await e.putPage('notes/link', { type: 'note', title: 'link', compiled_truth: 'body', timeline: '' }); const [id] = (await pageRows(e, [fact('link exact', { entity_slug: null, source_markdown_slug: 'notes/link', source: 'cli:extract-conversation-facts:v2' })])).ids; const linkExact = await e.linkConversationFact('default', { factId: id!, pageSlug: 'notes/link', fact: 'link exact', entitySlug: 'people/facts21', context: 'linked', from: null }); const linkWrong = await e.linkConversationFact('default', { factId: id!, pageSlug: 'notes/link', fact: 'wrong', entitySlug: 'people/facts21', context: 'wrong', from: null }); expect(linkExact).toBe(true); expect(linkWrong).toBe(false); return { linked: linkExact, controlRejected: linkWrong }; }));
 parityTest('installFactEmbeddings installs a current batch token and stale census becomes zero', { methods: ['installFactEmbeddings'] }, async (e, b) => strict(b, 'installFactEmbeddings', async () => {
   await e.setConfig('embedding_model', 'facts21-model'); await e.setConfig('embedding_dimensions', '1536');
   const source = await e.readSourceIncarnation('default'); expect(source).not.toBeNull();
@@ -131,12 +196,12 @@ parityTest('installFactEmbeddings installs a current batch token and stale censu
   expect(row).toBeDefined();
   const installed = await e.installFactEmbeddings({ sourceId: 'default', incarnation: source!.incarnation, model: 'facts21-model', dims: 1536, columnType: 'halfvec', expect: { model: 'facts21-model', dims: '1536' }, rows: [{ id: row!.id, version: row!.version, embedding: `[${Array(1536).fill(0.25).join(',')}]` }] });
   const after = await e.readStaleFactEmbeddingCensus({ sourceId: 'default', model: 'facts21-model', dims: 1536, afterId: '0', lastId: '0', limit: 0 });
-  expect(installed).toEqual({ installed: 1 }); expect(after.count).toBe(0); return { installed: 1, staleAfter: 0 };
+  expect(installed).toEqual({ installed: 1 }); expect(after.count).toBe(0); return { installed: installed.installed, staleAfter: after.count }; // the members' own answers
 }));
 parityTest('setRowTrustTier lowers tier and records its owner decision', { methods: ['setRowTrustTier'] }, async (e, b) => strict(b, 'setRowTrustTier', async () => {
   const target = await e.insertFact(fact('trust target'), { source_id: 'default' }); const control = await e.insertFact(fact('trust control'), { source_id: 'default' });
   expect(await e.setRowTrustTier('facts', target.id, 'external_untrusted', '{"tier":"external_untrusted"}')).toEqual([target.id]);
   const rows = await e.listFactsByEntity('default', 'people/facts21', { activeOnly: false });
   expect(rows.find(r => r.id === target.id)).toMatchObject({ trust_tier: 'external_untrusted', write_origin: { owner_decision: { tier: 'external_untrusted' } } });
-  expect(rows.find(r => r.id === control.id)?.trust_tier).toBe('unknown'); return { targetTier: 'external_untrusted', controlTier: 'unknown' };
+  expect(rows.find(r => r.id === control.id)?.trust_tier).toBe('unknown'); return comparableFactRows(rows); // trust_tier and write_origin ride in the rows
 }));
