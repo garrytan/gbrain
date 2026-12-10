@@ -25,6 +25,7 @@ import { getWriteRequestById } from './journal.ts';
 import { preparePageMutation } from './page-prepare.ts';
 import { PageRevisionConflictError } from '../page-state/types.ts';
 import { FACTS_BATCH_INCOMPLETE_MESSAGE, FACTS_DEDUP_CHANGED_MESSAGE, FACTS_ENTITY_CHANGED_IN_PREPARATION_MESSAGE, FACTS_ENTITY_CHANGED_MESSAGE } from './verb-errors.ts';
+import type { ClaimPhaseClock } from './claim-phase.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import type { ManagedFactIntent, FrozenExtractedFact } from './facts-maintenance.ts';
@@ -99,7 +100,7 @@ async function predecessorPartRevision(engine: BrainEngine, row: WriteRequest, p
   return earlier ? earlier.revision : undefined;
 }
 
-export async function prepareManagedFactsMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig): Promise<PreparedMutation> {
+export async function prepareManagedFactsMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
   const p = row.intent as ManagedFactIntent | null;
   if (!p || !['managed_facts_entity', 'managed_facts_complete'].includes(p.kind) || row.operation !== 'extract_facts'
     || row.authority.slugPrefixes !== null || row.authority.restrictedNamespace || row.authority.delegated) {
@@ -277,7 +278,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       `Entity page ${row.slug} changed while its ## Facts table was being prepared, so none of these facts were published.`);
     page = await withPendingFenceRows({ sourceId: row.source_id, slug: row.slug, rowNums, tier: fenceAppendPendingTier(taint?.trust.tier) },
       () => preparePageMutation(engine, { ...row, intent: { ...p, expected_revision: snapshot?.revision,
-        content: serializePageToMarkdown({ ...page0, ...next }, snapshot?.tags ?? []) } }, config)).catch(error => {
+        content: serializePageToMarkdown({ ...page0, ...next }, snapshot?.tags ?? []) } }, config, undefined, signal, { clock })).catch(error => {
       // #7602: the page preparation refuses a move before the check below sees it.
       throw error instanceof PageRevisionConflictError && error.code === 'revision_conflict' ? moved() : error;
     });

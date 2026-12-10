@@ -131,6 +131,10 @@ export function findUnknownOpFlag(op: OperationMeta, args: string[]): string | n
     }
     // Bare-only even where an op also declares `explain` (search/query): the `=` form is refused, never parsed as a value.
     if (rawKey === 'explain' || rawKey === 'help') { if (m[2] === undefined) continue; return `--${rawKey}`; }
+    if (op.name === 'edit_page' && (rawKey === 'edits-file' || rawKey === 'section-file')) {
+      if (m[2] === undefined) i++;
+      continue;
+    }
     if (rawKey === 'source' || rawKey === 'dry-run') {
       // Non-boolean-style CLI-locals consume the next token as their value
       // in parseOpArgs (source does; dry-run is boolean-read) — mirror the

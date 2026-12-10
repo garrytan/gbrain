@@ -905,6 +905,7 @@ test/persistence-commit-durability.test.ts
 test/persistence-crash-robot-seed-25913.test.ts
 test/persistence-deactivate.test.ts
 test/persistence-diagnostics.test.ts
+test/persistence-drift-classifier-shadow-6170.test.ts
 test/persistence-drift-classifier.test.ts
 test/persistence-edit-embedding-reuse.test.ts
 test/persistence-effect-claim-loss.test.ts
