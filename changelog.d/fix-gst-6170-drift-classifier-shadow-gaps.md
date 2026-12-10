@@ -1,0 +1,6 @@
+**Fix persistence drift-classifier shadow gaps across read-only probes, concept synthesis, and batched writes.**
+
+### Fixed
+- Skip mutation-path drift classification and shadow logging when read-only file-drift probes (`liveFileDrift`, `ConceptDriftSkips`, reconcile audits, and doctor checks) pass no write operation, ending repeated `op=put_page` `unclassified_fallback` shadow noise on `concepts/*` pages during dream cycles while keeping `#6643` pre-spend drift skips intact (GST-6170).
+- Return explicit non-hard-safety `true_divergence` reasons (`db_diverged_from_committed_head` and `conversion_or_crlf`) instead of `unclassified_fallback` when the working tree matches `HEAD` at `sources.last_commit` or holds CRLF conversion bytes, and avoid falsely skipping `db_only` concept pages in `synthesize_concepts` (GST-6170).
+- Evaluate `sync_lag_file_ahead` accurately in `persistence.drift_classifier_shadow` mode even while `persistence.fast_import_ahead` is off, keep shadow telemetry active alongside active switches, and route independent single-page batches (`batch:*` `add_timeline_entry` / `put_page` and `maintenance:*` `submit_job`), maintenance pre-admission drift checks, non-classified `source_changed` refusals, and post-prepare file changes through the single shared Layer 1 classifier (GST-6170).

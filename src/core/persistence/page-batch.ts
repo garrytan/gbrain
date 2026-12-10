@@ -27,6 +27,7 @@ import { digest } from './digest.ts';
 import { queueLinksReconcile } from './effect-journal.ts';
 import { pageBatchChildRequestId, pageBatchChildRequestIds } from './page-batch-id.ts';
 import { isUnsourcedLocalPut } from './unsourced-put-fork.ts';
+import { precheckUncommittedLocalEdit } from './uncommitted-precheck.ts';
 
 export { pageBatchChildRequestId };
 import { isTerminal, type WriteRequest } from './model.ts';
@@ -223,6 +224,29 @@ export async function admitBatch(ctx: OperationContext, batchId: string, admissi
   }), BATCH_ADMISSION_BUDGET_MS, error => ctx.engine.reconnect({ error })));
 }
 
+async function runBatchMemberPrecheck(
+  ctx: OperationContext,
+  prep: Awaited<ReturnType<typeof preparePageAdmission>>,
+  expectedRevisionSet: boolean,
+  remainingWaitMs: number | undefined,
+): Promise<void> {
+  if (prep.prior || !prep.precheck || !prep.admission.slug || !prep.admission.requestId) return;
+  await precheckUncommittedLocalEdit(ctx.engine, {
+    operation: prep.admission.operation,
+    sourceId: prep.admission.sourceId,
+    sourceIncarnation: prep.admission.sourceIncarnation,
+    slug: prep.admission.slug,
+    principal: prep.admission.principal,
+    requestId: prep.admission.requestId,
+    snapshot: prep.precheck.snapshot,
+    binding: prep.precheck.binding,
+    remote: ctx.remote !== false,
+    expectedRevisionSet,
+    grouped: true,
+    remainingWaitMs,
+  });
+}
+
 async function prepareAll(caller: OperationContext, batchId: string, sourceId: string, pages: BatchPage[], repeats: Repeats, unsourced: boolean) {
   // #6007 (workstream A): one writer verification and one shared-read snapshot per batch (page-mutations.ts withBatchAdmission).
   return withBatchAdmission(caller, (own, shared) => preparePages(own, shared, batchId, sourceId, pages, repeats, unsourced));
@@ -365,12 +389,16 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
   const slugs = inputs.map(input => normalizeSlug(String(input.params.slug)));
   if (new Set(slugs).size !== slugs.length) throw new TypeError('A page mutation batch writes each page once.');
   const batchId = randomUUID();
+  const deadlineMs = Date.now() + (ctx.writeWaitMs ?? 5_000);
+  const remainingWaitMs = () => Math.max(0, deadlineMs - Date.now());
   const prepared = await withBatchAdmission(ctx, async (own, shared) => {
     const out: Array<Awaited<ReturnType<typeof preparePageAdmission>> | { error: unknown }> = [];
     for (const [index, input] of inputs.entries()) {
       try {
-        out.push(await preparePageAdmission(index === 0 ? own : shared, { ...input,
-          batch: { id: batchId, index, size: inputs.length, requestId: pageBatchChildRequestId(batchId, index) } }));
+        const prep = await preparePageAdmission(index === 0 ? own : shared, { ...input,
+          batch: { id: batchId, index, size: inputs.length, requestId: pageBatchChildRequestId(batchId, index) } });
+        await runBatchMemberPrecheck(ctx, prep, typeof input.params.expected_revision === 'string', remainingWaitMs());
+        out.push(prep);
       } catch (error) { out.push({ error }); }
     }
     return out;
@@ -383,7 +411,7 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
   const outcomes = await Promise.all(prepared.map(async (entry, index) => {
     if ('error' in entry) return { error: entry.error };
     try {
-      const row = await waitForWrite(ctx.engine, rows[index]!, ctx.config, ctx.writeWaitMs);
+      const row = await waitForWrite(ctx.engine, rows[index]!, ctx.config, remainingWaitMs());
       const response = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, row), false));
       emitFenceNotice(ctx, response, row.slug);
       if (!entry.prior) newlyAdmitted.push(row);
