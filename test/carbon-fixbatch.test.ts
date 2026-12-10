@@ -782,10 +782,15 @@ for (const kind of testBackends()) {
             expect(underRows).toEqual(bareRows);
             expect(underText).toEqual(scene.ambient.map(({ name }) => [name, hidePrivate, true]));
           }
-          // The writer's own read grades (writerReadPolicyForReads) render from the writer alone too.
+          // The writer's own read grades (writerReadPolicyForReads) render from the writer alone too: built and
+          // rendered under each ambient caller record, they match the grades built and rendered outside every record.
           const forReads = await writerReadPolicyForReads(engine, scene.authority);
-          expect(scene.ambient.map(({ name, access }) => [name, withCallerAccess(access, () => forReads('p')) === forReads('p')]))
-            .toEqual(scene.ambient.map(({ name }) => [name, true]));
+          const builtUnder: unknown[][] = [];
+          for (const { name, access } of scene.ambient) {
+            const under = await withCallerAccess(access, () => writerReadPolicyForReads(engine, scene.authority));
+            builtUnder.push([name, withCallerAccess(access, () => under('p')) === forReads('p'), under('p') === forReads('p')]);
+          }
+          expect(builtUnder).toEqual(scene.ambient.map(({ name }) => [name, true, true]));
         });
       });
     }, 180_000);
