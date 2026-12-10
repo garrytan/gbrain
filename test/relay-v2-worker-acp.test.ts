@@ -2117,7 +2117,7 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
     let nowMs = Date.parse('2026-12-10T15:00:00.000Z');
     const server = startRelayV2Server({
       store,
-      host: '127.0.0.1',
+      hostname: '127.0.0.1',
       port: 0,
       now: () => nowMs,
     });
@@ -2236,7 +2236,7 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
       expect(sessBeforeRec.status).toBe('reconciling');
       const prevLeaseExp = sessBeforeRec.lease_expires_at;
       const pullRec = await rpc.pull({ target_id: 'owner-host-1', worker_incarnation_id: 'winc_p3_2', wait_ms: 0 });
-      const recCmd = (pullRec.data.commands as Array<Record<string, unknown>>).find((c) => c.kind === 'reconcile')!;
+      const recCmd = (pullRec.data.commands ?? []).find((c) => c.kind === 'reconcile')!;
       expect(recCmd).toBeDefined();
       nowMs += 5_000;
       const recAck = await rpc.ack({
