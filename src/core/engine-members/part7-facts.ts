@@ -85,4 +85,16 @@ export interface Part7FactsMembers {
   lockReconcileRevision(sourceId: string, slug: string, revision: string | null): Promise<boolean>;
   /** extract_facts' drain: settles the fenceless due pages in bulk, then returns up to `opts.pageLimit` due retryable slugs, never-attempted first. */
   selectFactsReconcileDrain(sourceId: string, opts: FactsReconcileDrainOpts): Promise<string[]>;
+  /** The retention purge's four expire statements (facts/gone-page-facts.ts), in order, each on the paired `$1` source ids and `$2` slugs. */
+  expireFactsOfGonePages(sourceIds: string[], slugs: string[]): Promise<void>;
+  /** held-fact-move's holdingHome: whether the entity's page exists and is soft-deleted, so its facts are not held. */
+  heldEntityPageDeleted(sourceId: string, slug: string): Promise<boolean>;
+  /** held-fact-move's heldFactTarget: whether a live page holds the slug. */
+  heldTargetPageLive(sourceId: string, slug: string): Promise<boolean>;
+  /** The sync's held-move due check (facts/held-fact-move.ts moveRuledSharedHeld): whether a rule narrows a held row's entity below its holding page's readers. */
+  heldMoveDue(sourceId: string): Promise<boolean>;
+  /** The facts backstop's DB-only insert: takes the shared row lock on the source for the rest of the caller's transaction. */
+  lockSourceShared(sourceId: string): Promise<void>;
+  /** The agent-writeback write (facts/writeback-settings.ts): takes the advisory lock that serializes changes to one memory setting. */
+  lockAgentWritebackSetting(key: string): Promise<void>;
 }
