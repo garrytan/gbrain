@@ -43,6 +43,11 @@ export async function readSourceWriteRow(exec: Raw, sourceId: string): Promise<S
   return row ?? null;
 }
 
+export async function readSourceLocalPath(exec: Raw, sourceId: string): Promise<string | null> {
+  const [row] = await rows<{ local_path: string | null }>(exec, sqlFragment`SELECT local_path FROM sources WHERE id=${sourceId}`);
+  return row?.local_path ?? null;
+}
+
 export async function readFactWithdrawalClaim(exec: Raw, spec: FactWithdrawalClaimSpec): Promise<FactWithdrawalClaim | null> {
   const [row] = await rows<FactWithdrawalClaim>(exec,
     sqlFragment`SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,${trustedSql(factWithdrawalSubjectSql('facts'))} AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=${spec.id} AND source_id=${spec.sourceId}

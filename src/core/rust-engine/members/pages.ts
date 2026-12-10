@@ -6,7 +6,18 @@ export const PAGES_MEMBERS = {
   listUntiledSegmentedPages: 'pages',
   readChatCensusRows: 'pages',
   listSourceIds: 'sources',
+  listQuarantinedSlugs: 'sources',
+  readReasonPurgeTombstones: 'sources',
+  readSyncDispatchRow: 'sources',
+  isSourceClaimed: 'persistence_journal',
+  readSourceMaxPageId: 'pages',
+  listFileClaimCandidates: 'pages',
+  readStoredPageHead: 'pages',
+  readPageDatabaseOnlyReason: 'pages',
+  listMentionSourceIds: 'pages',
+  readPageStampTimes: 'pages',
   readInlinePageRegions: 'pages',
+  readStoredPageTier: 'pages',
   readPageChunkerVersion: 'pages',
   deleteSourceRecord: 'sources',
   recordConnectorSyncAttempt: 'persistence_journal',
@@ -17,6 +28,8 @@ export const PAGES_MEMBERS = {
   readSiblingGroupRows: 'pages',
   readIdentitySiblingCandidates: 'pages',
   findExactSlug: 'pages',
+  readRetirementHop: 'pages',
+  findPagesByTitles: 'pages',
   readPageWorldVisible: 'pages',
   readCallerPageAccess: 'pages',
   readPageHiddenFromCaller: 'pages',
@@ -24,9 +37,12 @@ export const PAGES_MEMBERS = {
   requestGitHoldRetry: 'persistence_journal',
   hasSharedSkillPack: 'sources',
   resolveChainAnchorRows: 'pages',
+  probeTargetRows: 'pages',
   listLiveSlugSourceIds: 'pages',
   nextLivePageAfter: 'pages',
   readDatabaseClock: 'pages',
+  readFreshContentDatabase: 'sources',
+  readContentSetupSource: 'sources',
   listRevivalPages: 'pages',
   advanceSyncCheckpoint: 'sources',
   readAdmittedWriteRequests: 'persistence_journal',
@@ -41,11 +57,13 @@ export const PAGES_MEMBERS = {
   readPageIndexingState: 'pages',
   readWriteVisibilityProbe: 'pages',
   listSlugAliases: 'pages',
+  readStoredSlugSpellings: 'pages',
   readPageTrustRows: 'pages',
   readOwnerOnlySourcesPresent: 'pages', // held: no Rust store member yet; served later as 'sources'
   readOwnerOnlySourceConfig: 'pages', // held: no Rust store member yet; served later as 'sources'
   lockSourceRow: 'pages', // held: no Rust store member yet; served later as 'sources'
   listGuestSourceIds: 'pages', // held: no Rust store member yet; served later as 'sources'
+  hasGuestSource: 'sources',
   readSourceState: 'pages', // held: no Rust store member yet; served later as 'sources'
   attachSourcePath: 'pages', // held: no Rust store member yet; served later as 'sources'
   // A resumable op's checkpoint (op-checkpoint.ts): the parent and path rows are persistence_journal's.
@@ -68,4 +86,6 @@ export const PAGES_MEMBERS = {
   readReflexLiveKeys: 'pages',
   readReflexPages: 'pages',
   storeSegmentDerivationsIfLive: 'page_body',
+  // The retrieval stamp a read leaves on the pages it returned (engine-sql/pages.ts; rust/docs/store/page_ops.md).
+  bumpPageRetrievals: 'pages',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

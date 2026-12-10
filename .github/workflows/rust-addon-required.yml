@@ -155,6 +155,8 @@ jobs:
           # Parity files outside test/engine-parity whose Rust arm no other workflow runs (the unit suite runs them
           # without it).
           r="env GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
+          lane consumer-registry-refusal all:1 test/consumer-registry-refusal.test.ts "$r"
+          lane embedding-held-pages-refusal all:1 test/embedding-held-pages-refusal.test.ts "$r"
           lane part5-typed-belief-privacy all:24 test/typed-belief-privacy.test.ts "$pg $r"
           lane part5-jobs-product all:25 test/part5-refusal-jobs.test.ts "$pg env PART5_REFUSAL_JOBS_PRODUCT=1 $r"
           lane part5-facade-atomic "suite:facade multi-statement atomicity (rust)" test/facade-member-atomic.test.ts "$pg $r"

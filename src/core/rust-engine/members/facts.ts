@@ -4,6 +4,7 @@ import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
   deletePurgedPageHolds: 'facts',
+  readPageFileOrigin: 'facts',
   deleteOriginHoldRows: 'persistence_journal',
   listNearestFacts: 'facts',
   listCallOffCueFacts: 'facts',
@@ -44,6 +45,7 @@ export const FACTS_MEMBERS = {
   listArchivedSourceRows: 'sources',
   archiveSource: 'sources',
   listFactsForRelevance: 'facts',
+  listFactQuotedPageMatches: 'facts',
   deletePurgedPageTrustProposals: 'facts',
   listPurgeClaimFacts: 'facts',
   listPurgeClaimTakes: 'facts',
@@ -82,6 +84,7 @@ export const FACTS_MEMBERS = {
   recordDerivationPurgeRow: 'pages',
   listActiveFactsForEntity: 'facts',
   readFactSubject: 'facts',
+  maxFenceRowNum: 'facts',
   readFactPreimages: 'facts',
   restoreFactPreimage: 'facts',
   listFactIdsBySourcePrefix: 'facts',

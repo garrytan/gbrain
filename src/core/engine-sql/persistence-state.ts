@@ -18,6 +18,15 @@ import { sqlFragment, trustedSql } from './fragment.ts';
 export const MANAGED_MODE_SQL = 'SELECT enabled FROM persistence_brain WHERE singleton=1';
 /** The same read as a scalar subquery (a JSON array of `{enabled}` rows) for a statement that folds it into other work. */
 export const MANAGED_MODE_ROWS_JSON_SQL = `(SELECT COALESCE(json_agg(json_build_object('enabled', b.enabled)), '[]'::json) FROM persistence_brain b WHERE b.singleton = 1)`;
+/**
+ * The combined sync routing statement's mode subquery lives here so `persistence_brain.enabled` keeps one canonical
+ * engine-sql home. `$1` is the source id; the left join deliberately returns one null-source row when it is absent.
+ */
+export const SYNC_DISPATCH_SQL = `SELECT s.id, s.archived, s.config, s.incarnation::text AS incarnation, s.local_path,
+  EXISTS(SELECT 1 FROM persistence_source_bindings b WHERE b.source_id=s.id AND b.source_incarnation=s.incarnation) AS claimed,
+  EXISTS(SELECT 1 FROM source_ingestion_receipts r WHERE r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.profile='company-brain') AS company_receipt,
+  (SELECT COALESCE(jsonb_agg(enabled), '[]'::jsonb) FROM persistence_brain WHERE singleton=1) AS modes
+  FROM (SELECT $1::text AS want) w LEFT JOIN sources s ON s.id=w.want`;
 
 /** `MANAGED_MODE_ROWS_JSON_SQL` as constant fragment text, for a statement that folds the managed-mode rows into other work. */
 export const managedModeRowsJson = trustedSql(MANAGED_MODE_ROWS_JSON_SQL);

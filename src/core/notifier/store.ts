@@ -142,10 +142,8 @@ export async function readDueMarkers(engine: Exec, sourceIds?: string[]): Promis
  * Deletes freshness and pull markers that name a head the source already reached (a CLI sync, a refresh or another
  * resident got there first). State-based, so a newer request naming a newer head is never matched.
  */
-export async function pruneSatisfiedMarkers(engine: Exec, sourceIds: string[]): Promise<void> {
-  await engine.executeRaw(
-    `DELETE FROM sync_wanted_markers m USING sources s WHERE m.source_id = s.id AND m.source_id = ANY($1::text[])
-       AND m.intent IN ('freshness','pull') AND m.wanted_head IS NOT NULL AND m.wanted_head = s.last_commit`, [sourceIds]);
+export async function pruneSatisfiedMarkers(engine: Pick<BrainEngine, 'pruneSatisfiedWantedMarkers'>, sourceIds: string[]): Promise<void> {
+  await engine.pruneSatisfiedWantedMarkers(sourceIds);
 }
 
 /** Deletes the marker only when nobody re-recorded it since `generation` was read. */
@@ -273,19 +271,15 @@ export async function writeCoverage(engine: Exec, sourceId: string, c: Coverage)
 }
 
 /** Records the host that advanced a classic source's last_commit; a no-op write when it did not change. */
-export async function recordSyncerHost(engine: Exec, sourceId: string, hostId: string): Promise<void> {
-  await engine.executeRaw(
-    `INSERT INTO sync_notifier_sources (source_id, source_incarnation, syncer_host_id, syncer_recorded_at, updated_at)
-     SELECT s.id, s.incarnation::text, $2, now(), now() FROM sources s WHERE s.id = $1
-     ON CONFLICT (source_id) DO UPDATE SET syncer_host_id = EXCLUDED.syncer_host_id, syncer_recorded_at = now(), updated_at = now()
-     WHERE sync_notifier_sources.syncer_host_id IS DISTINCT FROM EXCLUDED.syncer_host_id`, [sourceId, hostId]);
+export async function recordSyncerHost(engine: Pick<BrainEngine, 'recordNotifierSyncerHost'>, sourceId: string, hostId: string): Promise<void> {
+  await engine.recordNotifierSyncerHost(sourceId, hostId);
 }
 
 /**
  * Called where a sync advances a source's last_commit (sync-anchor.ts writeSyncAnchor): records this host as the
  * source's syncer, so this host's resident notifier watches it, and clears the markers that head satisfies. Best effort: a sync never fails on it.
  */
-export async function recordLocalSyncer(engine: Exec, sourceId: string): Promise<void> {
+export async function recordLocalSyncer(engine: Pick<BrainEngine, 'recordNotifierSyncerHost' | 'pruneSatisfiedWantedMarkers'>, sourceId: string): Promise<void> {
   try { await recordSyncerHost(engine, sourceId, hostIdFor(engine)); } catch { /* the notifier reports the source as unrecorded */ }
   // The CLI's re-check (GBRA-133 PR 2a.3): a run that reached a marker's head clears it, whoever ran it.
   try { await pruneSatisfiedMarkers(engine, [sourceId]); } catch { /* the residents' marker scan prunes it */ }

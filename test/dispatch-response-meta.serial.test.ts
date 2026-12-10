@@ -40,6 +40,10 @@ const engineStub = {
   // Cat 40 Hard F2: the strict keyword count every search reports (no matches here).
   countKeywordPages: async () => 0,
   resolveCaseSensitiveAliases: async () => [],
+  findPagesByTitles: async () => [],
+  readProjectionReadinessGeneration: async () => 'fixture',
+  readProjectionReadiness: async () => ({ pending: false, by_design: false }),
+  bumpPageRetrievals: async () => {},
   // The freshness notice reads coverage through a typed member (it was a raw read these stubs answered with no rows): none recorded.
   hasNotifierCoverage: async () => false,
   readPageTrustRows: async () => [], // the result labels' trust read is a typed member too (no rows: unrecorded)

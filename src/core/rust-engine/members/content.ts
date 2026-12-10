@@ -28,6 +28,14 @@ export const CONTENT_MEMBERS = {
   wordLexemes: 'links',
   listWantedPages: 'links',
   scanExactBatch: 'keyword_search',
+  readExactSnippetChunks: 'keyword_search',
+  listExactRescanChunks: 'keyword_search',
+  countPendingProjectionPages: 'health',
+  projectionRebuildProgress: 'health',
+  readProjectionReadinessGeneration: 'health',
+  readProjectionReadiness: 'health',
+  readWindowChunk: 'chunks',
+  countPageChunks: 'chunks',
   readRequestIndexStates: 'persistence_journal',
   hasSegmentStorage: 'page_body',
   readLatestVersionId: 'page_versions',
@@ -36,6 +44,11 @@ export const CONTENT_MEMBERS = {
   readSegmentedEmbedPage: 'page_body',
   deleteRewrittenSegmentDerivations: 'page_body',
   hasUnsealedPages: 'chunks',
+  hasStoredVectors: 'embeddings',
+  listEmbeddingStores: 'embeddings',
+  readChunkVectorColumn: 'embeddings',
+  readEmbeddingIdentity: 'embeddings',
+  resolveFrozenHits: 'chunks',
   readPageEmbeddingBudget: 'pages', // held: no Rust store member yet; served later as 'embeddings'
   recordPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'
   openPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'
