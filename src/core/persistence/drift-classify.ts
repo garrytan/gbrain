@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { opError } from '../ops/contract.ts';
+import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { pendingImportRefusal } from './pending-import.ts';
 import { writeSwitchOn } from './switches.ts';
@@ -59,7 +59,6 @@ export const FAST_IMPORT_EXCLUDED_OPERATIONS: ReadonlySet<string> = new Set([
 export const FAST_IMPORT_ELIGIBLE_SUBMIT_JOB_KINDS: ReadonlySet<string> = new Set([
   'managed_maintenance_page',
   'managed_maintenance_adopt_fact_fence',
-  'managed_maintenance_move_held_fact',
   'managed_maintenance_fence_facts',
   'managed_maintenance_conversation_facts',
   'managed_maintenance_think_take',
@@ -956,9 +955,14 @@ export async function checkMaintenanceDriftAdmission(
   if (!fastImportOn && !uncommittedWaitOn && !shadowOn) return 'refuse';
   const root = join(input.binding.local_path, input.binding.relative_path);
   const path = join(root, input.livePath);
+  const relPath = relative(root, path).split(sep).join('/');
   const intentKind = typeof input.intent.kind === 'string' ? input.intent.kind : null;
   const content = typeof input.intent.content === 'string' ? input.intent.content : null;
   try {
+    if (input.sourceIncarnation && await readGitHold(engine, input.sourceId, input.sourceIncarnation, relPath)) {
+      if (shadowOn) emitShadowDriftVerdict(input.sourceId, input.slug, 'submit_job', { kind: 'true_divergence', reason: 'sync_held' });
+      return 'refuse';
+    }
     // silent-read-ok: missing schema pack falls back to untyped markdown match
     const pack = await loadActivePackForEngine(engine, { remote: false, sourceId: input.sourceId }).catch(err => { rethrowCapabilityRefusal(err); return null; });
     const verdict = await classifyFileDrift(engine, {
@@ -1072,7 +1076,7 @@ export async function classifyPostPrepareDrift(
     return null;
   } catch (classifiedError) {
     rethrowCapabilityRefusal(classifiedError);
-    return { error: classifiedError };
+    return classifiedError instanceof OperationError ? { error: classifiedError } : null;
   }
 }
 

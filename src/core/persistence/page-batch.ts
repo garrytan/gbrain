@@ -242,6 +242,7 @@ async function runBatchMemberPrecheck(
     binding: prep.precheck.binding,
     remote: ctx.remote !== false,
     expectedRevisionSet,
+    grouped: true,
     remainingWaitMs,
   });
 }
@@ -388,8 +389,8 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
   const slugs = inputs.map(input => normalizeSlug(String(input.params.slug)));
   if (new Set(slugs).size !== slugs.length) throw new TypeError('A page mutation batch writes each page once.');
   const batchId = randomUUID();
-  const deadlineMs = ctx.writeWaitMs !== undefined ? Date.now() + ctx.writeWaitMs : undefined;
-  const remainingWaitMs = () => deadlineMs !== undefined ? Math.max(0, deadlineMs - Date.now()) : undefined;
+  const deadlineMs = Date.now() + (ctx.writeWaitMs ?? 5_000);
+  const remainingWaitMs = () => Math.max(0, deadlineMs - Date.now());
   const prepared = await withBatchAdmission(ctx, async (own, shared) => {
     const out: Array<Awaited<ReturnType<typeof preparePageAdmission>> | { error: unknown }> = [];
     for (const [index, input] of inputs.entries()) {
@@ -410,7 +411,7 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
   const outcomes = await Promise.all(prepared.map(async (entry, index) => {
     if ('error' in entry) return { error: entry.error };
     try {
-      const row = await waitForWrite(ctx.engine, rows[index]!, ctx.config, ctx.writeWaitMs);
+      const row = await waitForWrite(ctx.engine, rows[index]!, ctx.config, remainingWaitMs());
       const response = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, row), false));
       emitFenceNotice(ctx, response, row.slug);
       if (!entry.prior) newlyAdmitted.push(row);

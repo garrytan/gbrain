@@ -122,6 +122,7 @@ export interface PrecheckUncommittedInput {
   remote: boolean;
   expectedRevisionSet?: boolean;
   multiPageTargets?: boolean;
+  grouped?: boolean;
   remainingWaitMs?: number;
   signal?: AbortSignal;
 }
@@ -141,7 +142,8 @@ export async function precheckUncommittedLocalEdit(engine: BrainEngine, input: P
   // silent-read-ok: switch fallback defaults off
   if (!await writeSwitchOn(engine, 'uncommitted_precheck').catch(err => { rethrowCapabilityRefusal(err); return false; })) return { status: 'proceed' };
   // When opt-in local-edit adoption is enabled for this source + operation, let the consumer adopt instead of waiting pre-admission.
-  if (ADOPTING_OPS.has(input.operation) && await adoptLocalEditsOn(engine, input.sourceId)) return { status: 'proceed' };
+  // Grouped writes (batch:*, maintenance:*) cannot adopt at the consumer, so they still probe before admission.
+  if (!input.grouped && ADOPTING_OPS.has(input.operation) && await adoptLocalEditsOn(engine, input.sourceId)) return { status: 'proceed' };
   if (!insideGitCheckout(binding.local_path) || (binding.canonical_git !== true && !(await gitDurabilityPolicy(binding, binding.local_path)).durable)) return { status: 'proceed' };
 
   const probeCapMs = await readUncommittedProbeMs(engine);

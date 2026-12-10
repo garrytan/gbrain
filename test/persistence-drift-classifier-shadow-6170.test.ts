@@ -21,7 +21,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import type { OperationContext } from '../src/core/ops/contract.ts';
+import { OperationError, type OperationContext } from '../src/core/ops/contract.ts';
 import { preparePageAdmission, submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { submitPageMutations } from '../src/core/persistence/page-batch.ts';
 import { submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
@@ -29,7 +29,8 @@ import { maintenancePreflight, publishMaintenancePage, publishMaintenancePages }
 import { prepareManagedFactsSession, publishManagedFacts } from '../src/core/persistence/facts-maintenance.ts';
 import { liveFileDrift } from '../src/core/persistence/drift-conflicts.ts';
 import { runPhaseSynthesizeConcepts } from '../src/core/cycle/synthesize-concepts.ts';
-import { classifyFileDrift, classifyPostPrepareDrift, isHardSafetyDivergence } from '../src/core/persistence/drift-classify.ts';
+import { canFastImportOperation, checkMaintenanceDriftAdmission, classifyFileDrift, classifyPostPrepareDrift, isHardSafetyDivergence } from '../src/core/persistence/drift-classify.ts';
+import { executeClaimedGroup } from '../src/core/persistence/group-publish.ts';
 import { clearGitHold, readGitHold, writeGitHold } from '../src/core/persistence/sync-holds.ts';
 import { submitPageBatch } from '../src/core/persistence/page-batch.ts';
 import { finishUnpublishedFailure, publishMutation } from '../src/core/persistence/coordinator.ts';
@@ -490,16 +491,67 @@ for (const backend of testBackends()) {
       });
       expect(heldCapture.lines.some(l => l.includes(`slug=${aliceSlug} op=add_timeline_entry kind=true_divergence reason=sync_held`))).toBe(true);
       expect(await readGitHold(engine, 'default', src.incarnation, `${aliceSlug}.md`)).not.toBeNull();
-      await finishUnpublishedFailure(engine, claimed1, new Error('cleanup'));
+      // Step 11 outside-voice#2 & #3: 2-page managed_maintenance_move_held_fact is excluded from single-page fast-import,
+      // and checkMaintenanceDriftAdmission refuses held paths with reason=sync_held before admission.
+      expect(canFastImportOperation('submit_job', 'managed_maintenance_move_held_fact', true)).toBe(false);
+      expect(canFastImportOperation('submit_job', 'managed_maintenance_page', true)).toBe(true);
+      expect(canFastImportOperation('submit_job', 'managed_maintenance_page', false)).toBe(false);
+      const binding = (await getWorktreeBinding(engine, 'default'))!;
+      const maintHeldCapture = await captureShadowLines(async () => {
+        const maintAdmit = await checkMaintenanceDriftAdmission(engine, {
+          sourceId: 'default', sourceIncarnation: src.incarnation, binding, slug: aliceSlug,
+          intent: { kind: 'managed_maintenance_page', content: aliceBase }, snapshot: aliceSnap, livePath: `${aliceSlug}.md`,
+        });
+        expect(maintAdmit).toBe('refuse');
+      });
+      expect(maintHeldCapture.lines.some(l => l.includes(`slug=${aliceSlug} op=submit_job kind=true_divergence reason=sync_held`))).toBe(true);
+      // Step 11 outside-voice#1: grouped failed member keeps renewing its claim while finishUnpublishedFailure runs.
+      const leaseBefore = (await engine.executeRaw<{ claim_expires_at: string | null }>('SELECT claim_expires_at::text AS claim_expires_at FROM persistence_requests WHERE id = $1', [claimed1.id]))[0]!.claim_expires_at;
+      const settledGroup: string[] = [];
+      let memberRenewedDuringRecovery = false;
+      const origRaw = engine.executeRaw;
+      (engine as { executeRaw: typeof engine.executeRaw }).executeRaw = function (this: BrainEngine, sql: string, params?: unknown[], opts?: unknown) {
+        if (sql.includes('UPDATE persistence_requests') && sql.includes('claim_expires_at') && JSON.stringify(params).includes(claimed1.id)) {
+          memberRenewedDuringRecovery = true;
+        }
+        return origRaw.call(this, sql, params as never, opts as never);
+      } as typeof engine.executeRaw;
+      uncommittedPrecheckSeams.pollIntervalMs = 20;
+      await engine.setConfig('persistence.uncommitted_probe_ms', '150');
+      resetWriteSwitches();
+      try {
+        await executeClaimedGroup(engine, [claimed1], {
+          hostId: localHostId(),
+          lease: { everyMs: 25, deadlineMs: 2_000 },
+          prepare: async () => {
+            // Throw a probe-eligible uncommitted_local_edit OperationError so probeUncommittedAtConsumer polls ~150ms while memberLease ticks.
+            throw Object.assign(new OperationError('source_changed', 'dirty file'), {
+              reason: 'uncommitted_local_edit',
+              uncommittedEdit: { root, path: pagePath(root, aliceSlug), relPath: `${aliceSlug}.md` },
+            });
+          },
+          settled: row => { settledGroup.push(row.state); },
+        });
+      } finally {
+        delete (engine as Partial<BrainEngine>).executeRaw;
+        uncommittedPrecheckSeams.pollIntervalMs = undefined;
+        await engine.setConfig('persistence.uncommitted_probe_ms', '2500');
+        resetWriteSwitches();
+      }
+      expect(leaseBefore).not.toBeNull();
+      expect(memberRenewedDuringRecovery).toBe(true);
+      expect(settledGroup.length).toBe(1);
       await clearGitHold(engine, { sourceId: 'default', incarnation: src.incarnation, path: `${aliceSlug}.md`, observedAt: new Date(Date.now() + 1000).toISOString() });
       writeFileSync(pagePath(root, aliceSlug), aliceBase);
 
-      // 3. specialist-batched#1 & red-team#4: shared wait deadline bounds submitPageMutations AND put_pages probes dirty files before admission.
+      // 3. specialist-batched#1, red-team#4, & Step 11 outside-voice#5/#6: grouped submitPageMutations still probes
+      // dirty files pre-admission even when adopt_local_edits is ON (0 rows admitted for dirty members) under one shared deadline.
       await performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
       const aClean = readFileSync(pagePath(root, aliceSlug), 'utf8');
       const bClean = readFileSync(pagePath(root, bobSlug), 'utf8');
       writeFileSync(pagePath(root, aliceSlug), `${aClean}\nDirty A.\n`);
       writeFileSync(pagePath(root, bobSlug), `${bClean}\nDirty B.\n`);
+      const beforeRows = Number((await engine.executeRaw<{ c: number }>('SELECT COUNT(*)::int AS c FROM persistence_requests'))[0]!.c);
       uncommittedPrecheckSeams.pollIntervalMs = 25;
       const t0 = Date.now();
       try {
@@ -511,7 +563,14 @@ for (const backend of testBackends()) {
         const elapsed = Date.now() - t0;
         expect(elapsed).toBeLessThan(2000);
         expect('error' in muts[0]!).toBe(true);
+        expect((muts[0] as { error: { code?: string; reason?: string; retryable?: boolean; message?: string } }).error).toMatchObject({
+          code: 'source_changed', reason: 'uncommitted_local_edit', retryable: true,
+        });
+        expect((muts[0] as { error: { message?: string } }).error?.message).toContain('nothing was admitted');
         expect('error' in muts[1]!).toBe(true);
+        const afterRows = Number((await engine.executeRaw<{ c: number }>('SELECT COUNT(*)::int AS c FROM persistence_requests'))[0]!.c);
+        // Dirty member A was refused pre-admission (never admitted to persistence_requests); B may hit deadline remainingWaitMs=0 and admit or refuse.
+        expect(afterRows - beforeRows).toBeLessThanOrEqual(1);
         // Public put_pages probes dirty file before admission and resolves cleanly once committed during wait_ms.
         const commitBob = setTimeout(() => {
           git(root, 'add', '--', `${bobSlug}.md`);
