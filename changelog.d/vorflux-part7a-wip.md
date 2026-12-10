@@ -1,7 +1,7 @@
 **The optional Rust engine now answers fact, repair and Chronicle retirement requests the same way PGLite and Postgres do.**
 
 ### Added
-- Rust engine (off by default): 54 more storage requests now run on the Rust engine with the same answers as PGLite and Postgres. They cover conversation fact windows, fact embedding installs, fact holds and locks, held fact moves, supersede, withdrawal and purge writes, the fixes `gbrain repair` applies (supersede, link repair, restore, re-date, detach), take supersession and the Chronicle retirement reads. About three quarters of the engine contract now runs on the Rust engine.
+- Rust engine (off by default): more storage requests now run on the Rust engine with the same answers as PGLite and Postgres. The new ones cover conversation fact windows, fact embedding installs, fact holds and locks, held fact moves, supersede, withdrawal and purge writes, the fixes `gbrain repair` applies (supersede, link repair, restore, re-date, detach), take supersession and the Chronicle retirement reads. About three quarters of the engine contract now runs on the Rust engine.
 - Rust engine (off by default): recall results keep their fence fields, so a recall reports the same fenced facts on every engine.
 - Rust engine (off by default): remember, retire and forget apply the same owner privacy rules on every engine.
 
