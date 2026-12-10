@@ -220,14 +220,8 @@ async function cmdSearch(engine: BrainEngine, args: string[]): Promise<void> {
     console.log(JSON.stringify(hits, null, 2));
     return;
   }
-  if (hits.length === 0) {
-    console.log(`No ${semantic ? 'semantic ' : ''}takes match "${query}".`);
-    return;
-  }
-  for (const h of hits) {
-    const score = Number(h.score).toFixed(2);
-    console.log(`${h.page_slug}#${h.row_num} [${h.kind} • ${h.holder} • w=${Number(h.weight).toFixed(2)} • s=${score}]\n  ${h.claim}\n`);
-  }
+  const { formatTakesSearchHits } = await import('./takes-format.ts');
+  console.log(formatTakesSearchHits(hits, query, { semantic }));
 }
 
 async function cmdEmbed(engine: BrainEngine, args: string[]): Promise<void> {

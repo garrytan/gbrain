@@ -237,10 +237,10 @@ export function parseFlags(args: string[]): ParsedFlags {
   return out;
 }
 
-/** Only `--query`/`--budget-tokens` without --budget-policy or --question runs the recall op in-process; every other form has a thin-client path. */
+/** Every recall form (including `--query` and `--budget-tokens`) routes on a thin client. Still parses/validates flags. */
 export function recallNeedsLocalEngine(args: string[]): boolean {
-  const flags = parseFlags(args);
-  return flags.budgetPolicy === null && flags.question === null && (flags.query !== null || flags.budgetTokens !== null);
+  parseFlags(args);
+  return false;
 }
 
 export function validateAndNormalizeFlags(flags: ParsedFlags): void {
@@ -333,12 +333,13 @@ Options: --limit N, --include-expired, --json, --as-context, --source <id>,
 Withdraw a fact with gbrain forget <fact-id>.
 `;
 
-export async function runRecall(engine: BrainEngine, args: string[]): Promise<void> {
+export async function runRecall(engine: BrainEngine, args: string[], opts?: { timeoutMs?: number }): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) { process.stdout.write(RECALL_HELP); return; }
   const flags = parseFlags(args);
+  const routing = callerRouting(opts?.timeoutMs);
   if (isOneShotRecall(flags)) {
     try {
-      await renderRecallVerbResult(flags, await oneShotRecallResult(engine, flags));
+      await renderRecallVerbResult(flags, await oneShotRecallResult(engine, flags, routing));
     } catch (error) {
       await reportOneShotRecallError(error, flags);
     }
@@ -361,7 +362,11 @@ export async function runRecall(engine: BrainEngine, args: string[]): Promise<vo
   // MEMORY_VERBS v1 [c4]: the verb params route through the recall OP so the
   // CLI and MCP exercise the same arm (query/budget packing/superset envelope).
   if (flags.query !== null || flags.budgetTokens !== null || flags.question !== null) {
-    await renderRecallVerbResult(flags, await recallVerbResult(engine, flags, sourceId, callerRouting()));
+    try {
+      await renderRecallVerbResult(flags, await recallVerbResult(engine, flags, sourceId, routing));
+    } catch (error) {
+      await reportOneShotRecallError(error, flags);
+    }
     return;
   }
 
@@ -374,10 +379,10 @@ export async function runRecall(engine: BrainEngine, args: string[]): Promise<vo
 }
 
 /** The caller's GBRAIN_SOURCE and cwd for source resolution; the warm CLI socket passes the CLI's, never the serve's. */
-export interface RecallRouting { cwd: string; env: string | undefined }
+export interface RecallRouting { cwd: string; env: string | undefined; timeoutMs?: number }
 
-function callerRouting(): RecallRouting {
-  return { cwd: process.cwd(), env: process.env.GBRAIN_SOURCE };
+function callerRouting(timeoutMs?: number): RecallRouting {
+  return { cwd: process.cwd(), env: process.env.GBRAIN_SOURCE, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
 }
 
 /** MEMORY_VERBS v1 one-shot recall (`--budget-policy` or `--question`). */
@@ -472,8 +477,24 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
   // GBRA-200: the stamp reads the op's retrieval stages and degraded notices.
   let retrieval: Record<string, unknown> | null = null;
   const notices: Notice[] = [];
-  const pinnedByCaller = flags.sourceExplicit || resolveSourceIdEngineFree(null, routing.cwd, { env: routing.env }) !== null;
-  const localFederated = pinnedByCaller
+  const cfg = loadConfig() || { engine: 'pglite' as const };
+  const thinClient = isThinClient(cfg);
+  if (thinClient && flags.sourceExplicit) {
+    const selector = flags.source ?? '';
+    if (!SOURCE_ID_RE.test(selector)) {
+      const { verbError } = await import('../core/operations.ts');
+      throw verbError(
+        'invalid_params',
+        'recall requires a concrete source id matching [a-z0-9-]{1,32}.',
+        'Choose a registered source id, or omit the source selector to use your existing scope.',
+        'source_id',
+      );
+    }
+  }
+  const pinnedSource = resolveSourceIdEngineFree(flags.sourceExplicit ? flags.source : null, routing.cwd, { env: routing.env });
+  const pinnedByCaller = flags.sourceExplicit || pinnedSource !== null;
+  const effectiveSourceId = thinClient ? (pinnedSource ?? sourceId) : (sourceId ?? pinnedSource ?? undefined);
+  const localFederated = pinnedByCaller || thinClient
     ? undefined
     : await (await import('../core/source-resolver.ts')).localFederatedSourceIds(engine, sourceId ?? 'default', 'seed_default').catch(async err => {
         (await import('../core/engine-capability-refusal.ts')).rethrowCapabilityRefusal(err);
@@ -483,7 +504,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     engine,
     emitResponseMeta: (key: string, value: unknown) => { if (key === 'retrieval' && value && typeof value === 'object') retrieval = value as Record<string, unknown>; },
     emitNotice: (notice: Notice | null | undefined) => { if (notice) notices.push(notice); },
-    config: loadConfig() || { engine: 'pglite' as const },
+    config: cfg,
     logger: {
       info: (m: string) => process.stderr.write(`[info] ${m}\n`),
       warn: (m: string) => process.stderr.write(`[warn] ${m}\n`),
@@ -505,9 +526,9 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     ...(flags.grep ? { grep: flags.grep } : {}),
     include_expired: flags.includeExpired,
     limit: flags.limit,
-    ...(oneShot ? {
+    ...(oneShot || thinClient ? {
       ...(flags.budgetPolicy !== null ? { budget_policy: flags.budgetPolicy } : {}),
-      ...(pinnedByCaller && sourceId !== undefined ? { source_id: sourceId } : {}),
+      ...(pinnedByCaller && effectiveSourceId !== undefined ? { source_id: effectiveSourceId } : {}),
       ...(flags.sessionId ? { session_id: flags.sessionId } : {}),
       ...(flags.supersessions ? { supersessions: true } : {}),
       ...(flags.pending ? { include_pending: true } : {}),
@@ -524,12 +545,20 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     }) as RecallVerbResult;
     return stamped(result, degradedStampFor('recall', result, { retrieval }, []));
   }
-  if (!oneShot || !isThinClient(ctx.config)) {
+  if (!thinClient) {
     const result = await op.handler(ctx, params) as RecallVerbResult;
     return stamped(result, degradedStampFor('recall', result, { retrieval }, notices));
   }
   const { callRemoteTool, extractResponseMeta, unpackToolResult } = await import('../core/mcp-client.ts');
-  const raw = await askWithoutUndatedOnRefusal(params, p => callRemoteTool(ctx.config, 'recall', p, { timeoutMs: 30_000 }));
+  const { ignoredRemoteParams } = await import('../core/remote-mcp-error.ts');
+  const raw = await askWithoutUndatedOnRefusal(params, p => callRemoteTool(ctx.config, 'recall', p, { timeoutMs: routing.timeoutMs ?? 30_000 }));
+  const ignored = ignoredRemoteParams(raw);
+  if (ignored.includes('source_id') && (params as Record<string, unknown>).source_id !== undefined) {
+    throw new Error('the brain host does not support source_id on recall; upgrade the host (gbrain upgrade on the brain host)');
+  }
+  for (const name of ignored) {
+    if (name in op.params) process.stderr.write(`[gbrain] warning: the brain host ignored parameter "${name}" on recall; upgrade the host to use it.\n`);
+  }
   const result = unpackToolResult(raw) as RecallVerbResult;
   const meta = extractResponseMeta(raw);
   return stamped(result, (meta?.degraded as RecallVerbResult['degraded'] | undefined) ?? degradedStampFor('recall', result, meta, []));
