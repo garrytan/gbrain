@@ -10,13 +10,24 @@
  *   trust.read_policy='filter' withhold the digest exactly as the caller's own get_page of the cited page refuses.
  * MUST 3: the segmented citation scan classifies a cut line whose dash is optional and whose year is cut mid-way
  *   (the TIMELINE_LINE_CUT_RE shape), so a `within` edit cannot commit over a hidden citation it never classified.
+ *   Carbon r3: the separator oracle also admits a CN date cut through its day digits with no `日` (bolded or bare),
+ *   so the cut walk seeds the source at the header's pipe instead of the summary's.
  * MUST 4: a citation's target resolves as the link extractor does — page-relative markdown links, [[wikilinks]],
- *   mixed-case slugs — so a hidden summary neither shows in an edit diff nor matches old_text.
+ *   mixed-case slugs — so a hidden summary neither shows in an edit diff nor matches old_text. Carbon r3: the
+ *   basename probe is case-insensitive and uncapped, so a mixed-case href tail finds its stored lowercase slug and
+ *   no crowd of public same-basename pages pushes a private target past a LIMIT.
  * MUST 5: a receipt's diff is served unchanged (master's bytes) to the owner after the page changed; only a caller
  *   a cited page is hidden from is blanked.
  * MUST 6: the citation guard judges by the caller's read policy (a granted reader and the restricted-reads owner
  *   edit pages their own reads admit), and its 512-source bound applies only where it guards a caller who may be
- *   hidden from — the owner with no trust floor gets master's outcome.
+ *   hidden from — the owner with no trust floor gets master's outcome. Carbon r3: the receipt part's edit reaches
+ *   the cited tail bullet, so the stored diff really quotes the citation.
+ * MUST A (carbon r3): a stale receipt over plain indented markdown serves master's real diff to a caller no
+ *   citation is hidden from — the mid-block blank fires only on that caller's own hidden-citation signal,
+ *   including one the receipt's base body (the edit's archived preimage) still names.
+ * MUST B (carbon r3): a stored on_behalf_of writer's read policy mirrors its own reads exactly — a multi-entry
+ *   audience reads by intersection, a guest audience keeps no private-pages grant, and a labelled-only credential
+ *   writing for another member keeps its own restriction.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -24,6 +35,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
+import { setMemberLabelledOnly } from '../src/core/access/labelled-only.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { prepareSegmentedBody, stringRegion } from '../src/core/page-body/ingest.ts';
@@ -50,12 +62,12 @@ afterAll(async () => {
   if (pgliteEngine) { await disposePersistenceConsumer(pgliteEngine); await pgliteEngine.disconnect(); }
 });
 
-type Auth = { token: string; principal: { kind: 'legacy_token'; id: string }; member: { id: string; groups: string[] }; scopes: string[]; sourceId: string; allowedSources: string[]; minTrust?: string; privatePages?: { mode: 'granted_sources'; sources: string[] } };
+type Auth = { token: string; principal: { kind: 'legacy_token'; id: string }; member: { id: string; groups: string[] }; scopes: string[]; sourceId: string; allowedSources: string[]; minTrust?: string; privatePages?: { mode: 'granted_sources'; sources: string[] }; mayActFor?: string[] };
 
-async function memberAuth(id: string, extra: Partial<Auth> = {}): Promise<Auth> {
+async function memberAuth(id: string, extra: Partial<Auth> = {}, mayActFor?: string[]): Promise<Auth> {
   const minted = await mintLegacyToken(engine, { name: `fixbatch-${id}-${randomUUID().slice(0, 8)}`, scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
-  await bindCredential(engine, { kind: 'token', id: minted.id }, { member: id });
-  return { token: minted.token, principal: { kind: 'legacy_token', id: minted.id }, member: { id, groups: [] }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'], ...extra };
+  await bindCredential(engine, { kind: 'token', id: minted.id }, { member: id, ...(mayActFor ? { mayActFor } : {}) });
+  return { token: minted.token, principal: { kind: 'legacy_token', id: minted.id }, member: { id, groups: [] }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'], ...(mayActFor ? { mayActFor } : {}), ...extra };
 }
 
 async function setup(): Promise<void> {
@@ -85,6 +97,14 @@ const remoteCtx = (auth: Auth) => ({ remote: true, transport: 'http', auth, sour
 
 async function call(auth: Auth, name: string, params: Record<string, unknown>): Promise<{ isError: boolean; code: unknown; body: Record<string, unknown> }> {
   const out = await dispatchToolCall(engine, name, params, remoteCtx(auth));
+  const body = JSON.parse(out.content[0]!.text) as Record<string, unknown>;
+  return { isError: out.isError === true, code: body.code, body };
+}
+
+/** `call` carrying an on_behalf_of audience (the request-level _meta channel), as a shared agent's write reads. */
+async function callAs(auth: Auth, audience: readonly string[], name: string, params: Record<string, unknown>): Promise<{ isError: boolean; code: unknown; body: Record<string, unknown> }> {
+  const ctx = { ...(remoteCtx(auth) as Record<string, unknown>), onBehalfOf: { requestMeta: { on_behalf_of: audience } } };
+  const out = await dispatchToolCall(engine, name, params, ctx as never);
   const body = JSON.parse(out.content[0]!.text) as Record<string, unknown>;
   return { isError: out.isError === true, code: body.code, body };
 }
@@ -196,6 +216,7 @@ for (const kind of testBackends()) {
           ['dash-stars', ' '.repeat(4092) + `- **2024-01-01** | ${CITED} — CANARY_DASH_STARS `],
           ['spaces-only', ' '.repeat(4096) + `- **2024-01-01** | ${CITED} — CANARY_4096_SPACES `],
           ['cn-stars', ' '.repeat(4094) + `**2024年1月2日** | ${CITED} — CANARY_CN_STARS `],
+          ['cn-no-ri', ' '.repeat(4080) + `- **2024年1月2** | ${CITED} — CN_NO_RI_CANARY | notes/public — ok `],
         ] as const;
         for (const [name, line] of canaries) {
           const slug = `notes/cut-${name}`;
@@ -317,6 +338,109 @@ for (const kind of testBackends()) {
         const manyRevision = (await engine.readPageSnapshot('notes/many-citations', { sourceId: 'default' }))!.revision;
         const manyEdit = await call(owner, 'edit_page', { slug: 'notes/many-citations', expected_revision: manyRevision, edits: [{ old_text: 'Intro line.', new_text: 'Intro line edited.' }], request_id: randomUUID() });
         expect([manyEdit.isError, 'owner 513 citations']).toEqual([false, 'owner 513 citations']);
+      });
+    }, 300_000);
+
+    test(`a citation's mixed-case basename resolves and no crowd of public pages pushes its target out (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The reviewer's MUST 4 residuals (carbon r3): the basename probe ran case-sensitively with LIMIT 8, so a
+        // mixed-case href tail never matched its stored lowercase slug, and public same-basename pages pushed a
+        // private target past the cap. Each dropped the private citation from the guard, so its summary matched
+        // old_text and committed. The link extractor resolves both shapes; the citation target must too.
+        await engine.putPage('teams/eng/notes/rel-case-only', { type: 'note', title: 'Rel case', compiled_truth: 'REL_CASE private.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default' });
+        for (let i = 0; i < 20; i++) {
+          await engine.putPage(`pub-${i}/lim-target`, { type: 'note', title: 'Lim', compiled_truth: `Public lim target ${i}.`, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        }
+        // Created after the crowd: with the old capped, unordered probe the private target lands past the cut.
+        await engine.putPage('teams/eng/notes/lim-target', { type: 'note', title: 'Lim private', compiled_truth: 'LIM_TARGET private.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default' });
+        await engine.putPage('teams/eng/parent-rel-case', { type: 'note', title: 'Parent rel case', timeline: '', compiled_truth: [
+          `**2025-06-18** | [Rel](notes/Rel-Case-Only.md) — MIXED_REL_FILENAME_CANARY`,
+          `**2025-06-18** | [Rel](notes/lim-target.md) — LIMIT8_REL_CANARY`,
+        ].join('\n'), frontmatter: {} }, { sourceId: 'default' });
+        const member = await memberAuth('fix-member');
+        for (const canary of ['MIXED_REL_FILENAME_CANARY', 'LIMIT8_REL_CANARY']) {
+          const revision = (await engine.readPageSnapshot('teams/eng/parent-rel-case', { sourceId: 'default' }))!.revision;
+          const probe = await call(member, 'edit_page', { slug: 'teams/eng/parent-rel-case', expected_revision: revision, edits: [{ old_text: canary, new_text: 'guessed' }], request_id: randomUUID() });
+          expect([probe.isError, probe.code, canary]).toEqual([true, 'edit_no_match', canary]);
+        }
+        // A committed edit's receipt diff never quotes them either.
+        const revision = (await engine.readPageSnapshot('teams/eng/parent-rel-case', { sourceId: 'default' }))!.revision;
+        const committed = await call(member, 'edit_page', { slug: 'teams/eng/parent-rel-case', expected_revision: revision, edits: [{ old_text: 'Parent rel case', new_text: 'Parent rel case v2' }], request_id: randomUUID() });
+        expect([committed.isError, 'commit']).toEqual([false, 'commit']);
+        const receipt = await call(member, 'get_write_request', { request_id: String(committed.body.request_id) });
+        expect(receipt.isError).toBe(false);
+        const diff = String((receipt.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+        expect(diff).not.toContain('REL_FILENAME_CANARY');
+        expect(diff).not.toContain('LIMIT8_REL_CANARY');
+      });
+    }, 180_000);
+
+    test(`an owner's stale receipt over plain indented markdown is master's bytes, not blanked (MUST A) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The reviewer's NEW MUST A repro (carbon r3): two owner edits on a citation-free page whose diff opens
+        // on indented continuation lines with no bullet above them — the exact shape the mid-block rule was built
+        // for. Master serves the first receipt's real diff after the second edit; only a caller a citation is
+        // hidden from is blanked, and this caller is hidden from nothing: no citation in the diff, the stored
+        // body or the receipt's base body names a page it cannot read.
+        const owner = await memberAuth('fix-owner');
+        await engine.putPage('notes/plain-indented', { type: 'note', title: 'Plain indented', timeline: '',
+          compiled_truth: '# Shopping List\n\n## Hardware\n\n- Hammer\n  - Nails\n- Wrench\n', frontmatter: {} }, { sourceId: 'default' });
+        const revision1 = (await engine.readPageSnapshot('notes/plain-indented', { sourceId: 'default' }))!.revision;
+        const first = await call(owner, 'edit_page', { slug: 'notes/plain-indented', expected_revision: revision1, edits: [{ old_text: '  - Nails', new_text: '  - Screws' }], request_id: randomUUID() });
+        expect(first.isError).toBe(false);
+        const revision2 = (await engine.readPageSnapshot('notes/plain-indented', { sourceId: 'default' }))!.revision;
+        const second = await call(owner, 'edit_page', { slug: 'notes/plain-indented', expected_revision: revision2, edits: [{ old_text: '# Shopping List', new_text: '# Weekend List' }], request_id: randomUUID() });
+        expect(second.isError).toBe(false);
+        const receipt = await call(owner, 'get_write_request', { request_id: String(first.body.request_id) });
+        expect(receipt.isError).toBe(false);
+        const diff = String((receipt.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+        expect(diff).toBe(MASTER_PLAIN_INDENTED_DIFF);
+      });
+    }, 180_000);
+
+    test(`a stored on_behalf_of writer's read policy mirrors its own reads (MUST B) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The reviewer's NEW MUST B repros (carbon r3): the stored writer's read policy widened beyond what its
+        // own get_page answers — a multi-entry audience read as the union of its members' readers, a guest
+        // audience kept the credential's private-pages grant, and a labelled-only credential writing for another
+        // member dropped its own restriction. Each edit must refuse exactly as the caller's own get_page of the
+        // cited page refuses (page_not_found): a citation the writer cannot read never matches old_text.
+        for (const id of ['reader-example', 'member-example']) await addMember(engine, id);
+        // (1) The union: the cited page names reader-example only, so the intersection with member-example
+        // refuses it, while a flat union of the two identities would admit it.
+        const audienceAuth = await memberAuth('fix-member', {}, ['member:reader-example', 'member:member-example']);
+        await engine.putPage('notes/union-cited', { type: 'note', title: 'Union cited', compiled_truth: 'UNION private.', timeline: '', frontmatter: { readable_by: ['reader-example'] } }, { sourceId: 'default' });
+        await engine.putPage('notes/union-parent', { type: 'note', title: 'Union parent', timeline: '', compiled_truth: `**2025-06-18** | notes/union-cited — AUDIENCE_UNION_SECRET_CANARY`, frontmatter: {} }, { sourceId: 'default' });
+        const unionRead = await callAs(audienceAuth, ['reader-example', 'member-example'], 'get_page', { slug: 'notes/union-cited' });
+        expect([unionRead.isError, unionRead.code]).toEqual([true, 'page_not_found']);
+        const unionRevision = (await engine.readPageSnapshot('notes/union-parent', { sourceId: 'default' }))!.revision;
+        const unionProbe = await callAs(audienceAuth, ['reader-example', 'member-example'], 'edit_page', { slug: 'notes/union-parent', expected_revision: unionRevision, edits: [{ old_text: 'AUDIENCE_UNION_SECRET_CANARY', new_text: 'guessed' }], request_id: randomUUID() });
+        expect([unionProbe.isError, unionProbe.code]).toEqual([true, 'edit_no_match']);
+        // (2) The guest grant: the credential carries a granted_sources private-pages grant, but a guest audience
+        // is not a single member, so its reads get no private pages — and neither may its writes.
+        const grantedAuth = await memberAuth('fix-member', { privatePages: { mode: 'granted_sources', sources: ['default'] } }, ['guest']);
+        await engine.executeRaw(`UPDATE access_tokens SET private_pages='granted_sources' WHERE id=$1::uuid`, [grantedAuth.principal.id]);
+        __resetPrivateVisibilityCacheForTests();
+        await engine.putPage('notes/guest-cited', { type: 'note', title: 'Guest cited', compiled_truth: 'GUEST private.', timeline: '', frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
+        await engine.putPage('notes/guest-parent', { type: 'note', title: 'Guest parent', timeline: '', compiled_truth: `**2025-06-18** | notes/guest-cited — GUEST_PRIVATE_GRANT_CANARY`, frontmatter: {} }, { sourceId: 'default' });
+        const guestRead = await callAs(grantedAuth, ['guest'], 'get_page', { slug: 'notes/guest-cited' });
+        expect([guestRead.isError, guestRead.code]).toEqual([true, 'page_not_found']);
+        const guestRevision = (await engine.readPageSnapshot('notes/guest-parent', { sourceId: 'default' }))!.revision;
+        const guestProbe = await callAs(grantedAuth, ['guest'], 'edit_page', { slug: 'notes/guest-parent', expected_revision: guestRevision, edits: [{ old_text: 'GUEST_PRIVATE_GRANT_CANARY', new_text: 'guessed' }], request_id: randomUUID() });
+        expect([guestProbe.isError, guestProbe.code]).toEqual([true, 'edit_no_match']);
+        // (3) The labelled bound: a labelled-only credential writing for member-example keeps its own
+        // restriction — the open cited page names neither of them, so its reads refuse it.
+        await addMember(engine, 'labelled-example');
+        await setMemberLabelledOnly(engine, 'labelled-example', true, { remote: false });
+        const labelledAuth = await memberAuth('labelled-example', {}, ['member:member-example']);
+        await engine.putPage('notes/labelled-cited', { type: 'note', title: 'Labelled cited', compiled_truth: 'LABELLED private.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await engine.putPage('notes/labelled-parent', { type: 'note', title: 'Labelled parent', timeline: '', compiled_truth: `**2025-06-18** | notes/labelled-cited — LABELLED_BOUND_BYPASS_CANARY`, frontmatter: { readable_by: ['member-example'] } }, { sourceId: 'default' });
+        const labelledRead = await callAs(labelledAuth, ['member-example'], 'get_page', { slug: 'notes/labelled-cited' });
+        expect([labelledRead.isError, labelledRead.code]).toEqual([true, 'page_not_found']);
+        const labelledRevision = (await engine.readPageSnapshot('notes/labelled-parent', { sourceId: 'default' }))!.revision;
+        const labelledProbe = await callAs(labelledAuth, ['member-example'], 'edit_page', { slug: 'notes/labelled-parent', expected_revision: labelledRevision, edits: [{ old_text: 'LABELLED_BOUND_BYPASS_CANARY', new_text: 'guessed' }], request_id: randomUUID() });
+        expect([labelledProbe.isError, labelledProbe.code]).toEqual([true, 'edit_no_match']);
+        await setMemberLabelledOnly(engine, 'labelled-example', false, { remote: false });
       });
     }, 300_000);
   });
@@ -508,10 +632,13 @@ for (const kind of testBackends()) {
         catch (error) { pubRefusal = (error as { code?: string }).code ?? String(error); }
         expect([pubRefusal, 'publication refused']).toEqual(['permission_denied', 'publication refused']);
         // (c) The receipt's stored diff (persistence.ts redactHiddenCitationDiff) blanks a citation revoked
-        // after a committed edit quoted it.
+        // after a committed edit quoted it. R2 MUST 6 (carbon r3): the edit reaches the cited bullet itself at
+        // the +1 MiB tail, so the receipt's diff quotes the citation — reverting the receipt's own target
+        // resolver alone turns this part red, which the old head-window edit never could.
         await setReaders('notes/cited-private', ['fix-owner', 'fix-member']);
         const rev3 = (await engine.readPageSnapshot('notes/linkshape-seg', { sourceId: 'default' }))!.revision;
-        const quoted = await call(member, 'edit_page', { slug: 'notes/linkshape-seg', expected_revision: rev3, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        const bulletAt = MiB + 8192 - Buffer.byteLength(bullet) - 54; // the tail bullet's first stored byte
+        const quoted = await call(member, 'edit_page', { slug: 'notes/linkshape-seg', expected_revision: rev3, edits: [{ old_text: 'LINKSHAPE_ADMIT_CANARY', new_text: 'LINKSHAPE_ADMIT_CANARY v2' }], within: { byte_start: bulletAt - 128, byte_end: bulletAt + 192 }, request_id: randomUUID() });
         expect(quoted.isError).toBe(false);
         await publishAndWait(String(quoted.body.request_id));
         await setReaders('notes/cited-private', ['fix-owner']);
@@ -528,3 +655,7 @@ for (const kind of testBackends()) {
 /** Master's diff for the MUST 5 repro, byte-exact: pinned from a run of master d2a98f77cf (the PR's Testing
  * section records the master-against-fixed byte-identity run). */
 export const MASTER_PLAIN_DIFF = '--- a/notes/plain.md\n+++ b/notes/plain.md\n@@ -4,4 +4,5 @@\n ---\n \n - Milk\n+- Bread\n - Eggs\n';
+
+/** Master's diff for the MUST A repro, byte-exact: pinned from a run of master 74678105be (carbon r3's live repro —
+ * a stale receipt over plain indented markdown, whose hunk opens on indented lines with no bullet above). */
+export const MASTER_PLAIN_INDENTED_DIFF = '--- a/notes/plain-indented.md\n+++ b/notes/plain-indented.md\n@@ -8,6 +8,6 @@\n ## Hardware\n \n - Hammer\n-  - Nails\n+  - Screws\n - Wrench\n \n';

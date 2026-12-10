@@ -343,10 +343,15 @@ export async function resolveCitationTarget(engine: BrainEngine, sourceId: strin
   // here: only the extractor and its resolvers. A candidate that is not a live page falls to the missing-page rule
   // downstream, exactly as a dangling citation always has.
   if (pageSlug) {
+    // MUST 4 (carbon r3): the extractor's own basename resolution, not a narrower probe. The real resolver keys
+    // every live slug's raw, lowercased and slugified tail (link-extraction.ts buildBasenameIndex), so a name the
+    // href did not lowercase still matches — slugs are stored in normalizeSlug form, so the one normal form of the
+    // name is compared — and no LIMIT: a cap lets public pages crowd a private target out of the probe, and the
+    // extractor's own consumers only test set membership, never the cap. ORDER BY keeps the first match stable.
     const matches = async (name: string): Promise<string[]> =>
       (await engine.executeRaw<{ slug: string }>(
-        `SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (slug=$2 OR slug LIKE '%/' || $2) LIMIT 8`,
-        [sourceId, name])).map(r => String(r.slug));
+        `SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (slug=$2 OR slug LIKE '%/' || $2) ORDER BY slug`,
+        [sourceId, normalizeSlug(name)])).map(r => String(r.slug));
     const resolver: SlugResolver = {
       resolve: async name => (await matches(name))[0] ?? null,
       resolveBasenameMatches: matches,
@@ -1606,7 +1611,12 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
     // date possibly cut mid-way, exactly as the matching TIMELINE_LINE_RE admits the finished line, and the bullet
     // at a line start as that regex anchors it — still opens a cut line. Without this the remainder would start
     // mid-header, no line would match the bullet, and its source would be dropped unscanned.
-    const cutOpen = TIMELINE_LINE_CUT_RE.test(line) || TIMELINE_LINE_CUT_RE_CN.test(line);
+    // MUST 3 (carbon r3): the cut oracle answers on the line's left-trimmed text. The anchored form's only leading
+    // element is its `\s*`, so the trimmed line admits exactly the heads the full line does — but a long indent in
+    // front of a head the grammar refuses (a CN date under the EN form) makes the untrimmed test backtrack over
+    // every split of the indent, quadratic in the indent; trimmed, every failing head answers in one pass.
+    const trimmedLine = line.trimStart();
+    const cutOpen = TIMELINE_LINE_CUT_RE.test(trimmedLine) || TIMELINE_LINE_CUT_RE_CN.test(trimmedLine);
     if (cutOpen) {
       // MUST 3 (carbon r2): the head cut inside a bullet header — every prefix of the TIMELINE_LINE_RE shape,
       // including before the year's first digit and inside a date hyphen, opens the cut. The source begins at the

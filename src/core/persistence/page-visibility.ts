@@ -11,7 +11,7 @@ import { appliedRules } from '../access/policy.ts';
 import { folderRulesAllow, ruleCovers } from '../access/folder-rules.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
-import type { AudiencePrincipal } from '../access/audience.ts';
+import { singleMemberAudience, type AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { grantFromClient, grantFromRow, grantFromTokenRow, privatePagesSources } from '../grants/model.ts';
 import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
@@ -140,19 +140,27 @@ export async function writerReadPolicy(engine: FenceEngine, authority: WriteAuth
 export async function writerReadPolicyForReads(engine: BrainEngine, authority: WriteAuthority): Promise<(pageAlias: string) => string> {
   const [relaxed, remotePolicy] = await Promise.all([remotePrivacyRelaxed(engine), requestRemotePolicy(engine)]);
   const identities = await writerIdentities(engine, authority);
-  const flat = identities.flat();
   const owner = await storedOwnerSpeaksForItself(engine, authority);
-  const lineage = flat.some(p => p.startsWith('member:')) && (owner || remotePolicy.membersReadLineage === true);
+  // MUST B (carbon r3): the record mirrors what the writer's own reads answer, entry for entry. An on_behalf_of
+  // audience reads by the INTERSECTION of its entries (audienceIdentities, one conjunct each — never flat, which
+  // would read as a union), its private-pages grant applies only to a single-member audience, its labelled-only
+  // conjunct keeps the bound credential's own restriction (writerLabelledOnly reads the stored authority, so a
+  // labelled-only credential writing for another member stays labelled-only), and an audience of several entries
+  // never reads without the privacy part. A caller for itself keeps the direct record: one identity, its grant.
+  const audience = Array.isArray(authority.actingFor) ? [...authority.actingFor] : null;
+  const single = audience === null || singleMemberAudience(audience);
+  const identity = identities.length === 1 ? identities[0]! : [];
+  const lineage = single && identities.length === 1 && identity.some(p => p.startsWith('member:')) && (owner || remotePolicy.membersReadLineage === true);
   const ownerReadsRestricted = owner && lineage && remotePolicy.ownerReadsRestricted === true;
   const audienceKindMembers = owner && lineage ? await audienceMemberIds(engine) : [];
   const folder = remotePolicy.restricted ? await folderAccessForAll(engine, identities) : { satisfiedRuleIds: [] as string[], folderCoverage: [] as FolderCoverage[] };
-  const labelledOnly = !owner && remotePolicy.restricted && await anyLabelledOnlyMember(engine) && await labelledOnlyFor(engine, identities);
-  const privateReadableSources = await credentialPrivateSources(engine, authority.principal);
+  const labelledOnly = !owner && remotePolicy.restricted && await anyLabelledOnlyMember(engine) && await writerLabelledOnly(engine, authority, identities);
+  const privateReadableSources = single ? await credentialPrivateSources(engine, authority.principal) : [];
   const base = currentCallerAccess();
   const access = {
-    ...base, identity: flat, audience: null, audienceIdentities: [], actor: null,
+    ...base, identity, audience, audienceIdentities: identities.length > 1 ? identities : [], actor: null,
     satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage,
-    privateReadableSources, hidePrivate: !relaxed && !owner, owner, lineage, ownerReadsRestricted,
+    privateReadableSources, hidePrivate: single ? !relaxed && !owner : true, owner, lineage, ownerReadsRestricted,
     audienceKindMembers, labelledOnly, restricted: remotePolicy.restricted, remotePolicy,
   };
   return (pageAlias: string) => withCallerAccess(access, () => privatePagesFilterForCaller(pageAlias));

@@ -24,20 +24,26 @@ export const isDatedTimelineLine = (line: string): boolean => TIMELINE_LINE_RE.t
  * Two forms: a line-start prefix (anchored, as the full-line regex admits the finished line — every optional part
  * optional, so a cut before the year's first digit or inside a date hyphen still opens) and a dated bullet's tail
  * at a line's end (unanchored, dash required, pipe-free — text before the bullet, conservative as the cut scan has
- * always been). Kept in sync with the full-line regexes by test/timeline-line-shape.test.ts: every prefix
+ * always been; no leading `[ \t]*` run, which in an unanchored test is inert and, before a deeply indented
+ * EN-shaped dash that never matches — a CN date — backtracked over every split of the indent, quadratic per
+ * scan). Kept in sync with the full-line regexes by test/timeline-line-shape.test.ts: every prefix
  * 1..sourceStart of an admitted line matches.
  */
-export const TIMELINE_LINE_CUT_RE = /^(?:\s*(?:-\s*)?\*{0,2}\d{0,4}(?:-\d{0,2}){0,2}\*{0,2}\s*[|\-–—]*\s*)$|[ \t]*-[ \t]*\*\*\d{1,4}(?:-\d{2}){0,2}[^|]*$/;
+export const TIMELINE_LINE_CUT_RE = /^(?:\s*(?:-\s*)?\*{0,2}\d{0,4}(?:-\d{0,2}){0,2}\*{0,2}\s*[|\-–—]*\s*)$|-[ \t]*\*\*\d{1,4}(?:-\d{2}){0,2}[^|]*$/;
 export const TIMELINE_LINE_CUT_RE_CN = /^(?:\s*(?:-\s*)?(?:\*\*)?\d{0,4}(?:年\d{0,2})?(?:月\d{0,2})?日?(?:\*\*)?\s*[|\-–—]*\s*)$|\d{1,4}年(?:\d{1,2}月)?(?:\d{1,2}日?)?[^|]*$/;
 
 /**
- * A cut line's head whose header is COMPLETE through its closing bold (EN) or its day unit (CN): the source
- * begins at the remainder's start, separators and spaces stripped. A trailing hyphen before the closing bold is
- * a date hyphen, not a separator — the EN form requires the closing `**`, the CN form the `日` unit, so a cut
- * inside a date never lands here.
+ * A cut line's head whose header is COMPLETE: the source begins at the remainder's start, separators and spaces
+ * stripped. A trailing hyphen before the closing bold is a date hyphen, not a separator — the EN form requires the
+ * closing `**`. The CN form admits the two shapes TIMELINE_LINE_RE_CN admits (day unit optional, closing bold
+ * optional) but, like the EN form, only at a point where nothing more can join the header: a `日` followed by its
+ * optional closing bold, a closing bold with no `日` before it, or a separator (a head is a prefix of the line, so
+ * a separator right past the date proves no `日` or bold sits between). A cut inside a date — before the day's last
+ * digit, between the digits and a `日` that never arrived, or inside either bold — never lands here, so a mid-date
+ * cut keeps the conservative next-pipe walk instead of seeding summary bytes as the source.
  */
 export const TIMELINE_LINE_SEP_RE = /\*\*\d{1,4}(?:-\d{0,2}){0,2}\*\*\s*[|\-–—]*[ \t]*$/;
-export const TIMELINE_LINE_SEP_RE_CN = /日(?:\*\*)?\s*[|\-–—]*[ \t]*$/;
+export const TIMELINE_LINE_SEP_RE_CN = /(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}(?:日\*\*|\*\*)[ \t]*[|\-–—]*[ \t]*$|(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}(?:日(?:\*\*)?)?[ \t]*[|\-–—][|\-–— \t]*$/;
 
 /**
  * #6226: paired Markdown emphasis (`**x**`, `__x__`, `*x*`, `_x_`) unwraps to

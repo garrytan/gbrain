@@ -4,9 +4,15 @@
  * source, opens a cut line — including a cut before the year's first digit and inside a date hyphen (NOTE 3,
  * carbon r2) — and a line the full-line regexes never admit opens none at any such prefix. If the full-line
  * grammar ever changes shape, this pin fails until the cut companions move with it. Hermetic; no database.
+ *
+ * The separator oracle (TIMELINE_LINE_SEP_RE / _CN) agrees with the same grammar (MUST 3, carbon r3): it fires
+ * on exactly the prefixes whose header is PROVEN complete — from the header's closing mark or first separator
+ * to the source's first byte — so the cut walk seeds the source from the remainder's start there and nowhere
+ * else. A fire before completion would seed summary bytes as the source (a `日` a closing bold still follows);
+ * a gap inside the range would drop a real citation into the next pipe's wrong source.
  */
 import { describe, test, expect } from 'bun:test';
-import { TIMELINE_LINE_CUT_RE, TIMELINE_LINE_CUT_RE_CN, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../src/core/timeline-citations.ts';
+import { TIMELINE_LINE_CUT_RE, TIMELINE_LINE_CUT_RE_CN, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, TIMELINE_LINE_SEP_RE, TIMELINE_LINE_SEP_RE_CN } from '../src/core/timeline-citations.ts';
 
 const ADMITTED = [
   '- **2024-01-01** | notes/a — summary',
@@ -16,6 +22,11 @@ const ADMITTED = [
   '2024年1月2日 | notes/a — summary',
   '- **2024年1月2日** | notes/a — summary',
   '2024年1月2日– summary with an en dash separator',
+  // MUST 3 (carbon r3): the CN grammar makes the day unit and the closing bold optional, so a date through the
+  // day digits with no `日` is admitted — bold or bare — and a `日` may itself precede a closing bold.
+  '- **2024年1月2** | notes/a — summary',
+  '2024年1月2 | notes/a — summary',
+  '2024年1月2日** | notes/a — summary',
 ];
 
 const NOT_ADMITTED = [
@@ -61,6 +72,19 @@ describe('timeline cut-line prefix regexes', () => {
           || /[ \t]-[ \t]*\*{0,2}\d{0,4}(?:-\d{0,2}){0,2}\*{0,2}[ \t]*[|\-–—]*[ \t]*$/.test(head)) continue;
         expect(TIMELINE_LINE_CUT_RE.test(head) || TIMELINE_LINE_CUT_RE_CN.test(head),
           `non-citation prefix must not open a cut: ${JSON.stringify(head)}`).toBe(false);
+      }
+    }
+  });
+
+  test('the separator oracle fires exactly from the header\'s proven completion to the source (MUST 3, carbon r3)', () => {
+    for (const line of ADMITTED) {
+      const end = sourceStart(line);
+      const fires = (cut: number) => TIMELINE_LINE_SEP_RE.test(line.slice(0, cut)) || TIMELINE_LINE_SEP_RE_CN.test(line.slice(0, cut));
+      let complete = 0;
+      for (let cut = 1; cut <= end; cut++) if (fires(cut)) { complete = cut; break; }
+      expect(complete, `an admitted line's header must complete before its source: ${JSON.stringify(line)}`).toBeGreaterThan(0);
+      for (let cut = 1; cut <= end; cut++) {
+        expect([cut, fires(cut)], `prefix ${cut} of ${JSON.stringify(line)}`).toEqual([cut, cut >= complete]);
       }
     }
   });

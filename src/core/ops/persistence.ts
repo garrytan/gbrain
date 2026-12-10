@@ -193,26 +193,53 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   const stale = sameRevision !== 'same';
   if (diffHidden && stale) return blankContent(diff);
   let segmented = false;
-  const hiddenLines = await (async (): Promise<ReadonlySet<string>> => {
+  const hiddenScan = await (async (): Promise<{ lines: ReadonlySet<string>; baseNamesHidden: boolean }> => {
     const { hiddenCitationLineTexts, segmentedHiddenCitationLineTexts } = await import('../persistence/page-edit.ts');
     const { isSegmentedPage } = await import('../page-body/page-shape.ts');
     const { serializePageToMarkdown } = await import('../markdown.ts');
+    // MUST A (carbon r3): the base body this receipt's diff counts on its old side — the preimage the edit itself
+    // archived (page_versions at the revision it applied to). A citation a later edit removed from the stored
+    // body still names its page there, so a stale hunk quoting the removed block's continuation lines is judged
+    // by the caller's own read of what the base body named. A base that cannot be read back (no expected
+    // revision, a pruned or segmented version) reads as naming something hidden: the fail-closed path stays.
+    const baseNamesHidden = async (page: Parameters<typeof serializePageToMarkdown>[0]): Promise<boolean> => {
+      const expected = row.intent?.expected_revision;
+      if (typeof expected !== 'string' || row.page_id == null) return true;
+      try {
+        const [version] = await ctx.engine.executeRaw<{
+          body_storage: string | null; title: string | null; type: string | null; compiled_truth: string | null;
+          timeline: string | null; frontmatter: Record<string, unknown> | null; tags: string[] | null;
+        }>(`SELECT body_storage, title, type, compiled_truth, timeline, frontmatter, tags FROM page_versions
+            WHERE page_id=$1 AND knowledge_revision=$2::uuid AND body_storage IS DISTINCT FROM 'segmented'
+            ORDER BY id DESC LIMIT 1`, [row.page_id, expected]);
+        if (!version || version.compiled_truth == null) return true;
+        const body = serializePageToMarkdown({ ...page,
+          ...(version.title != null ? { title: version.title } : {}), ...(version.type != null ? { type: version.type } : {}),
+          compiled_truth: version.compiled_truth, ...(version.timeline != null ? { timeline: version.timeline } : {}),
+          frontmatter: version.frontmatter ?? {} }, version.tags ?? []);
+        for (const block of citationBlocks(body)) if (block.source && await isHidden(block.source)) return true;
+        return false;
+      } catch { // silent-read-ok: a base that cannot be read back reads as naming something hidden (fail closed)
+        return true;
+      }
+    };
     try {
       const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId });
       // A body that cannot be read back is all unknown: a soft-deleted page's snapshot reads as null while its
       // stored receipt still serves, so the diff's content is withheld instead of served unredacted.
-      if (!snapshot || snapshot.page.deleted_at) { segmented = true; return new Set(['\u0000every-line-hidden']); }
+      if (!snapshot || snapshot.page.deleted_at) { segmented = true; return { lines: new Set(['\u0000every-line-hidden']), baseNamesHidden: true }; }
       if (isSegmentedPage(snapshot.page)) {
-        if (snapshot.page.id == null || snapshot.bodyGeneration == null) { segmented = true; return new Set(['\u0000every-line-hidden']); }
+        if (snapshot.page.id == null || snapshot.bodyGeneration == null) { segmented = true; return { lines: new Set(['\u0000every-line-hidden']), baseNamesHidden: true }; }
         segmented = true;
-        return await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden);
+        return { lines: await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden), baseNamesHidden: true };
       }
-      return await hiddenCitationLineTexts(serializePageToMarkdown(snapshot.page, snapshot.tags), isHidden);
+      return { lines: await hiddenCitationLineTexts(serializePageToMarkdown(snapshot.page, snapshot.tags), isHidden), baseNamesHidden: await baseNamesHidden(snapshot.page) };
     } catch { // silent-read-ok: the lines decide blanking, and a body that cannot be read back is all unknown
       segmented = true;
-      return new Set(['\u0000every-line-hidden']);
+      return { lines: new Set(['\u0000every-line-hidden']), baseNamesHidden: true };
     }
   })();
+  const hiddenLines = hiddenScan.lines;
   // A stale hunk that opens inside an indented continuation block — its bullet sits outside the hunk, so no diff
   // line names the cited page and the stored body may no longer carry the block — quotes hidden bytes nothing
   // else can account for; that hunk's content is withheld (MUST 1 carbon r2).
@@ -230,7 +257,11 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
     }
     return midBlock;
   };
-  if (stale && !diffHidden && (hiddenLines.size > 0 || midBlockHunks(diff))) return blankContent(diff);
+  // MUST A (carbon r3): the mid-block blank needs a hidden-citation signal of this caller's own — a citation the
+  // diff names (diffHidden, above), a hidden line the stored body still carries (hiddenLines), or a citation the
+  // base body named that this caller cannot read. Indented lines alone hide nothing: the owner and an allowed
+  // reader editing plain indented markdown keep master's real diff, stale or not.
+  if (stale && !diffHidden && (hiddenLines.size > 0 || (hiddenScan.baseNamesHidden && midBlockHunks(diff)))) return blankContent(diff);
   // A citation-free diff over a body with no hidden lines serves unchanged — master's bytes for the owner and
   // for allowed readers, stale or not.
   if (diffCited.size === 0 && !segmented && hiddenLines.size === 0) return diff;
