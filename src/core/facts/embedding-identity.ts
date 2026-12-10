@@ -10,15 +10,18 @@ const WITHDRAWAL_SUBJECTS = "CASE WHEN starts_with(COALESCE(f.source_markdown_sl
 // #6960: one anti-join per fingerprint, each an equality on fact_hash, so the
 // planner hashes or index-probes the fingerprint once per fact. A single
 // `fact_hash IN (fp, fp_v1)` left both fingerprints in the join filter,
-// recomputed for every (fact, withdrawal) pair.
+// recomputed for every (fact, withdrawal) pair. Visibility (NOT NULL on both sides)
+// is compared with IS NOT DISTINCT FROM, which is not a join key, so a planner that
+// never analyzed a tiny fact_withdrawals cannot merge-join on visibility alone and push
+// the fingerprint into a per-pair join filter.
 export const retainedFactEmbedding = `f.expired_at IS NULL AND f.superseded_by IS NULL
   AND (f.valid_until IS NULL OR f.valid_until>now())
   AND NOT (f.source = ANY($2::text[]))
   AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id
-    AND w.visibility=f.visibility AND w.subject = ANY(${WITHDRAWAL_SUBJECTS})
+    AND w.visibility IS NOT DISTINCT FROM f.visibility AND w.subject = ANY(${WITHDRAWAL_SUBJECTS})
     AND w.fact_hash = gbrain_fact_fingerprint(f.fact))
   AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id
-    AND w.visibility=f.visibility AND w.subject = ANY(${WITHDRAWAL_SUBJECTS})
+    AND w.visibility IS NOT DISTINCT FROM f.visibility AND w.subject = ANY(${WITHDRAWAL_SUBJECTS})
     AND w.fact_hash = gbrain_fact_fingerprint_v1(f.fact))`;
 
 export const eligibleFactEmbedding = `${retainedFactEmbedding}
