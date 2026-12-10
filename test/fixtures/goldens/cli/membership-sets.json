@@ -76,8 +76,7 @@
         "extraction-review",
         "import",
         "lsd",
-        "models",
-        "recall"
+        "models"
       ],
       "refusedNotInCliOnly": [],
       "refusedWithoutHint": [
@@ -581,7 +580,6 @@
         "pricing",
         "projections",
         "quarantine",
-        "recall",
         "repair",
         "repair-jsonb",
         "retrieval-upgrade",

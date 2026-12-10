@@ -68,10 +68,10 @@ describe('gbrain recall --question', () => {
     expect(await recall(['--question', 'zymurgy quokka xylophone'])).toContain('No saved fact matched the question.');
   });
 
-  test('routing: --question has a thin-client path; --query alone stays in-process; the flag registry accepts it', () => {
+  test('routing: --question and --query both have thin-client paths; the flag registry accepts it', () => {
     expect(recallNeedsLocalEngine(['--question', QUESTION])).toBe(false);
     expect(recallNeedsLocalEngine(['--question', QUESTION, '--query', QUESTION])).toBe(false);
-    expect(recallNeedsLocalEngine(['--query', QUESTION])).toBe(true);
+    expect(recallNeedsLocalEngine(['--query', QUESTION])).toBe(false);
     expect(validateCommandFlags('recall', ['--question', QUESTION, '--json'])).toBeNull();
   });
 
