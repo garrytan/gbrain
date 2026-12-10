@@ -95,7 +95,7 @@ impl Brain {
         })
     }
 
-    /// `readStoredSlugSpellings(key, sourceId, sourceIds, after)`: up to 200 stored slugs, in byte order.
+    /// `readStoredSlugSpellings(key, sourceId, sourceIds, after, keys)`: up to 200 stored slugs, in byte order.
     #[napi]
     pub fn read_stored_slug_spellings<'env>(
         &self,
@@ -104,9 +104,16 @@ impl Brain {
         source_id: Option<String>,
         source_ids: Option<Vec<String>>,
         after: String,
+        keys: Option<Vec<String>>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.read_stored_slug_spellings(&key, source_id.as_deref(), source_ids.as_deref(), &after)
+            s.read_stored_slug_spellings(
+                &key,
+                source_id.as_deref(),
+                source_ids.as_deref(),
+                &after,
+                keys.as_deref(),
+            )
         })
     }
 

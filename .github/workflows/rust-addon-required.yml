@@ -43,7 +43,7 @@ jobs:
     timeout-minutes: 40
     services:
       postgres:
-        image: pgvector/pgvector:pg16
+        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -76,83 +76,13 @@ jobs:
       # passes (the rust/ tree, the rust:build scripts in package.json and that workflow file), so a head whose rust/
       # tree matches a recent master push reuses that build. The second is this workflow's own key, saved below after
       # every test here passes, for a rust/ tree rust-engine.yml has not built.
-      - name: Name the built addon from the rust/ tree
-        id: addonkey
-        shell: bash
-        run: |
-          set -euo pipefail
-          tree="$(git rev-parse HEAD:rust)"
-          # Bun runs prerust:build and postrust:build around rust:build, so all three are build inputs.
-          build="$(bun -e 'const s = require("./package.json").scripts; if (!s["rust:build"]) process.exit(1);
-            console.log(JSON.stringify(["prerust:build", "rust:build", "postrust:build"].map((k) => s[k] ?? null)))')"
-          recipe="$(printf '%s' "$build" | git hash-object --stdin | cut -c1-12)"
-          engine="$(git rev-parse HEAD:.github/workflows/rust-engine.yml | cut -c1-12)"
-          own="$(git rev-parse HEAD:.github/workflows/rust-addon-required.yml | cut -c1-12)"
-          echo "rust/ tree: $tree; build scripts: $build ($recipe); rust-engine.yml: $engine; this workflow: $own"
-          echo "engine=rust-addon-node-v1-linux-x64-glibc-${{ runner.os }}-${{ runner.arch }}-$tree-$recipe-$engine" >> "$GITHUB_OUTPUT"
-          echo "own=rust-addon-required-v1-linux-x64-glibc-${{ runner.os }}-${{ runner.arch }}-$tree-$recipe-$own" >> "$GITHUB_OUTPUT"
-      # Every cache transfer is optional: each has its own deadline, and a failed or slow one is a warning
-      # (continue-on-error), so the job builds from scratch after a failed restore.
-      - name: Reuse the addon rust-engine.yml built from the same rust/ tree
-        id: enginecache
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
-        with:
-          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
-          key: ${{ steps.addonkey.outputs.engine }}
-      - name: Reuse the addon this workflow built from the same rust/ tree
-        id: owncache
-        if: steps.enginecache.outputs.cache-hit != 'true'
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
-        with:
-          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
-          key: ${{ steps.addonkey.outputs.own }}
-      # rustup reads the pinned version from rust/rust-toolchain.toml; a runner without rustup fails here rather
-      # than piping an installer into sh.
-      - name: Install the pinned Rust toolchain
-        if: steps.enginecache.outputs.cache-hit != 'true' && steps.owncache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! command -v rustup > /dev/null 2>&1; then
-            echo "::error::rustup is not installed on this runner. Use a runner image that ships rustup."
-            exit 1
-          fi
-          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust/rust-toolchain.toml")"
-          test -n "$channel"
-          rustup toolchain install "$channel" --profile minimal
-          rustup default "$channel"
-          rustc --version
-          cargo --version
-      # The Cargo registry and build directory rust-engine.yml saves, read only: this workflow never saves it.
-      - name: Restore the Cargo registry and build directory
-        if: steps.enginecache.outputs.cache-hit != 'true' && steps.owncache.outputs.cache-hit != 'true'
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: ${{ format('rust-addon-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml')) }}
-          restore-keys: |
-            ${{ format('rust-addon-{0}-{1}-', runner.os, runner.arch) }}
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - name: Build the addon (skipped when reused)
-        if: steps.enginecache.outputs.cache-hit != 'true' && steps.owncache.outputs.cache-hit != 'true'
-        timeout-minutes: 25
-        shell: bash
-        # The restored build directory can hold an addon from an earlier tree; remove it so only this build's output
-        # can pass the next step.
-        run: |
-          rm -f rust/target/addon/gbrain_engine.linux-x64-glibc.node
-          bun run rust:build
+      - name: Reuse or build the Rust addon
+        id: addon
+        timeout-minutes: 35
+        uses: ./.github/actions/cached-rust-addon
       - name: Fail when the addon is missing
         shell: bash
         run: |
@@ -221,10 +151,15 @@ jobs:
           lane rust-engine-addon-loader all:19 test/rust-engine-addon-loader.test.ts "$t"
           # Every arm (PGLite, Postgres, the real addon); the unit suite runs only the arms that need no addon.
           lane rust-engine-aborted-transaction all:38 test/rust-engine-aborted-transaction.test.ts "$pg $t"
+          lane part6-owner-ipc "test:1:a remote client transports every permitted Part 6 read through a live owner store" test/rust-owner-ipc-remote.test.ts "$t"
+          lane part6-facade-atomic "suite:facade multi-statement atomicity (rust)" test/facade-member-atomic.test.ts "env GBRAIN_TEST_RUST_ARM=1 $pg $t"
+          lane part6-source-lock-invariant all:10 test/part6-source-lock-invariant.test.ts "$pg $t"
           lane backup-rust-cli all:6 test/backup-rust-cli.serial.test.ts "$t"
           # Parity files outside test/engine-parity whose Rust arm no other workflow runs (the unit suite runs them
           # without it).
           r="env GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
+          lane consumer-registry-refusal all:1 test/consumer-registry-refusal.test.ts "$r"
+          lane embedding-held-pages-refusal all:1 test/embedding-held-pages-refusal.test.ts "$r"
           lane part5-typed-belief-privacy all:24 test/typed-belief-privacy.test.ts "$pg $r"
           lane part5-jobs-product all:25 test/part5-refusal-jobs.test.ts "$pg env PART5_REFUSAL_JOBS_PRODUCT=1 $r"
           lane part5-facade-atomic "suite:facade multi-statement atomicity (rust)" test/facade-member-atomic.test.ts "$pg $r"
@@ -312,10 +247,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: Keep the addon for runs with the same rust/ tree
-        if: steps.enginecache.outputs.cache-hit != 'true' && steps.owncache.outputs.cache-hit != 'true'
+        if: steps.addon.outputs.engine-hit != 'true' && steps.addon.outputs.own-hit != 'true'
         timeout-minutes: 3
         continue-on-error: true
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
-          key: ${{ steps.addonkey.outputs.own }}
+          key: ${{ steps.addon.outputs.own }}

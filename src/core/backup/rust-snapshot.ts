@@ -355,7 +355,7 @@ export async function restoreRustBackup(options: { archive: string; into: string
       const toCheck = mirror.state === 'ok' ? purgesToCheck(mirror.lines, metadata.sources) : { committed: [], intentOnly: [] };
       census = await store.restoreCensus(toCheck.committed.map(i => i.request));
       // The generation and the format are the ones phase 1 verified against the archive: this open moves the generation (the
-      // quarantine) and moves a seeded store from format 7 to 26, so the census reads the numbers after the open.
+      // quarantine) and moves a validated seeded store from an older format to 28, so the census reads the numbers after the open.
       checkStoreIdentity(metadata, { ...census.store, generation: phase1.generation ?? census.store.generation,
         engine_format_version: phase1.engine_format_version ?? census.store.engine_format_version });
       const refusal = restoreRefusalFor({ census, mode, mirror: mirror.state === 'corrupt' ? 'corrupt' : mirror.state === 'unavailable' ? 'unavailable' : 'ok' });

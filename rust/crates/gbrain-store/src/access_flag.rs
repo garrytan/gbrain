@@ -443,9 +443,9 @@ mod tests {
             ("page_body/purge_sweep/tests/upgrade.rs", 3),
             ("redb_kv.rs", 7),
             ("seed.rs", 1),
-            ("seed/format_tests.rs", 6),
+            ("seed/format_tests.rs", 7),
             ("seed/kept_class_tests.rs", 11),
-            ("seed/v0_60_766_tests.rs", 1),
+            ("seed/v0_60_766_tests.rs", 2),
             ("test_support.rs", 8),
             ("transactions.rs", 1),
         ];

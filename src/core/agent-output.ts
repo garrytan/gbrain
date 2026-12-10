@@ -724,6 +724,16 @@ const ROWS: Row[] = [
     }),
   },
   {
+    match: named('RelayV2StoreSecurityError'),
+    map: (e: Error) => ({
+      error: 'relay_store_security_error',
+      code: 'relay_store_security_error',
+      message: e.message,
+      why: 'Relay v2 isolates cryptographic grants and session logs inside an owner-only mode-0600 database strictly disjoint from Relay v1.',
+      suggestion: 'Fix directory/file ownership and mode 0700/0600, verify the path does not alias relay.sqlite, and retry.',
+    }),
+  },
+  {
     match: named('EmbeddingDisabledError'),
     map: (e: Error & { fix?: Action }) => ({
       error: 'embedding_disabled', code: 'embedding_disabled', reason: 'disabled_by_choice',

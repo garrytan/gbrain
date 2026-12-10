@@ -88,7 +88,7 @@ The receipt of a fact purge (`verifyFactPurge`) counts the rows that still carry
 
 - `fingerprint` and `claim_text` (`facts/purge_claim_probe.rs`, through `countPurgeStoreProbe`): `fingerprint` counts the
   facts (source, visibility, subject `*` or the entity, never a purge's outcome marker), takes (their page is in the source and,
-  for a named subject, is the subject page) and take proposals of the source whose claim has the purged fact's fingerprint.
+  for a named subject, is the subject page) and take proposals of the source whose claim has the purged fact's current hash under the validated fingerprint context.
   `claim_text` counts live pages (body, timeline, title, frontmatter as JSON text), chunks of every generation (a soft-deleted
   page's too), page versions (the same text, or a change reason holding the claim or the reason) and journal requests (intent,
   outcome, error detail or message) that state the claim, its JSON form or the reason's. `core_edit_notices` is answered 0 in the

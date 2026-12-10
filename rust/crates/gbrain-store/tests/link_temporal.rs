@@ -4,6 +4,7 @@
 mod common;
 
 use common::TempDir;
+use gbrain_store::generations::needs_rederive::MarkRederiveArgs;
 use gbrain_store::link_queries::{
     ApplyTemporalInput, EdgeValidityInput, EvidenceInput, InboundCountInput, KeysForOriginInput,
     KeysForPagesInput, KeysTouchingInput, ManualRelationship, ManualWriteInput, NoteRowsInput,
@@ -291,7 +292,15 @@ fn stale_keys_follow_the_three_steps() {
         let input: StaleKeysInput = de(json!({"limit": limit, "linkTypes": types()}));
         serde_json::to_value(b.store.stale_link_relationship_keys(&input).unwrap()).unwrap()
     };
-    // No state yet: the temporal link is stale, the reference link is not.
+    // Served writers now refresh atomically. Remove state explicitly to model an old import.
+    assert_eq!(stale(10), json!([]));
+    b.write_state(
+        json!([]),
+        json!([
+            {"from_page_id":alice,"to_page_id":acme,"link_type":"works_at","scope":"all"},
+            {"from_page_id":alice,"to_page_id":acme,"link_type":"works_at","scope":"world"}
+        ]),
+    );
     assert_eq!(stale(10), json!([key(alice, acme, "works_at")]));
     b.write_state(
         json!([state(
@@ -458,14 +467,17 @@ fn record_metadata_and_page_status() {
     let remote = meta(json!({"honorAliases": false, "entityPrivacy": true, "ownerOnly": "fn"}));
     assert_eq!(remote["links"], json!([]));
     let status: PageStatusInput = de(json!({
-        "refs": [{"slug": "decision-a", "source_id": "default"}, {"slug": "decision-c", "source_id": "default"},
+        "refs": [{"slug": "decision-a", "source_id": "default"}, {"slug": "decision-a", "source_id": "default"}, {"slug": "decision-c", "source_id": "default"},
                  {"slug": "decision-q", "source_id": "default"}],
         "excludePrivate": {"honorAliases": false, "entityPrivacy": true, "ownerOnly": "fn"},
     }));
     let rows = serde_json::to_value(b.store.list_page_status_by_ref(&status).unwrap()).unwrap();
     assert_eq!(
         rows,
-        json!([{"source_id": "default", "slug": "decision-a", "status": "accepted"}])
+        json!([
+            {"source_id": "default", "slug": "decision-a", "status": "accepted"},
+            {"source_id": "default", "slug": "decision-a", "status": "accepted"},
+        ])
     );
     let counts = b.store.count_search_vector_rows().unwrap();
     assert_eq!(counts.pages, 3);
@@ -522,9 +534,15 @@ fn entity_inbound_edges_carry_the_scope_relationship_in_link_order() {
     assert_eq!(rows[0]["temporal_first_start"], "2021-01-01");
     assert_eq!(rows[0]["temporal_recorded_at"], "2026-01-02T00:00:00.000Z");
     assert_eq!(rows[0]["temporal_retired_at"], Value::Null);
-    assert_eq!(rows[1]["temporal_ranges"], Value::Null);
-    assert_eq!(rows[1]["temporal_semantics"], Value::Null);
-    // The world scope has no relationship row, so every temporal column is null under the policy.
+    assert_eq!(rows[1]["temporal_ranges"], "{(,)}");
+    assert_eq!(rows[1]["temporal_semantics"], "state");
+    // Explicitly remove the world row to test the absent-state annotation boundary.
+    b.write_state(
+        json!([]),
+        json!([
+            {"from_page_id":alice,"to_page_id":acme,"link_type":"works_at","scope":"world"}
+        ]),
+    );
     let (n, rows) = read(json!({"honorAliases": false, "entityPrivacy": true}));
     assert_eq!(n, 3);
     assert_eq!(rows[0]["temporal_ranges"], Value::Null);
@@ -1001,7 +1019,9 @@ fn page_reference_date_is_the_effective_date_else_the_update_time_of_a_live_page
         "effective_date": "2026-01-02T03:04:05.123Z", "effective_date_source": "date",
     }));
     let options: PutPageOptions = de(json!({"sourceId": "default", "index": false}));
-    b.store.put_page("dated", &input, &options).unwrap();
+    let dated_id = b.store.put_page("dated", &input, &options).unwrap()["id"]
+        .as_u64()
+        .unwrap();
     b.page("undated");
     b.page("gone");
     b.store.soft_delete_page("gone", Some("default")).unwrap();
@@ -1020,5 +1040,14 @@ fn page_reference_date_is_the_effective_date_else_the_update_time_of_a_live_page
             .read_page_reference_date("elsewhere", "dated")
             .unwrap(),
         None
+    );
+    let mark: MarkRederiveArgs = de(json!({
+        "table": "pages", "ids": [dated_id.to_string()], "sourceId": "default",
+        "reason": "input_purged", "hiddenNow": [],
+    }));
+    b.store.mark_needs_rederive(&mark).unwrap();
+    assert_eq!(
+        read("dated").as_deref(),
+        Some("2026-01-02T03:04:05.123000Z")
     );
 }

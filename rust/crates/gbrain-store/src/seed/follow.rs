@@ -27,7 +27,7 @@ mod remove_state;
 mod tests;
 
 pub use allocators::AllocatorCheck;
-pub use fingerprints::{FactFingerprints, fact_fingerprints};
+pub use fingerprints::FactFingerprints;
 
 use self::fences::Fences;
 use super::decode::Row;

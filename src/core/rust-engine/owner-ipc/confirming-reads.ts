@@ -140,12 +140,14 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listArchivedSourceRows',
   'countSourcePages',
   'listFactsForRelevance',
+  'listFactQuotedPageMatches',
   'readGraduationGateRow',
   'readAccessStoreConfig',
   'listRekeyLosers',
   'readSiblingGroupRows',
   'readIdentitySiblingCandidates',
   'findExactSlug',
+  'readRetirementHop',
   'readFeedbackStatus',
   'listAccessMemberRows',
   'isAccessStateUnreadable',
@@ -177,9 +179,11 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'nextLivePageAfter',
   'readDerivationPurgeState',
   'readDatabaseClock',
+  'hasStoredVectors', 'listEmbeddingStores', 'readChunkVectorColumn', 'readEmbeddingIdentity', 'readFreshContentDatabase', 'readContentSetupSource',
   'hasSegmentStorage', 'listRevivalPages',
   'readSyncAdmissionSettingRow',
   'listActiveFactsForEntity', 'readFactSubject',
+  'selectClaimableEffect', 'readMirrorGateRows', 'probeNoopEmbeddingSettle', 'readNoopEmbeddingCandidates', 'maxFenceRowNum', 'readStoredPageTier',
   'listFenceHoldRows',
   'readFactPreimages', 'listFactIdsBySourcePrefix',
   'readRemirrorEffects',
@@ -209,6 +213,14 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listSourceCheckpointRecords',
   'listFenceCandidateRecords', 'listDerivedOriginParks', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
   'readOpCheckpointRecord', 'readOpCheckpointRecords',
+  // Part 6 diagnostics and maintenance reads are SELECT-only, but are deliberately not remote: the owner socket
+  // cannot carry the diagnostic caller's authority or scope.
+  'countDefaultSourceFiles', 'countOffGridTakeWeights', 'countZeroWeightWithTakes', 'edgeValidityCounts',
+  'hasOAuthBoundSourceColumn', 'linkRelationshipKeysForPages', 'listAdoptedSkillPackSourceIds', 'listAttendedOriginSlugs',
+  'listCatalogForeignKeys', 'listCheckoutRoots', 'listDanglingOAuthClients', 'listGuestSourceRows', 'listHeldFenceTakeRows',
+  'listMalformedReaderPages', 'listPageAccessKeys', 'listPendingRoster', 'listRecentReaderNarrowings', 'listStaleSyncSourceIds',
+  'listTakeRowsForPage', 'listTrustClaimTargets', 'listUnknownReaders', 'readDoctorSources', 'readSoleSourceId',
+  'readSourceChunkerVersion', 'readTakeRowTrust', 'staleLinkRelationshipKeys',
   // The import path's source, resolver, guest, privacy-label and writer-state reads: SELECTs only.
   'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listSourceRecords', 'listActiveSourceConfigs', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow', 'ownsSchemaTables', 'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'readWriterAdminState', 'readSourceRow',
   // Typed reads that land ahead of their callers (Rust engine landing parts), as main classes them.
@@ -242,6 +254,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readAdmissionSource', 'readEntityOpenLoops', 'readHealthMemoClock', 'readMaxTimelineEntryId',
   'readMemoryProposal', 'readOpCheckpointKeys', 'readPendingProposalSummary', 'readSourceState',
   'sampleEffectiveDateSources', 'sampleEffectiveDates', 'sharedSkillPackTablePresent', 'storedTimelineRowsByPageIds',
+  'listQuarantinedSlugs', 'readReasonPurgeTombstones', 'readSyncDispatchRow', 'isSourceClaimed', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readStoredPageHead', 'readPageDatabaseOnlyReason', 'listMentionSourceIds', 'readPageStampTimes', 'readPageFileOrigin', 'readSourceLocalPath',
 ]);
 
 const page = 'getPage for that slug and source';
@@ -256,6 +269,9 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  recordNotifierSyncerHost: 'readNotifierStatusRows for that source',
+  pruneSatisfiedWantedMarkers: 'readNotifierStatusRows for that source',
+  admitJob: 'listWaitingByQueue for that queue; an idempotent submission coalesces onto the row a first attempt inserted',
   readWriteWatermarkRow: 'readWriteWatermarkRow for that source',
   readLedgerSource: 'readLedgerSource for that source',
   readSharedSkillCatalogIdentity: 'readPersistenceBrainId and readSharedSkillServingEpoch; the secret creation is idempotent, so retry only after those reads answer',
@@ -442,6 +458,24 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   appendOpCheckpointPaths: 'readOpCheckpointKeys for that operation',
   deleteOpCheckpointPaths: 'readOpCheckpointKeys for that operation',
   writeOpCheckpointRecords: 'readOpCheckpointRecords for those fingerprints',
+  // Part 6 producers, locks and index maintenance. The named reads are intentionally local-only where they expose
+  // diagnostics; the socket waits for them exactly as it does any other confirmation read.
+  renameSource: 'getSource for that source id',
+  advanceSourceCommit: 'readDoctorSources freshness for that source',
+  recordHeldGenerationRow: 'a read of the held generation for that source, kind and owner key',
+  writeLinkRelationshipState: 'linkRelationshipKeysForPages for every changed endpoint',
+  writeManualLinkTransitions: 'linkRelationshipKeysForPages for the relationship endpoints',
+  backfillSearchVectors: 'countSearchVectorRows for that target',
+  deleteVolunteerEventsOlderThan: 'readVolunteerUsage for the affected sources and window',
+  ensureFactsKeywordIndex: 'a keyword search with a known fact term',
+  insertVolunteerEvents: 'readVolunteerUsage for the inserted sources and window',
+  lockAllSourceRows: 'nothing: the lock is released when the call ends, so running it again repeats no write',
+  logChatUsage: 'readChatUsage for the ledger window',
+  moveTwinRelationships: 'linkRelationshipKeysForPages for the twin and survivor',
+  removeManualLinkTransitions: 'linkRelationshipKeysForPages for the relationship endpoints',
+  replaceSearchVectorTriggerFunction: 'a keyword search with a known page term',
+  setSourceChunkerVersion: 'readSourceChunkerVersion for that source',
+  writeSourceUpstreamObservation: 'readDoctorSources freshness for that source',
   markSourceSynced: 'getSource for that source id',
   beginSnapshotRead: 'nothing: the setting lasts only for the call, so running it again repeats no write',
   declarePersistence: 'nothing: the setting lasts only for the call, so running it again repeats no write',
@@ -507,6 +541,13 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   completeEffectRow: 'readRequestEffects for that request',
   failEffectRow: 'readRequestEffects for that request',
   lockEffectGuard: 'nothing: the lock is released when the call ends, so running it again repeats no write',
+  lockNoopEmbeddingWindow: 'nothing: the lock is released when the call ends, so running it again repeats no write',
+  advanceEffectRow: 'readRequestEffects for that request',
+  retryEffectRow: 'readRequestEffects for that request',
+  retryBusyEffectRow: 'readRequestEffects for that request',
+  requeueEffectRow: 'readRequestEffects for that request',
+  parkEffectRow: 'readRequestEffects for that request',
+  settleNoopEmbeddingRows: 'readNoopEmbeddingCandidates',
   deleteProjectionJob: 'hasDrainableProjectionJob',
   clearUnkeptChunkVectors: 'readChunkKeepState',
   setProjectionChunkerVersion: 'readProjectionHead',
@@ -631,3 +672,22 @@ export function membersWaitingFor(write: string): ReadonlySet<string> {
   const named = read.match(MEMBER_TOKEN) ?? [];
   return new Set(named.length === 0 ? [write] : named);
 }
+
+// Receipt reads confirm writes whose owner reply was lost.
+for (const member of ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions']) {
+  (OWNER_IPC_LOCAL_ONLY_READS as Set<string>).add(member);
+}
+Object.assign(OWNER_IPC_CONFIRMING_READS, {
+  insertPeoplePromotionReceipt: 'readPeoplePromotionReceipt',
+  patchPeoplePromotionReceipt: 'readPeoplePromotionReceipt',
+  acquirePeoplePromotionLease: 'readPeoplePromotionReceipt; do not retry a lease before its holder expires',
+  releasePeoplePromotionLease: 'readPeoplePromotionReceipt; a lease release is conditional on its holder',
+});
+
+// These C1a reads remain local-only over owner IPC; adding service does not grant remote authority.
+for (const member of ['findPagesByTitles', 'probeTargetRows', 'hasGuestSource', 'readExactSnippetChunks', 'listExactRescanChunks', 'resolveFrozenHits']) {
+  (OWNER_IPC_LOCAL_ONLY_READS as Set<string>).add(member);
+}
+Object.assign(OWNER_IPC_CONFIRMING_READS, {
+  bumpPageRetrievals: 'getPage for each affected page; retrieval counts are additive, so do not repeat an uncertain increment',
+});

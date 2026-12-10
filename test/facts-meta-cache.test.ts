@@ -204,6 +204,7 @@ describe('meta-hook cache hygiene (bounded, expired-entry eviction)', () => {
       executeRaw: stubRaw,
       listFactsBySession: async () => [],
       listFactsSince: async () => [],
+      listFactQuotedPageMatches: async () => [],
     } as unknown as BrainEngine;
   }
 
@@ -285,6 +286,7 @@ describe('meta-hook cache hygiene (bounded, expired-entry eviction)', () => {
         executeRaw: stubRaw,
         listFactsBySession: async () => [],
         listFactsSince: async () => { n++; return [factRow(validUntil)]; },
+        listFactQuotedPageMatches: async () => [],
       } as unknown as BrainEngine;
       return { engine, calls: () => n };
     }

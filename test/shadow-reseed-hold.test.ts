@@ -18,6 +18,7 @@ import { readJournal, writeJournal } from '../src/shadow/reseed-state.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { fingerprintRow } from './helpers/seed-fingerprint-row.ts';
 
 const homes: string[] = [];
 afterEach(() => { for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true }); });
@@ -60,7 +61,7 @@ async function inHome(fn: (run: (args: string[], extra: Partial<EngineShadowDeps
     const run = (args: string[], extra: Partial<EngineShadowDeps>): Promise<number> => runEngineShadow(args, {
       config: () => config, loadAddon: async () => ({ ok: true as const, addon: {} as never }), out: l => out.push(l), err: l => err.push(l),
       now: () => new Date('2026-11-29T10:20:30.000Z'), statfs: () => ({ bavail: 10_000_000, bsize: 4096 }),
-      openPrimary: async () => ({ capabilities: new Set(), disconnect: async () => undefined, executeRaw: async () => [] }) as unknown as BrainEngine, // the seed's sizing finds no table: 0 bytes
+      openPrimary: async () => ({ capabilities: new Set(), disconnect: async () => undefined, executeRaw: async (sql: string) => fingerprintRow(sql) ?? [] }) as unknown as BrainEngine, // the seed's sizing finds no table: 0 bytes
       ...extra,
     });
     await fn(run, err, out, dir);

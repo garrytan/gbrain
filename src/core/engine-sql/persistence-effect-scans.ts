@@ -86,3 +86,33 @@ export async function listEmbeddingCandidates(exec: LegacyUnscopedRead, sourceId
   const rows = await exec.executeRaw<EmbeddingCandidate>(text, params);
   return rows.map(row => ({ ...row, attempts: Number(row.attempts), chars: Number(row.chars) }));
 }
+
+/**
+ * `selectClaimableEffect`: $1 host id, $2 the owner keys proved dead (`pid:nonce:start`). The text
+ * `claimPersistenceEffect` (persistence/effect-journal.ts) has always sent, with `DEAD_OWNER_EFFECT_SQL('e', '$2')` and
+ * `refreshFenceClear('e')` written out; test/persistence-effect-statements.test.ts checks it against those builders.
+ */
+export const CLAIMABLE_EFFECT_SQL = `SELECT e.* FROM persistence_effects e
+      LEFT JOIN persistence_worktrees w ON w.id=e.worktree_id
+      WHERE (e.state='queued' OR e.state='running' AND e.claim_expires_at<now() OR e.state='running' AND e.recovery IS NULL
+  AND e.claim_owner->>'token'=e.execution_token::text AND concat_ws(':',e.claim_owner->'owner'->>'pid',e.claim_owner->'owner'->>'nonce',e.claim_owner->'owner'->>'start')=ANY($2::text[])) AND e.next_attempt_at<=now()
+      AND (e.worktree_id IS NULL OR w.owner_host_id=$1::uuid) AND (e.worktree_id IS NULL OR NOT EXISTS (SELECT 1 FROM persistence_worktree_refreshes fence WHERE fence.worktree_id=e.worktree_id
+        AND fence.state IN ('fenced','merged','recovery_required')))
+      AND e.recovery IS NULL AND NOT EXISTS (SELECT 1 FROM persistence_effects blocked
+        WHERE blocked.worktree_id=e.worktree_id AND blocked.recovery IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM persistence_requests blocked
+        WHERE blocked.worktree_id=e.worktree_id AND blocked.recovery IS NOT NULL)
+      AND (e.kind='withdrawal-mirror' OR NOT EXISTS (SELECT 1 FROM persistence_effects mirror
+        WHERE mirror.request_id=e.request_id AND mirror.kind='withdrawal-mirror' AND mirror.state IN ('queued','running')))
+      ORDER BY e.next_attempt_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`;
+
+/**
+ * The next effect host `hostId` may claim, row-locked for the caller's transaction (skipping rows another transaction
+ * holds), or null: a queued effect, or a running one whose lease ran out or whose owner is in `deadOwners`, due now,
+ * on no worktree or on one this host owns with no refresh fence, with no recovery on it or its worktree, and not behind
+ * an unsettled withdrawal mirror of its request. Oldest due first. A host id that is not a uuid refuses, as `::uuid` does.
+ */
+export async function selectClaimableEffect<R = Record<string, unknown>>(exec: LegacyUnscopedRead, hostId: string, deadOwners: readonly string[]): Promise<R | null> {
+  const [row] = await exec.executeRaw<R>(CLAIMABLE_EFFECT_SQL, [hostId, [...deadOwners]]);
+  return row ?? null;
+}

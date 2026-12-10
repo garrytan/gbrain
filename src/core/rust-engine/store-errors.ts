@@ -16,6 +16,7 @@ import { originAlreadyClaimed } from '../persistence/origin-guard.ts';
 import { PageMissingError } from '../engine-errors.ts';
 import { PageRevisionConflictError } from '../page-state/types.ts';
 import { READ_ONLY_SQLSTATE } from '../postgres-engine/read-write-transactions.ts';
+import { capabilityMissing } from './errors.ts';
 
 export interface StoreErrorContext {
   member: string;
@@ -71,6 +72,9 @@ export function mapStoreError(error: unknown, ctx: StoreErrorContext): unknown {
       return originClaimed(error);
     case 'read_only_transaction':
       return Object.assign(new Error(`cannot execute ${ctx.member} in a read-only transaction`), { code: READ_ONLY_SQLSTATE });
+    case 'unmodeled_input':
+      if (ctx.member === 'listEffectRecoveries') return capabilityMissing('persistence_journal', ctx.member);
+      return error;
     default:
       return error;
   }

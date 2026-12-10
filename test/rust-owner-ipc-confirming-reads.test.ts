@@ -8,7 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
 import { OWNER_IPC_CONFIRMING_READS, OWNER_IPC_LOCAL_ONLY_READS } from '../src/core/rust-engine/owner-ipc/confirming-reads.ts';
 import {
-  OWNER_IPC_ROUTES, confirmingReadAdvice, ownerBusy, ownerCallCancelled, ownerCallTimeout, ownerGone, ownerIpcProtocol,
+  OWNER_IPC_REMOTE_READS, OWNER_IPC_ROUTES, confirmingReadAdvice, ownerBusy, ownerCallCancelled, ownerCallTimeout, ownerGone, ownerIpcProtocol,
   ownerMemberOnlyReads, ownerPeerRefused,
 } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { cliRenderContext, toAgentError } from '../src/core/agent-output.ts';
@@ -33,11 +33,44 @@ describe('the confirming read for each forwarded write', () => {
     expect(named.filter(member => !(member in RUST_ENGINE_MEMBERS) || (!ownerMemberOnlyReads(member) && !WRITE_MEMBERS.has(member)))).toEqual([]);
   });
 
+  test('C1a reads are read-only routes and retrieval accounting remains a write', () => {
+    for (const member of ['findPagesByTitles', 'probeTargetRows', 'hasGuestSource', 'readExactSnippetChunks', 'listExactRescanChunks', 'resolveFrozenHits']) {
+      expect(OWNER_IPC_ROUTES[member as keyof typeof OWNER_IPC_ROUTES]).toBe('forward');
+      expect(ownerMemberOnlyReads(member)).toBe(true);
+    }
+    expect(ownerMemberOnlyReads('bumpPageRetrievals')).toBe(false);
+    expect(WRITE_MEMBERS.has('bumpPageRetrievals')).toBe(true);
+    expect(OWNER_IPC_CONFIRMING_READS.bumpPageRetrievals).toContain('getPage');
+  });
+
   test('transaction-opening reads use the writer gate', () => {
     expect(OWNER_IPC_LOCAL_ONLY_READS.has('readWriteWatermarkRow')).toBe(false);
     expect(OWNER_IPC_LOCAL_ONLY_READS.has('readLedgerSource')).toBe(false);
     expect(ownerMemberOnlyReads('readWriteWatermarkRow')).toBe(false);
     expect(ownerMemberOnlyReads('readLedgerSource')).toBe(false);
+  });
+
+  // Value: protects=all Part 6 owner calls are classified by their actual storage semantics: the six scoped data and
+  // aggregate reads may cross for a remote caller, diagnostics stay local, and every mutation or lock has a useful
+  // post-loss confirmation; fails_when=a new Part 6 member silently becomes remotely callable or retry-safe; seam=the
+  // three owner IPC registries; no_claim=that a diagnostic read is safe for an untrusted caller
+  test('Part 6 has 32 reads and 16 writes with the intended remote boundary', () => {
+    const remote = ['readChatUsage', 'probePageTypes', 'readLongPageSizes', 'listPageStatusByRef', 'readPageReferenceDate', 'readVolunteerUsage'];
+    const local = ['readDoctorSources', 'countDefaultSourceFiles', 'countOffGridTakeWeights', 'countZeroWeightWithTakes', 'edgeValidityCounts',
+      'hasOAuthBoundSourceColumn', 'linkRelationshipKeysForPages', 'listAdoptedSkillPackSourceIds', 'listAttendedOriginSlugs', 'listCatalogForeignKeys',
+      'listCheckoutRoots', 'listDanglingOAuthClients', 'listGuestSourceRows', 'listHeldFenceTakeRows', 'listMalformedReaderPages', 'listPageAccessKeys',
+      'listPendingRoster', 'listRecentReaderNarrowings', 'listStaleSyncSourceIds', 'listTakeRowsForPage', 'listTrustClaimTargets', 'listUnknownReaders',
+      'readSoleSourceId', 'readSourceChunkerVersion', 'readTakeRowTrust', 'staleLinkRelationshipKeys'];
+    const writes = ['renameSource', 'advanceSourceCommit', 'recordHeldGenerationRow', 'writeLinkRelationshipState', 'writeManualLinkTransitions',
+      'backfillSearchVectors', 'deleteVolunteerEventsOlderThan', 'ensureFactsKeywordIndex', 'insertVolunteerEvents', 'lockAllSourceRows', 'logChatUsage',
+      'moveTwinRelationships', 'removeManualLinkTransitions', 'replaceSearchVectorTriggerFunction', 'setSourceChunkerVersion', 'writeSourceUpstreamObservation'];
+    expect(remote).toHaveLength(6);
+    expect(local).toHaveLength(26);
+    expect(writes).toHaveLength(16);
+    expect(remote.filter(member => !OWNER_IPC_REMOTE_READS.has(member))).toEqual([]);
+    expect(local.filter(member => !OWNER_IPC_LOCAL_ONLY_READS.has(member))).toEqual([]);
+    expect(writes.filter(member => !(member in OWNER_IPC_CONFIRMING_READS))).toEqual([]);
+    expect([...remote, ...local].filter(member => member in OWNER_IPC_CONFIRMING_READS)).toEqual([]);
   });
 
   test('insertFact names the facts read for that entity; a read says a rerun is safe', () => {

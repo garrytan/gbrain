@@ -18,7 +18,7 @@ import { resolveBoostMap, resolveHardExcludes } from '../../search/source-boost.
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 /** The `SearchOpts` keys the vector statement reads and the store applies. */
 const VECTOR_FILTERS = [
@@ -103,6 +103,7 @@ export const searchVector: StoreMember<[embedding: Float32Array, opts?: SearchOp
   }
   // `excludePrivate` is the page policy `buildVisibilityClause` adds; a caller whose policy is wider refuses.
   const policy = storePagePolicy('searchVector', o.excludePrivate);
+  await refuseUnmodelledLineage(brain, 'searchVector', policy);
   const options = {
     limit,
     offset: jsNumber(Number(o.offset || 0)),

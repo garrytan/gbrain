@@ -13,6 +13,7 @@
  */
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import { withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { EMPTY_RESULT_MODE, RECALL_TELEMETRY_MODE, RERANK_GATE_TELEMETRY_MODE } from '../search/telemetry.ts';
@@ -90,8 +91,8 @@ async function linksRow(r: Reader): Promise<Measure> {
 }
 
 async function factsRow(r: Reader): Promise<Measure> {
-  const withdrawn = 'EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility'
-    + ' AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ' + withdrawalCoversFactSql('w', 'f') + ')';
+  const withdrawnCheck = isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' });
+  const withdrawn = 'CASE WHEN EXISTS (SELECT 1 FROM fact_withdrawals LIMIT 1) THEN EXISTS (SELECT 1 FROM (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp WHERE ' + withdrawnCheck + ') ELSE false END';
   const [row] = await r.ctx.engine.executeRaw<{ active: number | string; superseded: number | string; withdrawn: number | string }>(
     'SELECT count(*) FILTER (WHERE NOT wd AND live AND superseded_by IS NULL AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))::int AS active,'
     + ' count(*) FILTER (WHERE NOT wd AND superseded_by IS NOT NULL)::int AS superseded, count(*) FILTER (WHERE wd)::int AS withdrawn'

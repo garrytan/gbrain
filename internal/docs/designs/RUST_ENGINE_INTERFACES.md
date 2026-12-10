@@ -231,6 +231,7 @@ Reserved tags:
 | access_rules (folder rules, pending prefixes, policy state and revisions; the module owns the sub-tags) | `z` | `ACCESS_RULES` | no |
 | guest_sources (writers and trust ceiling of each guest source) | `0` | `GUEST_SOURCE` | no (a source delete removes its row) |
 | reason_purge_tombstones | `1` | `REASON_TOMBSTONE` | no |
+| people_promotion_receipts (promotion plans, states and leases) | `4` | `PEOPLE_PROMOTION_RECEIPT` | no (source delete removes its matching receipt rows) |
 | session_state | `y` | `SESSION_STATE` | no |
 | access_members | `x`, sub-tags `0x01` members, `0x02` groups, `0x03` group members | `ACCESS_MEMBERS` | no |
 | secret_store (the `secret_store` entries and `secret_store_occurrence` rows; the module owns the sub-tags) | `3` | `SECRET_STORE` | yes (a hard page delete clears the occurrences' `page_id`, the purge then removes the page's occurrences and the entries only they held; a source delete removes the source's entries) |
@@ -290,13 +291,19 @@ branch, and the reserved ones, with the owner who claimed it. The rules:
 | `y` | `SESSION_STATE` | not named on the branch; the trunk names it at intake | branch rust-engine/sync-checkpoint and the branches that contain 4601da37e0 |
 | `0` | `GUEST_SOURCE` | lane 6 (guest sources, row 32m-3) | branch rust-engine/guest-sources-rust (from rust-engine/collate-equal 4573663d7f) |
 | `3` | `SECRET_STORE` | lane 10 | reserved (the trunk holds it for the secret store) |
+| `4` | `PEOPLE_PROMOTION_RECEIPT` | receipt lane | approved Ember 5b-C1a-neon-fold: `people_promotion_receipts`, key `4 <receipt id>` (the id is UTF-8 text with no separator); source delete removes matching receipt rows |
 | `~` | `FAMILY_ESCAPE` | core | main once this lands: the escape for two-byte family tags |
 | `~k` | `KEYED_INDEX` | the keyed-lookups lane (the keyed lookups of `keyed_index.rs`, store formats 9 and 12) | branch rust-engine/keyed-lookups |
 | `~e` | `PAGE_EXTRACTION_STATE` | lane 8 (rust-members-tail) | branch rust-engine/rust-members-tail: the `page_extraction_state` family (the extraction watermark and partial-input receipt of a page); a hard page delete removes the page's rows; the tag `2` stays free |
 | `~g` | `GUEST_MARK` | lane 6 (guest-note save) | branch rust-engine/guest-note-save-rust: the `guest_marks` family (who a guest note was saved for); a hard page delete removes the page's mark |
 | `~p` | `GUEST_PROMOTION` | lane 6 (guest promote) | branch rust-engine/guest-promote-rust: the `guest_promotions` family (the owner kept a guest page as an owner page); a hard delete of the guest page removes its rows |
 
-Free one-byte tags: the digit `0` (released: the guest-source claim of rust-engine/collate-equal did not land, and guest sources stay refused on Rust), the digits `4` to `9` (approved rows only) and punctuation other than `~`, which stays unclaimed
+`PEOPLE_PROMOTION_RECEIPT` stores one JSON `Record` at `4 <receipt id>`: `row` holds the SQL-shaped receipt fields
+(including `source_id`), and `created`, `updated`, optional `lease_until`, and optional `lease_holder` hold the native
+timestamps and lease. The receipt id is the single `keys::text` part, so its UTF-8 bytes follow `4` directly with no
+separator; source deletion scans those records and removes rows whose nested `row.source_id` matches.
+
+Free one-byte tags: the digit `0` (released: the guest-source claim of rust-engine/collate-equal did not land, and guest sources stay refused on Rust), the digits `5` to `9` (approved rows only) and punctuation other than `~`, which stays unclaimed
 unless a reviewed change to this table names it.
 
 `rust/crates/gbrain-store/tests/keys_registry.rs` fails when two constants of `keys.rs` take one tag byte (or one
@@ -1423,7 +1430,7 @@ rebuild counts and the retrieval coverage counts. Detail: `rust/docs/store/link_
 - **Files:** `gbrain-store/src/link_queries/link_temporal.rs`, `gbrain-store/src/link_queries/retrieval_coverage.rs`, `gbrain-napi/src/families/link_temporal.rs`, `store-members/link-temporal.ts`, `store-members/link-refresh.ts`.
 - **Tag:** `q` (`LINK_QUERIES`), sub-tags `R` and `T`, shared with link_queries. Cascade on page delete: yes (`remove_page_rows` drops the rows whose from, to or origin page it is).
 - **Keys:** `q <source> 0x00 R <from BE8> <to BE8> <link_type> 0x00 <scope>` (state row) and `q <source> 0x00 T <from BE8> <to BE8> <link_type> 0x00 <id BE8>` (transition); counter `M link_transition_id`.
-- **Members (21), capability:** `links` (12), `keyword_search` (4, a no-op under `english`), `health` (5: `countEmbeddingHeldPages`, `countPendingProjectionPages`, `projectionRebuildProgress`, `readProjectionReadinessGeneration`, `readProjectionReadiness`).
+- **Members (20), capability:** `links` (12), `keyword_search` (4, a no-op under `english`), `health` (4: `countPendingProjectionPages`, `projectionRebuildProgress`, `readProjectionReadinessGeneration`, `readProjectionReadiness`).
 - **Postgres tables:** `link_transitions`, `link_relationships`, `links.assertion_tense`; SQL in `src/core/engine-sql/link-temporal.ts`, `search-vector.ts`, `retrieval-coverage.ts`.
 - **Parity cases:** `test/engine-parity/link-temporal.test.ts`, `test/engine-parity/retrieval-coverage.test.ts`.
 - **Follow-ups:** When the transactions core item lands,

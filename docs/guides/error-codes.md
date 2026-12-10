@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 990 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1003 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -281,6 +281,19 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="queue_capacity"></a>[`queue_capacity`](../reference/error-codes-catalog.md#queue_capacity) | retryable | 1 | The bounded queue is full; existing requests keep their place. |
 | <a id="rate_limited"></a>[`rate_limited`](../reference/error-codes-catalog.md#rate_limited) | retryable | 1 | The request was rate-limited; retry after the stated delay. |
 | <a id="recovery_required"></a>[`recovery_required`](../reference/error-codes-catalog.md#recovery_required) | host_only | 1 | An earlier write left state that must be inspected and recovered before new writes. |
+| <a id="relay_canary_required"></a>[`relay_canary_required`](../reference/error-codes-catalog.md#relay_canary_required) | host_only | 1 | Relay v2 startup refused because no fresh passing canary receipt matched the active release digest and listener configuration. |
+| <a id="relay_driver_version_incompatible"></a>[`relay_driver_version_incompatible`](../reference/error-codes-catalog.md#relay_driver_version_incompatible) | unavailable | 1 | A Relay v2 worker driver reported an incompatible harness CLI version or protocol schema hash. |
+| <a id="relay_epoch_mismatch"></a>[`relay_epoch_mismatch`](../reference/error-codes-catalog.md#relay_epoch_mismatch) | retryable | 1 | A Relay v2 session control command targeted a stale lease epoch after a handoff or worker restart. |
+| <a id="relay_idempotency_conflict"></a>[`relay_idempotency_conflict`](../reference/error-codes-catalog.md#relay_idempotency_conflict) | caller | 1 | A different Relay v2 request or event payload was submitted under an existing idempotency key; nothing was admitted. |
+| <a id="relay_quota_exceeded"></a>[`relay_quota_exceeded`](../reference/error-codes-catalog.md#relay_quota_exceeded) | caller | 1 | A Relay v2 grant reached its active max_concurrent_sessions or max_lanes quota; nothing was admitted. |
+| <a id="relay_secret_blocked"></a>[`relay_secret_blocked`](../reference/error-codes-catalog.md#relay_secret_blocked) | caller | 1 | A Relay v2 payload, stream chunk, artifact, or handoff file matched a secret credential or forbidden host path; nothing was written. |
+| <a id="relay_session_awaiting_approval"></a>[`relay_session_awaiting_approval`](../reference/error-codes-catalog.md#relay_session_awaiting_approval) | consent | 1 | A Relay v2 session has a pending approval and cannot accept steering until the approval is resolved. |
+| <a id="relay_session_reconciling"></a>[`relay_session_reconciling`](../reference/error-codes-catalog.md#relay_session_reconciling) | retryable | 1 | The Relay v2 session is reconciling after a worker disconnect or lease expiry. |
+| <a id="relay_steer_now_unsupported"></a>[`relay_steer_now_unsupported`](../reference/error-codes-catalog.md#relay_steer_now_unsupported) | consent | 1 | The Relay v2 harness driver does not support proven mid-turn steer_now. |
+| <a id="relay_store_security_error"></a>[`relay_store_security_error`](../reference/error-codes-catalog.md#relay_store_security_error) | host_only | 1 | Relay v2 refused to open its standalone SQLite store because of loose file permissions, a symlink, a Relay v1 database alias, or an unsupported schema version. |
+| <a id="relay_target_cannot_enforce_approvals"></a>[`relay_target_cannot_enforce_approvals`](../reference/error-codes-catalog.md#relay_target_cannot_enforce_approvals) | consent | 1 | The requested Relay v2 target runs in advisory same-UID isolation and cannot enforce approvals. |
+| <a id="relay_target_missing_base_commit"></a>[`relay_target_missing_base_commit`](../reference/error-codes-catalog.md#relay_target_missing_base_commit) | host_only | 1 | The Relay v2 destination target cannot reach the source base commit on the configured git remote. |
+| <a id="relay_turn_already_ended"></a>[`relay_turn_already_ended`](../reference/error-codes-catalog.md#relay_turn_already_ended) | consent | 1 | The active Relay v2 turn already ended before strict steer_now could attach. |
 | <a id="rename_held"></a>[`rename_held`](../reference/error-codes-catalog.md#rename_held) | caller | 1 | A renamed file is held because the page it was renamed from changed after the rename was recorded. |
 | <a id="rename_identity_unreadable"></a>[`rename_identity_unreadable`](../reference/error-codes-catalog.md#rename_identity_unreadable) | caller | 1 | A renamed file is held because the database refused to compare its title or frontmatter id (SQLSTATE 22021/22P05), so sync could not tell whether it is the page it replaces. |
 | <a id="rename_reconcile_failed"></a>[`rename_reconcile_failed`](../reference/error-codes-catalog.md#rename_reconcile_failed) | caller | 1 | A renamed file imported, but removing the page of its old name failed unexpectedly, so that page was kept and may be a duplicate. |

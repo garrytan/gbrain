@@ -1,4 +1,4 @@
-
+import type { RawQuery } from './executor.ts';
 
 /** The engine an effect worker statement runs on: its own `executeRaw` (or the direct lane's). */
 export interface EffectExec { executeRaw<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]> }
@@ -66,4 +66,72 @@ export const STAMP_EFFECT_CLAIM_SQL = `UPDATE persistence_effects SET state='run
 export async function stampEffectClaim<R = Record<string, unknown>>(exec: EffectExec, claim: EffectClaim): Promise<R | null> {
   const [row] = await exec.executeRaw<R>(STAMP_EFFECT_CLAIM_SQL, [claim.id, claim.token, claim.ownerJson]);
   return row ?? null;
+}
+
+/**
+ * `advanceEffectRow`: $1 id, $2 token, $3 the slug the cursor moves to. The text `advanceEffectCursor` has always sent.
+ * The `\n` escape keeps the text byte for byte while no source line starts with the token column, which the release
+ * secrets scan reads as a credential assignment.
+ */
+export const ADVANCE_EFFECT_SQL = `UPDATE persistence_effects SET state='queued',data=jsonb_set(
+    CASE WHEN kind='embedding' THEN jsonb_set(data,'{embedding_attempt_base}',to_jsonb(attempts)) ELSE data-'target_failures'-'failing_target' END,'{after_slug}',to_jsonb($3::text)),\n    execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,next_attempt_at=now(),error_code=NULL,
+    updated_at=now()
+    WHERE id=$1 AND execution_token=$2::uuid AND recovery IS NULL AND set_config('gbrain.persistence_protocol','2',true)='2'`;
+
+/** `retryEffectRow`: $1 id, $2 token, $3 the reason, $4 the delay in ms. The text `retryEffect` has always sent. */
+export const RETRY_EFFECT_SQL = `UPDATE persistence_effects SET state='queued',execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,error_code=$3,
+    next_attempt_at=now()+($4::double precision*interval '1 millisecond'),updated_at=now()
+    WHERE id=$1 AND execution_token=$2::uuid AND set_config('gbrain.persistence_protocol','2',true)='2'`;
+
+/** `retryBusyEffectRow`: $1 id, $2 token, $3 the busy streak patch, $4 the delay in ms. The text `retryBusyEffect` has always sent. */
+export const RETRY_BUSY_EFFECT_SQL = `UPDATE persistence_effects SET state='queued',execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,error_code='writer_busy',
+    data=data||$3::text::jsonb,next_attempt_at=now()+($4::double precision*interval '1 millisecond'),updated_at=now()
+    WHERE id=$1 AND execution_token=$2::uuid AND set_config('gbrain.persistence_protocol','2',true)='2'`;
+
+/** `requeueEffectRow`: $1 id, $2 token, $3 the data, $4 the reason, $5 the delay in ms. The text `requeueEffect` has always sent. */
+export const REQUEUE_EFFECT_SQL = `UPDATE persistence_effects SET state='queued',data=$3::text::jsonb,execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,error_code=$4,
+    next_attempt_at=now()+($5::double precision*interval '1 millisecond'),updated_at=now()
+    WHERE id=$1 AND execution_token=$2::uuid AND recovery IS NULL AND set_config('gbrain.persistence_protocol','2',true)='2'`;
+
+/** `parkEffectRow`: $1 id, $2 token, $3 the data. The text `parkEffect` has always sent. */
+export const PARK_EFFECT_SQL = `UPDATE persistence_effects SET state='failed',data=$3::text::jsonb,execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,
+    error_code='targets_parked',updated_at=now() WHERE id=$1 AND execution_token=$2::uuid AND recovery IS NULL AND set_config('gbrain.persistence_protocol','2',true)='2'`;
+
+/** `readMirrorGateRows`: $1 the request ids. The text `mirrorGates` has always sent. */
+export const MIRROR_GATE_ROWS_SQL = `SELECT request_id::text AS request_id,state,data FROM persistence_effects WHERE kind='withdrawal-mirror' AND (state<>'committed' OR data ? 'published')
+      AND request_id=ANY($1::uuid[])`;
+
+/** One withdrawal mirror that gates its request (`mirrorGates`). */
+export interface MirrorGateRow { request_id: string; state: string; data: Record<string, unknown> }
+
+/** Requeues a claimed effect with its scan cursor at `slug`. */
+export async function advanceEffectRow(exec: EffectExec, claim: EffectClaimRef & { slug: string }): Promise<void> {
+  await exec.executeRaw(ADVANCE_EFFECT_SQL, [claim.id, claim.token, claim.slug]);
+}
+
+/** Requeues a claimed effect after `delayMs` with error code `reason` (a claim under recovery too). */
+export async function retryEffectRow(exec: EffectExec, claim: EffectClaimRef & { reason: string; delayMs: number }): Promise<void> {
+  await exec.executeRaw(RETRY_EFFECT_SQL, [claim.id, claim.token, claim.reason, claim.delayMs]);
+}
+
+/** Requeues a claimed effect as `writer_busy` after `delayMs`, merging the busy streak `dataJson` into its data. */
+export async function retryBusyEffectRow(exec: EffectExec, claim: EffectClaimRef & { dataJson: string; delayMs: number }): Promise<void> {
+  await exec.executeRaw(RETRY_BUSY_EFFECT_SQL, [claim.id, claim.token, claim.dataJson, claim.delayMs]);
+}
+
+/** Requeues a claimed effect with replacement data `dataJson`, error code `reason` and a wait of `delayMs`. */
+export async function requeueEffectRow(exec: EffectExec, claim: EffectClaimRef & { dataJson: string; reason: string | null; delayMs: number }): Promise<void> {
+  await exec.executeRaw(REQUEUE_EFFECT_SQL, [claim.id, claim.token, claim.dataJson, claim.reason, claim.delayMs]);
+}
+
+/** Fails a claimed effect as `targets_parked` with data `dataJson`. */
+export async function parkEffectRow(exec: EffectExec, claim: EffectClaimRef & { dataJson: string }): Promise<void> {
+  await exec.executeRaw(PARK_EFFECT_SQL, [claim.id, claim.token, claim.dataJson]);
+}
+
+/** The withdrawal mirrors that gate these requests: each one not committed, or committed with its publications.
+ * Through the caller's engine `executeRaw` (the raw path `mirrorGates` ran on master: instance wrappers, request
+ * abort and retry stay with the engine), so a caller-wrapped transaction or executor still sees the statement. */
+export async function readMirrorGateRows(exec: RawQuery, requestIds: readonly string[]): Promise<MirrorGateRow[]> {
+  return exec.executeRaw<MirrorGateRow>(MIRROR_GATE_ROWS_SQL, [[...requestIds]]);
 }

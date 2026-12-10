@@ -18,9 +18,8 @@ use crate::error::Result;
 use crate::facts::privacy::{FolderCoverage, LabelledOnly, fact_labelled};
 use crate::facts::purge::{outcome_marker, unbacked};
 use crate::facts::{
-    FactRecord, OwnerOnlyCache, access_id, access_readers, fact_fingerprint,
-    hidden_by_deleted_page, hidden_by_policy, hidden_by_provenance_page, hidden_by_quarantine,
-    read_fact, source_rows,
+    FactRecord, OwnerOnlyCache, access_id, access_readers, hidden_by_deleted_page,
+    hidden_by_policy, hidden_by_provenance_page, hidden_by_quarantine, read_fact, source_rows,
 };
 use crate::facts::{PrivacyPolicy, VisibilityWidening, owner_reads_page, world_admits};
 use crate::kv::KvRead;
@@ -29,6 +28,7 @@ use crate::owner_only::{OwnerOnlyForm, fact_owner_only};
 use crate::pages::read_page;
 use crate::sources::read_source;
 use crate::trust::TrustPolicy;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -202,14 +202,15 @@ pub(crate) fn source_fact(
 
 /// The other active facts of `u`'s source and visibility whose claim has `u`'s fingerprint, by id.
 fn active_copies(read: &dyn KvRead, u: &FactRecord, now: i64) -> Result<Vec<FactRecord>> {
-    let print = fact_fingerprint(&u.fact);
+    let matcher = WithdrawalMatcher::load(read)?;
+    let print = matcher.current(&u.fact);
     let mut out: Vec<FactRecord> = source_rows(read, &u.source_id)?
         .into_iter()
         .filter(|l| {
             l.id != u.id
                 && l.visibility == u.visibility
                 && l.active(now)
-                && fact_fingerprint(&l.fact) == print
+                && matcher.current(&l.fact) == print
         })
         .collect();
     out.sort_by_key(|l| l.id);
@@ -506,7 +507,7 @@ impl Store {
         Ok(Some(json!({
             "visibility": row.visibility,
             "fact": row.fact,
-            "fact_hash": fact_fingerprint(&row.fact),
+            "fact_hash": WithdrawalMatcher::load(&*read)?.current(&row.fact),
             "subject": subject,
             "expired": row.expired_at_us.is_some(),
         })))
