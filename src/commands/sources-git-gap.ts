@@ -58,7 +58,7 @@ export interface GitGapCensus {
   head: string | null;
   /** False when a doctor budget stopped the page scan; the counts cover the pages read so far. */
   complete: boolean;
-  /** Pages the scan read; equals `live_pages` only when `complete` and the scan was not capped by `newest`. */
+  /** Eligible live pages the scan read; equals `live_pages - rederive_hidden` when `complete` and not capped by `newest`. */
   pages: number;
   /** The cap of a census that read only the newest live pages by `updated_at` (doctor); absent for a full census. */
   newest?: number;
@@ -172,8 +172,10 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
     `SELECT count(*) FILTER (WHERE ${eligible})::int AS n, count(*) FILTER (WHERE NOT (${eligible}))::int AS hidden FROM pages WHERE source_id=$1 AND deleted_at IS NULL`,
     [sourceId],
   );
-  census.live_pages = Number(live?.n ?? 0);
-  census.rederive_hidden = Number(live?.hidden ?? 0);
+  const eligibleCount = Number(live?.n ?? 0);
+  const hiddenCount = Number(live?.hidden ?? 0);
+  census.live_pages = eligibleCount + hiddenCount;
+  census.rederive_hidden = hiddenCount;
   const pending: Unrecorded[] = [];
   // G7a: a source with no checkout is a database-only source, one declared class for all its pages (outside strict mode).
   const policy = { mirror, databaseOnlySource: root === null, dbOnly: (slug: string) => root !== null && isSourceDbOnlySlug(root, slug, 'refuse'), ignored: new Set<string>() };
@@ -421,7 +423,15 @@ export function factsWithoutGitHome(rows: GitGapCensus['rows_without_git_home'])
 const counts = (record: Record<string, number>) => Object.entries(record).filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`).join(', ') || 'none';
 
 export function describeGitGap(census: GitGapCensus): string {
-  const lines = [`Git gap of source ${census.source_id} (read-only): ${census.complete ? `${census.pages} live page(s)` : `PARTIAL, ${census.pages} of ${census.live_pages} live page(s) read`}${census.head ? `, compared with HEAD ${census.head.slice(0, 12)}` : ''}.`];
+  const hidden = census.rederive_hidden;
+  const hiddenSuffix = hidden > 0 ? ` (${hidden} waiting for re-derivation)` : '';
+  const completeSummary = census.newest !== undefined && census.pages < census.live_pages - hidden
+    ? `${census.pages} of ${census.live_pages} live page(s)${hiddenSuffix}`
+    : hidden > 0
+      ? `${census.live_pages} live page(s) (${census.pages} compared, ${hidden} waiting for re-derivation)`
+      : `${census.live_pages} live page(s)`;
+  const partialSummary = `PARTIAL, ${census.pages} of ${census.live_pages} live page(s) read${hiddenSuffix}`;
+  const lines = [`Git gap of source ${census.source_id} (read-only): ${census.complete ? completeSummary : partialSummary}${census.head ? `, compared with HEAD ${census.head.slice(0, 12)}` : ''}.`];
   if (!census.checkout) lines.push(`The source has no checkout: a database-only source, so its page(s) are declared database_only_source and none were compared.`);
   else if (!census.head) lines.push('The checkout has no commit yet, so no page has a committed file.');
   lines.push(`Pages: ${counts(census.states)}.`, `Declared database-only: ${counts(census.declared)}${census.declared_with_head_blob ? ` (${census.declared_with_head_blob} still committed at HEAD)` : ''}.`);
@@ -438,7 +448,7 @@ export function describeGitGap(census: GitGapCensus): string {
   for (const item of census.sample) {
     lines.push(`  ${item.state}${item.declared ? ` (${item.declared})` : ''}${item.evidence ? ` (${item.evidence})` : ''}: ${item.slug} (${item.path})${item.fields ? ` fields ${item.fields.join(', ')}` : ''}${item.worktree ? ` worktree ${item.worktree}` : ''}`);
   }
-  if (!census.complete) lines.push(`PARTIAL: the scan stopped at its time budget after ${census.pages} of ${census.live_pages} live page(s), so the counts cover only the pages read.`);
+  if (!census.complete) lines.push(`PARTIAL: the scan stopped at its time budget after ${census.pages} of ${census.live_pages} live page(s)${hiddenSuffix}, so the counts cover only the pages read.`);
   lines.push(census.next);
   return lines.join('\n');
 }

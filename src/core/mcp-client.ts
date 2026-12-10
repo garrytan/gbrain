@@ -808,6 +808,8 @@ export interface UploadPageOptions {
   retries?: number;
   /** commit_page_upload's wait_ms. */
   wait_ms?: number;
+  /** commit_page_upload's content_origin. */
+  content_origin?: string;
   /** begin_page_upload's reply when the caller already began the session (with this body's total_bytes and sha256). */
   begun?: Record<string, unknown>;
 }
@@ -885,5 +887,9 @@ export async function uploadPageBody(call: UploadToolCall, begin: Record<string,
     if (!transient(error) && code !== 'idempotency_conflict') await call('abort_page_upload', { upload_id: uploadId }).catch(() => undefined);
     throw error;
   }
-  return retry(() => call('commit_page_upload', { upload_id: uploadId, ...(opts.wait_ms !== undefined ? { wait_ms: opts.wait_ms } : {}) }));
+  return retry(() => call('commit_page_upload', {
+    upload_id: uploadId,
+    ...(opts.wait_ms !== undefined ? { wait_ms: opts.wait_ms } : {}),
+    ...(opts.content_origin !== undefined ? { content_origin: opts.content_origin } : {}),
+  }));
 }

@@ -97,7 +97,7 @@ describe('#11284: git-gap census and direction evidence skip needs_rederive live
     });
     expect(census.complete).toBe(true);
     expect(census.pages).toBe(1);
-    expect(census.live_pages).toBe(1);
+    expect(census.live_pages).toBe(2);
     expect(census.rederive_hidden).toBe(1);
     expect(census.states.equal).toBe(1);
     expect(collected.map(p => p.slug)).toEqual(['notes/visible']);
@@ -106,7 +106,7 @@ describe('#11284: git-gap census and direction evidence skip needs_rederive live
     const newestCensus = await censusGitGap(engine, 'default', { sample: 0, newest: 800 });
     expect(newestCensus.complete).toBe(true);
     expect(newestCensus.pages).toBe(1);
-    expect(newestCensus.live_pages).toBe(1);
+    expect(newestCensus.live_pages).toBe(2);
 
     const doctorCtx = {
       engine,

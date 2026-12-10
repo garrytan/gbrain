@@ -920,23 +920,43 @@ async function stepCutover(run: Run): Promise<void> {
   await tombstoneUnderLock(run);
 }
 
-async function tombstoneUnderLock(run: Run): Promise<void> {
+function writeRunTombstone(run: Run): void {
   const movedTo = graduatedPath(run.dataDir, run.m.runId);
   const existing = readTombstone(run.dataDir);
-  if (!(existing && existing.runId === run.m.runId)) {
-    try {
-      writeTombstone(run.dataDir, {
-        kind: 'gbrain-engine-graduated', runId: run.m.runId, brainId: run.m.source.brainId, movedTo, target: run.m.target,
-        targetDisplayUrl: run.m.routes.main, graduatedAt: new Date().toISOString(),
-        fixArgv: ['gbrain', 'config', 'set', 'database_url', '<GBRAIN_TARGET_URL>'],
-      });
-    } catch (error) {
-      if (error instanceof TombstonePathOccupiedError) throw splitBrainFor(inspectGraduationPath(run.dataDir));
-      throw error;
-    }
+  if (existing && existing.runId === run.m.runId) return;
+  try {
+    writeTombstone(run.dataDir, {
+      kind: 'gbrain-engine-graduated', runId: run.m.runId, brainId: run.m.source.brainId, movedTo, target: run.m.target,
+      targetDisplayUrl: run.m.routes.main, graduatedAt: run.m.graduatedAt ?? new Date().toISOString(),
+      fixArgv: ['gbrain', 'config', 'set', 'database_url', '<GBRAIN_TARGET_URL>'],
+    });
+  } catch (error) {
+    if (error instanceof TombstonePathOccupiedError) throw splitBrainFor(inspectGraduationPath(run.dataDir));
+    throw error;
   }
+}
+
+async function tombstoneUnderLock(run: Run): Promise<void> {
+  writeRunTombstone(run);
   advance(run, 'tombstoned', { graduatedAt: run.m.graduatedAt ?? new Date().toISOString() });
   await boundary(run, 'tombstoned');
+}
+
+async function ensureGraduatedTombstone(run: Run): Promise<void> {
+  const movedTo = graduatedPath(run.dataDir, run.m.runId);
+  if (!existsSync(movedTo)) return;
+  if (readTombstone(run.dataDir)?.runId === run.m.runId) return;
+  await openTargets(run);
+  const row = await readGraduationRow(run.main!);
+  if (row?.role !== 'target' || row.run_id !== run.m.runId || row.state !== 'authoritative') {
+    throw opError('graduation_interrupted',
+      `Graduation run ${run.m.runId} is missing its tombstone at ${run.dataDir}, and the target database is not authoritative for this run (${row?.state ?? 'missing'}).`,
+      'Run `gbrain migrate --status --json` to inspect both sides before deciding whether to roll back or re-run.',
+      { why: 'A tombstone is written only once the target database confirms authoritative ownership of this graduation run.',
+        fix: { argv: STATUS_ARGV, consent: [], actor: 'agent', requires_exclusive: false, why: 'Inspects the manifest, source path, and target state.' } });
+  }
+  await takeKernelLock(run);
+  writeRunTombstone(run);
 }
 
 /** Step 7b: one target transaction grants authority (persistence enabled as on the source) and drops the fence. */
@@ -1136,7 +1156,11 @@ export async function resumeGraduation(opts: RunOptions = {}): Promise<Graduatio
   try {
     await reconcileRun(run);
     // Reconciliation finishes an interrupted rollback (rolled_back) or returns the target to authority (graduated).
-    if (run.m.state === 'graduated' || run.m.state === 'rolled_back') return await receiptOf(run);
+    if (run.m.state === 'graduated') {
+      await ensureGraduatedTombstone(run);
+      return await receiptOf(run);
+    }
+    if (run.m.state === 'rolled_back') return await receiptOf(run);
     if (run.m.state === 'abandoned') {
       throw opError('not_found', `Graduation run ${run.m.runId} was abandoned; there is nothing to resume.`,
         'Start a new move from the plan (fix); the PGLite brain is authoritative.',
@@ -1425,7 +1449,8 @@ export async function graduationStatus(opts: Pick<GraduationInternals, 'manifest
     targetDisplayUrl: m.routes.main, retainedPath: graduatedPath(m.source.dataDir, m.runId),
   } : null;
   const to = m.invokedAs ?? 'postgres';
-  const nextArgv = TERMINAL_STATES.has(m.state) ? null
+  const missingTombstone = m.state === 'graduated' && path?.state === 'interrupted' && !path.tombstone && Boolean(path.movedTo) && ours?.state === 'authoritative';
+  const nextArgv = (TERMINAL_STATES.has(m.state) && !missingTombstone) ? null
     : path?.state === 'split_brain' ? resumeArgv(['--yes'])
       : liveRun ? STATUS_ARGV
         : STATE_RANK[m.state] >= STATE_RANK.rollback_fenced ? ['gbrain', 'migrate', '--rollback-to-source'] : resumeArgv();

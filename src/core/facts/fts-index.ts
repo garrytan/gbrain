@@ -46,7 +46,7 @@ export async function ensureFactsFtsIndex(
     return 'present';
   }
   if (await indexState(engine, NEXT, lang) === 'stale') await dropIndex(engine, version, NEXT);
-  const built = await buildIndexOnline(engine, version, { name: NEXT, table: 'facts', sql: factsFtsIndexSql(NEXT, lang) }, { notice: opts.notice });
+  const built = await buildIndexOnline(engine, version, { name: NEXT, table: 'facts', sql: factsFtsIndexSql(NEXT, lang) }, { notice: opts.notice, reportBuilding: true });
   if (built === 'building') throw new Error(`${NEXT} is being built by another session; rerun once it finishes`);
   await opts.onStep?.('built');
   await dropIndex(engine, version, OLD);

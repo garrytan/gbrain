@@ -34,7 +34,6 @@ async function runGraphCoverage(ctx: DoctorContext): Promise<Check[]> {
   // condition is a false positive. Closes #530.
   progress.heartbeat('graph_coverage');
   try {
-    const health = await doctorHealth(ctx);
     // #4772: the entity types come from the active schema pack(s), per source,
     // through the same policy getHealth binds. A pack that does not load is a
     // warn below, never a legacy-list reading.
@@ -124,9 +123,14 @@ async function runGraphCoverage(ctx: DoctorContext): Promise<Check[]> {
       });
     }
 
-    checks.push(formatDoctorBrainScoreCheck(health, await embeddingsDisabled(engine), { breakdown: true }));
   } catch {
     checks.push(checkError('graph_coverage', 'check graph coverage'));
+  }
+  try {
+    const health = await doctorHealth(ctx);
+    checks.push(formatDoctorBrainScoreCheck(health, await embeddingsDisabled(engine), { breakdown: true }));
+  } catch {
+    checks.push(checkError('brain_score', 'check brain score'));
   }
   return checks;
 }

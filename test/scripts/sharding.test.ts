@@ -11,8 +11,11 @@ import {
   formatPredictedWeight,
   imbalanceRatio,
   loadWeights,
+  MEMORY_HEAVY_UNIT_FILES,
   partition,
   predictedWeight,
+  UNIT_SHARDS,
+  UNIT_SHARDS_PER_JOB,
   unitShards,
   WeightsLoadError,
   type WeightMap,
@@ -256,6 +259,33 @@ describe("partition — spread", () => {
 
   it("rejects a group size that is not a positive integer", () => {
     expect(() => partition(files, weights, 8, { spread: { files: heavy, groupSize: 0 } })).toThrow(RangeError);
+  });
+
+  it("isolates export-surface compiler tests from other memory-heavy unit files across runner pairs", () => {
+    const heavySet = new Set(MEMORY_HEAVY_UNIT_FILES);
+    expect(heavySet.has("test/export-surface-normalization.test.ts")).toBe(true);
+    expect(heavySet.has("test/export-surface-golden.test.ts")).toBe(true);
+
+    const corpus = Array.from(new Set([
+      ...MEMORY_HEAVY_UNIT_FILES,
+      "test/export-surface-normalization.test.ts",
+      "test/export-surface-golden.test.ts",
+      ...Array.from({ length: 120 }, (_, i) => `test/filler-${String(i).padStart(3, "0")}.test.ts`),
+    ]));
+    const realisticWeights: WeightMap = new Map([
+      ["test/export-surface-normalization.test.ts", 160_000],
+      ["test/export-surface-golden.test.ts", 55_000],
+      ["test/large-pages/remote-get-page-privacy.test.ts", 45_000],
+    ]);
+    const shards = partition(corpus, realisticWeights, UNIT_SHARDS, {
+      spread: { files: heavySet, groupSize: UNIT_SHARDS_PER_JOB },
+    });
+    const runners = Math.ceil(UNIT_SHARDS / UNIT_SHARDS_PER_JOB);
+    for (let r = 0; r < runners; r++) {
+      const pairFiles = shards.slice(r * UNIT_SHARDS_PER_JOB, (r + 1) * UNIT_SHARDS_PER_JOB).flat();
+      const heavyInRunner = pairFiles.filter((f) => heavySet.has(f));
+      expect(heavyInRunner.length).toBeLessThanOrEqual(1);
+    }
   });
 });
 
