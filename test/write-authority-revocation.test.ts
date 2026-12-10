@@ -208,6 +208,38 @@ for (const kind of testBackends()) {
   }), 180_000);
 
   // -------------------------------------------------------------------------
+  // A3) unbind between admission and locked publication (Capy): a credential
+  //     whose binding becomes null reads as nobody, and page visibility alone
+  //     would admit nobody's write to an unrestricted page, so the stored
+  //     member check must refuse it exactly as it refuses a rebind. Fail-first:
+  //     the head exempted a null binding and the queued write published.
+  // -------------------------------------------------------------------------
+  test(`A3: a credential unbound between admission and locked publication must refuse the queued request (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-unbind-example';
+    const TARGET = 'notes/a3-open-target';
+    await addMember(engine, ALICE);
+    const auth = await memberAuth(ALICE);
+    await engine.putPage(TARGET, {
+      type: 'note', title: 'A3 open target', timeline: '',
+      compiled_truth: 'An unrestricted body any connection may edit. '.repeat(3),
+      frontmatter: {},
+    }, { sourceId: 'default' });
+    const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+    const content = `---\ntype: note\ntitle: A3 open target\n---\n\nAn unrestricted body any connection may edit, replaced by this queued write.`;
+    const { ctx, row, prepared } = await admitPending('put_page', TARGET, { content, expected_revision: revision }, auth);
+    // The unbind: the credential now names nobody. Page visibility alone would
+    // admit this write (the page is unrestricted), so the stored member check
+    // is the only refusal left; it must treat an unbind as a rebind to nobody.
+    await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: null });
+    expect(await ownRequestAccessible(ctx, row as never)).toBe(false);
+    const published = await publishMutation(engine, row, prepared);
+    const landed = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.page.compiled_truth;
+    const failedRow = (await getWriteRequestById(engine, row.id))!;
+    expect({ state: published.state, errorCode: failedRow.error_code, queuedContentLanded: landed.includes('replaced by this queued write') })
+      .toEqual({ state: 'failed', errorCode: 'permission_denied', queuedContentLanded: false });
+  }), 180_000);
+
+  // -------------------------------------------------------------------------
   // B) tail_changed recomputation: the stored request's own write authority
   //    (round-2 fix: was a frozen-snapshot disclosure, an offline guessing oracle)
   // -------------------------------------------------------------------------

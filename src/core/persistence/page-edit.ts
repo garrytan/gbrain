@@ -441,6 +441,13 @@ export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority)
   // (writerReadPolicyForReads) — the owner's privacy relaxation, lineage and owner_reads_restricted opt-in, the
   // credential's private-pages grant — recomputed ALS-free so a background publication judges by its writer's reads.
   const readPolicy = () => policyOnce ??= writerReadPolicyForReads(engine, authority);
+  // Capy: a name no live page row answers and a page the caller cannot read answer the SAME way — a remote
+  // writer can cite a guessed slug on its own page and watch whether the citation block vanishes from its edit
+  // view, so a visible dangling citation would leak that an inaccessible slug exists, exactly what direct reads
+  // hide. Only the member who speaks for itself (the stored owner, no on_behalf_of audience) keeps a dangling
+  // citation as its own reads treat it — visible, editable, master's result.
+  let ownerOnce: Promise<boolean> | undefined;
+  const ownerSpeaks = () => ownerOnce ??= storedOwnerSpeaksForItself(engine, authority);
   const missing = (error: unknown): boolean => {
     if (error instanceof OperationError && error.code === 'page_not_found') return true;
     throw error;
@@ -449,7 +456,7 @@ export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority)
     const [row] = await engine.executeRaw<{ trust_tier: string | null; readable: boolean | null }>(
       `SELECT trust_tier, ${rederiveHiddenSql('pages', 'p')} AS readable FROM pages p WHERE p.source_id=$1 AND p.slug=$2`,
       [authority.sourceId, slug]);
-    if (!row) return false; // a name no live page row answers as visible, exactly as the caller's own reads treat a dangling citation
+    if (!row) return !(await ownerSpeaks()); // missing and unreadable answer alike, except for the stored owner
     const [hidden] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT (${(await readPolicy())('pages')}) LIMIT 1`,
       [authority.sourceId, slug]);
     if (hidden) return true;
@@ -1578,6 +1585,17 @@ export async function assertSegmentedCitationsReadable(engine: BrainEngine, auth
  * MAX_CITED_SOURCES_CHECKED distinct sources refuses the edit whole, as the whole-body scan refuses it. */
 async function segmentedCitationSources(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>): Promise<Set<string>> {
   const ownerCapExempt = await storedOwnerSpeaksForItself(engine, authority); // master's path: the per-citation check still runs
+  // Capy: the classification refusal — a line whose source the scan cannot classify — must not reach the member
+  // who speaks for itself with no effective read floor (no admission floor, no live credential floor, no filter
+  // policy): ordinary long prose that merely names a year must not refuse that caller's edit. Sources the scan
+  // does classify are still collected and still refused per-citation below, so a page that caller's own reads
+  // refuse stays guarded; every other caller keeps the fail-closed refusal.
+  const classificationGuarded = !ownerCapExempt || (async () => {
+    const config = await loadTrustReadConfig(engine);
+    const live = await liveCredentialFloor(engine, authority.principal);
+    return strictestFloor(isTrustTier(authority.minTrust) ? authority.minTrust : undefined, live,
+      config.mode === 'filter' ? FILTER_POLICY_FLOOR : undefined) !== undefined;
+  })();
   const sources = new Set<string>();
   let decoder = new TextDecoder('utf-8');
   let carry = '';
@@ -1589,7 +1607,13 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
   type Cut = { source: string; scanned: number; depth: number };
   let cut: Cut | null = null;
   const delimiterAt = (text: string, from: number, depth: number): { at: number; depth: number } => {
-    for (let i = from; i < text.length; i++) {
+    // A delimiter dash that ended the previously scanned piece sits at from − 1: its following char lay past that
+    // piece, so the walk that stopped there could not test it. The walk resumes AT that dash with the depth it
+    // stopped at — a dash carries no bracket depth of its own, so nothing between the frontier and the dash is
+    // re-counted — and the char the next piece brought decides it. Without the resume, a separator at the
+    // 4096-char head boundary or on a segment row boundary was never matched and its cited page went unguarded.
+    const resume = from > 1 && (text[from - 1] === '—' || text[from - 1] === '–' || text[from - 1] === '-') && /\s/.test(text[from - 2]!) ? from - 1 : from;
+    for (let i = resume; i < text.length; i++) {
       const c = text[i]!;
       if (c === '[' || c === '(') depth++;
       else if (c === ']' || c === ')') { if (depth > 0) depth--; }
@@ -1597,7 +1621,7 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
     }
     return { at: -1, depth };
   };
-  const carryStep = () => {
+  const carryStep = async () => {
     if (cut !== null || carry.length <= CARRY_MAX_CHARS) return;
     const head = carry.slice(0, CARRY_MAX_CHARS);
     scan(head); // the head's finished lines, and the cut line too when its source ends inside the head
@@ -1622,12 +1646,12 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
       const tooLong = () => editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
         'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
       const pipe = atSeparator ? -1 : remainder.indexOf('|');
-      if (!atSeparator && pipe < 0) throw tooLong();
+      if (!atSeparator && pipe < 0 && await classificationGuarded) throw tooLong();
       const from = atSeparator ? 0 : pipe + 1;
       const seeded = remainder.slice(from, from + SOURCE_MAX_CHARS).replace(/^[|\-–—\s]+/, '');
       const walked = delimiterAt(seeded, 0, 0);
       if (walked.at >= 0) { const source = seeded.slice(0, walked.at).trim(); if (source) sources.add(source); }
-      else if (remainder.length - from > SOURCE_MAX_CHARS) throw tooLong();
+      else if (remainder.length - from > SOURCE_MAX_CHARS && await classificationGuarded) throw tooLong();
       else cut = { source: seeded, scanned: seeded.length, depth: walked.depth };
       return;
     }
@@ -1643,16 +1667,16 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
     if (walked.at >= 0) { const source = cut.source.slice(0, walked.at).trim(); if (source) sources.add(source); cut = null; return; }
     cut.scanned = cut.source.length;
     cut.depth = walked.depth;
-    if (remainder.length > room) {
+    if (remainder.length > room && await classificationGuarded) {
       throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
         'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
     }
   };
   /** The cut line's next piece; a piece ending without a newline extends it, the newline closes it. */
-  const extendCut = (piece: string, closed: boolean): void => {
+  const extendCut = async (piece: string, closed: boolean): Promise<void> => {
     const state = cut!;
     state.source += piece;
-    if (state.source.length > SOURCE_MAX_CHARS) {
+    if (state.source.length > SOURCE_MAX_CHARS && await classificationGuarded) {
       throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
         'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
     }
@@ -1676,14 +1700,14 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
     let text = carry + decoder.decode(bytes, { stream: true });
     if (cut !== null) {
       const nl = text.indexOf('\n');
-      extendCut(nl === -1 ? text : text.slice(0, nl), nl !== -1);
+      await extendCut(nl === -1 ? text : text.slice(0, nl), nl !== -1);
       if (nl === -1) { carry = ''; continue; }
       cut = null;
       text = text.slice(nl + 1);
     }
     const lines = text.split('\n');
     carry = lines.pop() ?? '';
-    carryStep();
+    await carryStep();
     scan(lines.join('\n'));
     if (sources.size > MAX_CITED_SOURCES_CHECKED && !ownerCapExempt) {
       throw editError('edit_citation_limit', `This page cites more than ${MAX_CITED_SOURCES_CHECKED} distinct pages, over the limit one edit of this connection can check.`,

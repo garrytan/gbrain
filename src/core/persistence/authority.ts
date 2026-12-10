@@ -131,18 +131,19 @@ async function storedBindingMember(engine: AuthorityEngine, principal: WriteAuth
 /**
  * A stored request must still name the member its credential's stored binding names now. Admission checked the caller
  * snapshot (`assertSnapshotMemberLive`); publication and receipt reads re-resolve the credential's binding and refuse a
- * request admitted under a member the credential was rebound away from (docs/designs/GIT_CANONICAL_MEMORY.md: live
- * authorization inside the publication transaction). The binding, not the live member identity, is the thing
+ * request admitted under a member the credential was rebound or unbound away from (docs/designs/GIT_CANONICAL_MEMORY.md:
+ * live authorization inside the publication transaction). The binding, not the live member identity, is the thing
  * compared: a disabled member keeps its binding, so its stored write is still refused by the page-visibility checks
- * with the refusals they have always given (page_not_found, readable_by_invalid), and a credential whose binding is
- * gone entirely reads as nobody there — its stored write is refused by those checks too, not with this one's code. A
- * request that claimed no member is refused once its credential binds (the same rule admission applies to the
- * snapshot), and only a credential whose binding now names a different member is refused with this one's code.
+ * with the refusals they have always given (page_not_found, readable_by_invalid). A credential whose binding is
+ * gone entirely reads as nobody there — and page visibility alone would admit that nobody's write to an
+ * unrestricted page, so this check refuses it here, exactly as admission refuses the same snapshot: an unbind is a
+ * rebind to nobody. A request that claimed no member (a null claim) matches only a null binding, and only a
+ * credential whose binding now names some member is refused once its credential binds.
  */
 async function assertStoredMemberLive(engine: AuthorityEngine, a: WriteAuthority): Promise<void> {
   if (a.admissionMember === undefined || (a.principal.kind !== 'legacy_token' && a.principal.kind !== 'oauth_client')) return;
   const binding = await storedBindingMember(engine, a.principal);
-  if (binding !== null && binding !== a.admissionMember) deny('The stored request names a member this credential is no longer bound to.');
+  if (binding !== a.admissionMember) deny('The stored request names a member this credential is no longer bound to.');
 }
 
 /**

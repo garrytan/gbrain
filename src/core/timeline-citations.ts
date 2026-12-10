@@ -23,14 +23,17 @@ export const isDatedTimelineLine = (line: string): boolean => TIMELINE_LINE_RE.t
  * A cut line's head: a prefix of a line the matching TIMELINE_LINE_RE admits, cut before or at its separator.
  * Two forms: a line-start prefix (anchored, as the full-line regex admits the finished line — every optional part
  * optional, so a cut before the year's first digit or inside a date hyphen still opens) and a dated bullet's tail
- * at a line's end (unanchored, dash required, pipe-free — text before the bullet, conservative as the cut scan has
- * always been; no leading `[ \t]*` run, which in an unanchored test is inert and, before a deeply indented
- * EN-shaped dash that never matches — a CN date — backtracked over every split of the indent, quadratic per
- * scan). Kept in sync with the full-line regexes by test/timeline-line-shape.test.ts: every prefix
- * 1..sourceStart of an admitted line matches.
+ * at a line's end (unanchored, pipe-free — text before the bullet, conservative as the cut scan has always been;
+ * a FULL four-digit year there, as the full-line regexes require at a line's tail — the tail's job is the dated
+ * bullet a finished line names, and a 1–4 digit token in long CJK or EN prose (「我做了3年」, `- **1`) would
+ * otherwise open a cut whose remainder has no pipe and refuse the edit whole as unclassifiable, a fail-closed
+ * false refusal ordinary prose must not trip; no leading `[ \t]*` run, which in an unanchored test is inert and,
+ * before a deeply indented EN-shaped dash that never matches — a CN date — backtracked over every split of the
+ * indent, quadratic per scan). Kept in sync with the full-line regexes by test/timeline-line-shape.test.ts: every
+ * prefix 1..sourceStart of an admitted line matches.
  */
-export const TIMELINE_LINE_CUT_RE = /^(?:\s*(?:-\s*)?\*{0,2}\d{0,4}(?:-\d{0,2}){0,2}\*{0,2}\s*[|\-–—]*\s*)$|-[ \t]*\*\*\d{1,4}(?:-\d{2}){0,2}[^|]*$/;
-export const TIMELINE_LINE_CUT_RE_CN = /^(?:\s*(?:-\s*)?(?:\*\*)?\d{0,4}(?:年\d{0,2})?(?:月\d{0,2})?日?(?:\*\*)?\s*[|\-–—]*\s*)$|\d{1,4}年(?:\d{1,2}月)?(?:\d{1,2}日?)?[^|]*$/;
+export const TIMELINE_LINE_CUT_RE = /^(?:\s*(?:-\s*)?\*{0,2}\d{0,4}(?:-\d{0,2}){0,2}\*{0,2}\s*[|\-–—]*\s*)$|-[ \t]*\*\*\d{4}(?:-\d{2}){0,2}[^|]*$/;
+export const TIMELINE_LINE_CUT_RE_CN = /^(?:\s*(?:-\s*)?(?:\*\*)?\d{0,4}(?:年\d{0,2})?(?:月\d{0,2})?日?(?:\*\*)?\s*[|\-–—]*\s*)$|\d{4}年(?:\d{1,2}月)?(?:\d{1,2}日?)?[^|]*$/;
 
 /**
  * A cut line's head whose header is COMPLETE: the source begins at the remainder's start, separators and spaces

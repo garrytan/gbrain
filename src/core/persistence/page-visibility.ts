@@ -4,6 +4,7 @@ import { remotePrivacyRelaxed, requestRemotePolicy, type FolderCoverage } from '
 import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { audienceMemberIds } from '../access/members.ts';
+import { ownerMemberId } from '../access/owner.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { folderAccessForAll, memberIdentityFor, resolveAudienceIdentities } from '../access/caller.ts';
@@ -288,21 +289,38 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
  * the member-access and privacy part (remoteReadPolicySql), the re-derivation hold (a marked page never surfaces),
  * and the caller's effective trust floor (its credential's floor, the admission floor and trust.read_policy's
  * filter floor, as resolveReadEligibility stricts them). A page the caller's get_page would refuse must read as
- * hidden wherever a digest or a citation is graded against it, or that grade is a guessing oracle. A page no live
- * row names is not hidden by this predicate (the caller's missing-page rule owns that answer). Call inside the
- * caller's access record.
+ * hidden wherever a digest or a citation is graded against it, or that grade is a guessing oracle. A slug no live
+ * row names reads the same as a refused page for every caller except the member who speaks for itself (Capy, PR
+ * 11321): the owner's grades keep treating a dangling citation as its reads do, and no other grade can probe
+ * whether an inaccessible slug exists. Call inside the caller's access record.
  */
-export async function remoteTargetHiddenForRead(engine: BrainEngine, remote: boolean | undefined, auth: { minTrust?: TrustTier } | undefined, sourceId: string, slug: string): Promise<boolean> {
+export async function remoteTargetHiddenForRead(engine: BrainEngine, remote: boolean | undefined, auth: { minTrust?: TrustTier } | undefined, sourceId: string, slug: string, ownerSpeaksForItself?: () => Promise<boolean>): Promise<boolean> {
   if (remote === false) return false;
   const policy = await remoteReadPolicySql(engine, 'pages');
   const [row] = await engine.executeRaw<{ trust_tier: string | null }>(
     `SELECT trust_tier FROM pages WHERE source_id=$1 AND slug=$2 AND (NOT (${policy}) OR NOT ${rederiveHiddenSql('pages', 'pages')}) LIMIT 1`, [sourceId, slug]);
   if (row) return true;
+  const [live] = await engine.executeRaw<{ trust_tier: string | null }>(`SELECT trust_tier FROM pages WHERE source_id=$1 AND slug=$2`, [sourceId, slug]);
+  // Capy (PR 11321): a slug no live page row answers now reads like an unreadable one — a graded digest or a
+  // citation filter that answers differently for the two would let a remote writer's own tail probe whether an
+  // inaccessible slug exists — except for the member who speaks for itself (below), whose grades keep treating a
+  // dangling citation exactly as its reads do.
+  if (!live) return !(ownerSpeaksForItself ? await ownerSpeaksForItself() : false);
   const floor = (await resolveReadEligibility({ engine, auth })).floor;
   if (floor === undefined) return false;
-  const [live] = await engine.executeRaw<{ trust_tier: string | null }>(`SELECT trust_tier FROM pages WHERE source_id=$1 AND slug=$2`, [sourceId, slug]);
-  if (!live) return false;
   return !admitsTrust(isTrustTier(live.trust_tier) ? live.trust_tier : 'unknown', floor);
+}
+
+/**
+ * Capy (PR 11321): the member who speaks for itself — the brain's owner on a direct call with no on_behalf_of
+ * audience — is the one caller whose grades keep master's answer for a dangling citation (its own reads never
+ * distinguish a missing page from an unreadable one on this caller's behalf); every other caller's grades treat
+ * the two identically so nothing can probe page existence.
+ */
+export async function ownerSpeaksForItselfOnRead(engine: BrainEngine, auth: { member?: { id?: string } } | undefined, audience?: readonly string[]): Promise<boolean> {
+  if (audience?.length) return false;
+  const owner = await ownerMemberId(engine);
+  return owner !== null && auth?.member?.id === owner;
 }
 
 /**

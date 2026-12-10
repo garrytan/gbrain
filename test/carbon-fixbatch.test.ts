@@ -485,6 +485,113 @@ for (const kind of testBackends()) {
       });
     }, 300_000);
 
+    test(`a writer's own citation cannot probe whether a slug exists (Capy) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // One target exists and is unreadable by the member; the other was never created. The member's own page
+        // cites each, and the same probe edit (and the same tail-digest read) must answer identically for both,
+        // or the citation block vanishing from the edit view names the unreadable slug as real. The stored
+        // owner keeps master's result: its dangling citation stays exactly as its reads treat it.
+        const member = await memberAuth('fix-member');
+        const owner = await memberAuth('fix-owner');
+        await engine.putPage('notes/probe-hidden', { type: 'note', title: 'Probe hidden', compiled_truth: 'PROBE hidden private.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default' });
+        for (const cited of ['notes/probe-hidden', 'notes/probe-missing'] as const) {
+          const slug = cited.endsWith('hidden') ? 'notes/probe-page-a' : 'notes/probe-page-b';
+          await engine.putPage(slug, { type: 'note', title: 'Probe page', timeline: '', compiled_truth: `My notes.\n- **2026-12-09** | ${cited} — probe-marker`, frontmatter: {} }, { sourceId: 'default' });
+          const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+          const probe = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'probe-marker', new_text: 'guessed' }], request_id: randomUUID() });
+          expect([probe.isError, probe.code, cited]).toEqual([true, 'edit_no_match', cited]);
+          const tailSlug = cited.endsWith('hidden') ? 'notes/probe-tail-a' : 'notes/probe-tail-b';
+          await engine.putPage(tailSlug, { type: 'note', title: 'Probe tail', timeline: '', compiled_truth: `Tail head.\n- **2026-12-09** | ${cited} — probe-tail`, frontmatter: {} }, { sourceId: 'default' });
+          expect([await tailSha(member, tailSlug), cited]).toEqual([undefined, cited]);
+        }
+        const ownerRevision = (await engine.readPageSnapshot('notes/probe-page-b', { sourceId: 'default' }))!.revision;
+        const ownerProbe = await call(owner, 'edit_page', { slug: 'notes/probe-page-b', expected_revision: ownerRevision, edits: [{ old_text: 'probe-marker', new_text: 'renamed' }], request_id: randomUUID() });
+        expect(ownerProbe.isError).toBe(false);
+        // The owner's tail digest of the dangling-cited tail stays graded: master's result, unchanged.
+        expect(String(await tailSha(owner, 'notes/probe-tail-b'))).toMatch(/^[0-9a-f]{64}$/);
+      });
+    }, 180_000);
+
+    test(`a delimiter at the head boundary and on a row boundary still names its source (Capy) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The ` — ` separator whose dash is the carry head's final character (its space past the boundary), and
+        // the one whose dash ends a segment row inside a longer line: the delimiter walk used to resume past the
+        // dash and never test it, so the cited page went unguarded and a writer who cannot read it could edit
+        // through the block.
+        const member = await memberAuth('fix-member');
+        await engine.putPage('people/cited-hidden', { type: 'person', title: 'Cited hidden', compiled_truth: 'CITED hidden private.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default' });
+        const href = '/people/cited-hidden.md';
+        // (a) the dash at line index 4095 — the carry head's final character, its space past the boundary — on a
+        // line that never terminates (the carry path only runs for the page's unfinished last line).
+        const headDash = `- **2025-06-18** | [${'L'.repeat(4048)}](${href}) — CUT_DASH_HEAD_CANARY ${'x'.repeat(2000)}`;
+        // (b) the dash at a segment row boundary: the dash lands on truth byte 1048575 (row 1's final byte) at
+        // line offset 8000, inside the source cap, its space opening row 2; the filler pads the truth so the
+        // citation line starts exactly there.
+        const rowDashLine = `- **2025-06-18** | [A](${href}) ${'z'.repeat(7952)} — CUT_DASH_ROW_CANARY`;
+        const fillerBytes = 1048575 - 8000 - 11 - 1;
+        const rowDash = `Intro line\n${'f'.repeat(fillerBytes)}\n${rowDashLine}`;
+        for (const [slug, line, canary] of [['notes/cut-dash-head', headDash, 'CUT_DASH_HEAD_CANARY'], ['notes/cut-dash-row', rowDash, 'CUT_DASH_ROW_CANARY']] as const) {
+          const truth = `Intro line\n${line}`;
+          const meta = { type: 'note', title: slug, frontmatter: {} };
+          const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
+            truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
+            declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+            chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+          await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+          const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+          const edit = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+          expect([edit.isError, edit.code, canary]).toEqual([true, 'edit_protected_span', canary]);
+        }
+      });
+    }, 300_000);
+
+    test(`ordinary long prose with a short year token does not open a cut (Capy) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // Pre-fix the unanchored tails admitted a 1-4 digit year, so a 4096+ line mentioning `3年` or `- **1`
+        // with no pipe past it opened a cut whose remainder held no pipe and refused the edit whole as
+        // unclassifiable — a fail-closed false refusal ordinary prose must not trip.
+        const member = await memberAuth('fix-member');
+        const slug = 'notes/prose-year-tokens';
+        const prose = '我做了3年产品，也带过 - **1 小团队，这段长文不包含任何竖线分隔符。';
+        const truth = `Intro line\n${prose.repeat(Math.ceil(4300 / prose.length))}`;
+        const meta = { type: 'note', title: slug, frontmatter: {} };
+        const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
+          truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
+          declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+          chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+        await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+        const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+        const edit = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        expect(edit.isError).toBe(false);
+      });
+    }, 300_000);
+
+    test(`the floorless owner's segmented edit keeps master's result on unclassifiable prose (Capy) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // A 4096+ CJK line mentioning `2024年` with no pipe past it opens the cut and used to throw the
+        // classification refusal at the owner too, although the per-citation check is the only guard the
+        // floorless owner needs. The owner's edit keeps master's result; a member's keeps the fail-closed
+        // refusal — nothing is loosened for callers a citation can be hidden from.
+        const owner = await memberAuth('fix-owner');
+        const member = await memberAuth('fix-member');
+        const slug = 'notes/owner-cjk-prose';
+        const prose = '这是一段很长的中文段落，提到2024年的计划，没有竖线分隔符。';
+        const truth = `Intro line\n${prose.repeat(Math.ceil(4300 / prose.length))}`;
+        const meta = { type: 'note', title: slug, frontmatter: {} };
+        const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
+          truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
+          declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+          chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+        await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+        const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+        const ownerEdit = await call(owner, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        expect(ownerEdit.isError).toBe(false);
+        const afterOwner = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+        const memberEdit = await call(member, 'edit_page', { slug, expected_revision: afterOwner, edits: [{ old_text: 'Intro line edited', new_text: 'Intro line edited twice' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        expect([memberEdit.isError, memberEdit.code]).toEqual([true, 'edit_protected_span']);
+      });
+    }, 300_000);
+
     test(`a post-dash indent classifies in one pass, not past the prepare budget (carbon r4) (${kind})`, async () => {
       await fixture(kind, async () => {
         // The reviewer's DoS head: a refusing head whose indent the engine used to split run by run — 19.3 s for
