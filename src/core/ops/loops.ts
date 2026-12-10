@@ -395,6 +395,24 @@ function renderText(groups: CounterpartyGroup[], none: NoCounterpartyLoops | nul
 
 const OPEN_LOOPS_ROW_CAP = 500;
 
+function parseAsOfTimestamp(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return null;
+  const dayMatch = /^\s*([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:[T\s]|$)/i.exec(raw);
+  if (dayMatch) {
+    const year = Number(dayMatch[1]);
+    const month = Number(dayMatch[2]);
+    const day = Number(dayMatch[3]);
+    const check = new Date(0);
+    check.setUTCFullYear(year, month - 1, day);
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+      return null;
+    }
+  }
+  return ms;
+}
+
 const open_loops: Operation = {
   name: 'open_loops',
   mutating: false,
@@ -429,8 +447,8 @@ const open_loops: Operation = {
   annotations: { readOnlyHint: true },
   handler: async (ctx, p) => {
     const trusted = ctx.remote === false;
-    const nowMs = p.as_of === undefined ? Date.now() : Date.parse(String(p.as_of));
-    if (!Number.isFinite(nowMs)) {
+    const nowMs = p.as_of === undefined ? Date.now() : parseAsOfTimestamp(p.as_of);
+    if (nowMs === null) {
       throw invalidParam(ctx, 'open_loops', 'as_of', `open_loops: as_of must be an ISO 8601 timestamp, got ${JSON.stringify(p.as_of)}`,
         { def: open_loops.params.as_of, example: '2026-04-03T09:00:00Z' });
     }

@@ -411,6 +411,7 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     }, await fileUploadBody(resolvedPath), {
       transient: caller.transient,
       wait_ms: typeof params.wait_ms === 'number' ? params.wait_ms : Math.min(currentCliWriteWait().waitMs, 30_000),
+      ...(typeof params.content_origin === 'string' ? { content_origin: params.content_origin } : {}),
     });
     const output = opts.format('put_page', result, params);
     if (output) await writeStdoutFinal(output);

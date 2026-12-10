@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 350918,
-    "stdoutSha256": "4c26335b8c7bb14ef90b8907212b8dcdfc3446cfb953742492498b18107d3843",
+    "stdoutBytes": 350910,
+    "stdoutSha256": "36754c047f09b0f2a2e5ed29ff0e82946e1afb1dcaf7daab963b135977388ddc",
     "toolNames": [
       "remember",
       "entity",
@@ -581,7 +581,7 @@
               "type": "boolean"
             },
             "context": {
-              "description": "Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5).",
+              "description": "Requires grep (rejected without it): paragraphs of context either side (default 1, max 5).",
               "type": "number"
             },
             "context_lines": {

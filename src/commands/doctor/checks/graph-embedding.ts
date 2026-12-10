@@ -10,6 +10,7 @@ import { DEFAULT_MAX_COST_USD, findUnpricedBrainstormChatModel } from '../../../
 import { pricingSetCommand } from '../../../core/budget/no-pricing.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
+import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { checkError } from '../check-fix.ts';
 import { CONNECTOR_KINDS_SQL, isConnectorSourceKind } from '../../../core/persistence/connector-identity.ts';
 import { isCrossSourceLinksEnabled } from '../../../core/link-extraction.ts';
@@ -190,8 +191,13 @@ export async function checkBrainstormHealth(engine: BrainEngine, opts: { sourceI
         message: `search.track_retrieval is explicitly off — LSD's stale-page signal never accumulates. Fix: \`gbrain config set search.track_retrieval true\` (or accept and use brainstorm only).`,
       };
     }
-  } catch {
-    // Config read miss is benign; default-on applies.
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return {
+      name: 'brainstorm_health',
+      status: 'warn',
+      message: `Could not read search.track_retrieval (${msg}); brainstorm/lsd tracking state could not be verified.`,
+    };
   }
 
   // (3) Chat model pricing: the models runBrainstorm's cost gate checks.
@@ -243,13 +249,21 @@ export async function checkBrainstormHealth(engine: BrainEngine, opts: { sourceI
       status: 'ok',
       message: `Migration v79 applied; tracking enabled; calibration profile with ${tags.length} bias tag(s) loaded.`,
     };
-  } catch {
-    // Pre-v0.36.1 brain (no calibration_profiles table). Brainstorm/lsd still
-    // work without anti-bias context — orchestrator stderr-warns at run time.
+  } catch (e) {
+    if (isMissingSchemaObject(e, 'table', ['calibration_profiles'])) {
+      // Pre-v0.36.1 brain (no calibration_profiles table). Brainstorm/lsd still
+      // work without anti-bias context — orchestrator stderr-warns at run time.
+      return {
+        name: 'brainstorm_health',
+        status: 'ok',
+        message: `Migration v79 applied; tracking enabled. calibration_profiles table missing (pre-v0.36.1 brain) — judge runs unbiased.`,
+      };
+    }
+    const msg = e instanceof Error ? e.message : String(e);
     return {
       name: 'brainstorm_health',
-      status: 'ok',
-      message: `Migration v79 applied; tracking enabled. calibration_profiles table missing (pre-v0.36.1 brain) — judge runs unbiased.`,
+      status: 'warn',
+      message: `Could not read calibration_profiles (${msg}); brainstorm/lsd calibration state could not be verified.`,
     };
   }
 }

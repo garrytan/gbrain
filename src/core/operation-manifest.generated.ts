@@ -405,7 +405,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "context": {
         "type": "number",
         "appliesWith": "grep",
-        "description": "Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5).",
+        "description": "Requires grep (rejected without it): paragraphs of context either side (default 1, max 5).",
         "fullSurfaceOnly": true
       },
       "include_deleted": {
