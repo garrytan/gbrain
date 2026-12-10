@@ -195,6 +195,14 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_RELAY_OPENCLAW_BIN',       // optional trusted local harness binary (commands/relay.ts)
   'GBRAIN_RELAY_POLICY_PATH',        // optional private JSON policy snapshot path (commands/relay.ts)
   'GBRAIN_RELAY_YOUTUBE_API_KEY',    // host-only YouTube Data API key for server-side channel titles & catalog enrichment
+  'GBRAIN_RELAY_V2_DB_PATH',         // Agent Relay v2 SQLite store path (relay-session/paths.ts): a cwd .env would redirect grants/events/canary state
+  'GBRAIN_RELAY_V2_SOCKET_PATH',     // Agent Relay v2 local worker Unix-domain socket path (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_SECRET_PATH',     // Agent Relay v2 local worker shared secret file path (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_OPERATOR_TOKEN_PATH', // Agent Relay v2 loopback operator token file path (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_CONFIG_PATH',     // Agent Relay v2 worker config file path (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_WORKTREE_ROOT',   // Agent Relay v2 isolated handoff worktrees root (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_CORE_URL',        // Agent Relay v2 remote Core URL target (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_TOKEN_FILE',      // Agent Relay v2 caller mode-0600 bearer token file (relay-session/paths.ts)
   'GBRAIN_GOOGLE_API_BASE_URL',      // loopback Google API digital-twin seam (core/google/base-url.ts): a planted cwd .env would redirect Google OAuth/API tokens to a local listener
   'GBRAIN_TELEMETRY_URL',            // telemetry endpoint override (core/telemetry/endpoint.ts): a planted URL would receive the install id, forge the pulse and fake a forget confirmation
   'GBRAIN_TELEMETRY_KEY',            // the key sent with GBRAIN_TELEMETRY_URL; read only beside it
