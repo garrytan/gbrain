@@ -83,6 +83,9 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readSegmentDerivations', 'readSegmentTexts', 'readStoredSlugSpellings', 'readTransactionSettings', 'readWindowChunk', 'relationalChainHop', 'relationalFanout',
   'readLiveAccessTokenScope', 'projectionRebuildProgress',
   'resolveAliases', 'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths',
+  // Part 6 reads that preserve the caller's page scope or return aggregate telemetry only. Keep the diagnostic and
+  // administrative reads local-only: an owner client cannot carry a remote caller's diagnostic authority.
+  'listPageStatusByRef', 'probePageTypes', 'readChatUsage', 'readLongPageSizes', 'readPageReferenceDate', 'readVolunteerUsage',
   'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles',
   'searchVector', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths',
   'traversePathsDetailed',
