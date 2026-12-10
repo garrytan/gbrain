@@ -18,6 +18,7 @@ import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts'
 import { parseMarkdown, frontmatterBodyOffset, findTimelineSplitIndex, validatorFrontmatterFence } from '../core/markdown.ts';
 import { atomicWriteFileSync } from '../core/atomic-write.ts';
 import { withPageLock } from '../core/page-lock.ts';
+import { callerCwd, resolveCallerPath } from '../core/caller-path.ts';
 
 export interface BacklinkGap {
   /** The page that mentions the entity */
@@ -452,9 +453,10 @@ export function parseBacklinksArgs(args: string[]): ParsedBacklinksArgs {
     break;
   }
 
+  const explicitDir = flagDir ?? positionalDir;
   return {
     subcommand,
-    brainDir: flagDir ?? positionalDir ?? '.',
+    brainDir: explicitDir !== undefined ? resolveCallerPath(explicitDir, process.env, process.cwd()) : callerCwd(process.env, '.', process.cwd()),
     dryRun,
   };
 }

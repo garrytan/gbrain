@@ -696,7 +696,7 @@ export async function tryRunConfigThinClient(args: string[]): Promise<boolean> {
     return true;
   }
   if (action === 'get' && rest.length === 0) {
-    const { loadConfigFileOnly } = await import('../core/config.ts');
+    const { configPath, loadConfigFileOnly } = await import('../core/config.ts');
     const branch = loadConfigFileOnly()?.self_upgrade as Record<string, unknown> | undefined;
     const val = branch?.[key.slice(SELF_UPGRADE_KEY_PREFIX.length)];
     if (val === undefined || val === null) {
@@ -704,7 +704,7 @@ export async function tryRunConfigThinClient(args: string[]): Promise<boolean> {
       process.exit(1);
     }
     console.log(typeof val === 'string' ? val : JSON.stringify(val));
-    console.error('[config] source: file plane (~/.gbrain/config.json)');
+    console.error(`[config] source: file plane (${configPath()})`);
     return true;
   }
   return false;

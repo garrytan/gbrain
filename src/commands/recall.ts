@@ -40,7 +40,7 @@ import { effectiveConfidence } from '../core/facts/decay.ts';
 import { resolveEntitySlug } from '../core/entities/resolve.ts';
 import { loadConfig, isThinClient } from '../core/config.ts';
 import { RemoteMcpError } from '../core/remote-mcp-error.ts';
-import { readRecallCursor, writeCursor, writePagedCursor, type RecallCursor } from '../core/recall-cursor-state.ts';
+import { activeRemoteConnectionKey, readRecallCursor, writeCursor, writePagedCursor, type RecallCursor } from '../core/recall-cursor-state.ts';
 import { resolveSourceId, resolveSourceIdEngineFree, SourceTargetError } from '../core/source-resolver.ts';
 import { usageError } from '../cli/cli-error.ts';
 import { parseSinceParam, SINCE_GRAMMAR } from '../core/facts/since-parse.ts';
@@ -1140,11 +1140,18 @@ async function runWatchLoop(
   }
 
   try {
+    let activeConnKey = activeRemoteConnectionKey();
     let priorTickStart: RecallCursor = readRecallCursor(sourceId, 'watch') ?? wallClockCursor(defaultCursorStart());
 
     const effectiveFlags: ParsedFlags = { ...flags, sinceLastRun: true };
 
     while (!sigintReceived) {
+      const nextConnKey = activeRemoteConnectionKey();
+      if (nextConnKey !== activeConnKey) {
+        activeConnKey = nextConnKey;
+        priorTickStart = readRecallCursor(sourceId, 'watch') ?? wallClockCursor(defaultCursorStart());
+        process.stderr.write('[recall watch] active remote connection changed; resetting watch cursor to current connection\n');
+      }
       if (isTty) {
         process.stdout.write('\x1b[2J\x1b[H');
         process.stdout.write(
