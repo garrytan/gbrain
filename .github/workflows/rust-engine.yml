@@ -82,6 +82,15 @@ on:
       - 'scripts/ci-bun-install.ts'
       - 'scripts/ci-bounded-run.ts'
       - 'bunfig.toml'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'rustfmt.toml'
+      - '.rustfmt.toml'
+      - 'clippy.toml'
+      - '.clippy.toml'
+      - 'rust-toolchain'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
       - 'scripts/ci-rust-*'
       - 'scripts/ci-full-suite-tree.sh'
       - 'scripts/ci-manifest.ts'
@@ -131,6 +140,15 @@ on:
       - 'scripts/ci-bun-install.ts'
       - 'scripts/ci-bounded-run.ts'
       - 'bunfig.toml'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'rustfmt.toml'
+      - '.rustfmt.toml'
+      - 'clippy.toml'
+      - '.clippy.toml'
+      - 'rust-toolchain'
+      - 'rust-toolchain.toml'
+      - '.cargo/**'
       - 'scripts/ci-rust-*'
       - 'scripts/ci-full-suite-tree.sh'
       - 'scripts/ci-manifest.ts'
@@ -218,7 +236,9 @@ jobs:
           checks_paths+='|internal/docs/designs/RUST_ENGINE_INTERFACES\.md$|test/fixtures/shadow-seed-without-format-record/'
           checks_paths+='|docs/designs/RUST_STORE_CRATE_BOUNDARIES\.md$|test/rust-engine-store-boundaries\.test\.ts$'
           checks_paths+='|test/scripts/rust-ci-evidence\.test\.ts$|scripts/ci-rust-|scripts/ci-(manifest|executed-counts|bun-install)\.ts$'
-          checks_paths+='|scripts/ci-full-suite-tree\.sh$|scripts/ci-bounded-run\.ts$|bunfig\.toml$)'
+          checks_paths+='|scripts/ci-full-suite-tree\.sh$|scripts/ci-bounded-run\.ts$|bunfig\.toml$'
+          # Rust tool configuration at the repository root: cargo, rustfmt, clippy and rustup also read it from rust/.
+          checks_paths+='|\.?(rustfmt|clippy)\.toml$|rust-toolchain(\.toml)?$|\.cargo/)'
           if [ "$EVENT" = pull_request ]; then
             pr_state() { gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.base.sha) \(.base.ref)"'; }
             before=$(pr_state) || before=unread
@@ -234,7 +254,11 @@ jobs:
               # request's head and base stayed this run's head and base; anything else runs it.
               if [ "$before" = "$HEAD_SHA $BASE_SHA $BASE_REF" ] && [ "$(pr_state)" = "$before" ] \
                 && [ "$(grep -c '^F ' <<< "$records")" = "$CHANGED_FILES" ]; then
-                grep -Eq "$checks_paths" <<< "$(cut -c3- <<< "$records")" || checks=false
+                # Only grep's no-match status (1) skips checks; an error (2) keeps it.
+                names=$(cut -c3- <<< "$records")
+                matched=0
+                grep -Eq "$checks_paths" <<< "$names" || matched=$?
+                if [ "$matched" -eq 1 ]; then checks=false; fi
               fi
             fi
           fi
