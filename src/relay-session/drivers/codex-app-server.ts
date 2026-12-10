@@ -6,7 +6,7 @@
  * Security & correctness invariants:
  * - Opt-in only via `enabled: true` (`--enable-codex-app-server`).
  * - Transport strictly `stdio://` or verified mode-0600 local `unix://` (<=96B);
- *   refuses `ws://`, `wss://`, and removed `codex mcp-server`.
+ *   refuses WebSocket transports and removed `codex mcp-server`.
  * - Verifies `codex app-server generate-json-schema` SHA-256 hash against pinned
  *   hash(es) at probe & startup (`relay_driver_version_incompatible` on mismatch).
  * - Advertises `supports_proven_mid_turn_steer: true` via `turn/steer(expectedTurnId)`:
@@ -774,11 +774,16 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       this.activeTurnWaiter = { turnId: opts.turnId ?? 'pending', resolve: resolveWait, reject: rejectWait, timer };
     });
     waitPromise.catch((err) => {
-      if (!this.fencedKilled && !this.closed) {
+      if (!this.fencedKilled && !this.closed && this.isAlive) {
         const msg = err instanceof Error ? err.message : String(err);
-        this.emitSafe('error', { code: 'turn_failed', message: msg.slice(0, 512) }, this.activeTurnId);
-        this.activeTurnId = null;
-        this.emitSafe('session.state', { status: 'idle', error_code: 'turn_failed' }, null);
+        const turnId = this.activeTurnId;
+        this.emitSafe('error', { code: 'turn_timeout', message: msg.slice(0, 512) }, turnId);
+        // Retain activeTurnId so Core does not treat a still-running native turn as idle
+        // and interruptTurn()/turn/completed keep working until Codex confirms completion.
+        if (turnId) {
+          void this.interruptTurn(5_000).catch(() => { // silent-read-ok: best-effort interrupt on turn timeout
+          });
+        }
       }
     });
     try {
@@ -804,16 +809,25 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     });
     waitPromise.catch(() => { // silent-read-ok: rejection surfaced via await waitPromise or startTurnRpc catch
     });
+    let turnStarted = false;
     try {
       const startedTurnId = await this.startTurnRpc(text, Math.min(turnTimeout, 30_000));
+      turnStarted = true;
       if (this.activeTurnWaiter) this.activeTurnWaiter.turnId = startedTurnId;
       return await waitPromise;
     } catch (err) {
       if (this.activeTurnWaiter) { clearTimeout(this.activeTurnWaiter.timer); this.activeTurnWaiter = null; }
-      this.activeTurnId = null;
-      if (!this.fencedKilled && !this.closed) {
+      if (!turnStarted) {
+        this.activeTurnId = null;
+        if (!this.fencedKilled && !this.closed) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.emitSafe('error', { code: 'turn_start_failed', message: msg.slice(0, 512) }, null);
+        }
+      } else if (!this.fencedKilled && !this.closed && this.isAlive && this.activeTurnId) {
         const msg = err instanceof Error ? err.message : String(err);
-        this.emitSafe('error', { code: 'turn_start_failed', message: msg.slice(0, 512) }, null);
+        this.emitSafe('error', { code: 'turn_timeout', message: msg.slice(0, 512) }, this.activeTurnId);
+        void this.interruptTurn(5_000).catch(() => { // silent-read-ok: best-effort interrupt on turn timeout
+        });
       }
       throw err;
     }

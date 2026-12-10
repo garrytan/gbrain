@@ -2721,5 +2721,29 @@ describe('Relay v2 PR 4 — DriverRegistry, End-to-End Worker Daemon, Polish & S
     });
     expect(qSteerOut.ok, JSON.stringify(qSteerOut.error)).toBe(true);
     expect((qSteerOut.data as { held_until_idle?: boolean }).held_until_idle).toBe(true);
+
+    // 8. Capy review regression: Codex initial-turn timeout retains activeTurnId, interrupts cleanly, and emits idle only on turn/completed (never prematurely)
+    const toEvents: RelayV2DriverEmittedEvent[] = [];
+    const toSes = await startCodexAppServerSession({
+      sessionId: 'ses_cx_to',
+      cwd: ws,
+      enabled: true,
+      pinnedSchemaHashes: [schema.schemaHash!],
+      env,
+      onEvent: (e) => toEvents.push(e),
+    });
+    cleanups.push(async () => { await toSes.stopGraceful(500); });
+    await toSes.startInitialPrompt('HOLD_OPEN', { timeoutMs: 80 });
+    expect(toSes.isRunningTurn).toBe(true);
+    await waitFor(() => toEvents.some((e) => e.kind === 'error' && e.payload.code === 'turn_timeout'));
+    await waitFor(() => toEvents.some((e) => e.kind === 'message.complete'));
+    await waitFor(() => toEvents.some((e) => e.kind === 'session.state' && e.payload.status === 'idle'));
+    const errIdx = toEvents.findIndex((e) => e.kind === 'error' && e.payload.code === 'turn_timeout');
+    const completeIdx = toEvents.findIndex((e) => e.kind === 'message.complete');
+    const idleIdx = toEvents.findIndex((e) => e.kind === 'session.state' && e.payload.status === 'idle');
+    expect(errIdx).toBeGreaterThan(-1);
+    expect(completeIdx).toBeGreaterThan(errIdx);
+    expect(idleIdx).toBeGreaterThan(completeIdx);
+    expect(toSes.isRunningTurn).toBe(false);
   });
 });
