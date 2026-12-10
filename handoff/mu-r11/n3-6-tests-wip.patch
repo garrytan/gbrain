@@ -1,0 +1,96 @@
+diff --git a/test/extract-timeline-member-privacy.test.ts b/test/extract-timeline-member-privacy.test.ts
+index fe08714942..c171c9861b 100644
+--- a/test/extract-timeline-member-privacy.test.ts
++++ b/test/extract-timeline-member-privacy.test.ts
+@@ -12,7 +12,9 @@ import { operations } from '../src/core/operations.ts';
+ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+ import { openRustBrain, closeRustBrain } from './engine-parity/rust-arm.ts';
+ import { memberKey, rawCall } from './engine-parity/member-hidden-fixture.ts';
+-import { FIXTURE_OWNER } from './engine-parity/bound-key.ts';
++import { FIXTURE_OWNER, bindKey } from './engine-parity/bound-key.ts';
++import { callTool } from './helpers/live-mcp-servers.ts';
++import { hashToken } from '../src/core/utils.ts';
+ import { startServeHttp } from './helpers/live-mcp-servers.ts';
+ import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
+ import { assembleBrief } from '../src/core/context/proactive-brief.ts';
+@@ -606,6 +608,9 @@ for (const arm of arms) test(`${arm}: around_chunk and keyword search stay clean
+  */
+ const D8_PARENT = 'notes/d8-tail-parent';
+ const D8_SECRET = 'zqd8hiddentailsecret';
++const D8_OWNER_KEY = 'tok-d8-owner';
++/** A tail digest under either key, in plain JSON, `key: value` or a JSON string nested in JSON (escaped quotes). */
++const D8_DIGEST = /(current|expected)_tail_sha256\W{0,8}[0-9a-f]{64}/;
+ for (const arm of arms) test(`${arm}: a hidden-citation tail withholds its digest and refuses appends`, async () => {
+   if (servedArmStop(arm)) return;
+   const { engine, close } = await open(arm);
+@@ -623,10 +628,34 @@ for (const arm of arms) test(`${arm}: a hidden-citation tail withholds its diges
+     expect(none.text).not.toContain('tail_sha256');
+     const guess = await rawCall(live.base, 'append_page', { slug: D8_PARENT, text: 'Appended.', expected_tail_sha256: '0'.repeat(64), request_id: randomUUID() });
+     expect(guess.ok).toBe(false);
+-    expect(guess.text).not.toMatch(/current_tail_sha256"?:?\s*"?[0-9a-f]{64}/);
++    expect(guess.code).toBe('tail_changed');
++    expect(JSON.parse(String(guess.body.detail)).current_tail_sha256).toBeNull();
++    expect(guess.text).not.toMatch(D8_DIGEST);
+     const appended = await engine.getPage(D8_PARENT);
+     expect(appended?.compiled_truth).not.toContain('Appended.');
+     expect(appended?.compiled_truth).toContain(D8_SECRET);
++    // Positive control: the owner reads the cited page, so its tail is not guarded for the owner. Its get_page gives the
++    // digest, its stale guess is refused with that digest (the scan above matches it), and an append against it lands.
++    await engine.insertAccessToken({ name: D8_OWNER_KEY, token_hash: hashToken(D8_OWNER_KEY), scopes: ['read', 'write'], permissions: {},
++      source_grant: 'default', source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
++    await bindKey(engine, { token: D8_OWNER_KEY }, 'owner');
++    const owner = async (tool: string, args: Record<string, unknown>) => {
++      const result = await callTool(live!.base, D8_OWNER_KEY, tool, { ...args, _meta: { hot_memory: 'off' } });
++      const text = result.content[0]?.text ?? '';
++      return { ok: result.isError !== true, text, body: JSON.parse(text) };
++    };
++    const ownerNone = await owner('get_page', { slug: D8_PARENT, body: 'none' });
++    expect(ownerNone.ok).toBe(true);
++    const tail = String(ownerNone.body.size?.tail_sha256);
++    expect(tail).toMatch(/^[0-9a-f]{64}$/);
++    const ownerGuess = await owner('append_page', { slug: D8_PARENT, text: 'Owner guess.', expected_tail_sha256: '0'.repeat(64), request_id: randomUUID() });
++    expect(ownerGuess.ok).toBe(false);
++    expect(JSON.parse(String(ownerGuess.body.detail)).current_tail_sha256).toBe(tail);
++    expect(ownerGuess.text).toMatch(D8_DIGEST);
++    const ownerAppend = await owner('append_page', { slug: D8_PARENT, text: 'Owner appended.', expected_tail_sha256: tail, request_id: randomUUID() });
++    expect(ownerAppend.text).not.toContain('tail_changed');
++    expect(ownerAppend.ok).toBe(true);
++    expect((await engine.getPage(D8_PARENT))?.compiled_truth).toEndWith(`${D8_SECRET}\nOwner appended.`);
+   } finally { await live?.close(); await close(); }
+ }, 180_000);
+ 
+diff --git a/test/large-pages/append-concurrency.test.ts b/test/large-pages/append-concurrency.test.ts
+index f0909b38d2..52947b5f4b 100644
+--- a/test/large-pages/append-concurrency.test.ts
++++ b/test/large-pages/append-concurrency.test.ts
+@@ -33,6 +33,7 @@ const CAPPED = 'notes/append-capped';
+ const TIMED = 'notes/append-timed';
+ const TIMED_TWIN = 'notes/append-timed-twin';
+ const FILED_TIMED = 'notes/append-filed-timed';
++const CITED = 'meetings/append-cited-private';
+ const fm = (title: string) => `---\ntitle: ${title}\ntype: note\n---\n\n`;
+ 
+ for (const kind of testBackends()) {
+@@ -118,6 +119,22 @@ for (const kind of testBackends()) {
+           (SELECT text_projection_revision = knowledge_revision FROM pages WHERE id=$1) AS sealed`, [page.id]);
+       expect(state).toEqual({ unembedded: 0, sealed: true });
+     }, 600_000);
++    test('a segmented tail that cites a page the remote caller cannot read stays guarded on append (N3-6 b)', async () => {
++      expect(await brain.call('put_page', { slug: CITED, content: '---\ntitle: Cited\ntype: note\nvisibility: private\n---\n\nPrivate source.\n', request_id: randomUUID() })).toMatchObject({ isError: false });
++      expect(await append(LOG, `- **2025-06-18** | ${CITED} — zqsegmentedhiddentail`)).toMatchObject({ isError: false });
++      expect((await brain.body(LOG)).storage).toBe('segmented');
++      const tail = (await none(LOG)).size.tail_sha256;
++      expect(tail).toMatch(/^[0-9a-f]{64}$/);
++      expect((await none(LOG, true)).size.tail_sha256).toBeUndefined();
++      const guess = await append(LOG, 'remote guess', { expected_tail_sha256: '0'.repeat(64) }, true);
++      expect(guess.body.error).toBe('tail_changed');
++      expect(JSON.parse(guess.body.detail).current_tail_sha256).toBeNull();
++      expect(JSON.stringify(guess.body)).not.toContain(tail);
++      const replay = await append(LOG, 'remote replay of the digest', { expected_tail_sha256: tail }, true);
++      expect(replay.body.error).toBe('tail_changed');
++      expect((await brain.body(LOG)).truth.includes('remote replay of the digest')).toBe(false);
++      expect(await append(LOG, 'local append on the same tail', { expected_tail_sha256: tail })).toMatchObject({ isError: false });
++    }, 600_000);
+   });
+ 
+   describe(`append_page gate, ceiling and params (${kind})`, () => {
