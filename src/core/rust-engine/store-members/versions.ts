@@ -6,6 +6,7 @@ import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-s
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
 import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { throwIfRequestAborted } from '../../request-signal.ts';
 
 /**
  * A segmented page is refused (the store answers `invalid_state` before it writes): PGLite versions it as a reference
@@ -53,6 +54,7 @@ export const listPurgeVersionBodies: StoreMember<[query: PurgeVersionBodyQuery],
 export const pruneHoldingPageVersions: StoreMember<[pageId: number], number> = async (brain, pageId) => {
   const member = 'pruneHoldingPageVersions';
   requireInteger(member, 'page id', pageId);
+  throwIfRequestAborted(); // a cancelled request deletes no version, as the SQL arms' executor refuses each statement
   return storeCall({ member }, () => brain.pruneHoldingPageVersions(pageId));
 };
 

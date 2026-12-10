@@ -6,6 +6,8 @@
 import { expect, test } from 'bun:test';
 import * as adapters from '../src/core/rust-engine/store-members/part7-facts.ts';
 import * as repairAdapters from '../src/core/rust-engine/store-members/repair-applies.ts';
+import * as versionAdapters from '../src/core/rust-engine/store-members/versions.ts';
+import * as takeAdapters from '../src/core/rust-engine/store-members/takes-reads.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 
 type Adapter = (brain: Record<string, (...args: unknown[]) => Promise<unknown>>, ...args: unknown[]) => Promise<unknown>;
@@ -153,3 +155,41 @@ for (const [name, args] of REPAIR_INVOCATIONS) {
     expect(calls.map(call => call[0])).toEqual([name]);
   });
 }
+
+// The two other writes this PR routes to the store (GST-2497 version cap, 7.5 take supersession pointer) refuse a
+// cancelled request before the native call too.
+const OTHER_WRITE_INVOCATIONS: Array<[string, Adapter, unknown[]]> = [
+  ['pruneHoldingPageVersions', versionAdapters.pruneHoldingPageVersions as unknown as Adapter, [7]],
+  ['setTakeSupersededBy', takeAdapters.setTakeSupersededBy as unknown as Adapter, [7, 2, 1]],
+];
+for (const [name, adapter, args] of OTHER_WRITE_INVOCATIONS) {
+  test(`${name} pre-abort dispatches no native store call`, async () => {
+    const calls: unknown[][] = [];
+    const brain = new Proxy({}, { get: (_target, member) => (...nativeArgs: unknown[]) => {
+      calls.push([member, nativeArgs]);
+      return Promise.resolve(0);
+    } }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const result = await withRequestSignal(aborted(), async () => adapter(brain, ...args)).then(() => null, error => error);
+    expect((result as Error | null)?.name).toBe('AbortError');
+    expect(calls).toEqual([]);
+    await adapter(brain, ...args);
+    expect(calls.map(call => call[0])).toEqual([name]);
+  });
+}
+
+// The native binding takes row_num and superseded_by as i32, and napi truncates a wider number (4294967297 -> 1).
+// Postgres INTEGER refuses it, so the adapter refuses it before the store sees it.
+test('setTakeSupersededBy refuses a row number or pointer outside signed 32 bits', async () => {
+  const calls: unknown[][] = [];
+  const brain = { setTakeSupersededBy: (...nativeArgs: unknown[]) => { calls.push(nativeArgs); return Promise.resolve(); } } as
+    unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const set = takeAdapters.setTakeSupersededBy as unknown as Adapter;
+  for (const args of [[7, 4294967297, 1], [7, 2, 4294967297], [7, 2147483648, null], [7, 2, -2147483649]]) {
+    const result = await set(brain, ...args).then(() => null, error => error);
+    expect(result).toBeInstanceOf(Error);
+  }
+  expect(calls).toEqual([]);
+  await set(brain, 7, 2147483647, -2147483648);
+  await set(brain, 4294967297, 2, null);
+  expect(calls).toEqual([[7, 2147483647, -2147483648], [4294967297, 2, null]]);
+});
