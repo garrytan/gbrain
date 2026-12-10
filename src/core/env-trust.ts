@@ -195,6 +195,14 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_RELAY_OPENCLAW_BIN',       // optional trusted local harness binary (commands/relay.ts)
   'GBRAIN_RELAY_POLICY_PATH',        // optional private JSON policy snapshot path (commands/relay.ts)
   'GBRAIN_RELAY_YOUTUBE_API_KEY',    // host-only YouTube Data API key for server-side channel titles & catalog enrichment
+  'GBRAIN_RELAY_V2_DB_PATH',         // Agent Relay v2 SQLite store path (relay-session/paths.ts): a cwd .env would redirect grants/events/canary state
+  'GBRAIN_RELAY_V2_SOCKET_PATH',     // Agent Relay v2 local worker Unix-domain socket path (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_SECRET_PATH',     // Agent Relay v2 local worker shared secret file path (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_OPERATOR_TOKEN_PATH', // Agent Relay v2 loopback operator token file path (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_CONFIG_PATH',     // Agent Relay v2 worker config file path (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_WORKTREE_ROOT',   // Agent Relay v2 isolated handoff worktrees root (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_CORE_URL',        // Agent Relay v2 remote Core URL target (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_TOKEN_FILE',      // Agent Relay v2 caller mode-0600 bearer token file (relay-session/paths.ts)
   'GBRAIN_GOOGLE_API_BASE_URL',      // loopback Google API digital-twin seam (core/google/base-url.ts): a planted cwd .env would redirect Google OAuth/API tokens to a local listener
   'GBRAIN_TELEMETRY_URL',            // telemetry endpoint override (core/telemetry/endpoint.ts): a planted URL would receive the install id, forge the pulse and fake a forget confirmation
   'GBRAIN_TELEMETRY_KEY',            // the key sent with GBRAIN_TELEMETRY_URL; read only beside it
@@ -204,6 +212,8 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_OPENCLAW_GATEWAY_URL',     // GST-2768: the Gateway the archive's openclaw child calls with GBRAIN_OPENCLAW_GATEWAY_TOKEN; a planted URL would receive the token and serve forged history
   'GBRAIN_OPENCLAW_GATEWAY_TOKEN',   // GST-2768: the credential that child presents; a planted one pairs with a planted Gateway to archive forged history
   'GBRAIN_HOOK_CWD',                 // #8424: the session directory the hook launcher records; a planted value moves the yield checks and the turn-rule project match
+  'GBRAIN_CALLER_CWD',               // GST-6067: caller working directory exported by thin-client launchers before cd <root>; a planted cwd .env must never redirect relative CLI file reads/writes
+  'GBRAIN_LAUNCHER_ROOT',            // GST-6067: physical root paired with GBRAIN_CALLER_CWD by thin-client launchers; quarantined alongside GBRAIN_CALLER_CWD
   'GBRAIN_HOOK_ANCESTRY',            // GST-3216: the process ancestry Codex's session-end hook records before it detaches; a planted file decides who spoke
   // --- re-run marker ------------------------------------------------------
   'GBRAIN_CWD_ENV_QUARANTINED',      // cli-preflight.ts's sanitized re-run marker; only honoured when the startup cwd IS the .env-free dir it names, so a planted one is inert — listed so it is also dropped and named in the warning

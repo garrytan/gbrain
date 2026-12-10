@@ -13,7 +13,7 @@
 use super::DigestInput;
 use crate::kv::{KvRead, scan_prefix};
 use crate::test_support::mem_kv;
-use crate::{OpenOptions, Store, SystemEnv, keys};
+use crate::{OpenOptions, Store, SystemEnv, keys, put_json};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -52,14 +52,40 @@ fn old_records(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Arc<dyn crate
     kv
 }
 
+/// A test-owned reconstruction of the historical records with explicit known semantics.
+/// Production never adds context to an existing manifest: the raw historical fixture below
+/// remains an unknown old seed and must refuse unchanged.
+fn known_old_records(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Arc<dyn crate::kv::Kv> {
+    let kv = old_records(edit);
+    let mut tx = kv.begin_write().unwrap();
+    let mut manifest: super::SeedManifest = crate::get_json(&*tx, &keys::meta(super::MANIFEST))
+        .unwrap()
+        .unwrap();
+    manifest.fingerprint_context = Some("native-v1".to_owned());
+    put_json(&mut *tx, &keys::meta(super::MANIFEST), &manifest).unwrap();
+    tx.commit().unwrap();
+    kv
+}
+
 /// The store the v0.60.766.0 seed wrote, opened by this build.
 fn old_store() -> Store {
     Store::open_kv(
-        old_records(|_| {}),
+        known_old_records(|_| {}),
         Arc::new(SystemEnv),
         OpenOptions::default(),
     )
     .unwrap()
+}
+
+#[test]
+fn a_historical_seed_without_fingerprint_context_refuses_without_changing_bytes() {
+    let kv = old_records(|_| {});
+    let before = dump(&*kv.snapshot().unwrap());
+    let err = Store::open_kv(kv.clone(), Arc::new(SystemEnv), OpenOptions::default())
+        .err()
+        .expect("an unknown old seed must refuse");
+    assert_eq!(err.code, crate::error::SHADOW_RESEED_REQUIRED);
+    assert_eq!(dump(&*kv.snapshot().unwrap()), before);
 }
 
 /// A store this build seeds from the same rows, with the same digests.
@@ -67,6 +93,9 @@ fn new_store() -> Store {
     let rows: Value = serde_json::from_str(ROWS).unwrap();
     let store = crate::test_support::store();
     let seed_id = rows["seed_id"].as_str().unwrap();
+    store
+        .configure_seed_fingerprint_context(seed_id, "native-v1")
+        .unwrap();
     for rel in rows["relations"].as_array().unwrap() {
         let batch: Vec<super::SeedRow> = serde_json::from_value(rel[1].clone()).unwrap();
         let digests: Vec<DigestInput> = (0..batch.len())
@@ -175,8 +204,8 @@ fn oauth_clients_the_old_seed_wrote_read_as_this_builds_seed_stores_them() {
 
 #[test]
 fn an_old_store_opens_on_the_new_format_and_says_so() {
-    // The 766 addon's store holds a seed manifest, so the build that opens it upgrades it to the native
-    // number (6, then 7) and then moves it to the seeded-store number.
+    // The 766 addon's seed follows historical native encoding steps (6, then 7), then current native
+    // records format 25 and validated seeded number 28.
     let old = old_store();
     assert_eq!(
         old.info().format_version,
@@ -196,7 +225,7 @@ fn an_old_store_opens_on_the_new_format_and_says_so() {
 #[test]
 fn an_old_record_this_build_cannot_carry_refuses_the_open_with_the_reseed_steps() {
     // A generation record from the old seed that names a source the store does not hold.
-    let kv = old_records(|records| {
+    let kv = known_old_records(|records| {
         for (k, v) in records.iter_mut() {
             if k.starts_with(&[keys::FACT, 0x0E]) {
                 let mut g: Value = serde_json::from_slice(v).unwrap();
@@ -241,7 +270,7 @@ fn the_reseed_steps_end_with_the_two_step_start_that_turns_shadow_mode_on() {
 
 #[test]
 fn a_refused_open_gives_the_steps_that_turn_shadow_mode_back_on() {
-    let kv = old_records(|records| {
+    let kv = known_old_records(|records| {
         for (k, v) in records.iter_mut() {
             if k.starts_with(&[keys::FACT, 0x0E]) {
                 let mut g: Value = serde_json::from_slice(v).unwrap();
@@ -265,7 +294,7 @@ fn a_refused_open_gives_the_steps_that_turn_shadow_mode_back_on() {
 /// Opens the v0.60.766.0 records on a record store whose write transactions fail with `code` on
 /// the keys `fail_on` accepts; the open must report that error as it is, and change nothing.
 fn open_old_records_on_failing_disk(code: &'static str, fail_on: fn(&[u8]) -> bool) {
-    let inner = old_records(|_| {});
+    let inner = known_old_records(|_| {});
     let before = dump(&*inner.snapshot().unwrap());
     let kv: Arc<dyn crate::kv::Kv> = Arc::new(crate::test_support::FaultyKv {
         inner: inner.clone(),

@@ -207,3 +207,5 @@ export const insertRemirrorEffects: StoreMember<[requestId: string, sourceId: st
 
 export const readRemirrorEffects: StoreMember<[requestId: string], RemirrorEffectState[]> = (brain, requestId) =>
   storeCall({ member: 'readRemirrorEffects' }, () => brain.readRemirrorEffects(requestId)) as Promise<RemirrorEffectState[]>;
+
+/** Consumer registry is intentionally absent from the native store; these public members refuse through the member table. */

@@ -93,19 +93,12 @@ async function runInitBranches(args: string[]) {
     return initRemoteMcp({ args, jsonOutput, isForce, isNonInteractive });
   }
 
-  // Re-run guard (A8): if thin-client config is already present, refuse to
-  // create a local engine without --force. Catches the scripted-setup-loop
-  // friction (running setup-gbrain repeatedly on a thin-client machine).
+  // Re-run & host-only guard (A8 + GST-6066): refuse non---mcp-only init on thin clients (incl. --migrate-only & active/prepared launcher-root --force).
   const existing = loadConfigFileOnly();
-  if (isThinClient(existing) && !isForce && !isMigrateOnly) {
-    const url = existing!.remote_mcp!.mcp_url;
-    const msg = `Thin-client config already present at ${configPath()} (remote_mcp.mcp_url=${url}).\n` +
-      `Re-init would create a local engine and conflict with the remote MCP setup.\n` +
-      `Use --force to overwrite, or \`gbrain init --mcp-only --force\` to refresh thin-client config.`;
-    if (jsonOutput) process.exit(initJsonError({ status: 'error', reason: 'thin_client_config_present', mcp_url: url, message: msg }, 'config_error', msg,
-      'Pass --force to overwrite, or run `gbrain init --mcp-only --force` to refresh the thin-client config.'));
-    console.error(msg);
-    process.exit(1);
+  const { readActiveLauncherReceipt, refuseThinClientInit } = await import('./thin-client-routing.ts');
+  const receipt = await readActiveLauncherReceipt(gbrainPath('harness-connection.json'));
+  if (receipt.active || (isThinClient(existing) && (isMigrateOnly || !isForce))) {
+    await refuseThinClientInit(existing?.remote_mcp?.mcp_url ?? receipt.mcpUrl ?? '(harness-connection.json)', { configFile: configPath(), isLauncherRoot: receipt.active, isMigrateOnly, jsonOutput, launcherHarness: receipt.harness, launcherRoot: receipt.root });
   }
 
   // Schema-only path: apply initSchema against the already-configured engine
@@ -1036,7 +1029,7 @@ async function initRemoteMcp(opts: {
     console.log('Next steps:');
     console.log(`  1. Configure your agent's MCP client to point at ${config.remote_mcp!.mcp_url} (Claude Desktop / Hermes / openclaw).`);
     console.log('  2. Run `gbrain doctor` to re-verify connectivity at any time.');
-    console.log('  3. Run `gbrain remote ping` after writing markdown if you want the host to re-index immediately (Tier B).');
+    console.log('  3. Run `gbrain remote ping` to verify connectivity, or `gbrain jobs submit sync` (admin + git-backed source) to enqueue a host sync.');
   }
 }
 
@@ -1093,10 +1086,7 @@ async function assertInitEmbeddingIdentity(engine: BrainEngine, model: string | 
   const stored = await readStoredEmbeddingIdentity(engine);
   if (stored?.model === model) return;
   for (const table of await readPrimaryEmbeddingStores(engine)) {
-    const rows = await engine.executeRaw<{ present: boolean }>(
-      `SELECT EXISTS (SELECT 1 FROM ${table} WHERE embedding IS NOT NULL) AS present`,
-    );
-    if (rows[0]?.present) {
+    if (await engine.hasStoredVectors(table)) {
       throw new Error('Existing vectors belong to a different or unrecorded embedding model. Re-initialization cannot change their identity, even at the same width. Run gbrain migrate embeddings --status and preview an explicit migration with --dry-run.');
     }
   }

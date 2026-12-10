@@ -121,9 +121,6 @@ impl Store {
                 deduplicated: 0,
             });
         };
-        if twin == survivor {
-            return Err(same_page());
-        }
         self.write(|tx| {
             let before = relationship_keys(&*tx, twin)?;
             let link_losers: BTreeSet<u64> = twin_link_losers(&*tx, survivor, twin)?

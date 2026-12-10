@@ -264,9 +264,10 @@ pub(super) fn sweep_drops(
     occurrence: i64,
 ) -> Result<bool> {
     // Read the records first: `swept` scans the manifest, and a write transaction takes one scan at a time.
+    let matcher = crate::trust::fingerprint::WithdrawalMatcher::load(read)?;
     for record in records_of_source(read, &page.source_id)? {
         let rewritten: HashSet<i64> = record.page_ids.iter().copied().collect();
-        if holds_claim(row, &record.needles, &record.patterns)
+        if holds_claim(&matcher, row, &record.needles, &record.patterns)
             && swept(read, row, page, occurrence, &rewritten)?
         {
             return Ok(true);

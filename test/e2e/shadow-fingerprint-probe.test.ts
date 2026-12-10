@@ -71,25 +71,24 @@ const clearFacts = (host: Host) => host.engine.executeRaw('DELETE FROM facts');
       await addFact(hosts.en_US!, 'Bob likes C++ and .NET, v3.5.');
       const record = await probe(hosts.en_US!);
       expect(record.ctype).toBe('en_US.utf8');
-      expect(record.differing_code_points_total).toBeGreaterThan(0);
-      expect(record.differing_code_points).toContain('U+1680');
+      expect(record.differing_code_points_total).toBe(0);
       expect(record.facts_with_differing_code_points).toBe(0);
       expect(record.state).toBe('pass');
     }, 60_000);
 
-    test('a stored fact with U+1680 or a circled letter fails the probe and is counted', async () => {
+    test('a stored fact with U+1680 or a circled letter uses the validated en-US fold', async () => {
       await clearFacts(hosts.en_US!);
       await addFact(hosts.en_US!, 'Alice\u1680likes tea');
       await addFact(hosts.en_US!, 'Grade \u24b6 student');
       await addFact(hosts.en_US!, 'Plain ASCII claim');
       const record = await probe(hosts.en_US!);
-      expect(record.state).toBe('fail');
-      expect(record.facts_with_differing_code_points).toBe(2);
+      expect(record.state).toBe('pass');
+      expect(record.facts_with_differing_code_points).toBe(0);
     }, 60_000);
   });
 
   describe('glibc en_US.utf8 with purge tombstones', () => {
-    test('a purge tombstone fails the probe while code points differ, because its claim text is gone', async () => {
+    test('ordinary en-US purge tombstones pass when the complete validated fold matches', async () => {
       const host = hosts.en_US!;
       await clearFacts(host);
       await addFact(host, 'Bob likes C++ and .NET, v3.5.');
@@ -98,8 +97,8 @@ const clearFacts = (host: Host) => host.engine.executeRaw('DELETE FROM facts');
       await host.engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'world', '*', gbrain_fact_fingerprint('Alice\u1680owes Acme money'))`);
       const record = await probe(host);
       expect(record.facts_with_differing_code_points).toBe(0);
-      expect(record.fact_purges_unverifiable).toBe(1);
-      expect(record.state).toBe('fail');
+      expect(record.fact_purges_unverifiable).toBe(0);
+      expect(record.state).toBe('pass');
       await host.engine.executeRaw(`DELETE FROM fact_purges`);
       expect((await probe(host)).state).toBe('pass');
     }, 60_000);

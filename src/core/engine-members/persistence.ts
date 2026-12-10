@@ -1,7 +1,8 @@
 import type { GraduationGateRow } from '../engine-sql/connect-gate.ts';
 import type { ReservedConnection } from '../engine.ts';
 import type { IdleProbeRow, IdleProbeSpec } from '../engine-sql/persistence-idle-probe.ts';
-import type { EffectClaim } from '../engine-sql/persistence-effect-worker.ts';
+import type { EffectClaim, MirrorGateRow } from '../engine-sql/persistence-effect-worker.ts';
+import type { NoopSettleCandidate, NoopSettleCandidateSpec, NoopSettledRow, NoopSettleWindow } from '../engine-sql/persistence-embedding-noop-settle.ts';
 import type { FenceHoldRow } from '../engine-sql/fence-holds.ts';
 import type { WithdrawalEffectsSpec } from '../engine-sql/persistence-journal.ts';
 import type { TopologyChangeInsert } from '../engine-sql/persistence-claims.ts';
@@ -45,6 +46,17 @@ export interface PersistenceMembers {
   readGraduationGateRow(opts?: { withRunSetting?: boolean }): Promise<GraduationGateRow | null>;
   probeIdleWork(spec: IdleProbeSpec, opts?: { signal?: AbortSignal; lane?: ReservedConnection; direct?: boolean }): Promise<IdleProbeRow | null>;
   stampEffectClaim<R = Record<string, unknown>>(claim: EffectClaim): Promise<R | null>;
+  selectClaimableEffect<R = Record<string, unknown>>(hostId: string, deadOwners: readonly string[]): Promise<R | null>;
+  advanceEffectRow(claim: EffectClaimRef & { slug: string }): Promise<void>;
+  retryEffectRow(claim: EffectClaimRef & { reason: string; delayMs: number }): Promise<void>;
+  retryBusyEffectRow(claim: EffectClaimRef & { dataJson: string; delayMs: number }): Promise<void>;
+  requeueEffectRow(claim: EffectClaimRef & { dataJson: string; reason: string | null; delayMs: number }): Promise<void>;
+  parkEffectRow(claim: EffectClaimRef & { dataJson: string }): Promise<void>;
+  readMirrorGateRows(requestIds: readonly string[]): Promise<MirrorGateRow[]>;
+  probeNoopEmbeddingSettle(from: string): Promise<boolean>;
+  lockNoopEmbeddingWindow(spec: { from: string; limit: number }): Promise<NoopSettleWindow>;
+  readNoopEmbeddingCandidates(spec: NoopSettleCandidateSpec): Promise<NoopSettleCandidate[]>;
+  settleNoopEmbeddingRows(ids: readonly string[]): Promise<NoopSettledRow[]>;
   readCurrentWriteTrust(): Promise<{ tier: string | null; origin: string | null }>;
   setLocalStatementTimeout(ms: number): Promise<void>;
   listFenceHoldRows(sourceIds: readonly string[], kinds: readonly string[], ownerKey?: string): Promise<FenceHoldRow[]>;

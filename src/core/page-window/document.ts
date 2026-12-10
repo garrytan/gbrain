@@ -27,8 +27,8 @@ import { credentialSafeProjection } from '../credential-projection.ts';
 import { safeSplitIndex } from '../text-safe.ts';
 import { loadFenceChunkOverlay, markFenceChunk, splitFenceOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 
-/** Separator serializeMarkdown writes between compiled truth and timeline. */
-export const TIMELINE_SEPARATOR = '\n\n<!-- timeline -->\n\n';
+import { TIMELINE_SEPARATOR } from './separator.ts';
+export { TIMELINE_SEPARATOR } from './separator.ts';
 
 /** Pages whose read body is over this many bytes are read in windows by default (mcp.inline_body_bytes moves it for get_page). */
 export const DEFAULT_INLINE_BODY_BYTES = 256 * 1024;

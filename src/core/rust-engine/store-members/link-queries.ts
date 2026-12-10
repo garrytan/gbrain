@@ -18,6 +18,7 @@
  * members and a derived-link option that needs state the store does not keep (wanted pages, line-grammar ranges,
  * temporal evidence). See rust/docs/store/link_queries.md.
  */
+import { relationshipRefreshContext } from '../relationship-refresh.ts';
 import {
   DerivedLinkEndpointChangedError, DerivedLinkRepairRequiredError,
   type DerivedLinkBatchItem, type DerivedLinkOrigin, type DerivedLinkReplacementOptions,
@@ -30,7 +31,7 @@ import type {
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { HYBRID_BAG_KEYS, storePagePolicy } from './private-provenance.ts';
+import { HYBRID_BAG_KEYS, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 import { ownerWidened } from '../../search/private-visibility.ts';
 import { requiresSafeChunks } from '../../search/safe-chunks.ts';
 
@@ -80,9 +81,10 @@ function chainTextGate(opts: ChainHopOpts): 'body' | 'takes' | undefined {
  * (private-provenance.ts `storePagePolicy`, which refuses a caller whose policy is wider than the store's). The trust
  * filters still refuse. `scoped` says a policy object was passed at all, which turns on the live filter.
  */
-function rankingScope(member: string, opts: PageReadPolicy | undefined): Record<string, unknown> {
+async function rankingScope(brain: StoreBrain, member: string, opts: PageReadPolicy | undefined): Promise<Record<string, unknown>> {
   const options = takeOptions(member, opts, SCOPE_KEYS, [...UNREAD_BY_FILTER, 'excludePrivate', ...HYBRID_BAG_KEYS]);
   const excludePrivate = storePagePolicy(member, opts?.excludePrivate);
+  await refuseUnmodelledLineage(brain, member, excludePrivate);
   return { ...scopeOf(options), scoped: !!opts, ...(excludePrivate ? { excludePrivate } : {}) };
 }
 
@@ -166,7 +168,7 @@ type Counts = { created: number; removed: number };
 /** One store call for every origin (one transaction); a rejection maps onto the error the SQL engines throw. */
 async function publish(brain: StoreBrain, member: string, origins: DerivedLinkOrigin[], items: ReturnType<typeof derivedItem>[]): Promise<Counts[]> {
   try {
-    return await brain.replaceDerivedLinks(items);
+    return await brain.replaceDerivedLinks(items, await relationshipRefreshContext(brain));
   } catch (error) {
     const code = storeErrorCode(error);
     const message = error instanceof Error ? error.message : String(error);
@@ -210,7 +212,8 @@ export const removeLinksByPagesAndSource: StoreMember<[pages: Array<{ slug: stri
     if (pages.length === 0) return 0;
     const options = takeOptions('removeLinksByPagesAndSource', opts, ['linkSource', 'keepTypedNerPairs']);
     const wire = pages.map(p => ({ slug: p.slug, source_id: p.source_id }));
-    return storeCall({ member: 'removeLinksByPagesAndSource' }, () => brain.removeLinksByPagesAndSource(wire, options));
+    const refresh = await relationshipRefreshContext(brain);
+    return storeCall({ member: 'removeLinksByPagesAndSource' }, () => brain.removeLinksByPagesAndSource(wire, { ...options, refresh }));
   };
 
 export const listLinkSources: StoreMember<[opts?: { sourceId?: string; sourceIds?: string[] }], Array<{ link_source: string | null; count: number }>> =
@@ -231,7 +234,7 @@ export const getBacklinkCounts: StoreMember<[pageIds: number[], opts?: PageReadS
   async (brain, pageIds, opts) => {
     const result = new Map(pageIds.map(id => [id, 0]));
     if (!pageIds.length) return result;
-    const scope = rankingScope('getBacklinkCounts', opts);
+    const scope = await rankingScope(brain, 'getBacklinkCounts', opts);
     int32Ids('getBacklinkCounts', pageIds);
     const rows: Array<{ page_id: number; cnt: number }> = await storeCall({ member: 'getBacklinkCounts' },
       () => brain.getBacklinkCounts(pageIds, scope));
@@ -243,7 +246,7 @@ export const getAdjacencyBoosts: StoreMember<[pageIds: number[], opts?: PageRead
   async (brain, pageIds, opts) => {
     if (!pageIds.length) return new Map();
     int32Ids('getAdjacencyBoosts', pageIds, 'readAdjacencyBoosts');
-    const scope = rankingScope('getAdjacencyBoosts', opts);
+    const scope = await rankingScope(brain, 'getAdjacencyBoosts', opts);
     const rows: Array<{ to_page_id: number; hits: number; cross_source_hits: number }> = await storeCall({ member: 'getAdjacencyBoosts' },
       () => brain.getAdjacencyBoosts(pageIds, scope));
     return new Map(rows.map(row => [Number(row.to_page_id), { hits: Number(row.hits), cross_source_hits: Number(row.cross_source_hits) }]));
@@ -312,7 +315,7 @@ export const supersedingPageSlugs: StoreMember<[pageIds: number[], policy?: Page
   async (brain, pageIds, policy) => {
     const result = new Map<number, string>();
     if (pageIds.length === 0) return result;
-    const scope = rankingScope('supersedingPageSlugs', policy);
+    const scope = await rankingScope(brain, 'supersedingPageSlugs', policy);
     const ids = bigintIds('supersedingPageSlugs', pageIds);
     const rows: Array<{ to_page_id: number; by_slug: string }> = await storeCall({ member: 'supersedingPageSlugs' },
       () => brain.supersedingPageSlugs(ids, scope));

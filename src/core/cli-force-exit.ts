@@ -88,7 +88,7 @@ export function shouldForceExitAfterMain(
   }
   const command = rest[0];
   if (!command) return true;
-  if (command === 'relay' && (rest[1] === 'serve' || rest[1] === 'listen')) return false;
+  if (command === 'relay' && (rest[1] === 'serve' || rest[1] === 'listen' || rest[1] === 'attach')) return false;
   return !DAEMON_COMMANDS.has(command);
 }
 

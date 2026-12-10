@@ -12,6 +12,7 @@
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import {
   __setChatTransportForTests,
   __setGenerateTextTransportForTests,
@@ -391,6 +392,21 @@ describe('engine sink + get_usage op (PGLite, migration v140 schema)', () => {
     expect(out.totals.calls).toBe(0);
     expect(out.by_model).toEqual([]);
     expect(out.coverage.table_present).toBe(true);
+  });
+
+  test('get_usage propagates a typed readChatUsage refusal instead of reporting a missing table', async () => {
+    const refusal = Object.assign(new Error('readChatUsage is not served'), {
+      code: 'engine_capability_missing',
+      reason: 'telemetry',
+    });
+    const refusing = new Proxy(engine as BrainEngine, {
+      get(target, prop, receiver) {
+        if (prop === 'readChatUsage') return async () => { throw refusal; };
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    await expect(operationsByName['get_usage']!.handler(ctx({ engine: refusing }), {})).rejects.toBe(refusal);
   });
 });
 

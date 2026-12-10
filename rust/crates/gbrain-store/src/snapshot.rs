@@ -776,8 +776,8 @@ impl Store {
                 "FORMAT names a different brain than the record file",
             ));
         }
-        // `FORMAT` was read before the pin, so a seed call that committed its seeded number between the two has not renamed
-        // `FORMAT` yet. The copy's number comes from the records it holds, so its `FORMAT`, its records and its manifest agree.
+        // `FORMAT` is read separately before the pin. A seed publishes the format-28 barrier before committing records,
+        // so the sidecar may be ahead, or the pin may see a later commit. The copy takes its number from pinned records.
         let record = format::FormatRecord {
             format_version: stored.format_version,
             ..record

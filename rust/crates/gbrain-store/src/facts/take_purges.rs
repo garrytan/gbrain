@@ -15,6 +15,7 @@
 //!
 //! Deleting a source removes its tombstones (`ON DELETE CASCADE`, [`remove_source_rows`]).
 
+#[cfg(test)]
 use super::fact_fingerprint;
 use crate::Store;
 use crate::env::is_uuid;
@@ -25,6 +26,7 @@ use crate::links::no_nul;
 use crate::pages::read_page_by_id;
 use crate::sources::require_source;
 use crate::takes::page_takes;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::{get_json, put_json};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -194,7 +196,7 @@ pub(crate) fn refuse_purged_take(
     if !has_take_purges(read, &page.source_id)? {
         return Ok(());
     }
-    let hash = fact_fingerprint(claim);
+    let hash = WithdrawalMatcher::load(read)?.current(claim);
     for subject in ["*", page.slug.as_str()] {
         if read
             .get(&key(&[&page.source_id, subject, &hash]))?
@@ -263,9 +265,10 @@ impl Store {
             no_nul(op, &[("claim", &t.claim)])?;
         }
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let hashes: Vec<(i32, String)> = takes
             .iter()
-            .map(|t| (t.row_num, fact_fingerprint(&t.claim)))
+            .map(|t| (t.row_num, matcher.current(&t.claim)))
             .collect();
         let mut rows = BTreeSet::new();
         match subject {
@@ -388,10 +391,11 @@ impl Store {
         let request_id = request_uuid(op, &row.request_id)?;
         let purged_at_us = self.env.now_micros();
         self.write(|tx| {
+            let matcher = WithdrawalMatcher::load(&*tx)?;
             let hashes: BTreeSet<String> = match u64::try_from(row.page_id) {
                 Ok(page_id) => page_takes(&*tx, page_id)?
                     .iter()
-                    .map(|t| fact_fingerprint(&t.claim))
+                    .map(|t| matcher.current(&t.claim))
                     .collect(),
                 Err(_) => BTreeSet::new(),
             };

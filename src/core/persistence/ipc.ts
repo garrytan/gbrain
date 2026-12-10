@@ -25,7 +25,7 @@ export const PERSISTENCE_IPC_OPERATIONS = [
   'remember', 'forget', 'extract_facts', 'get_write_request', 'list_write_requests', 'cancel_write_request',
   'get_page', 'fetch', 'get_recent_transcripts',
   'find_pages', 'list_pages', 'search', 'query', 'search_exact', 'get_tags', 'get_links', 'get_backlinks', 'get_timeline',
-  'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops', 'known_names',
+  'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops', 'known_names', 'get_stats', 'find_conflicts', 'entity_timeline',
   'list_skills', 'get_skill', 'get_skill_asset', 'list_brain_skillpack',
   'put_skill', 'delete_skill', 'join_brain', 'sync_brain_skills', 'leave_brain',
   'get_skill_policy', 'set_skill_policy', 'get_skill_retention', 'prune_skill_revisions',
@@ -39,7 +39,7 @@ export const PERSISTENCE_IPC_OPERATIONS = [
  */
 export const PERSISTENCE_IPC_READ_EXTENSIONS: readonly PersistenceIpcOperation[] = [
   'find_pages', 'list_pages', 'search', 'query', 'search_exact', 'get_tags', 'get_links', 'get_backlinks', 'get_timeline',
-  'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops', 'known_names',
+  'get_versions', 'traverse_graph', 'whois', 'entity', 'recall', 'open_loops', 'known_names', 'get_stats', 'find_conflicts', 'entity_timeline',
 ];
 /**
  * Owner-only operations the resident owner runs for its verified local CLI

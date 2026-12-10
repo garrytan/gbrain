@@ -9,3 +9,12 @@
 export interface MentionRaw {
   executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]>;
 }
+
+/**
+ * Every source id in the original caller's `ORDER BY id` order. Do not add an explicit collation: the SQL statement text
+ * and database ordering are the contract. The Rust store's byte-order route differs for some valid hyphen/digit ids under
+ * the Postgres locale; that cross-engine ordering gap is an explicit follow-up decision, not a reason to change SQL output.
+ */
+export async function listMentionSourceIds(raw: MentionRaw): Promise<Array<{ id: string }>> {
+  return raw.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id');
+}

@@ -32,6 +32,8 @@ interface Case { member: string; table: string; call: (engine: BrainEngine) => P
 
 /** The members a doctor check calls, each with the table whose lock blocks its statement. */
 const CASES: Case[] = [
+  { member: 'readPeoplePromotionReceipt', table: 'people_promotion_receipts', call: (e) => e.readPeoplePromotionReceipt({ id: 'doctor_deadline_probe' }) },
+  { member: 'listPendingPeoplePromotions', table: 'people_promotion_receipts', call: (e) => e.listPendingPeoplePromotions() },
   { member: 'readDecideState', table: 'decide_state', call: (e) => e.readDecideState('doctor_deadline_probe') },
   { member: 'decideSlotUsage', table: 'decision_receipts', call: (e) => e.decideSlotUsage(24) },
   { member: 'dailyDecideSpend', table: 'decide_spend', call: (e) => e.dailyDecideSpend(new Date(Date.now() - 86_400_000)) },

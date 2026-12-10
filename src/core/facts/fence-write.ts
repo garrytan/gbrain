@@ -716,10 +716,5 @@ export async function lookupSourceLocalPath(
   engine: BrainEngine,
   sourceId: string,
 ): Promise<string | null> {
-  const rows = await engine.executeRaw<{ local_path: string | null }>(
-    `SELECT local_path FROM sources WHERE id = $1 LIMIT 1`,
-    [sourceId],
-  );
-  if (rows.length === 0) return null;
-  return rows[0].local_path;
+  return engine.readSourceLocalPath(sourceId);
 }

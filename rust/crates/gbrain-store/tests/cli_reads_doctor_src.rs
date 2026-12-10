@@ -48,6 +48,22 @@ fn doctor_sources_list_every_source_by_id_with_the_columns_the_statements_read()
     );
     assert!(!beta.incarnation.is_empty());
     assert_eq!(beta.last_sync_at, None);
+    assert_eq!(beta.upstream_checked_at, None);
+    store
+        .write_source_upstream_observation(
+            "beta",
+            "2026-02-03T04:05:06.000Z",
+            "upstream-a",
+            Some(2),
+        )
+        .unwrap();
+    let observed = store.list_doctor_sources().unwrap();
+    assert_eq!(
+        observed[1].upstream_checked_at.as_deref(),
+        Some("2026-02-03T04:05:06.000000Z")
+    );
+    assert_eq!(observed[1].upstream_commit.as_deref(), Some("upstream-a"));
+    assert_eq!(observed[1].upstream_behind, Some(2));
     assert!(!rows[0].archived);
     assert_eq!(rows[0].local_path, None);
 }
