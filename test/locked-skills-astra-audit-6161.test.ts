@@ -472,7 +472,7 @@ exit 0
     } finally {
       proc.kill('SIGTERM');
     }
-  }, 20_000);
+  });
 
   test('6 (High): initial gbrain put passes deterministic RFC 4122 --request-id; crash replay preserves intervening human edit on real PGLite gbrain', async () => {
     const dir = makeTmp('gbrain-6161-put-id-');
@@ -565,7 +565,7 @@ exit 0
     });
     expect(gAfter.exitCode).toBe(0);
     expect(gAfter.stdout).toContain('Human editorial note MUST survive replay.');
-  }, 45_000);
+  });
 
   test('7 (High): moves GBrain subprocesses off Node HTTP event loop with bounded concurrency (zero execFileSync/Atomics.wait)', () => {
     const runnerSrc = fenceContaining('skills/webhook-transforms/RUNNER.md', 'export function createServer');
@@ -655,7 +655,7 @@ exit 0
     expect(completed.length).toBe(3);
     const maxObserved = Number(readFileSync(maxFile, 'utf8').trim());
     expect(maxObserved).toBeLessThanOrEqual(2);
-  }, 20_000);
+  });
 
   test('8 (Medium): uses bounded per-event indexed ledger state instead of unbounded per-source full-read JSONL', () => {
     const h = setupWebhookRunner('#!/usr/bin/env bash\necho "{\"ok\":true}"\nexit 0\n');
