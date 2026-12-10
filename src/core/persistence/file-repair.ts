@@ -70,7 +70,7 @@ import { getWorktreeBinding } from './ownership.ts';
 import { checkOwner, ownerUnavailableError } from './owner-refusal.ts';
 import { loadRepairBusySet, repairBusy, repairBusyError } from './repair-busy.ts';
 import { submitPageMutation } from './page-mutations.ts';
-import { clearGitHold, recordSyncImportProvenance, syncDiskProvenance, syncImportParserFor } from './sync-holds.ts';
+import { clearGitHold, lockSummary, readGitHold, recordSyncImportProvenance, syncDiskProvenance, syncImportParserFor } from './sync-holds.ts';
 import { screenSyncImport } from './sync-prepare.ts';
 import type { SyncRename } from './sync-discovery.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
@@ -402,6 +402,10 @@ export async function prepareManagedFileRepairMutation(engine: BrainEngine, row:
       if (adopted && !await adoptedHeadHolds(binding, root, target, adopted.head, adopted.blob)) throw changedSincePreview(row.source_id, p.path, 'git HEAD moved after its local edit was read', kind);
       // #8755: the caller's claim and the index are read again here, where the adoption commits: a cancel or a conflict may come after preparation.
       if (adopted && !await adoptionLanded()) await assertAdoptionCaller(tx, row, adopted.caller, true);
+      if (adopted) {
+        await lockSummary(tx, row.source_id, row.source_incarnation);
+        if (await readGitHold(tx, row.source_id, row.source_incarnation, p.path)) throw changedSincePreview(row.source_id, p.path, 'sync holds this canonical path', kind);
+      }
       if (adopted && adopted.head !== null && await conflictOrOperation(root, target)) throw changedSincePreview(row.source_id, p.path, 'a merge, rebase or conflicted path appeared after its local edit was read', kind);
       if (contentRepair?.declared_alias) await assertDeclaredSlugAbsent(tx, row.source_id, root, p, contentRepair.declared_alias, row.slug, kind);
       await assertRenameSource(tx);
@@ -425,7 +429,7 @@ export async function prepareManagedFileRepairMutation(engine: BrainEngine, row:
       await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath: p.sourcePath });
       // A body stored in segments was sealed by its import's apply when complete (sealSegmentedPage); the inline text seal reads the whole timeline.
       if (!applied.noop) { await project(tx); if (!installed?.segmented) await sealPageTextProjection(tx, row.slug, row.source_id); }
-      const holdCleared = await clearGitHold(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, path: p.path, observedAt: p.holdObservedAt ?? new Date().toISOString() });
+      const holdCleared = adopted ? false : await clearGitHold(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, path: p.path, observedAt: p.holdObservedAt ?? new Date().toISOString() });
       if (contentRepair?.declared_alias) await recordSlugLineAlias(tx, row.source_id, contentRepair.declared_alias, row.slug);
       // #6712 PR 1: the record names what is on disk now (the approved bytes), the page revision they produced and the parser, so the next discovery prescreens the file.
       const page = await tx.readPageSnapshot(row.slug, { ...source, includeDeleted: true });

@@ -9,6 +9,7 @@
  * world (GBRA-60).
  */
 import type { BrainEngine, LinkBatchInput } from '../engine.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
 import { preservedConceptSections, stripPreservedConceptSections } from './concept-sections.ts';
 import type { Page } from '../types.ts';
 import { assertInlineBody, isSegmentedPage, pageBodySegmentedError } from '../page-body/page-shape.ts';
@@ -68,6 +69,18 @@ export async function publishManagedConcepts(engine: BrainEngine, authority: Mai
   });
 }
 
+/** Whether a managed concept publishes database-only (unfiled/non-canonical or declared db_only in gbrain.yml). */
+export function conceptPublishesDatabaseOnly(slug: string, snapshot: PageSnapshot | null | undefined, brainDir?: string): boolean {
+  if (!snapshot || !keepsCanonicalFile(snapshot.page)) return true;
+  try {
+    const storage = loadStorageConfig(brainDir);
+    return storage !== null && isDbOnly(slug, storage);
+  // silent-read-ok: unreadable gbrain.yml keeps the recorded canonical file; sync reports the config
+  } catch {
+    return false;
+  }
+}
+
 async function prepareManagedConcept(engine: BrainEngine, authority: MaintenanceAuthority,
   { slug, synthesized, narrative, expectedRevision, members, rebuildMembers }: ManagedConcept, brainDir?: string) {
   const derivation = members ? await conceptDerivation(engine, authority.writer.sourceId, members) : null;
@@ -77,15 +90,7 @@ async function prepareManagedConcept(engine: BrainEngine, authority: Maintenance
   if ((snapshot?.revision ?? null) !== expectedRevision) {
     throw Object.assign(new Error('The concept page changed during synthesis.'), { code: 'revision_conflict' });
   }
-  let dbOnly = !snapshot || !keepsCanonicalFile(snapshot.page);
-  if (!dbOnly) {
-    try {
-      const storage = loadStorageConfig(brainDir);
-      dbOnly = storage !== null && isDbOnly(slug, storage);
-    } catch {
-      // Unreadable gbrain.yml: keep the recorded file; sync reports the config.
-    }
-  }
+  const dbOnly = conceptPublishesDatabaseOnly(slug, snapshot, brainDir);
   const title = slug.split('/').pop()!.replace(/-/g, ' ');
   const markdown = snapshot && !snapshot.page.deleted_at
     ? composeConceptRepublication(snapshot.page, snapshot.tags, synthesized, narrative)
