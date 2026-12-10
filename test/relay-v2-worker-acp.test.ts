@@ -2445,7 +2445,7 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
       store.prepareStatement("UPDATE relay_v2_sessions SET status = 'idle' WHERE session_id = ?").run(steerSess.session_id);
       store.prepareStatement("UPDATE relay_v2_approvals SET delivery_command_id = 'cmd_apr_unk_p6' WHERE approval_id = 'apr_res_exp_p5'").run();
       store.prepareStatement(
-        "INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, attempt_token, attempt_expires_at, created_at, updated_at, expires_at) VALUES ('cmd_apr_unk_p6', ?, 'alice-example', ?, 'owner-host-1', 'approve', 'idem_apr_unk_p6', ?, 1, ?, 'leased', 'att_apr_unk_p6', ?, ?, ?, ?)",
+        "INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, attempt_token, attempt_expires_at, created_at, updated_at, expires_at) VALUES ('cmd_apr_unk_p6', ?, 'alice-example', ?, 'owner-host-1', 'approve', 'idem_apr_unk_p6', ?, 1, ?, 'leased', 'att1', ?, ?, ?, ?)",
       ).run(steerSess.session_id, ctrl.grant.grant_id, 'e'.repeat(64), JSON.stringify({ approval_id: 'apr_res_exp_p5', decision: 'approve' }), new Date(nowMs + 60_000).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs + 120_000).toISOString());
       const aprUnkAck = await rpc.ack({
         target_id: 'owner-host-1',
@@ -2453,7 +2453,7 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
         session_id: steerSess.session_id,
         lease_epoch: 1,
         command_id: 'cmd_apr_unk_p6',
-        attempt_token: 'att_apr_unk_p6',
+        attempt_token: 'att1',
         outcome: 'outcome_unknown',
       });
       expect(aprUnkAck.status).toBe(200);
@@ -2534,7 +2534,7 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
         session_id: steerSess.session_id,
         lease_epoch: 1,
         command_id: 'cmd_apr_unk_p6',
-        attempt_token: 'att_apr_unk_p6',
+        attempt_token: 'att1',
         outcome: 'applied',
         remote_ref_name: join(rootB, 'probe.txt'),
       });
@@ -2569,13 +2569,14 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
       const pullFork2 = await rpc.pull({ target_id: 'owner-host-1', worker_incarnation_id: 'winc_p3_2', wait_ms: 0 });
       const leasedFence2 = (pullFork2.data.commands ?? []).find((c) => c.command_id === 'cmd_fence_stop_p6');
       expect(leasedFence2).toBeDefined();
+      const tok2 = leasedFence2!.attempt_token;
       const ackFork = await rpc.ack({
         target_id: 'owner-host-1',
         worker_incarnation_id: 'winc_p3_2',
         session_id: forkSess.session_id,
         lease_epoch: 1,
         command_id: 'cmd_fence_stop_p6',
-        attempt_token: leasedFence2!.attempt_token,
+        attempt_token: tok2,
         outcome: 'applied',
         stop_confirmed: true,
       });
@@ -2608,7 +2609,7 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
         "INSERT INTO relay_v2_handoffs (handoff_id, session_id, idempotency_key, request_hash, from_target_id, to_target_id, from_epoch, to_epoch, to_harness_id, to_driver_id, strategy, phase, created_at, updated_at, export_deadline_at) VALUES ('ho_grant_p6', ?, 'idem_ho_p6', ?, 'owner-host-1', 'foreign-host-b', 1, 2, 'codex', 'acp-stdio:codex', 'patch_bundle', 'exporting', ?, ?, ?)",
       ).run(hoSess.session_id, 'b'.repeat(64), new Date(nowMs).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs + 60_000).toISOString());
       store.prepareStatement(
-        "INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, attempt_token, attempt_expires_at, created_at, updated_at, expires_at) VALUES ('cmd_ho_exp_p6', ?, 'carol-example', ?, 'owner-host-1', 'handoff_export', 'idem_ho_exp_p6', ?, 1, ?, 'leased', 'att_ho_exp_p6', ?, ?, ?, ?)",
+        "INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, attempt_token, attempt_expires_at, created_at, updated_at, expires_at) VALUES ('cmd_ho_exp_p6', ?, 'carol-example', ?, 'owner-host-1', 'handoff_export', 'idem_ho_exp_p6', ?, 1, ?, 'leased', 'att2', ?, ?, ?, ?)",
       ).run(hoSess.session_id, secondCtrl.grant.grant_id, 'b'.repeat(64), JSON.stringify({ handoff_id: 'ho_grant_p6' }), new Date(nowMs + 60_000).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs + 120_000).toISOString());
       const hoExpAck = await rpc.ack({
         target_id: 'owner-host-1',
@@ -2616,7 +2617,7 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
         session_id: hoSess.session_id,
         lease_epoch: 1,
         command_id: 'cmd_ho_exp_p6',
-        attempt_token: 'att_ho_exp_p6',
+        attempt_token: 'att2',
         outcome: 'applied',
         source_quiesced: true,
         bundle_artifact_ref: 'art_bundle_p6',
