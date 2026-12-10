@@ -13,6 +13,7 @@ import type { StoreBrain } from '../store.ts';
 import { namedSourceIds, refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
 import { storePagePolicy } from './private-provenance.ts';
 import { requiresSafeChunks } from '../../search/safe-chunks.ts';
+import { currentStoredSlug } from '../../utils.ts';
 
 type UpsertOpts = { sourceId?: string; expectedRevision?: string; sealChunkerVersion?: number; pageId?: number; deferSeal?: true; embeddingColumn?: unknown; signal?: AbortSignal; auditSite?: unknown };
 
@@ -22,11 +23,14 @@ async function writeChunks(brain: StoreBrain, slug: string, chunks: ChunkInput[]
     if (chunk.embedding_image !== undefined) refuseMember(member, 'chunk image vectors are not stored');
   }
   const sourceId = options.sourceId as string | undefined;
+  // The SQL engines' validateSlug keeps the stored-slug scope's spelling (withStoredSlug) and normalizes every other
+  // slug, so only a write under that scope for this exact slug reaches the row stored under it (`exactSlug`).
+  const exact = currentStoredSlug() === slug ? { exactSlug: true } : {};
   try {
-    await brain.upsertChunks(slug, await prepareChunks(brain, chunks, columnModel), options);
+    await brain.upsertChunks(slug, await prepareChunks(brain, chunks, columnModel), { ...options, ...exact });
   } catch (error) {
     const current = isRevisionRejection(error)
-      ? ((await brain.readPageSnapshot(slug, { sourceId, includeDeleted: true }).catch(() => null))?.revision ?? null)
+      ? ((await brain.readPageSnapshot(slug, { sourceId, includeDeleted: true, ...exact }).catch(() => null))?.revision ?? null)
       : null;
     throw mapStoreError(error, { member, slug, sourceId, expectedRevision: options.expectedRevision as string | undefined, currentRevision: current });
   }
@@ -57,7 +61,9 @@ export const sealChunks: StoreMember<[slug: string, chunks: ChunkInput[], opts?:
   async (brain, slug, chunks, opts) => {
     const sourceId = opts?.sourceId ?? 'default';
     // PGLite seals the overlaid timeline (its readPageSnapshot strikes withdrawn fence rows), so the store's is overlaid here.
-    const stored: StoreSnapshot | null = await storeCall({ member: 'sealChunks', slug }, () => brain.readPageSnapshot(slug, { sourceId, includeDeleted: true }));
+    // validateSlug: the page under the stored-slug scope's exact spelling, else the normal form (the store's default read).
+    const exact = currentStoredSlug() === slug ? { exactSlug: true } : {};
+    const stored: StoreSnapshot | null = await storeCall({ member: 'sealChunks', slug }, () => brain.readPageSnapshot(slug, { sourceId, includeDeleted: true, ...exact }));
     // A segmented page has no whole body to overlay (toGetPage refuses it); the store refuses its seal as PGLite does.
     const segmented = (stored?.page as { body_storage?: string } | undefined)?.body_storage === 'segmented';
     const current = stored === null ? null : segmented ? stored : await overlayStoreSnapshot(storeNormalizer(brain), { ...stored, page: toGetPage(stored.page) });

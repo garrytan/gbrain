@@ -588,20 +588,8 @@ pub fn validate_slug(slug: &str) -> Result<String> {
 }
 
 /// `normalizeSlug`: lowercase, then Unicode NFC.
-fn normal_slug(slug: &str) -> String {
+pub(crate) fn normal_slug(slug: &str) -> String {
     unicode_normalization::UnicodeNormalization::nfc(slug.to_lowercase().as_str()).collect()
-}
-
-/// The slug a page write, or a tag or version read or write, resolves in `source`: the exact spelling the
-/// caller sent when a page of the source holds it (a seed or a brain swapped from PGLite/Postgres kept it),
-/// else the normal form. A write by a stored spelling then changes that row in place, keeping its stored
-/// slug, as the SQL engines' stored-slug write path (`withStoredSlug`) does; a spelling no page holds keeps
-/// storing and reading the normal form.
-pub(crate) fn resolve_stored_slug(read: &dyn KvRead, source: &str, slug: &str) -> Result<String> {
-    if slug != normal_slug(slug) && read_page(read, source, slug)?.is_some() {
-        return Ok(slug.to_owned());
-    }
-    Ok(normal_slug(slug))
 }
 
 fn blank(text: &str) -> bool {
@@ -2114,9 +2102,7 @@ impl Store {
     ) -> Result<()> {
         self.write(|tx| {
             let source = source_id.unwrap_or(DEFAULT_SOURCE);
-            let Some(mut page) =
-                read_page(&*tx, source, &resolve_stored_slug(&*tx, source, slug)?)?
-            else {
+            let Some(mut page) = read_page(&*tx, source, slug)? else {
                 return Err(StoreError::new(
                     PAGE_NOT_FOUND,
                     format!("addTag failed: page \"{slug}\" (source={source}) not found"),
@@ -2166,9 +2152,7 @@ impl Store {
     ) -> Result<()> {
         self.write(|tx| {
             let source = source_id.unwrap_or(DEFAULT_SOURCE);
-            let Some(mut page) =
-                read_page(&*tx, source, &resolve_stored_slug(&*tx, source, slug)?)?
-            else {
+            let Some(mut page) = read_page(&*tx, source, slug)? else {
                 return Ok(());
             };
             let pruned: Vec<String> = page
@@ -2195,8 +2179,7 @@ impl Store {
     pub fn remove_tag(&self, slug: &str, tag: &str, source_id: Option<&str>) -> Result<()> {
         self.write(|tx| {
             let source = source_id.unwrap_or(DEFAULT_SOURCE);
-            if let Some(mut page) =
-                read_page(&*tx, source, &resolve_stored_slug(&*tx, source, slug)?)?
+            if let Some(mut page) = read_page(&*tx, source, slug)?
                 && page.tags.iter().any(|t| t == tag)
             {
                 page.tags.retain(|t| t != tag);
@@ -2253,8 +2236,7 @@ impl Store {
         )?;
         self.write(|tx| {
             let source = options.source_id.as_deref().unwrap_or(DEFAULT_SOURCE);
-            let Some(page) = read_page(&*tx, source, &resolve_stored_slug(&*tx, source, slug)?)?
-            else {
+            let Some(page) = read_page(&*tx, source, slug)? else {
                 return Err(StoreError::new(
                     PAGE_NOT_FOUND,
                     format!("createVersion failed: page \"{slug}\" (source={source}) not found"),

@@ -1,0 +1,216 @@
+//! Writes and reads by a slug with capitals beside a page stored under that exact spelling (a
+//! seed or a brain swapped from PGLite/Postgres keeps it). Each method matches what the SQL
+//! engines do: the methods whose SQL compares `slug = $1` as sent (addTag, removeTag,
+//! pruneFrontmatterTags, createVersion, deleteChunks, the derived-link origin read) match the
+//! slug verbatim and never fall back to the normal form; upsertChunks, whose SQL runs
+//! `validateSlug`, writes the normal form unless the caller's stored-slug scope (`exactSlug`)
+//! names that exact spelling.
+
+mod common;
+
+use common::{TempDir, open};
+use gbrain_store::Store;
+use gbrain_store::chunks::{ChunkInput, GetChunksOptions, UpsertChunksOptions};
+use gbrain_store::error::*;
+use gbrain_store::link_queries::DerivedItem;
+use gbrain_store::pages::{PageInput, PutPageOptions, ReadScope};
+use serde_json::{Value, json};
+
+fn input(slug: &str) -> PageInput {
+    serde_json::from_value(
+        json!({"type": "note", "title": slug, "compiled_truth": format!("{slug} body")}),
+    )
+    .unwrap()
+}
+
+/// Writes `slug` exactly as sent (`exact_slug`, the seed's spelling) or in its normal form.
+fn put(store: &Store, slug: &str, exact: bool) -> Value {
+    let options: PutPageOptions =
+        serde_json::from_value(json!({"index": false, "exactSlug": exact})).unwrap();
+    store.put_page(slug, &input(slug), &options).unwrap()
+}
+
+fn chunk(text: &str) -> ChunkInput {
+    serde_json::from_value(
+        json!({"chunk_index": 0, "chunk_text": text, "chunk_source": "compiled_truth"}),
+    )
+    .unwrap()
+}
+
+fn upsert(store: &Store, slug: &str, text: &str, exact: bool) -> gbrain_store::Result<()> {
+    let options: UpsertChunksOptions = serde_json::from_value(json!({"exactSlug": exact})).unwrap();
+    store.upsert_chunks(slug, &[chunk(text)], &options)
+}
+
+/// The chunk texts stored on the page held under exactly `slug`.
+fn chunk_texts(store: &Store, slug: &str) -> Vec<String> {
+    let options = GetChunksOptions {
+        include_unsealed: true,
+        ..GetChunksOptions::default()
+    };
+    store
+        .get_chunks_with(slug, &options)
+        .unwrap()
+        .iter()
+        .map(|c| c["chunk_text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn tags(store: &Store, slug: &str) -> Vec<String> {
+    let scope: ReadScope = serde_json::from_value(json!({"exactSlug": true})).unwrap();
+    store.get_tags(slug, &scope).unwrap()
+}
+
+fn origin(store: &Store, slug: &str, revision: &str) -> DerivedItem {
+    let incarnation = store
+        .get_source_by_id("default")
+        .unwrap()
+        .unwrap()
+        .incarnation;
+    serde_json::from_value(json!({
+        "origin": {"slug": slug, "sourceId": "default", "expectedRevision": revision, "sourceIncarnation": incarnation},
+        "producers": ["markdown"],
+        "rows": [],
+    }))
+    .unwrap()
+}
+
+fn revision(page: &Value) -> String {
+    page["knowledge_revision"].as_str().unwrap().to_string()
+}
+
+const LOWER: &str = "notes/lower-only";
+const CAPITAL_OF_LOWER: &str = "Notes/Lower-Only";
+
+#[test]
+fn add_tag_by_a_capital_spelling_no_page_holds_is_not_found_and_tags_nothing() {
+    let dir = TempDir::new("stored-slug-add-tag");
+    let store = open(&dir);
+    put(&store, LOWER, false);
+    let err = store
+        .add_tag(CAPITAL_OF_LOWER, "t", None)
+        .expect_err("SQL's addTag throws not-found: no page is stored as Notes/Lower-Only");
+    assert_eq!(err.code, PAGE_NOT_FOUND);
+    assert_eq!(
+        err.message,
+        "addTag failed: page \"Notes/Lower-Only\" (source=default) not found"
+    );
+    assert!(
+        tags(&store, LOWER).is_empty(),
+        "the lowercase page gets no tag"
+    );
+}
+
+#[test]
+fn remove_tag_and_prune_by_a_capital_spelling_no_page_holds_change_nothing() {
+    let dir = TempDir::new("stored-slug-remove-tag");
+    let store = open(&dir);
+    put(&store, LOWER, false);
+    store.add_tag(LOWER, "manual", None).unwrap();
+    store.add_tag_claimed(LOWER, "fm", None, true).unwrap();
+    store.remove_tag(CAPITAL_OF_LOWER, "manual", None).unwrap();
+    store
+        .prune_frontmatter_tags(CAPITAL_OF_LOWER, &[], None)
+        .unwrap();
+    assert_eq!(
+        tags(&store, LOWER),
+        vec!["fm".to_string(), "manual".to_string()],
+        "SQL's removeTag and pruneFrontmatterTags match the slug as sent and delete nothing"
+    );
+}
+
+#[test]
+fn create_version_by_a_capital_spelling_no_page_holds_is_not_found() {
+    let dir = TempDir::new("stored-slug-create-version");
+    let store = open(&dir);
+    put(&store, LOWER, false);
+    let err = store
+        .create_version(CAPITAL_OF_LOWER, None)
+        .expect_err("SQL's createVersion finds no page stored as Notes/Lower-Only");
+    assert_eq!(err.code, PAGE_NOT_FOUND);
+}
+
+#[test]
+fn delete_chunks_by_a_capital_spelling_no_page_holds_keeps_the_lowercase_chunks() {
+    let dir = TempDir::new("stored-slug-delete-chunks");
+    let store = open(&dir);
+    put(&store, LOWER, false);
+    upsert(&store, LOWER, "kept", false).unwrap();
+    store.delete_chunks(CAPITAL_OF_LOWER, None).unwrap();
+    assert_eq!(chunk_texts(&store, LOWER), vec!["kept".to_string()]);
+}
+
+#[test]
+fn tags_and_versions_by_the_stored_capital_spelling_change_that_row() {
+    let dir = TempDir::new("stored-slug-held-row");
+    let store = open(&dir);
+    put(&store, "Notes/Cap", true);
+    put(&store, "notes/cap", false);
+    store.add_tag("Notes/Cap", "held", None).unwrap();
+    store.create_version("Notes/Cap", None).unwrap();
+    store
+        .upsert_chunks(
+            "Notes/Cap",
+            &[chunk("held")],
+            &serde_json::from_value(json!({"exactSlug": true})).unwrap(),
+        )
+        .unwrap();
+    store.delete_chunks("Notes/Cap", None).unwrap();
+    assert_eq!(tags(&store, "Notes/Cap"), vec!["held".to_string()]);
+    assert!(
+        tags(&store, "notes/cap").is_empty(),
+        "the normal-form twin is untouched"
+    );
+    assert!(chunk_texts(&store, "Notes/Cap").is_empty());
+}
+
+#[test]
+fn upsert_chunks_without_the_stored_slug_scope_writes_the_normal_form() {
+    let dir = TempDir::new("stored-slug-upsert-chunks");
+    let store = open(&dir);
+    put(&store, "Notes/Cap", true);
+    put(&store, "notes/cap", false);
+    // SQL's upsertChunks runs validateSlug: with no stored-slug scope it writes notes/cap.
+    upsert(&store, "Notes/Cap", "unscoped", false).unwrap();
+    assert_eq!(
+        chunk_texts(&store, "notes/cap"),
+        vec!["unscoped".to_string()]
+    );
+    assert!(chunk_texts(&store, "Notes/Cap").is_empty());
+    // Under the scope (`exactSlug`) it keeps the exact spelling and writes the row stored under it.
+    upsert(&store, "Notes/Cap", "scoped", true).unwrap();
+    assert_eq!(chunk_texts(&store, "Notes/Cap"), vec!["scoped".to_string()]);
+    assert_eq!(
+        chunk_texts(&store, "notes/cap"),
+        vec!["unscoped".to_string()]
+    );
+}
+
+#[test]
+fn upsert_chunks_without_the_scope_never_writes_a_capital_only_row() {
+    let dir = TempDir::new("stored-slug-upsert-capital-only");
+    let store = open(&dir);
+    put(&store, "Notes/Only-Cap", true);
+    let err = upsert(&store, "Notes/Only-Cap", "x", false)
+        .expect_err("unscoped SQL normalizes to notes/only-cap, which no page holds");
+    assert_eq!(err.code, PAGE_NOT_FOUND);
+    assert!(chunk_texts(&store, "Notes/Only-Cap").is_empty());
+}
+
+#[test]
+fn a_derived_link_origin_is_read_by_its_slug_as_sent() {
+    let dir = TempDir::new("stored-slug-publish");
+    let store = open(&dir);
+    let lower = put(&store, LOWER, false);
+    let held = put(&store, "Notes/Cap", true);
+    // SQL's replaceDerivedLinks reads the origin with `p.slug = $1` as sent: no page is stored as
+    // Notes/Lower-Only, so the revision check sees none.
+    let err = store
+        .replace_derived_links(&[origin(&store, CAPITAL_OF_LOWER, &revision(&lower))])
+        .expect_err("the lowercase page is not the origin Notes/Lower-Only");
+    assert_eq!(err.code, REVISION_CONFLICT);
+    // The row held under the exact spelling is that origin.
+    store
+        .replace_derived_links(&[origin(&store, "Notes/Cap", &revision(&held))])
+        .unwrap();
+}
