@@ -254,11 +254,34 @@ cutoff = (now - datetime.timedelta(days=90)).strftime("%Y%m%d")
 kept, recurring_kept, recurring_skipped, cancelled_skipped, sample, records = 0, 0, 0, 0, [], []
 in_ev, buf = False, []
 masters, master_by_uid, overrides, override_dates_by_uid, range_cutoffs_by_uid = [], {}, {}, {}, {}
-def expand_dates(d0, rr, exdates, rdates=(), rdate_complex=False):
+def parse_dt_tokens(lines_pv):
+    tokens, tz_sigs, complex_flag = [], set(), False
+    for params, val in lines_pv:
+        if re.search(r"(?:^|;)VALUE=PERIOD(?:$|;)", params, re.I) or "/" in val:
+            complex_flag = True; continue
+        tz_m = re.search(r"(?:^|;)TZID=([^;]+)", params, re.I)
+        tz = tz_m.group(1).strip() if tz_m else ""
+        items = [x.strip() for x in val.split(",") if x.strip()]
+        if not items: complex_flag = True; continue
+        for item in items:
+            m = re.fullmatch(r"(\d{8})(?:T(\d{6})(Z)?)?", item)
+            if not m: complex_flag = True; continue
+            d, t, z = m.group(1), m.group(2) or "", m.group(3) or ""
+            tz_sig = "Z" if z else (f"TZ:{tz}" if tz else ("LOCAL" if t else ""))
+            if tz_sig: tz_sigs.add(tz_sig)
+            tokens.append((d, t, tz_sig))
+    return tokens, tz_sigs, complex_flag
+def expand_dates(d0, dt_time, dt_tz, rr, ex_tokens, ov_dates, rdate_tokens=(), rdate_complex=False):
     if rdate_complex: return [], True
-    out = set()
+    ex_date_only = {d for d, t, _ in ex_tokens if not t} | set(ov_dates)
+    ex_exact = {(d, t) for d, t, _ in ex_tokens if t}
+    def is_excluded(d, t):
+        if d in ex_date_only: return True
+        if t: return (d, t) in ex_exact
+        return any(ed == d for ed, _ in ex_exact)
+    occ = set()
     if not rr:
-        if cutoff <= d0 <= today and d0 not in exdates: out.add(d0)
+        if cutoff <= d0 <= today and not is_excluded(d0, dt_time): occ.add((d0, dt_time))
     else:
         parts = dict(kv.split("=", 1) for kv in rr.strip().split(";") if "=" in kv)
         fr, iv = parts.get("FREQ", ""), int(parts.get("INTERVAL", "1"))
@@ -272,38 +295,43 @@ def expand_dates(d0, rr, exdates, rdates=(), rdate_complex=False):
             while n < lim:
                 s = cur.strftime("%Y%m%d")
                 if s > end: break
-                if s >= cutoff and s not in exdates: out.add(s)
+                if s >= cutoff and not is_excluded(s, dt_time): occ.add((s, dt_time))
                 cur += datetime.timedelta(days=step * iv); n += 1
-    for rd in rdates:
-        if cutoff <= rd <= today and rd not in exdates: out.add(rd)
-    return sorted(out), False
+    for rd, rt, _ in rdate_tokens:
+        if cutoff <= rd <= today and not is_excluded(rd, rt): occ.add((rd, rt))
+    return [d for d, _ in sorted(occ)], False
 def parse_event(lines):
     blk = re.sub(r"\r?\n[ \t]", "", "\n".join(lines))
     uid = (re.search(r"^UID[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
     status = (re.search(r"^STATUS[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip().upper()
-    dt = re.search(r"^DTSTART[^:]*:(\d{8})", blk, re.M)
+    dt_m = re.search(r"^DTSTART([^:]*):(\d{8})(?:T(\d{6})(Z)?)?", blk, re.M)
+    dt_tz_m = (re.search(r"(?:^|;)TZID=([^;]+)", dt_m.group(1), re.I) if dt_m else None)
+    dt_date = dt_m.group(2) if dt_m else None
+    dt_time = (dt_m.group(3) or "") if dt_m else ""
+    dt_tz = "Z" if (dt_m and dt_m.group(4)) else (f"TZ:{dt_tz_m.group(1).strip()}" if dt_tz_m else ("LOCAL" if dt_time else ""))
     rec_m = re.search(r"^RECURRENCE-ID([^:]*):(\d{8}[^\r\n]*)", blk, re.M)
     rec_val = rec_m.group(2).strip() if rec_m else None
     rec_date = rec_val[:8] if rec_val else None
     rec_tz = (re.search(r"(?:^|;)TZID=([^;]+)", rec_m.group(1), re.I) if rec_m else None)
     rec_id = f"{rec_tz.group(1)}:{rec_val}" if (rec_val and rec_tz) else rec_val
     rec_future = bool(rec_m and re.search(r"(?:^|;)RANGE=THISANDFUTURE(?:$|;)", rec_m.group(1), re.I))
-    if not dt and status != "CANCELLED": return
+    if not dt_date and status != "CANCELLED": return
     seq_m = re.search(r"^SEQUENCE[^:]*:(\d+)", blk, re.M)
     rrule = re.search(r"^RRULE:(.*)$", blk, re.M)
     rdate_lines = re.findall(r"^RDATE([^:]*):(.*)$", blk, re.M)
-    rdates = sorted({d for _, v in rdate_lines for d in re.findall(r"\d{8}", v)})
-    rdate_complex = bool(rdate_lines) and (
-        not rdates or any(re.search(r"(?:^|;)VALUE=PERIOD(?:$|;)", p, re.I) or "/" in v for p, v in rdate_lines)
-    )
-    exd = {d for m in re.findall(r"^EXDATE[^:]*:(.*)$", blk, re.M) for d in re.findall(r"\d{8}", m)}
+    rdate_tokens, rdate_tzs, rdate_complex = parse_dt_tokens(rdate_lines)
+    ex_lines = re.findall(r"^EXDATE([^:]*):(.*)$", blk, re.M)
+    ex_tokens, ex_tzs, ex_complex = parse_dt_tokens(ex_lines)
+    all_tzs = ({dt_tz} if dt_tz else set()) | rdate_tzs | ex_tzs
+    if rdate_lines and (ex_complex or len(all_tzs) > 1):
+        rdate_complex = True
     title = (re.search(r"^SUMMARY[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
     attendees = re.findall(r"^ATTENDEE[^\n]*?:mailto:([^\s;\r\n]+)", blk, re.I | re.M)
     ev = {
         "uid": uid, "status": status, "rec_date": rec_date, "rec_id": rec_id, "rec_future": rec_future,
-        "seq": int(seq_m.group(1)) if seq_m else 0, "dt": dt.group(1) if dt else None,
-        "rrule": rrule.group(1) if rrule else None, "rdates": rdates, "rdate_complex": rdate_complex,
-        "exd": exd, "title": title, "attendees": attendees,
+        "seq": int(seq_m.group(1)) if seq_m else 0, "dt": dt_date, "dt_time": dt_time, "dt_tz": dt_tz,
+        "rrule": rrule.group(1) if rrule else None, "rdates": rdate_tokens, "rdate_complex": rdate_complex,
+        "ex_tokens": ex_tokens, "title": title, "attendees": attendees,
     }
     if uid and ev["rec_id"]:
         key = (uid, ev["rec_id"])
@@ -333,8 +361,8 @@ for ev in list(master_by_uid.values()) + masters:
         cancelled_skipped += 1
         if ev["uid"]: cancelled_uids.add(ev["uid"])
         continue
-    exd = ev["exd"] | override_dates_by_uid.get(ev["uid"], set())
-    dates, skipped = expand_dates(ev["dt"], ev["rrule"], exd, ev["rdates"], ev["rdate_complex"])
+    ov_dates = override_dates_by_uid.get(ev["uid"], set())
+    dates, skipped = expand_dates(ev["dt"], ev["dt_time"], ev["dt_tz"], ev["rrule"], ev["ex_tokens"], ov_dates, ev["rdates"], ev["rdate_complex"])
     if skipped: recurring_skipped += 1; continue
     rcut = range_cutoffs_by_uid.get(ev["uid"])
     if rcut:

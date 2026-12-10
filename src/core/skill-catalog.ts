@@ -547,9 +547,11 @@ export function buildSkillCatalog(
 }
 
 function loadConfinedHardeningDocs(
+  name: string,
   skillMdPath: string,
   docs: readonly string[] | undefined,
   remainingBytes: number,
+  capBytes: number,
 ): { safeDocs: string[]; appendedBody: string } {
   if (!docs?.length) return { safeDocs: [], appendedBody: '' };
   let realSkillDir: string;
@@ -572,15 +574,26 @@ function loadConfinedHardeningDocs(
     const header = `\n\n---\n\n## Authoritative Hardening Doc: ${doc}\n\n_(Loaded from frontmatter \`hardening_docs\`; supersedes any conflicting summary lines in SKILL.md above.)_\n\n`;
     const headerBytes = Buffer.byteLength(header, 'utf8');
     if (st.size + headerBytes <= budget) {
-      const docContent = readFileSync(realDoc, 'utf-8');
-      const total = headerBytes + Buffer.byteLength(docContent, 'utf8');
+      const docContent = readFileSync(realDoc, 'utf-8').trimEnd();
+      const rendered = header + docContent;
+      const total = Buffer.byteLength(rendered, 'utf8');
       if (total <= budget) {
-        sections.push(header + docContent.trimEnd());
+        sections.push(rendered);
         budget -= total;
         continue;
       }
     }
-    sections.push(`${header}*(Companion hardening doc exceeds inline response budget; read \`${doc}\` in the skill folder before executing.)*`);
+    const fallback = `${header}*(Companion hardening doc exceeds inline response budget; read \`${doc}\` in the skill folder before executing.)*`;
+    const fallbackBytes = Buffer.byteLength(fallback, 'utf8');
+    if (fallbackBytes > budget) {
+      throw new OperationError(
+        'payload_too_large',
+        `Skill ${name} with required hardening_docs exceeds the ${capBytes}-byte cap.`,
+        'Raise GBRAIN_MAX_SKILL_MD_BYTES if this is a legitimately large skill.',
+      );
+    }
+    sections.push(fallback);
+    budget -= fallbackBytes;
   }
   return { safeDocs, appendedBody: sections.join('') };
 }
@@ -590,29 +603,30 @@ export function getSkillDetail(
   ctx: OperationContext,
   skillsDir: string,
   name: string,
-  opts: { gateDisabled?: ReadonlySet<string> } = {},
+  opts: { gateDisabled?: ReadonlySet<string>; maxBytes?: number } = {},
 ): GetSkillResult {
+  const capBytes = opts.maxBytes ?? MAX_SKILL_MD_BYTES;
   const path = resolveSkillMdPath(skillsDir, name);
 
   const size = statSync(path).size;
-  if (size > MAX_SKILL_MD_BYTES) {
+  if (size > capBytes) {
     throw new OperationError(
       'payload_too_large',
-      `Skill ${name} is ${size} bytes (cap ${MAX_SKILL_MD_BYTES}).`,
+      `Skill ${name} is ${size} bytes (cap ${capBytes}).`,
       'Raise GBRAIN_MAX_SKILL_MD_BYTES if this is a legitimately large skill.',
     );
   }
   const content = readFileSync(path, 'utf-8');
   const contentBytes = Buffer.byteLength(content, 'utf8');
-  if (contentBytes > MAX_SKILL_MD_BYTES) {
+  if (contentBytes > capBytes) {
     throw new OperationError('payload_too_large', `Skill ${name} exceeds the size cap.`,
-      `Skill ${name} is over ${MAX_SKILL_MD_BYTES} bytes, so it is not served. The brain host's operator can raise GBRAIN_MAX_SKILL_MD_BYTES if it is legitimately large.`);
+      `Skill ${name} is over ${capBytes} bytes, so it is not served. The brain host's operator can raise GBRAIN_MAX_SKILL_MD_BYTES if it is legitimately large.`);
   }
 
   const parsed = parseSkillFrontmatter(content);
   const raw = parsed?.raw ?? '';
   const baseBody = stripFrontmatterFence(content);
-  const { safeDocs, appendedBody } = loadConfinedHardeningDocs(path, parsed?.hardening_docs, MAX_SKILL_MD_BYTES - contentBytes);
+  const { safeDocs, appendedBody } = loadConfinedHardeningDocs(name, path, parsed?.hardening_docs, capBytes - contentBytes, capBytes);
   const body = appendedBody ? baseBody.trimEnd() + appendedBody : baseBody;
   const { usable_tools, unavailable_tools } = resolveSkillTools(parsed, ctx, opts.gateDisabled);
   const mutating = parsed?.mutating ?? false;

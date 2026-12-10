@@ -756,6 +756,63 @@ exit 0
     expect(out.pruned.replay_pruned).toBeGreaterThanOrEqual(1);
     expect(out.pruned.dead_letter_pruned).toBeGreaterThanOrEqual(1);
   });
+
+  test('Round-1 review fixes: archival-time replay retention (old pending never pruned on archival) and one-time legacy JSONL migration', () => {
+    const dir = makeTmp('gbrain-6161-r1-fixes-');
+    const h = setupWebhookRunner(`#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  put) echo '{"request_id":"req-old-1","state":"queued"}'; exit 10 ;;
+  write-request) echo '{"request_id":"req-old-1","state":"failed"}'; exit 0 ;;
+  sync) echo '{"ok":true}'; exit 0 ;;
+esac
+exit 0
+`);
+
+    // Seed a legacy ledger/social.jsonl BEFORE loading runner.mjs
+    const legacyPath = writeFile(h.state, 'ledger/social.jsonl', JSON.stringify({ eventId: 'legacy_done_1', slug: 'media/mentions/social-legacy', status: 'complete' }) + '\n');
+    expect(existsSync(legacyPath)).toBe(true);
+
+    const script = `
+      import crypto from "node:crypto";
+      import fs from "node:fs";
+      import path from "node:path";
+      const { ingest, reconcilePending, pruneExpiredArtifacts } = await import(process.env.RUNNER_URL);
+      // 1. Legacy JSONL migrated once at startup and renamed to .migrated
+      const legacyStillThere = fs.existsSync(path.join(process.env.WEBHOOK_STATE_DIR, "ledger", "social.jsonl"));
+      const legacyMigrated = fs.existsSync(path.join(process.env.WEBHOOK_STATE_DIR, "ledger", "social.jsonl.migrated"));
+      const rawLegacy = Buffer.from(JSON.stringify({ event_id: "legacy_done_1", source: "social", author: "@a", text: "dup" }));
+      const ts = Math.floor(Date.now() / 1000);
+      const sigLegacy = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(rawLegacy).digest("hex");
+      const dupRes = await ingest("social", rawLegacy, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sigLegacy });
+
+      // 2. Pending file queued >20 days ago that dead-letters NOW must NOT be pruned immediately upon archival!
+      const raw = Buffer.from(JSON.stringify({ event_id: "aged_pending_1", source: "social", author: "@a", text: "CRITICAL_PAYLOAD" }));
+      const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
+      await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      const pendingDir = path.join(process.env.WEBHOOK_STATE_DIR, "pending");
+      const pf = fs.readdirSync(pendingDir).find((f) => f.endsWith(".json"));
+      const old20d = new Date(Date.now() - 20 * 86400 * 1000);
+      fs.utimesSync(path.join(pendingDir, pf), old20d, old20d);
+      await reconcilePending(); // archives to replay/replay-<now>-...
+      const replayDir = path.join(process.env.WEBHOOK_STATE_DIR, "replay");
+      const prunedNow = pruneExpiredArtifacts(Date.now());
+      const keptImmediately = fs.readdirSync(replayDir).filter((f) => f.startsWith("replay-")).length;
+      const prunedLater = pruneExpiredArtifacts(Date.now() + 15 * 86400 * 1000);
+      const afterLater = fs.readdirSync(replayDir).filter((f) => f.startsWith("replay-")).length;
+      console.log(JSON.stringify({ legacyStillThere, legacyMigrated, dupRes, prunedNow, keptImmediately, prunedLater, afterLater }));
+    `;
+    const res = runNode(h.runnerPath, script, h.env);
+    expect(res.status).toBe(0);
+    const out = JSON.parse(res.stdout.trim());
+    expect(out.legacyStillThere).toBe(false);
+    expect(out.legacyMigrated).toBe(true);
+    expect(out.dupRes.status).toBe('duplicate_noop');
+    expect(out.prunedNow.replay_pruned).toBe(0);
+    expect(out.keptImmediately).toBe(1);
+    expect(out.prunedLater.replay_pruned).toBe(1);
+    expect(out.afterLater).toBe(0);
+  });
 });
 
 describe('Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation (preserving <4 KB lock)', () => {
@@ -794,6 +851,25 @@ describe('Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation 
     expect(evilDetail.body).toContain('SAFE_HARDENING_OVERRIDE');
     expect(evilDetail.body).not.toContain('TOP_SECRET_OUTSIDE_SKILL');
 
+    // In-folder symlink inside hardening_docs resolving outside skill dir MUST be refused
+    const symRoot = makeTmp('gbrain-6161-hdocs-sym-');
+    writeFile(symRoot, 'outside.md', 'OUTSIDE_SYMLINK_SECRET\n');
+    writeFile(symRoot, 'sym-skill/SKILL.md', '---\nname: sym-skill\ndescription: test\nhardening_docs:\n  - hardening.md\n---\n# Sym\n');
+    symlinkSync(join(symRoot, 'outside.md'), join(symRoot, 'sym-skill', 'hardening.md'));
+    const remoteCtx = { remote: true, scopes: ['read'] } as unknown as OperationContext;
+    const symDetail = getSkillDetail(remoteCtx, symRoot, 'sym-skill');
+    expect(symDetail.body).not.toContain('OUTSIDE_SYMLINK_SECRET');
+    expect(symDetail.frontmatter.hardening_docs).toBeUndefined();
+
+    // Budget cap enforcement: over-budget companion emits bounded pointer when pointer fits, and throws payload_too_large when cap cannot even fit pointer
+    const capRoot = makeTmp('gbrain-6161-hdocs-cap-');
+    writeFile(capRoot, 'cap-skill/SKILL.md', '---\nname: cap-skill\ndescription: test\nhardening_docs:\n  - hardening.md\n---\n# Cap\n');
+    writeFile(capRoot, 'cap-skill/hardening.md', 'X'.repeat(2000) + '\n');
+    const pointerDetail = getSkillDetail(remoteCtx, capRoot, 'cap-skill', { maxBytes: 512 });
+    expect(pointerDetail.body).toContain('exceeds inline response budget');
+    expect(Buffer.byteLength(pointerDetail.body, 'utf8')).toBeLessThanOrEqual(512);
+    expect(() => getSkillDetail(remoteCtx, capRoot, 'cap-skill', { maxBytes: 120 })).toThrow(/exceeds the 120-byte cap/);
+
     // CLI gbrain bundled-skill webhook-transforms surfaces authoritative hardening override
     const home = makeTmp('gbrain-6161-bundled-');
     const cliOut = await runCli(['bundled-skill', 'webhook-transforms'], {
@@ -821,6 +897,9 @@ describe('Finding 11: article-enrichment/SKILL.md snapshot-self hash & locked co
     expect(createHash('sha256').update(skillBytes.subarray(0, 4096)).digest('hex')).toBe(
       '483211fc1fdbb2b96c05172ea3c47003e1a7b43a3e23946f731b997fa591949b',
     );
+    const skillText = skillBytes.toString('utf8');
+    expect(skillText).toContain('--expected-revision');
+    expect(skillText).toMatch(/Exclusive single-writer offline checkout only/i);
 
     // Step 3.1: single-read snapshot + hash of snapshot bytes (never separate live read)
     const snapBlock = fenceContaining('skills/article-enrichment/SKILL.md', 'BEFORE_SHA=$(');
@@ -946,6 +1025,36 @@ describe('Finding 12: cold-start/hardening.md RDATE recurrence handling', () => 
 
     expect(summary.recurring_skipped_complex).toBe(1);
     expect(summary.recurring_active).toBe(4);
+
+    // Same-day distinct timed RDATE occurrences stay distinct, timed EXDATE removes only its exact time, and mixed TZ counts as skipped complex
+    const icsTimed = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:same-day-rdate@example.com',
+      `DTSTART:${oldStart}T080000Z`,
+      `RDATE:${d1}T090000Z,${d1}T140000Z,${d2}T090000Z,${d2}T140000Z`,
+      `EXDATE:${d2}T090000Z`,
+      'SUMMARY:Same-Day Timed RDATEs',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:mixed-tz-rdate@example.com',
+      `DTSTART;TZID=America/New_York:${oldStart}T090000`,
+      `RDATE:${d1}T140000Z`,
+      'SUMMARY:Mixed TZ RDATE',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n') + '\r\n';
+    const timedFile = writeFile(dir, 'timed.ics', icsTimed);
+    const timedEmit = join(dir, 'timed.jsonl');
+    const rTimed = spawnSync('python3', ['-c', py, timedFile, '--emit', timedEmit], { encoding: 'utf8' });
+    expect(rTimed.status).toBe(0);
+    const timedSummary = JSON.parse(rTimed.stdout) as { recurring_active: number; recurring_skipped_complex: number };
+    const timedRows = readFileSync(timedEmit, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    // d1 has 2 timed occurrences (09:00 & 14:00), d2 has 1 surviving occurrence (14:00 after 09:00 EXDATE) => 3 total!
+    expect(timedRows.map((r) => r.date).sort()).toEqual([d1, d1, d2].sort());
+    expect(timedSummary.recurring_active).toBe(3);
+    expect(timedSummary.recurring_skipped_complex).toBe(1);
   });
 });
 

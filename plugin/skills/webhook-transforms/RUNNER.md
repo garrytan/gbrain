@@ -134,46 +134,60 @@ function ensureDirs() {
     fs.mkdirSync(path.join(BASE, sub), { recursive: true, mode: 0o700 });
   }
 }
-ensureDirs();
 
-// Bounded O(1) per-event indexed state under ledger/<source>/<eventKey>.json
-// (with read-only fallback for legacy ledger/<source>.jsonl files during upgrade).
+// Bounded O(1) per-event indexed state under ledger/<source>/<eventKey>.json.
+// Legacy ledger/<source>.jsonl files are migrated ONCE at startup (never scanned on hot-path misses).
 function eventStatePath(source, eventId) {
   return path.join(BASE, "ledger", source, `${eventKey(source, eventId)}.json`);
 }
-function readLegacyLedgerEvent(source, eventId, targetKey = null) {
-  const legacy = path.join(BASE, "ledger", `${source}.jsonl`);
-  if (!fs.existsSync(legacy)) return null;
-  let found = null;
-  for (const line of fs.readFileSync(legacy, "utf8").split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const rec = JSON.parse(line);
-      if (!rec?.eventId) continue;
-      if (eventId !== null ? rec.eventId === eventId : eventKey(source, rec.eventId) === targetKey) {
-        found = rec;
+export function migrateLegacyLedgers() {
+  ensureDirs();
+  const ledgerRoot = path.join(BASE, "ledger");
+  let migratedSources = 0;
+  for (const name of fs.readdirSync(ledgerRoot)) {
+    if (!name.endsWith(".jsonl")) continue;
+    const source = name.slice(0, -".jsonl".length);
+    if (!source || !ALLOWED_SOURCES.has(source)) continue;
+    const legacy = path.join(ledgerRoot, name);
+    const latest = new Map();
+    for (const line of fs.readFileSync(legacy, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        const rec = JSON.parse(line);
+        if (rec?.eventId) latest.set(rec.eventId, rec);
+      } catch {}
+    }
+    const dir = path.join(ledgerRoot, source);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const [evId, rec] of latest) {
+      const dst = eventStatePath(source, evId);
+      if (!fs.existsSync(dst)) {
+        writeFileAtomic(dst, JSON.stringify(rec) + "\n");
       }
-    } catch {}
+    }
+    fs.renameSync(legacy, `${legacy}.migrated`);
+    migratedSources += 1;
   }
-  return found;
+  return migratedSources;
 }
+migrateLegacyLedgers();
+
 function readEventState(source, eventId) {
   const p = eventStatePath(source, eventId);
   try {
     return JSON.parse(fs.readFileSync(p, "utf8"));
   } catch (err) {
-    if (err?.code !== "ENOENT") throw err;
+    if (err?.code === "ENOENT") return null;
+    throw err;
   }
-  return readLegacyLedgerEvent(source, eventId);
 }
 function readEventStateByKey(source, key) {
   const p = path.join(BASE, "ledger", source, `${key}.json`);
   try {
     return JSON.parse(fs.readFileSync(p, "utf8"));
-  } catch (err) {
-    if (err?.code !== "ENOENT") return null;
+  } catch {
+    return null;
   }
-  return readLegacyLedgerEvent(source, null, key);
 }
 function writeEventState(source, eventId, rec) {
   const dir = path.join(BASE, "ledger", source);
@@ -187,8 +201,12 @@ function writePendingRecord(pendingPath, meta) {
 
 function archiveReplay(pendingPath, source, eventId) {
   if (!pendingPath || !fs.existsSync(pendingPath)) return null;
-  const dst = path.join(BASE, "replay", `replay-${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${eventKey(source, eventId).slice(0, 16)}.json`);
+  const archivedMs = Date.now();
+  const dst = path.join(BASE, "replay", `replay-${archivedMs}-${crypto.randomUUID().slice(0, 8)}-${eventKey(source, eventId).slice(0, 16)}.json`);
   fs.renameSync(pendingPath, dst);
+  // Reset mtime to archival time so an old pending file is never pruned immediately upon archival.
+  const now = new Date(archivedMs);
+  try { fs.utimesSync(dst, now, now); } catch {}
   return dst;
 }
 
@@ -218,14 +236,18 @@ export function pruneExpiredArtifacts(nowMs = Date.now()) {
   let replay_pruned = 0;
   let ledger_pruned = 0;
 
-  const pruneDirFiles = (dir, cutoff) => {
+  const pruneDirFiles = (dir, cutoff, useReplayArchiveTs = false) => {
     let count = 0;
     if (!fs.existsSync(dir)) return count;
     for (const name of fs.readdirSync(dir)) {
       const p = path.join(dir, name);
       try {
         const st = fs.lstatSync(p);
-        if (st.isFile() && st.mtimeMs < cutoff) {
+        if (!st.isFile()) continue;
+        // For replay/ files, measure retention from archival time (filename timestamp or mtime, whichever is newer).
+        const tsMatch = useReplayArchiveTs ? /^replay-(\d{13,})-/.exec(name) : null;
+        const ageMs = tsMatch ? Math.max(st.mtimeMs, Number(tsMatch[1])) : st.mtimeMs;
+        if (ageMs < cutoff) {
           fs.rmSync(p, { force: true });
           count += 1;
         }
@@ -234,8 +256,8 @@ export function pruneExpiredArtifacts(nowMs = Date.now()) {
     return count;
   };
 
-  dead_letter_pruned = pruneDirFiles(path.join(BASE, "dead-letter"), dlCutoff);
-  replay_pruned = pruneDirFiles(path.join(BASE, "replay"), replayCutoff);
+  dead_letter_pruned = pruneDirFiles(path.join(BASE, "dead-letter"), dlCutoff, false);
+  replay_pruned = pruneDirFiles(path.join(BASE, "replay"), replayCutoff, true);
 
   const ledgerRoot = path.join(BASE, "ledger");
   if (fs.existsSync(ledgerRoot)) {

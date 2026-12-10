@@ -245,10 +245,10 @@ if bad: sys.exit(f"FAIL non-verbatim quotes: {bad}")
 print(f"OK: {len(quotes)} verbatim quotes + raw source verified")
 PY
 ```
-5. **Save with revision guard or locked compare-and-replace:**
+5. **Save with revision guard (required on GBrain-managed & shared checkouts):**
    - Set frontmatter `needs_enrichment: false` and `enrichment: done`.
-   - **MCP / CLI `put`:** save via `edit_page` / `put_page` (`gbrain put <slug> --file "$DRAFT" --expected-revision "$REV"`); on `revision_conflict`, re-read and merge.
-   - **Local git checkout replacement:** perform compare-and-replace under an exclusive `fcntl.flock` lock (re-checking non-symlink, containment, and `sha256 == BEFORE_SHA` before atomic `os.replace`), then publish ONLY modified paths via `gbrain git commit-push -m "<msg>" -- <paths>` and run `gbrain sync --source <id> --no-pull --no-embed` (or `gbrain sync trigger --source <id>` when autopilot is live):
+   - **MCP / CLI `put` (default & required for shared checkouts):** save via `edit_page` / `put_page` (`gbrain put <slug> --file "$DRAFT" --expected-revision "$REV"`); GBrain's canonical revision check guards against write-through, `gbrain git commit-push`, and concurrent editors. On `revision_conflict`, re-read and merge.
+   - **Exclusive single-writer offline checkout only** (no concurrent GBrain writer or editor — `fcntl.flock` only serializes copies of this snippet): compare-and-replace under `fcntl.flock` (re-checking non-symlink, containment, and `sha256 == BEFORE_SHA` before atomic `os.replace`), then publish ONLY modified paths via `gbrain git commit-push -m "<msg>" -- <paths>` and `gbrain sync --source <id> --no-pull --no-embed` (or `gbrain sync trigger --source <id>` when autopilot is live):
 ```bash
 python3 - "$BRAIN_DIR" "$FILE" "$DRAFT" "$BEFORE_SHA" <<'PY'
 import fcntl, hashlib, os, pathlib, secrets, stat, sys
