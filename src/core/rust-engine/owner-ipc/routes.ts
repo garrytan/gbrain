@@ -144,7 +144,10 @@ export function confirmingReadAdvice(member: string): string {
 export function ownerEarlierCallRunning(member: string, earlier: string, ms: number): OperationError {
   return opError('owner_unavailable',
     `${member} did not run within ${ms} ms: the brain's owner holds it back while an earlier ${earlier} call still runs. Until that call ends, whether it committed is not known.`,
-    `Wait for the earlier ${earlier} call to end, then run ${member} again; its answer is final then. Do not rerun ${earlier} before that read answers. If it never ends, check the owner process log.`,
+    OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.has(earlier)
+      // The read that waited cannot confirm this write (confirmingReadAdvice), so its answer is never final for it.
+      ? `Do not rerun ${earlier}, and do not take ${member}'s answer as final for it: no public confirming-read member verifies every affected row and the lost response for that call. Wait until the earlier owner call has ended before an operator inspects the durable store state to decide what to do next. If it never ends, check the owner process log.`
+      : `Wait for the earlier ${earlier} call to end, then run ${member} again; its answer is final then. Do not rerun ${earlier} before that read answers. If it never ends, check the owner process log.`,
     { reason: 'earlier_call_running', retryable: false,
       detail: `member=${member} via=owner_ipc earlier=${earlier} deadline_ms=${ms} sent=true ran=false`,
       why: 'The owner does not stop a store call it started, so a write whose caller timed out or cancelled can still commit. A read that confirms it waits until it has ended, so an empty answer can never come from a write that is about to commit.' });
