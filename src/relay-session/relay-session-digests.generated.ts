@@ -6,10 +6,10 @@ export const RELAY_V2_FORBIDDEN_IMPORTS_CLEAN: boolean = true;
 export const RELAY_V2_BIDIRECTIONAL_ISOLATION_CLEAN: boolean = true;
 
 export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
-  ["src/commands/relay-v2-worker.ts", "83d513be1f93ae0726b0e4d80c51660f6d17360842ca70d89599b25cf15fd9b6"],
+  ["src/commands/relay-v2-worker.ts", "d5524488f6561dd8b946da320df61eb821bddf0482952cb4293ea116c683eec3"],
   ["src/commands/relay-v2.ts", "2c1a9bff32f00e5b94f9dd502cc14bbfd7449b45454a75dd08a0d051070fd178"],
   ["src/commands/relay.ts", "a31bd9dd15eb8f55ac9b55213db78784d1636701155505c03d9cb9f9c51a535b"],
-  ["src/core/env-trust.ts", "b197ca4ed401f8bfb4e7b5636e5e87b8180dff5f757cf8fc1f698596bcc27149"],
+  ["src/core/env-trust.ts", "74640df67e0edc6de72d9c6867cde54eb0eaadbfd56e54c09cfc6466efd29d57"],
   ["src/core/fs-durable.ts", "3cf97c7e94c85053a3430345be0976219b30a4b52e63bc89a0d8b4e97e763c9d"],
   ["src/core/page-size-policy.ts", "a54d6d5ad613bb0a93fa038ccdc2e484f5fffa311f6e5ef3b70cb61301f4638d"],
   ["src/core/secret-scan-allowlist.ts", "632100ccd1ac7d10865406a60a80f3dc11a68d0aeac15ee4fb5b22004ecc3ff5"],
@@ -31,7 +31,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/relay-session/client.ts", "909aa15ef3ea3f6c0ef55d49fa9a589bf2cfdbc0eff6e433b85f07794e591033"],
   ["src/relay-session/combined-server.ts", "55fd055bca91fdd4b80f685b8de291a90fe2f35cb22e94923319c04b510d858e"],
   ["src/relay-session/compact.ts", "1d43abc66a4b7d08a8809dccb5e82b9ebb4b271070b4aff8f52aed7bf44a70b3"],
-  ["src/relay-session/drivers/acp-stdio.ts", "be212e0f03e8431971fcf6e6cf7cf4c9d572b48815529f11c24d69f7f32b4765"],
+  ["src/relay-session/drivers/acp-stdio.ts", "4026d71d83080e2f1e87d6afd3e14fa87451d2f4451ebd908809f114a98e39d5"],
   ["src/relay-session/drivers/mock-driver.ts", "bc1f7c80ccb6a221ad7928e854604a3eaa3e32ca70ad54e8c8850a84543d24ad"],
   ["src/relay-session/drivers/types.ts", "b79a0cc32ec591f89025d2903135ef60eb42a43f15589520c0aa7af72d5f31a0"],
   ["src/relay-session/errors.ts", "797713a7cfec5ba94cb687dcdb2f6fcb74a98c9984c9122da20549342db708ea"],
@@ -46,12 +46,12 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/relay-session/store-ops.ts", "d89f39787f6e1cd85a332f12eb9f4e75ae1723810ba8a0e5fcfc948adde6b470"],
   ["src/relay-session/store-rows.ts", "d7db9015715f9ccb877ae4c53216a07528e717f4af6850e4b40b750c671c2b6b"],
   ["src/relay-session/store.ts", "544cb9fde813d3710d4e8cce641504bf061b9038a887bb7cad3487801442a5a8"],
-  ["src/relay-session/sweeper.ts", "69ba3346780767a4bde75be4627d46676a40bc6541a7daff548dd4c810d47a34"],
+  ["src/relay-session/sweeper.ts", "599af30c8eb8c71698c25d47bd848c12cf2a19042d25b93631dd88ea2ccdfede"],
   ["src/relay-session/tool-definitions.ts", "e4d0ef3e620cadea0acdc7fbe8c741bd0ffd1304aea2b8d8b4d7d9a3dafb9ec4"],
   ["src/relay-session/types.ts", "99971ba8a7cd120a9c35f48db143d5080a454cfd8967df0d8a16f7d7e6778c0f"],
-  ["src/relay-session/worker-client.ts", "abcd4897f4e99fbe0f5525af5d331d39c023bba75d264fdaff28a9cc5c409e18"],
-  ["src/relay-session/worker-fences.ts", "351ab71c90d5e9211f30e60810a95421c20027968da13a73f569c5df12b21246"],
-  ["src/relay-session/worker-server.ts", "7ef1b640e68ea223958a886f59ba674dbda04681c513f94fa1343c6083eb775c"],
+  ["src/relay-session/worker-client.ts", "c5ec38749a12d7f7ac42851cd5be3a297f9fbbdd041319e53a471bbc5117bfd9"],
+  ["src/relay-session/worker-fences.ts", "60f9e198f38375de8f2e874e81e9661da93785917d35af36f84d2775f1844a2a"],
+  ["src/relay-session/worker-server.ts", "4fb0188540f2d51eba9b15949f79c65b95d2ab13089782912da731db2fb56fb7"],
   ["src/relay-session/worker-uds.ts", "7c24c1ce94e70b614cedbbc039f79254b8200b35589e948d73f959e0ece591b9"],
   ["src/version.ts", "42791f2d98d308d8c87b915b7938a34c6fbc916658f240f97dd355ba0e39dd6c"],
 ];

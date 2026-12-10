@@ -331,6 +331,7 @@ export interface AcpEmittedEvent {
   kind: RelayV2EventKind;
   turn_id?: string | null;
   item_id?: string | null;
+  redacted?: boolean;
   payload: Record<string, unknown>;
 }
 
@@ -431,6 +432,7 @@ export class AcpStdioSession {
   private readonly opts: AcpStartSessionOptions;
   private readonly baseSanOpts: RelayV2SanitizeOpts;
   private stdoutSanitizer: RelayV2StreamSanitizer;
+  private thoughtSanitizer: RelayV2StreamSanitizer;
   private readonly stderrSanitizer: RelayV2StreamSanitizer;
   private readonly pendingRpc = new Map<string | number, PendingRpcCall>();
   private readonly pendingPermissions = new Map<string, PendingPermission>();
@@ -443,6 +445,7 @@ export class AcpStdioSession {
   private activeMessageItemId: string | null = null;
   private currentTurnText = '';
   private currentTurnTextBytes = 0;
+  private turnRedacted = false;
   private activePromptRpcId: number | null = null;
   private readonly turnActivityWaiters = new Set<() => void>();
   private turnUncertain = false;
@@ -467,6 +470,7 @@ export class AcpStdioSession {
       allowedWorkspaceRoots: opts.sanitizeOpts?.allowedWorkspaceRoots ?? [opts.cwd],
     };
     this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
+    this.thoughtSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
     this.stderrSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
 
     this.child.stdin?.on('error', () => {
@@ -500,11 +504,21 @@ export class AcpStdioSession {
         }
         this.pendingPermissions.clear();
         const tailOut = this.stdoutSanitizer.finish();
-        if (tailOut.emit && !this.fencedKilled) {
+        if (tailOut.redacted && !this.fencedKilled) {
+          this.emitSafe('message.delta', { redacted: true, stream: 'stdout' }, this.activeTurnId, this.activeMessageItemId, true);
+        } else if (tailOut.emit && !this.fencedKilled) {
           this.emitSafe('message.delta', { text: tailOut.emit, stream: 'stdout' });
         }
+        const tailThought = this.thoughtSanitizer.finish();
+        if (tailThought.redacted && !this.fencedKilled) {
+          this.emitSafe('notice', { redacted: true, update_type: 'agent_thought_chunk' }, this.activeTurnId, null, true);
+        } else if (tailThought.emit && !this.fencedKilled) {
+          this.emitSafe('notice', { text: tailThought.emit, update_type: 'agent_thought_chunk' });
+        }
         const tailErr = this.stderrSanitizer.finish();
-        if (tailErr.emit && !this.fencedKilled) {
+        if (tailErr.redacted && !this.fencedKilled) {
+          this.emitSafe('notice', { redacted: true, stream: 'stderr' }, this.activeTurnId, null, true);
+        } else if (tailErr.emit && !this.fencedKilled) {
           this.emitSafe('notice', { text: tailErr.emit, stream: 'stderr' });
         }
         if (!this.fencedKilled) {
@@ -718,14 +732,23 @@ export class AcpStdioSession {
 
       const flushed = this.stdoutSanitizer.finish();
       this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
+      if (flushed.redacted) this.turnRedacted = true;
       if (flushed.redacted && !this.fencedKilled) {
-        this.emitSafe('message.delta', { redacted: true, stream: 'stdout' }, turnId, msgItemId);
+        this.emitSafe('message.delta', { redacted: true, stream: 'stdout' }, turnId, msgItemId, true);
       } else if (flushed.emit && !this.fencedKilled) {
         this.appendTurnText(flushed.emit);
         this.emitSafe('message.delta', { text: flushed.emit, stream: 'stdout' }, turnId, msgItemId);
       }
+      const flushedThought = this.thoughtSanitizer.finish();
+      this.thoughtSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
+      if (flushedThought.redacted && !this.fencedKilled) {
+        this.emitSafe('notice', { redacted: true, update_type: 'agent_thought_chunk' }, turnId, null, true);
+      } else if (flushedThought.emit && !this.fencedKilled) {
+        this.emitSafe('notice', { text: flushedThought.emit, update_type: 'agent_thought_chunk' }, turnId);
+      }
       const stopReason = typeof res?.stopReason === 'string' ? res.stopReason : 'end_turn';
       const finalText = this.currentTurnText;
+      const wasRedacted = this.turnRedacted;
       this.lastStopReason = stopReason;
       this.lastConfirmedPromptTurnId = turnId;
       this.activePromptRpcId = null;
@@ -733,8 +756,13 @@ export class AcpStdioSession {
       this.activeMessageItemId = null;
       this.currentTurnText = '';
       this.currentTurnTextBytes = 0;
+      this.turnRedacted = false;
       if (!this.fencedKilled && !this.closed) {
-        this.emitSafe('message.complete', { text: finalText, stop_reason: stopReason, turn_id: turnId }, turnId, msgItemId);
+        if (wasRedacted) {
+          this.emitSafe('message.complete', { redacted: true, stop_reason: stopReason, turn_id: turnId }, turnId, msgItemId, true);
+        } else {
+          this.emitSafe('message.complete', { text: finalText, stop_reason: stopReason, turn_id: turnId }, turnId, msgItemId);
+        }
         this.emitSafe('session.state', { status: 'idle', stop_reason: stopReason, turn_id: turnId }, turnId);
       }
       return { stopReason, turnId };
@@ -749,11 +777,14 @@ export class AcpStdioSession {
           }
         }
       } else if (this.activePromptRpcId === rpcId) {
+        this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
+        this.thoughtSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
         this.activePromptRpcId = null;
         this.activeTurnId = null;
         this.activeMessageItemId = null;
         this.currentTurnText = '';
         this.currentTurnTextBytes = 0;
+        this.turnRedacted = false;
       }
       if (!this.fencedKilled && !this.closed) {
         this.emitSafe('error', { error_code: isTimeout ? 'prompt_timeout' : 'prompt_error', turn_id: turnId }, turnId);
@@ -1007,7 +1038,7 @@ export class AcpStdioSession {
       }
       const pushed = this.stderrSanitizer.push(this.stderrDecoder.write(chunk));
       if (pushed.redacted) {
-        this.emitSafe('notice', { redacted: true, stream: 'stderr' });
+        this.emitSafe('notice', { redacted: true, stream: 'stderr' }, this.activeTurnId, null, true);
       } else if (pushed.emit) {
         this.emitSafe('notice', { text: pushed.emit, stream: 'stderr' });
       }
@@ -1033,20 +1064,22 @@ export class AcpStdioSession {
       const key = msg.id as string | number;
       const pending = this.pendingRpc.get(key);
       if (!pending) {
-        // Recover from a timed-out prompt turn once a correlated cancelled response settles.
+        // Recover from a timed-out prompt turn once ANY correlated response (result or error) settles.
         if (this.turnUncertain && this.activePromptRpcId === key) {
           const resObj = msg.result && typeof msg.result === 'object' ? (msg.result as Record<string, unknown>) : null;
-          if (resObj?.stopReason === 'cancelled') {
-            this.turnUncertain = false;
-            this.activePromptRpcId = null;
-            this.activeTurnId = null;
-            this.activeMessageItemId = null;
-            this.currentTurnText = '';
-            this.currentTurnTextBytes = 0;
-            this.lastStopReason = 'cancelled';
-            if (!this.fencedKilled && !this.closed) {
-              this.emitSafe('session.state', { status: 'idle', stop_reason: 'cancelled' }, null);
-            }
+          const sr = typeof resObj?.stopReason === 'string' ? resObj.stopReason : msg.error ? 'error' : 'end_turn';
+          this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
+          this.thoughtSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
+          this.turnUncertain = false;
+          this.activePromptRpcId = null;
+          this.activeTurnId = null;
+          this.activeMessageItemId = null;
+          this.currentTurnText = '';
+          this.currentTurnTextBytes = 0;
+          this.turnRedacted = false;
+          this.lastStopReason = sr;
+          if (!this.fencedKilled && !this.closed) {
+            this.emitSafe('session.state', { status: 'idle', stop_reason: sr }, null);
           }
         }
         return;
@@ -1083,7 +1116,7 @@ export class AcpStdioSession {
         const rawInput = toolCall.rawInput;
         const rawObj = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput) ? (rawInput as Record<string, unknown>) : null;
         const argv =
-          Array.isArray(rawObj?.argv) && (rawObj.argv as unknown[]).every((x) => typeof x === 'string' && x.length > 0)
+          Array.isArray(rawObj?.argv) && (rawObj.argv as unknown[]).length > 0 && (rawObj.argv as unknown[]).every((x) => typeof x === 'string' && x.length > 0)
             ? (rawObj.argv as string[])
             : typeof rawObj?.command === 'string' && rawObj.command.trim().length > 0
               ? ['sh', '-c', rawObj.command]
@@ -1172,15 +1205,20 @@ export class AcpStdioSession {
         const itemId = this.activeMessageItemId ?? (this.activeTurnId ? 'msg_' + this.activeTurnId : 'msg_stream');
         const pushed = this.stdoutSanitizer.push(text);
         if (pushed.redacted) {
-          this.emitSafe('message.delta', { redacted: true, update_type: updateType }, this.activeTurnId, itemId);
+          this.turnRedacted = true;
+          this.emitSafe('message.delta', { redacted: true, update_type: updateType }, this.activeTurnId, itemId, true);
         } else if (pushed.emit) {
           this.appendTurnText(pushed.emit);
           this.emitSafe('message.delta', { text: pushed.emit, update_type: updateType }, this.activeTurnId, itemId);
         }
       } else if (text !== null) {
-        // Non-assistant text chunks (e.g. agent_thought_chunk) NEVER append into message.complete.
-        const san = relayV2Sanitize({ text, update_type: updateType }, this.baseSanOpts);
-        this.emitSafe('notice', san.ok ? (san.value as Record<string, unknown>) : { redacted: true, update_type: updateType }, this.activeTurnId);
+        // Stream non-assistant text chunks (e.g. agent_thought_chunk) through a 16 KiB hold-back sanitizer and NEVER append into message.complete.
+        const pushed = this.thoughtSanitizer.push(text);
+        if (pushed.redacted) {
+          this.emitSafe('notice', { redacted: true, update_type: updateType }, this.activeTurnId, null, true);
+        } else if (pushed.emit) {
+          this.emitSafe('notice', { text: pushed.emit, update_type: updateType }, this.activeTurnId);
+        }
       } else if (updateType === 'tool_call' || updateType === 'tool_call_update') {
         const kind: RelayV2EventKind = updateType === 'tool_call' ? 'tool.start' : 'tool.result';
         this.emitSanitizedObject(kind, update, this.activeTurnId);
@@ -1245,7 +1283,7 @@ export class AcpStdioSession {
   private emitSanitizedObject(kind: RelayV2EventKind, payload: Record<string, unknown>, turnId: string | null): void {
     const san = relayV2Sanitize(payload, this.baseSanOpts);
     if (!san.ok) {
-      this.emitSafe(kind, { redacted: true }, turnId);
+      this.emitSafe(kind, { redacted: true }, turnId, null, true);
       return;
     }
     const clean = san.value && typeof san.value === 'object' && !Array.isArray(san.value)
@@ -1259,6 +1297,7 @@ export class AcpStdioSession {
     payload: Record<string, unknown>,
     turnId: string | null = this.activeTurnId,
     itemId: string | null = null,
+    redacted = false,
   ): void {
     if (this.fencedKilled) return;
     if (this.opts.beforeEmitStdout && !this.opts.beforeEmitStdout()) {
@@ -1266,7 +1305,7 @@ export class AcpStdioSession {
       return;
     }
     let safePayload = payload;
-    if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_SINGLE_EVENT_JSON_BYTES) {
+    if (!redacted && Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_SINGLE_EVENT_JSON_BYTES) {
       if (typeof payload.text === 'string') {
         const clipped = Buffer.from(payload.text, 'utf8').subarray(0, 256 * 1024).toString('utf8');
         safePayload = { ...payload, text: clipped, truncated: true };
@@ -1280,6 +1319,7 @@ export class AcpStdioSession {
       kind,
       turn_id: turnId,
       ...(itemId ? { item_id: itemId } : {}),
+      ...(redacted ? { redacted: true } : {}),
       payload: safePayload,
     });
   }

@@ -439,7 +439,7 @@ export function isAllowedWorkerStateTransition(
   prior: RelayV2SessionStatus,
   next: string,
 ): next is 'running' | 'idle' | 'completed' | 'failed' {
-  if (prior === 'starting') return next === 'running' || next === 'idle' || next === 'failed';
+  if (prior === 'starting') return next === 'running' || next === 'idle' || next === 'completed' || next === 'failed';
   if (prior === 'running') return next === 'running' || next === 'idle' || next === 'completed' || next === 'failed';
   if (prior === 'idle') return next === 'idle' || next === 'running' || next === 'completed' || next === 'failed';
   return false;
@@ -513,6 +513,11 @@ export function applyFenceBAckInTx(
     ephemeralInjectedTokens.delete(ctx.commandId);
   }
   if (ctx.outcome === 'outcome_unknown') {
+    if (ctx.cmd.kind === 'approve') {
+      store
+        .prepareStatement("UPDATE relay_v2_approvals SET delivery_status = 'invalidated' WHERE delivery_command_id = ? AND delivery_status = 'queued'")
+        .run(ctx.commandId);
+    }
     store
       .prepareStatement(
         "UPDATE relay_v2_commands SET status = 'outcome_unknown', native_receipt_json = ?, error_code = ?, updated_at = ? WHERE command_id = ?",
@@ -1139,11 +1144,45 @@ export function applyFenceDAckInTx(
     recOutcome === 'native_idle_applied' ||
     recOutcome === 'native_idle_not_applied';
   if (shouldRenewLease) {
-    store
-      .prepareStatement(
-        'UPDATE relay_v2_sessions SET status = ?, lease_expires_at = ?, native_session_id = COALESCE(?, native_session_id), updated_at = ? WHERE session_id = ?',
-      )
-      .run(nextStatus, renewedLeaseIso, recNativeId, ctx.nowIso, ctx.sessionId);
+    if (nextStatus === 'stopping') {
+      const nextStopDeadlineIso = new Date(ctx.nowMs + RELAY_V2_WORKER_LEASE_TTL_MS).toISOString();
+      store
+        .prepareStatement(
+          'UPDATE relay_v2_sessions SET status = ?, lease_expires_at = ?, stop_deadline_at = ?, native_session_id = COALESCE(?, native_session_id), updated_at = ? WHERE session_id = ?',
+        )
+        .run(nextStatus, renewedLeaseIso, nextStopDeadlineIso, recNativeId, ctx.nowIso, ctx.sessionId);
+      const hasStop = store
+        .prepareStatement("SELECT command_id FROM relay_v2_commands WHERE session_id = ? AND kind = 'stop' AND COALESCE(json_extract(payload_json, '$.mode'), 'stop_session') != 'interrupt_turn' AND status IN ('queued', 'leased') LIMIT 1")
+        .get(ctx.sessionId) as { command_id: string } | null;
+      if (!hasStop) {
+        const stopIdem = `stop:reconcile_alive:${ctx.commandId}`;
+        store
+          .prepareStatement(
+            "INSERT OR IGNORE INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'stop', ?, ?, ?, ?, 'queued', ?, ?, ?)",
+          )
+          .run(
+            'cmd_' + randomUUID().replace(/-/g, ''),
+            ctx.sessionId,
+            fd.session.owner_principal_id,
+            fd.session.grant_id,
+            ctx.targetId,
+            stopIdem,
+            sha256Hex(stopIdem),
+            fd.session.lease_epoch,
+            JSON.stringify({ mode: 'stop_session', reason: 'reconcile_confirmed_alive' }),
+            ctx.nowIso,
+            ctx.nowIso,
+            new Date(ctx.nowMs + 300_000).toISOString(),
+          );
+      }
+      wakeTargets.push(ctx.targetId);
+    } else {
+      store
+        .prepareStatement(
+          'UPDATE relay_v2_sessions SET status = ?, lease_expires_at = ?, native_session_id = COALESCE(?, native_session_id), updated_at = ? WHERE session_id = ?',
+        )
+        .run(nextStatus, renewedLeaseIso, recNativeId, ctx.nowIso, ctx.sessionId);
+    }
   } else {
     store
       .prepareStatement(

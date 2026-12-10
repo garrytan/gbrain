@@ -693,7 +693,8 @@ export class RelayV2WorkerDaemon {
       kind: this.opts.kind ?? 'local_host',
       isolation_level: this.opts.isolationLevel ?? 'same_uid_advisory',
       trust_tier: this.opts.trustTier ?? 'owner_only',
-      can_enforce_approvals: this.opts.canEnforceApprovals ?? false,
+      // ACP stdio is advisory and rejects require_enforced_approvals; never advertise false enforcement capability.
+      can_enforce_approvals: false,
       allowed_workspace_roots: allowedRoots,
       drivers: availableDrivers.map((d) => ({
         driver_id: d.driver_id,
@@ -1011,7 +1012,10 @@ export class RelayV2WorkerDaemon {
         sanitizeOpts: { allowedWorkspaceRoots: [cwd] },
         beforeEmitStdout: () => this.selfFence.checkSessionSync(cmd.session_id),
         onEvent: (ev) => {
-          if (!managedRef.current) { earlyEvents.push(ev); return; }
+          if (!managedRef.current) {
+            if (earlyEvents.length < 512 || ev.kind === 'session.state' || ev.kind === 'message.complete') earlyEvents.push(ev);
+            return;
+          }
           this.enqueuePendingEvent(managedRef.current, ev);
           void this.flushSessionEvents(managedRef.current);
         },
@@ -1201,7 +1205,8 @@ export class RelayV2WorkerDaemon {
     const mode = cmd.payload.mode === 'interrupt_turn' ? 'interrupt_turn' : 'stop_session';
 
     if (mode === 'interrupt_turn') {
-      const ok = managed ? await managed.acp.interruptTurn() : false;
+      const epochMatches = managed !== undefined && (cmd.expected_epoch === null || managed.leaseEpoch === cmd.expected_epoch);
+      const ok = epochMatches ? await managed.acp.interruptTurn() : false;
       await this.opts.rpc.ack({
         target_id: this.targetId,
         worker_incarnation_id: this.workerIncarnationId,
@@ -1320,7 +1325,7 @@ export class RelayV2WorkerDaemon {
     if (this.stopping.signal.aborted || managed.flushRetryTimer || managed.pendingEvents.length === 0) return;
     managed.flushRetryTimer = setTimeout(() => {
       managed.flushRetryTimer = null;
-      void this.flushSessionEvents(managed);
+      void this.flushSessionEvents(managed, true);
     }, delayMs);
     managed.flushRetryTimer.unref?.();
   }
@@ -1335,22 +1340,23 @@ export class RelayV2WorkerDaemon {
   }
 
   private enqueuePendingEvent(managed: ManagedSession, ev: AcpEmittedEvent): void {
-    if (managed.pendingEvents.length >= 2_048 && ev.kind === 'message.delta') {
+    const droppable = ev.kind === 'message.delta' || ev.kind === 'notice' || ev.kind === 'tool.start' || ev.kind === 'tool.result' || ev.kind === 'plan.update';
+    if (managed.pendingEvents.length >= 2_048 && droppable) {
       const last = managed.pendingEvents[managed.pendingEvents.length - 1];
       if (!last || last.kind !== 'notice' || last.payload?.overflow !== true) {
-        managed.pendingEvents.push({ event_id: 'ev_ovf_' + randomUUID().replace(/-/g, ''), ts: new Date().toISOString(), kind: 'notice', payload: { overflow: true, dropped_kind: 'message.delta' } });
+        managed.pendingEvents.push({ event_id: 'ev_ovf_' + randomUUID().replace(/-/g, ''), ts: new Date().toISOString(), kind: 'notice', payload: { overflow: true, dropped_kind: ev.kind } });
       }
       return;
     }
     managed.pendingEvents.push(ev);
   }
 
-  private async flushSessionEvents(managed: ManagedSession): Promise<void> {
-    if (managed.flushPromise) {
+  private async flushSessionEvents(managed: ManagedSession, fromRetryTimer = false): Promise<void> {
+    while (managed.flushPromise) {
       await managed.flushPromise;
-      if (managed.pendingEvents.length === 0) return;
     }
     if (managed.pendingEvents.length === 0) return;
+    if (managed.flushRetryTimer && !fromRetryTimer) return;
     const FENCE_CODES = new Set(['incarnation_superseded', 'lease_expired', 'epoch_mismatch', 'not_lease_owner', 'status_forbidden', 'stop_requested', 'grant_revoked']);
     const run = (async () => {
       while (managed.pendingEvents.length > 0) {

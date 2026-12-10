@@ -218,6 +218,15 @@ rl.on('line', (raw) => {
       return;
     }
 
+    if (promptText === 'SPLIT_THOUGHT_SECRET') {
+      const fakeTok = 'gbrain_rs_' + 'd4c3b2a1'.repeat(8);
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking ' + fakeTok.slice(0, 18) } } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: fakeTok.slice(18) + ' done' } } } });
+      activePromptId = null;
+      send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+
     if (promptText === 'REJECT_PROMPT') {
       activePromptId = null;
       send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'prompt_rejected_by_harness' } });
@@ -996,6 +1005,12 @@ describe('Relay v2 PR 3: 4 Transactional Fences (A/B/C/D), Non-Persistent Quaran
       });
       expect(goodRead.status).toBe(200);
 
+      // Seed a resolved_queued approval on epoch 1 to prove lease flip preserves owner status & resolved_at while invalidating delivery_status
+      const resolvedBeforeFlipAt = '2026-12-10T10:00:00.000Z';
+      store.prepareStatement(
+        "INSERT INTO relay_v2_approvals (approval_id, session_id, event_seq, lease_epoch, worker_incarnation_id, native_request_id, action_kind, risk_tier, canonical_action_json, canonical_action_sha256, display_title, display_summary, status, delivery_status, created_at, resolved_at, expires_at) VALUES ('apr_resolved_flip_1', ?, 99, 1, 'inc_a_1', 'nr_res_flip', 'command', 'high', '{}', ?, 'Resolved', 'Resolved test', 'approved', 'queued', ?, ?, ?)",
+      ).run(sid, 'e'.repeat(64), resolvedBeforeFlipAt, resolvedBeforeFlipAt, new Date(Date.now() + 600_000).toISOString());
+
       // Fence C handoff_stage ACK atomically flips lease_epoch 1->2 & owner target-a -> target-b!
       const stageAck = await rpcB.ack({
         target_id: 'target-b',
@@ -1013,6 +1028,10 @@ describe('Relay v2 PR 3: 4 Transactional Fences (A/B/C/D), Non-Persistent Quaran
       const postFlipApr = store.prepareStatement('SELECT status, delivery_status, resolved_at FROM relay_v2_approvals WHERE approval_id = ?').get(preFlipApr.approval.approval_id) as { status: string; delivery_status: string; resolved_at: string | null };
       expect(postFlipApr.status).toBe('cancelled');
       expect(postFlipApr.delivery_status).toBe('invalidated');
+      const postFlipResolved = store.prepareStatement("SELECT status, delivery_status, resolved_at FROM relay_v2_approvals WHERE approval_id = 'apr_resolved_flip_1'").get() as { status: string; delivery_status: string; resolved_at: string };
+      expect(postFlipResolved.status).toBe('approved');
+      expect(postFlipResolved.delivery_status).toBe('invalidated');
+      expect(postFlipResolved.resolved_at).toBe(resolvedBeforeFlipAt);
       expect(postFlipApr.resolved_at).not.toBeNull();
 
       // Target A (old epoch 1) is immediately fenced on Fence B!
@@ -2316,9 +2335,81 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
         const rejRes = await acpSess.steer('REJECT_PROMPT', 'auto');
         expect(rejRes.delivery_state).toBe('rejected');
         expect(rejRes.confirmed).toBe(false);
+
+        // 5b. Split secret across agent_thought_chunk notifications is redacted by streaming hold-back sanitizer with top-level redacted:true!
+        const thoughtBefore = events.length;
+        await acpSess.sendPromptTurn('SPLIT_THOUGHT_SECRET');
+        const thoughtEvs = events.slice(thoughtBefore);
+        expect(thoughtEvs.some((e) => e.kind === 'notice' && e.redacted === true)).toBe(true);
+        expect(JSON.stringify(thoughtEvs)).not.toContain('d4c3b2a1');
       } finally {
         await acpSess.stopGraceful(500);
       }
+
+      // 6. OPENCLAW_HOME protected from untrusted cwd .env; non-worker grant gets 403 worker_role_required on /worker/pull
+      expect(isCwdDotenvProtectedKey('OPENCLAW_HOME')).toBe(true);
+      const ctrlAuth = ctrl.token!;
+      const ctrlRpc = new RelayV2WorkerRpcClient({ mode: 'http', baseUrl: server.workerBaseUrl, bearerToken: ctrlAuth });
+      const nonWorkerPull = await ctrlRpc.pull({ target_id: 'owner-host-1', worker_incarnation_id: 'winc_p3_2', wait_ms: 0 });
+      expect(nonWorkerPull.status).toBe(403);
+
+      // 7. Reconcile native_running on a stop_deadline-expired session refreshes stop_deadline_at & enqueues fresh stop_session (no ping-pong)!
+      const pullStopRec = await rpc.pull({ target_id: 'owner-host-1', worker_incarnation_id: 'winc_p3_2', wait_ms: 0 });
+      const stopRecCmd = (pullStopRec.data.commands ?? []).find((c) => c.kind === 'reconcile' && c.session_id === stopSess.session_id)!;
+      expect(stopRecCmd).toBeDefined();
+      const aliveRecAck = await rpc.ack({
+        target_id: 'owner-host-1',
+        worker_incarnation_id: 'winc_p3_2',
+        session_id: stopSess.session_id,
+        lease_epoch: 1,
+        command_id: stopRecCmd.command_id,
+        attempt_token: stopRecCmd.attempt_token,
+        outcome: 'applied',
+        reconcile_result: { outcome: 'native_running', native_session_id: 'nat_stop_alive' },
+      });
+      expect(aliveRecAck.status).toBe(200);
+      const stopSessAfter = store.getSession(stopSess.session_id)!;
+      expect(stopSessAfter.status).toBe('stopping');
+      expect(Date.parse(stopSessAfter.stop_deadline_at!)).toBeGreaterThan(nowMs);
+      const freshStop = store.prepareStatement("SELECT command_id FROM relay_v2_commands WHERE session_id = ? AND kind = 'stop' AND status = 'queued'").get(stopSess.session_id);
+      expect(freshStop).toBeTruthy();
+      sweepRelayV2Once(store, { now: new Date(nowMs) });
+      expect(store.getSession(stopSess.session_id)!.status).toBe('stopping');
+
+      // 8. ACP v2 driver with supports_proven_mid_turn_steer:true & supports_queued_prompt:false pulls mid-turn steer while running!
+      await rpc.register({
+        target_id: 'owner-host-1',
+        worker_incarnation_id: 'winc_p3_2',
+        label: 'Owner Host v2 Steer',
+        kind: 'local_host',
+        isolation_level: 'os_isolated',
+        trust_tier: 'owner_only',
+        can_enforce_approvals: true,
+        transport: 'worker_pull',
+        allowed_workspace_roots: [dir],
+        drivers: [{ driver_id: 'acp-stdio:codex', harness_id: 'codex', available: true, supports_proven_mid_turn_steer: true, supports_queued_prompt: false }],
+        harnesses: ['codex'],
+      });
+      const { session: steerSess } = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'Mid-turn Steer Pull',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio:codex',
+        lease_owner_target_id: 'owner-host-1',
+        workspace_handle: 'repo-p3',
+        idempotency_key: 'idem_p4_mid_steer',
+        request_hash: 'c'.repeat(64),
+        lease_expires_at: new Date(nowMs + 60_000).toISOString(),
+        expires_at: new Date(nowMs + 86_400_000).toISOString(),
+        now: new Date(nowMs),
+      });
+      store.prepareStatement("UPDATE relay_v2_sessions SET status = 'running' WHERE session_id = ?").run(steerSess.session_id);
+      store.prepareStatement(
+        "INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES ('cmd_mid_steer_p4', ?, 'alice-example', ?, 'owner-host-1', 'steer', 'idem_mid_steer_p4', ?, 1, ?, 'queued', ?, ?, ?)",
+      ).run(steerSess.session_id, ctrl.grant.grant_id, 'd'.repeat(64), JSON.stringify({ text: 'nudge', mode: 'auto' }), new Date(nowMs).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs + 60_000).toISOString());
+      const pullMid = await rpc.pull({ target_id: 'owner-host-1', worker_incarnation_id: 'winc_p3_2', wait_ms: 0 });
+      expect((pullMid.data.commands ?? []).some((c) => c.command_id === 'cmd_mid_steer_p4')).toBe(true);
     } finally {
       await server.stop();
       store.close();

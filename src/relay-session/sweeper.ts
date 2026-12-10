@@ -348,12 +348,13 @@ export function sweepRelayV2Once(
     // 3. Expired leased commands (attempt_expires_at <= nowIso).
     const staleLeased = store
       .prepareStatement(
-        "SELECT command_id, session_id, target_id, kind FROM relay_v2_commands WHERE status = 'leased' AND attempt_expires_at IS NOT NULL AND attempt_expires_at <= ?",
+        "SELECT command_id, session_id, target_id, kind, COALESCE(json_extract(payload_json, '$.mode'), '') AS mode FROM relay_v2_commands WHERE status = 'leased' AND attempt_expires_at IS NOT NULL AND attempt_expires_at <= ?",
       )
-      .all(nowIso) as Array<{ command_id: string; session_id: string; target_id: string; kind: string }>;
+      .all(nowIso) as Array<{ command_id: string; session_id: string; target_id: string; kind: string; mode: string }>;
 
     for (const cmd of staleLeased) {
-      if (cmd.kind === 'stop' || cmd.kind === 'handoff_abort' || cmd.kind === 'reconcile') {
+      const isDurableStop = cmd.kind === 'stop' && cmd.mode !== 'interrupt_turn';
+      if (isDurableStop || cmd.kind === 'handoff_abort' || cmd.kind === 'reconcile') {
         store
           .prepareStatement(
             "UPDATE relay_v2_commands SET status = 'queued', attempt_token = NULL, attempt_expires_at = NULL, updated_at = ? WHERE command_id = ? AND status = 'leased'",
@@ -418,7 +419,7 @@ export function sweepRelayV2Once(
     // 4. Expired queued TTL commands (start | steer | resume | approve | handoff_export).
     const expQueued = store
       .prepareStatement(
-        "SELECT command_id, session_id, kind FROM relay_v2_commands WHERE status = 'queued' AND kind IN ('start', 'steer', 'resume', 'approve', 'handoff_export') AND expires_at <= ?",
+        "SELECT command_id, session_id, kind FROM relay_v2_commands WHERE status = 'queued' AND (kind IN ('start', 'steer', 'resume', 'approve', 'handoff_export') OR (kind = 'stop' AND json_extract(payload_json, '$.mode') = 'interrupt_turn')) AND expires_at <= ?",
       )
       .all(nowIso) as Array<{ command_id: string; session_id: string; kind: string }>;
     for (const cmd of expQueued) {

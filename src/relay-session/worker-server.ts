@@ -87,7 +87,7 @@ const ROUTE_BODY_CAPS: Readonly<Record<string, number>> = {
   '/relay/v2/worker/events': 1024 * 1024,
   '/relay/v2/worker/ack': 64 * 1024,
   '/relay/v2/worker/approvals': 64 * 1024,
-  '/relay/v2/worker/artifacts': 512 * 1024,
+  '/relay/v2/worker/artifacts': 1024 * 1024,
   '/relay/v2/worker/artifacts/read': 16 * 1024,
 };
 
@@ -144,6 +144,7 @@ export class RelayV2WorkerServer {
   private readonly opts: RelayV2WorkerServerOptions;
   private readonly now: () => number;
   private readonly workerRateLimiter: RateLimiter;
+  private readonly heartbeatRateLimiter: RateLimiter;
   private readonly stopping = new AbortController();
 
   constructor(opts: RelayV2WorkerServerOptions) {
@@ -151,9 +152,9 @@ export class RelayV2WorkerServer {
     this.now = opts.now ?? Date.now;
     this.quarantine = opts.quarantine ?? new RelayV2ArtifactQuarantine();
     this.ephemeralInjectedTokens = opts.ephemeralInjectedTokens ?? new Map<string, string>();
-    // Dedicated higher-headroom worker limiter so streaming /events never starve
-    // heartbeats or share an MCP caller IP bucket behind a reverse proxy.
+    // Separate heartbeat and data limiters so bursty /events behind a proxy never starve heartbeats past 20s self-fence.
     this.workerRateLimiter = new RateLimiter({ limit: 2_400, windowMs: 60_000, lruCap: 2048 }, this.now);
+    this.heartbeatRateLimiter = new RateLimiter({ limit: 1_200, windowMs: 60_000, lruCap: 2048 }, this.now);
   }
 
   shutdown(): void {
@@ -189,7 +190,7 @@ export class RelayV2WorkerServer {
       peerPort,
       localInterfaceIps: this.opts.localInterfaceIps,
       resolveTailnetIdentity: this.opts.resolveTailnetIdentity,
-      rateLimiter: this.workerRateLimiter,
+      rateLimiter: pathname === '/relay/v2/worker/heartbeat' ? this.heartbeatRateLimiter : this.workerRateLimiter,
       failedAuthLimiter: this.opts.failedAuthLimiter,
       skipLastUsedWrite: isArtifactUpload,
       requiredRole: 'worker',
@@ -315,8 +316,10 @@ export class RelayV2WorkerServer {
               const hid = (d as { harness_id?: unknown }).harness_id;
               return typeof hid === 'string' && allowedH.includes(hid);
             });
-        const boundedRoots = roots.slice(0, 64).filter((r) => r.length > 0 && r.length <= 1024);
-        const regSan = relayV2Sanitize({ worker_incarnation_id: workerIncarnationId, roots: boundedRoots });
+        if (roots.length > 64 || roots.some((r) => r.length === 0 || r.length > 1024)) {
+          return { ok: false as const, status: 400 as const, code: 'invalid_workspace_roots', message: 'allowed_workspace_roots must have <= 64 non-empty entries each <= 1024 chars' };
+        }
+        const regSan = relayV2Sanitize({ worker_incarnation_id: workerIncarnationId, roots });
         if (!regSan.ok || String((regSan.value as { worker_incarnation_id?: unknown }).worker_incarnation_id) !== workerIncarnationId) {
           return { ok: false as const, status: 422 as const, code: 'secret_blocked', message: 'Worker registration metadata blocked by secret sanitizer' };
         }
@@ -644,7 +647,7 @@ export class RelayV2WorkerServer {
         .run(nowIso, targetId, workerIncarnationId);
 
       const targetStreamsAny = inc.target.drivers.some((d) =>
-        Boolean(d && typeof d === 'object' && ((d as { supports_mid_turn_steer?: unknown }).supports_mid_turn_steer === true || (d as { supports_queued_prompt?: unknown }).supports_queued_prompt === true)),
+        Boolean(d && typeof d === 'object' && ((d as { supports_proven_mid_turn_steer?: unknown }).supports_proven_mid_turn_steer === true || (d as { supports_queued_prompt?: unknown }).supports_queued_prompt === true)),
       );
       const rows = store
         .prepareStatement(
@@ -654,7 +657,7 @@ export class RelayV2WorkerServer {
              AND NOT (
                c.kind = 'steer' AND c.expires_at > ? AND s.session_id IS NOT NULL AND (
                  s.status IN ('reconciling', 'handing_off')
-                 OR EXISTS (SELECT 1 FROM relay_v2_approvals a WHERE a.session_id = c.session_id AND (a.status = 'pending' OR a.delivery_status = 'queued'))
+                 OR EXISTS (SELECT 1 FROM relay_v2_approvals a WHERE a.session_id = c.session_id AND ((a.status = 'pending' AND a.expires_at > ?) OR a.delivery_status = 'queued'))
                  OR (s.status IN ('running', 'starting') AND COALESCE(json_extract(c.payload_json, '$.mode'), 'auto') != 'interrupt_and_steer' AND (COALESCE(json_extract(c.payload_json, '$.held_until_idle'), 0) = 1 OR ? = 0))
                )
              )
@@ -666,43 +669,43 @@ export class RelayV2WorkerServer {
            END ASC, c.created_at ASC, c.rowid ASC
            LIMIT 512`,
         )
-        .all(targetId, nowIso, targetStreamsAny ? 1 : 0) as Record<string, unknown>[];
+        .all(targetId, nowIso, nowIso, targetStreamsAny ? 1 : 0) as Record<string, unknown>[];
 
+      // Preserve SQLite's ORDER BY (priority, created_at ASC, rowid ASC) for same-ms deterministic FIFO.
       const candidates = rows.map(mapCommandRow);
-      candidates.sort((a, b) => {
-        const pDiff = commandPriorityRank(a.kind) - commandPriorityRank(b.kind);
-        if (pDiff !== 0) return pDiff;
-        if (a.created_at !== b.created_at) return a.created_at < b.created_at ? -1 : 1;
-        return a.command_id < b.command_id ? -1 : 1;
-      });
+      const invalidateAprIfNeeded = (cmdKind: string, cmdId: string): void => {
+        if (cmdKind === 'approve') {
+          store.prepareStatement("UPDATE relay_v2_approvals SET delivery_status = 'invalidated' WHERE delivery_command_id = ? AND delivery_status = 'queued'").run(cmdId);
+        }
+      };
 
       const leasedOut: Array<Record<string, unknown>> = [];
       const leasedTurnSessions = new Set<string>();
       for (const cmd of candidates) {
         if (leasedOut.length >= maxCommands) break;
+        const isInterruptTurn = cmd.kind === 'stop' && cmd.payload.mode === 'interrupt_turn';
+        const isDurableControl = (cmd.kind === 'stop' && !isInterruptTurn) || cmd.kind === 'handoff_abort' || cmd.kind === 'reconcile';
 
-        if (cmd.kind !== 'stop' && cmd.kind !== 'handoff_abort' && cmd.kind !== 'reconcile' && Date.parse(cmd.expires_at) <= nowMs) {
+        if (!isDurableControl && Date.parse(cmd.expires_at) <= nowMs) {
           this.ephemeralInjectedTokens.delete(cmd.command_id);
           store.prepareStatement("UPDATE relay_v2_commands SET status = 'expired', error_code = 'command_ttl_expired', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
-          if (cmd.kind === 'approve') {
-            store.prepareStatement("UPDATE relay_v2_approvals SET delivery_status = 'invalidated' WHERE delivery_command_id = ? AND delivery_status = 'queued'").run(cmd.command_id);
-          }
+          invalidateAprIfNeeded(cmd.kind, cmd.command_id);
           continue;
         }
 
         const sess = store.getSession(cmd.session_id);
         if (!sess) {
-          store
-            .prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'session_not_found', updated_at = ? WHERE command_id = ? AND status = 'queued'")
-            .run(nowIso, cmd.command_id);
+          store.prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'session_not_found', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
+          invalidateAprIfNeeded(cmd.kind, cmd.command_id);
           continue;
         }
 
         const origGrant = store.getGrantById(cmd.grant_id);
-        if (cmd.kind !== 'stop' && cmd.kind !== 'handoff_abort' && cmd.kind !== 'reconcile') {
+        if (!isDurableControl) {
           if (!origGrant || origGrant.revoked_at !== null || !(Date.parse(origGrant.expires_at) > nowMs)) {
             this.ephemeralInjectedTokens.delete(cmd.command_id);
             store.prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'originating_grant_revoked', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
+            invalidateAprIfNeeded(cmd.kind, cmd.command_id);
             if (cmd.kind === 'start') {
               const injId = typeof cmd.payload.injected_grant_id === 'string' ? cmd.payload.injected_grant_id : null;
               if (injId) store.prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL').run(nowIso, injId);
@@ -710,37 +713,29 @@ export class RelayV2WorkerServer {
             }
             continue;
           }
-          if (RELAY_V2_TERMINAL_SESSION_STATUSES.includes(sess.status) || sess.status === 'stopping') {
+          if (RELAY_V2_TERMINAL_SESSION_STATUSES.includes(sess.status) || sess.status === 'stopping' || (isInterruptTurn && sess.status !== 'running' && sess.status !== 'idle')) {
             this.ephemeralInjectedTokens.delete(cmd.command_id);
-            store
-              .prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'session_stopping_or_terminal', updated_at = ? WHERE command_id = ? AND status = 'queued'")
-              .run(nowIso, cmd.command_id);
+            store.prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'session_stopping_or_terminal', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
+            invalidateAprIfNeeded(cmd.kind, cmd.command_id);
             continue;
           }
         }
 
         if (FENCE_C_ACK_KINDS.has(cmd.kind)) {
           const hoId = typeof cmd.payload.handoff_id === 'string' ? cmd.payload.handoff_id : null;
-          const hoRow = hoId
-            ? (store.prepareStatement('SELECT * FROM relay_v2_handoffs WHERE handoff_id = ?').get(hoId) as Record<string, unknown> | null)
-            : null;
+          const hoRow = hoId ? (store.prepareStatement('SELECT * FROM relay_v2_handoffs WHERE handoff_id = ?').get(hoId) as Record<string, unknown> | null) : null;
           const ho = hoRow ? mapHandoffRow(hoRow) : null;
           if (!ho || ho.to_target_id !== targetId) {
-            store
-              .prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'handoff_mismatch', updated_at = ? WHERE command_id = ? AND status = 'queued'")
-              .run(nowIso, cmd.command_id);
+            store.prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'handoff_mismatch', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
             continue;
           }
           if (cmd.expected_epoch !== null && cmd.expected_epoch !== ho.to_epoch) {
-            store
-              .prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'epoch_mismatch', updated_at = ? WHERE command_id = ? AND status = 'queued'")
-              .run(nowIso, cmd.command_id);
+            store.prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'epoch_mismatch', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
             continue;
           }
-        } else if (cmd.kind !== 'stop' && cmd.expected_epoch !== null && cmd.expected_epoch !== sess.lease_epoch) {
-          store
-            .prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'epoch_mismatch', updated_at = ? WHERE command_id = ? AND status = 'queued'")
-            .run(nowIso, cmd.command_id);
+        } else if ((cmd.kind !== 'stop' || isInterruptTurn) && cmd.expected_epoch !== null && cmd.expected_epoch !== sess.lease_epoch) {
+          store.prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'epoch_mismatch', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
+          invalidateAprIfNeeded(cmd.kind, cmd.command_id);
           continue;
         }
 
@@ -748,6 +743,7 @@ export class RelayV2WorkerServer {
           if (sess.lease_owner_target_id !== targetId || sess.stop_requested_at !== null) {
             this.ephemeralInjectedTokens.delete(cmd.command_id);
             store.prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'lease_owner_or_stop_changed', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
+            invalidateAprIfNeeded(cmd.kind, cmd.command_id);
             continue;
           }
           if (!(Date.parse(sess.lease_expires_at) >= nowMs)) continue;

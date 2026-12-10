@@ -318,6 +318,7 @@ export const CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS: readonly string[] = [
   // --- AI CLI / API endpoint redirection & harness speaker identity ---------
   'CLAUDE_CONFIG_DIR',            // the claude CLI's config dir → its hooks and settings
   'CODEX_HOME',                   // Codex CLI config/auth root read by Codex ACP child workers
+  'OPENCLAW_HOME',                // OpenClaw CLI config/auth root read by OpenClaw ACP child workers
   'CODEX_THREAD_ID',              // Codex parent thread id inherited by child workers; a hostile cwd .env must not spoof it to suppress owner capture
   'TAILSCALE_LOCALAPI_SOCK',      // Tailscale LocalAPI unix socket path; a planted cwd .env must not forge /localapi/v0/whois identities
   'ANTHROPIC_BASE_URL',           // redirects Anthropic API traffic (and the key with it) to a planted host
