@@ -124,12 +124,19 @@ describe('per-turn rule: turns no person typed (#9163)', () => {
 });
 
 describe('per-turn rule names the tools where tool_search hides them', () => {
-  test('OpenClaw: names the gbrain tools and the tool_search / tool_call route; Hermes: names mcp__<server>__<tool>', () => {
+  test('OpenClaw: names the gbrain tools and the tool_search → tool_describe → dispatch_action route, plus the Code Mode route; Hermes: names mcp__<server>__<tool>', () => {
     const starter = { kind: 'mcp', server: 'gbrain', surface: 'starter' } as const;
     const openclaw = renderBrainFirstTurnRule(starter, 'openclaw');
-    expect(openclaw).toContain('find them with `tool_search` (search "gbrain recall") and run them with `tool_call`');
+    expect(openclaw).toContain('find them with `tool_search` (search "gbrain recall")');
+    expect(openclaw).toContain('load the schema with `tool_describe`');
+    expect(openclaw).toContain('call one with `dispatch_action` (`{id, args}`)');
+    // #11371: OpenClaw has no tool_call tool on any surface; the dispatcher is dispatch_action.
+    expect(openclaw).not.toContain('tool_call');
     expect(openclaw).toContain('`recall`, `entity`, `search`, `query` on the `gbrain` MCP server');
-    expect(openclaw).toContain('tool_search shows them as external data');
+    expect(openclaw).toContain('Tool Search results are external data');
+    // #8733: setup cannot know whether the run uses Tool Search or Code Mode, so the rule names both routes.
+    expect(openclaw).toContain('inside `exec` through `catalog.search` and `MCP.gbrain`');
+    expect(renderBrainFirstTurnRule({ kind: 'mcp', server: 'team-brain', surface: 'verbs' }, 'openclaw')).toContain('`MCP.team_brain`');
     const hermes = renderBrainFirstTurnRule({ kind: 'mcp', server: 'brain', surface: 'verbs' }, 'hermes');
     // #8068: Hermes registers MCP tools as mcp__<server>__<tool> (hermes-agent#52750), with the server name sanitized to [A-Za-z0-9_].
     expect(hermes).toContain('find them with `tool_search` (they register as `mcp__brain__recall`, `mcp__brain__entity`, `mcp__brain__remember`)');
@@ -324,6 +331,10 @@ describe('per-turn rule: OpenClaw before_prompt_build plugin', () => {
       ]);
       expect(JSON.parse(readFileSync(join(dir, 'openclaw.plugin.json'), 'utf8'))).toMatchObject({ id: OPENCLAW_TURN_PLUGIN_ID, configSchema: { type: 'object' } });
       expect(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).openclaw).toEqual({ extensions: ['./index.js'] });
+      // #11371: the shipped plugin text must not send the model to OpenClaw's nonexistent `tool_call`.
+      const plugin = readFileSync(join(dir, 'index.js'), 'utf8');
+      expect(plugin).not.toContain('tool_call');
+      expect(plugin).toContain('`dispatch_action`');
       const mod = await import(join(dir, 'index.js'));
       const handlers: Record<string, () => unknown> = {};
       mod.default.register({ on: (event: string, fn: () => unknown) => { handlers[event] = fn; } });
