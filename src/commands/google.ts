@@ -61,7 +61,9 @@ import {
   startLoopback,
 } from '../core/creds/redirect.ts';
 import { createSession, pollClaim, relayUrl } from '../core/creds/relay-client.ts';
-import { gbrainPath } from '../core/config.ts';
+import { gbrainPath, isThinClient, loadConfig } from '../core/config.ts';
+import { exitCliError } from '../cli/cli-error.ts';
+import { opError } from '../core/ops/contract.ts';
 import { deriveSourceId } from '../core/google/types.ts';
 import { readLineSafe } from './init.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -1154,6 +1156,21 @@ export async function runGoogle(args: string[]): Promise<void> {
   if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
     process.stdout.write(HELP + '\n');
     return;
+  }
+  const cfg = loadConfig();
+  if (isThinClient(cfg)) {
+    const safeSub = /^[a-z][a-z0-9-]*$/.test(sub) ? [sub] : [];
+    const mcpUrl = cfg!.remote_mcp!.mcp_url;
+    const msg = `\`gbrain google ${sub}\` is host-only (thin-client of ${mcpUrl}); run it on the brain host.`;
+    exitCliError(opError('requires_local_engine', msg,
+      'Ask the brain host operator to run `gbrain google` on the brain host (Google OAuth credentials and connector accounts stay on the brain host).', {
+        why: 'Google connector credentials and vault state live on the brain host; a thin client only forwards MCP calls.',
+        fix: { argv: ['gbrain', 'google', ...safeSub], consent: [], actor: 'host_admin', requires_exclusive: false,
+          why: 'Google OAuth credentials and connector accounts are managed on the brain host.' },
+      }), 'google', {
+      json: args.includes('--json'),
+      legacy: { ok: false, status: 'error', reason: 'thin_client', message: msg },
+    });
   }
   if (sub === 'connect') return runGoogleConnect(rest);
   if (sub === 'status') return runGoogleStatus(rest);

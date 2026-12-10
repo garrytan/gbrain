@@ -29,13 +29,23 @@ import {
   RelayListener,
   SUPPORTED_RELAY_HARNESSES,
 } from '../relay/listener.ts';
-import { startRelayMcpServer } from '../relay/mcp-server.ts';
+import { RelayMcpHandler, resolveRelayBindHost, startRelayMcpServer } from '../relay/mcp-server.ts';
 import { relaySanitize } from '../relay/sanitize.ts';
 import { isRfc3339DateTime, validateIntentPayload } from '../relay/schema.ts';
 import { openRelayStore, resolveDefaultRelayDbPath, resolveDefaultRelayDir } from '../relay/store.ts';
-import type { HomeworkSyncEnvelope, RelayRole, VideoPermissionDecidedBy, VideoPermissionDecision } from '../relay/types.ts';
+import { RELAY_ENDPOINT_PATH, RELAY_MAX_BODY_BYTES, type HomeworkSyncEnvelope, type RelayRole, type VideoPermissionDecidedBy, type VideoPermissionDecision } from '../relay/types.ts';
 import { createUpstreamIpcClient, startUpstreamIpcServer } from '../relay/upstream-ipc.ts';
 import { ensureCatalogSigningKey, refreshSignedCatalog } from '../relay/youtube-catalog.ts';
+import { startCombinedRelayServer } from '../relay-session/combined-server.ts';
+import {
+  prepareRelayV2ForCombinedServe,
+  runRelayV2Attach,
+  runRelayV2Canary,
+  runRelayV2Grant,
+  runRelayV2Serve,
+  runRelayV2Session,
+  withRelayV1InitGuard,
+} from './relay-v2.ts';
 
 function readFlagValue(args: string[], flag: string): string | undefined {
   for (let i = 0; i < args.length; i++) {
@@ -107,6 +117,9 @@ function openStoreFromArgs(args: string[]) {
   const dbPath = readFlagValue(args, '--db-path') ?? process.env.GBRAIN_RELAY_DB_PATH ?? resolveDefaultRelayDbPath();
   const postgresUrl = process.env.GBRAIN_RELAY_POSTGRES_URL;
   const brainDatabaseUrl = process.env.GBRAIN_DATABASE_URL ?? process.env.DATABASE_URL;
+  if (!postgresUrl) {
+    return withRelayV1InitGuard(dbPath, () => openRelayStore({ dbPath, postgresUrl, brainDatabaseUrl }));
+  }
   return openRelayStore({ dbPath, postgresUrl, brainDatabaseUrl });
 }
 
@@ -133,7 +146,10 @@ Subcommands:
   token mint         Mint a per-(device, child) bearer token (stored hashed at rest)
   token list         List minted relay tokens (metadata only)
   token revoke <id>  Revoke a relay token immediately
-  canary             Run the release-SHA isolation canary and record receipt
+  grant <cmd>        Manage Agent Relay v2 cryptographic grants (create|list|revoke)
+  session <cmd>      Control Agent Relay v2 sessions (capabilities|start|list|status|tail|steer|approve|stop|handoff|artifact)
+  attach <id>        Attach to a live Agent Relay v2 SSE session event stream
+  canary [--v2]      Run the release-SHA isolation canary (v1 or --v2 full-closure)
   catalog-refresh    Build & Ed25519-sign a per-age-band YouTube UULF watch catalog
   sync-decision      Ingest one GHome decisionSyncCommand / bobochangDecisionSyncCommand payload
   homework-push      Push a sanitized per-child Schoology/parent homework snapshot into relay.sqlite
@@ -190,6 +206,118 @@ function deploymentFromArgs(args: string[]) {
 }
 
 async function runServe(args: string[]): Promise<void> {
+  const surfaceRaw = readFlagValue(args, '--surface');
+  const hasV2Flag = hasFlag(args, '--v2');
+  if (surfaceRaw !== undefined && surfaceRaw !== 'v1' && surfaceRaw !== 'v2' && surfaceRaw !== 'both') {
+    throw new Error('--surface must be one of: v1, v2, both');
+  }
+  if (hasV2Flag && surfaceRaw === 'v1') {
+    throw new Error('--v2 cannot be combined with --surface v1');
+  }
+  const effectiveSurface = surfaceRaw ?? (hasV2Flag ? 'v2' : 'v1');
+  if (effectiveSurface === 'v2') {
+    await runRelayV2Serve(args);
+    return;
+  }
+  if (effectiveSurface === 'both') {
+    if (hasFlag(args, '--behind-serve') || hasFlag(args, '--funnel')) {
+      throw new Error(
+        'gbrain relay serve --surface both cannot be combined with --behind-serve or --funnel (Relay v1 does not permit proxied internet exposure; run --surface v2 separately for proxied listeners)',
+      );
+    }
+    const explicitHost = readFlagValue(args, '--host');
+    if (!explicitHost) {
+      throw new Error(
+        'gbrain relay serve --surface both requires an explicit --host <ip> (v1 defaults to LAN while v2 defaults to loopback)',
+      );
+    }
+    const deploy = deploymentFromArgs(args);
+    const allowedHosts = readFlagValues(args, '--allowed-host');
+    const tlsCertPath = readFlagValue(args, '--tls-cert');
+    const tlsKeyPath = readFlagValue(args, '--tls-key');
+    const jsonMode = isJsonMode(args);
+    if ((tlsCertPath && !tlsKeyPath) || (!tlsCertPath && tlsKeyPath)) {
+      throw new Error('Both --tls-cert and --tls-key must be provided together');
+    }
+    const tls =
+      tlsCertPath && tlsKeyPath
+        ? { cert: readFileSync(tlsCertPath, 'utf8'), key: readFileSync(tlsKeyPath, 'utf8') }
+        : undefined;
+    const hostname = resolveRelayBindHost(explicitHost, deploy.allowPublicBind);
+    const store = openStoreFromArgs(args);
+    const { socketPath, secretPath } = defaultSocketPaths(args);
+    const v1ReleaseSha = computeRelayReleaseSha(readFlagValue(args, '--release-sha'));
+    const v1ConfigHash = deploy.configHash;
+    let ipcServer: Awaited<ReturnType<typeof startUpstreamIpcServer>> | null = null;
+    let v2Surface: Awaited<ReturnType<typeof prepareRelayV2ForCombinedServe>> | null = null;
+    let combined: ReturnType<typeof startCombinedRelayServer> | null = null;
+    try {
+      v2Surface = await prepareRelayV2ForCombinedServe({ args, host: hostname, port: deploy.port, tls });
+      ipcServer = await startUpstreamIpcServer({ store, socketPath, secretPath });
+      const v1Handler = new RelayMcpHandler(
+        {
+          store,
+          hostname,
+          port: deploy.port,
+          allowPublicBind: deploy.allowPublicBind,
+          allowedHosts,
+          canary: { release_sha: v1ReleaseSha, config_hash: v1ConfigHash },
+          youtubeApiKey: process.env.GBRAIN_RELAY_YOUTUBE_API_KEY,
+          tls,
+        },
+        hostname,
+      );
+      combined = startCombinedRelayServer({
+        hostname,
+        port: deploy.port,
+        tls,
+        v1: {
+          handle: (req, peer) => v1Handler.handle(req, peer),
+          setPort: (p) => {
+            v1Handler.port = p;
+          },
+          shutdown: () => v1Handler.shutdown(),
+          maxBodyBytes: RELAY_MAX_BODY_BYTES,
+          endpointPath: RELAY_ENDPOINT_PATH,
+        },
+        v2: v2Surface.handler,
+      });
+      const info = {
+        status: 'listening',
+        surface: 'both',
+        v1_endpoint: combined.v1Url,
+        v2_mcp_endpoint: combined.v2McpUrl,
+        v2_events_endpoint: combined.v2EventsUrlTemplate,
+        host: combined.hostname,
+        port: combined.port,
+        upstream_socket: ipcServer.socketPath,
+        v1_release_sha: v1ReleaseSha,
+        v1_config_hash: v1ConfigHash,
+        v2_release_sha: v2Surface.releaseSha,
+        v2_config_hash: v2Surface.configHash,
+        ...(v2Surface.operatorTokenPath ? { operator_token_file: v2Surface.operatorTokenPath } : {}),
+        ...(v2Surface.advisoryNotice ? { notice: v2Surface.advisoryNotice } : {}),
+      };
+      await emitOutput(
+        jsonMode,
+        info,
+        `gbrain relay listening on ${combined.v1Url} (v1) and ${combined.v2McpUrl} (v2)`,
+      );
+      await waitForShutdownSignal(async () => {
+        await combined?.stop();
+        await ipcServer?.stop();
+        await v2Surface?.close();
+        store.close();
+      });
+      return;
+    } catch (err) {
+      await combined?.stop();
+      await ipcServer?.stop();
+      await v2Surface?.close();
+      store.close();
+      throw err;
+    }
+  }
   const deploy = deploymentFromArgs(args);
   const allowedHosts = readFlagValues(args, '--allowed-host');
   const tlsCertPath = readFlagValue(args, '--tls-cert');
@@ -703,9 +831,68 @@ export async function runRelayCommand(args: string[]): Promise<void> {
     return;
   }
   const rest = args.slice(1);
+  if (sub === 'grant') {
+    await runRelayV2Grant(rest);
+    return;
+  }
+  if (sub === 'session') {
+    await runRelayV2Session(rest);
+    return;
+  }
+  if (sub === 'attach') {
+    await runRelayV2Attach(rest);
+    return;
+  }
   if (hasFlag(rest, '--help') || hasFlag(rest, '-h')) {
     await printRelayHelp();
     return;
+  }
+
+  // Reject Relay v2-only flags on v1 subcommands so flags like --out-token-file
+  // can never be silently ignored by v1 handlers (e.g., printing a live token).
+  const isV2Canary = sub === 'canary' && hasFlag(rest, '--v2');
+  const serveSurface = sub === 'serve' ? readFlagValue(rest, '--surface') : undefined;
+  const isV2Serve = sub === 'serve' && (hasFlag(rest, '--v2') || serveSurface === 'v2' || serveSurface === 'both');
+  if (!isV2Canary) {
+    const V2_ONLY_FLAGS = new Set([
+      '--v2',
+      '--out-token-file',
+      '--out-key-file',
+      '--principal',
+      '--auth',
+      '--pubkey',
+      '--require-route',
+      '--allowed-tailnet-node-id',
+      '--allowed-tailnet-tag',
+      '--bind-target',
+      '--bind-session',
+      '--isolation',
+      '--trust-tier',
+      '--scopes',
+      '--allowed-targets',
+      '--allowed-harnesses',
+      '--max-concurrent-sessions',
+      '--max-lanes',
+      '--taint',
+      '--grant-id',
+      '--stop-sessions',
+      '--behind-serve',
+      '--funnel',
+      '--label',
+    ]);
+    const V2_SERVE_ALLOWED_FLAGS = new Set([
+      '--v2', '--surface', '--behind-serve', '--funnel', '--require-canary', '--v2-db-path', '--mock-driver', '--seed-operator-token',
+    ]);
+    for (const arg of rest) {
+      if (arg === '--') break;
+      const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg;
+      if (isV2Serve && V2_SERVE_ALLOWED_FLAGS.has(flagName)) continue;
+      if (V2_ONLY_FLAGS.has(flagName)) {
+        throw new Error(
+          `Flag ${flagName} is only supported on Relay v2 commands (gbrain relay serve --v2 / grant / session / attach / canary --v2), not 'gbrain relay ${sub}'`,
+        );
+      }
+    }
   }
 
   switch (sub) {
@@ -719,6 +906,10 @@ export async function runRelayCommand(args: string[]): Promise<void> {
       await runToken(rest);
       return;
     case 'canary':
+      if (hasFlag(rest, '--v2')) {
+        await runRelayV2Canary(rest);
+        return;
+      }
       await runCanary(rest);
       return;
     case 'catalog-refresh':
@@ -738,7 +929,7 @@ export async function runRelayCommand(args: string[]): Promise<void> {
       return;
     default:
       throw new Error(
-        `Unknown relay subcommand "${sub}". Run 'gbrain relay --help' for serve, listen, token, canary, catalog-refresh, sync-decision, homework-push, digest-list, status.`,
+        `Unknown relay subcommand "${sub}". Run 'gbrain relay --help' for serve, listen, token, grant, canary, catalog-refresh, sync-decision, homework-push, digest-list, status.`,
       );
   }
 }
