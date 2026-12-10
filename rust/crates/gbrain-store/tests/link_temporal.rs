@@ -291,7 +291,15 @@ fn stale_keys_follow_the_three_steps() {
         let input: StaleKeysInput = de(json!({"limit": limit, "linkTypes": types()}));
         serde_json::to_value(b.store.stale_link_relationship_keys(&input).unwrap()).unwrap()
     };
-    // No state yet: the temporal link is stale, the reference link is not.
+    // Served writers now refresh atomically. Remove state explicitly to model an old import.
+    assert_eq!(stale(10), json!([]));
+    b.write_state(
+        json!([]),
+        json!([
+            {"from_page_id":alice,"to_page_id":acme,"link_type":"works_at","scope":"all"},
+            {"from_page_id":alice,"to_page_id":acme,"link_type":"works_at","scope":"world"}
+        ]),
+    );
     assert_eq!(stale(10), json!([key(alice, acme, "works_at")]));
     b.write_state(
         json!([state(
@@ -522,9 +530,15 @@ fn entity_inbound_edges_carry_the_scope_relationship_in_link_order() {
     assert_eq!(rows[0]["temporal_first_start"], "2021-01-01");
     assert_eq!(rows[0]["temporal_recorded_at"], "2026-01-02T00:00:00.000Z");
     assert_eq!(rows[0]["temporal_retired_at"], Value::Null);
-    assert_eq!(rows[1]["temporal_ranges"], Value::Null);
-    assert_eq!(rows[1]["temporal_semantics"], Value::Null);
-    // The world scope has no relationship row, so every temporal column is null under the policy.
+    assert_eq!(rows[1]["temporal_ranges"], "{(,)}");
+    assert_eq!(rows[1]["temporal_semantics"], "state");
+    // Explicitly remove the world row to test the absent-state annotation boundary.
+    b.write_state(
+        json!([]),
+        json!([
+            {"from_page_id":alice,"to_page_id":acme,"link_type":"works_at","scope":"world"}
+        ]),
+    );
     let (n, rows) = read(json!({"honorAliases": false, "entityPrivacy": true}));
     assert_eq!(n, 3);
     assert_eq!(rows[0]["temporal_ranges"], Value::Null);
