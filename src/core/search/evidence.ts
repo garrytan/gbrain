@@ -33,7 +33,10 @@
 import type { SearchResult } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { filterSourceBlocks } from '../timeline-source-blocks.ts';
-import { remoteTargetHidden } from '../persistence/page-visibility.ts';
+// `remoteTargetHidden` loads lazily: a static import of persistence/page-visibility.ts from here closes a
+// module-init cycle (page-visibility → search/private-visibility → crag → evidence) that leaves crag's
+// rerank-gate constants uninitialized when a test file imports this module first (seen as "Cannot access
+// 'DEFAULT_RERANK_GATE' before initialization" at search/mode.ts), the same lazy edge search/hybrid.ts uses.
 
 export type Evidence =
   | 'alias_hit'
@@ -149,6 +152,7 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
 
 export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown>, rows: SearchResult[]): Promise<SearchResult[]> {
   if (ctx.remote === false || rows.length === 0) return rows;
+  const { remoteTargetHidden } = await import('../persistence/page-visibility.ts');
   const refs = new Map((await ctx.engine.listPageRefsByIds([...new Set(rows.map(r => Number(r.page_id)))]))
     .map(r => [Number(r.id), String(r.source_id)] as const));
   const lexemes = queryLexemes(String(p.query ?? ''));
