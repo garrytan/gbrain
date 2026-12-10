@@ -703,7 +703,8 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
       const restricted = recording();
       expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(restricted.brain, ...args))))
         .toBe('engine_capability_missing:folder_rules_unseeded');
-      expect(restricted.calls).toEqual([]);
+      // The one read before the refusal: whether a seed wrote to this store (a native one would serve the record).
+      expect(restricted.calls).toEqual(['storedSeedId']);
       const open = recording();
       expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false }, () => members[member]!(open.brain, ...args)))).toBe('served');
       expect(open.calls.length).toBeGreaterThan(0);
