@@ -1604,6 +1604,12 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
   const tooLong = () => editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
     'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
   const scan = (text: string) => { for (const block of citationBlocks(text)) if (block.source) sources.add(block.source); };
+  // The separator bytes that can sit between the pipe and the source — the full-line grammar's `([|\-–—]+)`
+  // plus the spaces around it — never begin a source. Both seeding paths strip them: carryStep's window below,
+  // and extendCut's later-row pipe arrival, where a multi-character separator (`||`, `|—`, `|-`) arrives in one
+  // piece or split across a row boundary while the source is still empty (carbon r8 MUST 1: the unstripped
+  // `| top-secret` blob resolved to nothing and the floorless owner's per-citation check missed the real page).
+  const stripSourceSeparators = (text: string): string => text.replace(/^[|\-–—\s]+/, '');
   // The unfinished cut line's source: opened by a dated bullet whose rest carries no ` — ` delimiter in its head.
   // `source` is the rest so far (capped), `scanned`/`depth` the delimiter walk's progress through it, and
   // `awaitPipe`/`held` the MUST 1 (carbon r7) hold: a cut whose head has no pipe yet seeds nothing until the pipe
@@ -1662,7 +1668,7 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
         return;
       }
       const from = atSeparator ? 0 : pipe + 1;
-      const seeded = remainder.slice(from, from + SOURCE_MAX_CHARS).replace(/^[|\-–—\s]+/, '');
+      const seeded = stripSourceSeparators(remainder.slice(from, from + SOURCE_MAX_CHARS));
       const walked = delimiterAt(seeded, 0, 0);
       if (walked.at >= 0) { const source = seeded.slice(0, walked.at).trim(); if (source) sources.add(source); }
       else if (remainder.length - from > SOURCE_MAX_CHARS) {
@@ -1713,11 +1719,12 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
       }
       state.awaitPipe = false;
       state.held = undefined;
-      piece = piece.slice(pipeAt + 1);
+      piece = stripSourceSeparators(piece.slice(pipeAt + 1));
       state.source = '';
       state.scanned = 0;
       state.depth = 0;
     }
+    if (state.source === '') piece = stripSourceSeparators(piece);
     state.source += piece;
     if (state.source.length > SOURCE_MAX_CHARS && await classificationGuarded) {
       throw tooLong();

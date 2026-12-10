@@ -566,6 +566,67 @@ for (const kind of testBackends()) {
       });
     }, 180_000);
 
+    test(`a separator arriving on a later row never begins the source it seeds (carbon r8 MUST 1) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // Carbon r8 MUST 1: extendCut's later-row pipe arrival seeded the source with the bytes past the first
+        // pipe, without carryStep's leading-separator strip — so a multi-character separator (`||`, `|—`, `|-`)
+        // before a slashless restricted slug recorded `| top-secret`, a blob that resolves to nothing, and the
+        // floorless remote owner's per-citation check never saw the real page. The source must seed past the
+        // whole separator run, including one split across a row boundary while the source is still empty.
+        const owner = await memberAuth('fix-owner');
+        await addMember(engine, 'reader-example');
+        await engine.putPage('top-secret', { type: 'note', title: 'Top secret', compiled_truth: 'TOP SECRET private.', timeline: '', frontmatter: { readable_by: ['member:reader-example'] } }, { sourceId: 'default' });
+        const rowBytes = 1024 * 1024;
+        const headCut = 4096;
+        const bullet = 'p'.repeat(4028) + '- **2025-06-18** '; // ends at 4045; the 4096-char head cuts inside the filler past it
+        const stage = async (slug: string, truth: string) => {
+          const meta = { type: 'note', title: slug, frontmatter: {} };
+          const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
+            truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
+            declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+            chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+          await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+          return (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+        };
+        const edit = (slug: string, revision: string) => call(owner, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        // The head cut opens the cut inside the bullet header; the row ends before any pipe, so the pipe — with
+        // the rest of its separator — arrives on a later row and extendCut seeds the source.
+        for (const [index, [separator, canary]] of [['||', 'SEP_PIPE_PIPE_CANARY'], ['|—', 'SEP_PIPE_DASH_CANARY'], ['|-', 'SEP_PIPE_HYPHEN_CANARY']].entries()) {
+          const slug = `notes/sep-later-row-${index}`;
+          const line = bullet
+            + 'b'.repeat(headCut - bullet.length) // the head ends inside this filler
+            + 'h'.repeat(rowBytes + 24 - headCut) // the row ends still before the pipe; the filler reaches 24 bytes into the next row
+            + `${separator} top-secret — ${canary}` + 'q'.repeat(100);
+          const truth = `Intro line\n${line}`;
+          const snap = await stage(slug, truth);
+          const rows = await engine.readManifest(snap.page.id!);
+          expect(rows.map(row => [Number(row.byteStart), row.byteLen])).toEqual([[0, 11], [11, rowBytes], [11 + rowBytes, Buffer.byteLength(truth) - 11 - rowBytes]]);
+          expect(truth.indexOf('|')).toBeGreaterThan(11 + rowBytes); // the pipe really arrives on a later row
+          const ownerEdit = await edit(slug, snap.revision);
+          expect([ownerEdit.isError, ownerEdit.code, canary]).toEqual([true, 'edit_protected_span', canary]);
+        }
+        // The separator's first pipe is the second line-row's final byte; its rest opens the next row while the
+        // source is still empty. Both halves must strip: the seeding leaves nothing, and the next row's leading
+        // separator bytes never begin the source.
+        {
+          const line = bullet
+            + 'b'.repeat(headCut - bullet.length)
+            + 'h'.repeat(2 * rowBytes - 1 - headCut) // the filler reaches the second line-row's final byte
+            + '|' // that final byte, the separator's first pipe
+            + '| top-secret — SEP_SPLIT_CANARY' + 'q'.repeat(100);
+          const truth = `Intro line\n${line}`;
+          const snap = await stage('notes/sep-split-row', truth);
+          const rows = await engine.readManifest(snap.page.id!);
+          expect(rows.map(row => [Number(row.byteStart), row.byteLen])).toEqual([[0, 11], [11, rowBytes], [11 + rowBytes, rowBytes], [11 + 2 * rowBytes, Buffer.byteLength(truth) - 11 - 2 * rowBytes]]);
+          const pipeJs = truth.indexOf('|'); // all bytes before it are ASCII, so the index is its truth byte
+          expect(pipeJs).toBe(11 + 2 * rowBytes - 1); // the second line-row's final byte
+          expect(truth.charCodeAt(pipeJs + 1)).toBe('|'.charCodeAt(0)); // the separator's rest opens the next row
+          const ownerEdit = await edit('notes/sep-split-row', snap.revision);
+          expect([ownerEdit.isError, ownerEdit.code]).toEqual([true, 'edit_protected_span']);
+        }
+      });
+    }, 600_000);
+
     test(`a delimiter at the head boundary and on a row boundary still names its source (Capy) (${kind})`, async () => {
       await fixture(kind, async () => {
         // The ` — ` separator whose dash is the carry head's final character (its space past the boundary), and
