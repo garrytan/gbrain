@@ -236,6 +236,7 @@ export function validateAndClassifyApprovalAction(
     }
     case 'file_change': {
       const pathRel = rawAction.path_rel;
+      const rawPathsRel = rawAction.paths_rel;
       const op = rawAction.op;
       const diffSha = rawAction.diff_sha256;
       if (
@@ -247,13 +248,33 @@ export function validateAndClassifyApprovalAction(
       ) {
         throw new Error('file_change approval requires { path_rel, op: create|modify|delete|chmod, diff_sha256 }');
       }
-      const high = isOutsideWorkspacePath(pathRel) || isSensitiveFilePath(pathRel);
-      const action = { path_rel: pathRel, op: String(op), diff_sha256: diffSha };
+      let extraPaths: string[] | null = null;
+      if (rawPathsRel !== undefined) {
+        if (
+          !Array.isArray(rawPathsRel) ||
+          rawPathsRel.length === 0 ||
+          rawPathsRel.length > 256 ||
+          !rawPathsRel.every((p) => typeof p === 'string' && p.length > 0)
+        ) {
+          throw new Error('file_change paths_rel must be a non-empty array of <= 256 non-empty path strings');
+        }
+        extraPaths = [...new Set([pathRel, ...(rawPathsRel as string[])])].sort();
+      }
+      const allPaths = extraPaths ?? [pathRel];
+      const high = allPaths.some((p) => isOutsideWorkspacePath(p) || isSensitiveFilePath(p));
+      const action: Record<string, unknown> = {
+        path_rel: pathRel,
+        ...(extraPaths ? { paths_rel: extraPaths } : {}),
+        op: String(op),
+        diff_sha256: diffSha,
+      };
+      const multiSuffix = extraPaths && extraPaths.length > 1 ? ' (+' + (extraPaths.length - 1) + ')' : '';
       return {
         action,
         risk_tier: high ? 'high' : 'medium',
-        default_title: String(op) + ' file: ' + pathRel,
-        default_summary: 'File ' + String(op) + ' on ' + pathRel + ' (sha256:' + diffSha.slice(0, 12) + ')',
+        default_title: String(op) + ' file: ' + pathRel + multiSuffix,
+        default_summary:
+          'File ' + String(op) + ' on ' + allPaths.join(', ') + ' (sha256:' + diffSha.slice(0, 12) + ')',
         url_target: null,
       };
     }
@@ -390,6 +411,67 @@ export function getApprovalById(store: RelayV2Store, approvalId: string): RelayV
   return row ? mapApprovalRow(row) : null;
 }
 
+
+export interface CanonicalApprovalEnvelopeInput {
+  session_id: string;
+  target_id: string;
+  workspace_handle: string;
+  lease_epoch: number;
+  worker_incarnation_id: string;
+  native_request_id: string;
+  action_kind: RelayV2ApprovalActionKind;
+  action: Record<string, unknown>;
+  sanitizeOpts?: import('./sanitize.ts').RelayV2SanitizeOpts;
+  allowlistedReadOnlyMcpTools?: ReadonlySet<string>;
+}
+
+export interface CanonicalApprovalEnvelopeResult {
+  action: Record<string, unknown>;
+  risk_tier: RelayV2RiskTier;
+  default_title: string;
+  default_summary: string;
+  url_target: string | null;
+  canonical_action_json: string;
+  canonical_action_sha256: string;
+}
+
+/**
+ * Single source of truth for RFC 8785 JCS domain-separated approval envelopes
+ * shared by Core (`createSessionApproval`) and southbound drivers so
+ * `canonical_action_sha256` matches bit-for-bit on both sides.
+ */
+export function computeCanonicalApprovalEnvelope(
+  input: CanonicalApprovalEnvelopeInput,
+): CanonicalApprovalEnvelopeResult {
+  const validated = validateAndClassifyApprovalAction(input.action_kind, input.action, {
+    allowlistedReadOnlyMcpTools: input.allowlistedReadOnlyMcpTools,
+  });
+  const actionSan = relayV2Sanitize(validated.action, input.sanitizeOpts ?? {});
+  if (!actionSan.ok) throw relaySecretBlockedError('approval action blocked: ' + actionSan.reason);
+  const cleanAction = actionSan.value as Record<string, unknown>;
+  const canonicalObj = {
+    domain: 'gbrain-relay-v2-approval',
+    v: 1,
+    session_id: input.session_id,
+    target_id: input.target_id,
+    workspace_handle: input.workspace_handle,
+    lease_epoch: input.lease_epoch,
+    worker_incarnation_id: input.worker_incarnation_id,
+    native_request_id: input.native_request_id,
+    action_kind: input.action_kind,
+    action: cleanAction,
+  };
+  const canonicalJson = canonicalizeJcs(canonicalObj);
+  return {
+    action: cleanAction,
+    risk_tier: validated.risk_tier,
+    default_title: validated.default_title,
+    default_summary: validated.default_summary,
+    url_target: validated.url_target,
+    canonical_action_json: canonicalJson,
+    canonical_action_sha256: sha256Hex(canonicalJson),
+  };
+}
 
 export interface CreateApprovalInput {
   session_id: string;

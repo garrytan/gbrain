@@ -25,17 +25,13 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { signRelayV2Ed25519Request } from './auth.ts';
-import {
-  ACP_HARNESS_SPECS,
-  AcpStdioSession,
-  isRelayV2AcpHarnessId,
-  probeAllAcpHarnesses,
-  startAcpStdioSession,
-  type AcpApprovalRequestEvent,
-  type AcpDriverDescriptor,
-  type AcpEmittedEvent,
-  type RelayV2AcpHarnessId,
-} from './drivers/acp-stdio.ts';
+import { RelayV2DriverRegistry } from './drivers/registry.ts';
+import type {
+  RelayV2DriverApprovalEvent,
+  RelayV2DriverDescriptor,
+  RelayV2DriverEmittedEvent,
+  RelayV2ManagedSession,
+} from './drivers/stream-helpers.ts';
 import {
   assertWorktreeRootOutsideRelayDir,
   resolveDefaultRelayV2ConfigPath,
@@ -86,6 +82,10 @@ export interface WorkerV2Config {
   trust_tier?: RelayV2WorkerTrustTier;
   can_enforce_approvals?: boolean;
   experimental_acp_v2?: boolean;
+  enabled_drivers?: string[];
+  enable_codex_app_server?: boolean;
+  codex_app_server_schema_hashes?: string[];
+  claude_bare?: boolean;
   repos: Record<string, WorkerRepoEntry>;
   mcp_passthrough_profiles?: Record<string, WorkerMcpPassthroughProfile>;
 }
@@ -146,6 +146,16 @@ export function loadWorkerConfig(
     trust_tier: parsed.trust_tier,
     can_enforce_approvals: parsed.can_enforce_approvals,
     experimental_acp_v2: parsed.experimental_acp_v2,
+    enabled_drivers: Array.isArray(parsed.enabled_drivers)
+      ? parsed.enabled_drivers
+          .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+          .map((d) => d.trim())
+      : undefined,
+    enable_codex_app_server: typeof parsed.enable_codex_app_server === 'boolean' ? parsed.enable_codex_app_server : undefined,
+    codex_app_server_schema_hashes: Array.isArray(parsed.codex_app_server_schema_hashes)
+      ? parsed.codex_app_server_schema_hashes.filter((h): h is string => typeof h === 'string')
+      : undefined,
+    claude_bare: typeof parsed.claude_bare === 'boolean' ? parsed.claude_bare : undefined,
     repos: parsed.repos && typeof parsed.repos === 'object' ? { ...parsed.repos } : {},
     mcp_passthrough_profiles:
       parsed.mcp_passthrough_profiles && typeof parsed.mcp_passthrough_profiles === 'object'
@@ -570,9 +580,10 @@ export interface PulledWorkerCommand {
 interface ManagedSession {
   sessionId: string;
   leaseEpoch: number;
-  harnessId: RelayV2AcpHarnessId;
-  acp: AcpStdioSession;
-  pendingEvents: AcpEmittedEvent[];
+  harnessId: string;
+  driverId: string;
+  session: RelayV2ManagedSession;
+  pendingEvents: RelayV2DriverEmittedEvent[];
   flushPromise: Promise<void> | null;
   flushRetryTimer?: ReturnType<typeof setTimeout> | null;
 }
@@ -585,6 +596,16 @@ export interface RelayV2WorkerDaemonOptions {
   trustTier?: RelayV2WorkerTrustTier;
   canEnforceApprovals?: boolean;
   experimentalAcpV2?: boolean;
+  allowedDrivers?: readonly string[];
+  enableClaudeCli?: boolean;
+  enableCodexAppServer?: boolean;
+  codexPinnedSchemaHashes?: readonly string[];
+  codexListenUrl?: string;
+  claudeBare?: boolean;
+  claudeAllowedTools?: readonly string[];
+  claudeDisallowedTools?: readonly string[];
+  claudeHookCommand?: string;
+  approvalTimeoutMs?: number;
   rpc: RelayV2WorkerRpcClient;
   configPath?: string;
   repos?: Record<string, WorkerRepoEntry>;
@@ -603,6 +624,7 @@ export class RelayV2WorkerDaemon {
   readonly workerIncarnationId: string;
   readonly selfFence: WorkerSelfFenceMonitor;
   private readonly opts: RelayV2WorkerDaemonOptions;
+  private readonly registry: RelayV2DriverRegistry;
   private readonly now: () => number;
   private readonly sessions = new Map<string, ManagedSession>();
   private readonly startingSessions = new Map<string, number>();
@@ -611,7 +633,7 @@ export class RelayV2WorkerDaemon {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private fenceSweepTimer: ReturnType<typeof setInterval> | null = null;
   private pullLoopPromise: Promise<void> | null = null;
-  private probedDrivers: AcpDriverDescriptor[] = [];
+  private probedDrivers: RelayV2DriverDescriptor[] = [];
   private registeredRepos = new Map<string, string>();
   private started = false;
 
@@ -620,6 +642,20 @@ export class RelayV2WorkerDaemon {
     this.now = opts.now ?? Date.now;
     this.targetId = opts.targetId ?? RELAY_V2_LOCAL_UDS_TARGET_ID;
     this.workerIncarnationId = 'winc_' + randomUUID().replace(/-/g, '');
+    this.registry = new RelayV2DriverRegistry({
+      env: opts.env,
+      experimentalAcpV2: opts.experimentalAcpV2,
+      allowedDrivers: opts.allowedDrivers,
+      enableClaudeCli: opts.enableClaudeCli,
+      claudeBare: opts.claudeBare,
+      claudeAllowedTools: opts.claudeAllowedTools,
+      claudeDisallowedTools: opts.claudeDisallowedTools,
+      claudeHookCommand: opts.claudeHookCommand,
+      approvalTimeoutMs: opts.approvalTimeoutMs,
+      enableCodexAppServer: opts.enableCodexAppServer,
+      codexListenUrl: opts.codexListenUrl,
+      codexPinnedSchemaHashes: opts.codexPinnedSchemaHashes,
+    });
     this.selfFence = new WorkerSelfFenceMonitor({
       selfFenceMs: opts.selfFenceMs ?? RELAY_V2_WORKER_SELF_FENCE_MS,
       now: this.now,
@@ -628,7 +664,7 @@ export class RelayV2WorkerDaemon {
         if (managed) {
           if (managed.flushRetryTimer) { clearTimeout(managed.flushRetryTimer); managed.flushRetryTimer = null; }
           managed.pendingEvents.length = 0;
-          managed.acp.killImmediateSync(reason);
+          managed.session.killImmediateSync(reason);
           this.recordLocallyTerminated(sessionId, managed.leaseEpoch);
           this.sessions.delete(sessionId);
         }
@@ -637,17 +673,9 @@ export class RelayV2WorkerDaemon {
     });
   }
 
-  getDrivers(): readonly AcpDriverDescriptor[] {
-    return this.probedDrivers;
-  }
-
-  getActiveSessionCount(): number {
-    return this.sessions.size;
-  }
-
-  getActiveSessionPid(sessionId: string): number | null {
-    return this.sessions.get(sessionId)?.acp.pid ?? null;
-  }
+  getDrivers(): readonly RelayV2DriverDescriptor[] { return this.probedDrivers; }
+  getActiveSessionCount(): number { return this.sessions.size; }
+  getActiveSessionPid(sessionId: string): number | null { return this.sessions.get(sessionId)?.session.pid ?? null; }
 
   private getRepoMap(): Record<string, WorkerRepoEntry> {
     if (this.opts.repos) return this.opts.repos;
@@ -659,17 +687,11 @@ export class RelayV2WorkerDaemon {
     return loadWorkerConfig({ configPath: this.opts.configPath, env: this.opts.env }).mcp_passthrough_profiles ?? {};
   }
 
-  async start(): Promise<{ registered: boolean; drivers: AcpDriverDescriptor[] }> {
-    if (this.started) {
-      return { registered: true, drivers: this.probedDrivers };
-    }
+  async start(): Promise<{ registered: boolean; drivers: RelayV2DriverDescriptor[] }> {
+    if (this.started) return { registered: true, drivers: this.probedDrivers };
     this.started = true;
 
-    this.probedDrivers = await probeAllAcpHarnesses({
-      env: this.opts.env,
-      experimentalAcpV2: this.opts.experimentalAcpV2,
-      liveHandshake: this.opts.liveProbe,
-    });
+    this.probedDrivers = await this.registry.probeAll({ liveHandshake: this.opts.liveProbe });
 
     const repos = this.getRepoMap();
     this.registeredRepos.clear();
@@ -684,7 +706,7 @@ export class RelayV2WorkerDaemon {
     }
     const allowedRoots = [...new Set(this.registeredRepos.values())];
     const availableDrivers = this.probedDrivers.filter((d) => d.available);
-    const harnesses = availableDrivers.map((d) => d.harness_id);
+    const harnesses = [...new Set(availableDrivers.map((d) => d.harness_id))];
 
     const regRes = await this.opts.rpc.register({
       target_id: this.targetId,
@@ -693,18 +715,26 @@ export class RelayV2WorkerDaemon {
       kind: this.opts.kind ?? 'local_host',
       isolation_level: this.opts.isolationLevel ?? 'same_uid_advisory',
       trust_tier: this.opts.trustTier ?? 'owner_only',
-      // ACP stdio is advisory and rejects require_enforced_approvals; never advertise false enforcement capability.
+      // Never advertise false approval enforcement capability until permitted real-runtime proof passes.
       can_enforce_approvals: false,
       allowed_workspace_roots: allowedRoots,
       drivers: availableDrivers.map((d) => ({
         driver_id: d.driver_id,
         harness_id: d.harness_id,
         protocol: d.protocol,
-        acp_protocol_version: d.acp_protocol_version,
+        ...(d.acp_protocol_version ? { acp_protocol_version: d.acp_protocol_version } : {}),
+        ...(d.protocol_version ? { protocol_version: d.protocol_version } : {}),
+        ...(d.schema_hash ? { schema_hash: d.schema_hash } : {}),
         supports_proven_mid_turn_steer: d.supports_proven_mid_turn_steer,
         supports_queued_prompt: d.supports_queued_prompt,
+        supports_interrupt_turn: d.supports_interrupt_turn,
         supports_approvals: d.supports_approvals,
+        can_enforce_approvals: false,
+        supports_elicitation_form: d.supports_elicitation_form,
+        supports_elicitation_url: d.supports_elicitation_url,
+        supports_native_resume: d.supports_native_resume,
         supports_session_load: d.supports_session_load,
+        ...(d.bare_profile ? { bare_profile: true } : {}),
       })),
       harnesses,
       transport: this.opts.kind === 'remote_sandbox' ? 'worker_pull' : 'uds',
@@ -715,6 +745,11 @@ export class RelayV2WorkerDaemon {
     if (!regRes.ok) {
       this.started = false;
       throw new Error(`Worker registration failed (${regRes.status}): ${JSON.stringify(regRes.data)}`);
+    }
+    const serverDrivers = (regRes.data as { target?: { drivers?: Array<{ driver_id?: string }> } } | null)?.target?.drivers;
+    if (Array.isArray(serverDrivers)) {
+      const serverAllowed = new Set(serverDrivers.map((d) => d?.driver_id).filter((id): id is string => typeof id === 'string'));
+      this.probedDrivers = this.probedDrivers.map((d) => (d.available && !serverAllowed.has(d.driver_id) ? { ...d, available: false, probe_error: 'not_permitted_by_grant' } : d));
     }
 
     const hbMs = this.opts.heartbeatIntervalMs ?? RELAY_V2_WORKER_HEARTBEAT_INTERVAL_MS;
@@ -798,7 +833,7 @@ export class RelayV2WorkerDaemon {
     for (const [sid, managed] of this.sessions) {
       if (managed.flushRetryTimer) { clearTimeout(managed.flushRetryTimer); managed.flushRetryTimer = null; }
       this.selfFence.untrackSession(sid);
-      stopPromises.push(managed.acp.stopGraceful(1_000));
+      stopPromises.push(managed.session.stopGraceful(1_000));
     }
     this.sessions.clear();
     await Promise.allSettled(stopPromises);
@@ -868,29 +903,23 @@ export class RelayV2WorkerDaemon {
         await this.execResumeCommand(cmd);
         return;
       case 'handoff_abort':
-        await this.opts.rpc.ack({
-          target_id: this.targetId,
-          worker_incarnation_id: this.workerIncarnationId,
-          session_id: cmd.session_id,
-          lease_epoch: cmd.expected_epoch,
-          command_id: cmd.command_id,
-          attempt_token: cmd.attempt_token,
-          outcome: 'applied',
-          native_receipt: { aborted: true },
-        });
+        await this.ackCmd(cmd, { outcome: 'applied', native_receipt: { aborted: true } });
         return;
       default:
-        await this.opts.rpc.ack({
-          target_id: this.targetId,
-          worker_incarnation_id: this.workerIncarnationId,
-          session_id: cmd.session_id,
-          lease_epoch: cmd.expected_epoch,
-          command_id: cmd.command_id,
-          attempt_token: cmd.attempt_token,
-          outcome: 'rejected',
-          error_code: `unsupported_command_${cmd.kind}`,
-        });
+        await this.ackCmd(cmd, { outcome: 'rejected', error_code: `unsupported_command_${cmd.kind}` });
     }
+  }
+
+  private ackCmd(cmd: PulledWorkerCommand, extra: Record<string, unknown>): Promise<WorkerRpcCallResult> {
+    return this.opts.rpc.ack({
+      target_id: this.targetId,
+      worker_incarnation_id: this.workerIncarnationId,
+      session_id: cmd.session_id,
+      lease_epoch: cmd.expected_epoch,
+      command_id: cmd.command_id,
+      attempt_token: cmd.attempt_token,
+      ...extra,
+    });
   }
 
   private resolveWorkspaceRoot(handle: string | null): string | null {
@@ -912,49 +941,20 @@ export class RelayV2WorkerDaemon {
 
   private async execStartCommand(cmd: PulledWorkerCommand): Promise<void> {
     const harnessId = cmd.session.harness_id;
-    if (!isRelayV2AcpHarnessId(harnessId)) {
-      await this.opts.rpc.ack({
-        target_id: this.targetId,
-        worker_incarnation_id: this.workerIncarnationId,
-        session_id: cmd.session_id,
-        lease_epoch: cmd.expected_epoch,
-        command_id: cmd.command_id,
-        attempt_token: cmd.attempt_token,
-        outcome: 'rejected',
-        error_code: 'unsupported_harness',
-      });
+    const driverSel = this.registry.resolveDriverId(harnessId, cmd.session.driver_id, this.probedDrivers);
+    if (!driverSel.ok) { await this.ackCmd(cmd, { outcome: 'rejected', error_code: driverSel.error_code }); return; }
+    const selectedDriverId = driverSel.driverId;
+    const selectedDesc = this.probedDrivers.find((d) => d.driver_id === selectedDriverId && d.harness_id === harnessId);
+    if (
+      cmd.session.require_enforced_approvals ||
+      cmd.session.approval_policy === 'read_only' ||
+      (selectedDesc && !selectedDesc.supports_approvals && cmd.session.approval_policy !== 'harness_default')
+    ) {
+      await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'approval_policy_unenforceable' });
       return;
     }
-
-    if (cmd.session.require_enforced_approvals || cmd.session.approval_policy === 'read_only') {
-      // Universal ACP stdio driver cannot cryptographically enforce read-only / mandatory-approval policies on the harness.
-      await this.opts.rpc.ack({
-        target_id: this.targetId,
-        worker_incarnation_id: this.workerIncarnationId,
-        session_id: cmd.session_id,
-        lease_epoch: cmd.expected_epoch,
-        command_id: cmd.command_id,
-        attempt_token: cmd.attempt_token,
-        outcome: 'rejected',
-        error_code: 'approval_policy_unenforceable',
-      });
-      return;
-    }
-
     const cwd = this.resolveWorkspaceRoot(cmd.session.workspace_handle);
-    if (!cwd) {
-      await this.opts.rpc.ack({
-        target_id: this.targetId,
-        worker_incarnation_id: this.workerIncarnationId,
-        session_id: cmd.session_id,
-        lease_epoch: cmd.expected_epoch,
-        command_id: cmd.command_id,
-        attempt_token: cmd.attempt_token,
-        outcome: 'rejected',
-        error_code: 'unknown_workspace_handle',
-      });
-      return;
-    }
+    if (!cwd) { await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'unknown_workspace_handle' }); return; }
 
     let mcpPassthrough: { sessionId: string; sessionToken: string; mcpUrl: string } | undefined;
     let extraAllowedEnvKeys: string[] | undefined;
@@ -965,19 +965,7 @@ export class RelayV2WorkerDaemon {
     if (profileName && injectedToken) {
       const profiles = this.getPassthroughProfiles();
       const profile = Object.hasOwn(profiles, profileName) ? profiles[profileName] : undefined;
-      if (!profile) {
-        await this.opts.rpc.ack({
-          target_id: this.targetId,
-          worker_incarnation_id: this.workerIncarnationId,
-          session_id: cmd.session_id,
-          lease_epoch: cmd.expected_epoch,
-          command_id: cmd.command_id,
-          attempt_token: cmd.attempt_token,
-          outcome: 'rejected',
-          error_code: 'unknown_mcp_passthrough_profile',
-        });
-        return;
-      }
+      if (!profile) { await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'unknown_mcp_passthrough_profile' }); return; }
       mcpPassthrough = {
         sessionId: cmd.session_id,
         sessionToken: injectedToken,
@@ -990,59 +978,72 @@ export class RelayV2WorkerDaemon {
     this.startingSessions.set(cmd.session_id, cmd.expected_epoch);
     const managedRef: { current: ManagedSession | null } = { current: null };
 
-    const earlyEvents: AcpEmittedEvent[] = [];
+    const earlyEvents: RelayV2DriverEmittedEvent[] = [];
     const rawPrompt = typeof cmd.payload.prompt === 'string' ? cmd.payload.prompt : typeof cmd.payload.text === 'string' ? cmd.payload.text : '';
     const initialPrompt = rawPrompt.trim().length > 0 ? rawPrompt : undefined;
     const nativeSessionIdToLoad = cmd.kind === 'resume' ? (cmd.session.native_session_id ?? undefined) : undefined;
 
-    let startedAcp: AcpStdioSession | null = null;
+    let startedSession: RelayV2ManagedSession | null = null;
     try {
-      const acp = await startAcpStdioSession({
-        sessionId: cmd.session_id,
-        harnessId,
-        cwd,
-        nativeSessionIdToLoad,
-        experimentalAcpV2: this.opts.experimentalAcpV2,
-        env: this.opts.env,
-        extraAllowedEnvKeys,
-        mcpPassthrough,
-        sanitizeOpts: { allowedWorkspaceRoots: [cwd] },
-        beforeEmitStdout: () => this.selfFence.checkSessionSync(cmd.session_id),
-        onEvent: (ev) => {
-          if (!managedRef.current) {
-            if (earlyEvents.length < 512 || ev.kind === 'session.state' || ev.kind === 'message.complete') earlyEvents.push(ev);
-            return;
-          }
-          this.enqueuePendingEvent(managedRef.current, ev);
-          void this.flushSessionEvents(managedRef.current);
-        },
-        onApprovalRequest: (req) => { void this.forwardApprovalRequest(cmd.session_id, cmd.expected_epoch, req); },
-        onExit: (info) => {
-          this.recordLocallyTerminated(cmd.session_id, cmd.expected_epoch);
-          if (info.fenced) {
-            if (managedRef.current) managedRef.current.pendingEvents.length = 0;
+      const session = await this.registry.startManagedSession(
+        {
+          sessionId: cmd.session_id,
+          harnessId,
+          driverId: selectedDriverId,
+          cwd,
+          targetId: this.targetId,
+          workspaceHandle: cmd.session.workspace_handle ?? 'default',
+          leaseEpoch: cmd.expected_epoch,
+          workerIncarnationId: this.workerIncarnationId,
+          nativeSessionIdToLoad,
+          approvalPolicy: cmd.session.approval_policy,
+          extraAllowedEnvKeys,
+          mcpPassthrough,
+          sanitizeOpts: { allowedWorkspaceRoots: [cwd] },
+          beforeEmitStdout: () => this.selfFence.checkSessionSync(cmd.session_id),
+          onEvent: (ev) => {
+            if (!managedRef.current) {
+              if (earlyEvents.length < 512 || ev.kind === 'session.state' || ev.kind === 'message.complete') earlyEvents.push(ev);
+              return;
+            }
+            this.enqueuePendingEvent(managedRef.current, ev);
+            void this.flushSessionEvents(managedRef.current);
+          },
+          onApprovalRequest: (req) => { void this.forwardApprovalRequest(cmd.session_id, cmd.expected_epoch, req); },
+          onExit: (info) => {
+            this.recordLocallyTerminated(cmd.session_id, cmd.expected_epoch);
+            if (info.fenced) {
+              if (managedRef.current) managedRef.current.pendingEvents.length = 0;
+              this.sessions.delete(cmd.session_id);
+              return;
+            }
+            this.selfFence.untrackSession(cmd.session_id);
+            if (managedRef.current) void this.flushSessionEvents(managedRef.current);
             this.sessions.delete(cmd.session_id);
-            return;
-          }
-          this.selfFence.untrackSession(cmd.session_id);
-          if (managedRef.current) void this.flushSessionEvents(managedRef.current);
-          this.sessions.delete(cmd.session_id);
+          },
         },
-      });
-      startedAcp = acp;
+        this.probedDrivers,
+      );
+      startedSession = session;
 
-      if (this.stopping.signal.aborted || !this.selfFence.checkSessionSync(cmd.session_id) || !acp.isAlive) {
-        acp.killImmediateSync('fenced_or_exited_during_start');
+      if (this.stopping.signal.aborted || !this.selfFence.checkSessionSync(cmd.session_id) || !session.isAlive) {
+        session.killImmediateSync('fenced_or_exited_during_start');
         this.selfFence.untrackSession(cmd.session_id);
         return;
       }
 
       const managed: ManagedSession = {
-        sessionId: cmd.session_id, leaseEpoch: cmd.expected_epoch, harnessId, acp,
+        sessionId: cmd.session_id, leaseEpoch: cmd.expected_epoch, harnessId, driverId: session.driverId, session,
         pendingEvents: earlyEvents, flushPromise: null,
       };
       managedRef.current = managed;
       this.sessions.set(cmd.session_id, managed);
+
+      let initialPromptSubmitted = false;
+      if (initialPrompt && session.isAlive && typeof session.startInitialPrompt === 'function') {
+        await session.startInitialPrompt(initialPrompt);
+        initialPromptSubmitted = true;
+      }
 
       const ackRes = await this.opts.rpc.ack({
         target_id: this.targetId,
@@ -1052,52 +1053,43 @@ export class RelayV2WorkerDaemon {
         command_id: cmd.command_id,
         attempt_token: cmd.attempt_token,
         outcome: 'applied',
-        native_session_id: acp.nativeSessionId,
+        native_session_id: session.nativeSessionId,
         native_receipt: {
-          driver_id: ACP_HARNESS_SPECS[harnessId].driver_id,
-          acp_protocol_version: acp.negotiatedProtocolVersion,
-          native_session_id: acp.nativeSessionId,
-          pid: acp.pid,
+          driver_id: session.driverId,
+          ...(session.negotiatedProtocolVersion ? { protocol_version: session.negotiatedProtocolVersion, acp_protocol_version: session.negotiatedProtocolVersion } : {}),
+          native_session_id: session.nativeSessionId,
+          pid: session.pid,
         },
       });
       if (!ackRes.ok) {
-        acp.killImmediateSync(`start_ack_rejected_${ackRes.status}`);
+        session.killImmediateSync(`start_ack_rejected_${ackRes.status}`);
         this.selfFence.untrackSession(cmd.session_id);
         this.sessions.delete(cmd.session_id);
         return;
       }
 
-      if (initialPrompt && acp.isAlive) {
-        void acp.sendPromptTurn(initialPrompt).catch(() => {
-          // silent-read-ok: error/exit event emitted by AcpStdioSession
+      if (initialPrompt && !initialPromptSubmitted && session.isAlive) {
+        void session.sendPromptTurn(initialPrompt).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          const nowIso = new Date().toISOString();
+          this.enqueuePendingEvent(managed, { event_id: 'ev_init_err_' + randomUUID().replace(/-/g, ''), ts: nowIso, kind: 'error', payload: { code: 'initial_prompt_failed', message: msg.slice(0, 512) } });
+          if (session.isAlive && !session.isRunningTurn) {
+            this.enqueuePendingEvent(managed, { event_id: 'ev_init_idle_' + randomUUID().replace(/-/g, ''), ts: nowIso, kind: 'session.state', payload: { status: 'idle', error_code: 'initial_prompt_failed' } });
+          }
+          void this.flushSessionEvents(managed);
         });
-      } else if (!acp.isRunningTurn && acp.isAlive) {
-        managed.pendingEvents.push({
-          event_id: 'ev_start_idle_' + randomUUID().replace(/-/g, ''),
-          ts: new Date().toISOString(),
-          kind: 'session.state',
-          payload: { status: 'idle', native_session_id: acp.nativeSessionId },
-        });
+      } else if (!session.isRunningTurn && session.isAlive) {
+        managed.pendingEvents.push({ event_id: 'ev_start_idle_' + randomUUID().replace(/-/g, ''), ts: new Date().toISOString(), kind: 'session.state', payload: { status: 'idle', native_session_id: session.nativeSessionId } });
       }
       await this.flushSessionEvents(managed);
     } catch (err) {
-      if (startedAcp) {
-        startedAcp.killImmediateSync('start_exception');
+      if (startedSession) {
+        startedSession.killImmediateSync('start_exception');
         this.sessions.delete(cmd.session_id);
       }
       this.selfFence.untrackSession(cmd.session_id);
       try {
-        await this.opts.rpc.ack({
-          target_id: this.targetId,
-          worker_incarnation_id: this.workerIncarnationId,
-          session_id: cmd.session_id,
-          lease_epoch: cmd.expected_epoch,
-          command_id: cmd.command_id,
-          attempt_token: cmd.attempt_token,
-          outcome: 'rejected',
-          error_code: 'start_failed',
-          result: { error_code: 'start_failed' },
-        });
+        await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'start_failed', result: { error_code: 'start_failed' } });
       } catch { // silent-read-ok: best-effort failure ack
       }
     } finally {
@@ -1110,36 +1102,27 @@ export class RelayV2WorkerDaemon {
       return;
     }
     const managed = this.sessions.get(cmd.session_id);
-    if (!managed || !managed.acp.isAlive) {
+    if (!managed || !managed.session.isAlive) {
       await this.opts.rpc.ack({
-        target_id: this.targetId,
-        worker_incarnation_id: this.workerIncarnationId,
-        session_id: cmd.session_id,
-        lease_epoch: cmd.expected_epoch,
-        command_id: cmd.command_id,
-        attempt_token: cmd.attempt_token,
-        outcome: 'rejected',
-        error_code: 'session_not_running',
+        target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,
+        session_id: cmd.session_id, lease_epoch: cmd.expected_epoch,
+        command_id: cmd.command_id, attempt_token: cmd.attempt_token,
+        outcome: 'rejected', error_code: 'session_not_running',
       });
       return;
     }
 
-    const message =
-      typeof cmd.payload.text === 'string'
-        ? cmd.payload.text
-        : typeof cmd.payload.message === 'string'
-          ? cmd.payload.message
-          : '';
+    const message = typeof cmd.payload.text === 'string' ? cmd.payload.text : typeof cmd.payload.message === 'string' ? cmd.payload.message : '';
     const rawMode = cmd.payload.mode;
     const mode =
       rawMode === 'steer_now' || rawMode === 'immediate'
-        ? 'immediate'
+        ? 'steer_now'
         : rawMode === 'queue' || rawMode === 'interrupt_and_steer'
           ? rawMode
           : 'auto';
+    const expectedTurnId = typeof cmd.payload.expected_turn_id === 'string' ? cmd.payload.expected_turn_id : undefined;
 
-    const steerRes = await managed.acp.steer(message, mode);
-    // Honest ACP v1 contract: NEVER claim written_local (confirmed: false) as applied!
+    const steerRes = await managed.session.steer(message, mode, { expectedTurnId });
     const ackOutcome =
       steerRes.delivery_state === 'applied' && steerRes.confirmed
         ? 'applied'
@@ -1161,12 +1144,14 @@ export class RelayV2WorkerDaemon {
       native_receipt: {
         delivery_state: steerRes.delivery_state,
         confirmed: steerRes.confirmed,
+        ...(steerRes.outcome ? { outcome: steerRes.outcome } : {}),
         ...(steerRes.receipt_id ? { receipt_id: steerRes.receipt_id } : {}),
         ...(steerRes.turn_id ? { turn_id: steerRes.turn_id } : {}),
       },
       result: {
         delivery_state: steerRes.delivery_state,
         confirmed: steerRes.confirmed,
+        ...(steerRes.outcome ? { outcome: steerRes.outcome } : {}),
       },
       ...(steerErrCode ? { error_code: steerErrCode } : {}),
     });
@@ -1179,12 +1164,28 @@ export class RelayV2WorkerDaemon {
       return;
     }
     const managed = this.sessions.get(cmd.session_id);
-    const nativeRequestId =
-      typeof cmd.payload.native_request_id === 'string' ? cmd.payload.native_request_id : '';
+    const nativeRequestId = typeof cmd.payload.native_request_id === 'string' ? cmd.payload.native_request_id : '';
     const decision = (cmd.payload.decision as RelayV2ApprovalDecision) ?? 'deny';
     const optionId = typeof cmd.payload.option_id === 'string' ? cmd.payload.option_id : undefined;
+    const canonicalActionSha256 =
+      typeof cmd.payload.canonical_action_sha256 === 'string' ? cmd.payload.canonical_action_sha256 : undefined;
+    const formValues =
+      cmd.payload.form_values && typeof cmd.payload.form_values === 'object' && !Array.isArray(cmd.payload.form_values)
+        ? (cmd.payload.form_values as Record<string, unknown>)
+        : undefined;
+    const note = typeof cmd.payload.note === 'string' ? cmd.payload.note : undefined;
 
-    const ok = managed && nativeRequestId ? managed.acp.resolveApproval(nativeRequestId, decision, optionId) : false;
+    const res =
+      managed && nativeRequestId
+        ? managed.session.resolveApprovalDetailed({
+            nativeRequestId,
+            decision,
+            canonicalActionSha256,
+            optionId,
+            formValues,
+            note,
+          })
+        : { ok: false, error: 'approval_request_not_pending' };
     await this.opts.rpc.ack({
       target_id: this.targetId,
       worker_incarnation_id: this.workerIncarnationId,
@@ -1192,8 +1193,8 @@ export class RelayV2WorkerDaemon {
       lease_epoch: cmd.expected_epoch,
       command_id: cmd.command_id,
       attempt_token: cmd.attempt_token,
-      outcome: ok ? 'applied' : 'rejected',
-      ...(ok ? {} : { error_code: 'approval_request_not_pending' }),
+      outcome: res.ok ? 'applied' : 'rejected',
+      ...(res.ok ? {} : { error_code: res.error ?? 'approval_request_not_pending' }),
     });
   }
 
@@ -1203,16 +1204,12 @@ export class RelayV2WorkerDaemon {
 
     if (mode === 'interrupt_turn') {
       const epochMatches = managed !== undefined && (cmd.expected_epoch === null || managed.leaseEpoch === cmd.expected_epoch);
-      const ok = epochMatches ? await managed.acp.interruptTurn() : false;
+      const ok = epochMatches ? await managed.session.interruptTurn() : false;
       await this.opts.rpc.ack({
-        target_id: this.targetId,
-        worker_incarnation_id: this.workerIncarnationId,
-        session_id: cmd.session_id,
-        lease_epoch: cmd.expected_epoch,
-        command_id: cmd.command_id,
-        attempt_token: cmd.attempt_token,
-        outcome: ok ? 'applied' : 'rejected',
-        ...(ok ? {} : { error_code: 'interrupt_failed' }),
+        target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,
+        session_id: cmd.session_id, lease_epoch: cmd.expected_epoch,
+        command_id: cmd.command_id, attempt_token: cmd.attempt_token,
+        outcome: ok ? 'applied' : 'rejected', ...(ok ? {} : { error_code: 'interrupt_failed' }),
       });
       return;
     }
@@ -1220,7 +1217,7 @@ export class RelayV2WorkerDaemon {
     const expectedEpoch = cmd.expected_epoch ?? cmd.session.lease_epoch;
     if (managed) {
       this.selfFence.untrackSession(cmd.session_id);
-      const stopRes = await managed.acp.stopGraceful(1_500);
+      const stopRes = await managed.session.stopGraceful(1_500);
       if (stopRes.stopped) {
         this.recordLocallyTerminated(cmd.session_id, managed.leaseEpoch);
         this.sessions.delete(cmd.session_id);
@@ -1261,44 +1258,37 @@ export class RelayV2WorkerDaemon {
 
   private async execReconcileCommand(cmd: PulledWorkerCommand): Promise<void> {
     const managed = this.sessions.get(cmd.session_id);
-    const driverInfo = this.probedDrivers.find((d) => d.harness_id === cmd.session.harness_id);
+    const driverInfo = this.probedDrivers.find((d) => d.driver_id === cmd.session.driver_id) ?? this.probedDrivers.find((d) => d.harness_id === cmd.session.harness_id);
     const locallyGone = this.locallyTerminatedSessions.get(cmd.session_id) === cmd.session.lease_epoch;
     const report = managed
-      ? managed.acp.reconcile()
+      ? managed.session.reconcile()
       : {
           outcome: (!locallyGone && cmd.session.native_session_id && (!this.opts.liveProbe || driverInfo?.supports_session_load) ? 'native_unconfirmable' : 'native_not_found') as 'native_unconfirmable' | 'native_not_found',
           native_session_id: cmd.session.native_session_id,
           pid: null, active_turn_id: null, last_stop_reason: null,
         };
 
-    if (managed && (report.outcome === 'native_running' || report.outcome === 'native_idle_applied' || report.outcome === 'native_idle_not_applied')) {
+    const ackRes = await this.opts.rpc.ack({
+      target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,
+      session_id: cmd.session_id, lease_epoch: cmd.expected_epoch,
+      command_id: cmd.command_id, attempt_token: cmd.attempt_token,
+      outcome: 'applied', reconcile_result: report, native_receipt: report,
+    });
+    if (
+      ackRes.ok &&
+      managed &&
+      (report.outcome === 'native_running' || report.outcome === 'native_idle_applied' || report.outcome === 'native_idle_not_applied')
+    ) {
       this.selfFence.trackSession(cmd.session_id, this.now());
     }
-
-    await this.opts.rpc.ack({
-      target_id: this.targetId,
-      worker_incarnation_id: this.workerIncarnationId,
-      session_id: cmd.session_id,
-      lease_epoch: cmd.expected_epoch,
-      command_id: cmd.command_id,
-      attempt_token: cmd.attempt_token,
-      outcome: 'applied',
-      reconcile_result: report,
-      native_receipt: report,
-    });
   }
 
   private async execResumeCommand(cmd: PulledWorkerCommand): Promise<void> {
     const managed = this.sessions.get(cmd.session_id);
-    if (managed && managed.acp.isAlive) {
-      const resumeText =
-        typeof cmd.payload.text === 'string'
-          ? cmd.payload.text
-          : typeof cmd.payload.prompt === 'string'
-            ? cmd.payload.prompt
-            : '';
+    if (managed && managed.session.isAlive) {
+      const resumeText = typeof cmd.payload.text === 'string' ? cmd.payload.text : typeof cmd.payload.prompt === 'string' ? cmd.payload.prompt : '';
       if (resumeText.trim().length > 0) {
-        const res = await managed.acp.steer(resumeText, 'auto');
+        const res = await managed.session.steer(resumeText, 'auto');
         if (res.delivery_state !== 'applied' || !res.confirmed) {
           const outcome = res.delivery_state === 'outcome_unknown' ? 'outcome_unknown' : 'rejected';
           await this.opts.rpc.ack({
@@ -1311,14 +1301,10 @@ export class RelayV2WorkerDaemon {
         }
       }
       await this.opts.rpc.ack({
-        target_id: this.targetId,
-        worker_incarnation_id: this.workerIncarnationId,
-        session_id: cmd.session_id,
-        lease_epoch: cmd.expected_epoch,
-        command_id: cmd.command_id,
-        attempt_token: cmd.attempt_token,
-        outcome: 'applied',
-        native_session_id: managed.acp.nativeSessionId,
+        target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,
+        session_id: cmd.session_id, lease_epoch: cmd.expected_epoch,
+        command_id: cmd.command_id, attempt_token: cmd.attempt_token,
+        outcome: 'applied', native_session_id: managed.session.nativeSessionId,
       });
       if (resumeText.trim().length > 0) await this.flushSessionEvents(managed);
       return;
@@ -1344,7 +1330,7 @@ export class RelayV2WorkerDaemon {
     }
   }
 
-  private enqueuePendingEvent(managed: ManagedSession, ev: AcpEmittedEvent): void {
+  private enqueuePendingEvent(managed: ManagedSession, ev: RelayV2DriverEmittedEvent): void {
     const droppable = ev.kind === 'message.delta' || ev.kind === 'notice' || ev.kind === 'tool.start' || ev.kind === 'tool.result' || ev.kind === 'plan.update';
     if (managed.pendingEvents.length >= 2_048 && droppable) {
       const last = managed.pendingEvents[managed.pendingEvents.length - 1];
@@ -1356,17 +1342,52 @@ export class RelayV2WorkerDaemon {
     managed.pendingEvents.push(ev);
   }
 
-  private async flushSessionEvents(managed: ManagedSession, fromRetryTimer = false): Promise<void> {
-    while (managed.flushPromise) {
-      await managed.flushPromise;
+  private async sendEventChunkWithBisect(
+    managed: ManagedSession,
+    batch: RelayV2DriverEmittedEvent[],
+    fenceCodes: ReadonlySet<string>,
+  ): Promise<{ verdict: 'ok' | 'fenced' | 'retry'; unsent: RelayV2DriverEmittedEvent[] }> {
+    let res: WorkerRpcCallResult;
+    try {
+      res = await this.opts.rpc.pushEvents({ target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId, session_id: managed.sessionId, lease_epoch: managed.leaseEpoch, events: batch });
+    } catch { // silent-read-ok: preserve failed batch order on retry
+      return { verdict: 'retry', unsent: batch };
     }
+    if (res.ok) return { verdict: 'ok', unsent: [] };
+    const code = typeof res.data?.code === 'string' ? res.data.code : '';
+    if (res.status === 401 || res.status === 403 || (res.status === 409 && fenceCodes.has(code))) {
+      this.selfFence.markFenced(managed.sessionId, `events_rejected_${res.status}_${code || 'fenced'}`);
+      managed.pendingEvents.length = 0;
+      return { verdict: 'fenced', unsent: [] };
+    }
+    if (res.status === 429 || res.status >= 500 || (res.status === 409 && code === 'session_reconciling')) {
+      return { verdict: 'retry', unsent: batch };
+    }
+    // Non-fence 4xx poison-pill batch bisection: isolate bad event(s) without reordering siblings.
+    if (batch.length > 1) {
+      const mid = Math.floor(batch.length / 2);
+      const left = await this.sendEventChunkWithBisect(managed, batch.slice(0, mid), fenceCodes);
+      if (left.verdict !== 'ok') {
+        return {
+          verdict: left.verdict,
+          unsent: left.verdict === 'retry' ? [...left.unsent, ...batch.slice(mid)] : [],
+        };
+      }
+      return await this.sendEventChunkWithBisect(managed, batch.slice(mid), fenceCodes);
+    }
+    this.opts.onLog?.(`[worker] dropped poison-pill event ${batch[0]?.event_id ?? 'unknown'} (${res.status} ${code})`);
+    return { verdict: 'ok', unsent: [] };
+  }
+
+  private async flushSessionEvents(managed: ManagedSession, fromRetryTimer = false): Promise<void> {
+    while (managed.flushPromise) await managed.flushPromise;
     if (managed.pendingEvents.length === 0) return;
     if (managed.flushRetryTimer && !fromRetryTimer) return;
     const FENCE_CODES = new Set(['incarnation_superseded', 'lease_expired', 'epoch_mismatch', 'not_lease_owner', 'status_forbidden', 'stop_requested', 'grant_revoked']);
     const run = (async () => {
       while (managed.pendingEvents.length > 0) {
         if (!this.selfFence.checkSessionSync(managed.sessionId)) { managed.pendingEvents.length = 0; break; }
-        const batch: AcpEmittedEvent[] = [];
+        const batch: RelayV2DriverEmittedEvent[] = [];
         let batchBytes = 512;
         while (managed.pendingEvents.length > 0 && batch.length < 64) {
           const evBytes = Buffer.byteLength(JSON.stringify(managed.pendingEvents[0]), 'utf8') + 2;
@@ -1374,38 +1395,20 @@ export class RelayV2WorkerDaemon {
           batch.push(managed.pendingEvents.shift()!);
           batchBytes += evBytes;
         }
-        let res: WorkerRpcCallResult;
-        try {
-          res = await this.opts.rpc.pushEvents({ target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId, session_id: managed.sessionId, lease_epoch: managed.leaseEpoch, events: batch });
-        } catch { // silent-read-ok: preserve failed batch order on retry
-          managed.pendingEvents.unshift(...batch);
+        const out = await this.sendEventChunkWithBisect(managed, batch, FENCE_CODES);
+        if (out.verdict === 'retry') {
+          if (out.unsent.length > 0) managed.pendingEvents.unshift(...out.unsent);
           this.scheduleEventFlushRetry(managed, 500);
           break;
         }
-        if (!res.ok) {
-          const code = typeof res.data?.code === 'string' ? res.data.code : '';
-          if (res.status === 401 || res.status === 403 || (res.status === 409 && FENCE_CODES.has(code))) {
-            this.selfFence.markFenced(managed.sessionId, `events_rejected_${res.status}_${code || 'fenced'}`);
-            managed.pendingEvents.length = 0;
-            break;
-          }
-          if (res.status === 429 || res.status >= 500 || (res.status === 409 && code === 'session_reconciling')) {
-            managed.pendingEvents.unshift(...batch);
-            this.scheduleEventFlushRetry(managed, 500);
-            break;
-          }
-        }
+        if (out.verdict !== 'ok') break;
       }
     })();
     managed.flushPromise = run;
     try { await run; } finally { if (managed.flushPromise === run) managed.flushPromise = null; }
   }
 
-  private async forwardApprovalRequest(
-    sessionId: string,
-    leaseEpoch: number,
-    req: AcpApprovalRequestEvent,
-  ): Promise<void> {
+  private async forwardApprovalRequest(sessionId: string, leaseEpoch: number, req: RelayV2DriverApprovalEvent): Promise<void> {
     for (let attempt = 0; attempt < 3; attempt++) {
       if (this.stopping.signal.aborted || !this.selfFence.checkSessionSync(sessionId)) return;
       try {
@@ -1419,28 +1422,29 @@ export class RelayV2WorkerDaemon {
           action: req.action,
           display_title: req.display_title,
           display_summary: req.display_summary,
+          ...(req.expires_at ? { expires_at: req.expires_at } : {}),
+          ...(req.form_schema ? { form_schema: req.form_schema } : {}),
+          ...(req.url_target ? { url_target: req.url_target } : {}),
           turn_id: req.turn_id,
           item_id: req.item_id,
         });
         if (res.ok) return;
         if (res.status !== 429 && res.status < 500) break;
-      } catch { // silent-read-ok: retry transient approval submission error
+      } catch (err) {
+        this.opts.onLog?.(`approval_submit_retry_error session=${sessionId} req=${req.native_request_id} attempt=${attempt + 1}: ${err instanceof Error ? err.message : String(err)}`);
       }
       if (attempt < 2) await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
     }
-    // Fail closed: cancel local pending permission if Core could not record it so harness does not wedge.
     const managed = this.sessions.get(sessionId);
-    if (managed?.acp.isAlive) {
-      try { managed.acp.resolveApproval(req.native_request_id, 'cancel'); } catch { // silent-read-ok: best-effort cancel
+    if (managed?.session.isAlive) {
+      const cancelled = managed.session.resolveApprovalDetailed({ nativeRequestId: req.native_request_id, decision: 'cancel' });
+      if (!cancelled.ok) {
+        this.opts.onLog?.(`approval_cancel_failed session=${sessionId} req=${req.native_request_id}: ${cancelled.error}`);
       }
     }
   }
 }
 
-/**
- * Convenience constructor for a local UDS worker daemon reading its bearer
- * secret from the Core's mode-0600 worker-v2.secret file.
- */
 export function createLocalUdsWorkerDaemon(opts: {
   env?: Record<string, string | undefined>;
   socketPath?: string;
@@ -1449,6 +1453,12 @@ export function createLocalUdsWorkerDaemon(opts: {
   targetId?: string;
   label?: string;
   experimentalAcpV2?: boolean;
+  allowedDrivers?: readonly string[];
+  enableClaudeCli?: boolean;
+  enableCodexAppServer?: boolean;
+  codexPinnedSchemaHashes?: readonly string[];
+  claudeBare?: boolean;
+  approvalTimeoutMs?: number;
   heartbeatIntervalMs?: number;
   selfFenceMs?: number;
   pullWaitMs?: number;
@@ -1456,20 +1466,11 @@ export function createLocalUdsWorkerDaemon(opts: {
   now?: () => number;
   onLog?: (msg: string) => void;
 }): RelayV2WorkerDaemon {
-  const resolvedSock = resolveWorkerUdsPath({
-    env: opts.env,
-    socketPath: opts.socketPath,
-    ensureDir: false,
-  });
+  const resolvedSock = resolveWorkerUdsPath({ env: opts.env, socketPath: opts.socketPath, ensureDir: false });
   const secretPath = opts.secretPath ?? resolveDefaultRelayV2SecretPath(opts.env);
   const bearerToken = readPrivateWorkerSecretFile(secretPath);
   const cfg = loadWorkerConfig({ configPath: opts.configPath, env: opts.env });
-
-  const rpc = new RelayV2WorkerRpcClient({
-    mode: 'uds',
-    socketPath: resolvedSock.socketPath,
-    bearerToken,
-  });
+  const rpc = new RelayV2WorkerRpcClient({ mode: 'uds', socketPath: resolvedSock.socketPath, bearerToken });
 
   return new RelayV2WorkerDaemon({
     targetId: opts.targetId ?? cfg.target_id ?? RELAY_V2_LOCAL_UDS_TARGET_ID,
@@ -1479,6 +1480,12 @@ export function createLocalUdsWorkerDaemon(opts: {
     trustTier: cfg.trust_tier ?? 'owner_only',
     canEnforceApprovals: cfg.can_enforce_approvals ?? false,
     experimentalAcpV2: opts.experimentalAcpV2 ?? cfg.experimental_acp_v2 ?? false,
+    allowedDrivers: opts.allowedDrivers ?? cfg.enabled_drivers,
+    enableClaudeCli: opts.enableClaudeCli,
+    enableCodexAppServer: opts.enableCodexAppServer ?? cfg.enable_codex_app_server ?? false,
+    codexPinnedSchemaHashes: opts.codexPinnedSchemaHashes ?? cfg.codex_app_server_schema_hashes,
+    claudeBare: opts.claudeBare ?? cfg.claude_bare ?? false,
+    approvalTimeoutMs: opts.approvalTimeoutMs,
     rpc,
     configPath: opts.configPath,
     env: opts.env,

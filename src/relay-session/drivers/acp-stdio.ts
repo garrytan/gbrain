@@ -16,9 +16,7 @@
  * Strictly engine-free; zero imports from src/relay/** or external npm deps.
  */
 import { randomUUID } from 'node:crypto';
-import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { spawn, type ChildProcess } from '../../core/spawn.ts';
 import {
@@ -33,6 +31,18 @@ import {
   type RelayV2ApprovalDecision,
   type RelayV2EventKind,
 } from '../types.ts';
+import {
+  RELAY_V2_MAX_DRIVER_STDOUT_BUF_BYTES,
+  RELAY_V2_MAX_TURN_TEXT_ACCUM_BYTES,
+  appendCappedUtf8Text,
+  bindStdioCloseDrain,
+  clampEventPayload,
+  killProcessTreeSync,
+  locateExecutableBinary,
+  type RelayV2ApprovalResolveInput,
+  type RelayV2ApprovalResolveOutcome,
+  type RelayV2ManagedSession,
+} from './stream-helpers.ts';
 
 export type RelayV2AcpHarnessId = (typeof RELAY_V2_ACP_HARNESSES)[number];
 
@@ -219,17 +229,6 @@ export function buildCleanHarnessEnv(opts: BuildCleanHarnessEnvOptions): Record<
   return out;
 }
 
-function isExecutableFile(candidate: string): boolean {
-  try {
-    const st = statSync(candidate);
-    if (!st.isFile()) return false;
-    accessSync(candidate, process.platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK);
-    return true;
-  } catch { // silent-read-ok: probe checks candidate paths until one is executable
-    return false;
-  }
-}
-
 export function resolveAcpHarnessBinary(
   harnessId: RelayV2AcpHarnessId,
   opts: {
@@ -245,68 +244,14 @@ export function resolveAcpHarnessBinary(
   source: 'override' | 'env' | 'path' | 'missing';
 } {
   const spec = ACP_HARNESS_SPECS[harnessId];
-  const env = opts.env ?? process.env;
-  const args = opts.overrideArgs ? [...opts.overrideArgs] : [...spec.default_args];
-
-  const tryLocate = (rawCmd: string): string | null => {
-    const trimmed = rawCmd.trim();
-    if (!trimmed) return null;
-    if (isAbsolute(trimmed) || trimmed.includes('/') || trimmed.includes('\\')) {
-      const abs = resolve(trimmed);
-      return isExecutableFile(abs) ? abs : null;
-    }
-    const pathVar = env.PATH ?? '';
-    for (const dir of pathVar.split(delimiter)) {
-      if (!dir) continue;
-      const full = resolve(dir, trimmed);
-      if (isExecutableFile(full)) return full;
-    }
-    return null;
-  };
-
-  if (opts.overrideBin && opts.overrideBin.trim().length > 0) {
-    const found = tryLocate(opts.overrideBin);
-    return {
-      command: found ?? opts.overrideBin.trim(),
-      args,
-      resolvedPath: found,
-      available: found !== null,
-      source: found ? 'override' : 'missing',
-    };
-  }
-
-  const envBin = env[spec.env_bin_var];
-  if (typeof envBin === 'string' && envBin.trim().length > 0) {
-    // Allow "bun /path/to/fake-acp.ts" or single executable path via explicit whitespace split only when first token is executable.
-    const trimmed = envBin.trim();
-    const direct = tryLocate(trimmed);
-    if (direct) {
-      return { command: direct, args, resolvedPath: direct, available: true, source: 'env' };
-    }
-    const parts = trimmed.split(/\s+/);
-    if (parts.length > 1) {
-      const head = tryLocate(parts[0]!);
-      if (head) {
-        return {
-          command: head,
-          args: [...parts.slice(1), ...args],
-          resolvedPath: head,
-          available: true,
-          source: 'env',
-        };
-      }
-    }
-    return { command: trimmed, args, resolvedPath: null, available: false, source: 'missing' };
-  }
-
-  const fromPath = tryLocate(spec.default_bin);
-  return {
-    command: fromPath ?? spec.default_bin,
-    args,
-    resolvedPath: fromPath,
-    available: fromPath !== null,
-    source: fromPath ? 'path' : 'missing',
-  };
+  return locateExecutableBinary({
+    defaultBin: spec.default_bin,
+    defaultArgs: spec.default_args,
+    envBinVar: spec.env_bin_var,
+    env: opts.env,
+    overrideBin: opts.overrideBin,
+    overrideArgs: opts.overrideArgs,
+  });
 }
 
 export interface AcpDriverDescriptor {
@@ -412,12 +357,10 @@ class AcpRpcTimeoutError extends Error {
 }
 
 const PINNED_ACP_V2_VERSIONS = new Set<string | number>(['2', '2.0', '2.0.0', 2]);
-const MAX_ACP_STDOUT_BUF_BYTES = 4 * 1024 * 1024;
-// UTF-8 byte ceiling (384 KiB) so even worst-case JSON escaping stays well under Core's 1 MiB /events limit.
-const MAX_TURN_TEXT_ACCUM_BYTES = 384 * 1024;
-const MAX_SINGLE_EVENT_JSON_BYTES = 640 * 1024;
+const MAX_ACP_STDOUT_BUF_BYTES = RELAY_V2_MAX_DRIVER_STDOUT_BUF_BYTES;
+const MAX_TURN_TEXT_ACCUM_BYTES = RELAY_V2_MAX_TURN_TEXT_ACCUM_BYTES;
 
-export class AcpStdioSession {
+export class AcpStdioSession implements RelayV2ManagedSession {
   readonly sessionId: string;
   readonly harnessId: RelayV2AcpHarnessId;
   readonly driverId: string;
@@ -495,45 +438,61 @@ export class AcpStdioSession {
         this.opts.onExit?.({ code: null, signal: null, fenced: this.fencedKilled });
         resolve({ code: null, signal: null });
       });
-      this.child.once('exit', (code, signal) => {
-        this.exited = true;
-        this.closed = true;
-        this.exitCode = code;
-        this.exitSignal = signal;
-        for (const [id, p] of this.pendingRpc) {
-          clearTimeout(p.timer);
-          p.reject(new Error(`ACP process exited (${code ?? signal ?? 'unknown'}) while awaiting ${p.method}`));
-          this.pendingRpc.delete(id);
-        }
-        this.pendingPermissions.clear();
-        const tailOut = this.stdoutSanitizer.finish();
-        if (tailOut.redacted && !this.fencedKilled) {
-          this.emitSafe('message.delta', { redacted: true, stream: 'stdout' }, this.activeTurnId, this.activeMessageItemId, true);
-        } else if (tailOut.emit && !this.fencedKilled) {
-          this.emitSafe('message.delta', { text: tailOut.emit, stream: 'stdout' });
-        }
-        const tailThought = this.thoughtSanitizer.finish();
-        if (tailThought.redacted && !this.fencedKilled) {
-          this.emitSafe('notice', { redacted: true, update_type: 'agent_thought_chunk' }, this.activeTurnId, null, true);
-        } else if (tailThought.emit && !this.fencedKilled) {
-          this.emitSafe('notice', { text: tailThought.emit, update_type: 'agent_thought_chunk' });
-        }
-        const tailErr = this.stderrSanitizer.finish();
-        if (tailErr.redacted && !this.fencedKilled) {
-          this.emitSafe('notice', { redacted: true, stream: 'stderr' }, this.activeTurnId, null, true);
-        } else if (tailErr.emit && !this.fencedKilled) {
-          this.emitSafe('notice', { text: tailErr.emit, stream: 'stderr' });
-        }
-        if (!this.fencedKilled) {
-          this.emitSafe('session.state', {
-            status: code === 0 ? 'completed' : 'failed',
-            exit_code: code,
-            signal,
-          });
-        }
-        this.opts.onExit?.({ code, signal, fenced: this.fencedKilled });
-        resolve({ code, signal });
-      });
+      bindStdioCloseDrain(
+        this.child,
+        (code, signal) => {
+          this.exited = true;
+          this.closed = true;
+          this.exitCode = code;
+          this.exitSignal = signal;
+          for (const [id, p] of this.pendingRpc) {
+            clearTimeout(p.timer);
+            p.reject(new Error(`ACP process exited (${code ?? signal ?? 'unknown'}) while awaiting ${p.method}`));
+            this.pendingRpc.delete(id);
+          }
+          this.pendingPermissions.clear();
+        },
+        (code, signal) => {
+          const remOut = this.stdoutDecoder.end();
+          if (remOut) this.stdoutBuf += remOut;
+          if (this.stdoutBuf.trim().length > 0 && !this.fencedKilled) this.handleStdoutLine(this.stdoutBuf.trim());
+          this.stdoutBuf = '';
+          const remErr = this.stderrDecoder.end();
+          if (remErr && !this.fencedKilled) {
+            const p = this.stderrSanitizer.push(remErr);
+            if (p.redacted) this.emitSafe('notice', { redacted: true, stream: 'stderr' }, this.activeTurnId, null, true);
+            else if (p.emit) this.emitSafe('notice', { text: p.emit, stream: 'stderr' });
+          }
+          const tailOut = this.stdoutSanitizer.finish();
+          if (tailOut.redacted && !this.fencedKilled) {
+            this.emitSafe('message.delta', { redacted: true, stream: 'stdout' }, this.activeTurnId, this.activeMessageItemId, true);
+          } else if (tailOut.emit && !this.fencedKilled) {
+            this.emitSafe('message.delta', { text: tailOut.emit, stream: 'stdout' });
+          }
+          const tailThought = this.thoughtSanitizer.finish();
+          if (tailThought.redacted && !this.fencedKilled) {
+            this.emitSafe('notice', { redacted: true, update_type: 'agent_thought_chunk' }, this.activeTurnId, null, true);
+          } else if (tailThought.emit && !this.fencedKilled) {
+            this.emitSafe('notice', { text: tailThought.emit, update_type: 'agent_thought_chunk' });
+          }
+          const tailErr = this.stderrSanitizer.finish();
+          if (tailErr.redacted && !this.fencedKilled) {
+            this.emitSafe('notice', { redacted: true, stream: 'stderr' }, this.activeTurnId, null, true);
+          } else if (tailErr.emit && !this.fencedKilled) {
+            this.emitSafe('notice', { text: tailErr.emit, stream: 'stderr' });
+          }
+          if (!this.fencedKilled) {
+            this.emitSafe('session.state', {
+              status: code === 0 ? 'completed' : 'failed',
+              exit_code: code,
+              signal,
+            });
+          }
+          this.opts.onExit?.({ code, signal, fenced: this.fencedKilled });
+          resolve({ code, signal });
+        },
+        250,
+      );
     });
 
     this.attachStreams();
@@ -556,22 +515,8 @@ export class AcpStdioSession {
     const alreadyExited = this.closed;
     this.fencedKilled = true;
     this.closed = true;
-    const pid = this.child.pid;
-    if (!alreadyExited && pid && pid > 0) {
-      if (process.platform !== 'win32') {
-        try {
-          process.kill(-pid, 'SIGKILL');
-        } catch { // silent-read-ok: process group may already have exited
-        }
-      }
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch { // silent-read-ok: process may already have exited
-      }
-    }
-    try {
-      this.child.kill('SIGKILL');
-    } catch { // silent-read-ok: child handle already terminated
+    if (!alreadyExited) {
+      killProcessTreeSync(this.child, 'SIGKILL');
     }
     for (const [id, p] of this.pendingRpc) {
       clearTimeout(p.timer);
@@ -715,9 +660,13 @@ export class AcpStdioSession {
     }
     const turnId = opts.turnId ?? 'turn_' + randomUUID().replace(/-/g, '').slice(0, 12);
     const msgItemId = 'msg_' + turnId;
+    this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
+    this.thoughtSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
     this.activeTurnId = turnId;
     this.activeMessageItemId = msgItemId;
     this.currentTurnText = '';
+    this.currentTurnTextBytes = 0;
+    this.turnRedacted = false;
     this.emitSafe('session.state', { status: 'running', turn_id: turnId }, turnId);
 
     const rpcId = this.nextRpcId++;
@@ -810,9 +759,10 @@ export class AcpStdioSession {
    */
   async steer(
     message: string,
-    mode: 'auto' | 'immediate' | 'queue' | 'interrupt_and_steer' = 'auto',
-    opts: { waitForTurnCompletion?: boolean; turnId?: string; timeoutMs?: number } = {},
+    rawMode: 'auto' | 'immediate' | 'steer_now' | 'queue' | 'interrupt_and_steer' = 'auto',
+    opts: { waitForTurnCompletion?: boolean; turnId?: string; expectedTurnId?: string; timeoutMs?: number } = {},
   ): Promise<AcpSteerResult> {
+    const mode = rawMode === 'steer_now' ? 'immediate' : rawMode;
     if (!this.nativeSessionId || !this.isAlive) {
       return { delivery_state: 'rejected', confirmed: false, error: 'session_not_running' };
     }
@@ -931,6 +881,14 @@ export class AcpStdioSession {
       await new Promise((r) => setTimeout(r, 20));
     }
     return this.isAlive && this.activePromptRpcId === null && !this.turnUncertain;
+  }
+
+  resolveApprovalDetailed(input: RelayV2ApprovalResolveInput): RelayV2ApprovalResolveOutcome {
+    if (input.decision === 'allow_session') {
+      return { ok: false, error: 'once_only_approvals_required' };
+    }
+    const ok = this.resolveApproval(input.nativeRequestId, input.decision, input.optionId);
+    return ok ? { ok: true } : { ok: false, error: 'approval_request_not_pending' };
   }
 
   resolveApproval(
@@ -1279,17 +1237,10 @@ export class AcpStdioSession {
   }
 
   private appendTurnText(delta: string): void {
-    if (this.currentTurnTextBytes >= MAX_TURN_TEXT_ACCUM_BYTES) return;
-    const room = MAX_TURN_TEXT_ACCUM_BYTES - this.currentTurnTextBytes;
-    const buf = Buffer.from(delta, 'utf8');
-    if (buf.length <= room) {
-      this.currentTurnText += delta;
-      this.currentTurnTextBytes += buf.length;
-    } else {
-      const sliced = buf.subarray(0, room).toString('utf8');
-      this.currentTurnText += sliced;
-      this.currentTurnTextBytes = MAX_TURN_TEXT_ACCUM_BYTES;
-    }
+    const accum = { text: this.currentTurnText, bytes: this.currentTurnTextBytes };
+    appendCappedUtf8Text(accum, delta, MAX_TURN_TEXT_ACCUM_BYTES);
+    this.currentTurnText = accum.text;
+    this.currentTurnTextBytes = accum.bytes;
   }
 
   private emitSanitizedObject(kind: RelayV2EventKind, payload: Record<string, unknown>, turnId: string | null): void {
@@ -1316,15 +1267,7 @@ export class AcpStdioSession {
       this.killImmediateSync('wall_clock_self_fence');
       return;
     }
-    let safePayload = payload;
-    if (!redacted && Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_SINGLE_EVENT_JSON_BYTES) {
-      if (typeof payload.text === 'string') {
-        const clipped = Buffer.from(payload.text, 'utf8').subarray(0, 256 * 1024).toString('utf8');
-        safePayload = { ...payload, text: clipped, truncated: true };
-      } else {
-        safePayload = { truncated: true, original_kind: kind };
-      }
-    }
+    const safePayload = clampEventPayload(kind, payload, redacted);
     this.opts.onEvent({
       event_id: 'ev_' + randomUUID().replace(/-/g, ''),
       ts: new Date().toISOString(),
