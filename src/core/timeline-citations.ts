@@ -61,6 +61,20 @@ export function oracleText(line: string): string {
 }
 
 /**
+ * The cut and separator oracles' answers for one carry head, on its collapsed text — the one path the scan and
+ * the timing pin share, so the pin times exactly what production runs: both answers in a pass each, on any head,
+ * indented before or after the dash. Uncollapsed, a refusing head splits the runs superlinearly (19.3 s on
+ * `-` + 4090 spaces + `x`, 9.6 s on the CN shape), past the synchronous prepare budget.
+ */
+export function cutOracle(line: string): { cutOpen: boolean; atSeparator: boolean } {
+  const oracleLine = oracleText(line);
+  return {
+    cutOpen: TIMELINE_LINE_CUT_RE.test(oracleLine) || TIMELINE_LINE_CUT_RE_CN.test(oracleLine),
+    atSeparator: TIMELINE_LINE_SEP_RE.test(oracleLine) || TIMELINE_LINE_SEP_RE_CN.test(oracleLine),
+  };
+}
+
+/**
  * #6226: paired Markdown emphasis (`**x**`, `__x__`, `*x*`, `_x_`) unwraps to
  * its text. A marker needs a non-space next to it on the inside and no letter
  * or digit on the outside, so `snake_case`, `a*b*c` and `2 * 3` stay as they

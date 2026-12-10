@@ -33,7 +33,7 @@ import { stageBatchBytes } from '../page-body/limits.ts';
 import { readEntryState } from '../page-body/entry-state.ts';
 import { hiddenBefore, openSegmentedBody, projectedLayout, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
 import { storedOwnerSpeaksForItself, storedWriterReadsHeld, writerReadPolicyForReads } from './page-visibility.ts';
-import { oracleText, TIMELINE_LINE_CUT_RE, TIMELINE_LINE_CUT_RE_CN, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, TIMELINE_LINE_SEP_RE, TIMELINE_LINE_SEP_RE_CN } from '../timeline-citations.ts';
+import { cutOracle, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
 import { extractBodyLinks, findTimelineSourceDelimiter, unwrapWikilink, type SlugResolver } from '../link-extraction.ts';
 import { normalizeSlug } from '../utils.ts';
 import { admitsTrust, isTrustTier, type TrustTier } from '../trust/tier.ts';
@@ -1610,14 +1610,10 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
     // A dated bullet whose header the head cut inside — the TIMELINE_LINE_CUT_RE shape: the dash optional and the
     // date possibly cut mid-way, exactly as the matching TIMELINE_LINE_RE admits the finished line, and the bullet
     // at a line start as that regex anchors it — still opens a cut line. Without this the remainder would start
-    // mid-header, no line would match the bullet, and its source would be dropped unscanned.
-    // MUST 3 (carbon r3/r4): the cut oracle answers on the head's collapsed text (`oracleText`): every whitespace
-    // token of every oracle regex is a `\s*`-style run, so the collapsed line answers exactly the heads the full
-    // line does — but a long indent, before the dash or after it, makes an uncollapsed refusing head backtrack
-    // over every split of the run (superlinear in the indent; a 4K-char head took seconds); collapsed, every
-    // head answers in one pass.
-    const oracleLine = oracleText(line);
-    const cutOpen = TIMELINE_LINE_CUT_RE.test(oracleLine) || TIMELINE_LINE_CUT_RE_CN.test(oracleLine);
+    // mid-header, no line would match the bullet, and its source would be dropped unscanned. MUST 3 (carbon
+    // r3/r4): both answers come from `cutOracle` — the head's collapsed text, one pass on any indent, before or
+    // after the dash, where an uncollapsed refusing head split the runs superlinearly.
+    const { cutOpen, atSeparator } = cutOracle(line);
     if (cutOpen) {
       // MUST 3 (carbon r2): the head cut inside a bullet header — every prefix of the TIMELINE_LINE_RE shape,
       // including before the year's first digit and inside a date hyphen, opens the cut. The source begins at the
@@ -1625,7 +1621,6 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
       // hyphen before the closing bold is a date hyphen, never a separator — else past the remainder's next pipe.
       const tooLong = () => editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
         'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
-      const atSeparator = TIMELINE_LINE_SEP_RE.test(oracleLine) || TIMELINE_LINE_SEP_RE_CN.test(oracleLine);
       const pipe = atSeparator ? -1 : remainder.indexOf('|');
       if (!atSeparator && pipe < 0) throw tooLong();
       const from = atSeparator ? 0 : pipe + 1;

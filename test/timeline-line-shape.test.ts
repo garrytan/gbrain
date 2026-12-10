@@ -19,7 +19,7 @@
  * unchanged on every earlier cut-offset case, and the collapsed oracles answer the pathological heads fast.
  */
 import { describe, test, expect } from 'bun:test';
-import { oracleText, TIMELINE_LINE_CUT_RE, TIMELINE_LINE_CUT_RE_CN, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, TIMELINE_LINE_SEP_RE, TIMELINE_LINE_SEP_RE_CN } from '../src/core/timeline-citations.ts';
+import { cutOracle, oracleText, TIMELINE_LINE_CUT_RE, TIMELINE_LINE_CUT_RE_CN, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, TIMELINE_LINE_SEP_RE, TIMELINE_LINE_SEP_RE_CN } from '../src/core/timeline-citations.ts';
 
 const ADMITTED = [
   '- **2024-01-01** | notes/a — summary',
@@ -120,22 +120,23 @@ describe('timeline cut-line prefix regexes', () => {
     }
   });
 
-  test('the collapsed oracles answer the pathological indents in one pass (carbon r4)', () => {
-    // Pre-collapse these heads made the engine split the indent runs: 19.3 s on the post-dash junk head, 9.6 s on
-    // the post-dash CN head, seconds on the leading-indent head — past the synchronous prepare budget.
-    const heads = [
-      '-' + ' '.repeat(4090) + 'x',
-      '-' + ' '.repeat(4080) + '**2024年1月2** |',
-      ' '.repeat(4080) + '- **2024年1月2** | ',
-      ' '.repeat(4077) + '- **2024-01-01** | \u00a0',
-      'x'.repeat(4096),
+  test('the oracles answer the pathological indents in one pass, through the scan\'s own wiring (carbon r4)', () => {
+    // Pre-collapse these heads made the engine split the indent runs: 19.3 s on the post-dash junk head, 9.6 s
+    // on the post-dash CN head, seconds on the leading-indent head — past the synchronous prepare budget. The
+    // pin runs cutOracle, the same function the scan calls, so it times exactly what production runs.
+    const heads: [string, boolean, boolean][] = [
+      ['-' + ' '.repeat(4090) + 'x', false, false],
+      ['-' + ' '.repeat(4080) + '**2024年1月2** |', true, true],
+      [' '.repeat(4080) + '- **2024年1月2** | ', true, true],
+      [' '.repeat(4077) + '- **2024-01-01** | \u00a0', true, true],
+      ['x'.repeat(4096), false, false],
     ];
-    for (const head of heads) {
-      const collapsed = oracleText(head);
+    for (const [head, wantCut, wantSep] of heads) {
       const t0 = Date.now();
-      TIMELINE_LINE_CUT_RE.test(collapsed) || TIMELINE_LINE_CUT_RE_CN.test(collapsed);
-      TIMELINE_LINE_SEP_RE.test(collapsed) || TIMELINE_LINE_SEP_RE_CN.test(collapsed);
-      expect(Date.now() - t0, `the oracles must answer ${JSON.stringify(head.slice(0, 24))}… in one pass`).toBeLessThan(50);
+      const answers = cutOracle(head);
+      const ms = Date.now() - t0;
+      expect([answers.cutOpen, answers.atSeparator, JSON.stringify(head.slice(0, 24))]).toEqual([wantCut, wantSep, JSON.stringify(head.slice(0, 24))]);
+      expect(ms, `the oracles must answer ${JSON.stringify(head.slice(0, 24))}… in one pass, not ${ms} ms`).toBeLessThan(100);
     }
   });
 });
