@@ -98,7 +98,7 @@ export const TARGETS: Record<string, HostSpecTarget> = {
       '(CODEX_HOME || ~/.codex)/config.toml — codex resolves CODEX_HOME as ' +
       'the config dir itself. Streamable-HTTP servers are configured with ' +
       '`url` plus an inline `http_headers = { Authorization = "Bearer <t>" }` ' +
-      'table or `bearer_token_env_var` — inline `bearer_token` was accepted ' +
+      'table, `http_headers_helper` (local command printing JSON headers; opt-in via gbrain connect helper mode), or `bearer_token_env_var` — inline `bearer_token` was accepted ' +
       'by 0.147.x but is REJECTED AT CONFIG LOAD by >=0.149 (#4574, bricking ' +
       'every codex session on the machine); the http_headers shape loads on ' +
       'both. The config parser uses deny-unknown-fields, so writers must emit ' +

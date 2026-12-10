@@ -1,0 +1,6 @@
+**Hosted Codex and Claude Code connections can now keep bearer tokens out of harness config files by opting into `--headers-helper`, writing Codex `http_headers_helper` and Claude Code `headersHelper` backed by GBrain's mode-0600 store and automatic OAuth token refresh.**
+
+### Added
+- Added opt-in `--headers-helper` on `gbrain connect <url> --harness codex|claude-code --credentials-file <file> --install`, storing the credential handoff under `~/.gbrain/headers-helper/<harness>-<name>/` (mode `0600`) with an isolated `renderAgentLauncher` launcher (mode `0700`) and emitting `http_headers_helper` in Codex `config.toml` or `headersHelper` in `~/.claude.json` with no inline bearer token.
+- Added engine-free `gbrain connect headers-helper` to read the mode-`0600` credential store, reuse or refresh expiring OAuth `client_credentials` tokens via `remote-token-cache.ts`, print only `{"Authorization":"Bearer <token>"}` on stdout, and keep secrets out of stderr and config files.
+- Extended `writeCodexHttpServerBlock` and `renderCodexHttpServerBlock` to validate and preserve Codex per-tool approvals across both inline `http_headers` and helper `http_headers_helper` modes, plus clean removal and inline-to-helper transitions.

@@ -2,7 +2,8 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { readCredentials, credentialReceipt, PlainBearerKeyFile, type HarnessCredentials } from '../core/harness/credentials.ts';
 import { shellQuote } from '../core/mcp-registration.ts';
 import { harnessAdapter } from '../core/harness/registry.ts';
-import { installHarnessConnection, redactCredentialSecrets, type inlineTokenReceipt, type ThinClientReplaceReceipt, type ThinClientVerification } from '../core/harness/install.ts';
+import { installHarnessConnection, redactCredentialSecrets, type headersHelperReceipt, type inlineTokenReceipt, type ThinClientReplaceReceipt, type ThinClientVerification } from '../core/harness/install.ts';
+import type { HeadersHelperVerification } from '../core/harness/headers-helper.ts';
 import { resolveCallerPath } from '../core/caller-path.ts';
 import { normalizeMcpUrl } from '../core/mcp-registration.ts';
 import { validateHarnessArguments } from '../core/harness/arguments.ts';
@@ -12,7 +13,7 @@ import { renderedExposure, sharedTokenNotice, writeExposureNotice } from '../cor
 
 export async function runHarnessConnect(args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('gbrain connect <endpoint> --harness <id> --credentials-file <private-file> [--install [--replace] [--no-verify] [--timeout-ms <ms>] [--fresh-token] [--no-instructions] [--skill-loading off|spring [--gbrain-bin <path>]] | --remove] [--root <persistent-root>] [--name <name>] [--json]\ngbrain connect --harness <id> --status [--root <persistent-root>] [--name <name>] [--json]');
+    console.log('gbrain connect <endpoint> --harness <id> --credentials-file <private-file> [--install [--headers-helper] [--replace] [--no-verify] [--timeout-ms <ms>] [--fresh-token] [--no-instructions] [--skill-loading off|spring [--gbrain-bin <path>]] | --remove] [--root <persistent-root>] [--name <name>] [--json]\ngbrain connect --harness <id> --status [--root <persistent-root>] [--name <name>] [--json]\ngbrain connect headers-helper [--harness <codex|claude-code> [--name <name>] | --credentials-file <private-file>] [--refresh] [--timeout-ms <ms>]');
     return;
   }
   const value = (flag: string) => { const i = args.indexOf(flag); return i < 0 ? undefined : args[i + 1]; };
@@ -28,10 +29,11 @@ export async function runHarnessConnect(args: string[]): Promise<void> {
     }
     validateHarnessArguments(args[0]?.startsWith('--') ? args : args.slice(1), {
       values: ['--harness', '--credentials-file', '--root', '--name', '--skill-loading', '--gbrain-bin', '--timeout-ms'],
-      flags: ['--install', '--replace', '--no-verify', '--remove', '--status', '--json', '--fresh-token', '--no-instructions'],
+      flags: ['--install', '--headers-helper', '--replace', '--no-verify', '--remove', '--status', '--json', '--fresh-token', '--no-instructions'],
       aliases: { '--agent': '--harness' },
-      exclusive: [['--install', '--remove', '--status'], ['--replace', '--remove'], ['--replace', '--status'], ['--no-verify', '--remove'], ['--no-verify', '--status']],
+      exclusive: [['--install', '--remove', '--status'], ['--headers-helper', '--remove'], ['--headers-helper', '--status'], ['--replace', '--remove'], ['--replace', '--status'], ['--no-verify', '--remove'], ['--no-verify', '--status']],
     });
+    if (args.includes('--headers-helper') && !args.includes('--install')) throw new Error('--headers-helper requires --install');
     if (args.includes('--replace') && !args.includes('--install')) throw new Error('--replace requires --install');
     if (args.includes('--no-verify') && !args.includes('--install')) throw new Error('--no-verify requires --install');
     const rawTimeout = value('--timeout-ms');
@@ -68,9 +70,11 @@ export async function runHarnessConnect(args: string[]): Promise<void> {
         remove: args.includes('--remove'),
         replace: args.includes('--replace'),
         verify: isInstall ? !args.includes('--no-verify') : undefined,
+        verifyEnv: process.env,
         ...(verifyTimeoutMs !== undefined ? { verifyTimeoutMs } : {}),
         credentialsFile: path,
         freshToken: args.includes('--fresh-token'),
+        ...(args.includes('--headers-helper') ? { headersHelper: true } : {}),
         ...(args.includes('--no-instructions') ? { instructions: false } : {}),
         ...(skillLoading ? { skillLoading } : {}),
         ...(value('--gbrain-bin') ? { gbrainBin: value('--gbrain-bin') } : {}),
@@ -79,17 +83,21 @@ export async function runHarnessConnect(args: string[]): Promise<void> {
     const exposure = args.includes('--remove') ? null : sharedTokenNotice({ kind: 'oauth_client', id: c.client_id }, { harness: harness.id });
     writeExposureNotice(exposure);
     console.log(JSON.stringify(exposure ? { ...result, warnings: renderedExposure(exposure) } : result, null, args.includes('--json') ? undefined : 2));
-    const token = result as Partial<ReturnType<typeof inlineTokenReceipt>>;
+    const token = result as Partial<ReturnType<typeof inlineTokenReceipt>> & Partial<ReturnType<typeof headersHelperReceipt>>;
     if (!args.includes('--json') && token.token_storage === 'inline' && token.if_exposed) {
       console.error(`The bearer token is stored inline in ${token.config_path}; this output never prints it. Renew it with: ${token.renew_command}`);
       console.error(`If it was exposed: ${token.if_exposed.steps.join(' Then: ')} See ${token.if_exposed.docs_url}.`);
+      if (token.token_warning) console.error(`WARNING: ${token.token_warning}`);
+    } else if (!args.includes('--json') && token.token_storage === 'headers_helper' && token.if_exposed) {
+      console.error(`Configured ${token.helper_field} in ${token.config_path}; no bearer token was written to the harness config. Private credentials live in ${token.helper_credentials_path} (mode 0600).`);
+      console.error(`If credentials were exposed: ${token.if_exposed.steps.join(' Then: ')} See ${token.if_exposed.docs_url}.`);
       if (token.token_warning) console.error(`WARNING: ${token.token_warning}`);
     }
     const replaced = (result as { replaced?: ThinClientReplaceReceipt }).replaced;
     if (!args.includes('--json') && replaced) {
       console.error(`Replaced prior connection (${replaced.prior_client_id}). Revoke it on the brain host when no longer needed: ${replaced.revoke_prior_client}`);
     }
-    const verification = (result as { verification?: ThinClientVerification }).verification;
+    const verification = (result as { verification?: ThinClientVerification | HeadersHelperVerification }).verification;
     const verificationFailed = verification?.status === 'failed';
     const skills = (result as { skills?: SkillsBlockOutcome }).skills;
     const turnHookError = (result as { turn_hook?: { error?: { message: string; fix: { argv?: string[] } } } }).turn_hook?.error;
