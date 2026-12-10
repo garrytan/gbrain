@@ -113,6 +113,12 @@ export const COMMAND_VALUES: Readonly<Record<string, readonly string[]>> = {
     '--allowed-tailnet-tag', '--bind-target', '--bind-session', '--isolation', '--trust-tier',
     '--scopes', '--allowed-targets', '--allowed-harnesses', '--max-concurrent-sessions',
     '--max-lanes', '--taint', '--out-token-file', '--out-key-file', '--grant-id',
+    '--surface', '--v2-db-path', '--core', '--token-file', '--session-id', '--target', '--driver',
+    '--prompt', '--text', '--title', '--lane', '--repo-handle', '--branch', '--rel-subdir',
+    '--approval-policy', '--mcp-passthrough-profile', '--idempotency-key', '--wait-ms', '--mode',
+    '--expected-epoch', '--approval-id', '--expected-sha256', '--note', '--after-seq', '--from',
+    '--limit', '--kinds', '--view', '--status', '--cursor', '--to', '--destination-harness',
+    '--destination-driver', '--strategy', '--artifact-ref', '--part', '--reason', '--ttl-seconds',
   ],
 };
 

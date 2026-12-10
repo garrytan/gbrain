@@ -1245,15 +1245,22 @@ describe('Relay v2 full-closure canary --v2, startup admission gate, isolation g
         }),
       ).toThrow(/admin:\*/);
 
-      // 15. Pass 5 fixes: serve --v2 rejected, 0-quota rejected, programmatic canary releaseSha+targetStore rejected,
-      //     throwing resolveTailnetIdentity fails closed (403), loose relay dir emits relay_store_security_error
-      const serveV2 = spawnSync(
+      // 15. Pass 5 / PR 2 fixes: v2-only flags stay rejected on v1 commands (listen --v2), --surface both requires explicit --host,
+      //     0-quota rejected, programmatic canary releaseSha+targetStore rejected, throwing resolveTailnetIdentity fails closed (403)
+      const listenV2 = spawnSync(
         process.execPath,
-        ['--no-env-file', 'src/cli.ts', 'relay', 'serve', '--v2'],
+        ['--no-env-file', 'src/cli.ts', 'relay', 'listen', '--v2'],
         { cwd: REPO_ROOT, env: { ...process.env, GBRAIN_HOME: workDir, GBRAIN_SKIP_STARTUP_HOOKS: '1' }, encoding: 'utf8', timeout: 30_000 },
       );
-      expect(serveV2.status).not.toBe(0);
-      expect(serveV2.stderr).toContain('--v2');
+      expect(listenV2.status).not.toBe(0);
+      expect(listenV2.stderr).toContain('--v2');
+      const serveBothNoHost = spawnSync(
+        process.execPath,
+        ['--no-env-file', 'src/cli.ts', 'relay', 'serve', '--surface', 'both'],
+        { cwd: REPO_ROOT, env: { ...process.env, GBRAIN_HOME: workDir, GBRAIN_SKIP_STARTUP_HOOKS: '1' }, encoding: 'utf8', timeout: 30_000 },
+      );
+      expect(serveBothNoHost.status).not.toBe(0);
+      expect(serveBothNoHost.stderr).toContain('--host');
 
       const zeroQuota = spawnSync(
         process.execPath,
