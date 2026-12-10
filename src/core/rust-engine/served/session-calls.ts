@@ -30,6 +30,7 @@ import { restoreTail } from './framing.ts';
 import type { ServedCall, ServedServerOptions, ServedServerSide } from './session.ts';
 import { STORE_RETURNING_MEMBERS as STORE_MEMBERS_RETURNING, servedBrainMethod } from './store-returning.ts';
 import { remoteMemberPolicy } from './remote-member-policy.ts';
+import { storedSlugClaimHolds } from './stored-slug-claim.ts';
 
 /** True for a transaction-bound engine handle (or any BrainEngine-shaped object) the server holds. */
 function isEngineHandle(value: object): value is BrainEngine {
@@ -240,10 +241,11 @@ export function sessionCalls(ctx: SessionCallsContext) {
         const fn = target === self ? method : (target as Record<string, unknown>)[storeMethod!];
         return (fn as (...a: unknown[]) => Promise<unknown>).apply(target, decoded as unknown[]);
       }));
-      // The claim above is the owner's own check: the stored slug must byte-match the callback's
-      // target slug and name a live row the caller's access record permits, or the field is
-      // ignored and the callback runs unscoped, as a frame without it always does.
-      const claimed = storedSlug !== undefined && await storedSlugClaimHolds(open.engine, storedSlug, decoded as unknown[], access);
+      // The claim above is the owner's own check (served/stored-slug-claim.ts): only a listed write member, its target
+      // byte-equal, inside the caller's member claim and write grant, naming a live row the caller may read. Anything
+      // else (every read included) is ignored and the callback runs unscoped, as a frame without it always does.
+      const claimed = storedSlug !== undefined
+        && await storedSlugClaimHolds(open.engine, member, storedSlug, decoded as unknown[], { access, claim: frameOpts.claim ?? null, remote });
       const scopedCall = () => withStoredSlug(storedSlug!, () => withMemberClaim(frameOpts.claim ?? null, () => (access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke))));
       const unscopedCall = () => withMemberClaim(frameOpts.claim ?? null, () => (access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke)));
       const call = claimed ? scopedCall : unscopedCall;
@@ -410,24 +412,4 @@ async function committedPosition(engine: unknown): Promise<unknown> {
   if (typeof read !== 'function') return null;
   // A brain with no commit log refuses the read; the commit reply then carries null, as it always did.
   try { return (await read.call(engine)) ?? null; } catch { return null; }
-}
-
-/**
- * The owner's check of a frame's stored-slug claim (EMBER-mu-r9-item1-A). The claim holds only when it names the
- * call's target slug byte for byte, and a live page stored under exactly that spelling, in the source the call writes,
- * is one the caller's access record lets it read (no record: an entitled caller, who reads every page). Anything else
- * (another slug, a row outside the caller's scope or source, a deleted row, no row) is ignored, and the call runs
- * unscoped, as a frame without the field always does.
- */
-async function storedSlugClaimHolds(engine: unknown, storedSlug: string, args: unknown[], access: CallerAccess | null): Promise<boolean> {
-  if (!Array.isArray(args) || args[0] !== storedSlug) return false;
-  const reader = engine as { readPageSnapshot?(slug: string, opts: object): Promise<{ page?: { slug?: unknown; deleted_at?: unknown } } | null> };
-  if (typeof reader.readPageSnapshot !== 'function') return false;
-  const opts = args.find((a, i) => i > 0 && a !== null && typeof a === 'object' && typeof (a as { sourceId?: unknown }).sourceId === 'string') as { sourceId: string } | undefined;
-  // A caller with an access record reads under its page policy (a page it may not read is missing); one without is entitled.
-  const read = () => reader.readPageSnapshot!(storedSlug, { sourceId: opts?.sourceId ?? 'default', ...(access ? { excludePrivate: true } : {}) });
-  try {
-    const snapshot = await (access ? withCallerAccess(access, read) : withoutCallerAccess(read));
-    return snapshot?.page?.slug === storedSlug && (snapshot.page.deleted_at === null || snapshot.page.deleted_at === undefined);
-  } catch { return false; }
 }
