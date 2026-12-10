@@ -1,5 +1,5 @@
-import type { SiblingCandidateQuery,SiblingCandidateRow } from '../../engine-sql/entity-reads.ts';
-import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
+import type { RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery,SiblingCandidateRow } from '../../engine-sql/entity-reads.ts';
+import { refuseUnmodelledLineage, retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
 /**
  * The privacy-label page reads of the import notice (BrainEngine readIgnoredPrivacyLabelPages, readLivePageFrontmatter), served by
  * gbrain-store `cli_reads::entities`.
@@ -44,6 +44,12 @@ export const readSiblingGroupRows: StoreMember<[sourceId: string, slugs: readonl
 
 export const findExactSlug: StoreMember<[sourceId: string, slugs: readonly string[], opts?: { retired?: boolean }], string | null> = (brain, sourceId, slugs, opts) =>
   storeCall({ member: 'findExactSlug', sourceId }, () => brain.findExactSlug(sourceId, [...slugs], opts?.retired ?? null));
+
+export const readRetirementHop: StoreMember<[sourceId: string, slug: string, privacy: RetirementPrivacy], RetirementHopRow | null> =
+  (brain, sourceId, slug, privacy) => {
+    const policy = retirementHopPolicy(privacy);
+    return storeCall({ member: 'readRetirementHop', slug, sourceId }, () => brain.readRetirementHop(sourceId, slug, policy ?? null));
+  };
 
 export const readPageChunkerVersion: StoreMember<[pageId: number], { chunker_version: number | null } | null> =
   async (brain, pageId) =>

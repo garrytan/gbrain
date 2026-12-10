@@ -3,7 +3,7 @@ import { retiredPageSql } from '../entities/resolve.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 
 import { callerAccessAllowedSql, privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
-import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { ignoredPrivacyLabelSql, NOTICE_READ_TIMEOUT_MS, privacyLabelKeySql, SCAN_CAP } from '../search/ignored-privacy-labels.ts';
 
 /**
@@ -94,6 +94,32 @@ export async function findExactSlug(exec: LegacyUnscopedRead, sourceId: string, 
     ORDER BY wanted.n LIMIT 1`);
   const [row] = await exec.executeRaw<{ slug: string }>(text, params);
   return row?.slug ?? null;
+}
+
+/** One retirement hop: the page, whether it is retired (`retiredPageSql`), and its trimmed redirect target. */
+export interface RetirementHopRow { slug: string; type: string | null; retired: boolean; target: string | null }
+
+function retirementPrivacySql(privacy: RetirementPrivacy): SqlFragment {
+  switch (privacy) {
+    case 'none': return sqlFragment``;
+    case 'caller': return sqlFragment`AND ${trustedSql(privatePagesFilterForCaller('p'))}`;
+    case 'floor': return sqlFragment`AND ${trustedSql(remoteReadFloorSql('p'))}`;
+    case 'member_access': return sqlFragment`AND ${trustedSql(callerAccessAllowedSql('p'))}`;
+  }
+}
+
+/**
+ * The live page at `slug` in the source with whether it is retired and its `superseded_by` (else `merged_into`)
+ * value, trimmed, as the redirect target; null when no live page sits there or `privacy` hides it.
+ */
+export async function readRetirementHop(exec: LegacyUnscopedRead, sourceId: string, slug: string, privacy: RetirementPrivacy): Promise<RetirementHopRow | null> {
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug, p.type, ${trustedSql(retiredPageSql('p'))} AS retired,
+              COALESCE(NULLIF(btrim(p.frontmatter->>'superseded_by'), ''), NULLIF(btrim(p.frontmatter->>'merged_into'), '')) AS target
+         FROM pages p
+        WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL ${retirementPrivacySql(privacy)}
+        LIMIT 1`);
+  const [row] = await exec.executeRaw<RetirementHopRow>(text, params);
+  return row ?? null;
 }
 
 export async function readPageChunkerVersion(exec: TimedRawRead, pageId: number): Promise<{ chunker_version: number | null } | null> {

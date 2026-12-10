@@ -1,9 +1,9 @@
 /** Contract: relationship evidence uses exact edge keys and live endpoint pages. */
 import {expect,test} from 'bun:test';
 import {refreshRelationships} from '../../src/core/link-relationships.ts';
+import {rustArmRequested} from './rust-arm.ts';
 import {withCallerAccess} from '../../src/core/search/private-visibility.ts';
 import {createSource,parityArms,resetArm} from './harness.ts';
-import {rustArmRequested} from './rust-arm.ts';
 import {testBackends} from '../helpers/test-backends.ts';
 const suite=parityArms(testBackends());
 const {parityTest}=suite;

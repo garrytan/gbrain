@@ -4,6 +4,7 @@ import type { MemberClass } from '../members.ts';
 
 export const JOBS_MEMBERS = {
   readOauthClientColumns: 'minion_queue',
+  admitJob: 'minion_queue',
   patchOauthClient: 'minion_queue',
   insertOauthClient: 'minion_queue',
   lockOauthClientName: 'minion_queue',

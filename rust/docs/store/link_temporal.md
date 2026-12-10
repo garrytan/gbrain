@@ -70,7 +70,6 @@ writes the rows the builder returns.
 | `mentions/newer-mentions.ts` | readPageReferenceDate | equal |
 | `mentions/referrers.ts` | listPageStatusByRef, listRecordMetadataRows, readReferrerGroupRows, readReferrerPageDetails, readReferrerTargetCounts, countReferrerRows, readReferrerRows, readReferrerTypes, readReferrerRecordCandidates, readReferrerRecordPages | equal |
 | `ops/backlinks-paged.ts` | none: the target and source reads run through `executeRaw`, with the caller's private-page filter on the target | refused (`engine_capability_missing`, `raw_sql`), the same for every target |
-| `search/retrieval-coverage.ts` | countEmbeddingHeldPages | equal (always 0: the store keeps no embedding budget rows) |
 | `search/retrieval-coverage.ts` | countPendingProjectionPages, projectionRebuildProgress | equal (each count is min(every match in scope, 1000), so a capped count is equal too) |
 | `search/projection-readiness.ts` | readProjectionReadinessGeneration, readProjectionReadiness | equal statuses, cached until the next write |
 | `commands/reindex-search-vector.ts` | countSearchVectorRows, replaceSearchVectorTriggerFunction, backfillSearchVectors, ensureFactsKeywordIndex | equal JSON (a no-op under `english`) |

@@ -94,6 +94,22 @@ export async function readNotifierStatusRows(exec: LegacyUnscopedRead, sourceIds
   return rows.map(toNotifierStatusRow);
 }
 
+/** Records the host that advanced a classic source's last_commit; writes nothing when it did not change or the source does not exist. */
+export async function recordNotifierSyncerHost(exec: RawExec, sourceId: string, hostId: string): Promise<void> {
+  await exec.executeRaw(
+    `INSERT INTO sync_notifier_sources (source_id, source_incarnation, syncer_host_id, syncer_recorded_at, updated_at)
+     SELECT s.id, s.incarnation::text, $2, now(), now() FROM sources s WHERE s.id = $1
+     ON CONFLICT (source_id) DO UPDATE SET syncer_host_id = EXCLUDED.syncer_host_id, syncer_recorded_at = now(), updated_at = now()
+     WHERE sync_notifier_sources.syncer_host_id IS DISTINCT FROM EXCLUDED.syncer_host_id`, [sourceId, hostId]);
+}
+
+/** Deletes the freshness and pull markers of `sourceIds` that name the head the source already reached. */
+export async function pruneSatisfiedWantedMarkers(exec: RawExec, sourceIds: string[]): Promise<void> {
+  await exec.executeRaw(
+    `DELETE FROM sync_wanted_markers m USING sources s WHERE m.source_id = s.id AND m.source_id = ANY($1::text[])
+       AND m.intent IN ('freshness','pull') AND m.wanted_head IS NOT NULL AND m.wanted_head = s.last_commit`, [sourceIds]);
+}
+
 /** Whether a resident has recorded coverage for any source (the freshness notice turns on with it). */
 export async function hasNotifierCoverage(exec: RawExec): Promise<boolean> {
   const [row] = await exec.executeRaw<{ covered: unknown }>('SELECT EXISTS (SELECT 1 FROM sync_notifier_sources WHERE observed_at IS NOT NULL) AS covered');

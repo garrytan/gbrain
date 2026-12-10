@@ -1,3 +1,4 @@
+import type {FileClaimCandidateRow,FileClaimCandidatesRead} from '../engine-sql/file-claims.ts';
 import type {HeldRowsQuery,GuardedTakeRowsQuery,GuardedTakeRow} from '../engine-sql/trust-fence.ts';
 import type {TakesLeavingFence} from '../engine-sql/takes-reads.ts';
 import type {InlinePageRegionsRow} from '../engine-sql/write-guards.ts';
@@ -11,15 +12,19 @@ import type {TimelineRepairPage,TimelineHistoryQuery} from '../engine-sql/timeli
 import type {OriginPathPageRow} from '../engine-sql/repair-plan-scans.ts';
 import type {McpLifetimeUsageRow} from '../engine-sql/telemetry.ts';
 import type * as HandoverSql from '../engine-sql/handover-reads.ts';
-import type { SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
+import type { RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
 import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts';
 import type { CallerPageAccessRow, PagePolicyPart } from '../engine-sql/page-visibility.ts';
 import type { PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
-import type { WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
+import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
+import type { CoverageRelevance, ProjectionRebuildProgress, ScopedCount } from '../search/retrieval-coverage.ts';
+import type { ProjectionReadinessRow, ProjectionReadinessScope } from '../search/projection-readiness.ts';
 import type { ExactScanOpts, ExactBatchRow } from '../search/exact-scan.ts';
 import type { PurgeTakesSpec } from '../engine-sql/takes-reads.ts';
 import type { SourceWriteRow } from '../engine.ts';
 import type { UnattributedFactRow } from '../engine-sql/cli-reads-ops.ts';
+import type { PageChunkCounts, WindowChunkRow } from '../engine-sql/page-window-chunks.ts';
+import type { StoredSpellingScope } from '../engine-sql/slug-spellings.ts';
 
 import type { AmendmentNotAppliedRow, AmendmentsNotAppliedSpec, BeliefHistoryRowQuery, CorePageRow, CorePageRowSpec, CursorEditionRow, PageIdRef, PageVersionEditionRow, TrustScanRow, TrustScanRowSpec, TrustScanTable, UnscannedTrustSpec, ValidTimeIdentityRow, ValidTimeIdentitySpec, ValidTimePickSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { ReflexPageMatch, ReflexPageRow, ReflexScope } from '../engine-sql/reflex-reads.ts';
@@ -27,6 +32,12 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  /** The text chunk a get_page window centers on, at the page's live generation. */
+  readWindowChunk(chunkId: number, pageId: number): Promise<WindowChunkRow | null>;
+  /** The live-generation chunk and embedded counts for get_page body none. */
+  countPageChunks(pageId: number): Promise<PageChunkCounts>;
+  /** A scalar slug read's stored-spelling scan, in byte order after `after`. */
+  readStoredSlugSpellings(key: string, scope: StoredSpellingScope, after: string, keys?: readonly string[] | null): Promise<string[]>;
   listUntiledSegmentedPages(opts?:import('../engine-sql/repair-plan-scans.ts').UntiledPageQuery):Promise<import('../engine-sql/repair-plan-scans.ts').UntiledPage[]>;
   logMcpRequest(row:import('../engine-sql/telemetry.ts').McpRequestLogRow):Promise<void>;
   readOpCheckpointDoc(op: string, fingerprint: string): Promise<unknown>;
@@ -52,6 +63,7 @@ export interface ReadStatementMembers {
   deleteTakesByIds(ids: readonly number[]): Promise<void>;
   listTakeIdsLeavingFence(pageId: number, fence: TakesLeavingFence): Promise<number[]>;
   readInlinePageRegions(pageId: number): Promise<InlinePageRegionsRow | null>;
+  readStoredPageTier(sourceId: string, slug: string): Promise<string | null>;
   readPageChunkerVersion(pageId: number): Promise<{ chunker_version: number | null } | null>;
   pageHasFrontmatterKey(pageId: number, key: string): Promise<boolean>;
   readPageTierRows(ids: readonly number[]): Promise<Array<PageTierRef & { id: number }>>;
@@ -90,6 +102,7 @@ export interface ReadStatementMembers {
   readSiblingGroupRows(sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }): Promise<SiblingCandidateRow[]>;
   readIdentitySiblingCandidates(sourceId: string, q: SiblingCandidateQuery): Promise<SiblingCandidateRow[]>;
   findExactSlug(sourceId: string, slugs: readonly string[], opts?: { retired?: boolean }): Promise<string | null>;
+  readRetirementHop(sourceId: string, slug: string, privacy: RetirementPrivacy): Promise<RetirementHopRow | null>;
   readFactWithdrawalClaim(spec: FactWithdrawalClaimSpec): Promise<FactWithdrawalClaim | null>;
   readPageWorldVisible(sourceId: string, slug: string): Promise<boolean>;
   readCallerPageAccess(pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }): Promise<CallerPageAccessRow[]>;
@@ -97,6 +110,14 @@ export interface ReadStatementMembers {
   readPrivateOnlySlugs(slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }): Promise<string[]>;
   listWantedPages(opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }): Promise<{ total: number; rows: WantedPageRow[] }>;
   scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number): Promise<ExactBatchRow[] | null>;
+  /** search_exact: per snippet key, its visible stored chunk when the chunk holds the snippet, by 1-based key position; `excludePrivate` drops the caller's private pages. */
+  readExactSnippetChunks(keys: readonly ExactSnippetKey[], opts: { excludePrivate: boolean }): Promise<ExactSnippetChunkRow[]>;
+  /** search_exact: the visible, safe-fenced chunks of `pageIds` by page id then chunk index; `excludePrivate` drops the caller's private pages. */
+  listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean }): Promise<ExactRescanChunkRow[]>;
+  countPendingProjectionPages(scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null>;
+  projectionRebuildProgress(scope: ProjectionReadinessScope): Promise<ProjectionRebuildProgress | null>;
+  readProjectionReadinessGeneration(): Promise<string | null>;
+  readProjectionReadiness(scope: ProjectionReadinessScope): Promise<ProjectionReadinessRow>;
   planFactPurgeTakes(spec: PurgeTakesSpec): Promise<Array<{ id: number; page_id: number }>>;
   readSourceWriteRow(sourceId: string): Promise<SourceWriteRow | null>;
   listUnattributedFacts(opts: { sourceIds: string[]; worldOnly: boolean; excludePrivateProvenance: boolean; limit: number; offset: number }): Promise<UnattributedFactRow[]>;
@@ -151,4 +172,10 @@ export interface ReadStatementMembers {
   readCursorEdition(spec: { pageId: number; revision: string }): Promise<CursorEditionRow | null>;
   /** Whether a purge hid the page until it is derived again (a `needs_rederive` row names it). */
   pageAwaitsRederive(pageId: number): Promise<boolean>;
+  /** The highest page id of the source (0 for none): the upper bound of a file-claim scan. */
+  readSourceMaxPageId(sourceId: string): Promise<number>;
+  /** One window of the live pages whose recorded file could claim the target's file, ascending by id. */
+  listFileClaimCandidates(read: FileClaimCandidatesRead): Promise<FileClaimCandidateRow[]>;
+  /** A source's checkout path; null for no source or no path. */
+  readSourceLocalPath(sourceId: string): Promise<string | null>;
 }
