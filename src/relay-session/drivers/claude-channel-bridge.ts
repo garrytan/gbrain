@@ -147,7 +147,7 @@ function buildPreToolUseResponse(
   errorCode?: string,
 ): ClaudeHookResponseWire {
   return {
-    continue: decision === 'allow',
+    continue: true,
     decision,
     reason,
     ...(errorCode ? { error_code: errorCode } : {}),
@@ -164,7 +164,7 @@ function buildElicitationResponse(
   opts: { content?: Record<string, unknown>; reason?: string; errorCode?: string } = {},
 ): ClaudeHookResponseWire {
   return {
-    continue: action === 'accept',
+    continue: true,
     decision: action === 'accept' ? 'allow' : 'deny',
     ...(opts.reason ? { reason: opts.reason } : {}),
     ...(opts.errorCode ? { error_code: opts.errorCode } : {}),
@@ -175,6 +175,17 @@ function buildElicitationResponse(
       ...(opts.reason ? { reason: opts.reason } : {}),
     },
   };
+}
+
+/**
+ * Translate an internal UDS bridge response into Claude Code's documented
+ * event-specific hook stdout JSON (omitting top-level decision and never
+ * setting continue:false for a single tool/elicitation denial).
+ */
+export function formatClaudeHookStdoutOutput(
+  resp: ClaudeHookResponseWire,
+): { hookSpecificOutput: ClaudeHookResponseWire['hookSpecificOutput'] } {
+  return { hookSpecificOutput: resp.hookSpecificOutput };
 }
 
 function writeHookResponseAndEnd(socket: NetSocket, resp: ClaudeHookResponseWire): void {
@@ -850,6 +861,7 @@ export interface PrepareSupervisorClaudeConfigOptions {
     socketPath: string;
     hookToken: string;
     hookCommand?: string;
+    hookTimeoutMs?: number;
   };
   mcpServers?: Record<string, Record<string, unknown>>;
 }
@@ -924,6 +936,9 @@ export function prepareSupervisorClaudeConfig(
           socket_path: opts.hookBridge.socketPath,
           session_id: opts.sessionId,
           hook_token: opts.hookBridge.hookToken,
+          ...(typeof opts.hookBridge.hookTimeoutMs === 'number' && Number.isFinite(opts.hookBridge.hookTimeoutMs)
+            ? { hook_timeout_ms: Math.max(100, Math.floor(opts.hookBridge.hookTimeoutMs)) }
+            : {}),
         },
         null,
         2,
@@ -963,7 +978,7 @@ export function prepareSupervisorClaudeConfig(
   if (opts.projectsDir) {
     mkdirSync(opts.projectsDir, { recursive: true, mode: 0o700 });
     if (process.platform !== 'win32') chmodSync(opts.projectsDir, 0o700);
-    symlinkSync(opts.projectsDir, join(configDir, 'projects'));
+    symlinkSync(opts.projectsDir, join(configDir, 'projects'), process.platform === 'win32' ? 'junction' : 'dir');
   }
 
   if (process.platform !== 'win32') {
@@ -1119,12 +1134,13 @@ export async function runClaudeHookBridgeCli(opts: {
     return failClosed('Missing bridge-client.json config', 'missing_bridge_config');
   }
 
-  let cfg: { socket_path?: unknown; session_id?: unknown; hook_token?: unknown };
+  let cfg: { socket_path?: unknown; session_id?: unknown; hook_token?: unknown; hook_timeout_ms?: unknown };
   try {
     cfg = JSON.parse(readFileSync(cfgPath, 'utf8')) as {
       socket_path?: unknown;
       session_id?: unknown;
       hook_token?: unknown;
+      hook_timeout_ms?: unknown;
     };
   } catch { // silent-read-ok: unreadable bridge config fails closed
     return failClosed('Unreadable bridge-client.json config', 'invalid_bridge_config');
@@ -1136,6 +1152,10 @@ export async function runClaudeHookBridgeCli(opts: {
   ) {
     return failClosed('Incomplete bridge-client.json config', 'invalid_bridge_config');
   }
+  const configuredTimeoutMs =
+    typeof cfg.hook_timeout_ms === 'number' && Number.isFinite(cfg.hook_timeout_ms) && cfg.hook_timeout_ms > 0
+      ? Math.min(3_600_000, Math.max(100, Math.floor(cfg.hook_timeout_ms)))
+      : CLAUDE_HOOK_BRIDGE_DEFAULT_TIMEOUT_MS;
 
   const wireReq: ClaudeHookRequestWire = {
     hook_token: cfg.hook_token,
@@ -1172,7 +1192,7 @@ export async function runClaudeHookBridgeCli(opts: {
     return await sendClaudeHookUdsRequest(
       cfg.socket_path,
       wireReq,
-      { timeoutMs: opts.timeoutMs ?? CLAUDE_HOOK_BRIDGE_DEFAULT_TIMEOUT_MS + 5_000 },
+      { timeoutMs: opts.timeoutMs ?? configuredTimeoutMs + 5_000 },
     );
   } catch (err) {
     return failClosed(

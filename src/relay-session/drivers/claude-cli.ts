@@ -36,6 +36,7 @@ import {
 import type { RelayV2EventKind } from '../types.ts';
 import { buildCleanHarnessEnv } from './acp-stdio.ts';
 import {
+  CLAUDE_HOOK_BRIDGE_DEFAULT_TIMEOUT_MS,
   ClaudeHookUdsBridge,
   prepareSupervisorClaudeConfig,
   type ClaudeHookApprovalEvent,
@@ -437,7 +438,10 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
 
     const msgType = typeof msg.type === 'string' ? msg.type : '';
     const turnId = this.activeTurn?.turnId ?? null;
-    if (this.activeTurn && (msgType === 'stream_event' || msgType === 'assistant' || msgType === 'user' || msgType === 'result')) {
+    if (
+      this.activeTurn &&
+      (msgType === 'system' || msgType === 'stream_event' || msgType === 'assistant' || msgType === 'user' || msgType === 'result')
+    ) {
       this.activeTurn.onObserved?.();
     }
 
@@ -1031,6 +1035,7 @@ export async function startClaudeCliSession(
               socketPath: hookBridge.socketPath,
               hookToken: hookBridge.hookToken,
               hookCommand: opts.hookCommand,
+              hookTimeoutMs: opts.hookTimeoutMs ?? CLAUDE_HOOK_BRIDGE_DEFAULT_TIMEOUT_MS,
             },
           }
         : {}),
@@ -1259,6 +1264,7 @@ export class ClaudeCliDriver implements SessionDriverAdapter {
           display_summary: apr.display_summary,
           form_schema: apr.form_schema,
           url_target: apr.url_target,
+          expires_at: apr.expires_at,
           turn_id: apr.turn_id ?? undefined,
           item_id: apr.item_id ?? undefined,
         });
@@ -1313,6 +1319,7 @@ export class ClaudeCliDriver implements SessionDriverAdapter {
           display_summary: apr.display_summary,
           form_schema: apr.form_schema,
           url_target: apr.url_target,
+          expires_at: apr.expires_at,
           turn_id: apr.turn_id ?? undefined,
           item_id: apr.item_id ?? undefined,
         });

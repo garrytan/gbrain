@@ -9,7 +9,7 @@ import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync 
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { registerSignalOwner } from '../core/process-cleanup.ts';
 import { isRelayV2AcpHarnessId } from '../relay-session/drivers/acp-stdio.ts';
-import { runClaudeHookBridgeCli } from '../relay-session/drivers/claude-channel-bridge.ts';
+import { formatClaudeHookStdoutOutput, runClaudeHookBridgeCli } from '../relay-session/drivers/claude-channel-bridge.ts';
 import { RelayV2DriverRegistry } from '../relay-session/drivers/registry.ts';
 import { readPrivateTokenFile } from '../relay-session/client.ts';
 import { RELAY_V2_ACP_HARNESSES } from '../relay-session/types.ts';
@@ -138,6 +138,7 @@ async function runWorkerProbe(args: string[]): Promise<void> {
 
   const registry = new RelayV2DriverRegistry({
     experimentalAcpV2,
+    allowedDrivers: cfg.enabled_drivers,
     claudeBare,
     enableCodexAppServer,
     codexPinnedSchemaHashes,
@@ -306,6 +307,7 @@ async function runWorkerStart(args: string[]): Promise<void> {
       trustTier: cfg.trust_tier ?? 'standard',
       canEnforceApprovals: cfg.can_enforce_approvals ?? false,
       experimentalAcpV2: experimentalAcpV2Flag || Boolean(cfg.experimental_acp_v2),
+      allowedDrivers: cfg.enabled_drivers,
       claudeBare: claudeBareFlag || Boolean(cfg.claude_bare),
       enableCodexAppServer: enableCodexFlag || Boolean(cfg.enable_codex_app_server),
       codexPinnedSchemaHashes: codexSchemaHashFlag
@@ -393,5 +395,5 @@ export async function runRelayV2HookBridge(args: string[]): Promise<void> {
   }
   const stdinText = Buffer.concat(chunks).toString('utf8');
   const resp = await runClaudeHookBridgeCli({ configPath, stdinText });
-  await writeStdoutFinal(JSON.stringify(resp) + '\n');
+  await writeStdoutFinal(JSON.stringify(formatClaudeHookStdoutOutput(resp)) + '\n');
 }

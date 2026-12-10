@@ -236,6 +236,7 @@ export function validateAndClassifyApprovalAction(
     }
     case 'file_change': {
       const pathRel = rawAction.path_rel;
+      const rawPathsRel = rawAction.paths_rel;
       const op = rawAction.op;
       const diffSha = rawAction.diff_sha256;
       if (
@@ -247,13 +248,33 @@ export function validateAndClassifyApprovalAction(
       ) {
         throw new Error('file_change approval requires { path_rel, op: create|modify|delete|chmod, diff_sha256 }');
       }
-      const high = isOutsideWorkspacePath(pathRel) || isSensitiveFilePath(pathRel);
-      const action = { path_rel: pathRel, op: String(op), diff_sha256: diffSha };
+      let extraPaths: string[] | null = null;
+      if (rawPathsRel !== undefined) {
+        if (
+          !Array.isArray(rawPathsRel) ||
+          rawPathsRel.length === 0 ||
+          rawPathsRel.length > 256 ||
+          !rawPathsRel.every((p) => typeof p === 'string' && p.length > 0)
+        ) {
+          throw new Error('file_change paths_rel must be a non-empty array of <= 256 non-empty path strings');
+        }
+        extraPaths = [...new Set([pathRel, ...(rawPathsRel as string[])])].sort();
+      }
+      const allPaths = extraPaths ?? [pathRel];
+      const high = allPaths.some((p) => isOutsideWorkspacePath(p) || isSensitiveFilePath(p));
+      const action: Record<string, unknown> = {
+        path_rel: pathRel,
+        ...(extraPaths ? { paths_rel: extraPaths } : {}),
+        op: String(op),
+        diff_sha256: diffSha,
+      };
+      const multiSuffix = extraPaths && extraPaths.length > 1 ? ' (+' + (extraPaths.length - 1) + ')' : '';
       return {
         action,
         risk_tier: high ? 'high' : 'medium',
-        default_title: String(op) + ' file: ' + pathRel,
-        default_summary: 'File ' + String(op) + ' on ' + pathRel + ' (sha256:' + diffSha.slice(0, 12) + ')',
+        default_title: String(op) + ' file: ' + pathRel + multiSuffix,
+        default_summary:
+          'File ' + String(op) + ' on ' + allPaths.join(', ') + ' (sha256:' + diffSha.slice(0, 12) + ')',
         url_target: null,
       };
     }

@@ -146,6 +146,11 @@ export function loadWorkerConfig(
     trust_tier: parsed.trust_tier,
     can_enforce_approvals: parsed.can_enforce_approvals,
     experimental_acp_v2: parsed.experimental_acp_v2,
+    enabled_drivers: Array.isArray(parsed.enabled_drivers)
+      ? parsed.enabled_drivers
+          .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+          .map((d) => d.trim())
+      : undefined,
     enable_codex_app_server: typeof parsed.enable_codex_app_server === 'boolean' ? parsed.enable_codex_app_server : undefined,
     codex_app_server_schema_hashes: Array.isArray(parsed.codex_app_server_schema_hashes)
       ? parsed.codex_app_server_schema_hashes.filter((h): h is string => typeof h === 'string')

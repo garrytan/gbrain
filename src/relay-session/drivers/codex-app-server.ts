@@ -206,7 +206,8 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   private nextRpcId = 1;
   private readonly pendingRpc = new Map<string | number, PendingRpcCall>();
   private readonly approvals = new Map<string, TrackedCodexApproval>();
-  private readonly pendingItemProposals = new Map<string, Record<string, unknown>>();
+  private readonly pendingItemProposals = new Map<string, { itemId: string; item: Record<string, unknown> }>();
+  private readonly pendingItemAliases = new Map<string, string>();
   private readonly approvalTimeoutMs: number;
   private readonly queuedPrompts: string[] = [];
   private readonly completedTurnIds = new Set<string>();
@@ -310,6 +311,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       apr.rpcIds.clear();
     }
     this.pendingItemProposals.clear();
+    this.pendingItemAliases.clear();
     if (this.activeTurnWaiter) {
       clearTimeout(this.activeTurnWaiter.timer);
       this.activeTurnWaiter.reject(new Error(reason));
@@ -467,7 +469,11 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     const reqThreadId = typeof params.threadId === 'string' ? params.threadId : this.nativeSessionId ?? '';
     const reqTurnId = typeof params.turnId === 'string' ? params.turnId : this.activeTurnId ?? '';
     const proposal = itemId
-      ? (this.pendingItemProposals.get(`${reqThreadId}:${reqTurnId}:${itemId}`) ?? this.pendingItemProposals.get(`item:${itemId}`) ?? null)
+      ? (this.pendingItemProposals.get(`${reqThreadId}:${reqTurnId}:${itemId}`)?.item ??
+          (() => {
+            const aliasKey = this.pendingItemAliases.get(itemId);
+            return aliasKey ? this.pendingItemProposals.get(aliasKey)?.item ?? null : null;
+          })())
       : null;
 
     let mapped: ReturnType<typeof mapCodexApprovalRequest>;
@@ -601,16 +607,25 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       const thrId = typeof params.threadId === 'string' ? params.threadId : this.nativeSessionId ?? '';
       const trnId = typeof params.turnId === 'string' ? params.turnId : this.activeTurnId ?? '';
       if (itemId) {
+        const primaryKey = `${thrId}:${trnId}:${itemId}`;
         if (method === 'item/completed') {
-          this.pendingItemProposals.delete(`${thrId}:${trnId}:${itemId}`);
-          this.pendingItemProposals.delete(`item:${itemId}`);
-        } else {
-          if (this.pendingItemProposals.size >= 256) {
-            const oldest = this.pendingItemProposals.keys().next().value;
-            if (oldest !== undefined) this.pendingItemProposals.delete(oldest);
+          this.pendingItemProposals.delete(primaryKey);
+          if (this.pendingItemAliases.get(itemId) === primaryKey) {
+            this.pendingItemAliases.delete(itemId);
           }
-          this.pendingItemProposals.set(`${thrId}:${trnId}:${itemId}`, item);
-          this.pendingItemProposals.set(`item:${itemId}`, item);
+        } else {
+          if (!this.pendingItemProposals.has(primaryKey)) {
+            while (this.pendingItemProposals.size >= 256) {
+              const oldest = this.pendingItemProposals.entries().next().value;
+              if (!oldest) break;
+              this.pendingItemProposals.delete(oldest[0]);
+              if (this.pendingItemAliases.get(oldest[1].itemId) === oldest[0]) {
+                this.pendingItemAliases.delete(oldest[1].itemId);
+              }
+            }
+          }
+          this.pendingItemProposals.set(primaryKey, { itemId, item });
+          this.pendingItemAliases.set(itemId, primaryKey);
         }
       }
       if (method !== 'item/updated') {
@@ -703,7 +718,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
 
     const codexPolicy = mapRelayApprovalPolicyToCodex(this.opts.approvalPolicy);
     const res = (this.opts.nativeSessionIdToLoad
-      ? await this.sendRpc('thread/resume', { threadId: this.opts.nativeSessionIdToLoad, cwd: this.opts.cwd }, timeoutMs)
+      ? await this.sendRpc('thread/resume', { threadId: this.opts.nativeSessionIdToLoad, cwd: this.opts.cwd, ...(codexPolicy ? { approvalPolicy: codexPolicy } : {}) }, timeoutMs)
       : await this.sendRpc('thread/start', { cwd: this.opts.cwd, ...(codexPolicy ? { approvalPolicy: codexPolicy } : {}) }, timeoutMs)) as Record<string, unknown> | null;
     const threadObj = res?.thread && typeof res.thread === 'object' ? (res.thread as Record<string, unknown>) : null;
     this.nativeSessionId =
@@ -1112,6 +1127,7 @@ export class CodexAppServerDriver implements SessionDriverAdapter {
           display_summary: apr.display_summary,
           form_schema: apr.form_schema,
           url_target: apr.url_target,
+          expires_at: apr.expires_at,
           turn_id: apr.turn_id ?? undefined,
           item_id: apr.item_id ?? undefined,
         });
