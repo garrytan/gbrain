@@ -8,7 +8,7 @@ import { assertOriginUnclaimed, sourceOriginScope } from '../../persistence/orig
 import type { SyncOriginScope } from '../../persistence/sync-origin.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { RustEngine } from '../../rust-engine.ts';
-import { validateSlug } from '../../utils.ts';
+import { validateSlug, currentStoredSlug } from '../../utils.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
@@ -116,7 +116,11 @@ export const putPage = async function putPage(this: RustEngine, brain: StoreBrai
   }
   // takeOptions drops an undefined `expectedRevision` (no check) and keeps `null` (the page must not exist); the store tells them apart.
   try {
-    return toPutPage(await brain.putPage(slug, withIsoDates(page), { ...options, index: false }));
+    // A write running under `withStoredSlug` (an existing-page write the journal replays) addresses
+    // the page held under the exact spelling, as the SQL engines' validateSlug keeps the scope's
+    // spelling; every other putPage stores the normal form (the store's exact_slug is absent).
+    const exactSlug = currentStoredSlug() === slug;
+    return toPutPage(await brain.putPage(slug, withIsoDates(page), { ...options, index: false, ...(exactSlug ? { exactSlug: true } : {}) }));
   } catch (error) {
     const current = isRevisionRejection(error) ? await currentRevision(brain, slug.toLowerCase(), sourceId) : null;
     throw mapStoreError(error, { member: 'putPage', slug, sourceId, expectedRevision: opts?.expectedRevision, currentRevision: current });

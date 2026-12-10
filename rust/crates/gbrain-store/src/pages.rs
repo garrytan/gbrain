@@ -307,6 +307,13 @@ pub struct PutPageOptions {
     /// `contextual_retrieval_mode` and `corpus_generation` in its upsert. A `none` mode writes
     /// nothing, and neither does an absent stamp: the stored state stays.
     pub contextual_retrieval: Option<crate::aliases::ContextualRetrievalStamp>,
+    /// `true` (a write running under `withStoredSlug`, as the SQL engines' `validateSlug` keeps the
+    /// scope's spelling): the slug is stored exactly as the caller sent it, so a write by a stored
+    /// spelling changes that row in place. Absent or `false` (the default, `validateSlug` with no
+    /// scope set): the slug is stored in its normal form, so a direct put beside a capital-stored
+    /// row writes the normal form and never moves the stored one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact_slug: Option<bool>,
 }
 
 /// Which pages a read may see. Mirrors `PageSnapshotOptions`: `source_ids` wins when it is not
@@ -1350,10 +1357,11 @@ pub(crate) fn put_page_counting(
         .source_id
         .clone()
         .unwrap_or_else(|| DEFAULT_SOURCE.into());
-    // A page stored under the caller's exact spelling (a seed, or a brain swapped from PGLite or Postgres,
-    // kept it) is updated in place, keeping its stored slug, as the SQL engines' stored-slug write path does;
-    // a spelling no page holds stores the normal form, as before.
-    let slug = if slug != normal.as_str() && read_page(&*tx, &source_id, slug)?.is_some() {
+    // `validateSlug` keeps the stored-slug scope's spelling (withStoredSlug; `exact_slug`, set by
+    // the engine adapter) and normalizes every other slug, so a write under the scope changes the
+    // row stored under that spelling in place and a direct put with no scope writes the normal
+    // form beside it.
+    let slug = if options.exact_slug == Some(true) {
         slug.to_owned()
     } else {
         normal
@@ -1711,16 +1719,37 @@ impl Store {
     }
 
     /// `putPage(slug, page, opts)`: the stored `Page`.
+    ///
+    /// A write whose open transaction holds the exact `(source, slug)` key — the coordinator locks the
+    /// stored spelling before an existing-page mutation publishes (`lockPageKeys`), and the multi-user
+    /// wire drops the `withStoredSlug` scope — addresses the row stored under that spelling, as the
+    /// SQL engines' `validateSlug` does under the scope. Every other put stores the normal form.
     pub fn put_page(
         &self,
         slug: &str,
         input: &PageInput,
         options: &PutPageOptions,
     ) -> Result<Value> {
+        let mut options = options.clone();
+        if !options.exact_slug.unwrap_or(false) {
+            let source_id = options
+                .source_id
+                .clone()
+                .unwrap_or_else(|| DEFAULT_SOURCE.into());
+            if slug != normal_slug(slug)
+                && self
+                    .held_page_keys()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|(source, key)| source == &source_id && key == slug)
+            {
+                options.exact_slug = Some(true);
+            }
+        }
         let drawn = Cell::new(false);
         let out = self.write(|tx| {
             drawn.set(false);
-            Ok(put_page_counting(tx, &*self.env, slug, input, options, &drawn)?.to_page())
+            Ok(put_page_counting(tx, &*self.env, slug, input, &options, &drawn)?.to_page())
         });
         if out.is_err() {
             self.burn_page_id(&drawn);
