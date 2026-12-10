@@ -51,10 +51,14 @@ export const conversationPaidSql = `EXISTS (SELECT 1 FROM fact_relink_attempts p
 export async function recordReextractMemo(db: BrainEngine, sourceId: string, slug: string): Promise<void> {
   const [table] = await db.executeRaw<{ t: string | null }>(`SELECT to_regclass('fact_relink_attempts')::text AS t`);
   if (!table?.t) return;
-  const [outcome] = await db.executeRaw<{ id: number | string; hash: string }>(
-    `SELECT f.id, COALESCE(p.content_hash, '') AS hash FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
+  const [outcome] = await db.executeRaw<{ id: number | string; hash: string; source_session: string | null }>(
+    `SELECT f.id, f.source_session, COALESCE(p.content_hash, '') AS hash FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
       WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source = $3 AND f.expired_at IS NULL ORDER BY f.id DESC LIMIT 1`, [sourceId, slug, TERMINAL_AUDIT_SOURCE]);
   if (!outcome) return;
+  // An inline terminal record names the page version it read; an edit since then must stay eligible.
+  const versionPrefix = `${TERMINAL_AUDIT_SOURCE}:${slug}:page-`;
+  if (outcome.hash && outcome.source_session?.startsWith(versionPrefix)
+      && !outcome.source_session.startsWith(`${versionPrefix}${outcome.hash}-`)) return;
   await db.executeRaw(`DELETE FROM fact_relink_attempts WHERE source_id = $1 AND tier = $2 AND target_slug = $3`, [sourceId, PAID_REEXTRACT, slug]);
   await db.executeRaw(`INSERT INTO fact_relink_attempts (source_id, fact_id, outcome, reason, tier, model, target_slug, run_id, attempted_at)
     VALUES ($1, $2, $3, $4, $3, NULL, $5, NULL, now())
