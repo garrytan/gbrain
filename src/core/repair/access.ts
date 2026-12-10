@@ -26,9 +26,6 @@ export const accessRepair: RepairHandler = {
     return { items, residuals: {} };
   },
   async apply(ctx, item) {
-    const rows = await ctx.engine.executeRaw<{ id: number }>(
-      `UPDATE pages SET page_readers = gbrain_access_readers(frontmatter)
-        WHERE id = $1 AND page_readers IS DISTINCT FROM gbrain_access_readers(frontmatter) RETURNING id`, [item.cursor.id]);
-    return rows.length > 0;
+    return (await ctx.engine.deriveAccessReaders(item.cursor.id)).length > 0;
   },
 };

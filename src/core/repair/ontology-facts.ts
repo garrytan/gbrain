@@ -152,13 +152,9 @@ export const ontologyFactsRepair: RepairHandler = {
   },
   async apply(ctx, entry): Promise<RepairItemOutcome> {
     const { fact, hash, last } = entry as FactItem;
-    const restore = (tx: BrainEngine) => tx.executeRaw<{ id: number | string; expired: boolean }>(
-      `UPDATE facts f SET row_num=NULL, source_markdown_slug=f.source, expired_at=NULL
-        WHERE f.id=$1 AND f.source_id=$2 AND f.dimension IS NOT NULL AND ${NOT_CONVERSATION_SLOT_SQL}
-          AND f.row_num IS NOT DISTINCT FROM $3::integer AND f.source_markdown_slug IS NOT DISTINCT FROM $4::text
-          AND ${EXPIRY_TEXT('f.expired_at')} IS NOT DISTINCT FROM $5::text AND NOT ${DUPLICATE_SQL('f')}
-        RETURNING f.id, f.expired_at IS NOT NULL AS expired`,
-      [fact.id, fact.source_id, fact.row_num, fact.page, fact.expired_at]);
+    const restore = (tx: BrainEngine) => tx.restoreOntologyFact({
+      id: fact.id, sourceId: fact.source_id, rowNum: fact.row_num, page: fact.page, expiredAt: fact.expired_at,
+    });
     const keys = [...new Set([fact.entity_slug, ...(fact.page ? [fact.page] : [])])];
     const managed = await coordinatedDatabaseWrite(ctx, 'ontology_propose', fact.entity_slug, keys, restore);
     const [row] = managed ? managed.value : await maintenanceTransaction(ctx.engine, restore);

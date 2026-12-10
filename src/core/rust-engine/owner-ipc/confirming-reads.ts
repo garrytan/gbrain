@@ -217,6 +217,9 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listMalformedReaderPages', 'listPageAccessKeys', 'listPendingRoster', 'listRecentReaderNarrowings', 'listStaleSyncSourceIds',
   'listTakeRowsForPage', 'listTrustClaimTargets', 'listUnknownReaders', 'readDoctorSources', 'readSoleSourceId',
   'readSourceChunkerVersion', 'readTakeRowTrust', 'staleLinkRelationshipKeys',
+  // Own-33 facts reads remain local-only because their source/fact scope is not carried by owner IPC authority.
+  'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
+  'maxConversationRowNum', 'scanUnfencedFactRows',
   // The import path's source, resolver, guest, privacy-label and writer-state reads: SELECTs only.
   'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listSourceRecords', 'listActiveSourceConfigs', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow', 'ownsSchemaTables', 'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'readWriterAdminState', 'readSourceRow',
   // Typed reads that land ahead of their callers (Rust engine landing parts), as main classes them.
@@ -620,7 +623,56 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   expireMemoryProposals: 'listMemoryProposalRows for that source', purgeMemoryProposals: 'listMemoryProposalRows for that source',
   // The applied-capture purge (engine-sql/op-checkpoint.ts).
   purgeStaleAppliedCaptures: 'nothing: a purge removes only records past the retention, so running it again removes nothing more',
+  // Own-33 typed caller conversions. The owner socket can lose an answer after the store call began, so every
+  // mutation/lock has either a stable confirming read or a documented idempotent/ephemeral retry rule.
+  replayPagePurges: 'nothing: the source/content-hash upsert converges to the requested slug and request',
+  restoreArchivedSource: 'getSource for that source id',
+  writeReasonPurgeTombstones: 'nothing: duplicate source, commit and path rows conflict-do-nothing',
+  expireCapturedFacts: 'operator inspection required',
+  insertImpactLogRow: 'operator inspection required',
+  reattributeSessionFacts: 'operator inspection required',
+  rehomeEntityFacts: 'operator inspection required',
+  replaceOpCheckpointAtVersion: 'operator inspection required',
+  restoreOntologyFact: 'operator inspection required',
+  retireSessionTakes: 'operator inspection required',
+  deriveAccessReaders: 'operator inspection required',
+  rewriteTimelineRow: 'operator inspection required',
+  clearConversationPageFacts: 'operator inspection required',
+  deleteConversationOutcomeRows: 'operator inspection required',
+  expireAndDetachFact: 'operator inspection required',
+  expireFactInPlace: 'operator inspection required',
+  expireFactsByIds: 'operator inspection required',
+  installFactEmbeddings: 'operator inspection required',
+  linkConversationFact: 'operator inspection required',
+  lockPageById: 'nothing: the lock is released when the call ends, so running it again repeats no write',
+  moveConversationSourceWindows: 'operator inspection required',
+  narrowConversationExpiredCopies: 'operator inspection required',
+  placeRelinkedFact: 'operator inspection required',
+  setFactSupersededBy: 'operator inspection required',
+  stampConversationSourceWindows: 'operator inspection required',
+  updateFenceFactCells: 'operator inspection required',
+  adoptFactIntoFence: 'operator inspection required',
+  clearFenceHoldRows: 'operator inspection required',
+  moveKeptFactRows: 'operator inspection required',
+  setRowTrustTier: 'operator inspection required',
 };
+
+/**
+ * Own-33 writes whose output cannot be truthfully checked through the public Rust engine surface. Keep them in the
+ * ordinary confirmation map above so the complete forwarded-write inventory remains mechanically checked, but route
+ * their advice away from the generic "run a read" wording. These are intentionally conservative: listFactsByEntity
+ * cannot represent deleted/null-entity rows or all embedding fields, and the needed checkpoint, timeline, impact and
+ * held-row readers are not served Rust members.
+ */
+export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new Set([
+  'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts',
+  'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders',
+  'rewriteTimelineRow', 'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact',
+  'expireFactInPlace', 'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact',
+  'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact', 'setFactSupersededBy',
+  'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence', 'clearFenceHoldRows',
+  'moveKeptFactRows', 'setRowTrustTier',
+]);
 
 /**
  * The read that confirms each whole operation (whole-op.ts) a client sends as one request. Kept apart from
@@ -640,6 +692,8 @@ export const OWNER_IPC_WHOLE_OP_CONFIRMING_READS: Readonly<Record<string, string
  * rows (`next_attempt_at <= now()` and fewer than 5 attempts).
  */
 export const OWNER_IPC_CONFIRMING_NOTES: Readonly<Record<string, string>> = {
+  writeReasonPurgeTombstones: 'A rerun safely leaves duplicate rows unchanged, but the lost call\'s returned new-insert count is not recoverable.',
+  restoreArchivedSource: 'getSource confirms the archived state and source configuration, but not the lost call\'s changed boolean.',
   applyDecideReviewQueue: 'That read lists only due rows: a defer or clear that committed takes the row out of it, so a row still listed means the call did not commit, and an enqueue that committed shows its row.',
   applyDecideSweepDeferred: 'That read lists only due rows: a defer or clear that committed takes the row out of it, so a row still listed means the call did not commit. A defer of a fact that had no row is never listed, so the read cannot tell; a rerun of a defer that did commit only adds one attempt and pushes the next try back.',
 };
@@ -652,6 +706,9 @@ const MEMBER_TOKEN = /\b[a-z]+[A-Z]\w*\b/g;
  * (executeRaw's SELECT). A write whose rerun repeats nothing (`nothing:`) holds nothing back.
  */
 export function membersWaitingFor(write: string): ReadonlySet<string> {
+  // Operator-only Own-33 advice names no Rust member to hold back. The operator must wait for the earlier owner call
+  // to end before inspecting the durable store, rather than issue a pretend confirming read over IPC.
+  if (OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.has(write)) return new Set();
   const read = OWNER_IPC_CONFIRMING_READS[write] ?? OWNER_IPC_WHOLE_OP_CONFIRMING_READS[write];
   if (read === undefined || read.startsWith('nothing:')) return new Set();
   const named = read.match(MEMBER_TOKEN) ?? [];

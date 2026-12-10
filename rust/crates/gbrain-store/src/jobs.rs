@@ -921,6 +921,7 @@ fn delete_row(tx: &mut dyn KvWrite, row: &JobRecord) -> Result<()> {
         tx.delete(&k)?;
     }
     subagent::delete_job_rows(tx, row.id)?;
+    crate::facts::part7_repair33::clear_impact_job_id_in(tx, row.id)?;
     for child in ids_under(tx, &child_prefix(row.id))? {
         if let Some(old) = load(tx, child)? {
             let mut new = old.clone();

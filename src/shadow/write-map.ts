@@ -247,6 +247,8 @@ export const RAW_MEMBERS: ReadonlySet<string> = new Set(['executeRaw', 'executeR
 const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosines|traverse|relational|batchLoad|discover|load)/;
 /** Read-only members whose names do not start with a read prefix (search-read helpers). */
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
+  'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
+  'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
   // Part 6 diagnostics: these probes do not change stored rows.
   'edgeValidityCounts', 'linkRelationshipKeysForPages', 'probePageTypes', 'staleLinkRelationshipKeys',
   'probePurgeDerivations', 'lockLivePagesByKey', 'pickValidTimeEdition', 'pageAwaitsRederive',
@@ -293,6 +295,15 @@ export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema'
  * changed, as for any member outside the map. The set is exact (test/shadow-follow-producer.test.ts).
  */
 export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // Track 2 preserves fail-closed invalidation for converted caller writes and transaction guards.
+  'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
+  'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById',
+  'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact', 'setFactSupersededBy',
+  'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence', 'clearFenceHoldRows',
+  'moveKeptFactRows', 'setRowTrustTier', 'replayPagePurges', 'restoreArchivedSource',
+  'writeReasonPurgeTombstones', 'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts',
+  'rehomeEntityFacts', 'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes',
+  'deriveAccessReaders', 'rewriteTimelineRow',
   // Part 6 writes retain fail-closed invalidation until a complete relation plan exists.
   'advanceSourceCommit',
   'backfillSearchVectors',

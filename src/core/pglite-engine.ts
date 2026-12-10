@@ -3548,3 +3548,10 @@ Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entrie
 import { PgliteChatUsageFacadeMembers } from './pglite-engine/chat-usage-facade-members.ts';
 export interface PGLiteEngine extends Pick<PgliteChatUsageFacadeMembers, keyof PgliteChatUsageFacadeMembers> {}
 Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PgliteChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));
+
+import { Part7FactsSqlMembers } from './engine-sql/part7-facts-facade.ts';
+import type { Part7FactsMembers } from './engine-members/part7-facts.ts';
+import { Track2RepairSqlFacade } from './engine-sql/track2-repair-facade.ts';
+import type { RepairTrack2Members } from './engine-members/track2-repair.ts';
+export interface PGLiteEngine extends Part7FactsMembers, RepairTrack2Members {}
+for (const facade of [Track2RepairSqlFacade, Part7FactsSqlMembers]) Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(facade.prototype)).filter(([name]) => name !== 'constructor')));

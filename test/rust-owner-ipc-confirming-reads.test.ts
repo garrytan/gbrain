@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
-import { OWNER_IPC_CONFIRMING_READS, OWNER_IPC_LOCAL_ONLY_READS } from '../src/core/rust-engine/owner-ipc/confirming-reads.ts';
+import { membersWaitingFor, OWNER_IPC_CONFIRMING_READS, OWNER_IPC_LOCAL_ONLY_READS, OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED } from '../src/core/rust-engine/owner-ipc/confirming-reads.ts';
 import {
   OWNER_IPC_REMOTE_READS, OWNER_IPC_ROUTES, confirmingReadAdvice, ownerBusy, ownerCallCancelled, ownerCallTimeout, ownerGone, ownerIpcProtocol,
   ownerMemberOnlyReads, ownerPeerRefused,
@@ -69,6 +69,33 @@ describe('the confirming read for each forwarded write', () => {
       + ' The owner answers that read only after the earlier insertFact call has ended, so what it finds is final.');
     expect(confirmingReadAdvice('getPage')).toBe('Before you rerun getPage: it only reads, so nothing was written and running it again is safe.');
     expect(confirmingReadAdvice('lockPageKeys')).toContain('there is nothing: the lock is released');
+  });
+
+  test('Own-33 writes without a public confirmation read require operator inspection and never promise a retry', () => {
+    expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size).toBe(26);
+    for (const member of OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED) {
+      expect(writes).toContain(member);
+      expect(OWNER_IPC_CONFIRMING_READS[member]).toBe('operator inspection required');
+      const advice = confirmingReadAdvice(member);
+      expect(advice).toContain(`Do not retry ${member}`);
+      expect(advice).toContain('no public confirming-read member verifies every affected row and the lost response');
+      expect(advice).toContain('Wait until the earlier owner call has ended before an operator inspects the durable store state');
+      expect(advice).not.toContain('The owner answers that read');
+      expect(advice).not.toContain('rerun it only if it did not');
+      expect([...membersWaitingFor(member)]).toEqual([]);
+    }
+  });
+
+  test('Own-33 idempotent and served-read advice names only recoverable output limits', () => {
+    const replay = confirmingReadAdvice('replayPagePurges');
+    expect(replay).toContain('nothing: the source/content-hash upsert converges');
+    expect(replay).not.toContain('affected-row count');
+    const restore = confirmingReadAdvice('restoreArchivedSource');
+    expect(restore).toContain('run getSource for that source id');
+    expect(restore).toContain('not the lost call\'s changed boolean');
+    const tombstones = confirmingReadAdvice('writeReasonPurgeTombstones');
+    expect(tombstones).toContain('duplicate source, commit and path rows conflict-do-nothing');
+    expect(tombstones).toContain('returned new-insert count is not recoverable');
   });
 });
 

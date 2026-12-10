@@ -18,7 +18,7 @@ import { runEngineShadow } from '../src/commands/engine-shadow.ts';
 import { evaluateReadiness } from '../src/core/engine-swap/readiness.ts';
 import { policyHash, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
 import { capabilitySetHash, currentBuild, ensureEpoch, readEpoch, type EpochBuild, type EpochInputs } from '../src/shadow/evidence-epoch.ts';
-import { buildEvidenceStatus, DEFAULT_READINESS_DAYS, MIN_SUCCESSFUL_PER_OP, renderEvidenceStatus } from '../src/shadow/evidence.ts';
+import { buildEvidenceStatus, DEFAULT_READINESS_DAYS, KNOWN_COLLATION_ORDER_REPORT, MIN_SUCCESSFUL_PER_OP, renderEvidenceStatus } from '../src/shadow/evidence.ts';
 import { exactnessArm, isCollationOrder, qualifyMismatch } from '../src/shadow/exactness.ts';
 import { appendFault, appendLedgerRows, ledgerDir, type ShadowFault, type ShadowLedgerRow } from '../src/shadow/ledger.ts';
 import { SHADOW_READ_MEMBERS } from '../src/shadow/reads.ts';
@@ -222,6 +222,7 @@ describe('collation order', () => {
     expect(s.reads!.ops).toEqual([{ op: 'getTags', successful: 5, minimum: 100 }, { op: 'listPages', successful: 2, minimum: 100 }]);
     const text = renderEvidenceStatus(s).join('\n');
     expect(text).toContain('collation_order (explained and counted as successful: same rows, in the C byte order Rust follows; ICU and glibc hosts sort differently): getTags 3, listPages 2');
+    expect(text).toContain(KNOWN_COLLATION_ORDER_REPORT);
     expect(status(epochDir().dir).evidence!.collation_order).toEqual({});
   });
 });

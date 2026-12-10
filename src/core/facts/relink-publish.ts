@@ -234,22 +234,21 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
   // Linking places a fact; it does not author it, so its rows keep the tier and write origin they were written with.
   const apply = (tx: BrainEngine): Promise<Record<string, unknown>> => withTrustKeep(tx, ['facts'], async () => {
     const outcome: RelinkGroupOutcome = { linked: [], deduped: [], skipped: [], queued: 0 };
-    const guard = 'WHERE source_id=$1 AND id=$2 AND entity_slug IS NULL AND row_num IS NULL AND source_markdown_slug IS NULL AND expired_at IS NULL RETURNING id';
     // Rows take their fence positions before the page projection runs, so the
     // projection matches them by (source, page, row_num) instead of inserting twins.
     for (const c of planned) {
       const f = byId.get(c.id)!;
       if (c.action === 'link') {
         const rowNum = rowNums.get(c.id)!;
-        const moved = await tx.executeRaw(`UPDATE facts SET entity_slug=$3, source_markdown_slug=$3, row_num=$4::integer, context=$5 ${guard}`,
-          [row.source_id, c.id, row.slug, rowNum, appendContextNote(c.value.context as string | null, f.note)]);
-        if (moved.length !== 1) throw changed('A relinked fact was moved by another writer.');
+        const moved = await tx.placeRelinkedFact(row.source_id, { factId: c.id, action: 'link', slug: row.slug,
+          rowNum, context: appendContextNote(c.value.context as string | null, f.note) });
+        if (!moved) throw changed('A relinked fact was moved by another writer.');
         outcome.linked.push({ id: c.id, row_num: rowNum });
       } else if (c.action === 'retire') {
         const [current] = await tx.executeRaw<{ context: string | null }>('SELECT context FROM facts WHERE source_id=$1 AND id=$2', [row.source_id, c.id]);
-        const retired = await tx.executeRaw(`UPDATE facts SET entity_slug=$3, expired_at=now(), context=$4 ${guard}`,
-          [row.source_id, c.id, row.slug, appendContextNote(current?.context ?? null, `${f.note} (duplicate of #${c.duplicateOf})`)]);
-        if (retired.length !== 1) throw changed('A relinked fact was moved by another writer.');
+        const retired = await tx.placeRelinkedFact(row.source_id, { factId: c.id, action: 'retire', slug: row.slug,
+          context: appendContextNote(current?.context ?? null, `${f.note} (duplicate of #${c.duplicateOf})`) });
+        if (!retired) throw changed('A relinked fact was moved by another writer.');
         outcome.deduped.push({ id: c.id, duplicate_of: c.duplicateOf });
       } else {
         outcome.skipped.push({ id: c.id, reason: c.reason });

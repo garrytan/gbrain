@@ -3,6 +3,32 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
+  // Track 2 facts/conversation caller conversion.
+  clearConversationPageFacts: 'implemented',
+  deleteConversationOutcomeRows: 'implemented',
+  expireAndDetachFact: 'implemented',
+  expireFactInPlace: 'implemented',
+  expireFactsByIds: 'implemented',
+  factsOrAliasesMayMatch: 'implemented',
+  // Typed supporting reads for installFactEmbeddings; they are deliberately separate from the 21.
+  readStaleFactEmbeddingCensus: 'implemented',
+  listStaleFactEmbeddingBatch: 'implemented',
+  installFactEmbeddings: 'implemented',
+  linkConversationFact: 'implemented',
+  lockPageById: 'implemented',
+  maxConversationRowNum: 'implemented',
+  moveConversationSourceWindows: 'implemented',
+  narrowConversationExpiredCopies: 'implemented',
+  placeRelinkedFact: 'implemented',
+  scanUnfencedFactRows: 'implemented',
+  setFactSupersededBy: 'implemented',
+  stampConversationSourceWindows: 'implemented',
+  updateFenceFactCells: 'implemented',
+  adoptFactIntoFence: 'implemented',
+  clearFenceHoldRows: 'implemented',
+  moveKeptFactRows: 'implemented',
+  setRowTrustTier: 'implemented',
+
   deletePurgedPageHolds: 'facts',
   deleteOriginHoldRows: 'persistence_journal',
   listNearestFacts: 'facts',

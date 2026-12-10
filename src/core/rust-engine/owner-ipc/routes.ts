@@ -24,7 +24,7 @@ import { opError, type OperationError } from '../../ops/contract.ts';
 import { CODES } from '../../error-registry.ts';
 import { RUST_ENGINE_MEMBERS, type RustEngineMember } from '../members.ts';
 import {
-  OWNER_IPC_CONFIRMING_NOTES, OWNER_IPC_CONFIRMING_READS, OWNER_IPC_LOCAL_ONLY_READS, OWNER_IPC_WHOLE_OP_CONFIRMING_READS,
+  OWNER_IPC_CONFIRMING_NOTES, OWNER_IPC_CONFIRMING_READS, OWNER_IPC_LOCAL_ONLY_READS, OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED, OWNER_IPC_WHOLE_OP_CONFIRMING_READS,
 } from './confirming-reads.ts';
 
 export type OwnerIpcRoute = 'local' | 'forward' | 'refuse';
@@ -124,8 +124,11 @@ export function ownerMemberOnlyReads(member: string): boolean {
 export function confirmingReadAdvice(member: string): string {
   if (ownerMemberOnlyReads(member)) return `Before you rerun ${member}: it only reads, so nothing was written and running it again is safe.`;
   const read = OWNER_IPC_CONFIRMING_READS[member] ?? OWNER_IPC_WHOLE_OP_CONFIRMING_READS[member] ?? 'a read of every row the call writes';
-  if (read.startsWith('nothing:')) return `Before you rerun ${member}, there is ${read}.`;
+  if (OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.has(member)) {
+    return `Do not retry ${member}: no public confirming-read member verifies every affected row and the lost response for this call. Wait until the earlier owner call has ended before an operator inspects the durable store state to decide what to do next.`;
+  }
   const note = OWNER_IPC_CONFIRMING_NOTES[member];
+  if (read.startsWith('nothing:')) return `Before you rerun ${member}, there is ${read}.` + (note ? ` ${note}` : '');
   return `Before you rerun ${member}, run ${read} to see whether it committed; rerun it only if it did not. `
     + `The owner answers that read only after the earlier ${member} call has ended, so what it finds is final.`
     + (note ? ` ${note}` : '');

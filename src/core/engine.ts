@@ -471,7 +471,7 @@ import type { Part5FacadeMembers } from './engine-members/part5-facade-members.t
 import type { C1PrivacyMembers } from './engine-members/c1-privacy.ts';
 import type { C1CountMembers } from './engine-members/c1-count.ts';
 import type { ReadStatementMembers } from './engine-members/read-statements.ts';
-import type { FactsStatementMembers } from './engine-members/facts-statements.ts';
+import type { FactsRepairMembers } from './engine-members/facts-repair-composition.ts';
 import type { PersistenceMembers } from './engine-members/persistence.ts';
 import type { LedgerMembers } from './engine-members/ledgers.ts';
 import type { GovernanceMembers } from './engine-members/governance.ts';
@@ -1005,7 +1005,8 @@ export interface SourceRecordRow {
   created_at: Date; archived?: boolean; newest_content_at?: Date | null;
 }
 
-export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers {
+export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, ReadStatementMembers, FactsRepairMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers {
+
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind

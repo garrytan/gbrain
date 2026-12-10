@@ -280,6 +280,9 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'sampleDefaultHashTwinSlugs', 'sampleImportedDirSlugs', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector',
   'searchTitles', 'searchVector', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths',
   'traversePathsDetailed',
+  // Own-33 served reads. The two embedding helpers are support reads for installFactEmbeddings.
+  'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
+  'maxConversationRowNum', 'scanUnfencedFactRows',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
@@ -464,6 +467,15 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'transitionDecideReviewProposal', 'unsetConfig', 'updatePageContextualRetrievalState', 'updateSlug',
   'updateSourceConfig', 'updateTake', 'updateTakeEmbeddings', 'upsertChunks', 'upsertDecideState',
   'upsertEventProjection', 'upsertFile', 'upsertOpenLoop', 'upsertSegmentDerivations', 'writeContradictionsRun',
+  // Own-33 served writes and locks. Conservatively admit lockPageById as a writer gate member.
+  'replayPagePurges', 'restoreArchivedSource', 'writeReasonPurgeTombstones', 'expireCapturedFacts',
+  'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts', 'replaceOpCheckpointAtVersion',
+  'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders', 'rewriteTimelineRow',
+  'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
+  'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById',
+  'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact',
+  'setFactSupersededBy', 'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence',
+  'clearFenceHoldRows', 'moveKeptFactRows', 'setRowTrustTier',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

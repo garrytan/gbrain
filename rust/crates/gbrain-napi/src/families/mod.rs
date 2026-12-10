@@ -61,6 +61,7 @@ mod links;
 mod notifier;
 mod op_checkpoint;
 mod page_purges;
+mod part7_repair33;
 
 mod git_durability;
 mod git_effects;

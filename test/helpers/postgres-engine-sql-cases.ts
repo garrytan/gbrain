@@ -69,6 +69,7 @@ const OOS = {
   trustTierReads: 'out-of-scope:trust-tier-reads (born in engine-sql/trust-tier-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)',
   withdrawalDiscovery: 'out-of-scope:withdrawal-discovery (born in engine-sql/withdrawal-discovery.ts; master text pinned by test/n3-sql-move-parity.test.ts)',
   callerRawSql: 'out-of-scope:caller-raw-sql (statements callers ran through executeRaw, now typed members; pinned byte-identical by test/engine-sql-caller-raw-sql-pins.test.ts)',
+  own33CallerRawSql: 'out-of-scope:own33-caller-raw-sql (Own-33 33 caller conversions plus readStaleFactEmbeddingCensus/listStaleFactEmbeddingBatch support reads; exact master SQL/binds pinned by test/part7-facts-master-sql-pin.test.ts and test/part7-repair33-master-sql.test.ts; behavior exercised by test/engine-parity/part7-facts21.test.ts and test/engine-parity/part7-repair33.test.ts)',
   factsPurge: 'out-of-scope:facts-purge (born in engine-sql/facts-purge.ts; pinned by test/engine-parity/facts-purge.test.ts)',
   factPurgeSites: 'out-of-scope:fact-purge-sites (the fact purge plan, transaction and segment-storage statements of engine-sql/facts-purge.ts; pinned by test/fact-purge-sites-sql-pin.test.ts and test/engine-parity/fact-purge-sites.test.ts)',
   factsPurgePlan: 'out-of-scope:facts-purge-plan (born in engine-sql/facts-purge-plan.ts; pinned by test/engine-parity/purge-plan.test.ts and test/purge-plan-sql-pin.test.ts)',
@@ -654,6 +655,30 @@ export const DOMAIN_OF: Record<string, string> = {
   'writeSyncAdmissionStamp': OOS.part5_sync_admission,
   'writeSyncPassRow': OOS.part5_sync_hold_store,
   'writerReleaseStore': OOS.part5_writer_release,
+  // Own-33's 33 facts/repair caller conversions plus two fact-embedding support reads. Keep this distinct from
+  // the older callerRawSql category: the exact SQL/bind oracle and the parity suites are
+  // named in OOS.own33CallerRawSql. The two embedding reads are exercised within the
+  // installFactEmbeddings parity scenario and individually pinned in the facts SQL oracle.
+  'clearConversationPageFacts': OOS.own33CallerRawSql, 'deleteConversationOutcomeRows': OOS.own33CallerRawSql,
+  'expireAndDetachFact': OOS.own33CallerRawSql, 'expireFactInPlace': OOS.own33CallerRawSql,
+  'expireFactsByIds': OOS.own33CallerRawSql, 'factsOrAliasesMayMatch': OOS.own33CallerRawSql,
+  'readStaleFactEmbeddingCensus': OOS.own33CallerRawSql, 'listStaleFactEmbeddingBatch': OOS.own33CallerRawSql,
+  'installFactEmbeddings': OOS.own33CallerRawSql, 'linkConversationFact': OOS.own33CallerRawSql,
+  'lockPageById': OOS.own33CallerRawSql, 'maxConversationRowNum': OOS.own33CallerRawSql,
+  'moveConversationSourceWindows': OOS.own33CallerRawSql, 'narrowConversationExpiredCopies': OOS.own33CallerRawSql,
+  'placeRelinkedFact': OOS.own33CallerRawSql, 'scanUnfencedFactRows': OOS.own33CallerRawSql,
+  'setFactSupersededBy': OOS.own33CallerRawSql, 'stampConversationSourceWindows': OOS.own33CallerRawSql,
+  'updateFenceFactCells': OOS.own33CallerRawSql, 'adoptFactIntoFence': OOS.own33CallerRawSql,
+  'clearFenceHoldRows': OOS.own33CallerRawSql, 'moveKeptFactRows': OOS.own33CallerRawSql,
+  'setRowTrustTier': OOS.own33CallerRawSql, 'replayPagePurges': OOS.own33CallerRawSql,
+  'restoreArchivedSource': OOS.own33CallerRawSql, 'writeReasonPurgeTombstones': OOS.own33CallerRawSql,
+  'expireCapturedFacts': OOS.own33CallerRawSql, 'insertImpactLogRow': OOS.own33CallerRawSql,
+  'reattributeSessionFacts': OOS.own33CallerRawSql, 'rehomeEntityFacts': OOS.own33CallerRawSql,
+  'replaceOpCheckpointAtVersion': OOS.own33CallerRawSql, 'restoreOntologyFact': OOS.own33CallerRawSql,
+  'retireSessionTakes': OOS.own33CallerRawSql, 'deriveAccessReaders': OOS.own33CallerRawSql,
+  'rewriteTimelineRow': OOS.own33CallerRawSql,
+  'part7FactsSql': OOS.helper,
+
   "writeManualLinkTransitions": "out-of-scope:links (member=writeManualLinkTransitions; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",
   "writeLinkRelationshipState": "out-of-scope:links (member=writeLinkRelationshipState; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",
   "renameSource": "out-of-scope:sources (member=renameSource; SQL=src/core/engine-sql/sources-producers6a.ts; parity=test/engine-parity/part6-sources-proof.test.ts; approved=EMBER-part6-missing-three-owner; transferred-from=5b-13)",

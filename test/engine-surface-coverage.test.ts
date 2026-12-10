@@ -206,6 +206,18 @@ const INTERFACE_METHODS: readonly string[] = [
   'listHeldFenceTakeRows', 'readTakeRowTrust', 'listCatalogForeignKeys', 'countZeroWeightWithTakes', 'readDoctorSources',
   'recordHeldGenerationRow', 'renameSource', 'advanceSourceCommit', 'writeLinkRelationshipState', 'writeManualLinkTransitions',
   'readChatUsage',
+  // Own-33 typed caller replacements, installed through the composed SQL-engine facade.
+  // Their exact master SQL/binds are pinned by part7-facts-master-sql-pin and
+  // part7-repair33-master-sql; parity coverage is in part7-facts21 and part7-repair33.
+  'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace', 'expireFactsByIds',
+  'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch', 'installFactEmbeddings',
+  'linkConversationFact', 'lockPageById', 'maxConversationRowNum', 'moveConversationSourceWindows',
+  'narrowConversationExpiredCopies', 'placeRelinkedFact', 'scanUnfencedFactRows', 'setFactSupersededBy',
+  'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence', 'clearFenceHoldRows',
+  'moveKeptFactRows', 'setRowTrustTier', 'replayPagePurges', 'restoreArchivedSource',
+  'writeReasonPurgeTombstones', 'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts',
+  'rehomeEntityFacts', 'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes',
+  'deriveAccessReaders', 'rewriteTimelineRow',
 ];
 
 /**
@@ -246,6 +258,8 @@ const ENGINE_INTERNAL_HELPERS: readonly string[] = [
   // The unscoped engine-sql executors the timeline reads and the write-side reads run through.
   'timelineRead', 'writeMiscReads',
   'chunkRead', 'linkRead',
+  // Private executor accessor supplied by the installed Part 7 facts facade.
+  'part7FactsSql',
 ];
 
 /**
