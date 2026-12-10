@@ -821,7 +821,7 @@ deleteOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 readOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
 writeOpCheckpointRecords	persistence_journal	yes	5	no	yes	yes	serves
 readOpCheckpointRecord	persistence_journal	yes	8	no	yes	yes	serves
-readChronicleBackfillBatch	persistence_journal	yes	2	no	yes	yes	serves
+readChronicleBackfillBatch	persistence_journal	yes	4	no	yes	yes	serves
 declarePersistence	persistence_journal	no	0	no	-	-	-
 requireSynchronousCommit	persistence_journal	no	0	no	-	-	-
 claimHousekeepingTurn	persistence_journal	yes	1	no	yes	yes	serves
@@ -946,7 +946,7 @@ getPage	pages	yes	79	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	297	yes	yes	yes	serves
+putPage	pages	yes	299	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -1470,7 +1470,7 @@ listLexicalContestCandidates	first_day_bindings	yes	2	no	yes	yes	serves
 listRestatedPrivateCopies	first_day_bindings	yes	2	no	yes	yes	serves
 readPendingWriteReceipt	first_day_bindings	yes	1	no	yes	yes	serves
 listFactsToRetireFromPage	first_day_bindings	yes	1	no	yes	yes	serves
-readMemberPageWithdrawal	first_day_bindings	yes	1	no	yes	yes	serves
+readMemberPageWithdrawal	first_day_bindings	yes	2	no	yes	yes	serves
 readFactVisibility	first_day_bindings	yes	1	no	yes	yes	serves
 readReplacementTarget	first_day_bindings	yes	2	no	yes	yes	serves
 readFactForForget	first_day_bindings	yes	1	no	yes	yes	serves

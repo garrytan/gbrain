@@ -314,14 +314,16 @@ const ENGINE_INTERNAL_HELPERS: readonly string[] = [
  *   - rewriteLinks left the list when the BrainEngine parity suite
  *     (test/engine-parity/sync-aliases.test.ts) began calling it on every
  *     engine arm. Its PGLite smoke stays below as an ex-UNCALLED shape pin.
+ *   - chronicleStore and readChronicleBackfillBatch left the list when other
+ *     tests in test/ began calling them. Their PGLite smokes stay below,
+ *     unchanged, as ex-UNCALLED shape pins.
  */
 const UNCALLED: readonly string[] = [
   'readSyncConversionRows',
   // The chronicle typed surface (engine-sql/chronicle-{reads,executor,ledger}.ts): the callers move one at a time,
   // so until then the members are held with a smoke each (the pins and parity suites land with their caller moves).
   'upsertChronicleRow', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations',
-  'reserveChronicleJudgeSlot', 'pruneChronicleReservations', 'chronicleStore', 'insertConfigIfAbsent',
-  'readPageTruthLead', 'readChronicleBackfillBatch',
+  'reserveChronicleJudgeSlot', 'pruneChronicleReservations', 'insertConfigIfAbsent', 'readPageTruthLead',
 ];
 
 function methodNames(): string[] {
@@ -413,6 +415,18 @@ function unitEmbedding(): Float32Array {
 // Ex-UNCALLED shape pins: methods that gained references elsewhere (the
 // ratchet shrank, as designed); each keeps its original seeded-PGLite smoke.
 const EX_UNCALLED_SHAPE_PINS: Record<string, () => Promise<void>> = {
+  chronicleStore: async () => {
+    // The executor store answers an unknown campaign with the aggregate's zero row.
+    expect(await (await engine.chronicleStore()).campaignSpentUsd('surface-smoke-campaign')).toEqual({ usd: 0 });
+  },
+  readChronicleBackfillBatch: async () => {
+    const rows = await engine.readChronicleBackfillBatch({ types: ['note'], slugPatterns: [], extractorVersion: 2, afterId: 0 });
+    expect(rows.length).toBeGreaterThan(0);
+    for (const r of rows) {
+      expect(typeof r.slug).toBe('string');
+      expect(typeof r.done).toBe('boolean');
+    }
+  },
   listPrefixSampledPages: async () => {
     // One row per two-segment prefix, ordered by prefix; inbound-link count
     // is the tiebreaker inside a prefix; representative_chunk_id resolves to
@@ -509,10 +523,6 @@ const SMOKES: Record<string, () => Promise<void>> = {
   pruneChronicleReservations: async () => {
     await engine.pruneChronicleReservations();
   },
-  chronicleStore: async () => {
-    // The executor store answers an unknown campaign with the aggregate's zero row.
-    expect(await (await engine.chronicleStore()).campaignSpentUsd('surface-smoke-campaign')).toEqual({ usd: 0 });
-  },
   insertConfigIfAbsent: async () => {
     await engine.insertConfigIfAbsent('chronicle.surface-smoke', 'v1');
     // An existing value stays.
@@ -522,14 +532,6 @@ const SMOKES: Record<string, () => Promise<void>> = {
   readPageTruthLead: async () => {
     // An inline-body page has no truth_lead (that column stages a segmented page's body prefix).
     expect(await engine.readPageTruthLead(fundAPageId)).toBeNull();
-  },
-  readChronicleBackfillBatch: async () => {
-    const rows = await engine.readChronicleBackfillBatch({ types: ['note'], slugPatterns: [], extractorVersion: 2, afterId: 0 });
-    expect(rows.length).toBeGreaterThan(0);
-    for (const r of rows) {
-      expect(typeof r.slug).toBe('string');
-      expect(typeof r.done).toBe('boolean');
-    }
   },
 };
 
