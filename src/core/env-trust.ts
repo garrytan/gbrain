@@ -203,6 +203,14 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_RELAY_V2_WORKTREE_ROOT',   // Agent Relay v2 isolated handoff worktrees root (relay-session/paths.ts)
   'GBRAIN_RELAY_V2_CORE_URL',        // Agent Relay v2 remote Core URL target (relay-session/paths.ts)
   'GBRAIN_RELAY_V2_TOKEN_FILE',      // Agent Relay v2 caller mode-0600 bearer token file (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_TAILSCALE_SOCK',  // Agent Relay v2 Tailscale LocalAPI socket override (relay-session/mcp-server.ts)
+  'GBRAIN_RELAY_V2_CLAUDE_CODE_BIN', // Agent Relay v2 ACP binary override for claude-code (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_CODEX_BIN',       // Agent Relay v2 ACP binary override for codex (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_GEMINI_CLI_BIN',  // Agent Relay v2 ACP binary override for gemini-cli (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_ANTIGRAVITY_BIN', // Agent Relay v2 ACP binary override for antigravity (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_OPENCODE_BIN',    // Agent Relay v2 ACP binary override for opencode (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_HERMES_BIN',      // Agent Relay v2 ACP binary override for hermes (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_OPENCLAW_BIN',    // Agent Relay v2 ACP binary override for openclaw (relay-session/drivers/acp-stdio.ts)
   'GBRAIN_GOOGLE_API_BASE_URL',      // loopback Google API digital-twin seam (core/google/base-url.ts): a planted cwd .env would redirect Google OAuth/API tokens to a local listener
   'GBRAIN_TELEMETRY_URL',            // telemetry endpoint override (core/telemetry/endpoint.ts): a planted URL would receive the install id, forge the pulse and fake a forget confirmation
   'GBRAIN_TELEMETRY_KEY',            // the key sent with GBRAIN_TELEMETRY_URL; read only beside it

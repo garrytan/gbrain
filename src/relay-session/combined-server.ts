@@ -9,6 +9,7 @@
  */
 import { RELAY_V2_DEFAULT_MAX_BODY_BYTES } from './auth.ts';
 import type { RelayV2HttpHandler, RelayV2HttpServerRef } from './mcp-server.ts';
+import { RELAY_V2_WORKER_MAX_BODY_BYTES } from './worker-server.ts';
 
 export interface CombinedV1SurfaceAdapter {
   handle(req: Request, peerIp: string | null): Promise<Response>;
@@ -99,7 +100,7 @@ export function startCombinedRelayServer(opts: CombinedRelayServerOptions): Comb
   }
   const v1Path = opts.v1.endpointPath ?? '/relay/mcp';
   const v2Cap = opts.v2.maxBodyBytes ?? RELAY_V2_DEFAULT_MAX_BODY_BYTES;
-  const listenerBodyCap = Math.max(opts.v1.maxBodyBytes, v2Cap);
+  const listenerBodyCap = Math.max(opts.v1.maxBodyBytes, v2Cap, RELAY_V2_WORKER_MAX_BODY_BYTES);
 
   const server = Bun.serve({
     hostname,

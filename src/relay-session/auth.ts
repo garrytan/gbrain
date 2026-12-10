@@ -34,6 +34,29 @@ const UNIFORM_401_BODY = Object.freeze({ error: 'unauthorized', code: 'unauthori
 // Constant dummy Ed25519 key used on missing/revoked/expired Ed25519 grants so
 // verification CPU cost matches an active-grant signature check (zero-oracle).
 const DUMMY_ED25519_PUBKEY = generateKeyPairSync('ed25519').publicKey;
+// Bounded in-memory replay guard used when skipLastUsedWrite defers SQLite
+// nonce writes (e.g., non-persistent artifact quarantine) so rejected requests
+// leave zero SQLite and zero WAL bytes while still preventing replay.
+const DEFERRED_NONCE_CACHE = new Map<string, number>();
+const DEFERRED_NONCE_MAX_ENTRIES = 8_192;
+
+function reserveDeferredNonce(grantId: string, nonce: string, requestTsSec: number, nowSec: number): boolean {
+  if (DEFERRED_NONCE_CACHE.size > DEFERRED_NONCE_MAX_ENTRIES) {
+    for (const [k, expSec] of DEFERRED_NONCE_CACHE) {
+      if (expSec <= nowSec) DEFERRED_NONCE_CACHE.delete(k);
+    }
+    if (DEFERRED_NONCE_CACHE.size > DEFERRED_NONCE_MAX_ENTRIES) {
+      const oldest = DEFERRED_NONCE_CACHE.keys().next().value;
+      if (oldest !== undefined) DEFERRED_NONCE_CACHE.delete(oldest);
+    }
+  }
+  const key = `${grantId}\0${nonce}`;
+  const existingExp = DEFERRED_NONCE_CACHE.get(key);
+  if (existingExp !== undefined && existingExp > nowSec) return false;
+  const expiresAtSec = Math.max(nowSec + 605, requestTsSec + 305);
+  DEFERRED_NONCE_CACHE.set(key, expiresAtSec);
+  return true;
+}
 
 export class RelayV2BodyTooLargeError extends Error {
   readonly status = 413 as const;
@@ -310,6 +333,8 @@ export interface AuthenticateRelayV2RequestOpts {
   ) => Promise<RelayV2TailnetIdentity | null> | RelayV2TailnetIdentity | null;
   rateLimiter?: RateLimiter;
   failedAuthLimiter?: RateLimiter;
+  /** Skip the non-security last_used_at SQLite UPDATE while still enforcing a read-only post-body grant liveness check (used by non-persistent quarantine routes to guarantee zero SQLite/WAL bytes on rejected payloads). */
+  skipLastUsedWrite?: boolean;
   now?: () => number;
 }
 
@@ -319,6 +344,7 @@ export type AuthenticateRelayV2Result =
       grant: RelayV2GrantRecord;
       authMethod: 'bearer' | 'ed25519';
       rawBody: Buffer;
+      deferredNonce?: { grantId: string; nonce: string; requestTsSec: number; nowSec: number };
     }
   | {
       ok: false;
@@ -443,6 +469,7 @@ export async function authenticateRelayV2Request(
   let authMethod: 'bearer' | 'ed25519';
   let rawBody: Buffer;
   let ed25519RequestTsSec: number | null = null;
+  let deferredNonce: { grantId: string; nonce: string; requestTsSec: number; nowSec: number } | undefined;
 
   if (hasBearer) {
     authMethod = 'bearer';
@@ -569,9 +596,25 @@ export async function authenticateRelayV2Request(
       return chargeFailedAuth();
     }
 
-    const nonceOutcome = opts.store.consumeNonce(candidate.grant_id, nonceHeader, requestTsSec, postReadNowSec);
-    if (!nonceOutcome.accepted) {
-      return chargeFailedAuth();
+    if (opts.skipLastUsedWrite) {
+      const existingDbNonce = opts.store.getNonceRecord(candidate.grant_id, nonceHeader);
+      if (existingDbNonce && Date.parse(existingDbNonce.expires_at) > postReadNowMs) {
+        return chargeFailedAuth();
+      }
+      if (!reserveDeferredNonce(candidate.grant_id, nonceHeader, requestTsSec, postReadNowSec)) {
+        return chargeFailedAuth();
+      }
+      deferredNonce = {
+        grantId: candidate.grant_id,
+        nonce: nonceHeader,
+        requestTsSec,
+        nowSec: postReadNowSec,
+      };
+    } else {
+      const nonceOutcome = opts.store.consumeNonce(candidate.grant_id, nonceHeader, requestTsSec, postReadNowSec);
+      if (!nonceOutcome.accepted) {
+        return chargeFailedAuth();
+      }
     }
 
     verifiedGrant = candidate;
@@ -604,7 +647,12 @@ export async function authenticateRelayV2Request(
     return chargeFailedAuth();
   }
   const finalNowIso = new Date(finalNowMs).toISOString();
-  if (!opts.store.touchActiveGrantLastUsed(verifiedGrant.grant_id, finalNowIso)) {
+  if (opts.skipLastUsedWrite) {
+    const liveGrant = opts.store.getGrantById(verifiedGrant.grant_id);
+    if (!liveGrant || liveGrant.revoked_at !== null || !(Date.parse(liveGrant.expires_at) > finalNowMs)) {
+      return chargeFailedAuth();
+    }
+  } else if (!opts.store.touchActiveGrantLastUsed(verifiedGrant.grant_id, finalNowIso)) {
     return chargeFailedAuth();
   }
   return {
@@ -612,6 +660,7 @@ export async function authenticateRelayV2Request(
     grant: verifiedGrant,
     authMethod,
     rawBody,
+    ...(deferredNonce ? { deferredNonce } : {}),
   };
 }
 

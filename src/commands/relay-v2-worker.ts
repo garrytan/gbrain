@@ -1,0 +1,340 @@
+/**
+ * Standalone CLI command group: `gbrain relay worker <start|probe|repo>`.
+ *
+ * Strictly pre-connect and engine-free: NEVER touches BrainEngine or the owner
+ * brain DB. Manages mode-0600 worker-v2.config.json repo handles, probes the
+ * 7 ACP harnesses, and runs the local UDS or remote HTTPS/Tailnet worker daemon.
+ */
+import { lstatSync, readFileSync } from 'node:fs';
+import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
+import {
+  isRelayV2AcpHarnessId,
+  probeAcpHarness,
+  probeAllAcpHarnesses,
+} from '../relay-session/drivers/acp-stdio.ts';
+import { readPrivateTokenFile } from '../relay-session/client.ts';
+import { RELAY_V2_ACP_HARNESSES } from '../relay-session/types.ts';
+import {
+  RelayV2WorkerDaemon,
+  RelayV2WorkerRpcClient,
+  addWorkerRepo,
+  createLocalUdsWorkerDaemon,
+  listWorkerRepos,
+  loadWorkerConfig,
+  removeWorkerRepo,
+  resolveWorkerConfigPath,
+} from '../relay-session/worker-client.ts';
+import { RELAY_V2_LOCAL_UDS_TARGET_ID } from '../relay-session/worker-uds.ts';
+
+function readFlagValue(args: string[], flag: string): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const cur = args[i]!;
+    if (cur === '--') break;
+    if (cur === flag) {
+      const next = args[i + 1];
+      if (!next || next.startsWith('--')) {
+        throw new Error(`${flag} requires a value`);
+      }
+      return next;
+    }
+  }
+  return undefined;
+}
+
+function hasFlag(args: string[], flag: string): boolean {
+  for (const cur of args) {
+    if (cur === '--') break;
+    if (cur === flag) return true;
+  }
+  return false;
+}
+
+function readPositionals(args: string[], valueFlags: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const cur = args[i]!;
+    if (cur === '--') {
+      out.push(...args.slice(i + 1));
+      break;
+    }
+    if (cur.startsWith('-')) {
+      if (valueFlags.has(cur) && i + 1 < args.length) i++;
+      continue;
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
+async function emitOutput(jsonMode: boolean, data: unknown, humanText: string): Promise<void> {
+  if (jsonMode) {
+    await writeStdoutFinal(JSON.stringify(data, null, 2) + '\n');
+  } else {
+    await writeStdoutFinal(humanText.endsWith('\n') ? humanText : humanText + '\n');
+  }
+}
+
+async function printWorkerHelp(): Promise<void> {
+  await writeStdoutFinal(
+    [
+      'Usage: gbrain relay worker <start|probe|repo> [options]',
+      '',
+      'Manage and run an Agent Relay v2 execution worker (ACP stdio harnesses).',
+      '',
+      'Subcommands:',
+      '  start                      Run the worker daemon (local UDS by default, or remote --core-url)',
+      '  probe                      Probe available ACP harnesses (claude-code, codex, gemini-cli, antigravity, opencode, hermes, openclaw)',
+      '  repo add <handle> <path>   Allowlist a local workspace root in mode-0600 worker-v2.config.json',
+      '  repo list                  List allowlisted workspace repo handles',
+      '  repo remove <handle>       Remove an allowlisted workspace repo handle',
+      '',
+      'Start options:',
+      '  --socket <path>            Local UDS socket path (default: resolved <=96B worker-v2.sock)',
+      '  --secret-file <path>       Mode-0600 local worker bearer secret (default: ~/.gbrain/relay/worker-v2.secret)',
+      '  --core-url <url>           Remote Relay v2 Core URL (e.g. https://host.ts.net:8720)',
+      '  --grant-id <id>            Ed25519 worker grant_id (with --key-file)',
+      '  --key-file <path>          Mode-0600 Ed25519 private key PEM file for remote worker auth',
+      '  --token-file <path>        Mode-0600 bearer token file for remote worker auth',
+      '  --target-id <id>           Worker target_id (default: local-uds or worker-v2.config.json)',
+      '  --label <text>             Human-readable target label',
+      '  --config <path>            Path to worker-v2.config.json',
+      '  --experimental-acp-v2      Opt in to pinned ACP v2 capability negotiation (default: stable ACP v1)',
+      '  --live-probe               Run live ACP initialize handshakes during startup probe',
+      '  --json                     Emit machine-readable JSON',
+    ].join('\n') + '\n',
+  );
+}
+
+async function runWorkerProbe(args: string[]): Promise<void> {
+  const jsonMode = hasFlag(args, '--json');
+  const live = hasFlag(args, '--live');
+  const experimentalAcpV2 = hasFlag(args, '--experimental-acp-v2');
+  const harnessFilter = readFlagValue(args, '--harness');
+
+  if (harnessFilter !== undefined && !isRelayV2AcpHarnessId(harnessFilter)) {
+    throw new Error(
+      `Unknown ACP harness '${harnessFilter}'. Supported: ${RELAY_V2_ACP_HARNESSES.join(', ')}`,
+    );
+  }
+  const typedHarness = harnessFilter !== undefined && isRelayV2AcpHarnessId(harnessFilter) ? harnessFilter : undefined;
+
+  const drivers = typedHarness
+    ? [
+        await probeAcpHarness(typedHarness, {
+          experimentalAcpV2,
+          liveHandshake: live,
+        }),
+      ]
+    : await probeAllAcpHarnesses({
+        experimentalAcpV2,
+        liveHandshake: live,
+      });
+
+  const repos = listWorkerRepos({ configPath: readFlagValue(args, '--config') });
+  const payload = {
+    protocol: 'acp-stdio',
+    experimental_acp_v2: experimentalAcpV2,
+    live_handshake: live,
+    config_path: readFlagValue(args, '--config') ?? resolveWorkerConfigPath(),
+    repos_count: repos.length,
+    drivers,
+  };
+  const lines = [
+    `Relay v2 ACP worker probe (${drivers.filter((d) => d.available).length}/${drivers.length} available, repos=${repos.length}):`,
+    ...drivers.map(
+      (d) =>
+        `  [${d.available ? 'OK' : 'MISSING'}] ${d.harness_id} (${d.driver_id}, acp=v${d.acp_protocol_version}) ${d.binary_path ?? 'not found'}${d.probe_error ? ' — ' + d.probe_error : ''}`,
+    ),
+  ].join('\n');
+  await emitOutput(jsonMode, payload, lines);
+}
+
+async function runWorkerRepo(args: string[]): Promise<void> {
+  const sub = args[0];
+  const rest = args.slice(1);
+  const jsonMode = hasFlag(rest, '--json') || hasFlag(args, '--json');
+  const configPath = readFlagValue(rest, '--config');
+
+  if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
+    await writeStdoutFinal(
+      'Usage: gbrain relay worker repo <add <handle> <path> [--description TEXT] | list | remove <handle>> [--config PATH] [--json]\n',
+    );
+    return;
+  }
+
+  if (sub === 'list') {
+    const repos = listWorkerRepos({ configPath });
+    const lines =
+      repos.length === 0
+        ? 'No worker workspace repos configured. Add one with: gbrain relay worker repo add <handle> <path>'
+        : repos.map((r) => `${r.handle}  ${r.root}${r.description ? '  (' + r.description + ')' : ''}`).join('\n');
+    await emitOutput(jsonMode, { repos }, lines);
+    return;
+  }
+
+  if (sub === 'add') {
+    const pos = readPositionals(rest, new Set(['--description', '--config']));
+    const handle = pos[0];
+    const rootPath = pos[1];
+    if (!handle || !rootPath) {
+      throw new Error('gbrain relay worker repo add requires <handle> <path>');
+    }
+    const entry = addWorkerRepo(handle, rootPath, {
+      description: readFlagValue(rest, '--description'),
+      configPath,
+    });
+    await emitOutput(jsonMode, { ok: true, repo: entry }, `Added worker repo ${entry.handle} -> ${entry.root}`);
+    return;
+  }
+
+  if (sub === 'remove' || sub === 'rm') {
+    const pos = readPositionals(rest, new Set(['--config']));
+    const handle = pos[0];
+    if (!handle) {
+      throw new Error('gbrain relay worker repo remove requires <handle>');
+    }
+    const removed = removeWorkerRepo(handle, { configPath });
+    await emitOutput(
+      jsonMode,
+      { ok: removed, handle, removed },
+      removed ? `Removed worker repo ${handle}` : `Worker repo not found: ${handle}`,
+    );
+    if (!removed) setCliExitVerdict(1);
+    return;
+  }
+
+  throw new Error(`Unknown relay worker repo subcommand '${sub}'. Expected add, list, or remove.`);
+}
+
+function waitForShutdownSignal(onShutdown: () => Promise<void>): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let stopping = false;
+    const handler = (): void => {
+      if (stopping) return;
+      stopping = true;
+      process.off('SIGINT', handler);
+      process.off('SIGTERM', handler);
+      void onShutdown().finally(resolve);
+    };
+    process.on('SIGINT', handler);
+    process.on('SIGTERM', handler);
+  });
+}
+
+async function runWorkerStart(args: string[]): Promise<void> {
+  const jsonMode = hasFlag(args, '--json');
+  const coreUrl = readFlagValue(args, '--core-url') ?? readFlagValue(args, '--core');
+  const socketPath = readFlagValue(args, '--socket');
+  const secretPath = readFlagValue(args, '--secret-file') ?? readFlagValue(args, '--secret-path');
+  const configPath = readFlagValue(args, '--config');
+  const targetId = readFlagValue(args, '--target-id') ?? readFlagValue(args, '--target');
+  const label = readFlagValue(args, '--label');
+  const experimentalAcpV2 = hasFlag(args, '--experimental-acp-v2');
+  const liveProbe = hasFlag(args, '--live-probe');
+
+  let daemon: RelayV2WorkerDaemon;
+  if (coreUrl) {
+    const grantId = readFlagValue(args, '--grant-id');
+    const keyFile = readFlagValue(args, '--key-file');
+    const tokenFile = readFlagValue(args, '--token-file');
+    const cfg = loadWorkerConfig({ configPath });
+    let rpc: RelayV2WorkerRpcClient;
+    if (keyFile && grantId) {
+      const st = lstatSync(keyFile);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new Error(`Refusing symlink or non-file private key: ${keyFile}`);
+      }
+      if (process.platform !== 'win32') {
+        if ((st.mode & 0o077) !== 0) {
+          throw new Error(`Refusing loose permissions (${(st.mode & 0o777).toString(8)}) on private key ${keyFile}; expected 0600`);
+        }
+        if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+          throw new Error(`Refusing private key owned by uid ${st.uid}: ${keyFile}`);
+        }
+      }
+      const privateKeyPem = readFileSync(keyFile, 'utf8');
+      rpc = new RelayV2WorkerRpcClient({
+        mode: 'http',
+        baseUrl: coreUrl,
+        ed25519: { grantId, privateKeyPem },
+      });
+    } else if (tokenFile) {
+      const bearerToken = readPrivateTokenFile(tokenFile);
+      rpc = new RelayV2WorkerRpcClient({
+        mode: 'http',
+        baseUrl: coreUrl,
+        bearerToken,
+      });
+    } else {
+      throw new Error('Remote worker start (--core-url) requires either (--grant-id + --key-file) or --token-file');
+    }
+    daemon = new RelayV2WorkerDaemon({
+      targetId: targetId ?? cfg.target_id ?? 'remote-worker',
+      label: label ?? cfg.label ?? 'Remote ACP Worker',
+      kind: 'remote_sandbox',
+      isolationLevel: cfg.isolation_level ?? 'same_uid_advisory',
+      trustTier: cfg.trust_tier ?? 'standard',
+      canEnforceApprovals: cfg.can_enforce_approvals ?? false,
+      experimentalAcpV2: experimentalAcpV2 || Boolean(cfg.experimental_acp_v2),
+      liveProbe,
+      configPath,
+      rpc,
+    });
+  } else {
+    daemon = createLocalUdsWorkerDaemon({
+      socketPath,
+      secretPath,
+      configPath,
+      targetId: targetId ?? RELAY_V2_LOCAL_UDS_TARGET_ID,
+      label,
+      experimentalAcpV2,
+      liveProbe,
+    });
+  }
+
+  const started = await daemon.start();
+  const info = {
+    status: 'running',
+    target_id: daemon.targetId,
+    worker_incarnation_id: daemon.workerIncarnationId,
+    transport: coreUrl ? 'http' : 'uds',
+    available_harnesses: started.drivers.filter((d) => d.available).map((d) => d.harness_id),
+    experimental_acp_v2: experimentalAcpV2,
+  };
+  await emitOutput(
+    jsonMode,
+    info,
+    `gbrain relay worker running (target=${daemon.targetId}, incarnation=${daemon.workerIncarnationId}, harnesses=${info.available_harnesses.join(',') || 'none'})`,
+  );
+
+  await waitForShutdownSignal(async () => {
+    await daemon.stop();
+  });
+}
+
+export async function runRelayV2Worker(args: string[]): Promise<void> {
+  const sub = args[0];
+  if (!sub || sub === '--help' || sub === '-h' || sub === 'help') {
+    await printWorkerHelp();
+    return;
+  }
+  const rest = args.slice(1);
+  if (hasFlag(rest, '--help') || hasFlag(rest, '-h')) {
+    await printWorkerHelp();
+    return;
+  }
+
+  switch (sub) {
+    case 'start':
+      await runWorkerStart(rest);
+      return;
+    case 'probe':
+      await runWorkerProbe(rest);
+      return;
+    case 'repo':
+      await runWorkerRepo(rest);
+      return;
+    default:
+      throw new Error(`Unknown relay worker subcommand '${sub}'. Run 'gbrain relay worker --help'.`);
+  }
+}

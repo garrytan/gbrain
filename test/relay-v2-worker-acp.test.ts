@@ -1,0 +1,1655 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { shouldForceExitAfterMain } from '../src/core/cli-force-exit.ts';
+import { spawnSync } from '../src/core/spawn.ts';
+import { signRelayV2Ed25519Request } from '../src/relay-session/auth.ts';
+import { runRelayV2Canary } from '../src/relay-session/canary-v2.ts';
+import {
+  ACP_HARNESS_SPECS,
+  buildCleanHarnessEnv,
+  probeAcpHarness,
+  startAcpStdioSession,
+  type AcpEmittedEvent,
+} from '../src/relay-session/drivers/acp-stdio.ts';
+import { generateRelayV2Ed25519Keypair, issueRelayV2Grant } from '../src/relay-session/grants.ts';
+import { startRelayV2Server } from '../src/relay-session/mcp-server.ts';
+import { RelayV2PubSub, executeRelayV2Tool } from '../src/relay-session/operations.ts';
+import {
+  RelayV2ArtifactQuarantine,
+  checkSteerTaintFloor,
+  enforceBoundSessionGrantIsolation,
+} from '../src/relay-session/quarantine.ts';
+import { openRelayV2Store } from '../src/relay-session/store.ts';
+import { createSessionApproval, mapCommandRow } from '../src/relay-session/store-ops.ts';
+import { sha256Hex } from '../src/relay-session/store-rows.ts';
+import { sweepRelayV2Once } from '../src/relay-session/sweeper.ts';
+import { RELAY_V2_ACP_HARNESSES, RELAY_V2_TOKEN_PREFIX } from '../src/relay-session/types.ts';
+import {
+  RelayV2WorkerDaemon,
+  RelayV2WorkerRpcClient,
+  WorkerSelfFenceMonitor,
+  addWorkerRepo,
+  createLocalUdsWorkerDaemon,
+  listWorkerRepos,
+  removeWorkerRepo,
+} from '../src/relay-session/worker-client.ts';
+import {
+  RELAY_V2_LOCAL_UDS_TARGET_ID,
+  RELAY_V2_MAX_UDS_PATH_BYTES,
+  assertPrivateWorkerSocket,
+  ensureVerifiedUdsDir,
+  readPrivateWorkerSecretFile,
+  resolveWorkerUdsPath,
+} from '../src/relay-session/worker-uds.ts';
+
+const tmpDirs: string[] = [];
+
+function makeTmpDir(prefix = 'gbrain-rv2-p3-'): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  chmodSync(d, 0o700);
+  tmpDirs.push(d);
+  return d;
+}
+
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    const d = tmpDirs.pop()!;
+    try {
+      rmSync(d, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup races
+    }
+  }
+});
+
+/**
+ * Write a real runnable fake ACP subprocess script (supports both ACP v1 default
+ * and pinned ACP v2 opt-in, permission requests, slow turns for cancel/steer,
+ * split-secret emission, and env dump verification).
+ */
+function writeFakeAcpScript(dir: string, name = 'fake-acp.ts'): string {
+  const scriptPath = join(dir, name);
+  const code = `#!/usr/bin/env bun
+import { createInterface } from 'node:readline';
+
+const mode = process.env.FAKE_ACP_MODE || 'v1';
+let sessionId = 'acp_sess_' + process.pid;
+let activePromptId: string | number | null = null;
+let activePromptTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingPermResolve: ((res: unknown) => void) | null = null;
+let permSeq = 1;
+
+function send(obj: Record<string, unknown>) {
+  process.stdout.write(JSON.stringify(obj) + '\\n');
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (raw) => {
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  let msg: any;
+  try {
+    msg = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+
+  // Response to our outgoing session/request_permission
+  if (msg.id !== undefined && !msg.method) {
+    if (pendingPermResolve) {
+      const fn = pendingPermResolve;
+      pendingPermResolve = null;
+      fn(msg.result);
+    }
+    return;
+  }
+
+  const { id, method, params } = msg;
+  if (method === 'initialize') {
+    if (mode === 'v2' && params?.protocolVersion === 2) {
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: '2.0.0',
+          agentCapabilities: { loadSession: true, steer: true, queue: true },
+        },
+      });
+    } else {
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true },
+        },
+      });
+    }
+    return;
+  }
+
+  if (method === 'session/new') {
+    send({ jsonrpc: '2.0', id, result: { sessionId } });
+    return;
+  }
+
+  if (method === 'session/load') {
+    sessionId = params?.sessionId || sessionId;
+    send({ jsonrpc: '2.0', id, result: {} });
+    return;
+  }
+
+  if (method === 'session/steer') {
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: { accepted: true, receiptId: 'v2_steer_rcpt_' + id },
+    });
+    return;
+  }
+
+  if (method === 'session/queue') {
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: { queued: true, receiptId: 'v2_queue_rcpt_' + id },
+    });
+    return;
+  }
+
+  if (method === 'session/cancel') {
+    if (activePromptTimer) {
+      clearTimeout(activePromptTimer);
+      activePromptTimer = null;
+    }
+    if (activePromptId !== null) {
+      const pid = activePromptId;
+      activePromptId = null;
+      send({ jsonrpc: '2.0', id: pid, result: { stopReason: 'cancelled' } });
+    }
+    return;
+  }
+
+  if (method === 'session/prompt') {
+    const promptText = String(params?.prompt?.[0]?.text ?? '');
+    activePromptId = id;
+
+    if (promptText === 'DUMP_ENV_KEYS') {
+      const keys = Object.keys(process.env).sort();
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'ENV_KEYS:' + JSON.stringify(keys) + ' TOKEN_SET:' + Boolean(process.env.GBRAIN_RELAY_V2_SESSION_TOKEN) },
+          },
+        },
+      });
+      activePromptId = null;
+      send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+
+    if (promptText === 'SPLIT_SECRET') {
+      const fakeTok = 'gbrain_rs_' + 'a1b2c3d4'.repeat(8);
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'prefix ' + fakeTok.slice(0, 18) } },
+        },
+      });
+      setTimeout(() => {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: fakeTok.slice(18) + ' suffix' } },
+          },
+        });
+        activePromptId = null;
+        send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      }, 20);
+      return;
+    }
+
+    if (promptText === 'ASK_PERMISSION') {
+      const reqId = 'perm_' + permSeq++;
+      pendingPermResolve = (res: any) => {
+        const outcome = res?.outcome?.optionId || res?.outcome?.outcome || 'unknown';
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'PERM_DECISION:' + outcome } },
+          },
+        });
+        activePromptId = null;
+        send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      };
+      send({
+        jsonrpc: '2.0',
+        id: reqId,
+        method: 'session/request_permission',
+        params: {
+          sessionId,
+          toolCall: { kind: 'execute', title: 'Run unit tests', rawInput: 'bun test' },
+          options: [
+            { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+            { optionId: 'reject_once', kind: 'reject_once', name: 'Reject' },
+          ],
+        },
+      });
+      return;
+    }
+
+    if (promptText.startsWith('SLOW_TURN')) {
+      const ms = Number(promptText.split(':')[1] || '400');
+      // Emit an unrelated session/update midway to prove ACP v1 steer is never fooled!
+      const midTimer = setTimeout(() => {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working_step_1 ' } },
+          },
+        });
+      }, 40);
+      activePromptTimer = setTimeout(() => {
+        clearTimeout(midTimer);
+        activePromptTimer = null;
+        if (activePromptId === id) {
+          activePromptId = null;
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId,
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'slow_done' } },
+            },
+          });
+          send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+        }
+      }, ms);
+      return;
+    }
+
+    if (promptText === 'STREAM_FOREVER') {
+      let tick = 0;
+      const iv = setInterval(() => {
+        tick++;
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'tick_' + tick + '_' + 'x'.repeat(20000) } },
+          },
+        });
+      }, 30);
+      activePromptTimer = setTimeout(() => clearInterval(iv), 30_000);
+      return;
+    }
+
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ECHO:' + promptText } },
+      },
+    });
+    activePromptId = null;
+    send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+  }
+});
+`;
+  writeFileSync(scriptPath, code, { mode: 0o700 });
+  return scriptPath;
+}
+
+function fileSha256(path: string): string {
+  if (!existsSync(path)) return 'missing';
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitFor<T>(fn: () => T | Promise<T>, timeoutMs = 8_000, intervalMs = 25): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const val = await fn();
+      if (val) return val;
+    } catch (err) {
+      lastErr = err;
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw new Error(`waitFor timed out after ${timeoutMs}ms${lastErr ? ': ' + String(lastErr) : ''}`);
+}
+
+describe('Relay v2 PR 3: AcpStdioDriver, buildCleanHarnessEnv & ACP v1/v2 honest steer', () => {
+  test('all 7 ACP harnesses are registered (excluding herdr) and buildCleanHarnessEnv drops all ambient secrets', async () => {
+    expect(RELAY_V2_ACP_HARNESSES).toEqual([
+      'claude-code',
+      'codex',
+      'gemini-cli',
+      'antigravity',
+      'opencode',
+      'hermes',
+      'openclaw',
+    ]);
+    for (const h of RELAY_V2_ACP_HARNESSES) {
+      expect(ACP_HARNESS_SPECS[h].driver_id).toBe(`acp-stdio:${h}`);
+    }
+
+    const dir = makeTmpDir();
+    const fakeAcp = writeFakeAcpScript(dir);
+    const events: AcpEmittedEvent[] = [];
+
+    const poisonedEnv: Record<string, string | undefined> = {
+      PATH: process.env.PATH,
+      HOME: dir,
+      ANTHROPIC_API_KEY: 'sk-ant-allowed-for-claude',
+      OPENAI_API_KEY: 'sk-openai-wrong-harness-drop',
+      GBRAIN_RELAY_TOKEN: 'gbrain_rt_' + '1'.repeat(64),
+      GBRAIN_RELAY_V2_WORKER_TOKEN: 'gbrain_rs_' + '2'.repeat(64),
+      GBRAIN_RELAY_V2_DB_PATH: '/tmp/secret-db.sqlite',
+      GBRAIN_DATABASE_URL: 'postgresql://secret-db',
+      DATABASE_URL: 'postgresql://secret-db2',
+      AWS_SECRET_ACCESS_KEY: 'aws_secret_must_not_leak',
+      SUPABASE_SERVICE_ROLE_KEY: 'supa_secret_must_not_leak',
+      GITHUB_TOKEN: 'ghp_must_not_leak',
+      UNRELATED_CUSTOM_SECRET: 'random_must_not_leak',
+    };
+
+    const clean = buildCleanHarnessEnv({ harnessId: 'claude-code', baseEnv: poisonedEnv });
+    expect(clean.ANTHROPIC_API_KEY).toBe('sk-ant-allowed-for-claude');
+    expect(clean.OPENAI_API_KEY).toBeUndefined();
+    expect(clean.GBRAIN_RELAY_TOKEN).toBeUndefined();
+    expect(clean.GBRAIN_RELAY_V2_WORKER_TOKEN).toBeUndefined();
+    expect(clean.GBRAIN_RELAY_V2_DB_PATH).toBeUndefined();
+    expect(clean.GBRAIN_DATABASE_URL).toBeUndefined();
+    expect(clean.DATABASE_URL).toBeUndefined();
+    expect(clean.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+    expect(clean.SUPABASE_SERVICE_ROLE_KEY).toBeUndefined();
+    expect(clean.GITHUB_TOKEN).toBeUndefined();
+    expect(clean.UNRELATED_CUSTOM_SECRET).toBeUndefined();
+
+    // Verify inside the ACTUAL spawned child process (with mcpPassthrough observer token)
+    const sess = await startAcpStdioSession({
+      sessionId: 'sess_env_check',
+      harnessId: 'claude-code',
+      cwd: dir,
+      env: poisonedEnv,
+      overrideBin: process.execPath,
+      overrideArgs: [fakeAcp],
+      mcpPassthrough: {
+        sessionId: 'sess_env_check',
+        sessionToken: 'gbrain_rs_' + '9'.repeat(64),
+        mcpUrl: 'http://127.0.0.1:8720/relay/v2/mcp',
+      },
+      onEvent: (ev) => events.push(ev),
+    });
+
+    try {
+      expect(sess.negotiatedProtocolVersion).toBe('1');
+      expect(sess.supportsProvenMidTurnSteer).toBe(false);
+      const turn = await sess.sendPromptTurn('DUMP_ENV_KEYS');
+      expect(turn.stopReason).toBe('end_turn');
+      const deltaText = events
+        .filter((e) => e.kind === 'message.delta' && typeof e.payload.text === 'string')
+        .map((e) => String(e.payload.text))
+        .join('');
+      expect(deltaText).toContain('TOKEN_SET:true');
+      expect(deltaText).toContain('ANTHROPIC_API_KEY');
+      expect(deltaText).not.toContain('GBRAIN_RELAY_TOKEN');
+      expect(deltaText).not.toContain('GBRAIN_RELAY_V2_WORKER_TOKEN');
+      expect(deltaText).not.toContain('AWS_SECRET_ACCESS_KEY');
+      expect(deltaText).not.toContain('SUPABASE_SERVICE_ROLE_KEY');
+      expect(deltaText).not.toContain('GITHUB_TOKEN');
+      expect(deltaText).not.toContain('UNRELATED_CUSTOM_SECRET');
+    } finally {
+      await sess.stopGraceful();
+    }
+  });
+
+  test('ACP v1 honest steer never misreports unrelated session/update as applied; ACP v2 opt-in confirms correlated receipt; split secret redacted', async () => {
+    const dir = makeTmpDir();
+    const fakeAcp = writeFakeAcpScript(dir);
+
+    // 1. ACP v1: running turn emits unrelated session/update, steer returns honest written_local (confirmed: false)
+    const v1Events: AcpEmittedEvent[] = [];
+    const v1 = await startAcpStdioSession({
+      sessionId: 'sess_v1_honest',
+      harnessId: 'codex',
+      cwd: dir,
+      env: { PATH: process.env.PATH, HOME: dir },
+      overrideBin: process.execPath,
+      overrideArgs: [fakeAcp],
+      onEvent: (e) => v1Events.push(e),
+    });
+    try {
+      expect(v1.negotiatedProtocolVersion).toBe('1');
+      const slowPromise = v1.sendPromptTurn('SLOW_TURN:350');
+      await new Promise((r) => setTimeout(r, 80));
+      const midSteer = await v1.steer('mid-turn-hint', 'immediate');
+      expect(midSteer.delivery_state).toBe('written_local');
+      expect(midSteer.confirmed).toBe(false);
+
+      const slowDone = await slowPromise;
+      expect(slowDone.stopReason).toBe('end_turn');
+
+      // Split secret across two session/update chunks must be redacted with ZERO raw bytes leaked
+      const beforeCount = v1Events.length;
+      const splitDone = await v1.sendPromptTurn('SPLIT_SECRET');
+      expect(splitDone.stopReason).toBe('end_turn');
+      const splitEvents = v1Events.slice(beforeCount);
+      const joined = JSON.stringify(splitEvents);
+      expect(joined).not.toContain('gbrain_rs_a1b2c3d4');
+      expect(splitEvents.some((e) => e.kind === 'message.delta' && e.payload.redacted === true)).toBe(true);
+    } finally {
+      await v1.stopGraceful();
+    }
+
+    // 2. Pinned ACP v2 opt-in: negotiates 2.0.0 and returns correlated steer receipt!
+    const v2 = await startAcpStdioSession({
+      sessionId: 'sess_v2_optin',
+      harnessId: 'gemini-cli',
+      cwd: dir,
+      experimentalAcpV2: true,
+      env: { PATH: process.env.PATH, HOME: dir, FAKE_ACP_MODE: 'v2' },
+      extraAllowedEnvKeys: ['FAKE_ACP_MODE'],
+      overrideBin: process.execPath,
+      overrideArgs: [fakeAcp],
+      onEvent: () => {},
+    });
+    try {
+      expect(v2.negotiatedProtocolVersion).toBe('2');
+      expect(v2.supportsProvenMidTurnSteer).toBe(true);
+      expect(v2.supportsQueuedPrompt).toBe(true);
+      const slowPromise = v2.sendPromptTurn('SLOW_TURN:300');
+      await new Promise((r) => setTimeout(r, 30));
+      const steerRes = await v2.steer('steer-v2-now', 'immediate');
+      expect(steerRes.delivery_state).toBe('applied');
+      expect(steerRes.confirmed).toBe(true);
+      expect(steerRes.receipt_id).toContain('v2_steer_rcpt_');
+      await slowPromise;
+    } finally {
+      await v2.stopGraceful();
+    }
+  });
+
+  test('probeAcpHarness locates env-configured binary and supports live handshake', async () => {
+    const dir = makeTmpDir();
+    const fakeAcp = writeFakeAcpScript(dir);
+    const probeEnv = {
+      PATH: process.env.PATH,
+      HOME: dir,
+      GBRAIN_RELAY_V2_OPENCODE_BIN: `${process.execPath} ${fakeAcp}`,
+    };
+    const desc = await probeAcpHarness('opencode', { env: probeEnv, cwd: dir, liveHandshake: false });
+    expect(desc.available).toBe(true);
+    expect(desc.driver_id).toBe('acp-stdio:opencode');
+    expect(desc.binary_source).toBe('env');
+  });
+});
+
+describe('Relay v2 PR 3: 4 Transactional Fences (A/B/C/D), Non-Persistent Quarantine & Sweeper', () => {
+  test('Non-persistent artifact quarantine writes ZERO SQLite AND ZERO WAL bytes on rejected secret artifact (Bearer AND Ed25519)', async () => {
+    const dir = makeTmpDir();
+    const dbPath = join(dir, 'relay', 'relay-v2.sqlite');
+    const walPath = dbPath + '-wal';
+    const store = openRelayV2Store({ dbPath, env: { GBRAIN_HOME: dir } });
+    const server = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      enableSweeper: false,
+      enableWorkerUds: true,
+      workerUdsEnv: { GBRAIN_HOME: dir, TMPDIR: dir, XDG_RUNTIME_DIR: dir },
+    });
+
+    try {
+      const kp = generateRelayV2Ed25519Keypair();
+      const edWorker = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'ed25519-worker',
+        role: 'worker',
+        authMode: 'ed25519',
+        ed25519_pubkey_b64url: kp.publicKeyB64Url,
+        bound_target_id: 'remote-ed-1',
+        max_isolation_level: 'os_isolated',
+        worker_trust_tier: 'sandboxed',
+        require_route: 'loopback',
+      });
+      const ctrl = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'ctrl',
+        role: 'controller',
+        require_route: 'loopback',
+      });
+
+      const udsToken = readPrivateWorkerSecretFile(server.workerUdsGrant!.secretPath);
+      const udsRpc = new RelayV2WorkerRpcClient({
+        mode: 'uds',
+        socketPath: server.workerUds!.socketPath,
+        bearerToken: udsToken,
+      });
+      const edRpc = new RelayV2WorkerRpcClient({
+        mode: 'http',
+        baseUrl: server.workerBaseUrl,
+        ed25519: { grantId: edWorker.grant.grant_id, privateKeyPem: kp.privateKeyPem },
+      });
+
+      // Register both targets via Fence A
+      const r1 = await udsRpc.register({
+        target_id: RELAY_V2_LOCAL_UDS_TARGET_ID,
+        worker_incarnation_id: 'winc_uds_1',
+        label: 'Local UDS',
+        kind: 'local_host',
+        isolation_level: 'same_uid_advisory',
+        trust_tier: 'owner_only',
+        can_enforce_approvals: false,
+        allowed_workspace_roots: [dir],
+        drivers: [{ driver_id: 'acp-stdio:claude-code', harness_id: 'claude-code' }],
+        harnesses: ['claude-code'],
+        transport: 'uds',
+      });
+      expect(r1.status).toBe(200);
+
+      const r2 = await edRpc.register({
+        target_id: 'remote-ed-1',
+        worker_incarnation_id: 'winc_ed_1',
+        label: 'Remote Ed25519',
+        kind: 'remote_sandbox',
+        isolation_level: 'os_isolated',
+        trust_tier: 'sandboxed',
+        can_enforce_approvals: true,
+        allowed_workspace_roots: [dir],
+        drivers: [{ driver_id: 'acp-stdio:codex', harness_id: 'codex' }],
+        harnesses: ['codex'],
+        transport: 'worker_pull',
+      });
+      expect(r2.status).toBe(200);
+
+      const leaseExpIso = new Date(Date.now() + 60_000).toISOString();
+      const sUds = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'UDS Session',
+        harness_id: 'claude-code',
+        driver_id: 'acp-stdio:claude-code',
+        lease_owner_target_id: RELAY_V2_LOCAL_UDS_TARGET_ID,
+        workspace_handle: 'default',
+        lease_expires_at: leaseExpIso,
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        idempotency_key: 'q_s_uds',
+        request_hash: sha256Hex('q_s_uds'),
+      });
+      const sEd = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'Ed25519 Session',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio:codex',
+        lease_owner_target_id: 'remote-ed-1',
+        workspace_handle: 'default',
+        lease_expires_at: leaseExpIso,
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        idempotency_key: 'q_s_ed',
+        request_hash: sha256Hex('q_s_ed'),
+      });
+
+      // Split secret across 2 parts so part 1 looks clean and part 1 + part 2 forms a live gbrain_rs_ token!
+      const secretFull = 'diff --git a/a.ts b/a.ts\n+const tok = "' + RELAY_V2_TOKEN_PREFIX + 'feedface'.repeat(8) + '";\n';
+      const part1 = secretFull.slice(0, 44);
+      const part2 = secretFull.slice(44);
+      const wholeSha = sha256Hex(secretFull);
+
+      // Snapshot EXACT SQLite and WAL bytes + hashes BEFORE Bearer UDS secret artifact upload!
+      const beforeDbSize1 = statSync(dbPath).size;
+      const beforeWalSize1 = existsSync(walPath) ? statSync(walPath).size : 0;
+      const beforeDbSha1 = fileSha256(dbPath);
+      const beforeWalSha1 = fileSha256(walPath);
+
+      const up1 = await udsRpc.uploadArtifactPart({
+        target_id: RELAY_V2_LOCAL_UDS_TARGET_ID,
+        worker_incarnation_id: 'winc_uds_1',
+        session_id: sUds.session.session_id,
+        lease_epoch: 1,
+        artifact_ref: 'secret-split-uds',
+        kind: 'diff',
+        part: 1,
+        total_parts: 2,
+        part_sha256: sha256Hex(part1),
+        whole_sha256: wholeSha,
+        content: part1,
+      });
+      expect(up1.status).toBe(202);
+      expect(statSync(dbPath).size).toBe(beforeDbSize1);
+      expect(existsSync(walPath) ? statSync(walPath).size : 0).toBe(beforeWalSize1);
+      expect(fileSha256(walPath)).toBe(beforeWalSha1);
+
+      const up2 = await udsRpc.uploadArtifactPart({
+        target_id: RELAY_V2_LOCAL_UDS_TARGET_ID,
+        worker_incarnation_id: 'winc_uds_1',
+        session_id: sUds.session.session_id,
+        lease_epoch: 1,
+        artifact_ref: 'secret-split-uds',
+        kind: 'diff',
+        part: 2,
+        total_parts: 2,
+        part_sha256: sha256Hex(part2),
+        whole_sha256: wholeSha,
+        content: part2,
+      });
+      expect(up2.status).toBe(422);
+      expect((up2.data as any).code).toBe('relay_secret_blocked');
+      expect(server.handler.quarantine.stats().totalBytes).toBe(0);
+      // ZERO SQLite bytes AND ZERO WAL bytes changed!
+      expect(statSync(dbPath).size).toBe(beforeDbSize1);
+      expect(existsSync(walPath) ? statSync(walPath).size : 0).toBe(beforeWalSize1);
+      expect(fileSha256(dbPath)).toBe(beforeDbSha1);
+      expect(fileSha256(walPath)).toBe(beforeWalSha1);
+
+      // Now prove the SAME zero SQLite + zero WAL byte guarantee under Ed25519 HTTP AND replay protection!
+      const beforeDbSha2 = fileSha256(dbPath);
+      const beforeWalSha2 = fileSha256(walPath);
+      const edBody = JSON.stringify({
+        target_id: 'remote-ed-1',
+        worker_incarnation_id: 'winc_ed_1',
+        session_id: sEd.session.session_id,
+        lease_epoch: 1,
+        artifact_ref: 'secret-ed',
+        kind: 'diff',
+        part: 1,
+        total_parts: 1,
+        part_sha256: wholeSha,
+        whole_sha256: wholeSha,
+        content: secretFull,
+      });
+      const edHeaders = signRelayV2Ed25519Request({
+        grantId: edWorker.grant.grant_id,
+        privateKeyPem: kp.privateKeyPem,
+        audience: new URL(server.workerBaseUrl).origin,
+        method: 'POST',
+        rawPathWithQuery: '/relay/v2/worker/artifacts',
+        body: edBody,
+        nonce: randomBytes(16).toString('hex'),
+      });
+      const edResp1 = await fetch(server.workerBaseUrl + '/artifacts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...edHeaders },
+        body: edBody,
+      });
+      expect(edResp1.status).toBe(422);
+      expect(fileSha256(dbPath)).toBe(beforeDbSha2);
+      expect(fileSha256(walPath)).toBe(beforeWalSha2);
+      // Replaying that exact rejected Ed25519 signed request is STILL blocked (401) by deferred nonce guard!
+      const edReplay = await fetch(server.workerBaseUrl + '/artifacts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...edHeaders },
+        body: edBody,
+      });
+      expect(edReplay.status).toBe(401);
+      expect(fileSha256(walPath)).toBe(beforeWalSha2);
+
+      // Clean artifact commits cleanly into SQLite!
+      const cleanRes = await udsRpc.uploadArtifact({
+        target_id: RELAY_V2_LOCAL_UDS_TARGET_ID,
+        worker_incarnation_id: 'winc_uds_1',
+        session_id: sUds.session.session_id,
+        lease_epoch: 1,
+        artifact_ref: 'clean-diff-1',
+        kind: 'diff',
+        content: '--- a/src/a.ts\n+++ b/src/a.ts\n+export const answer = 42;\n',
+      });
+      expect(cleanRes.status).toBe(200);
+      expect((cleanRes.data as any).committed).toBe(true);
+    } finally {
+      await server.stop();
+      store.close();
+    }
+  });
+
+  test('Fences A/B/C/D enforce lease epoch, incarnation, handoff stage/activate/late-receipt, stopping->cancelled & expired-lease reconcile', async () => {
+    const dir = makeTmpDir();
+    const dbPath = join(dir, 'relay', 'relay-v2.sqlite');
+    let fakeNow = Date.parse('2026-12-10T12:00:00.000Z');
+    const store = openRelayV2Store({ dbPath, env: { GBRAIN_HOME: dir } });
+    const server = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      enableSweeper: false,
+      now: () => fakeNow,
+    });
+
+    try {
+      const wA = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'worker-A',
+        role: 'worker',
+        bound_target_id: 'target-a',
+        max_isolation_level: 'os_isolated',
+        worker_trust_tier: 'standard',
+        require_route: 'loopback',
+        now: new Date(fakeNow),
+      });
+      const wB = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'worker-B',
+        role: 'worker',
+        bound_target_id: 'target-b',
+        max_isolation_level: 'os_isolated',
+        worker_trust_tier: 'standard',
+        require_route: 'loopback',
+        now: new Date(fakeNow),
+      });
+      const ctrl = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'ctrl',
+        role: 'controller',
+        require_route: 'loopback',
+        now: new Date(fakeNow),
+      });
+
+      const rpcA = new RelayV2WorkerRpcClient({ mode: 'http', baseUrl: server.workerBaseUrl, bearerToken: wA.token! });
+      const rpcB = new RelayV2WorkerRpcClient({ mode: 'http', baseUrl: server.workerBaseUrl, bearerToken: wB.token! });
+
+      // Fence A: wrong target_id rejected with 403
+      const badBind = await rpcA.register({
+        target_id: 'target-b',
+        worker_incarnation_id: 'inc_bad',
+        label: 'Wrong',
+        kind: 'remote_sandbox',
+        isolation_level: 'os_isolated',
+        trust_tier: 'standard',
+        can_enforce_approvals: true,
+        allowed_workspace_roots: [dir],
+        drivers: [{ driver_id: 'acp-stdio:codex', harness_id: 'codex' }],
+        harnesses: ['codex'],
+        transport: 'worker_pull',
+      });
+      expect(badBind.status).toBe(403);
+
+      // Register both targets validly
+      expect((await rpcA.register({
+        target_id: 'target-a',
+        worker_incarnation_id: 'inc_a_1',
+        label: 'Target A',
+        kind: 'remote_sandbox',
+        isolation_level: 'os_isolated',
+        trust_tier: 'standard',
+        can_enforce_approvals: true,
+        allowed_workspace_roots: [dir],
+        drivers: [{ driver_id: 'acp-stdio:codex', harness_id: 'codex' }],
+        harnesses: ['codex'],
+        transport: 'worker_pull',
+      })).status).toBe(200);
+      expect((await rpcB.register({
+        target_id: 'target-b',
+        worker_incarnation_id: 'inc_b_1',
+        label: 'Target B',
+        kind: 'remote_sandbox',
+        isolation_level: 'os_isolated',
+        trust_tier: 'standard',
+        can_enforce_approvals: true,
+        allowed_workspace_roots: [dir],
+        drivers: [{ driver_id: 'acp-stdio:claude-code', harness_id: 'claude-code' }],
+        harnesses: ['claude-code'],
+        transport: 'worker_pull',
+      })).status).toBe(200);
+
+      // Start session on target-a
+      const startOut = await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_start',
+        args: { target_id: 'target-a', harness: 'codex', prompt: 'hello', idempotency_key: 'st_1' },
+        pubsub: server.pubsub,
+        now: () => fakeNow,
+      });
+      expect(startOut.ok).toBe(true);
+      const sid = (startOut.data as any).session_id as string;
+
+      const pullA1 = await rpcA.pull({ target_id: 'target-a', worker_incarnation_id: 'inc_a_1', wait_ms: 0 });
+      expect(pullA1.data.commands?.length).toBe(1);
+      const startCmd = pullA1.data.commands![0]!;
+
+      // Fence B: wrong epoch rejected (409), valid ACK applied!
+      const badEpochAck = await rpcA.ack({
+        target_id: 'target-a',
+        worker_incarnation_id: 'inc_a_1',
+        session_id: sid,
+        lease_epoch: 99,
+        command_id: startCmd.command_id,
+        attempt_token: startCmd.attempt_token,
+        outcome: 'applied',
+        native_session_id: 'nat_1',
+      });
+      expect(badEpochAck.status).toBe(409);
+
+      const goodStartAck = await rpcA.ack({
+        target_id: 'target-a',
+        worker_incarnation_id: 'inc_a_1',
+        session_id: sid,
+        lease_epoch: 1,
+        command_id: startCmd.command_id,
+        attempt_token: startCmd.attempt_token,
+        outcome: 'applied',
+        native_session_id: 'nat_1',
+      });
+      expect(goodStartAck.status).toBe(200);
+
+      // Move session starting -> idle via Fence B /events
+      const evIdle = await rpcA.pushEvents({
+        target_id: 'target-a',
+        worker_incarnation_id: 'inc_a_1',
+        session_id: sid,
+        lease_epoch: 1,
+        events: [{ event_id: 'ev_idle_1', ts: new Date(fakeNow).toISOString(), kind: 'session.state', payload: { status: 'idle' } }],
+      });
+      expect(evIdle.status).toBe(200);
+      expect(store.getSession(sid)!.status).toBe('idle');
+
+      // Upload handoff transcript artifact on target-a
+      const txUp = await rpcA.uploadArtifact({
+        target_id: 'target-a',
+        worker_incarnation_id: 'inc_a_1',
+        session_id: sid,
+        lease_epoch: 1,
+        artifact_ref: 'ho-transcript-1',
+        kind: 'transcript_snapshot',
+        content: '{"messages":["hello"]}',
+      });
+      expect(txUp.status).toBe(200);
+
+      // Initiate handoff target-a -> target-b
+      const hoOut = await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_handoff',
+        args: {
+          session_id: sid,
+          destination_target_id: 'target-b',
+          destination_harness: 'claude-code',
+          destination_driver: 'acp-stdio:claude-code',
+          expected_epoch: 1,
+          idempotency_key: 'ho_1',
+        },
+        pubsub: server.pubsub,
+        now: () => fakeNow,
+      });
+      expect(hoOut.ok).toBe(true);
+
+      // Target A pulls handoff_export and ACKs with source_quiesced: true (Fence B -> phase staging!)
+      const pullExport = await rpcA.pull({ target_id: 'target-a', worker_incarnation_id: 'inc_a_1', wait_ms: 0 });
+      const expCmd = pullExport.data.commands!.find((c) => c.kind === 'handoff_export')!;
+      expect(expCmd).toBeDefined();
+      const expAck = await rpcA.ack({
+        target_id: 'target-a',
+        worker_incarnation_id: 'inc_a_1',
+        session_id: sid,
+        lease_epoch: 1,
+        command_id: expCmd.command_id,
+        attempt_token: expCmd.attempt_token,
+        outcome: 'applied',
+        source_quiesced: true,
+        transcript_artifact_ref: 'ho-transcript-1',
+        resolved_transport: 'transcript_only',
+      });
+      expect(expAck.status).toBe(200);
+      expect((expAck.data as any).handoff_phase).toBe('staging');
+
+      // Target B pulls handoff_stage (Fence C) and reads bound artifact via /artifacts/read
+      const pullStage = await rpcB.pull({ target_id: 'target-b', worker_incarnation_id: 'inc_b_1', wait_ms: 0 });
+      const stageCmd = pullStage.data.commands!.find((c) => c.kind === 'handoff_stage')!;
+      expect(stageCmd).toBeDefined();
+
+      // Unbound artifact ref rejected by Fence C (403); bound ref succeeds (200)
+      const badRead = await rpcB.readArtifactPart({
+        target_id: 'target-b',
+        worker_incarnation_id: 'inc_b_1',
+        session_id: sid,
+        lease_epoch: 2,
+        command_id: stageCmd.command_id,
+        attempt_token: stageCmd.attempt_token,
+        artifact_ref: 'not-in-handoff',
+        part: 1,
+      });
+      expect(badRead.status).toBe(403);
+      const goodRead = await rpcB.readArtifactPart({
+        target_id: 'target-b',
+        worker_incarnation_id: 'inc_b_1',
+        session_id: sid,
+        lease_epoch: 2,
+        command_id: stageCmd.command_id,
+        attempt_token: stageCmd.attempt_token,
+        artifact_ref: 'ho-transcript-1',
+        part: 1,
+      });
+      expect(goodRead.status).toBe(200);
+
+      // Fence C handoff_stage ACK atomically flips lease_epoch 1->2 & owner target-a -> target-b!
+      const stageAck = await rpcB.ack({
+        target_id: 'target-b',
+        worker_incarnation_id: 'inc_b_1',
+        session_id: sid,
+        lease_epoch: 2,
+        command_id: stageCmd.command_id,
+        attempt_token: stageCmd.attempt_token,
+        outcome: 'applied',
+      });
+      expect(stageAck.status).toBe(200);
+      expect((stageAck.data as any).handoff_phase).toBe('activating');
+      expect(store.getSession(sid)!.lease_epoch).toBe(2);
+      expect(store.getSession(sid)!.lease_owner_target_id).toBe('target-b');
+
+      // Target A (old epoch 1) is immediately fenced on Fence B!
+      const staleEvA = await rpcA.pushEvents({
+        target_id: 'target-a',
+        worker_incarnation_id: 'inc_a_1',
+        session_id: sid,
+        lease_epoch: 1,
+        events: [{ event_id: 'ev_stale_a', ts: new Date(fakeNow).toISOString(), kind: 'notice', payload: { text: 'stale' } }],
+      });
+      expect(staleEvA.status).toBe(409);
+
+      // Target B pulls handoff_activate; simulate activating deadline expiry -> failed_uncertain,
+      // prove Fence C heartbeat does NOT close failed_uncertain, then late idempotent receipt closes it!
+      const pullAct = await rpcB.pull({ target_id: 'target-b', worker_incarnation_id: 'inc_b_1', wait_ms: 0 });
+      const actCmd = pullAct.data.commands!.find((c) => c.kind === 'handoff_activate')!;
+      const expectedReceipt = String(actCmd.payload.expected_activation_receipt_id);
+      expect(expectedReceipt).toContain('act_');
+
+      // Advance clock past 30s activate deadline and run sweeper!
+      fakeNow += 35_000;
+      const sw = sweepRelayV2Once(store, { pubsub: server.pubsub, now: new Date(fakeNow) });
+      expect(sw.uncertain_handoffs.length).toBe(1);
+      expect(store.getSession(sid)!.status).toBe('reconciling');
+
+      // Fence C heartbeat on failed_uncertain MUST reject & NOT flip phase!
+      const hbUncertain = await rpcB.heartbeat({
+        target_id: 'target-b',
+        worker_incarnation_id: 'inc_b_1',
+        sessions: [{ session_id: sid, lease_epoch: 2, kind: 'handoff_activate', command_id: actCmd.command_id, attempt_token: actCmd.attempt_token }],
+      });
+      expect((hbUncertain.data as any).sessions[0].accepted).toBe(false);
+
+      // Late idempotent handoff_activate ACK with exact expected_activation_receipt_id closes failed_uncertain -> completed!
+      const lateAck = await rpcB.ack({
+        target_id: 'target-b',
+        worker_incarnation_id: 'inc_b_1',
+        session_id: sid,
+        lease_epoch: 2,
+        command_id: actCmd.command_id,
+        attempt_token: actCmd.attempt_token,
+        outcome: 'applied',
+        native_session_id: 'nat_b_2',
+        activation_receipt_id: expectedReceipt,
+      });
+      expect(lateAck.status).toBe(200);
+      expect((lateAck.data as any).handoff_phase).toBe('completed');
+      expect(store.getSession(sid)!.status).toBe('idle');
+
+      // Now expire lease_expires_at -> sweeper transitions idle -> reconciling & enqueues reconcile.
+      // Fence D allows reconcile ACK EVEN AFTER lease_expires_at < now and atomically renews lease!
+      fakeNow += 45_000;
+      const sw2 = sweepRelayV2Once(store, { pubsub: server.pubsub, now: new Date(fakeNow) });
+      expect(sw2.reconciled_lease_sessions.length).toBe(1);
+      expect(store.getSession(sid)!.status).toBe('reconciling');
+
+      const pullRec = await rpcB.pull({ target_id: 'target-b', worker_incarnation_id: 'inc_b_1', wait_ms: 0 });
+      const recCmd = pullRec.data.commands!.find((c) => c.kind === 'reconcile')!;
+      expect(recCmd).toBeDefined();
+      const recAck = await rpcB.ack({
+        target_id: 'target-b',
+        worker_incarnation_id: 'inc_b_1',
+        session_id: sid,
+        lease_epoch: 2,
+        command_id: recCmd.command_id,
+        attempt_token: recCmd.attempt_token,
+        outcome: 'applied',
+        reconcile_result: { outcome: 'native_idle_applied', native_session_id: 'nat_b_2' },
+      });
+      expect(recAck.status).toBe(200);
+      expect(store.getSession(sid)!.status).toBe('idle');
+      expect(Date.parse(store.getSession(sid)!.lease_expires_at)).toBeGreaterThan(fakeNow);
+
+      // Finally test stopping -> cancelled via Fence D stop ACK!
+      const stopOut = await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_stop',
+        args: { session_id: sid, mode: 'stop_session', reason: 'done', idempotency_key: 'stop_1' },
+        pubsub: server.pubsub,
+        now: () => fakeNow,
+      });
+      expect(stopOut.ok).toBe(true);
+      expect(store.getSession(sid)!.status).toBe('stopping');
+
+      // Fence B rejects events during stopping!
+      const evDuringStop = await rpcB.pushEvents({
+        target_id: 'target-b',
+        worker_incarnation_id: 'inc_b_1',
+        session_id: sid,
+        lease_epoch: 2,
+        events: [{ event_id: 'ev_during_stop', ts: new Date(fakeNow).toISOString(), kind: 'notice', payload: { text: 'no' } }],
+      });
+      expect(evDuringStop.status).toBe(409);
+
+      // Fence D stop ACK with stop_confirmed: true transitions stopping -> cancelled!
+      const pullStop = await rpcB.pull({ target_id: 'target-b', worker_incarnation_id: 'inc_b_1', wait_ms: 0 });
+      const stopCmd = pullStop.data.commands!.find((c) => c.kind === 'stop')!;
+      const stopAck = await rpcB.ack({
+        target_id: 'target-b',
+        worker_incarnation_id: 'inc_b_1',
+        session_id: sid,
+        lease_epoch: 2,
+        command_id: stopCmd.command_id,
+        attempt_token: stopCmd.attempt_token,
+        outcome: 'applied',
+        stop_confirmed: true,
+      });
+      expect(stopAck.status).toBe(200);
+      expect(store.getSession(sid)!.status).toBe('cancelled');
+    } finally {
+      await server.stop();
+      store.close();
+    }
+  });
+
+  test('Sweeper never blindly retries start/steer/resume (marks outcome_unknown + reconciling), re-queues stop, and exempts handing_off', () => {
+    const dir = makeTmpDir();
+    const store = openRelayV2Store({ dbPath: join(dir, 'relay', 'relay-v2.sqlite'), env: { GBRAIN_HOME: dir } });
+    const pubsub = new RelayV2PubSub();
+    let nowMs = Date.parse('2026-12-10T12:00:00.000Z');
+
+    try {
+      const wg = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'w',
+        role: 'worker',
+        bound_target_id: 't1',
+        max_isolation_level: 'os_isolated',
+        worker_trust_tier: 'standard',
+        now: new Date(nowMs),
+      });
+      const cg = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'c',
+        role: 'controller',
+        now: new Date(nowMs),
+      });
+      store.upsertTarget({
+        target_id: 't1',
+        grant_id: wg.grant.grant_id,
+        label: 'T1',
+        kind: 'remote_sandbox',
+        isolation_level: 'os_isolated',
+        trust_tier: 'standard',
+        can_enforce_approvals: true,
+        allowed_workspace_roots: [dir],
+        worker_incarnation_id: 'inc1',
+        drivers: [{ driver_id: 'acp-stdio:codex', harness_id: 'codex' }],
+        harnesses: ['codex'],
+        transport: 'worker_pull',
+        now: new Date(nowMs),
+      });
+
+      const sweepLeaseExp = new Date(nowMs + 30_000).toISOString();
+      const s1 = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: cg.grant.grant_id,
+        title: 'Sweep S1',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio:codex',
+        lease_owner_target_id: 't1',
+        workspace_handle: 'default',
+        lease_expires_at: sweepLeaseExp,
+        expires_at: new Date(nowMs + 86_400_000).toISOString(),
+        idempotency_key: 'sw_s1',
+        request_hash: sha256Hex('sw_s1'),
+        now: new Date(nowMs),
+      });
+      const sHo = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: cg.grant.grant_id,
+        title: 'Sweep Handoff',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio:codex',
+        lease_owner_target_id: 't1',
+        workspace_handle: 'default',
+        lease_expires_at: sweepLeaseExp,
+        expires_at: new Date(nowMs + 86_400_000).toISOString(),
+        idempotency_key: 'sw_sho',
+        request_hash: sha256Hex('sw_sho'),
+        now: new Date(nowMs),
+      });
+      store.updateSessionStatus(sHo.session.session_id, 'handing_off', new Date(nowMs).toISOString());
+
+      // Insert leased steer command and leased stop command whose attempts expired
+      const pastIso = new Date(nowMs - 5_000).toISOString();
+      const futIso = new Date(nowMs + 300_000).toISOString();
+      store
+        .prepareStatement(
+          "INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, attempt_token, attempt_expires_at, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'steer', 'k_steer', 'h1', 1, '{}', 'leased', 'att1', ?, ?, ?, ?)",
+        )
+        .run('cmd_steer_exp', s1.session.session_id, 'alice-example', cg.grant.grant_id, 't1', pastIso, pastIso, pastIso, futIso);
+      store
+        .prepareStatement(
+          "INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, attempt_token, attempt_expires_at, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'stop', 'k_stop', 'h2', 1, '{}', 'leased', 'att2', ?, ?, ?, ?)",
+        )
+        .run('cmd_stop_exp', s1.session.session_id, 'alice-example', cg.grant.grant_id, 't1', pastIso, pastIso, pastIso, futIso);
+
+      // Pending approval already expired
+      createSessionApproval(store, {
+        session_id: s1.session.session_id,
+        lease_epoch: 1,
+        worker_incarnation_id: 'inc1',
+        native_request_id: 'nat_exp',
+        action_kind: 'command',
+        action: { argv: ['ls'], cwd_rel: '.', env_keys: [] },
+        expires_at: pastIso,
+        now: new Date(nowMs - 10_000),
+      });
+
+      const res = sweepRelayV2Once(store, { pubsub, now: new Date(nowMs) });
+      expect(res.outcome_unknown_commands.length).toBe(1);
+      expect(res.requeued_stop_commands.length).toBe(1);
+      expect(res.expired_approvals).toBe(1);
+
+      const steerRow = mapCommandRow(
+        store.prepareStatement('SELECT * FROM relay_v2_commands WHERE command_id = ?').get('cmd_steer_exp') as Record<string, unknown>,
+      );
+      const stopRow = mapCommandRow(
+        store.prepareStatement('SELECT * FROM relay_v2_commands WHERE command_id = ?').get('cmd_stop_exp') as Record<string, unknown>,
+      );
+      expect(steerRow.status).toBe('outcome_unknown');
+      expect(stopRow.status).toBe('queued');
+      expect(store.getSession(s1.session.session_id)!.status).toBe('reconciling');
+
+      // Advance past lease TTL: handing_off session MUST remain exempt from active-lease sweeper!
+      nowMs += 40_000;
+      sweepRelayV2Once(store, { pubsub, now: new Date(nowMs) });
+      expect(store.getSession(sHo.session.session_id)!.status).toBe('handing_off');
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Two-Session Isolation & UDS/CLI Guards', () => {
+  test('Wi-Fi jitter (15s missed < 20s self-fence < 30s TTL) survives; SIGSTOP/SIGCONT > 20s kills child PID synchronously BEFORE emitting next stdout byte', async () => {
+    // 1. Deterministic wall-clock Wi-Fi jitter check (5s heartbeat / 20s self-fence / 30s TTL)
+    let wallMs = 1_000_000;
+    const fencedLog: string[] = [];
+    const mon = new WorkerSelfFenceMonitor({
+      selfFenceMs: 20_000,
+      now: () => wallMs,
+      onFenceSession: (sid, reason) => fencedLog.push(`${sid}:${reason}`),
+    });
+    mon.trackSession('s_wifi', wallMs);
+    // Drop 3 heartbeats (5s, 10s, 15s) -> still healthy (< 20s)!
+    wallMs += 15_000;
+    expect(mon.checkSessionSync('s_wifi')).toBe(true);
+    expect(fencedLog.length).toBe(0);
+    // Heartbeat recovers at 16s -> resets wall-clock baseline!
+    wallMs += 1_000;
+    mon.recordHeartbeatSuccess(['s_wifi'], wallMs);
+    wallMs += 15_000;
+    expect(mon.checkSessionSync('s_wifi')).toBe(true);
+    // Now stall past 20s -> synchronously trips self-fence!
+    wallMs += 6_000;
+    expect(mon.checkSessionSync('s_wifi')).toBe(false);
+    expect(fencedLog.length).toBe(1);
+
+    // 2. Real subprocess SIGSTOP/SIGCONT test: child emits large stdout stream; freeze child with SIGSTOP,
+    // advance wall clock past 20s self-fence, SIGCONT child -> child PID is synchronously killed BEFORE
+    // ANY post-wake stdout event is emitted!
+    const dir = makeTmpDir();
+    const fakeAcp = writeFakeAcpScript(dir);
+    let childWallMs = 5_000_000;
+    const emitted: AcpEmittedEvent[] = [];
+    let fencedCount = 0;
+
+    const childMon = new WorkerSelfFenceMonitor({
+      selfFenceMs: 20_000,
+      now: () => childWallMs,
+      onFenceSession: () => {
+        fencedCount++;
+      },
+    });
+    childMon.trackSession('s_sigstop', childWallMs);
+
+    const acp = await startAcpStdioSession({
+      sessionId: 's_sigstop',
+      harnessId: 'claude-code',
+      cwd: dir,
+      env: { PATH: process.env.PATH, HOME: dir },
+      overrideBin: process.execPath,
+      overrideArgs: [fakeAcp],
+      beforeEmitStdout: () => childMon.checkSessionSync('s_sigstop'),
+      onEvent: (ev) => emitted.push(ev),
+    });
+
+    const childPid = acp.pid!;
+    expect(childPid).toBeGreaterThan(0);
+    expect(isPidAlive(childPid)).toBe(true);
+
+    // Start streaming output
+    void acp.sendPromptTurn('STREAM_FOREVER').catch(() => {});
+    await waitFor(() => emitted.length > 0, 5_000);
+
+    // Freeze child with SIGSTOP, advance wall clock past 20s, snapshot emitted count, then SIGCONT!
+    process.kill(childPid, 'SIGSTOP');
+    await new Promise((r) => setTimeout(r, 40));
+    const countAtFreeze = emitted.length;
+    childWallMs += 21_000;
+    process.kill(childPid, 'SIGCONT');
+
+    // Wait for child PID to die synchronously on the very first stdout chunk after SIGCONT!
+    await waitFor(() => !isPidAlive(childPid), 5_000);
+    expect(fencedCount).toBe(1);
+    // ZERO post-fence stdout bytes emitted!
+    expect(emitted.length).toBe(countAtFreeze);
+  });
+
+  test('bound_session_id + agent_in_session two-session isolation & steer taint floor enforcement', async () => {
+    const dir = makeTmpDir();
+    const store = openRelayV2Store({ dbPath: join(dir, 'relay', 'relay-v2.sqlite'), env: { GBRAIN_HOME: dir } });
+    const pubsub = new RelayV2PubSub();
+    const ephemeralTokens = new Map<string, string>();
+
+    try {
+      const wg = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'w-adv',
+        role: 'worker',
+        bound_target_id: 't-advisory',
+        max_isolation_level: 'same_uid_advisory',
+        worker_trust_tier: 'owner_only',
+      });
+      const wgIso = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'w-iso',
+        role: 'worker',
+        bound_target_id: 't-isolated',
+        max_isolation_level: 'os_isolated',
+        worker_trust_tier: 'sandboxed',
+      });
+      const ctrl = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'ctrl',
+        role: 'controller',
+      });
+      const taintedCtrl = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'tainted-ctrl',
+        role: 'controller',
+        taint_flags: ['external_prompt'],
+      });
+
+      const tAdvisory = store.upsertTarget({
+        target_id: 't-advisory',
+        grant_id: wg.grant.grant_id,
+        label: 'Advisory',
+        kind: 'local_host',
+        isolation_level: 'same_uid_advisory',
+        trust_tier: 'owner_only',
+        can_enforce_approvals: false,
+        allowed_workspace_roots: [dir],
+        worker_incarnation_id: 'w1',
+        drivers: [{ driver_id: 'acp-stdio:claude-code', harness_id: 'claude-code' }],
+        harnesses: ['claude-code'],
+        transport: 'uds',
+      });
+      const tIsolated = store.upsertTarget({
+        target_id: 't-isolated',
+        grant_id: wgIso.grant.grant_id,
+        label: 'Isolated',
+        kind: 'remote_sandbox',
+        isolation_level: 'os_isolated',
+        trust_tier: 'sandboxed',
+        can_enforce_approvals: true,
+        allowed_workspace_roots: [dir],
+        worker_incarnation_id: 'w2',
+        drivers: [{ driver_id: 'acp-stdio:codex', harness_id: 'codex' }],
+        harnesses: ['codex'],
+        transport: 'worker_pull',
+      });
+
+      // Start two sessions S1 and S2 with mcp_passthrough_profile
+      const s1Out = await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_start',
+        args: {
+          target_id: 't-advisory',
+          harness: 'claude-code',
+          prompt: 's1',
+          mcp_passthrough_profile: 'default',
+          idempotency_key: 'iso_s1',
+        },
+        pubsub,
+        ephemeralInjectedTokens: ephemeralTokens,
+      });
+      const s2Out = await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_start',
+        args: {
+          target_id: 't-isolated',
+          harness: 'codex',
+          prompt: 's2',
+          approval_policy: 'ask_high_risk',
+          require_enforced_approvals: true,
+          idempotency_key: 'iso_s2',
+        },
+        pubsub,
+        ephemeralInjectedTokens: ephemeralTokens,
+      });
+      expect(s1Out.ok).toBe(true);
+      expect(s2Out.ok).toBe(true);
+      const s1Id = (s1Out.data as any).session_id as string;
+      const s2Id = (s2Out.data as any).session_id as string;
+      const s1CmdRow = store
+        .prepareStatement("SELECT command_id, payload_json FROM relay_v2_commands WHERE session_id = ? AND kind = 'start'")
+        .get(s1Id) as { command_id: string; payload_json: string };
+      const s1CmdId = s1CmdRow.command_id;
+
+      // Ephemeral injected token is in memory ONLY — NEVER stored in SQLite payload_json!
+      const injectedTok = ephemeralTokens.get(s1CmdId);
+      expect(injectedTok).toBeDefined();
+      const rawCmdRow = store
+        .prepareStatement('SELECT payload_json FROM relay_v2_commands WHERE command_id = ?')
+        .get(s1CmdId) as { payload_json: string };
+      expect(rawCmdRow.payload_json).not.toContain(injectedTok!);
+
+      // Look up the minted bound_session_id observer grant for S1
+      const grants = store.listGrants({ principal_id: 'alice-example' });
+      const boundGrant = grants.find((g) => g.bound_session_id === s1Id)!;
+      expect(boundGrant).toBeDefined();
+      expect(boundGrant.role).toBe('observer');
+      expect(boundGrant.taint_flags).toContain('agent_in_session');
+
+      // S1 bound observer can read S1, DENIED on S2, DENIED on all mutating calls even on S1!
+      const s1Obj = store.getSession(s1Id)!;
+      const s2Obj = store.getSession(s2Id)!;
+      expect(enforceBoundSessionGrantIsolation(boundGrant, s1Obj, 'read').allowed).toBe(true);
+      expect(enforceBoundSessionGrantIsolation(boundGrant, s2Obj, 'read').allowed).toBe(false);
+      expect(enforceBoundSessionGrantIsolation(boundGrant, s1Obj, 'control').allowed).toBe(false);
+      expect(enforceBoundSessionGrantIsolation(boundGrant, s1Obj, 'approve').allowed).toBe(false);
+
+      // Steer taint floor: tainted controller REJECTED on same_uid_advisory S1, ALLOWED on os_isolated + can_enforce_approvals S2!
+      const s1Rec = store.getSession(s1Id)!;
+      const s2Rec = store.getSession(s2Id)!;
+      expect(checkSteerTaintFloor(s1Rec, taintedCtrl.grant, tAdvisory).allowed).toBe(false);
+      expect(checkSteerTaintFloor(s2Rec, taintedCtrl.grant, tIsolated).allowed).toBe(true);
+
+      const steerReject = await executeRelayV2Tool({
+        store,
+        grant: taintedCtrl.grant,
+        toolName: 'session_steer',
+        args: { session_id: s1Id, text: 'tainted attempt', idempotency_key: 'taint_rej_1' },
+        pubsub,
+      });
+      expect(steerReject.ok).toBe(false);
+      expect((steerReject.error as any).code).toBe('taint_policy_violation');
+    } finally {
+      store.close();
+    }
+  });
+
+  test('End-to-end Core + Local UDS Worker Daemon + live Fake ACP subprocess: start, tail, held queue steer, approval, stop -> cancelled', async () => {
+    const dir = makeTmpDir();
+    const repoDir = join(dir, 'repo-alpha');
+    mkdirSync(repoDir, { recursive: true });
+    const fakeAcp = writeFakeAcpScript(dir);
+
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      GBRAIN_HOME: dir,
+      TMPDIR: dir,
+      XDG_RUNTIME_DIR: dir,
+      GBRAIN_RELAY_V2_CLAUDE_CODE_BIN: `${process.execPath} ${fakeAcp}`,
+    };
+    addWorkerRepo('alpha', repoDir, { env, description: 'Test workspace' });
+    expect(listWorkerRepos({ env }).map((r) => r.handle)).toEqual(['alpha']);
+
+    const dbPath = join(dir, 'relay', 'relay-v2.sqlite');
+    const store = openRelayV2Store({ dbPath, env });
+    const server = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      enableSweeper: true,
+      sweeperIntervalMs: 2_000,
+      enableWorkerUds: true,
+      workerUdsEnv: env,
+    });
+
+    const worker = createLocalUdsWorkerDaemon({
+      env,
+      socketPath: server.workerUds!.socketPath,
+      secretPath: server.workerUdsGrant!.secretPath,
+      heartbeatIntervalMs: 200,
+      selfFenceMs: 10_000,
+      pullWaitMs: 500,
+    });
+
+    try {
+      const reg = await worker.start();
+      expect(reg.registered).toBe(true);
+      expect(reg.drivers.find((d) => d.harness_id === 'claude-code')?.available).toBe(true);
+
+      const ctrl = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'e2e-ctrl',
+        role: 'controller',
+        scopes: ['session:read', 'session:control', 'session:approve'],
+        require_route: 'loopback',
+      });
+
+      // 1. Start session with SLOW_TURN and immediately queue a follow-up steer (held in Core until idle!)
+      const started = await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_start',
+        args: {
+          target_id: RELAY_V2_LOCAL_UDS_TARGET_ID,
+          harness: 'claude-code',
+          workspace: { repo_handle: 'alpha' },
+          prompt: 'SLOW_TURN:250',
+          idempotency_key: 'e2e_start_1',
+        },
+        pubsub: server.pubsub,
+      });
+      expect(started.ok).toBe(true);
+      const sid = (started.data as any).session_id as string;
+
+      // Wait until worker starts the turn (status === 'running')
+      await waitFor(() => store.getSession(sid)?.status === 'running', 6_000);
+
+      // Enqueue a 'queue' steer while running -> Core holds it until session becomes idle, then dispatches!
+      const queuedSteer = await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_steer',
+        args: {
+          session_id: sid,
+          text: 'AFTER_SLOW_ECHO',
+          mode: 'queue',
+          idempotency_key: 'e2e_queue_1',
+        },
+        pubsub: server.pubsub,
+      });
+      expect(queuedSteer.ok).toBe(true);
+
+      // Wait for BOTH slow_done AND ECHO:AFTER_SLOW_ECHO to land in session_tail!
+      await waitFor(() => {
+        const read = store.readSessionEvents(sid, { afterSeq: 0, limit: 200 });
+        const allText = read.events
+          .filter((e) => e.kind === 'message.delta' && e.payload_json)
+          .map((e) => String((JSON.parse(e.payload_json!) as any)?.text ?? ''))
+          .join('');
+        return allText.includes('slow_done') && allText.includes('ECHO:AFTER_SLOW_ECHO');
+      }, 8_000);
+
+      // 2. Trigger permission request and approve via session_approve!
+      await waitFor(() => store.getSession(sid)?.status === 'idle', 5_000);
+      await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_steer',
+        args: { session_id: sid, text: 'ASK_PERMISSION', idempotency_key: 'e2e_perm_steer' },
+        pubsub: server.pubsub,
+      });
+
+      const pendingAppr = await waitFor(() => {
+        const st = store
+          .prepareStatement("SELECT * FROM relay_v2_approvals WHERE session_id = ? AND status = 'pending'")
+          .get(sid) as { approval_id: string; canonical_action_sha256: string } | null;
+        return st;
+      }, 6_000);
+
+      const apprRes = await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_approve',
+        args: {
+          session_id: sid,
+          approval_id: pendingAppr!.approval_id,
+          decision: 'approve',
+          expected_canonical_sha256: pendingAppr!.canonical_action_sha256,
+          idempotency_key: 'e2e_appr_1',
+        },
+        pubsub: server.pubsub,
+      });
+      expect(apprRes.ok).toBe(true);
+
+      await waitFor(() => {
+        const read = store.readSessionEvents(sid, { afterSeq: 0, limit: 200 });
+        return read.events.some((e) => e.payload_json && String((JSON.parse(e.payload_json) as any)?.text ?? '').includes('PERM_DECISION:allow_once'));
+      }, 6_000);
+
+      // 3. Stop session -> transitions stopping -> cancelled and kills live child PID!
+      const childPid = worker.getActiveSessionPid(sid);
+      const stopRes = await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_stop',
+        args: { session_id: sid, mode: 'stop_session', reason: 'e2e_done', idempotency_key: 'e2e_stop_1' },
+        pubsub: server.pubsub,
+      });
+      expect(stopRes.ok).toBe(true);
+
+      await waitFor(() => store.getSession(sid)?.status === 'cancelled', 6_000);
+      if (childPid) {
+        await waitFor(() => !isPidAlive(childPid), 5_000);
+      }
+    } finally {
+      await worker.stop();
+      await server.stop();
+      store.close();
+    }
+  });
+
+  test('UDS <=96B fallback, O_NOFOLLOW/permission tamper refusal, cli-force-exit matrix, worker repo CLI & canary --v2', async () => {
+    const dir = makeTmpDir();
+    // 1. <= 96B fallback when GBRAIN_HOME is overlong
+    const longHome = join(dir, 'very-long-segment-'.repeat(6));
+    const resolved = resolveWorkerUdsPath({
+      env: { GBRAIN_HOME: longHome, TMPDIR: dir, XDG_RUNTIME_DIR: dir },
+      ensureDir: true,
+    });
+    expect(resolved.usedFallback).toBe(true);
+    expect(Buffer.byteLength(resolved.socketPath, 'utf8')).toBeLessThanOrEqual(RELAY_V2_MAX_UDS_PATH_BYTES);
+
+    // 2. Refuse symlinked UDS dir and loose-mode (0755) dir & tampered secret file (0644)
+    const realTarget = join(dir, 'real-dir');
+    mkdirSync(realTarget, { mode: 0o700 });
+    const symDir = join(dir, 'sym-dir');
+    symlinkSync(realTarget, symDir);
+    expect(() => ensureVerifiedUdsDir(symDir)).toThrow();
+
+    const looseDir = join(dir, 'loose-dir');
+    mkdirSync(looseDir, { mode: 0o755 });
+    chmodSync(looseDir, 0o755);
+    expect(() => ensureVerifiedUdsDir(looseDir)).toThrow();
+
+    const looseSecret = join(dir, 'loose.secret');
+    writeFileSync(looseSecret, 'gbrain_rs_' + 'a'.repeat(64) + '\n', { mode: 0o644 });
+    chmodSync(looseSecret, 0o644);
+    expect(() => readPrivateWorkerSecretFile(looseSecret)).toThrow();
+
+    const fakeSockFile = join(realTarget, 'not-a-sock');
+    writeFileSync(fakeSockFile, 'tampered', { mode: 0o600 });
+    expect(() => assertPrivateWorkerSocket(fakeSockFile)).toThrow();
+
+    // 3. cli-force-exit exemption: ONLY relay worker start is exempt, NOT worker probe or worker repo!
+    expect(shouldForceExitAfterMain(['relay', 'worker', 'start'])).toBe(false);
+    expect(shouldForceExitAfterMain(['relay', 'worker', 'probe'])).toBe(true);
+    expect(shouldForceExitAfterMain(['relay', 'worker', 'repo', 'list'])).toBe(true);
+
+    // 4. Repo CLI refuses relay state dir and persists mode-0600 config
+    const repoWork = join(dir, 'my-repo');
+    mkdirSync(repoWork, { recursive: true });
+    const cliEnv = { ...process.env, GBRAIN_HOME: dir, GBRAIN_SKIP_STARTUP_HOOKS: '1' };
+    const addRes = spawnSync(
+      process.execPath,
+      ['src/cli.ts', 'relay', 'worker', 'repo', 'add', 'demo', repoWork, '--json'],
+      { env: cliEnv, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(addRes.status, addRes.stderr).toBe(0);
+    const cfgPath = join(dir, 'relay', 'worker-v2.config.json');
+    expect(lstatSync(cfgPath).mode & 0o777).toBe(0o600);
+    expect(removeWorkerRepo('demo', { env: cliEnv })).toBe(true);
+
+    const probeRes = spawnSync(
+      process.execPath,
+      ['src/cli.ts', 'relay', 'worker', 'probe', '--json'],
+      { env: cliEnv, encoding: 'utf8', timeout: 30_000 },
+    );
+    expect(probeRes.status, probeRes.stderr).toBe(0);
+    const probeJson = JSON.parse(probeRes.stdout);
+    expect(probeJson.drivers.length).toBe(7);
+
+    // 5. Full-closure canary --v2 includes PR 3 worker_quarantine_clean_env_and_uds check
+    const canary = await runRelayV2Canary({});
+    expect(canary.passed).toBe(true);
+    expect(canary.sentinel_bytes_leaked).toBe(0);
+    expect(canary.checks.some((c) => c.name === 'worker_quarantine_clean_env_and_uds' && c.passed)).toBe(true);
+  });
+});

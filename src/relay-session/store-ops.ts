@@ -364,6 +364,7 @@ function meetsTaintFloor(session: RelayV2SessionRecord, target: RelayV2TargetRec
     session.require_enforced_approvals &&
     target !== null &&
     target.isolation_level === 'os_isolated' &&
+    target.can_enforce_approvals &&
     target.trust_tier !== 'owner_only'
   );
 }

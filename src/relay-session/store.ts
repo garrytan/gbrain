@@ -183,6 +183,7 @@ export class RelayV2Store {
   private readonly defaultSanitizeOpts: RelayV2SanitizeOpts;
   private readonly sessionSanitizeOpts = new Map<string, RelayV2SanitizeOpts>();
   private readonly stmtCache = new Map<string, ReturnType<Database['prepare']>>();
+  private txDepth = 0;
 
   constructor(db: Database, dbPath: string, defaultSanitizeOpts: RelayV2SanitizeOpts = {}) {
     this.db = db;
@@ -244,15 +245,21 @@ export class RelayV2Store {
   }
 
   private inImmediateTx<T>(fn: () => T): T {
-    this.db.run('BEGIN IMMEDIATE');
+    const nested = this.txDepth > 0;
+    const sp = nested ? `relay_v2_sp_${this.txDepth}` : '';
+    this.db.run(nested ? `SAVEPOINT ${sp}` : 'BEGIN IMMEDIATE');
+    this.txDepth += 1;
     try {
       const res = fn();
-      this.db.run('COMMIT');
+      this.txDepth -= 1;
+      this.db.run(nested ? `RELEASE SAVEPOINT ${sp}` : 'COMMIT');
       return res;
     } catch (err) {
+      this.txDepth -= 1;
       try {
-        this.db.run('ROLLBACK');
-      } catch { // silent-read-ok: best-effort ROLLBACK cleanup before rethrowing original transaction error
+        if (nested) { this.db.run(`ROLLBACK TO SAVEPOINT ${sp}`); this.db.run(`RELEASE SAVEPOINT ${sp}`); }
+        else this.db.run('ROLLBACK');
+      } catch { // silent-read-ok: best-effort transaction rollback before rethrowing
       }
       throw err;
     }
@@ -1241,12 +1248,18 @@ export class RelayV2Store {
   }
 
   private inReadTx<T>(fn: () => T): T {
+    if (this.txDepth > 0) {
+      return fn();
+    }
     this.db.run('BEGIN DEFERRED');
+    this.txDepth = 1;
     try {
       const res = fn();
+      this.txDepth = 0;
       this.db.run('COMMIT');
       return res;
     } catch (err) {
+      this.txDepth = 0;
       try {
         this.db.run('ROLLBACK');
       } catch { // silent-read-ok: best-effort ROLLBACK cleanup before rethrowing read error

@@ -28,6 +28,7 @@ import {
   MockDriver,
   type RelayV2DriverExecutionBridge,
 } from '../relay-session/drivers/mock-driver.ts';
+import { createLocalUdsWorkerDaemon, type RelayV2WorkerDaemon } from '../relay-session/worker-client.ts';
 import {
   hashRelayV2Token,
   issueRelayV2Grant,
@@ -739,7 +740,9 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
   const tlsCertPath = readFlagValue(args, '--tls-cert');
   const tlsKeyPath = readFlagValue(args, '--tls-key');
   const useMockDriver = hasFlag(args, '--mock-driver');
-  const seedOpToken = hasFlag(args, '--seed-operator-token') || useMockDriver;
+  const withLocalWorker = hasFlag(args, '--with-local-worker');
+  const enableWorkerUds = withLocalWorker || hasFlag(args, '--worker-uds');
+  const seedOpToken = hasFlag(args, '--seed-operator-token') || useMockDriver || withLocalWorker;
   const jsonMode = hasFlag(args, '--json');
 
   if ((tlsCertPath && !tlsKeyPath) || (!tlsCertPath && tlsKeyPath)) {
@@ -760,6 +763,7 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
   let advisoryNotice: string | null = null;
   let operatorTokenPath: string | null = null;
   let server: RelayV2ServerHandle | null = null;
+  let localWorker: RelayV2WorkerDaemon | null = null;
 
   try {
     if (useMockDriver) {
@@ -782,7 +786,19 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
       allowedHosts,
       pubsub,
       driverBridges,
+      enableWorkerUds,
+      workerUdsSocketPath: readFlagValue(args, '--socket'),
+      workerUdsSecretPath: readFlagValue(args, '--secret-path'),
     });
+    if (withLocalWorker && server.workerUds && server.workerUdsGrant) {
+      localWorker = createLocalUdsWorkerDaemon({
+        socketPath: server.workerUds.socketPath,
+        secretPath: server.workerUdsGrant.secretPath,
+        experimentalAcpV2: hasFlag(args, '--experimental-acp-v2'),
+      });
+      await localWorker.start();
+      advisoryNotice = advisoryNotice ?? 'same_uid_advisory: local UDS worker attached';
+    }
     if (seedOpToken && server.listenerRouteClass === 'loopback') {
       operatorTokenPath = maybeSeedOperatorLoopbackToken(store);
     }
@@ -792,11 +808,14 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
       surface: 'v2',
       mcp_endpoint: server.mcpUrl,
       events_endpoint: server.eventsUrlTemplate,
+      worker_endpoint: server.workerBaseUrl,
       host: server.hostname,
       port: server.port,
       listener_route_class: server.listenerRouteClass,
       release_sha: server.releaseSha,
       config_hash: server.configHash,
+      ...(server.workerUds ? { worker_uds_socket: server.workerUds.socketPath } : {}),
+      ...(localWorker ? { local_worker_target_id: localWorker.targetId } : {}),
       ...(operatorTokenPath ? { operator_token_file: operatorTokenPath } : {}),
       ...(advisoryNotice ? { notice: advisoryNotice } : {}),
     };
@@ -807,11 +826,18 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
     await emitV2Output(jsonMode, info, human);
 
     await waitForV2ShutdownSignal(async () => {
+      if (localWorker) await localWorker.stop();
       await server?.stop();
       for (const bridge of driverBridges.values()) await bridge.close();
       store.close();
     });
   } catch (err) {
+    if (localWorker) {
+      try {
+        await localWorker.stop();
+      } catch { // silent-read-ok: cleanup before rethrow
+      }
+    }
     if (server) {
       try {
         await server.stop();
