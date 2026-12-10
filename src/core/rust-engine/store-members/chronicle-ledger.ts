@@ -8,6 +8,8 @@ import type { ChronicleLedgerRow } from '../../chronicle/contract.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import type { ChronicleStore } from '../../engine-sql/chronicle-executor.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
+import { runServedCall } from '../clone-calls.ts';
+import type { RustEngine } from '../../rust-engine.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -87,9 +89,15 @@ function ledgerRow(row: Record<string, unknown>): ChronicleLedgerRow {
  * pages and timeline (rust/docs/store/chronicle-ledger.md, "Executor"). A statement whose SQL answers no row answers
  * `undefined` here too, and the times the SQL engines answer as Dates are Dates.
  */
-export const chronicleStore: Member<'chronicleStore'> = async (brain) => {
-  const call = <T>(op: string, ...args: unknown[]) =>
-    storeCall({ member: 'chronicleStore' }, () => brain.chronicleExecutor(op, args)) as Promise<T>;
+export const chronicleStore = async function chronicleStore(this: RustEngine, _brain: Parameters<Member<'chronicleStore'>>[0]): Promise<ChronicleStore> {
+  // Each statement is one served call of the engine the store came from, as a direct member call is: admitted at its
+  // writer gate (a call on the engine from inside its own transaction refuses transaction_reentry) and, on a
+  // transaction, ordered with that transaction's nested ones, on the store handle open at the call.
+  const engine = this;
+  const call = <T>(op: string, ...args: unknown[]) => runServedCall(engine, 'chronicleStore', async () => {
+    const store = engine.openStoreIfOpen('chronicleStore') ?? await engine.storeFor('chronicleStore');
+    return engine._runAdmitted('chronicleStore', () => storeCall({ member: 'chronicleStore' }, () => store.brain.chronicleExecutor(op, args)));
+  }) as Promise<T>;
   const opt = <T>(value: T | null) => value ?? undefined;
   const store: ChronicleStore = {
     queueCampaignRow: (q) => call('queueCampaignRow', q),
