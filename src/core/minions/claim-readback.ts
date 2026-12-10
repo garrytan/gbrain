@@ -15,13 +15,16 @@ export function isClaimConnectionError(error: unknown): boolean {
 
 /**
  * When a job claim loses its database reply after UPDATE ... RETURNING may have
- * committed, read back only the original claim by (queue, lock_token) while its
- * lease is still live. Never retry the UPDATE itself.
+ * committed, recover only the original claim by (queue, lock_token) while its
+ * lease is still live, atomically extending lock_until for a full lockDurationMs
+ * before dispatch so the handler's first renewal cannot lose the race. Never
+ * claims a different job.
  */
 export async function recoverCommittedClaim(
   engine: Pick<BrainEngine, 'executeRawDirect'>,
   queue: string,
   lockToken: string,
+  lockDurationMs: number,
   error: unknown,
   reconnect: () => Promise<void>,
 ): Promise<MinionJob | null> {
@@ -30,10 +33,11 @@ export async function recoverCommittedClaim(
   if (isVanishedSocketError(error) || isServerRefusingConnections(error)) return null;
   try {
     const [row] = await engine.executeRawDirect<Record<string, unknown>>(
-      `SELECT * FROM minion_jobs
-       WHERE queue = $1 AND status = 'active' AND lock_token = $2 AND lock_until > now()
-       LIMIT 1`,
-      [queue, lockToken],
+      `UPDATE minion_jobs
+       SET lock_until = now() + ($1::double precision * interval '1 millisecond'), updated_at = now()
+       WHERE queue = $2 AND status = 'active' AND lock_token = $3 AND lock_until > now()
+       RETURNING *`,
+      [lockDurationMs, queue, lockToken],
     );
     return row ? rowToMinionJob(row) : null;
   } catch (readError) {
@@ -47,12 +51,13 @@ export async function recoverClaimAfterError(
   engine: Pick<BrainEngine, 'executeRawDirect'>,
   queue: string,
   lockToken: string,
+  lockDurationMs: number,
   error: unknown,
   reconnect: () => Promise<void>,
   onRecovered: () => void,
 ): Promise<MinionJob | null> {
   if (isLocalConfigurationError(error)) throw error;
-  const recovered = await recoverCommittedClaim(engine, queue, lockToken, error, reconnect);
+  const recovered = await recoverCommittedClaim(engine, queue, lockToken, lockDurationMs, error, reconnect);
   onRecovered();
   const msg = error instanceof Error ? error.message : String(error);
   console.error(recovered

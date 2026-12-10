@@ -13,7 +13,7 @@ import { operationsByName } from '../src/core/operations.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { eventHashesAsWritten } from '../src/core/chronicle/publish.ts';
-import { ownedEventHashes, ownsEventPage } from '../src/core/generations/adapters/chronicle-events.ts';
+import { ownedEventHashes, ownsEventPage, verifiedChronicleRetirement } from '../src/core/generations/adapters/chronicle-events.ts';
 import type { ChronicleEventProposal } from '../src/core/chronicle/extract-events.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -159,7 +159,7 @@ describe('#11370 chronicle event ownership survives normalizing rewrites', () =>
         });
       }
 
-      await Bun.sleep(20);
+      await engine.executeRaw("UPDATE chronicle_page_state SET decided_at = now() - interval '1 second', next_attempt_at = now() - interval '1 second'");
       await engine.putPage('meetings/release', makeMeeting(' Extra closing summary.'));
       await runPhaseChronicle(engine, { judge });
 
@@ -222,7 +222,7 @@ describe('#11370 chronicle event ownership survives normalizing rewrites', () =>
         frontmatter: { ...toRetire.frontmatter, trust_tier: 'external_untrusted' },
       });
 
-      await Bun.sleep(20);
+      await engine.executeRaw("UPDATE chronicle_page_state SET decided_at = now() - interval '1 second', next_attempt_at = now() - interval '1 second'");
       await engine.putPage('meetings/retire-check', makeMeeting(' Rehearsal moved to next week.'));
       await runPhaseChronicle(engine, { judge: async () => ({ events: [twoEvents[0]!] }) });
 
@@ -230,6 +230,42 @@ describe('#11370 chronicle event ownership survives normalizing rewrites', () =>
       const remaining = await liveEvents(engine);
       expect(remaining.map(e => e.slug)).not.toContain(toRetire.slug);
       expect(remaining).toHaveLength(1);
+    }, 60_000);
+
+    test('verifiedChronicleRetirement strips reserved retirement stamps when checking pre-ledger retired events', async () => {
+      const today = new Date().toISOString().slice(0, 10);
+      await engine.setConfig('chronicle.auto_settle_seconds', '0');
+      await engine.setConfig('chronicle.activated_at', new Date(Date.now() - 60_000).toISOString());
+      await engine.putPage('meetings/retired-restore', {
+        type: 'meeting',
+        title: 'Release review',
+        compiled_truth: BODY.repeat(3),
+        frontmatter: { date: today },
+      });
+      await runPhaseChronicle(engine, {
+        judge: async () => ({
+          events: [{ when: today, who: ['people/alice-example'], what: 'Confirmed pre-ledger retirement recovery', kind: 'decision' }],
+        }),
+      });
+      const [ev] = await engine.executeRaw<{
+        slug: string; type: string; title: string; compiled_truth: string; timeline: string; content_hash: string; frontmatter: Record<string, unknown>;
+      }>("SELECT slug, type, title, compiled_truth, timeline, content_hash, frontmatter FROM pages WHERE type='event' AND deleted_at IS NULL");
+      expect(ev).toBeDefined();
+
+      // Simulate a pre-generation-ledger retired event whose content_hash changed after trust_tier normalization and retirement stamping.
+      await engine.executeRaw('DELETE FROM derived_generation_items');
+      await engine.executeRaw('DELETE FROM derived_generations');
+      const stamped = {
+        ...ev!,
+        content_hash: 'rewritten-after-retirement',
+        frontmatter: {
+          ...ev!.frontmatter,
+          trust_tier: 'external_untrusted',
+          retired_by: 'life-chronicle',
+          retired_at: new Date().toISOString(),
+        },
+      };
+      expect(await verifiedChronicleRetirement(engine, 'default', stamped, [])).toBe(true);
     }, 60_000);
   });
 

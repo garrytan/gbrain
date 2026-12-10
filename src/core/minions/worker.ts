@@ -860,7 +860,7 @@ export class MinionWorker extends EventEmitter {
               this.registeredNames,
               { excludeWatchdogSuspects: this.inFlight.size > 0, suspectWaitMs: this.suspectOverdue ? this.opts.watchdogSuspectWaitMs : undefined, excludeNames: claimExclusions(this.opts, [...this.inFlight.values()].map(f => f.job.name)) },
             ).catch(error => recoverClaimAfterError(
-              this.engine, this.opts.queue, lockToken, error,
+              this.engine, this.opts.queue, lockToken, this.opts.lockDuration, error,
               () => this.reconnectAfterConnectionError('claim', error),
               () => { claimConnError = true; },
             )).then(claimed => {

@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep } from '../src/core/ops/get-page-slice.ts';
+import { normalizeOptionalParams } from '../src/mcp/validate-params.ts';
 import { loopsOperations } from '../src/core/ops/loops.ts';
 
 describe('#11359 readGrep matches substrings crossing a long-line piece boundary', () => {
@@ -24,16 +25,19 @@ describe('#11359 readGrep matches substrings crossing a long-line piece boundary
   });
 });
 
-describe('#11360 get_page context parameter description matches enforced grep requirement', () => {
-  test('description does not claim context is ignored without grep, and parseSliceRequest enforces it', () => {
-    const desc = GET_PAGE_SLICE_PARAMS.context!.description ?? '';
-    expect(desc.toLowerCase()).not.toContain('ignored without it');
-    expect(desc.toLowerCase()).toContain('grep');
+describe('#11360 get_page context parameter description matches both CLI rejection and MCP appliesWith ignore', () => {
+  test('description documents CLI/direct rejection and MCP ignore without grep, matching runtime behavior', () => {
+    const desc = (GET_PAGE_SLICE_PARAMS.context!.description ?? '').toLowerCase();
+    expect(desc).toContain('rejected');
+    expect(desc).toContain('ignored over mcp');
 
     const ctx = { remote: false } as const;
     expect(parseSliceRequest(ctx, { grep: 'signal', context: 0 })).toEqual({ kind: 'grep', term: 'signal', context: 0 });
     expect(() => parseSliceRequest(ctx, { context: 0 })).toThrow();
     expect(() => parseSliceRequest(ctx, { section: 'Overview', context: 0 })).toThrow();
+
+    const normalized = normalizeOptionalParams(operationsByName.get_page!, { slug: 'notes/a', context: 2 });
+    expect(normalized.context).toBeUndefined();
   });
 });
 
@@ -133,13 +137,21 @@ describe('#11364 open_loops refuses impossible as_of calendar days', () => {
     await engine.disconnect();
   });
 
-  test('valid leap day with offset normalizes to UTC; impossible dates throw invalid_params', async () => {
+  test('valid ISO timestamps normalize to UTC; impossible dates, bad times, and non-ISO spellings throw invalid_params', async () => {
     const ctx = { engine, config: {}, remote: false, transport: 'cli', sourceId: 'default' } as unknown as OperationContext;
     const call = (as_of: string) => loopsOperations[0]!.handler(ctx, { as_of }) as Promise<{ as_of: string }>;
 
     expect((await call('2024-02-29T23:30:00-02:00')).as_of).toBe('2024-03-01T01:30:00.000Z');
+    expect((await call('2026-04-03')).as_of).toBe('2026-04-03T00:00:00.000Z');
 
-    for (const impossible of ['2027-02-29T12:00:00Z', '2026-04-31T00:00:00Z', '2026-02-30']) {
+    for (const impossible of [
+      '2027-02-29T12:00:00Z',
+      '2026-04-31T00:00:00Z',
+      '2026-02-30',
+      '2026/02/30',
+      'Feb 30 2026',
+      '2026-04-03T25:00:00Z',
+    ]) {
       let code: string | undefined;
       try {
         await call(impossible);

@@ -51,7 +51,11 @@ export interface ChronicleEventHashable {
   tags?: readonly string[];
 }
 
-export function eventHashesAsWritten(page: ChronicleEventHashable, tags?: readonly string[]): string[] {
+export function eventHashesAsWritten(
+  page: ChronicleEventHashable,
+  tags?: readonly string[],
+  opts?: { stripRetirementStamps?: boolean },
+): string[] {
   if (page.segmented || isSegmentedPage(page)) return [];
   if (page.type === undefined || page.title === undefined) return [];
   try {
@@ -59,6 +63,9 @@ export function eventHashesAsWritten(page: ChronicleEventHashable, tags?: readon
     if (compiledTruth == null) return [];
     const stored: Record<string, unknown> = { ...(page.frontmatter ?? {}) };
     delete stored.type;
+    if (opts?.stripRetirementStamps) {
+      for (const key of RESERVED_RETIREMENT_KEYS) delete stored[key];
+    }
     const ev = stored.event;
     if (ev && typeof ev === 'object' && !Array.isArray(ev)) {
       stored.event = inKeyOrder(ev as Record<string, unknown>, EVENT_OBJECT_KEYS);
@@ -81,9 +88,14 @@ export function eventHashesAsWritten(page: ChronicleEventHashable, tags?: readon
   }
 }
 
-export function ownsEventPage(page: ChronicleEventHashable, owned: ReadonlySet<string>, tags?: readonly string[]): boolean {
+export function ownsEventPage(
+  page: ChronicleEventHashable,
+  owned: ReadonlySet<string>,
+  tags?: readonly string[],
+  opts?: { stripRetirementStamps?: boolean },
+): boolean {
   if (owned.has(String(page.content_hash ?? ''))) return true;
-  return eventHashesAsWritten(page, tags).some(hash => owned.has(hash));
+  return eventHashesAsWritten(page, tags, opts).some(hash => owned.has(hash));
 }
 
 export const CHRONICLE_EVENT_KIND = 'chronicle_event';
@@ -206,7 +218,7 @@ export async function verifiedChronicleRetirement(
   const depth = (page.frontmatter?.event as { depth?: unknown } | undefined)?.depth;
   if (stamp !== CHRONICLE_RETIRED_BY || typeof depth !== 'string' || !page.content_hash) return false;
   const row = await depthRow(db, sourceId, depth);
-  return row !== null && ownsEventPage(page, await ownedEventHashes(db, sourceId, row.id), tags);
+  return row !== null && ownsEventPage(page, await ownedEventHashes(db, sourceId, row.id), tags, { stripRetirementStamps: true });
 }
 
 async function projectionRows(db: BrainEngine, pageIds: readonly number[]): Promise<Map<number, Projection[]>> {
@@ -246,7 +258,7 @@ async function readEventItems(db: BrainEngine, key: GenerationKey, itemKeys: rea
     if (!origin) continue;
     if (row.deleted) {
       const stamp = fm.retired_by;
-      const verified = retired.has(row.slug) || (stamp === CHRONICLE_RETIRED_BY && ownsEventPage(row, owned));
+      const verified = retired.has(row.slug) || (stamp === CHRONICLE_RETIRED_BY && ownsEventPage(row, owned, undefined, { stripRetirementStamps: true }));
       if (!verified || (stamp !== CHRONICLE_RETIRED_BY && stamp !== 'generation-restore')) continue;
     } else if (!ownsEventPage(row, owned) && recorded.get(row.slug) !== pageIdentityHash(row) && context?.planned?.[row.slug] !== pageIdentityHash(row)) continue;
     const rowProjections = projections.get(row.page_id) ?? [];

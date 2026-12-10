@@ -42,7 +42,7 @@ export { SECTION_HEADINGS_LISTED };
 export const GET_PAGE_SLICE_PARAMS: Record<string, ParamDef> = {
   section: { type: 'string', description: 'Heading section (first match), with heading_path and edit_target.' },
   grep: { type: 'string', description: 'Only the paragraphs containing this text (case-insensitive substring, not a regex; an inner "a|b" also matches either side), with line numbers and total_matches.', fullSurfaceOnly: true },
-  context: { type: 'number', appliesWith: 'grep', description: 'Requires grep (rejected without it): paragraphs of context either side (default 1, max 5).', fullSurfaceOnly: true },
+  context: { type: 'number', appliesWith: 'grep', description: 'Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, max 5).', fullSurfaceOnly: true },
 };
 
 export const DEFAULT_GREP_CONTEXT = 1;

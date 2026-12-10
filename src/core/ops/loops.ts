@@ -395,22 +395,35 @@ function renderText(groups: CounterpartyGroup[], none: NoCounterpartyLoops | nul
 
 const OPEN_LOOPS_ROW_CAP = 500;
 
+const ISO_AS_OF_RE = /^([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|([+-])(\d{2}):?(\d{2}))?)?$/i;
+
 function parseAsOfTimestamp(raw: unknown): number | null {
   if (typeof raw !== 'string') return null;
-  const ms = Date.parse(raw);
-  if (!Number.isFinite(ms)) return null;
-  const dayMatch = /^\s*([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:[T\s]|$)/i.exec(raw);
-  if (dayMatch) {
-    const year = Number(dayMatch[1]);
-    const month = Number(dayMatch[2]);
-    const day = Number(dayMatch[3]);
-    const check = new Date(0);
-    check.setUTCFullYear(year, month - 1, day);
-    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
-      return null;
-    }
+  const trimmed = raw.trim();
+  const match = ISO_AS_OF_RE.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+    return null;
   }
-  return ms;
+  if (match[4] !== undefined) {
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] !== undefined ? Number(match[6]) : 0;
+    if (hour > 23 || minute > 59 || second > 59) return null;
+  }
+  if (match[7] !== undefined) {
+    const tzHour = Number(match[8]);
+    const tzMin = Number(match[9]);
+    if (tzHour > 23 || tzMin > 59) return null;
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : null;
 }
 
 const open_loops: Operation = {

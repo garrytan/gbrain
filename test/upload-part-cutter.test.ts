@@ -5,7 +5,7 @@
  * get_page_upload after a dropped reply and reassembles the body exactly.
  * Pure: no engine, no network.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { cutUploadPart, stringUploadBody, toolCallFrameBytes, uploadPageBody, type UploadToolCall } from '../src/core/mcp-client.ts';
 import { RemoteMcpError } from '../src/core/remote-mcp-error.ts';
@@ -267,4 +267,94 @@ describe('uploadPageBody', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+});
+
+describe('local unmanaged streamed put --file honors --content-origin', () => {
+  let dir: string;
+  let dbPath: string;
+  let engine: import('../src/core/pglite-engine.ts').PGLiteEngine;
+  let verifyEngine: import('../src/core/pglite-engine.ts').PGLiteEngine;
+
+  beforeAll(async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
+    const { PAGE_MAX_BYTES } = await import('../src/core/page-size-policy.ts');
+    dir = mkdtempSync(join(tmpdir(), 'gbrain-put-file-local-origin-'));
+    dbPath = join(dir, 'brain.pglite');
+    engine = new PGLiteEngine();
+    verifyEngine = new PGLiteEngine();
+    await engine.connect({ database_path: dbPath });
+    await engine.initSchema();
+    await engine.setConfig('pages.segmented_storage', 'true');
+    await engine.setConfig('pages.max_bytes', String(PAGE_MAX_BYTES + 2 * 1024 * 1024));
+    mkdirSync(join(dir, '.gbrain'), { recursive: true });
+    writeFileSync(join(dir, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: dbPath }));
+  });
+
+  afterAll(async () => {
+    const { rmSync } = await import('node:fs');
+    await verifyEngine.disconnect().catch(() => {});
+    await engine.disconnect().catch(() => {});
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('runPutFile and localOriginStreamWriter enforce content_origin trust tier on local unmanaged streamed puts', async () => {
+    const { statSync, writeFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { localOriginStreamWriter, runPutFile } = await import('../src/cli/commands/append.ts');
+    const { importStreamedMarkdownFile } = await import('../src/core/page-body/streamed-import.ts');
+    const { readPageBodyPolicy } = await import('../src/core/page-body/limits.ts');
+    const { PAGE_MAX_BYTES } = await import('../src/core/page-size-policy.ts');
+    const { withEnv } = await import('./helpers/with-env.ts');
+
+    // 1. Direct streamed write with write gate off persists trust_tier=external_untrusted and content_origin=tool_output.
+    await engine.setConfig('write_gate.external_mode', 'off');
+    const smallFile = join(dir, 'origin-small.md');
+    writeFileSync(smallFile, '---\ntitle: Origin Small\n---\n\nExternal scraped snippet from tool output.\n');
+    const writer = await localOriginStreamWriter(engine, 'default', 'tool_output');
+    const streamed = await importStreamedMarkdownFile(
+      engine,
+      smallFile,
+      'notes/origin-small.md',
+      { sourceId: 'default', inferFrontmatter: false, content: { writer } },
+      statSync(smallFile),
+      await readPageBodyPolicy(engine),
+    );
+    expect(streamed.status).toBe('imported');
+    const [stored] = await engine.executeRaw<{ trust_tier: string | null; write_origin: Record<string, unknown> | null }>(
+      "SELECT trust_tier, write_origin FROM pages WHERE slug = 'notes/origin-small' AND deleted_at IS NULL",
+    );
+    expect(stored?.trust_tier).toBe('external_untrusted');
+    expect(stored?.write_origin?.content_origin).toBe('tool_output');
+
+    // 2. End-to-end runPutFile with >PAGE_MAX_BYTES and default write gate holds external_untrusted instead of storing owner_authored.
+    await engine.setConfig('write_gate.external_mode', 'flag');
+    const bigFile = join(dir, 'big-local.md');
+    writeFileSync(bigFile, '# Big Local Origin\n\n' + 'x'.repeat(PAGE_MAX_BYTES + 1024));
+    let formatted = false;
+    await withEnv({ GBRAIN_HOME: dir, HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      const handled = await runPutFile(
+        { name: 'put_page', cliHints: { stdin: 'content' } },
+        ['notes/big-local-origin', '--file', bigFile, '--content-origin', 'tool_output'],
+        {
+          parse: (_op, argv) => ({
+            slug: argv[0],
+            content_origin: argv[argv.indexOf('--content-origin') + 1],
+          }),
+          connect: async () => engine,
+          format: () => { formatted = true; return ''; },
+        },
+      );
+      expect(handled).toBe(true);
+    });
+    expect(formatted).toBe(false);
+    await verifyEngine.connect({ database_path: dbPath });
+    const rows = await verifyEngine.executeRaw<{ slug: string }>(
+      "SELECT slug FROM pages WHERE slug = 'notes/big-local-origin' AND deleted_at IS NULL",
+    );
+    expect(rows).toEqual([]);
+  }, 60_000);
 });

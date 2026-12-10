@@ -85,36 +85,43 @@ describe('#11354 worker recovers committed claim after lost database reply', () 
     }
   }, 20_000);
 
-  test('claim readback respects queue, token, lease expiry, second connection drop, and non-connection errors', async () => {
+  test('claim readback respects queue, token, lease extension, expiry, second connection drop, and non-connection errors', async () => {
     const queue = new MinionQueue(engine);
     const lane = 'wave6-fence';
     const token = 'worker-fence:token-1';
     await queue.add('fence-job', {}, { queue: lane });
-    const claimed = await queue.claim(token, 60_000, lane, ['fence-job']);
+    const waitingJob = await queue.add('fence-job', {}, { queue: lane });
+    const claimed = await queue.claim(token, 2_000, lane, ['fence-job']);
     expect(claimed).not.toBeNull();
 
     const stuck = Object.assign(new Error('stuck'), { code: 'CONNECTION_STUCK' });
     const failReconnect = async () => { throw new Error('reconnect must not run on CONNECTION_STUCK'); };
 
-    expect(await recoverCommittedClaim(engine, 'wrong-queue', token, stuck, failReconnect)).toBeNull();
-    expect(await recoverCommittedClaim(engine, lane, 'wrong-token', stuck, failReconnect)).toBeNull();
-    expect((await recoverCommittedClaim(engine, lane, token, stuck, failReconnect))?.id).toBe(claimed!.id);
+    expect(await recoverCommittedClaim(engine, 'wrong-queue', token, 60_000, stuck, failReconnect)).toBeNull();
+    expect(await recoverCommittedClaim(engine, lane, 'wrong-token', 60_000, stuck, failReconnect)).toBeNull();
+
+    // Short remaining lease is atomically extended to lockDurationMs on recovery without claiming waitingJob.
+    const priorLeaseMs = claimed!.lock_until!.getTime();
+    const extended = await recoverCommittedClaim(engine, lane, token, 60_000, stuck, failReconnect);
+    expect(extended?.id).toBe(claimed!.id);
+    expect(extended!.lock_until!.getTime()).toBeGreaterThan(priorLeaseMs + 30_000);
+    expect((await queue.getJob(waitingJob.id))?.status).toBe('waiting');
 
     // Retryable ECONNRESET invokes reconnect and still recovers the committed claim.
     let reconnected = 0;
     const reset = Object.assign(new Error('ECONNRESET'), { code: 'ECONNRESET' });
-    const recovered = await recoverCommittedClaim(engine, lane, token, reset, async () => { reconnected++; });
+    const recovered = await recoverCommittedClaim(engine, lane, token, 60_000, reset, async () => { reconnected++; });
     expect(reconnected).toBe(1);
     expect(recovered?.id).toBe(claimed!.id);
 
-    // Expired lease must not be recovered.
+    // Expired lease must not be recovered or extended.
     await engine.executeRaw("UPDATE minion_jobs SET lock_until = now() - interval '1 second' WHERE id = $1::int", [claimed!.id]);
-    expect(await recoverCommittedClaim(engine, lane, token, stuck, failReconnect)).toBeNull();
+    expect(await recoverCommittedClaim(engine, lane, token, 60_000, stuck, failReconnect)).toBeNull();
 
     // Second connection failure yields null; unexpected read error propagates.
-    expect(await recoverCommittedClaim({ executeRawDirect: async () => { throw stuck; } }, lane, token, stuck, failReconnect)).toBeNull();
+    expect(await recoverCommittedClaim({ executeRawDirect: async () => { throw stuck; } }, lane, token, 60_000, stuck, failReconnect)).toBeNull();
     await expect(
-      recoverCommittedClaim({ executeRawDirect: async () => { throw new Error('sql syntax failure'); } }, lane, token, stuck, failReconnect),
+      recoverCommittedClaim({ executeRawDirect: async () => { throw new Error('sql syntax failure'); } }, lane, token, 60_000, stuck, failReconnect),
     ).rejects.toThrow('sql syntax failure');
   });
 });
