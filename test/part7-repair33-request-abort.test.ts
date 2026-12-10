@@ -23,13 +23,26 @@ const calls: Array<[keyof BrainEngine, (engine: BrainEngine) => Promise<unknown>
 
 // Use each installed engine descriptor, with a recording executor in place of a database.
 // This proves the actual wiring retains cancellation, rather than testing refuseAborted in isolation.
+// Postgres sends these writes through `autocommitSql` (a read-only session default gets one read-write
+// retry), so there the recorder replaces that executor and `engineSql` refuses any statement.
+function engineOn(Engine: typeof PostgresEngine | typeof PGLiteEngine, recorder: SqlExecutor): BrainEngine {
+  const engine = Object.create(Engine.prototype) as BrainEngine;
+  if (Engine === PostgresEngine) {
+    const refused = { executeRaw: async () => { throw new Error('Postgres repair writes must use autocommitSql'); } };
+    Object.defineProperty(engine, 'engineSql', { value: refused as unknown as SqlExecutor });
+    Object.defineProperty(engine, 'autocommitSql', { value: recorder });
+  } else {
+    Object.defineProperty(engine, 'engineSql', { value: recorder });
+  }
+  return engine;
+}
+
 for (const Engine of [PostgresEngine, PGLiteEngine]) {
   for (const [member, call] of calls) {
     test(`${Engine.name}.${member} sends one statement normally and none after cancellation`, async () => {
       let issued = 0;
       const engineSql = { executeRaw: async () => { issued++; return []; } } as unknown as SqlExecutor;
-      const engine = Object.create(Engine.prototype) as BrainEngine;
-      Object.defineProperty(engine, 'engineSql', { value: engineSql });
+      const engine = engineOn(Engine, engineSql);
       await call(engine);
       expect(issued).toBe(1);
       issued = 0;
@@ -49,8 +62,7 @@ for (const Engine of [PostgresEngine, PGLiteEngine]) {
       controller.abort(new Error('client went away'));
       return [];
     } } as unknown as SqlExecutor;
-    const engine = Object.create(Engine.prototype) as BrainEngine;
-    Object.defineProperty(engine, 'engineSql', { value: engineSql });
+    const engine = engineOn(Engine, engineSql);
     const error = await withRequestSignal(controller.signal, async () => {
       await engine.reattributeSessionFacts({ sourceId: 'default', facts: [{ id: 1, note: 'fixture' }], separator: ' | ' });
       await engine.retireSessionTakes({ sourceId: 'default', take_ids: [1] });
