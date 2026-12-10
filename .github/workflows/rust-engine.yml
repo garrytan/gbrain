@@ -118,6 +118,8 @@ on:
       - 'test/e2e/shadow-write*.test.ts'
       - 'test/helpers/shadow-*.ts'
       - 'test/helpers/follow-*.ts'
+      - 'internal/docs/designs/RUST_ENGINE_INTERFACES.md'
+      - 'test/fixtures/shadow-seed-without-format-record/**'
       - 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md'
       - '.github/workflows/rust-engine.yml'
   push:
@@ -151,6 +153,8 @@ on:
       - '**/scripts/rust-unit-arms.ts'
       - 'test/rust-cli-parity.serial.test.ts'
       - 'test/fixtures/rust-cli-parity-brain/**'
+      - 'internal/docs/designs/RUST_ENGINE_INTERFACES.md'
+      - 'test/fixtures/shadow-seed-without-format-record/**'
       - 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md'
       - '.github/workflows/rust-engine.yml'
   workflow_dispatch:
@@ -192,6 +196,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           REPO: ${{ github.repository }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
         run: |
@@ -201,26 +207,28 @@ jobs:
           checks=true
           # What the checks job reads: rust/ (with every Cargo.toml and Cargo.lock), this workflow, the two files
           # outside rust/ that cargo tests read (gbrain-store/tests/keys_registry.rs and src/seed/format_tests.rs),
-          # and the scripts, tests and design document its non-cargo steps run or read.
-          checks_paths='^(rust/|(.*/)?Cargo\.(toml|lock)$|\.github/workflows/rust-engine\.yml$'
+          # and the dependency manifests, scripts, tests and design document its non-cargo steps install, run or read.
+          checks_paths='^(rust/|(.*/)?Cargo\.(toml|lock)$|\.github/workflows/rust-engine\.yml$|package\.json$|bun\.lock$'
           checks_paths+='|internal/docs/designs/RUST_ENGINE_INTERFACES\.md$|test/fixtures/shadow-seed-without-format-record/'
           checks_paths+='|docs/designs/RUST_STORE_CRATE_BOUNDARIES\.md$|test/rust-engine-store-boundaries\.test\.ts$'
           checks_paths+='|test/scripts/rust-ci-evidence\.test\.ts$|scripts/ci-rust-|scripts/ci-(manifest|executed-counts|bun-install)\.ts$'
           checks_paths+='|scripts/ci-full-suite-tree\.sh$)'
           if [ "$EVENT" = pull_request ]; then
+            pr_state() { gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.base.sha) \(.base.ref)"'; }
+            before=$(pr_state) || before=unread
+            # One read of the file list: "F <name>" per changed file, then "P <old name>" for a renamed one.
             if [[ "$CHANGED_FILES" =~ ^[0-9]{1,4}$ ]] && [ "$CHANGED_FILES" -lt 3000 ] \
-              && files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename'); then
+              && records=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
+                --jq '.[] | "F \(.filename)", (.previous_filename // empty | "P \(.)")'); then
+              files=$(sed -n 's/^F //p' <<< "$records")
               grep -Eq '^rust/' <<< "$files" || rust=false
               grep -Eq '^(rust/|src/core/rust-engine(\.ts$|/)|\.github/workflows/rust-engine\.yml$)' <<< "$files" || macos=false
-            fi
-            # checks narrows only on a complete, non-empty list (new and old names of renamed files) read while
-            # the pull request head is still this run's head; anything else runs it.
-            if [[ "$CHANGED_FILES" =~ ^[0-9]{1,4}$ ]] && [ "$CHANGED_FILES" -lt 3000 ] \
-              && [ -n "$HEAD_SHA" ] && [ "$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)" = "$HEAD_SHA" ] \
-              && paths=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
-                --jq '.[] | .filename, (.previous_filename // empty)') \
-              && [ -n "$paths" ]; then
-              grep -Eq "$checks_paths" <<< "$paths" || checks=false
+              # checks narrows only on a complete list (one record per changed file) read while the pull
+              # request's head and base stayed this run's head and base; anything else runs it.
+              if [ "$before" = "$HEAD_SHA $BASE_SHA $BASE_REF" ] && [ "$(pr_state)" = "$before" ] \
+                && [ "$(grep -c '^F ' <<< "$records")" = "$CHANGED_FILES" ]; then
+                grep -Eq "$checks_paths" <<< "$(cut -c3- <<< "$records")" || checks=false
+              fi
             fi
           fi
           linux='{"target":"linux-x64-glibc","runner":"ubuntu-latest"}'
