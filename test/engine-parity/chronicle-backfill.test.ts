@@ -15,9 +15,10 @@
  *    Carried from 6f801f6d17 (rust-engine/chronicle-reads-rebased c827c0c60c), the batch read only.
  */
 import { describe, expect } from 'bun:test';
-import { parityArms } from './harness.ts';
+import { archiveSource, createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { runChronicleBackfill } from '../../src/core/chronicle/backfill.ts';
 import { operations } from '../../src/core/operations.ts';
 
@@ -106,6 +107,30 @@ describe('engine parity: the chronicle-backfill page batch', () => {
       };
       expect({ empty: out.empty, emptyWithOne: out.emptyWithOne }).toEqual({ empty: [], emptyWithOne: [] });
       expect(out.listed.length).toBeGreaterThan(0);
+      return out;
+    });
+
+  parityTest('the batch skips a quarantined page, a page awaiting rederive and a page of an archived source',
+    { methods: ['readChronicleBackfillBatch', 'putPage'], timeout: 120_000 }, async (engine, backend) => {
+      const page = (slug: string, frontmatter: Record<string, unknown> = {}, sourceId?: string) =>
+        engine.putPage(slug, { type: 'meeting' as never, title: slug, compiled_truth: BODY, timeline: '', frontmatter }, sourceId ? { sourceId } : undefined);
+      await page('meetings/kept-example', { date: today });
+      await page('meetings/quarantined-example', { date: today, quarantine: { reason: 'test' } });
+      await page('meetings/rederive-example', { date: today });
+      const rederive = await engine.getPage('meetings/rederive-example');
+      // Fixture: the marker as retention-purge-direct.test.ts writes it (the Rust engine serves no positional form).
+      const id = String(rederive!.id);
+      if (backend === 'rust') await (engine as RustEngine).openStore('listRederiveHeldConceptIds').brain.markNeedsRederive({ table: 'pages', ids: [id], sourceId: 'default', requestId: null, reason: 'test', hiddenNow: [] });
+      else await engine.markNeedsRederive('pages', [id], 'default', null, 'test', []);
+      await createSource(engine, backend, 'archived-example');
+      await page('meetings/archived-example', { date: today }, 'archived-example');
+      await archiveSource(engine, backend, 'archived-example');
+      const out = {
+        unscoped: (await batch(engine)).map(r => r.slug),
+        listed: (await batch(engine, { sourceIds: ['default', 'archived-example'] })).map(r => r.slug),
+        one: (await batch(engine, { sourceId: 'archived-example' })).map(r => r.slug),
+      };
+      expect(out).toEqual({ unscoped: ['meetings/kept-example'], listed: ['meetings/kept-example'], one: [] });
       return out;
     });
 });
