@@ -175,9 +175,9 @@ delete, a restore, a rename, `revertToVersion`, which sets only `compiled_truth`
 
 The page purge's receipt reads: `relationExists(table)` (`src/core/engine-sql/purge-receipt.ts`) is answered in TypeScript without a
 store call (`src/core/rust-engine/store-members/purge-receipt.ts`), because the store keeps keyspaces, not SQL relations.
-`relationExists` answers true for a name the graduation inventory
-lists as a table or view (an optional `public.` prefix is dropped and an unquoted name is lowercased, as `to_regclass` reads it) and
-false for any other name, a quoted or other-schema one included; the query cache is on that list, so the purge receipt names no
-missing cache, as `clearQueryCache` answering 0 already assumes. `page_segment_derivation_purges` is a relation the store keeps
-(see the derivation sweep record in page_body.md), so it answers true for it. `readDerivationPurgeState` goes to the store: `pending` for a
+`relationExists` answers true only for modeled relations. The 16 unstored tables return a typed
+`engine_capability_missing` refusal with capability `pages`, including `query_cache`; the store does not claim a
+native query cache. An optional `public.` prefix and unquoted case folding use the same relation handling.
+Unknown, quoted and other-schema names retain their documented result. `page_segment_derivation_purges` is modeled
+(see the derivation sweep record in page_body.md), so it answers true for that name. `readDerivationPurgeState` goes to the store: `pending` for a
 request whose fact purge recorded a sweep, null for none.

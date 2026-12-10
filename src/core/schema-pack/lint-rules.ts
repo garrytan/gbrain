@@ -18,6 +18,8 @@ import type { BrainEngine } from '../engine.ts';
 import { readRecentMutations } from './mutate-audit.ts';
 import { classifyStoredType, sanitizeTypeForDisplay, safeCliToken } from './type-usage.ts';
 import { NESTED_QUANTIFIER_RE } from './redos-guard.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 
 export type LintSeverity = 'error' | 'warning';
 
@@ -315,6 +317,12 @@ export const prefixStrictSubsetOverlap: LintRule = (manifest) => {
 // DB-aware rules (engine required; file-plane callers see empty arrays)
 // ────────────────────────────────────────────────────────────────────────
 
+export async function countLivePagesAtPathPrefix(engine: BrainEngine, prefix: string): Promise<number> {
+  requireLegacyPart5Sql(engine, 'countLivePagesAtPathPrefix');
+  const rows = await engine.executeRaw(`SELECT COUNT(*)::text AS cnt FROM pages WHERE deleted_at IS NULL AND source_path LIKE $1`, [`${prefix}%`]) as Array<{ cnt?: string }>;
+  return rows[0]?.cnt ? parseInt(rows[0].cnt, 10) : 0;
+}
+
 export const extractableEmptyCorpus: LintRule = async (manifest, opts) => {
   if (!opts?.engine) return [];
   const issues: LintIssue[] = [];
@@ -324,13 +332,9 @@ export const extractableEmptyCorpus: LintRule = async (manifest, opts) => {
     let totalPages = 0;
     for (const p of t.path_prefixes) {
       try {
-        const rows = await opts.engine.executeRaw(
-          `SELECT COUNT(*)::text AS cnt FROM pages WHERE deleted_at IS NULL AND source_path LIKE $1`,
-          [`${p}%`],
-        ) as Array<{ cnt?: string }>;
-        const cnt = rows[0]?.cnt ? parseInt(rows[0].cnt, 10) : 0;
-        totalPages += cnt;
-      } catch {
+        totalPages += await countLivePagesAtPathPrefix(opts.engine, p);
+      } catch (error) {
+        rethrowCapabilityMissing(error);
         // Engine call failed (no `pages` table on a fresh PGLite install?); skip.
         return [];
       }

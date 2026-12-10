@@ -1,10 +1,27 @@
+import type { GraduationGateRow } from '../engine-sql/connect-gate.ts';
+import type { ReservedConnection } from '../engine.ts';
+import type { IdleProbeRow, IdleProbeSpec } from '../engine-sql/persistence-idle-probe.ts';
+import type { EffectClaim } from '../engine-sql/persistence-effect-worker.ts';
+import type { FenceHoldRow } from '../engine-sql/fence-holds.ts';
+import type { WithdrawalEffectsSpec } from '../engine-sql/persistence-journal.ts';
+import type { TopologyChangeInsert } from '../engine-sql/persistence-claims.ts';
+import type { LaneHeadSpec, LaneHeadStamp, TransientCharge } from '../engine-sql/persistence-claims.ts';
+import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary } from '../engine-sql/applied-watermark-reads.ts';
+import type { ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
+import type { ClaimExpiry, ClaimHeadSpec } from '../engine-sql/persistence-claims.ts';
+import type { ReceiptBudget } from '../engine-sql/persistence-housekeeping.ts';
+import type { LocalWriterListRow } from '../engine-sql/persistence-state.ts';
+import type { WriteRequestProgress, OutstandingBySource } from '../engine-sql/persistence-journal.ts';
+import type { GitHoldRecordsQuery, GitHoldReportInputs } from '../engine-sql/sync-hold-reads.ts';
+import type { GitHoldSummaryWeights, SyncConversion, SyncPassRowRead, SyncPassRowWrite, GitHoldListingRow } from '../engine-sql/sync-hold-store.ts';
+import type { RefreshTiming, WorktreeAdmission, WorktreeAdmissionKey } from '../engine-sql/persistence-admission.ts';
 /**
  * The persistence statements of BrainEngine: the write journal, sync holds, claims, housekeeping, effect worker and connect gate.
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
  */
 import type { AccessTokenWriteGrant, AdmissionRate, ClaimedWriteRow, CompletedWriteRow, CounterRow, OAuthClientWriteGrant, PublicationEffectsSpec, WriteCompletion, WriteRequestInsert } from '../engine-sql/persistence-journal.ts';
-import type { CapacityForecastInputs, ProjectionJobRef } from '../engine-sql/persistence-housekeeping.ts';
-import type { ClaimRelease, ClaimRenewal, SourceMembership } from '../engine-sql/persistence-claims.ts';
+import type { CapacityForecastInputs, HousekeepingTurnClaim, ProjectionJobRef } from '../engine-sql/persistence-housekeeping.ts';
+import type { ClaimRelease, ClaimRenewal, SourceMembership, TopologyChange } from '../engine-sql/persistence-claims.ts';
 import type { EffectClaimRef, EffectWorktreeOwner } from '../engine-sql/persistence-effect-worker.ts';
 import type { RequestEffectState } from '../engine-sql/persistence-effect-scans.ts';
 import type { ManagedRootBindingRow, PersistenceTable } from '../engine-sql/connect-gate.ts';
@@ -14,7 +31,99 @@ import type { CounterColumn } from '../engine-sql/writer-release.ts';
 import type { SegmentedGateEvidenceRow } from '../engine-sql/writer-versions.ts';
 import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal.ts';
 
+import type { WriteRequestGroupInsert, WriteCancellation, WriteCancelResult, WriteRequestListFilter } from '../engine-sql/persistence-journal.ts';
+
+import type { OverdueHoldKind } from '../engine-sql/persistence-owner-scans.ts';
+
+import type { GenerationRowKey, LiveGenerationRow } from '../engine-sql/derived-generations.ts';
+import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sql/generation-repair.ts';
+
+import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
+
 export interface PersistenceMembers {
+  recordRenameAlias(sourceId: string, oldSlug: string, newSlug: string): Promise<void>;
+  readGraduationGateRow(opts?: { withRunSetting?: boolean }): Promise<GraduationGateRow | null>;
+  probeIdleWork(spec: IdleProbeSpec, opts?: { signal?: AbortSignal; lane?: ReservedConnection; direct?: boolean }): Promise<IdleProbeRow | null>;
+  stampEffectClaim<R = Record<string, unknown>>(claim: EffectClaim): Promise<R | null>;
+  readCurrentWriteTrust(): Promise<{ tier: string | null; origin: string | null }>;
+  setLocalStatementTimeout(ms: number): Promise<void>;
+  listFenceHoldRows(sourceIds: readonly string[], kinds: readonly string[], ownerKey?: string): Promise<FenceHoldRow[]>;
+  lockGenerationKey(lockKey: string): Promise<void>;
+  insertWithdrawalEffects(spec: WithdrawalEffectsSpec): Promise<void>;
+  insertRemirrorEffects(requestId: string, sourceId: string, data: Record<string, unknown>): Promise<void>;
+  readRemirrorEffects(requestId: string): Promise<import('../engine-sql/segmented-mirror-effects.ts').RemirrorEffectState[]>;
+  readTopologyChangeDigest(requestId: string, sourceId: string): Promise<string | null>;
+  insertTopologyChange(row: TopologyChangeInsert): Promise<TopologyChange>;
+  selectClaimableLaneHead<R = Record<string, unknown>>(spec: LaneHeadSpec): Promise<R | null>;
+  stampLaneHeadClaim<R = Record<string, unknown>>(stamp: LaneHeadStamp): Promise<R | null>;
+  reclaimReleasedWrite<R = Record<string, unknown>>(stamp: LaneHeadStamp): Promise<R | null>;
+  chargeTransientInterruption(charge: TransientCharge): Promise<{ transient_interruptions: number } | null>;
+  readWriteWatermarkRow(sourceId: string): Promise<WriteWatermarkRow>;
+  readSourceCheckoutRoot(sourceId: string, hostId: string | null): Promise<SourceCheckoutRoot | null>;
+  readUnembeddedPageSummary(sourceId: string, column: string): Promise<UnembeddedPageSummary>;
+  expireStaleWriteClaims(expiry: ClaimExpiry, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<void>;
+  hasClaimableWrite(hostId: string, excludeRoots: string[], opts?: { priority?: boolean | null; signal?: AbortSignal }): Promise<boolean>;
+  selectClaimableWrite<R = Record<string, unknown>>(spec: ClaimHeadSpec): Promise<R | null>;
+  listHostConsumerRows(hostId: string, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<ConsumerRowRead[]>;
+  stampWorktreeHeartbeats(hostId: string, opts?: { signal?: AbortSignal }): Promise<void>;
+  readReceiptBudget(retentionKey: string, floorDays: number): Promise<ReceiptBudget>;
+  listCompactableReceipts<R = Record<string, unknown>>(retentionDays: number): Promise<R[]>;
+  readIncompleteSyncReceipt(spec: IncompleteSyncReceiptSpec): Promise<string | null>;
+  readOpenPassWork(spec: OpenPassWorkSpec): Promise<string | null>;
+  readIncompleteSyncReceiptRows(spec: IncompleteSyncReceiptSpec): Promise<IncompleteSyncReceiptRow[]>;
+  readLiveGenerationRow(key: GenerationRowKey): Promise<LiveGenerationRow | null>;
+  readGenerationRestored(key: GenerationRowKey): Promise<boolean>;
+  clearTieHeldGenerationRows(sourceId: string, kind: string, ownerPrefix: string): Promise<void>;
+  listHeldGenerationRows(sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter): Promise<HeldGenerationListRow[]>;
+  listOverdueHeldWrites<R = Record<string, unknown>>(hostId: string, maxWaitMs: number, hold: OverdueHoldKind, opts?: { signal?: AbortSignal }): Promise<R[]>;
+  listOwnerRecoveryHeads<R = Record<string, unknown>>(hostId: string, excluded: readonly string[], opts?: { signal?: AbortSignal; direct?: boolean }): Promise<R[]>;
+  listSourceLastCommits(sourceIds: readonly string[]): Promise<{ last_commit: string | null }[]>;
+  writerReleaseStore(): Promise<import('../engine-sql/writer-release.ts').WriterReleaseStore>;
+  groupPublishStore(): Promise<import('../engine-sql/group-publish-store.ts').GroupPublishStore>;
+  listWriteRequestsByRequestIds(requestIds: readonly string[]): Promise<WriteRequest[]>;
+  listWriteRequestRows(principalKind: string, principalId: string, sourceId: string, filter: WriteRequestListFilter): Promise<WriteRequest[]>;
+  insertWriteRequestGroup(group: WriteRequestGroupInsert): Promise<WriteRequest[]>;
+  cancelWriteRow(cancel: WriteCancellation): Promise<WriteCancelResult | null>;
+  persistenceUpkeepStore(): Promise<import('../engine-sql/persistence-upkeep.ts').PersistenceUpkeepStore>;
+  readWriteRequestProgress(id: string, opts?: { signal?: AbortSignal }): Promise<WriteRequestProgress | null>;
+  countOutstandingBySource(principalKind: string, principalId: string): Promise<OutstandingBySource[]>;
+  listTopologyRecoveries(hostId: string, after: string | null, limit: number): Promise<TopologyChange[]>;
+  readTopologyChange(principalId: string, requestId: string): Promise<TopologyChange | null>;
+  listLocalWriters(opts: { before: string | null; limit: number }): Promise<LocalWriterListRow[]>;
+  revokeLocalWriterRow(id: string): Promise<boolean>;
+  readGitHoldRecords<R = Record<string, unknown>>(opts?: GitHoldRecordsQuery): Promise<Array<{ record: R }>>;
+  readGitHoldRetryRequest(fingerprint: string): Promise<Array<{ paths?: unknown }> | null>;
+  readGitHoldReportInputs(sourceId: string, fingerprint: string): Promise<GitHoldReportInputs>;
+  lockGitHoldSummary(sourceId: string, incarnation: string): Promise<number>;
+  adjustGitHoldSummary(sourceId: string, incarnation: string, delta: number, weights: GitHoldSummaryWeights): Promise<void>;
+  readGitHoldRow<R = Record<string, unknown>>(sourceId: string, incarnation: string, path: string): Promise<R | null>;
+  writeGitHoldRow(sourceId: string, incarnation: string, path: string, record: object): Promise<void>;
+  replaceGitHoldRow(sourceId: string, incarnation: string, path: string, expected: object, next: object): Promise<boolean>;
+  deleteGitHoldRow(sourceId: string, incarnation: string, path: string): Promise<void>;
+  countGitHolds(sourceId: string, incarnation: string): Promise<number>;
+  readGitHoldListingRows<R = Record<string, unknown>>(sourceIds: readonly string[], limit: number): Promise<Array<GitHoldListingRow<R>>>;
+  readGitHoldCodeCountRows(sourceIds: readonly string[]): Promise<Array<{ source_id: string; code: string | null; n: number }>>;
+  readGitImageHoldCountRows(sourceIds: readonly string[]): Promise<Array<{ source_id: string; images: number }>>;
+  readSyncConversionRows<C = Record<string, unknown>>(sourceIds: readonly string[]): Promise<Array<{ source_id: string; conversions: C[] | null }>>;
+  recordSyncConversion(sourceId: string, incarnation: string, conversion: SyncConversion): Promise<void>;
+  readSyncPassRow<V = Record<string, unknown>>(sourceId: string, incarnation: string): Promise<SyncPassRowRead<V> | null>;
+  readLiveSyncPassRows<V = Record<string, unknown>>(sourceIds: readonly string[] | null): Promise<Array<SyncPassRowRead<V> & { source_id: string }>>;
+  writeSyncPassRow(sourceId: string, incarnation: string, value: { lease_token?: unknown }, opts?: SyncPassRowWrite): Promise<boolean>;
+  runSyncStatement<R = Record<string, unknown>>(name: import('../engine-sql/managed-sync-store.ts').SyncStatementName, params?: readonly unknown[], opts?: import('../engine-sql/managed-sync-store.ts').SyncStatementOptions): Promise<R[]>;
+  topologyStore(): Promise<import('../engine-sql/topology-store.ts').TopologyStore>;
+  gitDurabilityStore(): Promise<import('../engine-sql/git-durability.ts').GitDurabilityStore>;
+  readWorktreeAdmission(key: WorktreeAdmissionKey, opts?: { lockRefresh?: boolean }): Promise<WorktreeAdmission>;
+  completeSyncedRefresh(refreshId: string): Promise<boolean>;
+  hasDeferralRoom(worktreeId: string, capability: string, liveMs: number): Promise<boolean>;
+  readRefreshTiming(refreshId: string): Promise<RefreshTiming | null>;
+  countHeldBehindImport(sourceId: string, principal: { kind: string; id: string } | null): Promise<{ count: number; bytes: number }>;
+  listSourceCheckpointRecords<R>(op: string, sourceIds: readonly string[] | null): Promise<import('../engine-sql/fence-repair-records.ts').SourceCheckpointRecord<R>[]>;
+  insertOpCheckpointIfAbsent(op: string, fingerprint: string, completedKeys: readonly unknown[]): Promise<boolean>;
+  upsertFenceTrendRunRecord(op: string, fingerprint: string, record: unknown): Promise<void>;
+  /** Lease this host's housekeeping turn if no live resident consumer blocks it. */
+  claimHousekeepingTurn(claim: HousekeepingTurnClaim, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<boolean>;
+  /** Complete only a leased turn, leaving unrelated checkpoint records untouched. */
+  completeHousekeepingTurn(turn: { op: string; hostId: string }, opts?: { direct?: boolean }): Promise<void>;
   // Write-journal statements (engine-sql/persistence-journal.ts): the text journal.ts, limits.ts and held-reads.ts sent through executeRaw.
   /** The journal limit config rows, then one row with a null key: the largest page stored in segments, or 'unindexed'. */
   readJournalLimitRows(): Promise<Array<{ key: string | null; value: string | null }>>;

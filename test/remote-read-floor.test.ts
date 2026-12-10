@@ -15,6 +15,14 @@ import { privatePagesFilterFragment, privateProvenanceFilterFragment, remoteProv
 
 /** file, enclosing top-level declaration, fragment: why it stays plain. */
 const PLAIN: Record<string, string> = {
+  'src/core/engine-sql/belief-purge-ledger.ts listPurgeCarrierVersions privatePagesFilterFragment': 'purge maintenance: classifies version carriers with the caller-independent world flag under withoutCallerAccess',
+  'src/core/engine-sql/list-reads.ts readChatCensusRows privatePagesFilterFragment': 'world census classification: hidePrivate counts world-readable chat pages under withoutCallerAccess, not a caller-specific remote grant',
+  'src/core/engine-sql/page-visibility.ts readPageWorldVisible privatePagesFilterFragment': 'world-flag read: renders withoutCallerAccess; this is not the caller read gate',
+  'src/core/rust-engine/store-members/belief-purge-ledger.ts listPurgeCarrierVersions privatePagesFilterFragment': 'purge maintenance: native version-carrier world classification renders withoutCallerAccess',
+  'src/core/rust-engine/store-members/link-evidence.ts readLinkRelationshipEvidence privatePagesFilterFragment': 'write-side classification: native relationship evidence renders a caller-independent world flag under withoutCallerAccess; this is not a remote caller grant',
+  'src/core/rust-engine/store-members/list-reads.ts readChatCensusRows privatePagesFilterFragment': 'world census classification: native hidePrivate predicate renders withoutCallerAccess, matching SQL world counts',
+  'src/core/rust-engine/store-members/page-visibility.ts readPageWorldVisible privatePagesFilterFragment': 'world-flag read: explicit restricted anonymous caller replaces ambient access; remote caller gates use readCallerPageAccess',
+
   'src/core/cycle/extract-atoms-page-state.ts renamedPrivateReofferSql privatePagesFilterFragment': 'maintenance: extract_atoms discovery re-offers a page renamed into a private folder; never a remote read',
   'src/core/engine-sql/trust-tier-reads.ts listValidTimeIdentities privatePagesFilterFragment': 'the world flag of the page; the read itself is gated by privatePagesFilterForCaller',
   'src/core/engine-sql/link-temporal.ts readLinkRelationshipEvidence privatePagesFilterFragment': 'write-side: records whether a link origin is public',

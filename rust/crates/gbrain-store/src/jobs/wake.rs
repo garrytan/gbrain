@@ -918,7 +918,7 @@ impl Store {
 
     /// `hasWakeTermsAcceptance`.
     pub fn has_wake_terms_acceptance(&self, principal_key: &str, version: &str) -> Result<bool> {
-        if principal_key.contains('\0') || version.contains('\0') {
+        if principal_key.contains('\0') || !lower_hex(version, 16) {
             return Ok(false);
         }
         Ok(self

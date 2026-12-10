@@ -15,7 +15,13 @@ export const addTimelineEntry: StoreMember<[slug: string, entry: TimelineInput, 
 export const addTimelineEntriesBatch: StoreMember<[entries: TimelineBatchInput[], opts?: { auditSite?: unknown; signal?: AbortSignal }], number> = (brain, entries, opts) => {
   takeOptions('addTimelineEntriesBatch', opts, [], ['auditSite', 'signal']);
   throwIfAborted(opts?.signal);
-  return storeCall({ member: 'addTimelineEntriesBatch' }, () => brain.addTimelineEntriesBatch(entries));
+  // SQL JSON.stringify uses Date.toJSON; native argument encoding otherwise
+  // sees a Date as an object instead of the timestamp string SQL receives.
+  const encoded = entries.map(entry => {
+    const date: unknown = entry.date;
+    return { ...entry, date: date instanceof Date ? date.toISOString() : entry.date };
+  });
+  return storeCall({ member: 'addTimelineEntriesBatch' }, () => brain.addTimelineEntriesBatch(encoded));
 };
 
 /**
