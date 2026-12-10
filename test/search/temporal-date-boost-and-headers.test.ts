@@ -471,6 +471,20 @@ describe('temporal-date-boost + recall headers: end-to-end PGLite retrieval regr
     // Unboosted-fb (eff 0.875) MUST stay ahead of unboosted-plain (0.78); matched-dec04 (0.40 * 1.35 = 0.54) stays 3rd.
     expect(out.map(r => r.slug)).toEqual(['unboosted-fb', 'unboosted-plain', 'matched-dec04']);
     expect(out[2]!.temporal_date_boost).toBeGreaterThan(1.0);
+
+    // 6-row multi-boost regression: a weaker earlier dated row (B2: 1.0 -> 1.35) must NEVER
+    // jump above a stronger later dated row (B5: 9.5 -> 12.825) or higher unboosted rows.
+    const sixRows: SearchResult[] = [
+      baseRow({ page_id: 10, slug: 'U0', rerank_score: 10 }),
+      baseRow({ page_id: 11, slug: 'U1', rerank_score: 9 }),
+      baseRow({ page_id: 12, slug: 'B2', effective_date: '2024-05-05', effective_date_source: 'date', rerank_score: 1 }),
+      baseRow({ page_id: 13, slug: 'U3', rerank_score: 8 }),
+      baseRow({ page_id: 14, slug: 'U4', rerank_score: 7 }),
+      baseRow({ page_id: 15, slug: 'B5', effective_date: '2024-05-05', effective_date_source: 'date', rerank_score: 9.5 }),
+    ];
+    const outSix = applyTemporalDateBoost(sixRows, 'what happened on May 5, 2024', { reranked: true });
+    expect(outSix[0]!.slug).toBe('B5');
+    expect(outSix.map(r => r.slug)).toEqual(['B5', 'U0', 'U1', 'B2', 'U3', 'U4']);
   });
 
   test('fetchTemporalDateRescue preserves ResolvedColumn descriptor and strips response telemetry callbacks', async () => {

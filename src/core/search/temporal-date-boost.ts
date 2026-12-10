@@ -709,7 +709,7 @@ export function applyTemporalDateBoost(
     for (const idx of boostedOrder) {
       const row = next[idx]!;
       const v = row.rank_score!;
-      let maxPos = seq.findIndex(item => item.orig > idx);
+      let maxPos = seq.findIndex(item => !boostedIndices.has(item.orig) && item.orig > idx);
       if (maxPos === -1) maxPos = seq.length;
       let at = maxPos;
       for (let j = 0; j < maxPos; j++) {
