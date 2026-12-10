@@ -117,7 +117,7 @@ authenticated admin API using `gbrain mcp grant` and a private
 server must use its existing engine; do not open the live database in a second
 process. A URL or ordinary OAuth token is not administration authority.
 
-Privately transfer the handoff to the intended harness, then install there:
+Transfer privately and install (`--headers-helper` keeps tokens out of config):
 
 ```bash
 gbrain connect https://brain.example.com/mcp --harness codex \

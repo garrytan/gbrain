@@ -13,13 +13,28 @@ import { isValidName, shellQuote } from '../mcp-registration.ts';
 import { GBRAIN_MCP_INSTRUCTIONS } from '../../mcp/instructions.ts';
 import { harnessAdapter } from './registry.ts';
 import { GIT_ENV } from '../git-remote.ts';
-import { credentialAccessToken, credentialReceipt, type HarnessCredentials } from './credentials.ts';
+import { credentialAccessToken, credentialReceipt, exchangeCredentialAccessToken, redactCredentialSecrets, writeCredentials, type ExchangedAccessToken, type HarnessCredentials } from './credentials.ts';
+import {
+  headersHelperCommand,
+  headersHelperCredentialsPath,
+  headersHelperKeyForHarness,
+  headersHelperLauncherPath,
+  headersHelperStoreRoot,
+  headersHelperTokenCacheDir,
+  isHeadersHelperHarness,
+  removeHeadersHelperStore,
+  renderHeadersHelperLauncher,
+  verifyHeadersHelperLauncher,
+  type HeadersHelperHarness,
+  type HeadersHelperVerification,
+} from './headers-helper.ts';
+export { redactCredentialSecrets };
 import { assertNoSymlinks, checkedRoot, confinedPath, sha256, privateWrite } from '../agent-install/state.ts';
 import { installSharedSkillsConnection } from './shared-skills.ts';
 import type { SharedSkillsLocalReceipt, SharedSkillsToolCaller } from '../shared-skills/adapter.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { clearRecallCursorsAt, preflightRecallCursorsAt } from '../recall-cursor-state.ts';
-import { tokenCacheKey } from '../remote-token-cache.ts';
+import { dropCachedToken, tokenCacheKey, writeCachedToken } from '../remote-token-cache.ts';
 import { evaluateRemoteWhoami } from '../doctor-remote.ts';
 import { splitDotenvLines } from '../env-trust.ts';
 import { harnessSharedSkillsRoot } from './status.ts';
@@ -63,7 +78,11 @@ export interface InstallOptions { harness: string; name?: string; root?: string;
   /** The spring-loaded skills index beside the brain-first block (off by default; GBRAIN_SKILL_LOADING and the recorded choice apply). */
   skillLoading?: SkillLoading;
   /** The absolute gbrain the native-config index names (default: this gbrain, else the one on PATH). */
-  gbrainBin?: string }
+  gbrainBin?: string;
+  /** Opt-in helper-based auth: emit Codex http_headers_helper / Claude Code headersHelper instead of an inline bearer token (#11348). */
+  headersHelper?: boolean;
+  /** Caller environment forwarded (allowlist-filtered) to live helper verification. */
+  verifyEnv?: Readonly<Record<string, string | undefined>> }
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const readJson = (path: string): Record<string, any> => {
   assertNoSymlinks(path);
@@ -95,25 +114,207 @@ function committingGitTree(path: string): string | null {
   try { git(['check-ignore', '-q', '--', path]); return null; } catch { return tree; }
 }
 
+export interface InlineTokenReceipt {
+  token_storage: 'inline';
+  config_path: string;
+  renew_command: string;
+  if_exposed: { steps: string[]; docs_url: string };
+  token_warning?: string;
+}
+
+export interface HeadersHelperTokenReceipt {
+  token_storage: 'headers_helper';
+  config_path: string;
+  helper_key: 'http_headers_helper' | 'headersHelper';
+  helper_command: string;
+  helper_store_root: string;
+  helper_credentials_path: string;
+  renew_command: string;
+  if_exposed: { steps: string[]; docs_url: string };
+  token_warning?: string;
+}
+
+function exposedGuidance(c: HarnessCredentials, replace: string, reload: string): { steps: string[]; docs_url: string } {
+  const invalidate = (apply: string) => `gbrain mcp admin invalidate-tokens ${shellQuote(c.client_id)}${apply} --url ${shellQuote(c.mcp_url)} --admin-token-file <owner-admin-token-file> --json`;
+  return {
+    steps: [`On the brain host, preview: ${invalidate('')}`, `Apply with the previewed revision: ${invalidate(' --yes --if-version <revision>')}`,
+      replace, reload],
+    docs_url: 'docs/mcp/ADMIN.md#invalidate-tokens-revoke-or-delete',
+  };
+}
+
 /** Where an installed bearer token lives and how to replace it, never the token itself (#5775). */
-export function inlineTokenReceipt(c: HarnessCredentials, harness: string, name: string, configPath: string, reload: string, credentialsFile?: string) {
+export function inlineTokenReceipt(c: HarnessCredentials, harness: string, name: string, configPath: string, reload: string, credentialsFile?: string): InlineTokenReceipt {
   const renew = ['gbrain connect', shellQuote(c.mcp_url), '--harness', shellQuote(harness), '--credentials-file',
     credentialsFile ? shellQuote(credentialsFile) : '<private-handoff-file>', ...(name === 'gbrain' ? [] : ['--name', shellQuote(name)]), '--install', ...(c.client_secret ? ['--fresh-token'] : [])].join(' ');
-  const invalidate = (apply: string) => `gbrain mcp admin invalidate-tokens ${shellQuote(c.client_id)}${apply} --url ${shellQuote(c.mcp_url)} --admin-token-file <owner-admin-token-file> --json`;
   const tree = committingGitTree(configPath);
   // A cached unexpired handoff token may be the invalidated one, so renewal always exchanges a new token.
   const replace = c.client_secret ? `Write a freshly exchanged token here: ${renew}`
     : `This handoff cannot exchange a new token; get a new private handoff from the brain owner (gbrain mcp grant on the brain host), then run: ${renew}`;
   return {
     token_storage: 'inline' as const, config_path: configPath, renew_command: renew,
-    if_exposed: {
-      steps: [`On the brain host, preview: ${invalidate('')}`, `Apply with the previewed revision: ${invalidate(' --yes --if-version <revision>')}`,
-        replace, reload],
-      docs_url: 'docs/mcp/ADMIN.md#invalidate-tokens-revoke-or-delete',
-    },
+    if_exposed: exposedGuidance(c, replace, reload),
     ...(tree ? { token_warning: `${configPath} is inside the Git working tree ${tree}, so committing there would publish this bearer token. `
       + `Add ${relative(tree, configPath).split('\\').join('/')} to that repository's .gitignore or move the configuration; if it was already committed, follow if_exposed.` } : {}),
   };
+}
+
+/** Receipt for opt-in helper-based auth (Codex http_headers_helper / Claude Code headersHelper, #11348). */
+export function headersHelperReceipt(
+  c: HarnessCredentials,
+  harness: HeadersHelperHarness,
+  name: string,
+  configPath: string,
+  reload: string,
+  storeRoot: string,
+  helperCommand: string,
+  credentialsFile?: string,
+): HeadersHelperTokenReceipt {
+  const renew = ['gbrain connect', shellQuote(c.mcp_url), '--harness', shellQuote(harness), '--credentials-file',
+    credentialsFile ? shellQuote(credentialsFile) : '<private-handoff-file>', ...(name === 'gbrain' ? [] : ['--name', shellQuote(name)]),
+    '--install', '--headers-helper', ...(c.client_secret ? ['--fresh-token'] : [])].join(' ');
+  const credentialsPath = headersHelperCredentialsPath(storeRoot);
+  const tree = committingGitTree(credentialsPath);
+  const replace = c.client_secret
+    ? `Refresh the cached token without editing ${configPath}: ${helperCommand} --refresh (or re-run: ${renew})`
+    : `This handoff cannot renew tokens automatically; get a new private handoff from the brain owner (gbrain mcp grant on the brain host), then run: ${renew}`;
+  return {
+    token_storage: 'headers_helper' as const,
+    config_path: configPath,
+    helper_key: headersHelperKeyForHarness(harness),
+    helper_command: helperCommand,
+    helper_store_root: storeRoot,
+    helper_credentials_path: credentialsPath,
+    renew_command: renew,
+    if_exposed: exposedGuidance(c, replace, reload),
+    ...(tree ? { token_warning: `${credentialsPath} is inside the Git working tree ${tree}, so committing there would publish stored credentials. `
+      + `Move GBRAIN_HOME outside that repository; if it was already committed, follow if_exposed.` } : {}),
+  };
+}
+
+interface PreparedHelperStore {
+  storeRoot: string;
+  helperCommand: string;
+  ownedFiles: Record<string, string>;
+  verification?: HeadersHelperVerification;
+  rollback: () => void;
+}
+
+function assertHelperStoreOwned(storeRoot: string, prior: Record<string, any>): void {
+  assertNoSymlinks(storeRoot);
+  if (!existsSync(storeRoot)) return;
+  if (!prior.client_id || prior.helper_store_root !== storeRoot) {
+    if (readdirSync(storeRoot).length > 0) {
+      throw new Error('configuration_conflict: existing headers-helper store has no matching connection receipt; remove it or choose another --name');
+    }
+    return;
+  }
+  const owned = prior.helper_owned_files as Record<string, string> | undefined;
+  if (!owned || typeof owned !== 'object') return;
+  for (const [rel, expectedDigest] of Object.entries(owned)) {
+    const abs = confinedPath(storeRoot, rel);
+    if (!existsSync(abs)) continue;
+    assertNoSymlinks(abs);
+    if (!lstatSync(abs).isFile() || sha256(readFileSync(abs)) !== expectedDigest) {
+      throw new Error(`configuration_conflict: refusing to overwrite edited headers-helper file (${rel})`);
+    }
+  }
+}
+
+async function prepareHeadersHelperStore(p: {
+  c: HarnessCredentials;
+  harness: HeadersHelperHarness;
+  name: string;
+  configPath: string;
+  prior: Record<string, any>;
+  opts: InstallOptions;
+  freshExchanged?: ExchangedAccessToken;
+}): Promise<PreparedHelperStore> {
+  const storeRoot = headersHelperStoreRoot(p.harness, p.name, p.configPath);
+  assertHelperStoreOwned(storeRoot, p.prior);
+  const credsPath = headersHelperCredentialsPath(storeRoot);
+  const launcherPath = headersHelperLauncherPath(storeRoot);
+  const tokenCacheDir = headersHelperTokenCacheDir(storeRoot);
+  const existedBefore = existsSync(storeRoot);
+  const snapshots = snapshotFiles([
+    { target: credsPath, defaultMode: 0o600 },
+    { target: launcherPath, defaultMode: 0o700 },
+  ]);
+  const rollback = () => {
+    if (!existedBefore) {
+      try { removeHeadersHelperStore(storeRoot); } catch { // silent-read-ok: best-effort cleanup of newly created helper store on rollback
+      }
+      return;
+    }
+    restoreSnapshot(snapshots);
+  };
+  const sourceCli = fileURLToPath(new URL('../../cli.ts', import.meta.url));
+  const sourceTree = dirname(dirname(sourceCli));
+  const launcherText = renderHeadersHelperLauncher({
+    storeRoot, harness: p.harness, mcpUrl: p.c.mcp_url, name: p.name, sourceCli, sourceTree,
+  });
+  let storedCreds: HarnessCredentials = p.c;
+  if (p.opts.freshToken && p.c.client_secret && p.freshExchanged) {
+    const { access_token: _staleAccess, expires_at: _staleExpiry, ...renewable } = p.c;
+    storedCreds = renewable;
+  }
+  let priorStoredCreds: HarnessCredentials | undefined;
+  if (existsSync(credsPath)) {
+    try { priorStoredCreds = JSON.parse(readFileSync(credsPath, 'utf8')) as HarnessCredentials; } catch { // silent-read-ok: writeCredentials below validates or rejects an unreadable existing file
+    }
+  }
+  try {
+    mkdirSync(storeRoot, { recursive: true, mode: 0o700 });
+    writeCredentials(credsPath, storedCreds);
+    privateWrite(launcherPath, launcherText, 0o700);
+    if (priorStoredCreds?.client_secret) {
+      const priorKey = tokenCacheKey(
+        { issuer_url: priorStoredCreds.issuer_url, mcp_url: priorStoredCreds.mcp_url, oauth_client_id: priorStoredCreds.client_id },
+        priorStoredCreds.client_secret,
+      );
+      if (priorStoredCreds.client_secret !== storedCreds.client_secret || priorStoredCreds.access_token !== storedCreds.access_token) {
+        dropCachedToken(priorKey, tokenCacheDir);
+      }
+    }
+    if (p.opts.freshToken && p.c.client_secret && p.freshExchanged) {
+      const key = tokenCacheKey(
+        { issuer_url: p.c.issuer_url, mcp_url: p.c.mcp_url, oauth_client_id: p.c.client_id },
+        p.c.client_secret,
+      );
+      dropCachedToken(key, tokenCacheDir);
+      const ttlSec = p.freshExchanged.expires_in ?? 3600;
+      const expiresAtMs = Date.now() + Math.max(0, ttlSec * 1000 - 30_000);
+      if (expiresAtMs > Date.now()) {
+        writeCachedToken(key, { access_token: p.freshExchanged.access_token, expires_at_ms: expiresAtMs }, tokenCacheDir);
+      }
+    }
+    let verification: HeadersHelperVerification | undefined;
+    if (p.opts.verify === true) {
+      verification = await verifyHeadersHelperLauncher(
+        launcherPath,
+        p.c,
+        p.opts.verifyTimeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS,
+        tokenCacheDir,
+        p.opts.verifyEnv,
+      );
+      if (verification.status !== 'passed') {
+        rollback();
+        throw new Error(
+          `verification_failed: headers-helper verification failed (${verification.message ?? verification.reason ?? 'unknown'}); harness config left untouched (pass --no-verify to skip live verification)`,
+        );
+      }
+    } else if (p.opts.verify === false) {
+      verification = { status: 'skipped', reason: 'no_verify' };
+    }
+    const ownedFiles: Record<string, string> = {
+      'bin/gbrain': sha256(readFileSync(launcherPath)),
+      '.gbrain/credentials.json': sha256(readFileSync(credsPath)),
+    };
+    return { storeRoot, helperCommand: headersHelperCommand(launcherPath), ownedFiles, verification, rollback };
+  } catch (error) {
+    rollback();
+    throw error;
+  }
 }
 
 /**
@@ -150,14 +351,22 @@ function turnHookPathsBeside(connection: string, configPath: string): TurnHookPa
 }
 
 /** Install only in the current environment. Foreign entries are never adopted. */
-export async function installHarnessConnection(c: HarnessCredentials, opts: InstallOptions) {
-  // A cached unexpired token may be the invalidated one; every later step (config and shared skills) uses the new token.
-  if (opts.freshToken && !opts.remove) c = { ...c, access_token: await credentialAccessToken({ ...c, access_token: undefined }), expires_at: undefined };
+export async function installHarnessConnection(c: HarnessCredentials, opts: InstallOptions): Promise<{ status: string; [key: string]: any }> {
   const adapter = harnessAdapter(opts.harness);
   const name = opts.name ?? 'gbrain';
   if (!isValidName(name)) throw new Error('Invalid connection name');
+  if (opts.headersHelper && opts.remove) throw new Error('Conflicting setup arguments: --headers-helper and --remove');
+  if (opts.headersHelper && !isHeadersHelperHarness(adapter.id)) {
+    throw new Error('--headers-helper is supported only for codex (http_headers_helper) and claude-code (headersHelper) harnesses');
+  }
   if (opts.replace && adapter.connection !== 'thin-cli') {
     throw new Error('--replace is supported for thin-CLI adapters (grok-bot, openclaw, muse); for native MCP configs, run --remove first or choose a new --name');
+  }
+  // A cached unexpired token may be the invalidated one; every later step (config and shared skills) uses the new token.
+  let freshExchanged: ExchangedAccessToken | undefined;
+  if (opts.freshToken && !opts.remove) {
+    freshExchanged = await exchangeCredentialAccessToken({ ...c, access_token: undefined });
+    c = { ...c, access_token: freshExchanged.access_token, expires_at: undefined };
   }
   const common = { ...credentialReceipt(c), harness: adapter.id, native_harness_verified: false, next_action: adapter.reload };
   let deactivated: Awaited<ReturnType<typeof installSharedSkillsConnection>> | undefined;
@@ -204,29 +413,71 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
       const sibling = opencodeGlobalSiblingPath(configPath);
       if (sibling && nativeEntry(sibling, adapter.connection, name) !== undefined) throw new Error('configuration_conflict: same-name entry in sibling opencode config; preserve it and choose one explicit configuration before installing');
     }
-    const token = opts.remove ? '' : await credentialAccessToken(c);
-    const entry = adapter.connection === 'codex-toml' ? { url: c.mcp_url, http_headers: { Authorization: `Bearer ${token}` } }
-      : adapter.connection === 'opencode-json' ? { type: 'remote', url: c.mcp_url, headers: { Authorization: `Bearer ${token}` }, enabled: true }
-        : { type: 'http', url: c.mcp_url, headers: { Authorization: `Bearer ${token}` } };
-    if (!opts.remove) atomicWriteTextFile(receiptPath, `${JSON.stringify({ ...prior, ...common, status: 'prepared', entry_hash: before === undefined ? null : ownedEntryHash(before, adapter.connection), pending_entry_hash: hash(entry), config_path: configPath })}\n`, { forceMode: 0o600 });
-    if (adapter.connection === 'codex-toml') {
-      if (opts.remove) removeCodexHttpServerBlock(configPath, name);
-      else writeCodexHttpServerBlock(configPath, { name, url: c.mcp_url, bearerToken: token });
-    } else if (adapter.connection === 'opencode-json') {
-      if (opts.remove) removeOpencodeMcpEntry(configPath, name, { url: c.mcp_url });
-      else {
-        writeOpencodeMcpEntry(configPath, { kind: 'remote', name, url: c.mcp_url, tokenMode: 'inline', bearerToken: token }, { expect: { url: c.mcp_url } });
+    const priorHelperRoot = typeof prior.helper_store_root === 'string' ? prior.helper_store_root : undefined;
+    const priorHelperOwned = prior.helper_owned_files && typeof prior.helper_owned_files === 'object'
+      ? prior.helper_owned_files as Record<string, string>
+      : undefined;
+    if ((opts.remove || !opts.headersHelper) && priorHelperRoot) {
+      assertHelperStoreOwned(priorHelperRoot, prior);
+    }
+    const helperStore = !opts.remove && opts.headersHelper
+      ? await prepareHeadersHelperStore({
+        c,
+        harness: adapter.id as HeadersHelperHarness,
+        name,
+        configPath,
+        prior,
+        opts,
+        freshExchanged,
+      })
+      : undefined;
+    let entry: Record<string, unknown>;
+    try {
+      const token = opts.remove || helperStore ? '' : await credentialAccessToken(c);
+      entry = helperStore
+        ? (adapter.connection === 'codex-toml'
+          ? { url: c.mcp_url, http_headers_helper: helperStore.helperCommand }
+          : { type: 'http', url: c.mcp_url, headersHelper: helperStore.helperCommand })
+        : (adapter.connection === 'codex-toml' ? { url: c.mcp_url, http_headers: { Authorization: `Bearer ${token}` } }
+          : adapter.connection === 'opencode-json' ? { type: 'remote', url: c.mcp_url, headers: { Authorization: `Bearer ${token}` }, enabled: true }
+            : { type: 'http', url: c.mcp_url, headers: { Authorization: `Bearer ${token}` } });
+      if (!opts.remove) {
+        atomicWriteTextFile(receiptPath, `${JSON.stringify({
+          ...prior,
+          ...common,
+          status: 'prepared',
+          entry_hash: before === undefined ? null : ownedEntryHash(before, adapter.connection),
+          pending_entry_hash: hash(entry),
+          config_path: configPath,
+          ...(helperStore ? { helper_store_root: helperStore.storeRoot, helper_owned_files: helperStore.ownedFiles } : {}),
+        })}\n`, { forceMode: 0o600 });
       }
-    } else {
-      const config = readJson(configPath);
-      if (config.mcpServers !== undefined && (!config.mcpServers || typeof config.mcpServers !== 'object' || Array.isArray(config.mcpServers))) throw new Error('configuration_conflict: mcpServers is not an object');
-      const servers = config.mcpServers ?? {};
-      if (opts.remove) delete servers[name];
-      else {
-        servers[name] = entry;
+      if (adapter.connection === 'codex-toml') {
+        if (opts.remove) removeCodexHttpServerBlock(configPath, name);
+        else if (helperStore) writeCodexHttpServerBlock(configPath, { name, url: c.mcp_url, headersHelper: helperStore.helperCommand });
+        else writeCodexHttpServerBlock(configPath, { name, url: c.mcp_url, bearerToken: token });
+      } else if (adapter.connection === 'opencode-json') {
+        if (opts.remove) removeOpencodeMcpEntry(configPath, name, { url: c.mcp_url });
+        else {
+          writeOpencodeMcpEntry(configPath, { kind: 'remote', name, url: c.mcp_url, tokenMode: 'inline', bearerToken: token }, { expect: { url: c.mcp_url } });
+        }
+      } else {
+        const config = readJson(configPath);
+        if (config.mcpServers !== undefined && (!config.mcpServers || typeof config.mcpServers !== 'object' || Array.isArray(config.mcpServers))) throw new Error('configuration_conflict: mcpServers is not an object');
+        const servers = config.mcpServers ?? {};
+        if (opts.remove) delete servers[name];
+        else {
+          servers[name] = entry;
+        }
+        config.mcpServers = servers;
+        atomicWriteTextFile(configPath, `${JSON.stringify(config, null, 2)}\n`, { forceMode: 0o600 });
       }
-      config.mcpServers = servers;
-      atomicWriteTextFile(configPath, `${JSON.stringify(config, null, 2)}\n`, { forceMode: 0o600 });
+    } catch (error) {
+      helperStore?.rollback();
+      throw error;
+    }
+    if (priorHelperRoot && (!helperStore || priorHelperRoot !== helperStore.storeRoot)) {
+      removeHeadersHelperStore(priorHelperRoot, priorHelperOwned);
     }
     const beside = instructionFileBeside(adapter.connection, configPath);
     const instructions = installerBrainFirst({ target: brainFirstTargetAt(beside.harness, beside.path), access: { kind: 'mcp', server: name },
@@ -250,8 +501,22 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
         next_action: pending ? 'Local configuration and unchanged owned skills were removed. Remote membership deactivation remains pending; retry when host authority is available.'
           : 'The client configuration was removed. Revoke the grant on the brain host if access should end.' };
     }
-    const nextReceipt = { ...common, entry_hash: ownedEntryHash(nativeEntry(configPath, adapter.connection, name), adapter.connection), status: 'installed',
-      ...inlineTokenReceipt(c, adapter.id, name, configPath, adapter.reload, opts.credentialsFile) };
+    const entryHash = ownedEntryHash(nativeEntry(configPath, adapter.connection, name), adapter.connection);
+    const nextReceipt: { status: string; [key: string]: unknown } = helperStore
+      ? {
+        ...common,
+        entry_hash: entryHash,
+        status: 'installed',
+        helper_owned_files: helperStore.ownedFiles,
+        ...headersHelperReceipt(c, adapter.id as HeadersHelperHarness, name, configPath, adapter.reload, helperStore.storeRoot, helperStore.helperCommand, opts.credentialsFile),
+        ...(helperStore.verification ? { verification: helperStore.verification } : {}),
+      }
+      : {
+        ...common,
+        entry_hash: entryHash,
+        status: 'installed',
+        ...inlineTokenReceipt(c, adapter.id, name, configPath, adapter.reload, opts.credentialsFile),
+      };
     atomicWriteTextFile(receiptPath, `${JSON.stringify(nextReceipt, null, 2)}\n`, { forceMode: 0o600 });
     const shared_skills = deactivated ?? await installSharedSkillsConnection(c, { ...opts, root: join(dirname(configPath), `.gbrain-${adapter.id}-${name}`) });
     return { ...nextReceipt, shared_skills, instructions, skills, turn_hook, remote_membership_pending: 'remote_membership_pending' in shared_skills && shared_skills.remote_membership_pending === true, ...skillsFailed };
@@ -260,21 +525,7 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
 
 const DEFAULT_VERIFY_TIMEOUT_MS = 15_000;
 
-export function redactCredentialSecrets(
-  text: string,
-  c?: Pick<HarnessCredentials, 'client_secret' | 'access_token'>,
-  extraSecrets?: readonly (string | undefined)[],
-): string {
-  let out = text;
-  const secrets = [c?.client_secret, c?.access_token, ...(extraSecrets ?? [])];
-  for (const secret of secrets) {
-    if (typeof secret === 'string' && secret.length > 0) out = out.split(secret).join('[REDACTED]');
-  }
-  return out
-    .replace(/\bBearer\s+(?!key\b|token\b)[A-Za-z0-9._~+\/-]{6,}=*/g, 'Bearer [REDACTED]')
-    .replace(/(authorization\s*:\s*bearer\s+)\S+/gi, '$1[REDACTED]')
-    .replace(/client_secret=[^&\s"']+/gi, 'client_secret=[REDACTED]');
-}
+
 
 function validateWhoamiPayload(payload: unknown, expectedClientId: string): ThinClientVerification {
   const checked = evaluateRemoteWhoami(payload, { requireOAuth: true, expectedClientId });

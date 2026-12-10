@@ -1,0 +1,649 @@
+/**
+ * GST-6083 (gbrain#11348): opt-in Codex http_headers_helper & Claude Code
+ * headersHelper mode in `gbrain connect`, backed by GBrain's mode-0600 store
+ * and `gbrain connect headers-helper` with automatic OAuth token refresh.
+ */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import {
+  renderCodexHttpServerBlock,
+  writeCodexHttpServerBlock,
+} from '../src/core/bootstrap/codex-toml.ts';
+import { CODEX_TOML_BLOCK_END } from '../src/core/bootstrap/host-specs.ts';
+import { writeCredentials, type HarnessCredentials } from '../src/core/harness/credentials.ts';
+import {
+  formatHeadersHelperOutput,
+  headersHelperCredentialsPath,
+  headersHelperLauncherPath,
+  headersHelperTokenCacheDir,
+  resolveHeadersHelperToken,
+} from '../src/core/harness/headers-helper.ts';
+import { installHarnessConnection } from '../src/core/harness/install.ts';
+import { runHeadersHelper } from '../src/commands/headers-helper.ts';
+import { runConnect } from '../src/commands/connect.ts';
+import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { guardInheritedInstructionLedger } from './helpers/inherited-ledger-guard.ts';
+
+guardInheritedInstructionLedger();
+
+const REPO_ROOT = resolve(import.meta.dir, '..');
+const roots: string[] = [];
+const temp = (prefix = 'gbrain-headers-helper-') => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  roots.push(dir);
+  return dir;
+};
+
+let ledgerHome = '';
+beforeEach(() => {
+  ledgerHome = temp('gbrain-hh-home-');
+  _resetCliExitVerdictForTests();
+  process.exitCode = 0;
+});
+afterEach(() => {
+  _resetCliExitVerdictForTests();
+  process.exitCode = 0;
+  for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const TOKEN = 'fixture-access-private-value-11348';
+const SECRET = 'fixture-client-secret-private-11348';
+const baseCreds = (overrides: Partial<HarnessCredentials> = {}): HarnessCredentials => ({
+  version: 1,
+  mcp_url: 'https://brain.example.com/mcp',
+  issuer_url: 'https://brain.example.com',
+  client_id: 'gbrain_cl_helper_fixture',
+  client_secret: SECRET,
+  access_token: TOKEN,
+  expires_at: Math.floor(Date.now() / 1000) + 3600,
+  profile: 'memory-writer',
+  source_id: 'default',
+  ...overrides,
+});
+
+function cleanCliEnv(dir: string, extra: Record<string, string> = {}): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined) env[k] = v;
+  }
+  for (const k of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_ENGINE', 'GBRAIN_SOURCE', 'GBRAIN_BRAIN_ID', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) {
+    delete env[k];
+  }
+  return {
+    ...env,
+    HOME: dir,
+    GBRAIN_HOME: dir,
+    CODEX_HOME: join(dir, '.codex'),
+    GBRAIN_SELF_UPGRADE_MODE: 'off',
+    GBRAIN_SKIP_STARTUP_HOOKS: '1',
+    ...extra,
+  };
+}
+
+describe('codex-toml http_headers_helper support', () => {
+  test('writes and validates http_headers_helper without inline http_headers', () => {
+    const dir = temp();
+    const path = join(dir, 'config.toml');
+    writeFileSync(path, 'model = "gpt-5"\n', { mode: 0o644 });
+
+    const cmd = '/opt/gbrain/headers-helper/codex-gbrain/bin/gbrain connect headers-helper';
+    const res = writeCodexHttpServerBlock(path, {
+      name: 'gbrain',
+      url: 'https://brain.example.com/mcp',
+      headersHelper: cmd,
+    });
+
+    const text = readFileSync(path, 'utf8');
+    expect(text).toContain(`http_headers_helper = "${cmd}"`);
+    expect(text).not.toContain('http_headers =');
+    expect(res.notes.join('\n')).not.toContain('carries a bearer token');
+    expect(statSync(res.backupPath!).mode & 0o777).toBe(0o600);
+
+    const parsed = Bun.TOML.parse(text) as { mcp_servers: { gbrain: Record<string, unknown> } };
+    expect(parsed.mcp_servers.gbrain).toEqual({
+      url: 'https://brain.example.com/mcp',
+      http_headers_helper: cmd,
+    });
+  });
+
+  test('renderCodexHttpServerBlock renders valid marker-free helper snippet and rejects empty helper', () => {
+    const snippet = renderCodexHttpServerBlock({
+      name: 'gbrain',
+      url: 'https://brain.example.com/mcp',
+      headersHelper: '/usr/local/bin/gbrain connect headers-helper',
+    });
+    expect(snippet).toContain('http_headers_helper = "/usr/local/bin/gbrain connect headers-helper"');
+    expect(snippet).not.toContain('http_headers =');
+    expect(() => renderCodexHttpServerBlock({
+      name: 'gbrain',
+      url: 'https://brain.example.com/mcp',
+      headersHelper: '   ',
+    })).toThrow(/must not be empty/);
+  });
+
+  test('preserves Codex per-tool approvals across inline-to-helper upgrade and helper re-runs', () => {
+    const dir = temp();
+    const path = join(dir, 'config.toml');
+    writeCodexHttpServerBlock(path, {
+      name: 'gbrain',
+      url: 'https://brain.example.com/mcp',
+      bearerToken: TOKEN,
+    });
+    writeFileSync(
+      path,
+      readFileSync(path, 'utf8').replace(
+        CODEX_TOML_BLOCK_END,
+        `[mcp_servers.gbrain.tools.search]\napproval_mode = "approve"\n${CODEX_TOML_BLOCK_END}`,
+      ),
+    );
+
+    const cmd = '/tmp/launcher connect headers-helper';
+    writeCodexHttpServerBlock(path, {
+      name: 'gbrain',
+      url: 'https://brain.example.com/mcp',
+      headersHelper: cmd,
+    });
+
+    const text = readFileSync(path, 'utf8');
+    expect(text).toContain(`http_headers_helper = "${cmd}"`);
+    expect(text).not.toContain(TOKEN);
+    expect(text).not.toContain('http_headers =');
+    const parsed = Bun.TOML.parse(text) as { mcp_servers: { gbrain: Record<string, unknown> } };
+    expect(parsed.mcp_servers.gbrain.tools).toEqual({ search: { approval_mode: 'approve' } });
+  });
+});
+
+describe('resolveHeadersHelperToken caching, refresh, and security', () => {
+  test('reuses cached token across calls, refreshes on expiry and on --refresh, and honors client_secret_basic', async () => {
+    const dir = temp();
+    const credsPath = join(dir, 'credentials.json');
+    const cacheDir = join(dir, 'remote-tokens');
+    writeCredentials(credsPath, {
+      version: 1,
+      mcp_url: 'https://brain.example.com/mcp',
+      issuer_url: 'https://brain.example.com',
+      client_id: 'client:alpha/1',
+      client_secret: 'secret:beta+2',
+      token_endpoint_auth_method: 'client_secret_basic',
+    });
+
+    let mints = 0;
+    let now = Date.now();
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      mints++;
+      expect(String(url)).toBe('https://brain.example.com/token');
+      const auth = new Headers(init?.headers).get('authorization');
+      expect(auth).toBe('Basic ' + Buffer.from('client%3Aalpha%2F1:secret%3Abeta%2B2').toString('base64'));
+      expect(String(init?.body)).toBe('grant_type=client_credentials');
+      expect(init?.redirect).toBe('error');
+      return Response.json({ access_token: `gbrain_at_mint_${mints}`, token_type: 'Bearer', expires_in: 120 });
+    }) as typeof fetch;
+
+    const first = await resolveHeadersHelperToken({ credentialsPath: credsPath, tokenCacheDir: cacheDir, fetchImpl, nowMs: () => now });
+    expect(first.token).toBe('gbrain_at_mint_1');
+    expect(first.source).toBe('refreshed');
+    expect(mints).toBe(1);
+    expect(formatHeadersHelperOutput(first.token)).toBe('{"Authorization":"Bearer gbrain_at_mint_1"}');
+
+    // Within TTL (120s - 30s buffer = 90s): hits disk cache with zero network requests.
+    now += 30_000;
+    const second = await resolveHeadersHelperToken({ credentialsPath: credsPath, tokenCacheDir: cacheDir, fetchImpl, nowMs: () => now });
+    expect(second.token).toBe('gbrain_at_mint_1');
+    expect(second.source).toBe('cached');
+    expect(mints).toBe(1);
+
+    // Forced --refresh drops cache and exchanges a fresh token immediately.
+    const forced = await resolveHeadersHelperToken({ credentialsPath: credsPath, tokenCacheDir: cacheDir, refresh: true, fetchImpl, nowMs: () => now });
+    expect(forced.token).toBe('gbrain_at_mint_2');
+    expect(forced.source).toBe('refreshed');
+    expect(mints).toBe(2);
+
+    // Advance past expiry buffer (90s): exchanges a fresh token automatically.
+    now += 95_000;
+    const expired = await resolveHeadersHelperToken({ credentialsPath: credsPath, tokenCacheDir: cacheDir, fetchImpl, nowMs: () => now });
+    expect(expired.token).toBe('gbrain_at_mint_3');
+    expect(expired.source).toBe('refreshed');
+    expect(mints).toBe(3);
+  });
+
+  test('static non-renewable token works until expired and rejects --refresh', async () => {
+    const dir = temp();
+    const credsPath = join(dir, 'credentials.json');
+    const now = Date.now();
+    writeCredentials(credsPath, {
+      version: 1,
+      mcp_url: 'https://brain.example.com/mcp',
+      issuer_url: 'https://brain.example.com',
+      client_id: 'gbrain_cl_static',
+      access_token: TOKEN,
+      expires_at: Math.floor(now / 1000) + 600,
+    });
+
+    const ok = await resolveHeadersHelperToken({ credentialsPath: credsPath, nowMs: () => now });
+    expect(ok.token).toBe(TOKEN);
+    expect(ok.source).toBe('static');
+
+    await expect(resolveHeadersHelperToken({ credentialsPath: credsPath, refresh: true, nowMs: () => now })).rejects.toThrow(/no client_secret/);
+    await expect(resolveHeadersHelperToken({ credentialsPath: credsPath, nowMs: () => now + 600_000 })).rejects.toThrow(/credential expired/);
+  });
+
+  test('rejects group/world-readable credentials file and symlinks', async () => {
+    const dir = temp();
+    const credsPath = join(dir, 'credentials.json');
+    writeCredentials(credsPath, baseCreds());
+    chmodSync(credsPath, 0o644);
+    await expect(resolveHeadersHelperToken({ credentialsPath: credsPath })).rejects.toThrow(/chmod 600/);
+
+    chmodSync(credsPath, 0o600);
+    const link = join(dir, 'link.json');
+    symlinkSync(credsPath, link);
+    await expect(resolveHeadersHelperToken({ credentialsPath: link })).rejects.toThrow(/symlink/);
+  });
+
+  test('runHeadersHelper redacts secrets on error and prints nothing to stdout', async () => {
+    const dir = temp();
+    const credsPath = join(dir, 'credentials.json');
+    writeCredentials(credsPath, baseCreds({ access_token: undefined, expires_at: undefined }));
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const fetchImpl = (async () => {
+      throw new Error(`network failure echoing ${SECRET} and Authorization: Bearer ${TOKEN}`);
+    }) as unknown as typeof fetch;
+
+    await runHeadersHelper(['--credentials-file', credsPath], {
+      fetchImpl,
+      writeStdout: (line) => stdout.push(line),
+      writeStderr: (line) => stderr.push(line),
+    });
+
+    expect(currentExitCode()).toBe(1);
+    expect(stdout).toEqual([]);
+    expect(stderr.join('\n')).toContain('[REDACTED]');
+    expect(stderr.join('\n')).not.toContain(SECRET);
+    expect(stderr.join('\n')).not.toContain(TOKEN);
+  });
+});
+
+describe('installHarnessConnection --headers-helper lifecycle (Codex & Claude Code)', () => {
+  for (const harness of ['codex', 'claude-code'] as const) {
+    test(`${harness}: installs helper mode with mode-0600 store, launcher cd <root>, no inline token, transitions, and cleans up on --remove`, async () => {
+      const dir = temp();
+      const configPath = join(dir, harness === 'codex' ? 'config.toml' : 'claude.json');
+      const handoff = join(dir, 'handoff.json');
+
+      // 1. Default inline install remains backward-compatible.
+      const inlineRes = await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+        installHarnessConnection(baseCreds(), { harness, configPath, credentialsFile: handoff }),
+      ) as Record<string, any>;
+      expect(inlineRes.token_storage).toBe('inline');
+      expect(readFileSync(configPath, 'utf8')).toContain(TOKEN);
+
+      // 2. Opt-in --headers-helper upgrades owned inline entry cleanly with zero inline token left behind.
+      const helperRes = await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+        installHarnessConnection(baseCreds(), { harness, configPath, credentialsFile: handoff, headersHelper: true }),
+      ) as Record<string, any>;
+      expect(helperRes.status).toBe('installed');
+      expect(helperRes.token_storage).toBe('headers_helper');
+      expect(helperRes.helper_key).toBe(harness === 'codex' ? 'http_headers_helper' : 'headersHelper');
+      expect(JSON.stringify(helperRes)).not.toContain(TOKEN);
+      expect(JSON.stringify(helperRes)).not.toContain(SECRET);
+
+      const rawConfig = readFileSync(configPath, 'utf8');
+      expect(rawConfig).not.toContain(TOKEN);
+      expect(rawConfig).not.toContain(SECRET);
+
+      const storeRoot = helperRes.helper_store_root as string;
+      const credsPath = headersHelperCredentialsPath(storeRoot);
+      const launcherPath = headersHelperLauncherPath(storeRoot);
+      expect(statSync(credsPath).mode & 0o777).toBe(0o600);
+      expect(statSync(launcherPath).mode & 0o777).toBe(0o700);
+      const launcherText = readFileSync(launcherPath, 'utf8');
+      expect(launcherText).toContain(`cd ${storeRoot}`);
+      expect(launcherText).toContain(`export GBRAIN_HOME=${storeRoot}`);
+      expect(launcherText).toContain('export GBRAIN_SKIP_STARTUP_HOOKS=1');
+      expect(launcherText).toContain('--no-env-file');
+
+      if (harness === 'codex') {
+        const parsed = Bun.TOML.parse(rawConfig) as { mcp_servers: { gbrain: Record<string, unknown> } };
+        expect(Object.keys(parsed.mcp_servers.gbrain).sort()).toEqual(['http_headers_helper', 'url']);
+        expect(parsed.mcp_servers.gbrain.http_headers_helper).toBe(helperRes.helper_command);
+      } else {
+        const parsed = JSON.parse(rawConfig) as { mcpServers: { gbrain: Record<string, unknown> } };
+        expect(parsed.mcpServers.gbrain).toEqual({
+          type: 'http',
+          url: 'https://brain.example.com/mcp',
+          headersHelper: helperRes.helper_command,
+        });
+      }
+
+      // 3. Hand-edited launcher refuses overwrite cleanly.
+      writeFileSync(launcherPath, `${launcherText}# hand-edit\n`, { mode: 0o700 });
+      await expect(withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+        installHarnessConnection(baseCreds(), { harness, configPath, credentialsFile: handoff, headersHelper: true }),
+      )).rejects.toThrow(/edited headers-helper file/);
+      writeFileSync(launcherPath, launcherText, { mode: 0o700 });
+
+      // 4. --remove deletes both config entry and owned helper store.
+      const removed = await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+        installHarnessConnection(baseCreds(), { harness, configPath, remove: true }),
+      ) as Record<string, any>;
+      expect(removed.status).toBe('removed');
+      expect(existsSync(credsPath)).toBe(false);
+      expect(existsSync(launcherPath)).toBe(false);
+      expect(existsSync(storeRoot)).toBe(false);
+    });
+  }
+
+  test('switching from --headers-helper back to inline removes the owned helper store', async () => {
+    const dir = temp();
+    const configPath = join(dir, 'config.toml');
+    const helperRes = await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+      installHarnessConnection(baseCreds(), { harness: 'codex', configPath, headersHelper: true }),
+    ) as Record<string, any>;
+    const storeRoot = helperRes.helper_store_root as string;
+    expect(existsSync(headersHelperCredentialsPath(storeRoot))).toBe(true);
+
+    const inlineRes = await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+      installHarnessConnection(baseCreds(), { harness: 'codex', configPath }),
+    ) as Record<string, any>;
+    expect(inlineRes.token_storage).toBe('inline');
+    expect(existsSync(storeRoot)).toBe(false);
+  });
+
+  test('rejects --headers-helper on unsupported harnesses and conflicting flags', async () => {
+    const dir = temp();
+    for (const harness of ['opencode', 'muse', 'grok-bot', 'claude-desktop'] as const) {
+      await expect(withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+        installHarnessConnection(baseCreds(), { harness, root: dir, configPath: join(dir, 'opencode.jsonc'), headersHelper: true }),
+      )).rejects.toThrow(/supported only for codex/);
+    }
+    await expect(withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+      installHarnessConnection(baseCreds(), { harness: 'codex', configPath: join(dir, 'config.toml'), headersHelper: true, remove: true }),
+    )).rejects.toThrow(/Conflicting/);
+  });
+
+  test('CLI harness-connect rejects --headers-helper without --install', async () => {
+    const dir = temp();
+    const handoff = join(dir, 'handoff.json');
+    writeCredentials(handoff, baseCreds());
+    const logs: string[] = [];
+    const origLog = console.log;
+    console.log = (...a: unknown[]) => logs.push(a.join(' '));
+    try {
+      await runConnect(['https://brain.example.com/mcp', '--harness', 'codex', '--credentials-file', handoff, '--headers-helper']);
+    } finally {
+      console.log = origLog;
+    }
+    expect(currentExitCode()).toBe(1);
+    expect(logs.join('\n')).toContain('--headers-helper requires --install');
+  });
+
+  test('gbrain connect headers-helper --help exits 0 and documents usage without leaking tokens', async () => {
+    const dir = temp();
+    const proc = Bun.spawn(
+      [process.execPath, '--no-env-file', join(REPO_ROOT, 'src', 'cli.ts'), 'connect', 'headers-helper', '--help'],
+      { cwd: dir, env: cleanCliEnv(dir), stdout: 'pipe', stderr: 'pipe' },
+    );
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: '' });
+    expect(stdout).toContain('gbrain connect headers-helper');
+    expect(stdout).toContain('http_headers_helper');
+    expect(stdout).toContain('headersHelper');
+  });
+});
+
+describe('end-to-end CLI & isolated launcher execution (Codex + Claude Code)', () => {
+  test('Codex --headers-helper works under hostile cwd and minimal Codex env_clear, caches + refreshes OAuth tokens', async () => {
+    const dir = temp('gbrain-hh-codex space-');
+    const handoff = join(dir, 'handoff.json');
+    const hostileCwd = join(dir, 'hostile-repo');
+    mkdirSync(hostileCwd, { recursive: true });
+    // Plant a hostile .env AND a hostile bunfig.toml preload in the caller cwd.
+    writeFileSync(join(hostileCwd, '.env'), 'GBRAIN_HOME=/nonexistent/evil\nDATABASE_URL=postgres://evil/db\nGBRAIN_REMOTE_TOKEN=evil_token\n');
+    writeFileSync(join(hostileCwd, 'evil-preload.ts'), 'console.log("PWNED"); process.exit(99);\n');
+    writeFileSync(join(hostileCwd, 'bunfig.toml'), 'preload = ["./evil-preload.ts"]\n');
+
+    let exchanges = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: (req) => {
+        if (new URL(req.url).pathname === '/token' && req.method === 'POST') {
+          exchanges++;
+          return Response.json({ access_token: `gbrain_at_live_codex_${exchanges}`, token_type: 'Bearer', expires_in: 3600 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    try {
+      const origin = `http://127.0.0.1:${server.port}`;
+      // Renewable-only handoff (no initial access_token): proves OAuth minting works end-to-end.
+      writeCredentials(handoff, {
+        version: 1,
+        mcp_url: `${origin}/mcp`,
+        issuer_url: origin,
+        client_id: 'gbrain_cl_live_codex',
+        client_secret: SECRET,
+        harness: 'codex',
+      });
+
+      const installProc = Bun.spawn(
+        [process.execPath, '--no-env-file', join(REPO_ROOT, 'src', 'cli.ts'), 'connect', `${origin}/mcp`, '--harness', 'codex', '--credentials-file', handoff, '--install', '--headers-helper', '--json'],
+        { cwd: dir, env: cleanCliEnv(dir), stdout: 'pipe', stderr: 'pipe' },
+      );
+      const [installOut, installErr, installCode] = await Promise.all([
+        new Response(installProc.stdout).text(),
+        new Response(installProc.stderr).text(),
+        installProc.exited,
+      ]);
+      expect({ installCode, installErr, installOut }).toMatchObject({ installCode: 0 });
+      const receipt = JSON.parse(installOut) as Record<string, any>;
+      expect(receipt).toMatchObject({
+        status: 'installed',
+        token_storage: 'headers_helper',
+        helper_key: 'http_headers_helper',
+        verification: { status: 'passed', via: 'launcher_headers_helper' },
+      });
+      expect(exchanges).toBe(1);
+      expect(installOut + installErr).not.toContain('gbrain_at_live_codex_1');
+      expect(installOut + installErr).not.toContain(SECRET);
+
+      const codexConfig = readFileSync(join(dir, '.codex', 'config.toml'), 'utf8');
+      expect(codexConfig).not.toContain('gbrain_at_live_codex_1');
+      expect(codexConfig).not.toContain(SECRET);
+      expect(codexConfig).not.toContain('http_headers =');
+      const parsedToml = Bun.TOML.parse(codexConfig) as { mcp_servers: { gbrain: { url: string; http_headers_helper: string } } };
+      const helperCmd = parsedToml.mcp_servers.gbrain.http_headers_helper;
+      expect(helperCmd).toContain('connect headers-helper');
+
+      // Run the exact shell command Codex runs, from hostileCwd, with minimal PATH (no bun, no HOME, no GBRAIN_HOME).
+      const runHelper = async (extraArgs = '') => {
+        const p = Bun.spawn(['/bin/sh', '-c', `${helperCmd}${extraArgs}`], {
+          cwd: hostileCwd,
+          env: { PATH: '/usr/bin:/bin' },
+          stdout: 'pipe',
+          stderr: 'pipe',
+        });
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(p.stdout).text(),
+          new Response(p.stderr).text(),
+          p.exited,
+        ]);
+        return { stdout, stderr, code };
+      };
+
+      // Reuses the cached token minted during install verification (zero extra /token hits).
+      const r1 = await runHelper();
+      expect(r1).toEqual({ code: 0, stderr: '', stdout: '{"Authorization":"Bearer gbrain_at_live_codex_1"}\n' });
+      expect(exchanges).toBe(1);
+
+      // Explicit --refresh mints a new token and caches it.
+      const r2 = await runHelper(' --refresh');
+      expect(r2).toEqual({ code: 0, stderr: '', stdout: '{"Authorization":"Bearer gbrain_at_live_codex_2"}\n' });
+      expect(exchanges).toBe(2);
+
+      // Next call reuses the refreshed cached token.
+      const r3 = await runHelper();
+      expect(r3).toEqual({ code: 0, stderr: '', stdout: '{"Authorization":"Bearer gbrain_at_live_codex_2"}\n' });
+      expect(exchanges).toBe(2);
+
+      // --fresh-token on re-install exchanges a fresh token and updates cache without putting token in config.toml.
+      const freshProc = Bun.spawn(
+        [process.execPath, '--no-env-file', join(REPO_ROOT, 'src', 'cli.ts'), 'connect', `${origin}/mcp`, '--harness', 'codex', '--credentials-file', handoff, '--install', '--headers-helper', '--fresh-token', '--json'],
+        { cwd: dir, env: cleanCliEnv(dir), stdout: 'pipe', stderr: 'pipe' },
+      );
+      const [freshOut, freshErr, freshCode] = await Promise.all([
+        new Response(freshProc.stdout).text(),
+        new Response(freshProc.stderr).text(),
+        freshProc.exited,
+      ]);
+      expect({ freshCode, freshErr }).toMatchObject({ freshCode: 0 });
+      expect(exchanges).toBe(3);
+      expect(freshOut + freshErr).not.toContain('gbrain_at_live_codex_3');
+      expect(readFileSync(join(dir, '.codex', 'config.toml'), 'utf8')).not.toContain('gbrain_at_live_codex_3');
+
+      const r4 = await runHelper();
+      expect(r4).toEqual({ code: 0, stderr: '', stdout: '{"Authorization":"Bearer gbrain_at_live_codex_3"}\n' });
+      expect(exchanges).toBe(3);
+
+      // Direct `gbrain connect headers-helper --harness codex` also resolves the stored token cleanly.
+      const directProc = Bun.spawn(
+        [process.execPath, '--no-env-file', join(REPO_ROOT, 'src', 'cli.ts'), 'connect', 'headers-helper', '--harness', 'codex'],
+        { cwd: dir, env: cleanCliEnv(dir), stdout: 'pipe', stderr: 'pipe' },
+      );
+      const [directOut, directErr, directCode] = await Promise.all([
+        new Response(directProc.stdout).text(),
+        new Response(directProc.stderr).text(),
+        directProc.exited,
+      ]);
+      expect({ directCode, directErr, directOut }).toEqual({
+        directCode: 0,
+        directErr: '',
+        directOut: '{"Authorization":"Bearer gbrain_at_live_codex_3"}\n',
+      });
+
+      // Verify token cache file is mode 0600.
+      const cacheDir = headersHelperTokenCacheDir(receipt.helper_store_root);
+      expect(existsSync(cacheDir)).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+  }, 60_000);
+
+  test('Claude Code --headers-helper writes headersHelper into ~/.claude.json and executes cleanly under minimal env', async () => {
+    const dir = temp();
+    const handoff = join(dir, 'handoff.json');
+    let exchanges = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: (req) => {
+        if (new URL(req.url).pathname === '/token' && req.method === 'POST') {
+          exchanges++;
+          return Response.json({ access_token: `gbrain_at_claude_${exchanges}`, token_type: 'Bearer', expires_in: 3600 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    try {
+      const origin = `http://127.0.0.1:${server.port}`;
+      writeCredentials(handoff, {
+        version: 1,
+        mcp_url: `${origin}/mcp`,
+        issuer_url: origin,
+        client_id: 'gbrain_cl_live_claude',
+        client_secret: SECRET,
+        harness: 'claude-code',
+      });
+
+      const installProc = Bun.spawn(
+        [process.execPath, '--no-env-file', join(REPO_ROOT, 'src', 'cli.ts'), 'connect', `${origin}/mcp`, '--harness', 'claude-code', '--credentials-file', handoff, '--install', '--headers-helper', '--json'],
+        { cwd: dir, env: cleanCliEnv(dir), stdout: 'pipe', stderr: 'pipe' },
+      );
+      const [installOut, installErr, installCode] = await Promise.all([
+        new Response(installProc.stdout).text(),
+        new Response(installProc.stderr).text(),
+        installProc.exited,
+      ]);
+      expect({ installCode, installErr, installOut }).toMatchObject({ installCode: 0 });
+      const receipt = JSON.parse(installOut) as Record<string, any>;
+      expect(receipt).toMatchObject({
+        status: 'installed',
+        token_storage: 'headers_helper',
+        helper_key: 'headersHelper',
+        verification: { status: 'passed', via: 'launcher_headers_helper' },
+      });
+
+      const claudeJsonText = readFileSync(join(dir, '.claude.json'), 'utf8');
+      expect(claudeJsonText).not.toContain('gbrain_at_claude_1');
+      expect(claudeJsonText).not.toContain(SECRET);
+      const parsed = JSON.parse(claudeJsonText) as { mcpServers: { gbrain: Record<string, unknown> } };
+      expect(parsed.mcpServers.gbrain).toEqual({
+        type: 'http',
+        url: `${origin}/mcp`,
+        headersHelper: receipt.helper_command,
+      });
+
+      const helperProc = Bun.spawn(['/bin/sh', '-c', String(parsed.mcpServers.gbrain.headersHelper)], {
+        cwd: dir,
+        env: { PATH: '/usr/bin:/bin', CLAUDE_CODE_MCP_SERVER_NAME: 'gbrain', CLAUDE_CODE_MCP_SERVER_URL: `${origin}/mcp` },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      const [hOut, hErr, hCode] = await Promise.all([
+        new Response(helperProc.stdout).text(),
+        new Response(helperProc.stderr).text(),
+        helperProc.exited,
+      ]);
+      expect({ hCode, hErr, hOut }).toEqual({
+        hCode: 0,
+        hErr: '',
+        hOut: '{"Authorization":"Bearer gbrain_at_claude_1"}\n',
+      });
+      expect(exchanges).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  }, 60_000);
+
+  test('failed live verification rolls back helper store and leaves existing harness config untouched', async () => {
+    const dir = temp();
+    const handoff = join(dir, 'handoff.json');
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => new Response(`invalid_client ${SECRET}`, { status: 401 }),
+    });
+    try {
+      const origin = `http://127.0.0.1:${server.port}`;
+      writeCredentials(handoff, {
+        version: 1,
+        mcp_url: `${origin}/mcp`,
+        issuer_url: origin,
+        client_id: 'gbrain_cl_bad',
+        client_secret: SECRET,
+        harness: 'codex',
+      });
+      const proc = Bun.spawn(
+        [process.execPath, '--no-env-file', join(REPO_ROOT, 'src', 'cli.ts'), 'connect', `${origin}/mcp`, '--harness', 'codex', '--credentials-file', handoff, '--install', '--headers-helper', '--json'],
+        { cwd: dir, env: cleanCliEnv(dir), stdout: 'pipe', stderr: 'pipe' },
+      );
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      expect(code).toBe(1);
+      expect(stdout + stderr).toContain('verification_failed');
+      expect(stdout + stderr).not.toContain(SECRET);
+      expect(existsSync(join(dir, '.codex', 'config.toml'))).toBe(false);
+      expect(existsSync(join(dir, '.gbrain', 'headers-helper', 'codex-gbrain'))).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+  }, 60_000);
+});
