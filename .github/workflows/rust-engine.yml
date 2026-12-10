@@ -80,6 +80,8 @@ on:
     paths:
       - 'rust/**'
       - 'scripts/ci-bun-install.ts'
+      - 'scripts/ci-bounded-run.ts'
+      - 'bunfig.toml'
       - 'scripts/ci-rust-*'
       - 'scripts/ci-full-suite-tree.sh'
       - 'scripts/ci-manifest.ts'
@@ -127,6 +129,8 @@ on:
     paths:
       - 'rust/**'
       - 'scripts/ci-bun-install.ts'
+      - 'scripts/ci-bounded-run.ts'
+      - 'bunfig.toml'
       - 'scripts/ci-rust-*'
       - 'scripts/ci-full-suite-tree.sh'
       - 'scripts/ci-manifest.ts'
@@ -208,18 +212,21 @@ jobs:
           # What the checks job reads: rust/ (with every Cargo.toml and Cargo.lock), this workflow, the two files
           # outside rust/ that cargo tests read (gbrain-store/tests/keys_registry.rs and src/seed/format_tests.rs),
           # and the dependency manifests, scripts, tests and design document its non-cargo steps install, run or read.
+          # The Bun test preloads and the source they load are not listed: test.yml runs both Bun test files here
+          # on every pull request.
           checks_paths='^(rust/|(.*/)?Cargo\.(toml|lock)$|\.github/workflows/rust-engine\.yml$|package\.json$|bun\.lock$'
           checks_paths+='|internal/docs/designs/RUST_ENGINE_INTERFACES\.md$|test/fixtures/shadow-seed-without-format-record/'
           checks_paths+='|docs/designs/RUST_STORE_CRATE_BOUNDARIES\.md$|test/rust-engine-store-boundaries\.test\.ts$'
           checks_paths+='|test/scripts/rust-ci-evidence\.test\.ts$|scripts/ci-rust-|scripts/ci-(manifest|executed-counts|bun-install)\.ts$'
-          checks_paths+='|scripts/ci-full-suite-tree\.sh$)'
+          checks_paths+='|scripts/ci-full-suite-tree\.sh$|scripts/ci-bounded-run\.ts$|bunfig\.toml$)'
           if [ "$EVENT" = pull_request ]; then
             pr_state() { gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.base.sha) \(.base.ref)"'; }
             before=$(pr_state) || before=unread
-            # One read of the file list: "F <name>" per changed file, then "P <old name>" for a renamed one.
+            # One read of the file list: "F <name>" per changed file, then "P <old name>" for a renamed one. A line
+            # break inside a name becomes a space, so each file is exactly one F line.
             if [[ "$CHANGED_FILES" =~ ^[0-9]{1,4}$ ]] && [ "$CHANGED_FILES" -lt 3000 ] \
               && records=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
-                --jq '.[] | "F \(.filename)", (.previous_filename // empty | "P \(.)")'); then
+                --jq '.[] | "F \(.filename | gsub("\n"; " "))", (.previous_filename // empty | "P \(gsub("\n"; " "))")'); then
               files=$(sed -n 's/^F //p' <<< "$records")
               grep -Eq '^rust/' <<< "$files" || rust=false
               grep -Eq '^(rust/|src/core/rust-engine(\.ts$|/)|\.github/workflows/rust-engine\.yml$)' <<< "$files" || macos=false
