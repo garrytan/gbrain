@@ -1,4 +1,4 @@
-import { expect } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { peoplePromotionsPendingCheck } from '../../src/commands/doctor/checks/people-promotions.ts';
@@ -49,3 +49,5 @@ parityTest('receipt transaction rollback removes both claims and leases', { meth
   expect(await engine.listPendingPeoplePromotions()).toEqual([]);
   return 'rolled back';
 });
+
+test.todo('people-promotion receipts: deletePages and purgeDeletedPages receipt cleanup not wired; lands with the part that owns the purge lifecycle (part 7 purge cut or parts 8/9 purge-path members)', () => { throw new Error('Owning purge part must wire receipt cleanup before enabling this test.'); });
