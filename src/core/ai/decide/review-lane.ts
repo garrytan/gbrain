@@ -31,6 +31,7 @@ import { resolveSlotPolicy, type SlotPolicy } from './policy.ts';
 import { writeReceipts } from './receipts.ts';
 import { reviewWithdrawOn } from '../../facts/withdrawal.ts';
 import { withdrawalCoversFactSql } from '../../access/member-facts.ts';
+import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../../facts/withdrawal-join-sql.ts';
 import { flushDecideWrites, hmacRef, listCalibrations, receiptSalt, recentResolvedModels } from './store.ts';
 import { DecideError, partialOf, type ChoiceAnswer, type DecideQuestion, type EvidenceItem } from './types.ts';
 
@@ -155,12 +156,11 @@ export async function requeueWithdrawnAnchorsNear(engine: BrainEngine, sourceId:
   const rows = await engine.executeRaw<{ id: number | string }>(
     `SELECT c.id FROM facts n JOIN facts c
         ON c.source_id = n.source_id AND c.entity_slug = n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
+        ${factFingerprintsLateralSql('c', 'fp')}
       WHERE n.id = $1 AND n.source_id = $2 AND c.expired_at IS NOT NULL
         AND c.embedding IS NOT NULL AND n.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
         AND (1 - (c.embedding <=> n.embedding)) >= $3
-        AND EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = c.source_id AND w.visibility = c.visibility
-          AND w.fact_hash IN (gbrain_fact_fingerprint(c.fact), gbrain_fact_fingerprint_v1(c.fact))
-          AND (w.subject = '*' OR w.subject = c.entity_slug))
+        AND ${isWithdrawnFactSql({ factAlias: 'c', subjectSql: "(w.subject = '*' OR w.subject = c.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })}
       ORDER BY c.embedding <=> n.embedding, c.id LIMIT 2`, [factId, sourceId, CONFLICT_MIN_COSINE]);
   for (const r of rows) {
     await engine.executeRaw(`INSERT INTO decide_review_queue(kind,source_id,a_ref) VALUES ('withdraw',$1,$2)

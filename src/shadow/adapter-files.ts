@@ -20,7 +20,7 @@ export function adapterFilePaths(dir: string = RUST_ENGINE_DIR): string[] {
   const memberMaps = readdirSync(join(dir, 'members')).filter((n) => n.endsWith('.ts')).map((n) => `members/${n}`);
   // chunk-input.ts picks the embedding model written with each chunk; store-errors.ts maps native rejections to engine
   // errors; store.ts holds the follower and reconcile calls into the addon (what the shadow store holds and follows).
-  return [...members, ...memberMaps, 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', 'store.ts'].sort();
+  return [...members, ...memberMaps, 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', 'store.ts', 'relationship-refresh.ts'].sort();
 }
 
 /** [path relative to `dir`, sha256 hex of its LF-normalized text] for every adapter file, in path order. */

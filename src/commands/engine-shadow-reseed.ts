@@ -46,7 +46,7 @@ export const RESEED_DOCS = 'docs/ENGINES.md#shadow-reseed';
 const COMMAND = RESEED_COMMAND;
 
 export type RefusalReason =
-  | 'authoritative_store' | 'plan_changed' | 'no_seed' | 'partial_store' | 'seed_store_missing' | 'seed_record_unreadable' | 'retired_store_missing' | 'store_held' | 'store_symlink' | 'disk_space' | 'brain_unopenable' | 'addon_unavailable' | 'store_unreadable' | 'state_unwritable' | 'brain_changed';
+  | 'authoritative_store' | 'plan_changed' | 'no_seed' | 'partial_store' | 'seed_store_missing' | 'seed_record_unreadable' | 'retired_store_missing' | 'store_held' | 'store_symlink' | 'disk_space' | 'brain_unopenable' | 'addon_unavailable' | 'store_unreadable' | 'state_unwritable' | 'brain_changed' | 'fingerprint_context';
 
 /** `seed_mismatch`: the store opened, but it holds another seed than the one asked about (or none). */
 export type StoreProbe = { kind: 'free' | 'held' | 'absent' | 'unreadable' | 'seed_mismatch' } | { kind: 'no_addon'; detail: string };
@@ -166,6 +166,11 @@ function planChangedError(hash: string, expect: string | null): OperationError {
 function sizingError(s: Extract<SeedSizing, { ok: false }>): OperationError {
   if (s.kind === 'brain') return unopenableError(s.code);
   if (s.kind === 'addon') return addonError(s.code);
+  if (s.kind === 'fingerprint') {
+    return refusal('fingerprint_context', `The reseed is refused: ${s.code.replace(/; no rows were imported$/, '')}, so a new seed could not be written. Shadow mode and the old store were not changed.`,
+      'Run the shadow seed only against a primary on C.UTF-8 or en_US.UTF-8 whose fingerprint functions match this build (see docs/ENGINES.md#shadow-reseed).',
+      { argv: ['gbrain', 'doctor', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Read-only: reports the brain and addon state.' });
+  }
   const message = `the new seed's size could not be estimated (${s.code}), so it is not known whether the volume holding the shadow directory has room for a new store beside the old one`;
   return refusal('disk_space', `The reseed is refused: ${message}. Nothing was changed.`, `Check that the brain opens and its tables can be counted (gbrain doctor), then run ${COMMAND} --plan again.`,
     { argv: ['gbrain', 'doctor', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Read-only: reports the brain and addon state.' }, true);

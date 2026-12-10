@@ -38,6 +38,7 @@ import { strikeFenceRow } from '../facts/forget.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { factOnMemberPageSql, factPageReasons, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
+import { isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -95,10 +96,10 @@ export function openFactsReasonSql(f: string): string {
     WHEN ${f}.superseded_by IS NOT NULL THEN 'superseded'
     WHEN ${f}.valid_until IS NOT NULL AND ${f}.valid_until <= now() THEN 'lapsed'
     WHEN ${factOnMemberPageSql(f)} THEN 'member_page'
-    WHEN EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = ${f}.source_id
-        AND w.fact_hash IN (gbrain_fact_fingerprint(${f}.fact), gbrain_fact_fingerprint_v1(${f}.fact)) AND (w.subject = '*' OR w.subject = ${f}.entity_slug))
-      OR EXISTS (SELECT 1 FROM fact_purges x WHERE x.source_id = ${f}.source_id AND x.fact_hash = gbrain_fact_fingerprint(${f}.fact)
-        AND (x.subject = '*' OR x.subject = ${f}.entity_slug)) THEN 'withdrawn'
+    WHEN EXISTS (SELECT 1 FROM (SELECT gbrain_fact_fingerprint(${f}.fact) AS fp, gbrain_fact_fingerprint_v1(${f}.fact) AS fp_v1 OFFSET 0) fp
+      WHERE ${isWithdrawnFactSql({ factAlias: f, subjectSql: `(w.subject = '*' OR w.subject = ${f}.entity_slug)`, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', matchVisibility: false })}
+        OR EXISTS (SELECT 1 FROM fact_purges x WHERE x.source_id = ${f}.source_id AND x.fact_hash = fp.fp
+          AND (x.subject = '*' OR x.subject = ${f}.entity_slug))) THEN 'withdrawn'
     WHEN EXISTS (SELECT 1 FROM trust_proposals tp WHERE ((tp.target_table = 'facts' AND tp.target_id = ${f}.id) OR (tp.related_table = 'facts' AND tp.related_id = ${f}.id))
         AND (tp.status = 'pending' OR (tp.action IN ('supersede_fact', 'confirm') AND tp.status IN ('rejected', 'undone') AND tp.before_state->'visibility' IS NOT NULL))) THEN 'contested'
     ${factPageReasons(f).map(([reason, condition]) => `WHEN ${condition} THEN '${reason}'`).join('\n    ')}

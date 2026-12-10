@@ -28,11 +28,12 @@ impl Brain {
         &self,
         env: &'env Env,
         items: Option<Value>,
+        refresh: Option<Value>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
             let items: Vec<gbrain_store::link_queries::DerivedItem> =
                 arg(items, "replaceDerivedLinks items")?;
-            s.replace_derived_links(&items)
+            s.replace_derived_links_with_refresh(&items, &arg(refresh, "relationship refresh")?)
         })
     }
 

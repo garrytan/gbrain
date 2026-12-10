@@ -23,6 +23,7 @@ import { AUDIT_ROW_SOURCES, outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { derivedConversationRow } from '../facts/conversation-relink.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { factFingerprintsLateralSql, notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { resolveStrictEntityReference, slugify } from '../entities/resolve.ts';
 import { ownerIdentity } from '../identity/owner.ts';
@@ -98,8 +99,7 @@ export interface CandidatesReport {
 }
 
 const LIVE = 'f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
-const WITHDRAWN = `EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility
-  AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversFactSql('w', 'f')})`;
+const NOT_WITHDRAWN = notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' });
 
 /** The stable, name-free id of a candidate: 16 hex of sha256 over the source and its key. */
 export function candidateId(sourceId: string, key: string): string {
@@ -131,10 +131,10 @@ export const CANDIDATE_FACT_SELECT = `SELECT f.id, f.fact, f.entity_slug, f.sour
          THEN (p.frontmatter->'transcript_import'->>'harness') || ':' || (p.frontmatter->'transcript_import'->>'session_id')
          ELSE regexp_replace(f.source_markdown_slug, '-p[0-9]+$', '') END AS conversation,
     CASE WHEN ${holdingSlugSql('f.source_markdown_slug')} THEN 'holding' WHEN f.entity_slug IS NULL THEN 'mention' ELSE 'name_key' END AS path
-  FROM facts f LEFT JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL`;
+  FROM facts f LEFT JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL ${factFingerprintsLateralSql('f', 'fp')}`;
 
 /** The live, unwithdrawn rows any discovery path reads (alias f, $1 the source, $2 the audit sources); a deleted conversation's rows are not. */
-export const CANDIDATE_FACT_WHERE = `f.source_id = $1 AND ${LIVE} AND NOT ${outcomeMarkerSql('f')} AND NOT ${WITHDRAWN}
+export const CANDIDATE_FACT_WHERE = `f.source_id = $1 AND ${LIVE} AND NOT ${outcomeMarkerSql('f')} AND ${NOT_WITHDRAWN}
   AND NOT EXISTS (SELECT 1 FROM pages dp WHERE dp.source_id = f.source_id AND dp.slug = f.source_markdown_slug AND dp.deleted_at IS NOT NULL)
   AND ((${derivedConversationRow('$2')} AND NOT ${holdingSlugSql('f.source_markdown_slug')} AND (f.entity_slug IS NULL OR ${unbackedEntitySql('f')}))
     OR (${holdingSlugSql('f.source_markdown_slug')} AND f.entity_slug IS NOT NULL AND ${unbackedEntitySql('f')}))`;

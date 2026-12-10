@@ -135,6 +135,7 @@ function recordingRpc(plan: SeedPlan, digestRows: number): { rpc: <T>(method: st
     const sent: string[] = [];
     const target: SeedTarget = {
       async seedPlan() { return planOf([{ relation: 'owner_only_marks', key: ['row_table', 'row_id'] }]); },
+      async configureSeedFingerprintContext() {},
       async holdOwnerOnly() { return true; },
       async importRelation(_seedId, relation, rows) { sent.push(`${relation}:${rows.length}`); return { imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} } as never; },
     };

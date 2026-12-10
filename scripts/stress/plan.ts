@@ -245,6 +245,28 @@ export function expandHelper(root: string, helper: string, tests: string[], head
   return { helper, importers: importers.length, stressed, listedOnly: importers.filter(f => !stressed.includes(f)), mode: 'sampled' };
 }
 
+/** Files whose stress coverage requires the compiled addon, not an incidental shard neighbour. */
+export function stressNeedsAddon(file: string): boolean {
+  return /^test\/e2e\/shadow-write-compare(?:-[\w-]+)?\.test\.ts$/.test(file) || new Set([
+    'test/backup-rust-restore-format7-seed.test.ts', 'test/e2e/shadow-en-us-purge-readiness.test.ts',
+    'test/e2e/shadow-owner-only-marks-lock.test.ts', 'test/e2e/shadow-seed-state.test.ts',
+    'test/rust-engine-shadow-reseed-refusal.test.ts', 'test/rust-engine-store.test.ts',
+    'test/shadow-seed-command.test.ts', 'test/shadow-seed-pieces.test.ts', 'test/shadow-seed-state.test.ts',
+    'test/shadow-seed.test.ts', 'test/shadow-store-admission-format7.test.ts',
+    'test/shadow-store-admission.test.ts', 'test/shadow-write-compare.test.ts',
+  ]).has(file);
+}
+
+/** CI run 48275478930 addon-enabled maxima, rounded up; stale no-addon cache values must not win. */
+const ADDON_ITERATION_FLOORS: Record<string, number> = {
+  'test/shadow-seed-pieces.test.ts': 111_000,
+  'test/shadow-seed.test.ts': 53_000,
+  'test/shadow-seed-command.test.ts': 32_000,
+  'test/e2e/shadow-owner-only-marks-lock.test.ts': 47_000,
+  'test/shadow-write-compare.test.ts': 96_000,
+  'test/shadow-seed-state.test.ts': 10_000,
+};
+
 export interface WorkItem { file: string; first: number; count: number; estimateMs: number }
 export interface Shard { index: number; items: WorkItem[]; estimateMs: number }
 
@@ -253,11 +275,16 @@ export interface Shard { index: number; items: WorkItem[]; estimateMs: number }
  * them exceed the budget) and pack them into the fewest shards whose
  * estimates stay within `budgetMs`. No shard-count cap: runners queue.
  */
-export function planShards(files: Array<{ file: string; perIterationMs: number; setupMs?: number }>, iterations: number, budgetMs: number, firstIteration = 1): Shard[] {
+export function planShards(files: Array<{ file: string; perIterationMs: number; setupMs?: number; addon?: boolean; maxIterations?: number }>, iterations: number, budgetMs: number, firstIteration = 1): Shard[] {
+  // Different addon availability means different coverage and timings. Never mix the two profiles.
+  if (files.some(f => f.addon) && files.some(f => !f.addon)) {
+    return [false, true].flatMap(addon => planShards(files.filter(f => !!f.addon === addon), iterations, budgetMs, firstIteration))
+      .map((shard, index) => ({ ...shard, index: index + 1 }));
+  }
   const items: WorkItem[] = [];
   for (const f of files) {
     const per = f.perIterationMs + ITERATION_OVERHEAD_MS;
-    const chunk = Math.max(1, Math.min(iterations, Math.floor((budgetMs - (f.setupMs ?? 0)) / per)));
+    const chunk = Math.max(1, Math.min(iterations, f.maxIterations ?? iterations, Math.floor((budgetMs - (f.setupMs ?? 0)) / per)));
     for (let first = 0; first < iterations; first += chunk) {
       const count = Math.min(chunk, iterations - first);
       items.push({ file: f.file, first: firstIteration + first, count, estimateMs: (f.setupMs ?? 0) + per * count });
@@ -332,6 +359,12 @@ export function mineStressIterations(logs: string[]): Map<string, number> {
  * weight, else the lane's `unmeasured` quantile (p75 unless the caller asks for a more conservative one).
  */
 export function iterationEstimateMs(file: string, profile: ProfileName, w: Weights, unmeasured = 0.75): number {
+  if (stressNeedsAddon(file)) {
+    // Split E2E suites retain the 180-second file bound. Reserve that bound until measured separately.
+    const floor = ADDON_ITERATION_FLOORS[file] ?? (file.startsWith('test/e2e/shadow-write-compare') ? 180_000 : 0);
+    const cached = w.stress?.get(file) ?? (profile === 'e2e' ? w.e2e.get(file) : w.unit.get(file)) ?? 30_000;
+    return Math.max(floor, cached);
+  }
   const stressed = w.stress?.get(file);
   if (stressed !== undefined) return stressed;
   switch (profile) {
