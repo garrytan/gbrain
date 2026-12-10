@@ -74,10 +74,7 @@ async function resolveBrainRepoPath(engine: BrainEngine): Promise<string | null>
   try {
     const cfg = await engine.getConfig('sync.repo_path');
     if (cfg) return cfg;
-    const rows = await engine.executeRaw<{ local_path: string | null }>(
-      `SELECT local_path FROM sources WHERE id = 'default'`,
-    );
-    return rows[0]?.local_path ?? null;
+    return await engine.readSourceLocalPath('default');
   } catch {
     return null;
   }

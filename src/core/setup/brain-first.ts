@@ -236,7 +236,10 @@ export function latestLedgerMatch<T extends { harness: string; path: string; upd
 
 /** An OpenClaw path setting: a leading ~ is OpenClaw's home, a relative path is from the current directory. */
 export function openclawPath(p: string): string {
-  return resolve(p === '~' ? openclawHome() : p.startsWith('~/') ? join(openclawHome(), p.slice(2)) : p);
+  if (p === '~') return resolve(openclawHome());
+  if (p.startsWith('~/')) return resolve(join(openclawHome(), p.slice(2)));
+  if (p.startsWith('~\\')) return resolve(join(openclawHome(), ...p.slice(2).split(/[\\/]+/)));
+  return resolve(p);
 }
 
 /** OpenClaw's state directory: OPENCLAW_STATE_DIR, else <OpenClaw home>/.openclaw (or .openclaw-<profile>), canonicalized through symlinks. */
@@ -285,8 +288,15 @@ export function parseJson5ish(text: string): unknown {
 export function resolveOpenclawWorkspace(): { path: string } | { error: string } {
   const configPath = openclawConfigPath();
   let configured: string | undefined;
-  if (existsSync(configPath)) {
-    const cfg = parseJson5ish(readFileSync(configPath, 'utf8')) as { agents?: { defaults?: { workspace?: unknown }; list?: unknown; entries?: unknown } } | undefined;
+  let rawConfig: string | null = null;
+  try { rawConfig = readFileSync(configPath, 'utf8'); } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code !== 'ENOENT') {
+      return { error: `${configPath} could not be read (${code ?? 'error'}), so the workspace is unknown. Pass --workspace <dir>.` };
+    }
+  }
+  if (rawConfig !== null) {
+    const cfg = parseJson5ish(rawConfig) as { agents?: { defaults?: { workspace?: unknown }; list?: unknown; entries?: unknown } } | undefined;
     if (!cfg || typeof cfg !== 'object') return { error: `${configPath} could not be read as JSON, so the workspace is unknown. Pass --workspace <dir>.` };
     const roster = Array.isArray(cfg.agents?.list) ? cfg.agents.list.length : cfg.agents?.entries && typeof cfg.agents.entries === 'object' ? Object.keys(cfg.agents.entries).length : 0;
     if (roster > 1) return { error: `${configPath} defines ${roster} agents, each with its own workspace. Pass --workspace <dir> for the agent that should use gbrain.` };

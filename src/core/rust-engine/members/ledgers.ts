@@ -4,6 +4,7 @@ import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
   logMcpRequest: 'telemetry',
+  readSourceLocalPath: 'sources',
   readOpCheckpointDoc: 'takes',
   listGuardedTakeRows: 'takes',
   writeFenceTakeResolutions: 'takes',

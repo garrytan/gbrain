@@ -13,3 +13,6 @@ export const readFactWithdrawalClaim: Member<'readFactWithdrawalClaim'> = (brain
     id: spec.id, sourceId: spec.sourceId, worldOnly: spec.worldOnly, memberPage: spec.memberPage, remoteFloor,
   })) as Promise<FactWithdrawalClaim | null>;
 };
+
+export const readSourceLocalPath: Member<'readSourceLocalPath'> = async (brain, sourceId) =>
+  (await storeCall({ member: 'readSourceLocalPath', sourceId }, () => brain.readSourceLocalPath(sourceId))) ?? null;

@@ -115,6 +115,11 @@ pub const KEYSPACES: &[Keyspace] = &[
         "secret_store",
         "secret store entries and occurrences",
     ),
+    ks(
+        keys::PEOPLE_PROMOTION_RECEIPT,
+        "people_promotion_receipts",
+        "people-promotion receipts and leases",
+    ),
     Keyspace {
         tag: keys::TAKE,
         family: "takes",

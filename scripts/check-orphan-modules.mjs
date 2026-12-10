@@ -42,7 +42,6 @@ const SELF = 'scripts/check-orphan-modules.mjs';
 // even tests. SHRINK-ONLY: a stale entry (module became reachable or was
 // deleted) fails the guard so the list can't rot.
 const ALLOWLIST = new Map([
-  ['src/core/engine-sql/retrieval-coverage.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/engine-sql/writer-status.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/shared-skills/rust-publication.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/engine-sql/projection-backlog.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],

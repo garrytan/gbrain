@@ -32,3 +32,21 @@ export async function readFactSubject(raw: EngineRawRead, id: number): Promise<F
   const [row] = await raw<FactSubjectRow>('SELECT source_id, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts WHERE id = $1', [id]);
   return row ?? null;
 }
+
+/** The recorded file origin of a page: its `source_path` and `source_uri`. */
+export interface PageFileOrigin { source_path: string | null; source_uri: string | null }
+
+const PAGE_FILE_ORIGIN_ANY_SQL = 'SELECT source_path, source_uri FROM pages WHERE source_id = $1 AND slug = $2 LIMIT 1';
+const PAGE_FILE_ORIGIN_LIVE_SQL = 'SELECT source_path, source_uri FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL LIMIT 1';
+
+/** The file origin of the live page `slug` in the source (also a tombstone with `includeDeleted`), or null for no such page. */
+export async function readPageFileOrigin(raw: EngineRawRead, sourceId: string, slug: string, opts: { includeDeleted?: boolean } = {}): Promise<PageFileOrigin | null> {
+  const [row] = await raw<PageFileOrigin>(opts.includeDeleted ? PAGE_FILE_ORIGIN_ANY_SQL : PAGE_FILE_ORIGIN_LIVE_SQL, [sourceId, slug]);
+  return row ?? null;
+}
+
+/** A fenced append's next row number: the largest row number a page coordinate's facts hold, 0 for none. */
+export async function maxFenceRowNum(raw: EngineRawRead, sourceId: string, slug: string): Promise<number> {
+  const [row] = await raw<{ n: number }>('SELECT COALESCE(MAX(row_num),0)::int AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [sourceId, slug]);
+  return row?.n ?? 0;
+}

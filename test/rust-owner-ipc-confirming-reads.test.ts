@@ -33,6 +33,16 @@ describe('the confirming read for each forwarded write', () => {
     expect(named.filter(member => !(member in RUST_ENGINE_MEMBERS) || (!ownerMemberOnlyReads(member) && !WRITE_MEMBERS.has(member)))).toEqual([]);
   });
 
+  test('C1a reads are read-only routes and retrieval accounting remains a write', () => {
+    for (const member of ['findPagesByTitles', 'probeTargetRows', 'hasGuestSource', 'readExactSnippetChunks', 'listExactRescanChunks', 'resolveFrozenHits']) {
+      expect(OWNER_IPC_ROUTES[member as keyof typeof OWNER_IPC_ROUTES]).toBe('forward');
+      expect(ownerMemberOnlyReads(member)).toBe(true);
+    }
+    expect(ownerMemberOnlyReads('bumpPageRetrievals')).toBe(false);
+    expect(WRITE_MEMBERS.has('bumpPageRetrievals')).toBe(true);
+    expect(OWNER_IPC_CONFIRMING_READS.bumpPageRetrievals).toContain('getPage');
+  });
+
   test('transaction-opening reads use the writer gate', () => {
     expect(OWNER_IPC_LOCAL_ONLY_READS.has('readWriteWatermarkRow')).toBe(false);
     expect(OWNER_IPC_LOCAL_ONLY_READS.has('readLedgerSource')).toBe(false);

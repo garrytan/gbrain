@@ -146,7 +146,6 @@ src/commands/doctor/checks/embedding-health.ts#runEmbeddingProvider	capability_r
 src/commands/doctor/checks/embedding-health.ts#runEmbeddingProvider	catch_empty	4
 src/commands/doctor/checks/embedding-health.ts#runEmbeddingQueryPrefix	catch_empty	1
 src/commands/doctor/checks/embedding-identity.ts#runEmbeddingIdentity	capability_refusal_swallowed	1
-src/commands/doctor/checks/embedding-plane.ts#embeddingPlaneDisagreementCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/engine-fit.ts#pgliteScaleCheck	catch_empty	1
 src/commands/doctor/checks/entity-duplicates.ts#runPersonTitleDuplicates	capability_refusal_swallowed	1
 src/commands/doctor/checks/extraction-input.ts#runExtractionInputTruncatedCheck	capability_refusal_swallowed	2
@@ -940,7 +939,6 @@ src/core/cycle/extract-atoms.ts#runPhaseExtractAtoms	catch_empty	2
 src/core/cycle/extract-atoms.ts#runPhaseExtractAtoms>recordItemFailureCount	capability_refusal_swallowed	1
 src/core/cycle/extract-atoms.ts#tombstonedTranscriptsForHashes	capability_refusal_swallowed	1
 src/core/cycle/filing-rules.ts#loadFromCandidates	catch_empty	1
-src/core/cycle/filing-rules.ts#resolveBrainRepoPath	capability_refusal_swallowed	1
 src/core/cycle/filing-rules.ts#resolveBrainRepoPath	catch_empty	1
 src/core/cycle/grade-takes.ts#GradeTakesPhase.process	capability_refusal_swallowed	1
 src/core/cycle/grade-takes.ts#GradeTakesPhase.process	promise_catch_empty	1
@@ -1026,6 +1024,7 @@ src/core/embedding-readiness.ts#prepareEmbeddingProjections	capability_refusal_s
 src/core/embedding-restamp.ts#restampCurrentSpaceSignatures	capability_refusal_swallowed	1
 src/core/embedding-state.ts#keylessFix	catch_empty	1
 src/core/engine-sql/chunks.ts#upsertChunksOnce	catch_empty	1
+src/core/engine-sql/embedding-catalog.ts#readEmbeddingIdentity	promise_catch_empty	1	moved from src/core/stored-embedding-identity.ts#readStoredEmbeddingIdentity; the model read stays best-effort
 src/core/enrichment-service.ts#writeManagedEntities<anon@4>	capability_refusal_swallowed	1
 src/core/entities/identity-decisions.ts#parseDecisionFile	catch_empty	1
 src/core/entities/resolve-on-save.ts#resolveExtractedEntitiesForSave	capability_refusal_swallowed	1
@@ -1164,7 +1163,6 @@ src/core/google/people-calendar-sweep.ts#contactPageRelPathByContactId	capabilit
 src/core/grants/service.ts#readClientCatalogProvenance	catch_empty	1
 src/core/guests/admission.ts#refuseRemoteGuestDelete	capability_refusal_swallowed	1
 src/core/guests/derived.ts#withoutGuestSources	catch_empty	1
-src/core/guests/marker.ts#brainHasGuestSource	capability_refusal_swallowed	1
 src/core/guests/marker.ts#loadGuestMarks	catch_empty	1
 src/core/harness/shared-skills.ts#installSharedSkillsConnection	promise_catch_empty	1
 src/core/health-memo.ts#readGeneration	catch_empty	1
@@ -1187,7 +1185,6 @@ src/core/ingestion/applied-captures.ts#purgeStaleAppliedCaptures	capability_refu
 src/core/ingestion/applied-captures.ts#purgeStaleAppliedCaptures	catch_empty	1
 src/core/ingestion/sources/gstack-learnings.ts#GstackLearningsSource.discoverPaths	catch_empty	1
 src/core/last-retrieved.ts#isTrackingEnabled	catch_empty	1
-src/core/last-retrieved.ts#startBump<anon@1>	capability_refusal_swallowed	1
 src/core/line-grammar-config.ts#describeLineGrammarChange	promise_catch_empty	1
 src/core/line-grammar.ts#effectiveRangesEnabled>read	promise_catch_empty	1
 src/core/line-grammar.ts#lineGrammarOptions>read	promise_catch_empty	1
@@ -1354,7 +1351,6 @@ src/core/ops/search-type-filter.ts#reconcileTypeFilter	capability_refusal_swallo
 src/core/ops/search.ts#emitFanoutNotices	promise_catch_empty	1
 src/core/ops/search.ts#evidenceOutput<anon@1>	promise_catch_empty	1	audit contract-10: the pageTrust lookup failure is dropped
 src/core/ops/search.ts#hasUnsealedPagesInScope	catch_empty	1
-src/core/ops/search.ts#prepareExplainTarget	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/ops/search.ts#query.handler	catch_empty	1
 src/core/ops/search.ts#query.handler	promise_catch_empty	2
 src/core/ops/search.ts#resolveSnippetCap	catch_empty	1
@@ -1732,7 +1728,6 @@ src/core/schema-pack/write-vocabulary.ts#loadActivePackForWriteVocabulary	catch_
 src/core/search/alias-fanout.ts#aliasFanoutMax	promise_catch_empty	1
 src/core/search/alias-fanout.ts#namesOf	promise_catch_empty	1
 src/core/search/alias-fanout.ts#resolveQueryEntities	promise_catch_empty	2
-src/core/search/alias-fanout.ts#resolveQueryEntities<anon@2>	capability_refusal_swallowed	1
 src/core/search/alias-fanout.ts#resolveQueryEntities<anon@2>	promise_catch_empty	1
 src/core/search/alias-fanout.ts#titleOf	promise_catch_empty	1
 src/core/search/alias-fanout.ts#withAliasFanOut	promise_catch_empty	1
@@ -1794,9 +1789,6 @@ src/core/search/mode.ts#loadSearchModeConfig>safeGet	catch_empty	1
 src/core/search/modes-report.ts#buildModesReport	catch_empty	1
 src/core/search/page-rank-cut.ts#readConfig	catch_empty	1
 src/core/search/private-visibility.ts#remotePrivacyRelaxed	catch_empty	1
-src/core/search/projection-readiness.ts#probeUncached	capability_refusal_swallowed	1
-src/core/search/projection-readiness.ts#readinessGeneration	capability_refusal_swallowed	1
-src/core/search/projection-readiness.ts#readinessGeneration	catch_empty	1
 src/core/search/projection-statistics.ts#analyzeChunkColumns	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/search/projection-statistics.ts#chunkStatisticsStillCurrent	catch_empty	1
 src/core/search/projection-statistics.ts#refreshChunkStatistics	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -1818,10 +1810,6 @@ src/core/search/query-cache.ts#loadCacheConfig	capability_refusal_swallowed	1
 src/core/search/query-cache.ts#loadCacheConfig	catch_empty	1
 src/core/search/query-intent.ts#loadEngineIntentPatterns	catch_empty	1
 src/core/search/remote-page-cap.ts#remotePageCap	promise_catch_empty	1
-src/core/search/retrieval-coverage.ts#countInScope	capability_refusal_swallowed	1
-src/core/search/retrieval-coverage.ts#countInScope	catch_empty	1
-src/core/search/retrieval-coverage.ts#countProjectionRebuild	capability_refusal_swallowed	1
-src/core/search/retrieval-coverage.ts#countProjectionRebuild	catch_empty	1
 src/core/search/saved-facts-match.ts#headStems	capability_refusal_swallowed	1
 src/core/search/saved-facts-match.ts#headStems	promise_catch_empty	1
 src/core/search/saved-facts-match.ts#matchingSavedFacts	capability_refusal_swallowed	1
@@ -1958,7 +1946,6 @@ src/core/storage-manifest/adopt.ts#applyFinalize	capability_refusal_swallowed	1
 src/core/storage-manifest/adopt.ts#indexShelfCommits	promise_catch_empty	1
 src/core/storage/s3.ts#S3Storage.getContentHash	catch_empty	1
 src/core/storage/s3.ts#S3Storage.uploadFile	promise_catch_empty	1
-src/core/stored-embedding-identity.ts#readStoredEmbeddingIdentity	promise_catch_empty	1
 src/core/surface-audit.ts#writeSurfaceChangeAudit	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/sweep.ts#bankSegmentLinks	catch_empty	2
 src/core/sweep.ts#corpusHasPendingFiles	promise_catch_empty	1
