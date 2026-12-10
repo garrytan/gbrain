@@ -39,7 +39,11 @@ export class Part7FactsSqlMembers {
   moveKeptFactRows(sourceId: string, slug: string, ids: readonly number[], claimed: readonly number[]) { return facts.moveKeptFactRows(this.part7FactsSql, sourceId, slug, ids, claimed); }
   setRowTrustTier(table: RowTrustTable, id: number, tier: string, decision: string) { return facts.setRowTrustTier(this.part7FactsSql, table, id, tier, decision); }
   /** The raw read the facts-purge statements run on (master's `db.executeRaw`), still guarded for abort refusal. */
-  private get factsPurgeRaw(): EngineRawRead { const exec = this.part7FactsSql; return exec.executeRaw.bind(exec); }
+  private get factsPurgeRaw(): EngineRawRead {
+    const exec = this.part7FactsSql;
+    // Bind through a wrapper so the generic `<R>` survives (a plain `.bind` erases it).
+    return (<R = Record<string, unknown>>(sql: string, params?: unknown[]) => exec.executeRaw<R>(sql, params)) as EngineRawRead;
+  }
   settleFactsReconcile(sourceId: string, slug: string, outcome: FactsReconcileOutcome, revision?: string | null) { return factsPurge.settleFactsReconcile(this.factsPurgeRaw, sourceId, slug, outcome, revision); }
   lockReconcileRevision(sourceId: string, slug: string, revision: string | null) { return factsPurge.lockReconcileRevision(this.factsPurgeRaw, sourceId, slug, revision); }
   selectFactsReconcileDrain(sourceId: string, opts: FactsReconcileDrainOpts) { return factsPurge.selectFactsReconcileDrain(this.factsPurgeRaw, sourceId, opts.pageLimit ?? FACTS_DRAIN_PAGE_LIMIT); }

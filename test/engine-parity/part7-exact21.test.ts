@@ -8,6 +8,7 @@ import { afterAll, expect } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { FACTS_FENCE_BEGIN } from '../../src/core/facts-fence.ts';
+import type { BrainEngine, PageInput } from '../../src/core/engine.ts';
 
 const { parityTest } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -22,8 +23,9 @@ async function strict<T>(backend: string, member: string, body: () => Promise<T>
   }
 }
 
-async function putFencedPage(e: { putPage: (slug: string, page: Record<string, unknown>) => Promise<unknown> }, slug: string): Promise<void> {
-  await e.putPage(slug, { type: 'note', title: slug, compiled_truth: `body\n${FACTS_FENCE_BEGIN}\n| fact |`, timeline: '' });
+async function putFencedPage(e: Pick<BrainEngine, 'putPage'>, slug: string): Promise<void> {
+  const page: PageInput = { type: 'note', title: slug, compiled_truth: `body\n${FACTS_FENCE_BEGIN}\n| fact |`, timeline: '' };
+  await e.putPage(slug, page);
 }
 
 // Every selected arm must positively reach every named member; no terminal refusal or skipped arm is accepted.
