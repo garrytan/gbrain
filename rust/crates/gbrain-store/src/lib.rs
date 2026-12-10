@@ -576,6 +576,10 @@ thread_local! {
     /// Runs once after `open_dir_once` read `FORMAT` and before it writes one: the seam for a `FORMAT` put in place between.
     pub(crate) static BEFORE_FORMAT_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Runs before each snapshot an unbound `Store::read` opens, with the 1-based count of the snapshots opened while it
+    /// is set: the seam a test uses to commit a write between two snapshots of one read.
+    pub(crate) static BEFORE_SNAPSHOT: std::cell::RefCell<Option<(usize, Box<dyn FnMut(usize)>)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Runs a pending format upgrade on the record file itself, before the concurrent-writes layer
@@ -1153,7 +1157,17 @@ impl Store {
     pub(crate) fn read(&self) -> Result<Box<dyn KvRead>> {
         let read = match &self.bound {
             Some(tx) => tx.reader(),
-            None => self.kv.snapshot()?,
+            None => {
+                #[cfg(test)]
+                {
+                    // Taken out while it runs, so the hook's own reads neither count nor run it again.
+                    if let Some((n, mut hook)) = BEFORE_SNAPSHOT.with(|h| h.borrow_mut().take()) {
+                        hook(n + 1);
+                        BEFORE_SNAPSHOT.with(|h| *h.borrow_mut() = Some((n + 1, hook)));
+                    }
+                }
+                self.kv.snapshot()?
+            }
         };
         // A process whose open-time scan could not store the member-access flag reads it as '1'
         // everywhere, the privacy policies' own reads of it included (`access_flag.rs`).

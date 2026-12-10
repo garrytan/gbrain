@@ -29,7 +29,7 @@ use crate::error::Result;
 use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::trust::fingerprint::WithdrawalMatcher;
-use crate::trust::withdrawals::withdrawal_time;
+use crate::trust::withdrawals::{fact_withdrawal_keys, withdrawal_time};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -504,7 +504,7 @@ impl Store {
         let matcher = WithdrawalMatcher::load(&*read)?;
         let hashes = matcher.hashes(&f.fact);
         let mut withdrawn = false;
-        for key in self.list_fact_withdrawal_keys(&f.source_id, i64::MAX)? {
+        for key in fact_withdrawal_keys(&*read, &f.source_id)? {
             if key.visibility == f.visibility
                 && hashes.contains(&key.fact_hash)
                 && covers_fact(&*read, &f, &key.subject)?
