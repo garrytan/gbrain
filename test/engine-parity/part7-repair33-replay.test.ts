@@ -32,7 +32,7 @@ async function strict<T>(backend: string, name: string, body: () => Promise<T>):
   return result;
 }
 
-afterAll(() => { for (const backend of ['pglite', 'postgres', 'rust']) expect(reached.has(`${backend}:replayPagePurges`)).toBe(true); });
+afterAll(() => { for (const backend of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) expect(reached.has(`${backend}:replayPagePurges`), `${backend}:replayPagePurges not reached`).toBe(true); });
 const nativeFixtureBrain = (engine: BrainEngine) =>
   (engine as unknown as RustEngine).openStore('part7Repair33Fixture').brain;
 

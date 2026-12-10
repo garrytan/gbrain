@@ -29,7 +29,7 @@ async function fact(engine: BrainEngine, overrides: Record<string, unknown> = {}
 }
 
 describe('engine parity: first-day fact bindings', () => {
-  parityTest('lockSourceShared permits the source write in its transaction', { methods: ['lockSourceShared'] }, async (engine) => {
+  parityTest('lockSourceShared permits the source write in its transaction', { methods: ['lockSourceShared', 'readFactForForget'] }, async (engine) => {
     await page(engine);
     const row = await engine.transaction(async tx => { await tx.lockSourceShared('default'); return fact(tx); });
     expect((await engine.readFactForForget(row.id))?.expired_at).toBeNull();
@@ -81,7 +81,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.pruneHoldingPageVersions(id)).toBe(0);
     return { kept: 5, secondPrune: 0 };
   });
-  parityTest('readClaimWithdrawal distinguishes hidden provenance from own-page and visible ledger rows', { methods: ['readClaimWithdrawal', 'readFactForForget'] }, async (engine) => {
+  parityTest('readClaimWithdrawal distinguishes hidden provenance from own-page and visible ledger rows', { methods: ['readClaimWithdrawal'] }, async (engine) => {
     await engine.putPage(PAGE, { ...note, frontmatter: { visibility: 'private' } });
     const row = await fact(engine, { source_markdown_slug: PAGE });
     await engine.expireFactSuperseded(row.id, null);
