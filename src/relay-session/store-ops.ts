@@ -364,6 +364,7 @@ function meetsTaintFloor(session: RelayV2SessionRecord, target: RelayV2TargetRec
     session.require_enforced_approvals &&
     target !== null &&
     target.isolation_level === 'os_isolated' &&
+    target.can_enforce_approvals &&
     target.trust_tier !== 'owner_only'
   );
 }
@@ -465,6 +466,9 @@ export function steerSessionInStore(
       if (!input.force_resume_from_reconcile) throw relaySessionReconcilingError(sess.session_id);
       store
         .prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'resolved_by_force_resume', updated_at = ? WHERE session_id = ? AND status = 'outcome_unknown'")
+        .run(nowIso, sess.session_id);
+      store
+        .prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'resolved_by_force_resume', updated_at = ? WHERE session_id = ? AND kind = 'reconcile' AND status IN ('queued', 'leased')")
         .run(nowIso, sess.session_id);
       store
         .prepareStatement("UPDATE relay_v2_sessions SET status = 'idle', updated_at = ? WHERE session_id = ?")
@@ -752,7 +756,7 @@ export function confirmSessionCancelled(
   return store.runInImmediateTx(() => {
     const sess = store.getSession(sessionId);
     if (!sess) return null;
-    if (sess.status === 'stopping') {
+    if (sess.status === 'stopping' || (sess.status === 'reconciling' && sess.stop_requested_at !== null)) {
       store
         .prepareStatement("UPDATE relay_v2_sessions SET status = 'cancelled', stop_reason = COALESCE(?, stop_reason), updated_at = ? WHERE session_id = ?")
         .run(opts.reason ?? null, nowIso, sessionId);
@@ -1103,7 +1107,7 @@ export function reconcileExpiredHandoffInTx(
 ): boolean {
   if (sess.status !== 'handing_off') return false;
   const active = getActiveHandoffForSession(store, sess.session_id);
-  if (!active || Date.parse(active.export_deadline_at) > Date.parse(nowIso)) return false;
+  if (!active || active.phase !== 'exporting' || Date.parse(active.export_deadline_at) > Date.parse(nowIso)) return false;
   store
     .prepareStatement("UPDATE relay_v2_handoffs SET phase = 'rolled_back', error_code = 'export_deadline_exceeded', updated_at = ? WHERE handoff_id = ?")
     .run(nowIso, active.handoff_id);

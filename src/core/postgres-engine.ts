@@ -162,7 +162,7 @@ import type {
   DomainBankSampleOpts, CorpusSampleOpts, DomainBankRow,
 } from './types.ts';
 import { DREAM_VERDICT_TTL_SECONDS, clampSearchLimit, type CycleLockFilter, type TransactionOptions } from './engine.ts';
-import { transactionAborted, withTransactionAbort, type Discardable } from './postgres-engine/transaction-abort.ts';
+import { runReservedSession, transactionAborted, withTransactionAbort, type AbortableReservedHandle, type Discardable } from './postgres-engine/transaction-abort.ts';
 import { rlsScopeBindingEnabled as isRlsScopeBindingEnabled } from './postgres-engine/rls-scope-binding.ts';
 import { readWriteTransactions, retryReadOnlyAutocommit } from './postgres-engine/read-write-transactions.ts';
 import { searchLimitCap } from './search/eval-pool-depth.ts';
@@ -412,6 +412,10 @@ export function getPostgresSchema(
 // follow-up that will reintroduce a typed retry mechanism.
 /** Runs `fn` unless the request's signal already fired, as `executeRaw` and `decideRead` do (GBRA-156): an aborted request sends no statement. */
 async function whenNotAborted<T>(fn: () => Promise<T>): Promise<T> { throwIfRequestAborted(); return fn(); }
+function markCallerCancelled(err: unknown): void {
+  if (!err || typeof err !== 'object') return;
+  try { Object.defineProperty(err, Symbol.for('gbrain.callerCancelled'), { value: true, configurable: true }); } catch { /* frozen error */ }
+}
 const DISCONNECT_EPOCH = Symbol('disconnectEpoch'); const disconnectEpochOf = (e: PostgresEngine) => (e as unknown as Record<symbol, number | undefined>)[DISCONNECT_EPOCH] ?? 0; const bumpDisconnectEpoch = (e: PostgresEngine) => { (e as unknown as Record<symbol, number>)[DISCONNECT_EPOCH] = disconnectEpochOf(e) + 1; };
 export class PostgresEngine implements BrainEngine {
   readonly [ENGINE_ROOT]: object = this;
@@ -570,9 +574,10 @@ export class PostgresEngine implements BrainEngine {
     opts?: { alwaysTransaction?: boolean; jitOff?: boolean; settings?: SearchSettings | (() => SearchSettings) },
   ): Promise<T> {
     const deadlineAt = this._pageTransaction ? undefined : readDeadline();
-    const signal = this._pageTransaction ? undefined : (readDeadlineSignal() && requestSignal() ? AbortSignal.any([readDeadlineSignal()!, requestSignal()!]) : readDeadlineSignal() ?? requestSignal());
-    // Flag off + no pre-existing transaction need: call through on the shared pool; under a read deadline take its reserved transaction.
-    if (deadlineAt !== undefined && !this.rlsScopeBindingEnabled) return await runDeadlineRead(this.sql, deadlineAt, tx => withSearchSettings(tx, false, deadlineReadSettings(opts, deadlineAt), () => callback(tx)), this.checkoutGauge, cancelSettleMs(), signal);
+    const rdSignal = this._pageTransaction ? undefined : readDeadlineSignal();
+    const signal = this._pageTransaction ? undefined : (rdSignal && requestSignal() ? AbortSignal.any([rdSignal, requestSignal()!]) : rdSignal ?? requestSignal());
+    // Flag off + no pre-existing transaction need: call through on the shared pool; under a read deadline or explicit read signal take its reserved transaction.
+    if ((deadlineAt !== undefined || rdSignal) && !this.rlsScopeBindingEnabled) return await runDeadlineRead(this.sql, deadlineAt, tx => withSearchSettings(tx, false, deadlineAt !== undefined ? deadlineReadSettings(opts, deadlineAt) : { ...(opts?.jitOff ? SEARCH_JIT_OFF : {}), ...(typeof opts?.settings === 'function' ? opts.settings() : opts?.settings) }, () => callback(tx)), this.checkoutGauge, cancelSettleMs(), signal);
     if (!this.rlsScopeBindingEnabled && !opts?.alwaysTransaction) {
       return await callback(this.sql);
     }
@@ -594,12 +599,13 @@ export class PostgresEngine implements BrainEngine {
   private preparationRead<T>(fn: (exec: SqlExecutor) => Promise<T>, unbounded?: boolean): Promise<T> {
     try { throwIfRequestAborted(); } catch (error) { return Promise.reject(error); } // a cancelled request reserves no connection and sends no BEGIN, as executeRaw refused it (R2)
     const deadlineAt = this._pageTransaction || unbounded ? undefined : readDeadline();
-    if (deadlineAt === undefined) return fn(refuseWrites(refuseAborted(this.autocommitSql))); // before every statement, as executeRaw refused an aborted request
-    return runDeadlineRead(this.sql, deadlineAt, tx => fn(refuseWrites(refuseAborted(this.engineSqlOn(tx)))), this.checkoutGauge, cancelSettleMs(), readDeadlineSignal());
+    const rdSignal = this._pageTransaction || unbounded ? undefined : readDeadlineSignal();
+    if (deadlineAt === undefined && !rdSignal) return fn(refuseWrites(refuseAborted(this.autocommitSql))); // before every statement, as executeRaw refused an aborted request
+    return runDeadlineRead(this.sql, deadlineAt, tx => fn(refuseWrites(refuseAborted(this.engineSqlOn(tx)))), this.checkoutGauge, cancelSettleMs(), rdSignal);
   }
   /** A typed read master ran on `engineSql`: still so, or `preparationRead` under a read deadline. */
   private engineSqlRead<T>(fn: (exec: SqlExecutor) => Promise<T>): Promise<T> {
-    return this._pageTransaction || readDeadline() === undefined ? fn(refuseWrites(refuseAborted(this.engineSql))) : this.preparationRead(fn);
+    return this._pageTransaction || (readDeadline() === undefined && !readDeadlineSignal()) ? fn(refuseWrites(refuseAborted(this.engineSql))) : this.preparationRead(fn);
   }
   listHeldFenceCells(keys: readonly cliReadsOpsImpl.HeldFenceCellKey[]) { return cliReadsOpsImpl.listHeldFenceCells(this.executeRaw.bind(this), keys); }
   readFenceOverlayRows(page: { sourceId: string; slug: string }, incoming: readonly cliReadsOpsImpl.FenceOverlayIncomingRow[], opts: { hideHeld: boolean }) { return this.ownRawRead(raw => cliReadsOpsImpl.readFenceOverlayRows(raw.executeRaw.bind(raw), page, incoming, opts)); } // a preparation's read: ends at its deadline (TYPED_PREPARATION_READS)
@@ -720,7 +726,7 @@ export class PostgresEngine implements BrainEngine {
   private async engineRead<T>(fn: (exec: ReturnType<typeof unscopedExecutor>) => Promise<T>): Promise<T> { throwIfRequestAborted(); return this.preparationRead(exec => fn(unscopedExecutor(abortGuarded(exec), 'N3 typed read: master engine.executeRaw, unscoped (it refused an aborted request and kept its deadline)'))); } // master's executeRaw reads: refuse an aborted request (GBRA-156); end at a doctor deadline or preparation clock (BOUNDED_TYPED_READS, TYPED_PREPARATION_READS)
   /** A typed read master ran through this engine's executeRaw (a statement fault a test injects reaches it): still so, or `preparationRead` under a read deadline. */
   private ownRawRead<T>(fn: (exec: Pick<BrainEngine, 'executeRaw'>) => Promise<T>): Promise<T> {
-    return this._pageTransaction || readDeadline() === undefined ? fn(refuseRawWrites(this)) : this.preparationRead(fn);
+    return this._pageTransaction || (readDeadline() === undefined && !readDeadlineSignal()) ? fn(refuseRawWrites(this)) : this.preparationRead(fn);
   }
   /** An unscoped read in its own transaction with JIT off (search-settings.ts); a savepoint inside a caller's transaction. */
   private jitOffRead<T>(callback: (tx: ReturnType<typeof postgres>) => Promise<T>): Promise<T> {
@@ -1049,9 +1055,11 @@ export class PostgresEngine implements BrainEngine {
     try {
       // GBRA-156: the pool's begin takes `first`; a nested transaction's begin (a savepoint) takes only the callback.
       const mode = opts?.readOnly ? { mode: 'read only' } : {};
+      const sig = opts?.signal ? { signal: opts.signal } : {};
       const begin = (run: (handle: unknown) => Promise<unknown>) => this._pageTransaction ? conn.begin(run)
-        : opts?.pipelineEarly ? conn.begin({ ...mode, early: opts.pipelineEarly }, run)
-        : opts?.pipelineFirst ? conn.begin({ ...mode, first: opts.pipelineFirst }, run)
+        : opts?.pipelineEarly ? conn.begin({ ...mode, ...sig, early: opts.pipelineEarly }, run)
+        : opts?.pipelineFirst ? conn.begin({ ...mode, ...sig, first: opts.pipelineFirst }, run)
+        : opts?.signal ? conn.begin({ ...mode, ...sig }, run)
         : opts?.readOnly ? conn.begin('read only', run) : conn.begin(run);
       return await holdSearchConnection(() => withCommitChecks(checks => withTransactionAbort(opts?.signal, attach => withHeldPageKeys(this._pageTransaction ? this._heldPageKeys : null, held => begin(async (handle) => {
         attach(handle as Discardable);
@@ -1073,7 +1081,9 @@ export class PostgresEngine implements BrainEngine {
   }
 
   /** Long holds share a budget across every engine that uses the same physical pool. */
-  async withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: 'ordinary'; selfContained?: boolean }): Promise<T> {
+  async withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>, opts?: { route?: 'ordinary'; selfContained?: boolean; signal?: AbortSignal }): Promise<T> {
+    const sessionSignal = opts?.signal;
+    if (sessionSignal?.aborted) throw new DOMException('aborted', 'AbortError');
     let pool = this.sql;
     let releasePermit: (() => void) | null = null;
     if (!this._pageTransaction && opts?.route !== 'ordinary' && this.connectionManager?.isDualPoolActive()) {
@@ -1092,7 +1102,9 @@ export class PostgresEngine implements BrainEngine {
     this.checkoutGauge.acquire('reserved');
     let reserved: Awaited<ReturnType<typeof pool.reserve>>;
     try {
-      reserved = await pool.reserve();
+      reserved = sessionSignal
+        ? await reserveWithCancellation(reserveOpts => pool.reserve(reserveOpts), sessionSignal)
+        : await pool.reserve();
     } catch (e) {
       this.checkoutGauge.release('reserved');
       releasePermit();
@@ -1100,33 +1112,12 @@ export class PostgresEngine implements BrainEngine {
     }
     this.checkoutGauge.checkedOut();
     try {
-      const conn: ReservedConnection = {
-        async executeRaw<R = Record<string, unknown>>(
-          query: string,
-          params?: unknown[],
-          opts?: { signal?: AbortSignal; prepare?: boolean },
-        ): Promise<R[]> {
-          // ReservedConnection.executeRaw doesn't wire AbortSignal today (migrations and cycle-lock writes
-          // don't want cancellation); opts.signal is ignored. GBRA-75 w9: `prepare` names a parameterized
-          // statement (bounded read sessions); postgres.js ANDs it with the connection option, as runUnsafe does.
-          // Without it the statement stays unnamed, as before.
-          void opts;
-          const rows = params === undefined
-            ? await reserved.unsafe(query)
-            : await reserved.unsafe(query, params as Parameters<typeof reserved.unsafe>[1], { prepare: opts?.prepare === true });
-          return rows as unknown as R[];
-        },
-      };
-      return await fn(Object.assign(conn, { transaction: <R>(run: (engine: BrainEngine) => Promise<R>, opts?: TransactionOptions) => this.transactionOn(reservedTransactions(reserved), run, opts) } satisfies ReservedTransactions));
+      return await runReservedSession(
+        reserved as unknown as AbortableReservedHandle,
+        executeRaw => fn(Object.assign({ executeRaw } satisfies ReservedConnection, { transaction: <R>(run: (engine: BrainEngine) => Promise<R>, txOpts?: TransactionOptions) => this.transactionOn(reservedTransactions(reserved), run, txOpts) } satisfies ReservedTransactions)),
+        { signal: sessionSignal, cancelSettleMs },
+      );
     } finally {
-      // Counter/gauge decrements run regardless of release() throwing
-      // (double-release or socket error must not permanently leak a permit
-      // of the small direct-reserve budget — data-migration review).
-      try {
-        reserved.release();
-      } catch {
-        // best-effort; the pool's own lifecycle handles a broken reservation
-      }
       this.checkoutGauge.release('reserved');
       releasePermit();
     }
@@ -3392,8 +3383,9 @@ export class PostgresEngine implements BrainEngine {
   private configRead<T>(run: (sql: ReturnType<typeof postgres>) => Promise<T>): Promise<T> {
     throwIfRequestAborted(); // a cancelled request starts no config read, as executeRaw refused it (R2)
     const deadlineAt = this._pageTransaction ? undefined : readDeadline();
-    if (deadlineAt === undefined) return this.connRetry(() => { throwIfRequestAborted(); return run(this.sql); }); // every attempt: a request that aborts during the reconnect sends no retry
-    return runDeadlineRead(this.sql, deadlineAt, run, this.checkoutGauge, cancelSettleMs(), readDeadlineSignal());
+    const rdSignal = this._pageTransaction ? undefined : readDeadlineSignal();
+    if (deadlineAt === undefined && !rdSignal) return this.connRetry(() => { throwIfRequestAborted(); return run(this.sql); }); // every attempt: a request that aborts during the reconnect sends no retry
+    return runDeadlineRead(this.sql, deadlineAt, run, this.checkoutGauge, cancelSettleMs(), rdSignal);
   }
 
   async setConfig(key: string, value: string): Promise<void> {
@@ -3558,11 +3550,12 @@ export class PostgresEngine implements BrainEngine {
     params?: unknown[],
     opts?: RunUnsafeOpts,
   ): Promise<T[]> {
-    if (opts?.signal?.aborted) {
+    const signal = opts?.signal;
+    if (signal?.aborted) {
       throw new DOMException('aborted', 'AbortError');
     }
-    return holdSearchConnection(async () => {
-      const signal = opts?.signal;
+    let cancelledBySignal = false;
+    const run = holdSearchConnection(async () => {
       let reserved: postgres.ReservedSql | undefined;
       let pending: ReturnType<typeof conn.unsafe> | undefined;
       let cancellation: Promise<void> | undefined;
@@ -3593,6 +3586,7 @@ export class PostgresEngine implements BrainEngine {
       }
       function onAbort() {
         if (!pending || cancellation) return;
+        cancelledBySignal = true;
         // #6278: a transaction-mode pooler may swallow the cancel request and leave the backend in ClientRead,
         // so the statement never settles on its own. Past the settle window the reserved connection is
         // discarded, which rejects the statement client-side (CONNECTION_DESTROYED) and frees the awaiting caller.
@@ -3606,6 +3600,7 @@ export class PostgresEngine implements BrainEngine {
         catch { retired = true; }
       }
     });
+    return signal ? run.then(undefined, (err: unknown) => { if (cancelledBySignal) markCallerCancelled(err); throw err; }) : run;
   }
 
   async executeRaw<T = Record<string, unknown>>(

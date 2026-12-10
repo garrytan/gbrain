@@ -196,13 +196,30 @@ export function compilerHostWithSourceOverrides(options: ts.CompilerOptions, sou
   return host;
 }
 
-export function typeSurface(opts: {
+export interface TypeSurfaceOptions {
   collapse?: readonly CollapsedAlias[];
   preserveSpellingFrom?: Record<string, TypeSurfaceEntry[]>;
   /** Absolute or repo-relative source paths, including files that exist only for this capture. */
   sourceOverrides?: Readonly<Record<string, string>>;
-} = {}): Record<string, TypeSurfaceEntry[]> {
-  const subpaths = exportSubpaths();
+  /** Optional subset of package.json export subpath keys to capture; defaults to all subpaths. */
+  subpaths?: readonly string[];
+}
+
+export function typeSurface(opts: TypeSurfaceOptions = {}): Record<string, TypeSurfaceEntry[]> {
+  const out = computeTypeSurface(opts);
+  globalThis.Bun?.gc?.(true);
+  return out;
+}
+
+function computeTypeSurface(opts: TypeSurfaceOptions): Record<string, TypeSurfaceEntry[]> {
+  const allSubpaths = exportSubpaths();
+  const subpaths = opts.subpaths
+    ? opts.subpaths.map((requested) => {
+        const match = allSubpaths.find((entry) => entry.subpath === requested);
+        if (!match) throw new Error(`unknown export subpath: ${requested}`);
+        return match;
+      })
+    : allSubpaths;
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ESNext,
     module: ts.ModuleKind.ESNext,

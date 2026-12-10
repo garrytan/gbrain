@@ -230,8 +230,8 @@ src/commands/repair-jsonb.ts	driver_call	4
 src/commands/repair-propose.ts	execute_raw	1
 src/commands/serve-health.ts	execute_raw	1
 src/commands/serve-http-access.ts	execute_raw	1
-src/commands/serve-http-admin-api.ts	execute_raw	4
-src/commands/serve-http-admin-api.ts	sql_template	12
+src/commands/serve-http-admin-api.ts	execute_raw	5	GST-6165: /admin/api/stats coalesced 4 sql_template calls into 1 abortable executeRaw (net -3 raw SQL sites)
+src/commands/serve-http-admin-api.ts	sql_template	8
 src/commands/serve-http-api-keys.ts	execute_raw	2
 src/commands/serve-http-clients.ts	execute_raw	1
 src/commands/serve-http-mcp.ts	execute_raw	6
