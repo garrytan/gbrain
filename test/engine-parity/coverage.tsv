@@ -938,11 +938,11 @@ transaction	lifecycle	yes	35	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	82	yes	yes	yes	serves
-readPageSnapshot	pages	yes	35	no	yes	yes	serves
+getPage	pages	yes	83	yes	yes	yes	serves
+readPageSnapshot	pages	yes	36	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	299	yes	yes	yes	serves
+putPage	pages	yes	300	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -952,7 +952,7 @@ softDeletePage	pages	yes	75	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	10	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
-listPages	pages	yes	15	yes	yes	yes	serves
+listPages	pages	yes	16	yes	yes	yes	serves
 findPages	pages	yes	2	no	yes	yes	serves
 listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	2	no	yes	yes	serves
@@ -987,7 +987,7 @@ refreshPageOrigin	pages	yes	1	no	yes	yes	refuses:pages
 readLivePageIdBySlug	pages	no	0	no	-	-	-
 searchKeyword	search	yes	34	yes	yes	yes	serves
 countKeywordPages	search	yes	5	no	yes	yes	serves
-searchKeywordPages	search	yes	8	no	yes	yes	serves
+searchKeywordPages	search	yes	9	no	yes	yes	serves
 searchTitles	search	yes	14	yes	yes	yes	serves
 searchVector	search	yes	12	yes	yes	yes	serves
 getEmbeddingsByChunkIds	search	yes	1	no	yes	yes	serves
@@ -1004,7 +1004,7 @@ generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
 upsertChunks	chunks	yes	29	yes	yes	yes	serves
-sealChunks	chunks	yes	29	no	yes	yes	serves
+sealChunks	chunks	yes	30	no	yes	yes	serves
 getChunks	chunks	yes	29	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
