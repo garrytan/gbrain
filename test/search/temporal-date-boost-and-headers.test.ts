@@ -612,18 +612,19 @@ describe('temporal-date-boost + recall headers: end-to-end PGLite retrieval regr
     }, may8)?.strength).toBe('exact');
   });
 
-  test('keyless pure-date query rescues metadata-dated pages via listPages and merge prefers exact vector hits over full near lexical list', async () => {
+  test('pure-date rescue preserves search visibility filters (no quarantined/pinned leaks) and merge prefers exact vector hits over full near lexical list', async () => {
     const parsed = parseQueryCalendarDate('What happened on December 4, 2023?')!;
     expect(parsed.hasResidualContentTerms).toBe(false);
-    // Insert a page titled "Planning notes" whose date lives ONLY in frontmatter (not title or body).
-    await addSession(
-      'notes/planning-notes-dec4',
-      'Planning notes',
-      'Reviewed Q4 hiring headcount and budget allocation.',
-      { date: '2023-12-04', dateSource: 'event_date' },
+    // Quarantined and pinned-question pages dated 2023-12-04 must NEVER leak on pure-date queries.
+    await engine.executeRaw(
+      `INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline, frontmatter, effective_date, effective_date_source)
+       VALUES
+         ('notes/quarantined-dec4', 'default', 'note', 'Quarantined December 4, 2023', 'Hidden junk', '', '{"quarantine":{"reason":"spam"}}'::jsonb, '2023-12-04T00:00:00Z'::timestamptz, 'event_date'),
+         ('notes/pinned-q-dec4', 'default', 'note', 'Pinned December 4, 2023', 'Owner prompt', '', '{"pinned_question":true}'::jsonb, '2023-12-04T00:00:00Z'::timestamptz, 'event_date')`,
     );
     const out = await hybridSearch(engine, 'What happened on December 4, 2023?', { limit: 10 });
-    expect(out.some(r => r.slug === 'notes/planning-notes-dec4')).toBe(true);
+    expect(out.some(r => r.slug === 'notes/quarantined-dec4')).toBe(false);
+    expect(out.some(r => r.slug === 'notes/pinned-q-dec4')).toBe(false);
 
     // mergeTemporalRescueLists must preserve exact-day vector matches even when lexical list fills the cap with near-day hits.
     const nearLex: SearchResult[] = Array.from({ length: 20 }, (_, i) => ({

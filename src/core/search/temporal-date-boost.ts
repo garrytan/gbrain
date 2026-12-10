@@ -15,12 +15,11 @@
  * bounds across PGLite, Postgres, Rust, and repo-less brains with zero
  * migrations and zero raw SQL.
  */
-import type { Page, SearchOpts, SearchResult } from '../types.ts';
+import type { SearchOpts, SearchResult } from '../types.ts';
 import { addDays, asksForDuration, toDay, type DayRange } from '../temporal-grammar.ts';
-import { applyEffectiveDate, warnOncePerProcess } from '../utils.ts';
-import { CONTENT_DATE_SOURCES, contentChunkDate } from './chunk-header.ts';
+import { warnOncePerProcess } from '../utils.ts';
+import { contentChunkDate } from './chunk-header.ts';
 import { filterExcludedRows } from './query-operators.ts';
-import { resolveHardExcludes } from './source-boost.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { HybridRequest } from './hybrid/request.ts';
 import type { ModalityMode } from './query-intent.ts';
@@ -699,115 +698,6 @@ export async function fetchTemporalDateRescue(
         orFallback: false,
       };
       tasks.push(runSafe(engine.searchTitles(tq, titleOpts), false));
-    }
-  }
-
-  // 2b. Keyless / pure-date metadata rescue (e.g. "What happened on December 4, 2023?" where
-  // there are no residual content terms and no vector search): bounded, read-policy-scoped
-  // lookup by effective_date via engine.listPages + representative chunk lookup.
-  if (
-    !opts?.vectorOnly &&
-    !parsed.hasResidualContentTerms &&
-    !opts?.queryEmbedding &&
-    typeof engine.listPages === 'function' &&
-    !searchOpts.language &&
-    !searchOpts.symbolKind &&
-    !searchOpts.nearSymbol &&
-    !searchOpts.minTrust &&
-    !searchOpts.suppressFlagged
-  ) {
-    const excludeSlugs = searchOpts.exclude_slugs?.length ? new Set(searchOpts.exclude_slugs) : null;
-    const allowedTypes = searchOpts.types?.length ? new Set(searchOpts.types) : null;
-    const hardExcludes = resolveHardExcludes(searchOpts.exclude_slug_prefixes, searchOpts.include_slug_prefixes);
-    const listSourceId = searchOpts.sourceId && searchOpts.sourceId !== '__all__' ? searchOpts.sourceId : undefined;
-    for (const bw of boundedWindows) {
-      const afterMs = Date.parse(bw.afterDate);
-      const beforeMs = Date.parse(bw.beforeDate);
-      const fetchDatePages = async (): Promise<SearchResult[]> => {
-        const pages = await engine.listPages({
-          effective_after: bw.afterDate,
-          effective_before: bw.beforeDate,
-          limit: Math.min(rescueLimit * 2, 40),
-          excludePrivate: searchOpts.excludePrivate,
-          sourceId: listSourceId,
-          sourceIds: searchOpts.sourceIds,
-          type: searchOpts.type ?? (searchOpts.types?.length === 1 ? searchOpts.types[0] : undefined),
-          where: searchOpts.where,
-          excludeSlugPrefixes: hardExcludes,
-          omitBodies: true,
-        });
-        const matched: Page[] = [];
-        for (const p of pages) {
-          if (!p.effective_date_source || !CONTENT_DATE_SOURCES.has(p.effective_date_source)) continue;
-          if (allowedTypes && !allowedTypes.has(p.type)) continue;
-          if (excludeSlugs && excludeSlugs.has(p.slug)) continue;
-          if (p.effective_date != null) {
-            const pMs = p.effective_date instanceof Date ? p.effective_date.getTime() : Date.parse(String(p.effective_date));
-            if (Number.isFinite(pMs)) {
-              if (Number.isFinite(afterMs) && (bw.afterDateInclusive ? pMs < afterMs : pMs <= afterMs)) continue;
-              if (Number.isFinite(beforeMs) && (bw.beforeDateInclusive ? pMs > beforeMs : pMs >= beforeMs)) continue;
-            }
-          }
-          const rawEff: unknown = p.effective_date;
-          const effDateStr = rawEff instanceof Date
-            ? rawEff.toISOString().slice(0, 10)
-            : typeof rawEff === 'string'
-              ? rawEff.slice(0, 10)
-              : null;
-          const probe = { effective_date: effDateStr, effective_date_source: p.effective_date_source, title: p.title };
-          if (!matchCalendarDate(probe, parsed)) continue;
-          matched.push(p);
-          if (matched.length >= rescueLimit) break;
-        }
-        const rows = await Promise.all(matched.map(async (p): Promise<SearchResult | null> => {
-          let chunkId = 0;
-          let chunkIndex = 0;
-          let chunkText = p.title || '';
-          let chunkSource: SearchResult['chunk_source'] = 'compiled_truth';
-          let gotChunk = false;
-          if (typeof engine.getChunks === 'function') {
-            const chunks = await engine.getChunks(p.slug, {
-              sourceId: p.source_id,
-              excludePrivate: searchOpts.excludePrivate,
-              requireSafeChunks: searchOpts.requireSafeChunks,
-            }).catch((err: unknown) => {
-              // silent-read-ok: best-effort representative chunk lookup for auxiliary date-only rescue; falls back to page title
-              rethrowCapabilityRefusal(err);
-              warnOncePerProcess('temporal-date-boost-chunk-fetch-failed', `[gbrain] temporal date rescue chunk fetch failed (fail-open): ${err instanceof Error ? err.message : String(err)}`);
-              return [];
-            });
-            const rep = chunks.find(c => c.chunk_source === 'compiled_truth') ?? chunks[0];
-            if (rep) {
-              chunkId = rep.id;
-              chunkIndex = rep.chunk_index;
-              chunkText = rep.chunk_text;
-              chunkSource = rep.chunk_source;
-              gotChunk = true;
-            }
-          }
-          if (searchOpts.requireSafeChunks && !gotChunk) return null;
-          const row: SearchResult = {
-            page_id: p.id,
-            slug: p.slug,
-            source_id: p.source_id,
-            title: p.title,
-            type: p.type,
-            chunk_id: chunkId,
-            chunk_index: chunkIndex,
-            chunk_text: chunkText,
-            chunk_source: chunkSource,
-            score: 1,
-            stale: false,
-          };
-          applyEffectiveDate(row, {
-            effective_date: p.effective_date,
-            effective_date_source: p.effective_date_source,
-          });
-          return row;
-        }));
-        return rows.filter((r): r is SearchResult => r !== null);
-      };
-      tasks.push(runSafe(fetchDatePages(), true));
     }
   }
 
