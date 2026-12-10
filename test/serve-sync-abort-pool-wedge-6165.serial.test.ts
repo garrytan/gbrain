@@ -97,6 +97,7 @@ describe('serve-sync abort bounds (unit)', () => {
       expect(result.drain).toMatchObject({ outcome: 'resumable', stop_reason: 'deadline' });
     }
     expect(passSignal?.aborted).toBe(true);
+    // gstack-timing-ok: proves runDrain abandons on caller abort after deadlineGraceMs instead of hanging 1.5s
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
@@ -123,9 +124,10 @@ describe('serve-sync abort bounds (unit)', () => {
       laneFinished(state, [{ ...row, request_id: prevReqId } as WriteRequest]);
       release();
     });
-    const closed = (closeLaneRun as (r: string, maxMs?: number, opts?: { abort?: boolean }) => Promise<unknown>)(run, 5_000, { abort: true });
+    const closed = closeLaneRun(run, 5_000, { abort: true });
     await expect(waiting).rejects.toBeInstanceOf(LaneAbort);
     await closed;
+    // gstack-timing-ok: proves closeLaneRun({ abort: true }) wakes awaitLaneBegin immediately instead of waiting maxMs=10s
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
@@ -146,15 +148,12 @@ describe('serve-sync abort bounds (unit)', () => {
         yield Buffer.alloc(0);
       },
     };
-    const outcome = await (hardenedGitStream as (
-      root: string,
-      args: string[],
-      opts: { stdin?: AsyncIterable<Buffer>; timeoutMs: number; signal?: AbortSignal },
-    ) => Promise<unknown>)(repo, ['cat-file', '--batch'], {
+    const outcome = await hardenedGitStream(repo, ['cat-file', '--batch'], {
       stdin: slowStdin,
       timeoutMs: 10_000,
       signal: ac.signal,
     }).then(() => 'resolved', (err: unknown) => err);
+    // gstack-timing-ok: proves hardenedGitStream SIGKILLs the git child on abort instead of waiting for timeoutMs=10s
     expect(Date.now() - started).toBeLessThan(1_500);
     expect(outcome instanceof Error && outcome.name === 'AbortError').toBe(true);
   });
@@ -175,6 +174,7 @@ describe.skipIf(!DATABASE_URL)('serve-sync deadline abort and pool health (Postg
         ordinaryDoneAt = performance.now();
         return rows;
       });
+      // gstack-timing-ok: postgres.js Query.handle() defers enqueue behind await 1; yielding ensures ordinary queues before reserve()
       await new Promise(r => setTimeout(r, 10));
       expect(readPool()?.queued).toBe(1);
       // Queue a reserve() right behind the ordinary query while max:1 is checked out.
@@ -198,7 +198,7 @@ describe.skipIf(!DATABASE_URL)('serve-sync deadline abort and pool health (Postg
       const [ordRows, resInfo, txVal] = await Promise.all([ordinary, reservedDuringOrdinary, txResult]);
       expect(ordRows[0]?.v).toBe(1);
       expect(ordinaryDoneAt).toBeGreaterThan(0);
-      // Without the onopen() guard, reserve() steals the busy socket at ~10ms while pg_sleep(0.35) is still running.
+      // gstack-timing-ok: without the onopen() guard, reserve() steals the busy socket at ~10ms while pg_sleep(0.35) is still running
       expect(resInfo.reservedAfterMs).toBeGreaterThanOrEqual(300);
       expect(resInfo.completedWhenReserved).toBeGreaterThanOrEqual(2);
       expect(resInfo.rows[0]?.v).toBe(2);
@@ -226,6 +226,7 @@ describe.skipIf(!DATABASE_URL)('serve-sync deadline abort and pool health (Postg
 
       const elapsed = Date.now() - started;
       expect(err).not.toBeNull();
+      // gstack-timing-ok: proves withBoundedReadSession cancels pg_sleep(10) on abort instead of waiting 10s+
       expect(elapsed).toBeLessThan(2_500);
 
       // Discarding the aborted reservation must clear checked_out synchronously before the TCP close event arrives.
@@ -236,6 +237,7 @@ describe.skipIf(!DATABASE_URL)('serve-sync deadline abort and pool health (Postg
       const probeStart = Date.now();
       const rows = await engine.executeRaw<{ ok: number }>('SELECT 1 AS ok');
       expect(rows[0]?.ok).toBe(1);
+      // gstack-timing-ok: proves the pool slot is immediately usable after abort with no wedge delay
       expect(Date.now() - probeStart).toBeLessThan(1_000);
       const snap = poolHealthSnapshot(engine);
       expect(snap?.checked_out).toBe(0);
@@ -298,6 +300,7 @@ describe.skipIf(!DATABASE_URL)('serve-sync deadline abort and pool health (Postg
       await expect(laneTx).rejects.toBeInstanceOf(LaneAbort);
       await closePromise;
 
+      // gstack-timing-ok: proves awaitLaneTurn aborts immediately on closeLaneRun({ abort: true }) instead of waiting maxMs=4s
       expect(Date.now() - started).toBeLessThan(2_000);
       const snap = poolHealthSnapshot(engine);
       expect(snap?.checked_out).toBe(0);
@@ -402,6 +405,7 @@ describe.skipIf(!DATABASE_URL)('serve-sync deadline abort and pool health (Postg
           // Post-abort ghost scan must NOT run after a deadline abort.
           expect(status.lines?.some(l => l.text.includes('ghost pages'))).toBe(false);
         }
+        // gstack-timing-ok: proves the 1s deadline abort finishes end-to-end well before the old 30s+ hang
         expect(Date.now() - startedAt).toBeLessThan(7_500);
 
         // Both /admin/api/stats (DB-backed) AND /health?deep=1 (ordinary unsignalled pool probe) AND /health must respond fast!
@@ -422,6 +426,7 @@ describe.skipIf(!DATABASE_URL)('serve-sync deadline abort and pool health (Postg
         const shutStart = Date.now();
         await shutdownDelegatedSync(2_000);
         await disposePersistenceConsumer(engine);
+        // gstack-timing-ok: proves SIGTERM teardown settles promptly instead of hanging on open sync lanes
         expect(Date.now() - shutStart).toBeLessThan(3_000);
 
         const settledSnap = poolHealthSnapshot(engine);
