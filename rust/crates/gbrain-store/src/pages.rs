@@ -2790,6 +2790,32 @@ fn has_retired_status_word(status: &str) -> bool {
     })
 }
 
+/// The chronicle backfill batch's page exclusions beyond liveness and retirement
+/// (`readChronicleBackfillBatch`, `chronicle_reads`): `NOT (frontmatter ? 'quarantine')`, no
+/// `needs_rederive` marker on the page, and no archived source row (`NOT EXISTS (... s.archived =
+/// true)`: a missing source row excludes nothing). Lives beside `PageRecord` in its own `pages`
+/// domain, which owns the rederive markers and the sources. `archived` caches each source's flag
+/// for the batch.
+pub(crate) fn backfill_eligible(
+    read: &dyn KvRead,
+    page: &PageRecord,
+    archived: &mut std::collections::HashMap<String, bool>,
+) -> Result<bool> {
+    if page.frontmatter.contains_key("quarantine") || page_marked(read, page.id)? {
+        return Ok(false);
+    }
+    let is_archived = match archived.get(&page.source_id) {
+        Some(state) => *state,
+        None => {
+            let state = crate::sources::read_source(read, &page.source_id)?
+                .is_some_and(|source| source.archived);
+            archived.insert(page.source_id.clone(), state);
+            state
+        }
+    };
+    Ok(!is_archived)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

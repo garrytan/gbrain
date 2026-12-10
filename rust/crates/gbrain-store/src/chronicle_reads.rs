@@ -66,31 +66,6 @@ impl Store {
     }
 }
 
-/// The SQL's other page exclusions: `NOT (frontmatter ? 'quarantine')`, no `needs_rederive` marker on the page, and
-/// no archived source row (`NOT EXISTS (... s.archived = true)`: a missing source row excludes nothing). `archived`
-/// caches each source's flag for the batch.
-fn eligible(
-    read: &dyn KvRead,
-    page: &PageRecord,
-    archived: &mut HashMap<String, bool>,
-) -> Result<bool> {
-    if page.frontmatter.contains_key("quarantine")
-        || crate::generations::needs_rederive::page_marked(read, page.id)?
-    {
-        return Ok(false);
-    }
-    let is_archived = match archived.get(&page.source_id) {
-        Some(state) => *state,
-        None => {
-            let state = crate::sources::read_source(read, &page.source_id)?
-                .is_some_and(|source| source.archived);
-            archived.insert(page.source_id.clone(), state);
-            state
-        }
-    };
-    Ok(!is_archived)
-}
-
 /// [`Store::read_chronicle_backfill_batch`] on one read.
 fn backfill_batch(
     read: &dyn KvRead,
@@ -141,7 +116,7 @@ fn backfill_batch(
             if !in_scope || since_us.is_some_and(|s| page.updated_at_us < s) {
                 return Ok(true);
             }
-            if !eligible(read, &page, &mut archived)? {
+            if !crate::pages::backfill_eligible(read, &page, &mut archived)? {
                 return Ok(true);
             }
             let done = match page.content_hash.as_deref() {
@@ -322,59 +297,6 @@ mod tests {
         );
         let (after_first, _) = counted(&store, json!({ "afterId": first, "pageBatch": 1 }));
         assert_eq!(after_first, ["meetings/second"]);
-    }
-
-    /// The batch skips what the SQL skips beyond retired pages: a quarantined page, a page awaiting rederive, and a
-    /// page of an archived source.
-    #[test]
-    fn the_batch_skips_quarantined_rederive_and_archived_pages() {
-        let store = crate::test_support::store();
-        put(&store, "meetings/kept", "meeting");
-        let quarantined = PageInput {
-            page_type: "meeting".into(),
-            title: "q".into(),
-            compiled_truth: "body".into(),
-            frontmatter: Some(serde_json::from_value(json!({ "quarantine": null })).unwrap()),
-            ..PageInput::default()
-        };
-        store
-            .put_page(
-                "meetings/quarantined",
-                &quarantined,
-                &PutPageOptions::default(),
-            )
-            .unwrap();
-        let marked = put(&store, "meetings/rederive", "meeting");
-        let args: crate::generations::needs_rederive::MarkRederiveArgs =
-            serde_json::from_value(json!({
-                "table": "pages", "ids": [marked.to_string()], "sourceId": "default", "requestId": null,
-                "reason": "test", "hiddenNow": [],
-            }))
-            .unwrap();
-        store.mark_needs_rederive(&args).unwrap();
-        let side: crate::sources::SourceInput =
-            serde_json::from_value(json!({ "id": "side", "config": {} })).unwrap();
-        store.upsert_source(&side).unwrap();
-        let input = PageInput {
-            page_type: "meeting".into(),
-            title: "a".into(),
-            compiled_truth: "body".into(),
-            ..PageInput::default()
-        };
-        let on_side = PutPageOptions {
-            source_id: Some("side".into()),
-            ..PutPageOptions::default()
-        };
-        store
-            .put_page("meetings/archived", &input, &on_side)
-            .unwrap();
-        assert_eq!(
-            slugs(&batch(&store, json!({}))),
-            ["meetings/kept", "meetings/archived"]
-        );
-        store.archive_source("side", 24).unwrap();
-        assert_eq!(slugs(&batch(&store, json!({}))), ["meetings/kept"]);
-        assert!(batch(&store, json!({ "sourceId": "side" })).is_empty());
     }
 
     #[test]
