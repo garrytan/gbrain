@@ -838,6 +838,54 @@ describe('PR 1A.6: gbrain recall --query / --budget-tokens on thin client', () =
     expect(calls[0]!.arguments.image_mime).toBe('image/png');
   });
 
+  test('adversarial fixes: edit/capabilities strip json wire key, loops done/drop reject --dry-run, sourceless mute preserves --dry-run, numeric option values never hijack loop id', async () => {
+    responder = (name) => {
+      if (name === 'edit_page') return { payload: { slug: 'people/alice-example', revision: 2 } };
+      if (name === 'capabilities') return { payload: { transport: 'http', ops: [{ op: 'edit_page', available: true }] } };
+      return { payload: { closed: true, status: 'done' } };
+    };
+    const editRes = await runThin(['edit', 'people/alice-example', '--expected-revision', 'rev-1', '--edits-file', '-', '--json'], {
+      stdin: JSON.stringify([{ old_text: 'a', new_text: 'b' }]),
+    });
+    expect(editRes.exitCode).toBe(0);
+    expect(calls[0]!.name).toBe('edit_page');
+    expect('json' in calls[0]!.arguments).toBe(false);
+
+    const capRes = await runThin(['capabilities', '--ops', 'edit_page', '--json']);
+    expect(capRes.exitCode).toBe(0);
+    expect(calls[1]!.name).toBe('capabilities');
+    expect('json' in calls[1]!.arguments).toBe(false);
+
+    const callsBeforeDry = calls.length;
+    const dryDone = await runThin(['loops', 'done', '42', '--dry-run', '--json']);
+    expect(dryDone.exitCode).toBe(2);
+    expect(dryDone.stdout + dryDone.stderr).toContain('--dry-run');
+    expect(calls.length).toBe(callsBeforeDry);
+
+    const muteDry = await runThin(['loops', 'mute', 'sender', 'alerts@example.com', '--dry-run', '--json']);
+    expect(muteDry.exitCode).not.toBe(0);
+    const muteEnv = JSON.parse(muteDry.stdout);
+    expect(muteEnv.code).toBe('requires_local_engine');
+    expect(muteEnv.fix.argv).toContain('--dry-run');
+    expect(muteEnv.suggestion).toContain('--dry-run');
+    expect(calls.length).toBe(callsBeforeDry);
+
+    const numericSrc = await runThin(['loops', 'done', '--source', '123', '--note', '999', '456', '--json']);
+    expect(numericSrc.exitCode).toBe(0);
+    expect(calls[calls.length - 1]!.name).toBe('loops_close');
+    expect(calls[calls.length - 1]!.arguments).toEqual({
+      id: 456,
+      status: 'done',
+      note: '999',
+      source_id: '123',
+    });
+
+    const callsBeforeNoPos = calls.length;
+    const noPos = await runThin(['loops', 'done', '--note', '999']);
+    expect(noPos.exitCode).toBe(2);
+    expect(calls.length).toBe(callsBeforeNoPos);
+  });
+
   test('loops and waiting still reject unrelated cli-options flags in flag validation', async () => {
     const { validateCommandFlags } = await import('../src/cli/flag-validation.ts');
     expect(validateCommandFlags('loops', ['done', '5', '--request-id', 'x'])).not.toBeNull();

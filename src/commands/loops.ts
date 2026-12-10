@@ -52,9 +52,32 @@ export function printUsage(): void {
   );
 }
 
+function flagValue(args: string[], flag: string): string | undefined {
+  const prefix = `${flag}=`;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === flag) return args[i + 1];
+    if (a.startsWith(prefix)) return a.slice(prefix.length);
+  }
+  return undefined;
+}
+
 function sourceFlag(args: string[]): string | undefined {
-  const i = args.indexOf('--source');
-  return i !== -1 ? args[i + 1] : undefined;
+  return flagValue(args, '--source');
+}
+
+function extractPositionalArgs(rest: string[], valuedFlags: ReadonlySet<string>): string[] {
+  const positionals: string[] = [];
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    if (valuedFlags.has(a)) {
+      i++;
+      continue;
+    }
+    if (a.startsWith('--')) continue;
+    positionals.push(a);
+  }
+  return positionals;
 }
 
 /** Non-archived sources whose config says kind=google (mute's default scope). */
@@ -392,7 +415,8 @@ async function showLoop(
   thinClient: boolean,
   json: boolean,
 ): Promise<void> {
-  const token = rest.find((a) => /^\d+$/.test(a));
+  const positionals = extractPositionalArgs(rest, new Set(['--status', '--type', '--source']));
+  const token = positionals.length === 1 && /^\d+$/.test(positionals[0]!) ? positionals[0] : undefined;
   const loopId = token === undefined ? NaN : Number(token);
   if (!Number.isSafeInteger(loopId) || loopId < 1) {
     exitCliError(usageError('gbrain loops show needs a loop id of 1 or more.',
@@ -575,13 +599,24 @@ export async function runLoops(
   }
 
   if (sub === 'done' || sub === 'drop') {
-    const id = Number(rest.find((a) => /^\d+$/.test(a)));
-    if (!Number.isFinite(id) || id <= 0) {
+    const positionals = extractPositionalArgs(rest, new Set(['--note', '--source']));
+    const rawId = positionals.length === 1 && /^\d+$/.test(positionals[0]!) ? positionals[0] : undefined;
+    const id = rawId === undefined ? NaN : Number(rawId);
+    if (!Number.isSafeInteger(id) || id <= 0) {
       console.error(`Usage: gbrain loops ${sub} <id>`);
       process.exit(2);
     }
-    const noteIdx = rest.indexOf('--note');
-    const note = noteIdx !== -1 ? rest[noteIdx + 1] : undefined;
+    if (rest.includes('--dry-run')) {
+      exitCliError(
+        usageError(
+          `\`gbrain loops ${sub} <id>\` does not support --dry-run.`,
+          `Remove --dry-run to mark loop ${id} ${sub === 'done' ? 'done' : 'dropped'}, or inspect it first with \`gbrain loops show ${id}\`.`,
+        ),
+        'loops',
+        { json },
+      );
+    }
+    const note = flagValue(rest, '--note');
     const explicitSource = sourceFlag(rest);
     const result = (await call(
       'loops_close',
@@ -627,14 +662,15 @@ export async function runLoops(
     // an unqualified mute/unmute must land in the google source, never
     // 'default'. Both directions share this resolution so an unmute can never
     // aim at a different source than the mute it is reversing.
+    const dryRun = rest.includes('--dry-run');
     let sourceId = sourceFlag(rest);
     if (!sourceId) {
       if (thinClient) {
         refuseThinClientLoops(
           sub,
-          ['gbrain', 'loops', sub, kind, value],
+          ['gbrain', 'loops', sub, kind, value, ...(dryRun ? ['--dry-run'] : [])],
           `\`gbrain loops ${sub}\` without --source requires a local engine (thin-client of ${opts?.remoteMcpUrl ?? 'remote'}); pass --source <id> or run on the brain host.`,
-          `Pass --source <id> naming your google source (e.g. \`gbrain loops ${sub} ${kind} ${value} --source <id>\`, from \`gbrain sources list\`), or ask the brain host operator to run it on the brain host.`,
+          `Pass --source <id> naming your google source (e.g. \`gbrain loops ${sub} ${kind} ${value} --source <id>${dryRun ? ' --dry-run' : ''}\`, from \`gbrain sources list\`), or ask the brain host operator to run it on the brain host.`,
           'Auto-detecting the sole google source queries the local sources table directly; on a thin client pass --source <id> explicitly or run on the brain host.',
           json,
         );
@@ -650,7 +686,6 @@ export async function runLoops(
         process.exit(2);
       }
     }
-    const dryRun = rest.includes('--dry-run');
     if (sub === 'mute') {
       const result = (await call('loops_mute', {
         kind,
