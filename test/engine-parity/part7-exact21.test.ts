@@ -8,6 +8,8 @@ import { afterAll, expect } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { FACTS_FENCE_BEGIN } from '../../src/core/facts-fence.ts';
+import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
+import type { PageInput } from '../../src/core/types.ts';
 
 const { parityTest } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -24,8 +26,9 @@ async function strict<T>(backend: string, member: string, body: () => Promise<T>
   }
 }
 
-async function putFencedPage(e: { putPage: (slug: string, page: Record<string, unknown>) => Promise<unknown> }, slug: string): Promise<void> {
-  await e.putPage(slug, { type: 'note', title: slug, compiled_truth: `body\n${FACTS_FENCE_BEGIN}\n| fact |`, timeline: '' });
+async function putFencedPage(e: Pick<BrainEngine, 'putPage'>, slug: string): Promise<void> {
+  const page: PageInput = { type: 'note', title: slug, compiled_truth: `body\n${FACTS_FENCE_BEGIN}\n| fact |`, timeline: '' };
+  await e.putPage(slug, page);
 }
 
 // Every selected arm must positively reach every named member; no terminal refusal or skipped arm is accepted.
@@ -34,13 +37,13 @@ afterAll(() => { const expected = onlyMember ? [onlyMember] : MEMBERS; for (cons
 // The 7.2+7.3 fixtures: a world fact of one entity, and one write-request group per Git effect fixture
 // (persistence_effects carries a request FK; insertRemirrorEffects files the git + withdrawal-mirror pair).
 const ENTITY = 'people/exact21-group-b';
-const factOf = (text: string, extra: Record<string, unknown> = {}) =>
+const factOf = (text: string, extra: Partial<NewFact> = {}): NewFact =>
   ({ fact: text, entity_slug: ENTITY, source: 'exact21', kind: 'fact', visibility: 'world', attributed_to: 'user', ...extra });
-async function effectRequest(e: { readSourceMembership: Function; lockPersistenceCounters: Function; insertWriteRequestGroup: Function }, backend: string, requestId: string): Promise<string> {
+async function effectRequest(e: Pick<BrainEngine, 'readSourceMembership' | 'lockPersistenceCounters' | 'insertWriteRequestGroup'>, backend: string, requestId: string): Promise<string> {
   let incarnation: string;
   if (backend === 'rust') {
-    const { RustEngine } = await import('../../src/core/rust-engine.ts');
-    const { brain } = (e as unknown as RustEngine).openStore('insertWriteRequestGroup');
+    const rust = e as unknown as { openStore: (reason: string) => { brain: { readSourceState: (id: string) => Promise<{ incarnation: string }>; lockPersistenceCounters: (keys: string[]) => Promise<unknown> } } };
+    const { brain } = rust.openStore('insertWriteRequestGroup');
     incarnation = (await brain.readSourceState('default')).incarnation;
     await brain.lockPersistenceCounters([`exact21-${requestId}`]);
   } else {
@@ -49,7 +52,7 @@ async function effectRequest(e: { readSourceMembership: Function; lockPersistenc
   }
   const [row] = await e.insertWriteRequestGroup({
     principalKind: 'local_cli', principalId: 'exact21', operation: 'put', sourceId: 'default', sourceIncarnation: incarnation,
-    worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'exact21' }, admitterVersion: 'exact21',
+    worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'exact21' }, admitterVersion: 'exact21', admitterHostId: null,
     counterKeys: [`exact21-${requestId}`], items: [{ requestId, pageId: null, slug: 'notes/exact21-purge-effect', digest: 'exact21', intent: { kind: 'put' }, intentBytes: 10, terminalReservation: 1000, clientRequestId: null }],
   });
   return row.id; // the write-request row id the effect's request FK names (as remirror-effects-direct does)
@@ -135,20 +138,25 @@ parityTest('setPurgeEffectData replaces one Git effect data wholesale and leaves
   const controlRequest = await effectRequest(e, b, 'a2000000-0000-4000-8000-000000000003');
   await e.insertRemirrorEffects(targetRequest, 'default', { slug: 'notes/exact21-purge-effect', commit_line: 'gbrain-reason: leaked', commit_trailers: ['gbrain-reason: leaked'] });
   await e.insertRemirrorEffects(controlRequest, 'default', { slug: 'notes/exact21-purge-effect', commit_line: 'keep me' });
-  const [target] = (await e.listPageGitEffectsForStrip('default', 'notes/exact21-purge-effect')).filter(r => r.request_id === requestId);
+  const strip = await e.listPageGitEffectsForStrip('default', 'notes/exact21-purge-effect');
+  // The target is the Git effect whose data carries the trailer; the control's data names no reason.
+  const target = strip.find(r => Array.isArray(r.data.commit_trailers))!;
+  const control = strip.find(r => r.data.commit_line === 'keep me')!;
+  expect(target).toBeDefined();
+  expect(control).toBeDefined();
   const replacement = { slug: 'notes/exact21-purge-effect', commit_line: '[purged]' };
-  await e.setPurgeEffectData(target!.id, replacement);
+  await e.setPurgeEffectData(target.id, replacement);
   const after = await e.listPageGitEffectsForStrip('default', 'notes/exact21-purge-effect');
-  const redacted = after.find(r => r.id === target!.id);
+  const redacted = after.find(r => r.id === target.id);
   expect(redacted?.data).toEqual(replacement); // the whole data object was replaced
-  expect(after.find(r => r.request_id === controlRequest)?.data).toEqual({ slug: 'notes/exact21-purge-effect', commit_line: 'keep me' });
+  expect(after.find(r => r.id === control.id)?.data).toEqual({ slug: 'notes/exact21-purge-effect', commit_line: 'keep me' });
   return { replaced: true, controlUntouched: true };
 }));
 
 parityTest('lockApprovedFacts holds the batch and expireApprovedFacts expires exactly the named active facts', { methods: ['lockApprovedFacts', 'expireApprovedFacts'] }, async (e, b) => strict(b, 'expireApprovedFacts', async () => {
-  const targetA = await e.insertFact(factOf('exact21 approved target a', { source_markdown_slug: null }), { source_id: 'default' });
-  const targetB = await e.insertFact(factOf('exact21 approved target b', { source_markdown_slug: null }), { source_id: 'default' });
-  const control = await e.insertFact(factOf('exact21 approved control', { source_markdown_slug: null }), { source_id: 'default' });
+  const targetA = await e.insertFact(factOf('exact21 approved target a'), { source_id: 'default' });
+  const targetB = await e.insertFact(factOf('exact21 approved target b'), { source_id: 'default' });
+  const control = await e.insertFact(factOf('exact21 approved control'), { source_id: 'default' });
   await strict(b, 'lockApprovedFacts', () => e.lockApprovedFacts('default', [targetA.id, targetB.id]));
   const expired = await e.expireApprovedFacts('default', [targetA.id, targetB.id, 999_999]);
   expect(expired.sort((x, y) => x - y)).toEqual([targetA.id, targetB.id].sort((x, y) => x - y)); // the absent id matches nothing

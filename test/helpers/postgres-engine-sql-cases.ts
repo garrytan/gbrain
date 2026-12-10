@@ -680,6 +680,9 @@ export const DOMAIN_OF: Record<string, string> = {
   'rewriteTimelineRow': OOS.own33CallerRawSql,
   'settleFactsReconcile': OOS.exact21CallerRawSql, 'lockReconcileRevision': OOS.exact21CallerRawSql,
   'selectFactsReconcileDrain': OOS.exact21CallerRawSql,
+  'linkSupersededFact': OOS.exact21CallerRawSql, 'expireFactsByWithdrawal': OOS.exact21CallerRawSql,
+  'setPurgeEffectData': OOS.exact21CallerRawSql, 'lockApprovedFacts': OOS.exact21CallerRawSql,
+  'expireApprovedFacts': OOS.exact21CallerRawSql, 'replaceVersionChangeReasons': OOS.exact21CallerRawSql,
   'part7FactsSql': OOS.helper, 'factsPurgeRaw': OOS.helper,
 
   "writeManualLinkTransitions": "out-of-scope:links (member=writeManualLinkTransitions; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",

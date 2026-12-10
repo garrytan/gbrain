@@ -94,7 +94,7 @@ export async function redactGitEffectReasons(tx: BrainEngine, sourceId: string, 
       const kept = listed.filter(trailer => !carries(trailer));
       if (kept.length) data.commit_trailers = kept; else delete data.commit_trailers;
     }
-    await tx.executeRaw('UPDATE persistence_effects SET data = $2::text::jsonb WHERE id = $1::bigint', [row.id, JSON.stringify(data)]);
+    await tx.setPurgeEffectData(row.id, data);
     redacted++;
   }
   return redacted;
@@ -134,7 +134,7 @@ export async function stripPageGitNotes(tx: BrainEngine, sourceId: string, slug:
       if (reasonTrailer(legacy) || (Array.isArray(listed) && listed.some(reasonTrailer))) throw gitCommitRunning(row.request_id);
       continue;
     }
-    await tx.executeRaw('UPDATE persistence_effects SET data = $2::text::jsonb WHERE id = $1::bigint', [row.id, JSON.stringify(data)]);
+    await tx.setPurgeEffectData(row.id, data);
     stripped++;
   }
   return stripped;

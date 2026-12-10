@@ -216,6 +216,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listFenceHoldRows',
   'readFactPreimages', 'listFactIdsBySourcePrefix',
   'readRemirrorEffects',
+  'listPageGitEffectsForStrip',
   'readTopologyChangeDigest',
   'readBeliefTombstones',
   'readLatestVersionId', 'listPurgeVersionBodies',
@@ -477,6 +478,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'setFactSupersededBy', 'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence',
   'clearFenceHoldRows', 'moveKeptFactRows', 'setRowTrustTier',
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
+  'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */
