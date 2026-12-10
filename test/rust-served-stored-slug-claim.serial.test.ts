@@ -1,0 +1,144 @@
+/**
+ * The stored-slug claim a served client sends with a write (multi-user Rust, ruling EMBER-mu-r9-item1-A). A page a
+ * brain swapped from PGLite or Postgres can keep a slug that is not in normal form (a capital). The SQL engines keep that
+ * spelling only for a write running under the `withStoredSlug` scope (an existing-page write the journal replays), and
+ * store every other slug in its normal form. On a served brain the scope is an in-process store on the client, so the
+ * client sends it on the frame as `stored_slug`, and the brain server treats it as a claim.
+ *
+ * 1. Protects (both served routes, inside a transaction the client holds):
+ *    - a claim that names the put's target slug and a live page stored under that exact spelling, which the caller may
+ *      read, in the source the put writes, keeps the spelling: the put changes that row in place;
+ *    - a claim that is not byte-equal to the target, that names a page the caller's access record hides, a page of
+ *      another source, a deleted page, or no page, is ignored: the put stores the normal form, as with no claim;
+ *    - a frame with no claim takes the old path: the put stores the normal form, even when the transaction holds a lock on
+ *      the exact capital key (a lock is not a claim, so a client cannot create a capital row by locking its key first).
+ * 2. Fails on: a server that drops the claim (the scoped write lands on a lowercase twin), one that trusts it unchecked
+ *    (a hostile client creates or moves capital rows it may not address), or one that reads a held lock as a claim.
+ * 3. Seam: none below the engine (a real owner, a real v3 listener, a real served client, frames through the served
+ *    client's own request path).
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
+import { servedConnectionOf } from '../src/core/rust-engine/served/store-returning.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { withStoredSlug } from '../src/core/utils.ts';
+import { createRustSource, loadRustArmAddon, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
+
+const HAVE_ADDON = existsSync(rustArmAddonPath());
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
+const describeAddon = HAVE_ADDON ? describe : describe.skip;
+
+const saved = process.env.GBRAIN_RUST_MULTIUSER;
+const TOKEN = 'stored-slug-claim-owner-token';
+/** A world-only caller: no identity, so a private page never reads. */
+const WORLD = { identity: [], audience: null, audienceIdentities: [] };
+let dir = '';
+let owner: RustEngine;
+let listener: ServedListener;
+let client: RustEngine;
+
+type Conn = {
+  request(kind: 'call', member: string, args: unknown[], opts?: { txn?: string }): Promise<unknown>;
+  txn(op: 'begin' | 'rollback', opts: { txn?: string }): Promise<unknown>;
+};
+
+const row = (id: string, slug: string, extra: Record<string, unknown> = {}) => {
+  const now = new Date().toISOString();
+  return { id, source_id: 'default', slug, type: 'note', title: slug, compiled_truth: 'Old.', timeline: '', frontmatter: '{}',
+    knowledge_revision: randomUUID(), created_at: now, updated_at: now, ...extra };
+};
+
+/**
+ * One put inside a transaction the client holds, rolled back after, so every case starts from the seeded rows. `claim`
+ * is the stored-slug scope the client's request path sends on the frame; `lock` takes that exact key first.
+ */
+async function putInTxn(slug: string, opts: { claim?: string; sourceId?: string; access?: unknown; lock?: boolean } = {}): Promise<string> {
+  const conn = servedConnectionOf(client) as unknown as Conn;
+  const ref = await conn.txn('begin', {}) as string;
+  try {
+    const sourceId = opts.sourceId ?? 'default';
+    if (opts.lock) await conn.request('call', 'lockPageKeys', [[{ sourceId, slug }]], { txn: ref });
+    const send = () => conn.request('call', 'putPage', [slug, { type: 'note', title: 'New', compiled_truth: 'New.', timeline: '' }, { sourceId }], { txn: ref });
+    const scoped = opts.claim === undefined ? send : () => withStoredSlug(opts.claim!, send);
+    const page = await (opts.access ? withCallerAccess(opts.access as never, scoped) : scoped()) as { slug: string };
+    return page.slug;
+  } finally { await conn.txn('rollback', { txn: ref }).catch(() => undefined); }
+}
+
+for (const route of ['env', 'config'] as const) describeAddon(`a served write's stored-slug claim (${route} route)`, () => {
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), `gbrain-stored-slug-claim-${route}-`));
+    if (route === 'env') process.env.GBRAIN_RUST_MULTIUSER = '1';
+    else {
+      delete process.env.GBRAIN_RUST_MULTIUSER;
+      const seed = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir });
+      await seed.connect({ engine: 'rust', database_path: dir } as never);
+      await seed.setConfig(RUST_MULTIUSER_CONFIG_KEY, 'true');
+      await seed.disconnect();
+    }
+    owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: {
+      verify: {
+        verify: async (_engine, t) => { if (t !== TOKEN) throw new Error('Invalid token'); return { principal: { kind: 'legacy_token', id: 'owner' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false, member: null, mayActFor: null }; },
+        ownerIds: async () => new Set(['owner']),
+      },
+    } });
+    await owner.connect({ engine: 'rust', database_path: dir } as never);
+    expect(owner.multiuser).toBe(true);
+    // Capital rows go in the way a shadow seed stores a primary's spelling (a Rust put never stores one), before any
+    // write, since a seed needs a store that has committed nothing.
+    const store = await (owner as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
+    await store.brain.importRelation('seed-stored-slug-claim', 'pages', [
+      row('91001', 'Notes/Cap'),
+      row('91002', 'Notes/Gone', { deleted_at: new Date().toISOString() }),
+      row('91003', 'Notes/Secret', { frontmatter: '{"visibility":"private"}' }),
+    ], null);
+    await createRustSource(owner, 'team', {});
+    listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
+    client = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, served: { url: `gbrain+tcp://127.0.0.1:${listener.port}`, token: TOKEN } });
+    await client.connect({ engine: 'rust', database_path: dir } as never);
+  }, 120_000);
+
+  afterAll(async () => {
+    await client?.disconnect().catch(() => undefined);
+    await listener?.close().catch(() => undefined);
+    await owner?.disconnect().catch(() => undefined);
+    if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a claim naming the target and a live page the caller may read keeps the stored spelling', async () => {
+    expect({
+      entitled: await putInTxn('Notes/Cap', { claim: 'Notes/Cap' }),
+      world: await putInTxn('Notes/Cap', { claim: 'Notes/Cap', access: WORLD }),
+    }).toEqual({ entitled: 'Notes/Cap', world: 'Notes/Cap' });
+  });
+
+  test('a hostile claim is ignored: the put stores the normal form, as with no claim', async () => {
+    expect({
+      'not byte-equal to the target': await putInTxn('NOTES/CAP', { claim: 'Notes/Cap' }),
+      'a page the caller may not read': await putInTxn('Notes/Secret', { claim: 'Notes/Secret', access: WORLD }),
+      'a page of another source': await putInTxn('Notes/Cap', { claim: 'Notes/Cap', sourceId: 'team' }),
+      'a deleted page': await putInTxn('Notes/Gone', { claim: 'Notes/Gone' }),
+      'no page': await putInTxn('Notes/None', { claim: 'Notes/None' }),
+    }).toEqual({
+      'not byte-equal to the target': 'notes/cap',
+      'a page the caller may not read': 'notes/secret',
+      'a page of another source': 'notes/cap',
+      'a deleted page': 'notes/gone',
+      'no page': 'notes/none',
+    });
+  });
+
+  test('a frame with no claim takes the old path, even when the transaction holds the exact capital key', async () => {
+    expect({
+      plain: await putInTxn('Notes/Cap'),
+      'locked existing key': await putInTxn('Notes/Cap', { lock: true }),
+      'locked new key': await putInTxn('Notes/None', { lock: true }),
+    }).toEqual({ plain: 'notes/cap', 'locked existing key': 'notes/cap', 'locked new key': 'notes/none' });
+  });
+});

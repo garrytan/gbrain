@@ -299,11 +299,7 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
  * holds is normalized. Normalizing first would attach the write to a different page that prints the same name, such as a
  * public composed page beside a private decomposed one.
  */
-async function existingPageWrite(ctx: Parameters<Operation['handler']>[0], params: Params, normalized: Params, scalars: string[], handler: Operation['handler']): ReturnType<Operation['handler']> {
-  // An existing-page write keeps the slug it names when the page the caller addressed is stored
-  // under a spelling that is not in normal form: the SQL engines' validateSlug honours the
-  // withStoredSlug scope the consumer sets around the replayed write, and the served wire
-  // drops that scope, so the handler itself must carry it (EMBER-mu-r9-item1-A).
+async function writeByStoredSpelling(ctx: Parameters<Operation['handler']>[0], params: Params, normalized: Params, scalars: string[], handler: Operation['handler']) {
   let chosen = normalized;
   let kept: string | null = null;
   for (const path of scalars) {
@@ -316,10 +312,6 @@ async function existingPageWrite(ctx: Parameters<Operation['handler']>[0], param
     kept ??= stored;
   }
   return kept === null ? handler(ctx, chosen) : withStoredSlug(kept, () => handler(ctx, chosen));
-}
-
-async function writeByStoredSpelling(ctx: Parameters<Operation['handler']>[0], params: Params, normalized: Params, scalars: string[], handler: Operation['handler']): ReturnType<Operation['handler']> {
-  return existingPageWrite(ctx, params, normalized, scalars, handler);
 }
 
 /**

@@ -243,11 +243,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
       // The claim above is the owner's own check: the stored slug must byte-match the callback's
       // target slug and name a live row the caller's access record permits, or the field is
       // ignored and the callback runs unscoped, as a frame without it always does.
-      const pageReader = open.engine as unknown as { readPageSnapshot?(slug: string, opts?: { includeDeleted?: boolean }): Promise<unknown> | null };
-      const claimed = storedSlug !== undefined
-        && Array.isArray(decoded) && decoded.some((a: unknown) => a === storedSlug)
-        && access !== null
-        && (await withCallerAccess(access, () => pageReader.readPageSnapshot?.(storedSlug, { includeDeleted: true }))) !== null;
+      const claimed = storedSlug !== undefined && await storedSlugClaimHolds(open.engine, storedSlug, decoded as unknown[], access);
       const scopedCall = () => withStoredSlug(storedSlug!, () => withMemberClaim(frameOpts.claim ?? null, () => (access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke))));
       const unscopedCall = () => withMemberClaim(frameOpts.claim ?? null, () => (access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke)));
       const call = claimed ? scopedCall : unscopedCall;
@@ -414,4 +410,24 @@ async function committedPosition(engine: unknown): Promise<unknown> {
   if (typeof read !== 'function') return null;
   // A brain with no commit log refuses the read; the commit reply then carries null, as it always did.
   try { return (await read.call(engine)) ?? null; } catch { return null; }
+}
+
+/**
+ * The owner's check of a frame's stored-slug claim (EMBER-mu-r9-item1-A). The claim holds only when it names the
+ * call's target slug byte for byte, and a live page stored under exactly that spelling, in the source the call writes,
+ * is one the caller's access record lets it read (no record: an entitled caller, who reads every page). Anything else
+ * (another slug, a row outside the caller's scope or source, a deleted row, no row) is ignored, and the call runs
+ * unscoped, as a frame without the field always does.
+ */
+async function storedSlugClaimHolds(engine: unknown, storedSlug: string, args: unknown[], access: CallerAccess | null): Promise<boolean> {
+  if (!Array.isArray(args) || args[0] !== storedSlug) return false;
+  const reader = engine as { readPageSnapshot?(slug: string, opts: object): Promise<{ page?: { slug?: unknown; deleted_at?: unknown } } | null> };
+  if (typeof reader.readPageSnapshot !== 'function') return false;
+  const opts = args.find((a, i) => i > 0 && a !== null && typeof a === 'object' && typeof (a as { sourceId?: unknown }).sourceId === 'string') as { sourceId: string } | undefined;
+  // A caller with an access record reads under its page policy (a page it may not read is missing); one without is entitled.
+  const read = () => reader.readPageSnapshot!(storedSlug, { sourceId: opts?.sourceId ?? 'default', ...(access ? { excludePrivate: true } : {}) });
+  try {
+    const snapshot = await (access ? withCallerAccess(access, read) : withoutCallerAccess(read));
+    return snapshot?.page?.slug === storedSlug && (snapshot.page.deleted_at === null || snapshot.page.deleted_at === undefined);
+  } catch { return false; }
 }

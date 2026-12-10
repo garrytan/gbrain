@@ -26,9 +26,6 @@ import { importManagedFiles } from '../../persistence/import-mutations.ts';
 import { withVerifiedLocalRegistration, type LocalRegistration, type VerifiedLocalWriter } from '../../persistence/identity.ts';
 import { ownerHandoff, ownerIpcRefusal } from './routes.ts';
 import { slugUnderBoundPrefixes } from '../../ops/context.ts';
-import { normalizeSlug } from '../../utils.ts';
-import { EXISTING_PAGE_OPERATIONS } from '../../persistence/legacy-slug-put.ts';
-import { withStoredSlug } from '../../utils.ts';
 import { hasScope } from '../../scope.ts';
 import { forwardedSettings, settingsMismatch } from './forward-settings.ts';
 import { isRemoteCaller } from '../../remote-caller.ts';
@@ -159,20 +156,12 @@ async function runOperation(engine: BrainEngine, config: GBrainConfig | undefine
     logger: { info: (m: string) => { logs.push(['info', m]); }, warn: (m: string) => { logs.push(['warn', m]); }, error: (m: string) => { logs.push(['error', m]); } },
     emitNotice: (notice: Notice) => { notices.push(notice); },
   } as unknown as OperationContext;
-  // A whole operation the owner replays for a client runs under the caller's stored-slug scope when
-  // it names an existing page by a slug that is not in normal form (EMBER-mu-r9-item1-A): the
-  // multi-user wire drops the scope, so the publication would otherwise write the normal form
-  // beside the page the caller addressed.
-  const runHandler = () => operationsByName[name]!.handler(ctx, args);
-  const scoped = typeof args.slug === 'string' && args.slug !== normalizeSlug(args.slug)
-    ? () => withStoredSlug(args.slug as string, runHandler)
-    : runHandler;
-  const result = writer === null ? await (resolved ? withCallerAccess(resolved.access, scoped)
-    : scoped()) : await withVerifiedLocalRegistration(engine, writer, async verified => {
+  const result = writer === null ? await (resolved ? withCallerAccess(resolved.access, () => operationsByName[name]!.handler(ctx, args))
+    : operationsByName[name]!.handler(ctx, args)) : await withVerifiedLocalRegistration(engine, writer, async verified => {
     // The grant first: a writer it refuses learns nothing of the owner's settings, and nothing of the handler runs.
     requireGrant(verified, name, args, carried);
     await requireSameSettings(engine, name, args, carried, (context as { settings?: unknown } | null)?.settings);
-    return scoped();
+    return operationsByName[name]!.handler(ctx, args);
   });
   return { result, notices, logs };
 }

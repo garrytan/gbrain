@@ -382,7 +382,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         replyDirect(id, member, servedAuthRefused('grant_moved', member)); return;
       }
       void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn),
-        { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim, memberKey: principal!.kind === 'member_token' });
+        { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim, memberKey: principal!.kind === 'member_token',
+          ...(typeof frame.stored_slug === 'string' ? { storedSlug: frame.stored_slug } : {}) });
       return;
     }
     // Request ids (decision 6).
