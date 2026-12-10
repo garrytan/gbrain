@@ -15,10 +15,11 @@
  *    cannot reproduce the SQL (a page with withdrawals or purges under a caller policy) it refuses the typed refusal
  *    `withdrawal_overlay`, exactly as `getPage` does.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { hasPendingMigrations } from '../../src/core/migrate.ts';
+import { chunk } from './chunk-fixtures.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
@@ -28,6 +29,8 @@ import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 
 const { parityTest } = parityArms(testBackends());
+import { rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 
 /** A page whose compiled truth holds the claim in a facts fence, the only body the withdrawal overlay rewrites. */
 const page = (title: string) =>
@@ -69,6 +72,33 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     expect(snapshot === null || CLAIM.test(snapshot.page.compiled_truth)).toBe(false);
     expect(snapshot === null || (snapshot.globalPurges?.count ?? 0) === 0 || snapshot.globalPurges!.world_only === true).toBe(true);
     return { claimVisible: snapshot !== null && CLAIM.test(snapshot.page.compiled_truth), globalPurges: snapshot?.globalPurges?.count ?? null };
+  });
+
+  parityTest('a private-pages grant reads the private page of an unrestricted brain, the default single-user shape', { methods: ['putPage', 'sealChunks', 'getPage', 'listPages', 'searchKeywordPages', 'readPageSnapshot'] }, async engine => {
+    // Zero members: the brain is unrestricted, the shape a fresh personal brain has. The caller carries a
+    // private-pages grant on the whole default source, the way a verified remote credential does.
+    await engine.putPage('notes/secret', { type: 'note', title: 'Secret', compiled_truth: 'private canary text', timeline: '', frontmatter: { visibility: 'private' } });
+    await engine.putPage('notes/open', { type: 'note', title: 'Open', compiled_truth: 'public canary text', timeline: '', frontmatter: {} });
+    // An excludePrivate search asks for safe chunks: seal both pages so the search arms see them.
+    await engine.sealChunks('notes/secret', [chunk(0, 'private canary text')]);
+    await engine.sealChunks('notes/open', [chunk(0, 'public canary text')]);
+    const caller = await withEngineScope(engine, () => remoteCallerAccess(engine, undefined, ['default'], 'http', null, undefined, true));
+    expect(caller.restricted).toBe(false);
+    expect(caller.privateReadableSources).toEqual(['default']);
+    // A granted read never refuses: a typed refusal here is the bug (a native brain read as a shadow copy), so it
+    // is caught and named, never counted as one of the refusals a parity case may end on.
+    const mustServe = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
+      try { return await run(); } catch (e) { throw new Error(`${what} refused on a granted unrestricted read: ${(e as Error).message}`); }
+    };
+    const read = await mustServe('getPage', () => withEngineScope(engine, () => withCallerAccess(caller, () => engine.getPage('notes/secret', { excludePrivate: true }))));
+    const snapshot = await mustServe('readPageSnapshot', () => withEngineScope(engine, () => withCallerAccess(caller, () => engine.readPageSnapshot('notes/secret', { excludePrivate: true }))));
+    const list = await mustServe('listPages', () => withEngineScope(engine, () => withCallerAccess(caller, () => engine.listPages({ excludePrivate: true }))));
+    const search = await mustServe('searchKeywordPages', () => withEngineScope(engine, () => withCallerAccess(caller, () => engine.searchKeywordPages('canary', { excludePrivate: true }, { limit: 10 }))));
+    expect(read?.slug).toBe('notes/secret');
+    expect(snapshot?.page.slug).toBe('notes/secret');
+    expect((list ?? []).map(p => p.slug)).toEqual(['notes/open', 'notes/secret']);
+    expect([...search.map(r => r.slug)].sort()).toEqual(['notes/open', 'notes/secret']);
+    return { read: read?.slug ?? null, snapshot: snapshot?.page.slug ?? null, list: (list ?? []).map(p => p.slug), search: [...search.map(r => r.slug)].sort() };
   });
 
   parityTest('a captured caller record judges by its own coverage, not by pending prefixes applied after it', { methods: ['insertAccessMember', 'putPage', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'getPage'] }, async (engine, backend) => {
@@ -126,5 +156,15 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     expect(read).toBeNull();
     expect(legacy).toBeNull();
     return { ruled: read?.slug ?? null, covered: legacy?.slug ?? null };
+  });
+
+  // The parity cases this file runs must compare on the Rust arm exactly as they do today: a case that starts
+  // refusing instead of comparing (or the reverse) changes these counts, and the change is the regression, not a
+  // pass. `rustArmTally` counts what this file's own parity cases did.
+  test('the Rust arm compares and refuses the same number of cases as it does today', () => {
+    if (!rustArmRequested()) return;
+    const tally = rustArmTally('test/engine-parity/snapshot-record-privacy.test.ts');
+    expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
+      .toEqual({ compared: 4, refused: 2, diverged: 0 });
   });
 });

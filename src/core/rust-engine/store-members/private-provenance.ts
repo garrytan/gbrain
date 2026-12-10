@@ -193,13 +193,17 @@ export async function storeIsNative(brain: StoreBrain): Promise<boolean> {
 
 /**
  * The caller tiers a page read under `excludePrivate` serves: the family's own tiers, plus the store's native
- * rulebook when the read needs it. The seed check runs only for a restricted brain's caller (an unrestricted one
- * needs no seed id: its record serves whatever the store is), and a read without `excludePrivate` never reaches
- * the caller tiers, so it stays as cheap as before.
+ * rulebook when the read needs it. Two callers need the seed id: one on a restricted brain (only a native store
+ * holds the folder rules its record names), and one with a private-readable grant on a page-rows read (the grant
+ * refusal guards a seed copy, so a native store must be known to skip it; an unrestricted personal brain is the
+ * common shape). A caller with neither, and any read without `excludePrivate`, never reaches the seed check.
  */
 export async function callerTiers(brain: StoreBrain, excludePrivate: unknown, tiers: PagePolicyOpts): Promise<PagePolicyOpts> {
   if (!excludePrivate) return tiers;
-  return currentCallerAccess().restricted !== false ? { ...tiers, nativeStore: await storeIsNative(brain) } : tiers;
+  const access = currentCallerAccess();
+  return access.restricted !== false || (tiers.pageRows && access.privateReadableSources.length > 0)
+    ? { ...tiers, nativeStore: await storeIsNative(brain) }
+    : tiers;
 }
 
 /**

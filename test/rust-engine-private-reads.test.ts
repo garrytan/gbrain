@@ -715,7 +715,8 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
       const brain = recording();
       expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args))))
         .toBe('engine_capability_missing:private_grant');
-      expect(brain.calls).toEqual([]);
+      // The one read before the refusal: whether a seed wrote to this store (a native one serves the grant).
+      expect(brain.calls).toEqual(['storedSeedId']);
     });
   }
   for (const [member, args] of CALLS.slice(2)) {
