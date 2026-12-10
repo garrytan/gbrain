@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-probe-f8.test.ts:
+PROBE8 readFactsEmbeddingDim: {"error":"OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."}
+PROBE8 embedStaleFacts: {"error":"This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.","code":"engine_capability_missing","stack":"OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran. |     at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:17) |     at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:903:29) |     at embedStaleFacts (/code/garrytan/gbrain/src/core/embed-facts.ts:78:33) |     at <anonymous> (/code/garrytan/gbrain/test/zz-probe-f8.test.ts:13:21)"}
+(pass) probe [53.57ms]
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [435.00ms]

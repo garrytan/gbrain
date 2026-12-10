@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-facts-rust-adapter.test.ts:
+171 |     const brain = new Proxy({}, { get: (_target, member) => (...nativeArgs: unknown[]) => {
+172 |       calls.push([member, nativeArgs]);
+173 |       return Promise.resolve(0);
+174 |     } }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+175 |     const result = await withRequestSignal(aborted(), async () => adapter(brain, ...args)).then(() => null, error => error);
+176 |     expect((result as Error | null)?.name).toBe('AbortError');
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "AbortError"
+Received: undefined
+
+      at <anonymous> (/code/garrytan/gbrain/test/part7-facts-rust-adapter.test.ts:176:44)
+(fail) insertFactWithdrawal pre-abort dispatches no native store call [0.81ms]
+
+ 0 pass
+ 48 filtered out
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [136.00ms]

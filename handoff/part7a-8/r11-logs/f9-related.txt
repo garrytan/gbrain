@@ -1,0 +1,300 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-facts-master-sql-pin.test.ts:
+(pass) expireFactInPlace retains its master statement and bind vector [0.47ms]
+(pass) expireAndDetachFact retains its master statement and bind vector [0.13ms]
+(pass) setFactSupersededBy retains its master statement and bind vector [0.09ms]
+(pass) updateFenceFactCells retains its master statement and bind vector [0.11ms]
+(pass) adoptFactIntoFence retains its master statement and bind vector [0.09ms]
+(pass) moveKeptFactRows retains its master statement and bind vector [0.10ms]
+(pass) clearFenceHoldRows retains its master statement and bind vector [0.10ms]
+(pass) conversation publication leaves preserve master lock, outcome, move, stamp, narrow, and max-row statements [0.26ms]
+(pass) conversation clear variants retain master statement order, whitespace, and repeated bind vectors [0.21ms]
+(pass) facts read and relink leaves retain their master statements and bind vectors [0.23ms]
+(pass) conversation relink branches retain the pinned master predicates and positional binds [0.13ms]
+(pass) trust tier static table variants retain master update text and return shaping [0.20ms]
+(pass) embedding census, batch, and both vector install variants pin master PR #11356 text, binds, and count [0.49ms]
+
+test/fact-embedding-opt-out.test.ts:
+  Setting up brain schema (v349)...
+(pass) fact writes on a brain that opted out of embedding send nothing to the provider (pglite) > unmanaged writeSingleFact with embedding_disabled on the brain [57.19ms]
+  Setting up brain schema (v349)...
+(pass) fact writes on a brain that opted out of embedding send nothing to the provider (pglite) > managed writeSingleFact and remember under a keyless consumer [2204.33ms]
+(pass) fact writes on a brain that opted out of embedding send nothing to the provider (pglite) > turn extraction (facts backstop, conversation extraction) with embedding_disabled on the brain [7.19ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) fact writes on a brain that opted out of embedding send nothing to the provider (postgres) > unmanaged writeSingleFact with embedding_disabled on the brain [35.30ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) fact writes on a brain that opted out of embedding send nothing to the provider (postgres) > managed writeSingleFact and remember under a keyless consumer [5192.29ms]
+(pass) fact writes on a brain that opted out of embedding send nothing to the provider (postgres) > turn extraction (facts backstop, conversation extraction) with embedding_disabled on the brain [11.53ms]
+
+test/part7-facts-caller-output-capture.test.ts:
+(pass) clearConversationFacts freezes the immutable-master result and reaches its typed branch [0.22ms]
+(pass) moveKeptRows freezes the immutable-master void result and reaches its typed branch [0.16ms]
+(pass) scanFactsHome freezes the immutable-master report and reaches scanUnfencedFactRows [5.98ms]
+(pass) clearFenceHold freezes the immutable-master void result and reaches clearFenceHoldRows [0.13ms]
+(pass) setRowTier freezes the immutable-master same-tier result and reaches setRowTrustTier [0.89ms]
+(pass) prepareConversationRelink.apply freezes immutable-master output and reaches linkConversationFact [0.58ms]
+(pass) prepareDeletedPageFactsExpiry.apply freezes immutable-master output and reaches expireFactsByIds [1.07ms]
+(pass) prepareConversationFactsPublication.apply freezes immutable-master blocked output and reaches maxConversationRowNum [5.29ms]
+(pass) publishConversationFacts freezes immutable-master outputs and positively reaches all four typed publication mutations [8816.15ms]
+(pass) prepareFenceFactsReconcile.apply freezes immutable-master outputs and reaches detach, update, and supersede mutations [4437.25ms]
+(pass) prepareFenceFactsReconcile.apply freezes immutable-master vector-protected expiry output and reaches expireFactInPlace [2224.66ms]
+(pass) embedStaleFacts freezes immutable-master output and positively reaches installFactEmbeddings [2115.22ms]
+(pass) runRecall freezes immutable-master JSON output and positively reaches factsOrAliasesMayMatch [2056.54ms]
+(pass) processSegmentedConversationPage freezes immutable-master non-extractable output and positively reaches lockPageById [2197.09ms]
+(pass) fenceUnfencedFacts freezes immutable-master output and positively reaches adoptFactIntoFence [2230.71ms]
+(pass) prepareRelinkMutation freezes immutable-master output and positively reaches placeRelinkedFact [2196.73ms]
+(pass) all 21 members map to a real exported caller, with shared callers enumerated explicitly [0.19ms]
+
+test/fact-embedding-truncation-6975.test.ts:
+  Setting up brain schema (v349)...
+(pass) fact embedding truncation (pglite) > a fact over the input cap embeds once, reports partially embedded, and stays fresh [391.54ms]
+(pass) fact embedding truncation (pglite) > facts without a current vector are stale, not partially embedded [72.82ms]
+(pass) fact embedding truncation (postgres) > a fact over the input cap embeds once, reports partially embedded, and stays fresh [277.19ms]
+(pass) fact embedding truncation (postgres) > facts without a current vector are stale, not partially embedded [73.12ms]
+
+test/part7-facts-rust-adapter.test.ts:
+(pass) clearConversationPageFacts pre-abort dispatches no native store call [0.30ms]
+(pass) deleteConversationOutcomeRows pre-abort dispatches no native store call [0.06ms]
+(pass) expireAndDetachFact pre-abort dispatches no native store call [0.10ms]
+(pass) expireFactInPlace pre-abort dispatches no native store call [0.03ms]
+(pass) expireFactsByIds pre-abort dispatches no native store call [0.04ms]
+(pass) factsOrAliasesMayMatch pre-abort dispatches no native store call [0.03ms]
+(pass) readStaleFactEmbeddingCensus pre-abort dispatches no native store call [0.03ms]
+(pass) listStaleFactEmbeddingBatch pre-abort dispatches no native store call [0.02ms]
+(pass) installFactEmbeddings pre-abort dispatches no native store call [0.04ms]
+(pass) linkConversationFact pre-abort dispatches no native store call [0.04ms]
+(pass) lockPageById pre-abort dispatches no native store call [0.03ms]
+(pass) maxConversationRowNum pre-abort dispatches no native store call [0.03ms]
+(pass) moveConversationSourceWindows pre-abort dispatches no native store call [0.03ms]
+(pass) narrowConversationExpiredCopies pre-abort dispatches no native store call [0.05ms]
+(pass) placeRelinkedFact pre-abort dispatches no native store call [0.03ms]
+(pass) scanUnfencedFactRows pre-abort dispatches no native store call [0.03ms]
+(pass) setFactSupersededBy pre-abort dispatches no native store call [0.04ms]
+(pass) stampConversationSourceWindows pre-abort dispatches no native store call [0.04ms]
+(pass) updateFenceFactCells pre-abort dispatches no native store call [0.04ms]
+(pass) adoptFactIntoFence pre-abort dispatches no native store call [0.04ms]
+(pass) clearFenceHoldRows pre-abort dispatches no native store call [0.04ms]
+(pass) moveKeptFactRows pre-abort dispatches no native store call [0.03ms]
+(pass) setRowTrustTier pre-abort dispatches no native store call [0.03ms]
+(pass) settleFactsReconcile pre-abort dispatches no native store call [0.03ms]
+(pass) lockReconcileRevision pre-abort dispatches no native store call [0.05ms]
+(pass) selectFactsReconcileDrain pre-abort dispatches no native store call [0.02ms]
+(pass) expireFactsOfGonePages pre-abort dispatches no native store call [0.03ms]
+(pass) heldEntityPageDeleted pre-abort dispatches no native store call [0.03ms]
+(pass) heldTargetPageLive pre-abort dispatches no native store call [0.02ms]
+(pass) heldMoveDue pre-abort dispatches no native store call [0.03ms]
+(pass) lockAgentWritebackSetting pre-abort dispatches no native store call [0.02ms]
+(pass) linkSupersededFact pre-abort dispatches no native store call [0.03ms]
+(pass) expireFactsByWithdrawal pre-abort dispatches no native store call [0.03ms]
+(pass) setPurgeEffectData pre-abort dispatches no native store call [0.03ms]
+(pass) lockApprovedFacts pre-abort dispatches no native store call [0.04ms]
+(pass) expireApprovedFacts pre-abort dispatches no native store call [0.08ms]
+(pass) replaceVersionChangeReasons pre-abort dispatches no native store call [0.04ms]
+(pass) facts adapters preserve object and positional N-API payload shapes [0.30ms]
+(pass) fact id members refuse a string id that is not plain decimal digits, before any native call [0.56ms]
+(pass) updateFenceFactCells sends only the permitted cells; extra properties cannot redirect the explicit fact or source [0.14ms]
+(pass) supersedeDuplicateFacts pre-abort dispatches no native store call [0.25ms]
+(pass) linkStruckDuplicateFacts pre-abort dispatches no native store call [0.08ms]
+(pass) restoreExtractorFact pre-abort dispatches no native store call [0.07ms]
+(pass) moveFactClaimDates pre-abort dispatches no native store call [0.10ms]
+(pass) detachFenceRowFacts pre-abort dispatches no native store call [0.09ms]
+(pass) pruneHoldingPageVersions pre-abort dispatches no native store call [0.16ms]
+(pass) setTakeSupersededBy pre-abort dispatches no native store call [0.10ms]
+(pass) insertFactWithdrawal pre-abort dispatches no native store call [0.05ms]
+(pass) setTakeSupersededBy refuses a row number or pointer outside signed 32 bits [0.19ms]
+
+test/fact-embedding-oversized-7211.test.ts:
+  Setting up brain schema (v349)...
+(pass) oversized facts never wedge the fact backfill (pglite) > the fixtures cross the cap by tokens, not only by characters [2.70ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > normal facts embed, oversized facts are refused with their ids, and a second run does not wedge [55.14ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > refused facts do not use up --max-facts [21.20ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > an edit that makes the fact fit embeds it; an edit to an embedded fact makes it stale again [28.86ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > the preview counts refused facts apart from the work it would do [5.70ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > doctor and embed --held name the refused facts and the fix [13.03ms]
+(pass) oversized facts never wedge the fact backfill (postgres) > the fixtures cross the cap by tokens, not only by characters [1.21ms]
+(pass) oversized facts never wedge the fact backfill (postgres) > normal facts embed, oversized facts are refused with their ids, and a second run does not wedge [41.75ms]
+(pass) oversized facts never wedge the fact backfill (postgres) > refused facts do not use up --max-facts [21.62ms]
+(pass) oversized facts never wedge the fact backfill (postgres) > an edit that makes the fact fit embeds it; an edit to an embedded fact makes it stale again [30.30ms]
+(pass) oversized facts never wedge the fact backfill (postgres) > the preview counts refused facts apart from the work it would do [7.80ms]
+(pass) oversized facts never wedge the fact backfill (postgres) > doctor and embed --held name the refused facts and the fix [10.28ms]
+
+test/fact-withdrawal-antijoin-plan-11350.test.ts:
+  Setting up brain schema (v349)...
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > forced probe: pre-#11350 SQL traps Postgres into visibility-only Merge Anti Join with Join Filter fingerprints [589.70ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > fixed census, doctor, batch, and retainedFactEmbedding never plan a visibility-only Merge Anti Join or per-pair fingerprint filter [1268.01ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > single-row embed UPDATE keeps leading (source_id, visibility) and fact_hash in fact_withdrawals_pkey Index Cond [4.65ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > open-facts skips fingerprinting expired rows while still fencing active rows behind OFFSET 0 [622.03ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > bounded embed batch LIMIT 5 fingerprints at most 5 candidates and pins source_id on fact_withdrawals [588.73ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > entity-views OR (ENDED_FACT_SQL) keeps (source_id, visibility, fact_hash) in fact_withdrawals_pkey Index Cond [3.64ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > value card factsRow skips fingerprinting completely when fact_withdrawals is empty [588.10ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > EXPLAIN ANALYZE proves LATERAL fingerprint barrier evaluates at most once per eligible fact under stale 1-row stats [716.87ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > embedStaleFacts, doctor fact_take_vectors, and countStaleFactEmbeddings preserve exact withdrawal semantics [1060.35ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > notWithdrawnFactSql matches exact withdrawal semantics across visibility, subject, and member pages [631.82ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (postgres) > forced probe: pre-#11350 SQL traps Postgres into visibility-only Merge Anti Join with Join Filter fingerprints [400.52ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (postgres) > fixed census, doctor, batch, and retainedFactEmbedding never plan a visibility-only Merge Anti Join or per-pair fingerprint filter [856.21ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (postgres) > single-row embed UPDATE keeps leading (source_id, visibility) and fact_hash in fact_withdrawals_pkey Index Cond [4.08ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (postgres) > open-facts skips fingerprinting expired rows while still fencing active rows behind OFFSET 0 [416.79ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (postgres) > bounded embed batch LIMIT 5 fingerprints at most 5 candidates and pins source_id on fact_withdrawals [389.88ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (postgres) > entity-views OR (ENDED_FACT_SQL) keeps (source_id, visibility, fact_hash) in fact_withdrawals_pkey Index Cond [3.76ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (postgres) > value card factsRow skips fingerprinting completely when fact_withdrawals is empty [411.05ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (postgres) > EXPLAIN ANALYZE proves LATERAL fingerprint barrier evaluates at most once per eligible fact under stale 1-row stats [446.63ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (postgres) > embedStaleFacts, doctor fact_take_vectors, and countStaleFactEmbeddings preserve exact withdrawal semantics [758.76ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (postgres) > notWithdrawnFactSql matches exact withdrawal semantics across visibility, subject, and member pages [418.77ms]
+
+test/managed-facts-embedding.test.ts:
+  Setting up brain schema (v349)...
+(pass) managed fact embedding equal_dimensions [524.83ms]
+(pass) managed fact embedding file_disabled [215.12ms]
+(pass) managed fact embedding database_disabled [162.86ms]
+(pass) managed fact embedding keyless [146.85ms]
+(pass) managed fact embedding missing_model [151.38ms]
+(pass) managed fact embedding invalid_model [30.38ms]
+(pass) managed fact embedding invalid_dimensions [29.31ms]
+(pass) managed fact embedding invalid_policy [33.57ms]
+(pass) managed fact embedding changed_before_embedding [26.82ms]
+(pass) managed fact embedding disabled_before_embedding [26.94ms]
+(pass) managed fact embedding changed_after_embedding [27.83ms]
+(pass) managed fact embedding provider_error [147.35ms]
+(pass) managed fact embedding cancelled [29.55ms]
+(pass) managed fact embedding changed_before_publication [323.23ms]
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=78268a43-b330-8e92-aaba-ad3a5afa1510 operation=extract_facts source=model-05916d46-1237-43d0-ae20-31777eb3754a slug=people/example principal=local_cli elapsed_ms=270; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) managed fact embedding changed_before_replay [422.77ms]
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=1d4a5b49-74f8-8086-af9b-b8253eb9bb50 operation=extract_facts source=model-dbad43b6-a000-4290-a37e-32cce75bcc59 slug=people/example principal=local_cli elapsed_ms=267; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) managed fact embedding disabled_before_replay [415.53ms]
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=08d3f5bf-2283-81c0-a663-d551c7b3c50b operation=extract_facts source=model-d1bf8d86-6fbd-4a56-aaa6-d5d35615e4c0 slug=people/example principal=local_cli elapsed_ms=267; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) managed fact embedding file_disabled_before_replay [428.52ms]
+(pass) managed fact embedding unchanged_replay [383.89ms]
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=586c154d-f2a4-814a-a8ce-2446cef915f6 operation=extract_facts source=model-07584b11-46e1-4838-aa78-e96571a10819 slug=people/example principal=local_cli elapsed_ms=308; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) managed fact embedding unsigned_replay [555.53ms]
+
+test/engine-parity/part7-seeded-embedding-withdrawal.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a withdrawal recorded after the fact keeps it out of the stale-embedding census and flags it in the batch beside an eligible control [226.79ms]
+(pass) a seeded en_US withdrawal keeps an already-active fact out of the stale-embedding census and flags it in the batch beside an eligible control [141.01ms]
+(pass) embedStaleFacts embeds the eligible stale facts in one install call and skips a withdrawn one [163.86ms]
+[pglite arm] test/engine-parity/part7-seeded-embedding-withdrawal.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-seeded-embedding-withdrawal.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-seeded-embedding-withdrawal.test.ts: 2 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) expireFactInPlace expires target and preserves control [209.33ms]
+(pass) expireAndDetachFact clears an existing row number and preserves control row [121.69ms]
+(pass) expireFactsByIds returns and expires only named active target [111.32ms]
+(pass) setFactSupersededBy links target to successor and leaves control [120.57ms]
+(pass) factsOrAliasesMayMatch recognizes an entity token but not unrelated token [98.51ms]
+(pass) scanUnfencedFactRows preserves null-first and non-ASCII fact rows [120.50ms]
+(pass) scanUnfencedFactRows reports accented SQL locale order separately from native UTF-8 byte order [111.75ms]
+(pass) lockPageById retains a real page and accepts a missing page no-op [138.44ms]
+(pass) maxConversationRowNum returns highest row among a page and ignores control page [106.61ms]
+(pass) maxConversationRowNum answers exactly null for an empty page (never 0) [103.96ms]
+(pass) stampConversationSourceWindows makes selected row clearable and leaves anchored control active [121.51ms]
+(pass) moveConversationSourceWindows moves key so old key clear expires target only [122.60ms]
+(pass) narrowConversationExpiredCopies makes distinct active and expired copies private and leaves control world [116.25ms]
+(pass) clearConversationPageFacts expires active extraction row but deletes audit row [123.01ms]
+(pass) deleteConversationOutcomeRows returns and removes only outcome row [109.49ms]
+(pass) updateFenceFactCells changes target cells and preserves control [117.47ms]
+(pass) adoptFactIntoFence gives unfenced target a fence coordinate only once [117.99ms]
+(pass) moveKeptFactRows moves claimed coordinate above page high-water mark [117.77ms]
+(pass) clearFenceHoldRows deletes a held generation seeded through its public writer [101.94ms]
+(pass) placeRelinkedFact links eligible row and rejects already linked control [113.94ms]
+(pass) placeRelinkedFact refuses an action other than link or retire and leaves the fact unplaced [114.73ms]
+(pass) linkConversationFact links exact extractor row and rejects wrong claim control [143.16ms]
+(pass) installFactEmbeddings installs a current batch token and stale census becomes zero [133.51ms]
+(pass) installFactEmbeddings stops a batch when its signal fires during a row and installs nothing [135.59ms]
+(pass) installFactEmbeddings refuses a stale configuration or source and installs a batch whole [171.92ms]
+(pass) setRowTrustTier lowers tier and records its owner decision [116.85ms]
+[pglite arm] test/engine-parity/part7-facts21.test.ts: 26 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-facts21.test.ts: 26 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-facts21.test.ts: 26 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/e2e/fact-embedding-backfill-parity.test.ts:
+  Setting up brain schema (v349)...
+(pass) pglite explicit fact embedding backfill > preview is read-only and scoped; null active facts only, with zero provider calls [41.65ms]
+(pass) pglite explicit fact embedding backfill > bounded runs bank progress, restart from remaining nulls, and are idempotent [248.59ms]
+(pass) pglite explicit fact embedding backfill > stops after a failed batch and resumes without re-embedding completed facts [48.64ms]
+(pass) pglite explicit fact embedding backfill > cost cap rejects before any provider request [10.16ms]
+(pass) pglite explicit fact embedding backfill > unexpected billed usage cannot silently exceed the cap on the final batch [8.55ms]
+(pass) pglite explicit fact embedding backfill > a zero budget cannot admit a paid request for an empty legacy fact [8.62ms]
+(pass) pglite explicit fact embedding backfill > missing valid provider usage retains a conservative reported charge [9.57ms]
+(pass) pglite explicit fact embedding backfill > disabled embeddings refuse before provider spend [5.36ms]
+(pass) pglite explicit fact embedding backfill > direct fact repair honors the selected off-switch instead of the enabled host [5.07ms]
+(pass) pglite explicit fact embedding backfill > engine off-switch overrides an enabled selected configuration [3.62ms]
+(pass) pglite explicit fact embedding backfill > an engine off-switch changed during provider work prevents installation [6.66ms]
+(pass) pglite explicit fact embedding backfill > provider failure samples redact connection credentials and bearer tokens [6.04ms]
+(pass) pglite explicit fact embedding backfill > managed repair updates only physical vectors and preserves canonical rows and guards [17.64ms]
+(pass) pglite explicit fact embedding backfill > managed repair refuses installing a vector after the model changes [6.39ms]
+(pass) pglite explicit fact embedding backfill > abort after provider response installs nothing [5.20ms]
+(pass) pglite explicit fact embedding backfill > an incomplete provider result writes no partial batch [5.98ms]
+(pass) pglite explicit fact embedding backfill > source incarnation changes prevent installing vectors into a new identity [8.38ms]
+(pass) pglite explicit fact embedding backfill > BIGSERIAL fact IDs retain exact identity and JSON-safe results [7.57ms]
+(pass) pglite explicit fact embedding backfill > concurrent text and visibility edits never receive a stale vector [9.51ms]
+(pass) pglite explicit fact embedding backfill > withdrawals recorded during embedding remain unembedded [7.55ms]
+(pass) pglite explicit fact embedding backfill > missing scope, missing spend consent, and conflicting modes are rejected [2.27ms]
+{
+  "source_id": "fact-backfill-example",
+  "dryRun": true,
+  "total_stale": 1,
+  "would_embed": 1,
+  "attempted": 0,
+  "embedded": 0,
+  "remaining": 1,
+  "failures": 0,
+  "failure_samples": [],
+  "cost_usd": 0,
+  "cost_estimated": false,
+  "stopped": "preview",
+  "refused_oversized": 0,
+  "refused_samples": []
+}
+(pass) pglite explicit fact embedding backfill > the public command defaults to a scoped read-only fact preview [3.49ms]
+(pass) postgres explicit fact embedding backfill > preview is read-only and scoped; null active facts only, with zero provider calls [45.14ms]
+(pass) postgres explicit fact embedding backfill > bounded runs bank progress, restart from remaining nulls, and are idempotent [87.60ms]
+(pass) postgres explicit fact embedding backfill > stops after a failed batch and resumes without re-embedding completed facts [50.87ms]
+(pass) postgres explicit fact embedding backfill > cost cap rejects before any provider request [19.90ms]
+(pass) postgres explicit fact embedding backfill > unexpected billed usage cannot silently exceed the cap on the final batch [19.59ms]
+(pass) postgres explicit fact embedding backfill > a zero budget cannot admit a paid request for an empty legacy fact [17.35ms]
+(pass) postgres explicit fact embedding backfill > missing valid provider usage retains a conservative reported charge [48.21ms]
+(pass) postgres explicit fact embedding backfill > disabled embeddings refuse before provider spend [13.12ms]
+(pass) postgres explicit fact embedding backfill > direct fact repair honors the selected off-switch instead of the enabled host [10.97ms]
+(pass) postgres explicit fact embedding backfill > engine off-switch overrides an enabled selected configuration [10.73ms]
+(pass) postgres explicit fact embedding backfill > an engine off-switch changed during provider work prevents installation [16.48ms]
+(pass) postgres explicit fact embedding backfill > provider failure samples redact connection credentials and bearer tokens [15.16ms]
+(pass) postgres explicit fact embedding backfill > managed repair updates only physical vectors and preserves canonical rows and guards [34.78ms]
+(pass) postgres explicit fact embedding backfill > managed repair refuses installing a vector after the model changes [20.21ms]
+(pass) postgres explicit fact embedding backfill > abort after provider response installs nothing [17.51ms]
+(pass) postgres explicit fact embedding backfill > an incomplete provider result writes no partial batch [19.15ms]
+(pass) postgres explicit fact embedding backfill > source incarnation changes prevent installing vectors into a new identity [18.75ms]
+(pass) postgres explicit fact embedding backfill > BIGSERIAL fact IDs retain exact identity and JSON-safe results [19.68ms]
+(pass) postgres explicit fact embedding backfill > concurrent text and visibility edits never receive a stale vector [21.23ms]
+(pass) postgres explicit fact embedding backfill > withdrawals recorded during embedding remain unembedded [22.98ms]
+(pass) postgres explicit fact embedding backfill > missing scope, missing spend consent, and conflicting modes are rejected [8.37ms]
+{
+  "source_id": "fact-backfill-example",
+  "dryRun": true,
+  "total_stale": 1,
+  "would_embed": 1,
+  "attempted": 0,
+  "embedded": 0,
+  "remaining": 1,
+  "failures": 0,
+  "failure_samples": [],
+  "cost_usd": 0,
+  "cost_estimated": false,
+  "stopped": "preview",
+  "refused_oversized": 0,
+  "refused_samples": []
+}
+(pass) postgres explicit fact embedding backfill > the public command defaults to a scoped read-only fact preview [11.09ms]
+
+ 213 pass
+ 0 fail
+ 1320 expect() calls
+Ran 213 tests across 11 files. [90.24s]

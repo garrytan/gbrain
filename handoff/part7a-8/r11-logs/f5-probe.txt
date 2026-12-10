@@ -1,0 +1,41 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/zz-probe-f5.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+PROBE pglite {"next":"gbrain chronicle-backfill --limit 1000 --yes","ask":true,"msg":"1 page(s) would be extracted (one paid chat call each). Estimated cost ~$0.01 (each page capped at $0.25). Ask the user before running: gbrain chronicle-backfill --limit 1000 --yes","yes":{"dry_run":false,"scanned":1,"eligible":1,"queued":1,"already_done":0,"skipped":{},"limit":1000,"limit_reached":false,"estimated_usd":0.0086,"job_budget_usd":0.25,"max_usd":null,"worst_case_usd":1.9092,"per_page_worst_case_usd":1.9092,"max_attempts":5,"fits_under_cap":null,"cap_reached":false,"campaign_id":null,"spent_usd":null,"next_command":"gbrain dream --phase chronicle","ask_user":false,"message":"Queued 1 page(s). Estimated cost ~$0.01 (each page capped at $0.25). They run in the next cycle (at most 50 per run); to run now: gbrain dream --phase chronicle."}}
+PROBE postgres {"next":"gbrain chronicle-backfill --limit 1000 --yes","ask":true,"msg":"1 page(s) would be extracted (one paid chat call each). Estimated cost ~$0.01 (each page capped at $0.25). Ask the user before running: gbrain chronicle-backfill --limit 1000 --yes","yes":{"dry_run":false,"scanned":1,"eligible":1,"queued":1,"already_done":0,"skipped":{},"limit":1000,"limit_reached":false,"estimated_usd":0.0086,"job_budget_usd":0.25,"max_usd":null,"worst_case_usd":1.9092,"per_page_worst_case_usd":1.9092,"max_attempts":5,"fits_under_cap":null,"cap_reached":false,"campaign_id":null,"spent_usd":null,"next_command":"gbrain dream --phase chronicle","ask_user":false,"message":"Queued 1 page(s). Estimated cost ~$0.01 (each page capped at $0.25). They run in the next cycle (at most 50 per run); to run now: gbrain dream --phase chronicle."}}
+PROBE rust {"next":"gbrain chronicle-backfill --limit 1000 --yes","ask":true,"msg":"1 page(s) would be extracted (one paid chat call each). Estimated cost ~$0.01 (each page capped at $0.25). Ask the user before running: gbrain chronicle-backfill --limit 1000 --yes","yes":{"threw":"engine_capability_missing","msg":"This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.","stack":["    at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:17)","    at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:903:29)","    at upsertChronicleRow (/code/garrytan/gbrain/src/core/chronicle/ledger.ts:137:32)","    at runChronicleBackfill (/code/garrytan/gbrain/src/core/chronicle/backfill.ts:160:15)"]}}
+514 |     return;
+515 |   }
+516 | 
+517 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+518 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+519 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "dry-run next_command then --yes",
+-   "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
++   "caughtRefusals": 1,
++   "reachesRefusingMember": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:519:6)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:414:19)
+(fail) probe f5 > dry-run next_command then --yes [254.54ms]
+[pglite arm] test/engine-parity/zz-probe-f5.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-probe-f5.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-probe-f5.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 1 fail
+ 7 expect() calls
+Ran 1 test across 1 file. [7.48s]

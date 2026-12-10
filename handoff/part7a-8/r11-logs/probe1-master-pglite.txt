@@ -1,0 +1,37 @@
+bun test v1.4.5 (a7733435c)
+test/probe-scope-embed.test.ts:
+  Setting up brain schema (v349)...
+forget subject for this fact: memory/scope
+fact expired: false canonical coverage says withdrawn: true
+master stale census count: 1
+embed result embedded: 1 provider inputs: [["the scope page secret claim"]]
+58 |     console.log('master stale census count:', census.count);
+59 |     calls = [];
+60 |     const result = await embedStaleFacts(engine, { sourceId: SOURCE, yes: true, maxCostUsd: 1 } as never);
+61 |     console.log('embed result embedded:', (result as { embedded?: number }).embedded, 'provider inputs:', JSON.stringify(calls));
+62 |     expect(state.covered).toBe(true);
+63 |     expect(calls.flat()).not.toContain(CLAIM);
+                                  ^
+error: expect(received).not.toContain(expected)
+Expected to not contain: "the scope page secret claim"
+Received: [ "the scope page secret claim" ]
+      at <anonymous> (/var/tmp/mw/test/probe-scope-embed.test.ts:63:30)
+(fail) scope withdrawal vs embedding backfill (pglite) > a scope-page claim covered by its memory/scope withdrawal [212.51ms]
+re-saved row expired by insert guard: false
+provider inputs after re-save: [["a second scope claim re-saved after forget"]]
+71 |        VALUES ($1, $2, 'fact', 1, 'notes', 'world', 'medium', 'memory/scope', NULL) RETURNING id::text, expired_at IS NOT NULL AS expired`, [SOURCE, CLAIM2]);
+72 |     console.log('re-saved row expired by insert guard:', r.expired);
+73 |     calls = [];
+74 |     await embedStaleFacts(engine, { sourceId: SOURCE, yes: true, maxCostUsd: 1 } as never);
+75 |     console.log('provider inputs after re-save:', JSON.stringify(calls));
+76 |     expect(calls.flat()).not.toContain(CLAIM2);
+                                  ^
+error: expect(received).not.toContain(expected)
+Expected to not contain: "a second scope claim re-saved after forget"
+Received: [ "a second scope claim re-saved after forget" ]
+      at <anonymous> (/var/tmp/mw/test/probe-scope-embed.test.ts:76:30)
+(fail) scope withdrawal vs embedding backfill (pglite) > re-saving the claim on the scope page after the withdrawal leaves it active (insert guard) [34.07ms]
+ 0 pass
+ 2 fail
+ 3 expect() calls
+Ran 2 tests across 1 file. [3.45s]

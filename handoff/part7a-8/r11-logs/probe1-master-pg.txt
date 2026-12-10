@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+test/probe-scope-embed.test.ts:
+  Schema forward-reference gap detected, applying bootstrap
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+forget subject for this fact: memory/scope
+fact expired: false canonical coverage says withdrawn: true
+master stale census count: 1
+embed result embedded: 1 provider inputs: [["the scope page secret claim"]]
+58 |     console.log('master stale census count:', census.count);
+59 |     calls = [];
+60 |     const result = await embedStaleFacts(engine, { sourceId: SOURCE, yes: true, maxCostUsd: 1 } as never);
+61 |     console.log('embed result embedded:', (result as { embedded?: number }).embedded, 'provider inputs:', JSON.stringify(calls));
+62 |     expect(state.covered).toBe(true);
+63 |     expect(calls.flat()).not.toContain(CLAIM);
+                                  ^
+error: expect(received).not.toContain(expected)
+Expected to not contain: "the scope page secret claim"
+Received: [ "the scope page secret claim" ]
+      at <anonymous> (/var/tmp/mw/test/probe-scope-embed.test.ts:63:30)
+(fail) scope withdrawal vs embedding backfill (postgres) > a scope-page claim covered by its memory/scope withdrawal [125.15ms]
+ 0 pass
+ 1 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [6.25s]

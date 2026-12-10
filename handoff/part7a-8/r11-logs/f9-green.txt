@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) installFactEmbeddings installs a current batch token and stale census becomes zero [241.40ms]
+(pass) installFactEmbeddings stops a batch when its signal fires during a row and installs nothing [129.53ms]
+(pass) installFactEmbeddings refuses a stale configuration or source and installs a batch whole [182.42ms]
+[pglite arm] test/engine-parity/part7-facts21.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-facts21.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-facts21.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 23 filtered out
+ 0 fail
+ 63 expect() calls
+Ran 3 tests across 1 file. [7.80s]

@@ -1,0 +1,39 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-seeded-embedding-withdrawal.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a withdrawal recorded after the fact keeps it out of the stale-embedding census and flags it in the batch beside an eligible control [237.04ms]
+(pass) a seeded en_US withdrawal keeps an already-active fact out of the stale-embedding census and flags it in the batch beside an eligible control [139.64ms]
+183 |     throw new Error('[rust] embedStaleFacts completed, but the command still reads with engine.executeRaw and must stop on the typed raw_sql refusal');
+184 |   } catch (error) {
+185 |     const frames = String((error as Error | null)?.stack ?? '').split('\n').slice(1);
+186 |     expect({ code: (error as { code?: unknown } | null)?.code, namesRawSql: isCapabilityRefusal(error, 'raw_sql'),
+187 |       raisedInCommand: frames.some(frame => /\bat embedStaleFacts \(.*embed-facts\.ts:/.test(frame)), sent, installs })
+188 |       .toEqual({ code: 'engine_capability_missing', namesRawSql: true, raisedInCommand: true, sent: [], installs: [] });
+             ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "code": "engine_capability_missing",
+    "installs": [],
+    "namesRawSql": true,
+-   "raisedInCommand": true,
++   "raisedInCommand": false,
+    "sent": [],
+  }
+
+- Expected  - 1
++ Received  + 1
+ (the case had caught 1 typed refusal(s) before this)
+      at rustBackfillStop (/code/garrytan/gbrain/test/engine-parity/part7-seeded-embedding-withdrawal.test.ts:188:8)
+(fail) embedStaleFacts embeds the eligible stale facts in one install call and skips a withdrawn one (the Rust arm stops on raw_sql) [256.25ms]
+[pglite arm] test/engine-parity/part7-seeded-embedding-withdrawal.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-seeded-embedding-withdrawal.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-seeded-embedding-withdrawal.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 1 fail
+ 47 expect() calls
+Ran 3 tests across 1 file. [7.86s]

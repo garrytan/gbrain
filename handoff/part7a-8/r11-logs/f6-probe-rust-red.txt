@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-probe-f6.test.ts:
+PROBE6 outcome {"value":true} row written: true
+ 7 |   try {
+ 8 |     const c = new AbortController(); c.abort(new Error('client went away'));
+ 9 |     const outcome = await withRequestSignal(c.signal, () => engine.insertFactWithdrawal('default', 'world', 'probe claim', 'people/a', null)).then(v => ({ value: v }), e => ({ error: (e as Error).name }));
+10 |     const withdrawn = await engine.isFactWithdrawn('default', 'world', 'probe claim', 'people/a');
+11 |     console.log('PROBE6 outcome', JSON.stringify(outcome), 'row written:', withdrawn);
+12 |     expect(outcome).toEqual({ error: 'AbortError' });
+                         ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "error": "AbortError",
++   "value": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/zz-probe-f6.test.ts:12:21)
+(fail) rust insertFactWithdrawal under an aborted request [43.41ms]
+
+ 0 pass
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [420.00ms]

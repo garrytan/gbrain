@@ -1,0 +1,42 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) installFactEmbeddings installs a current batch token and stale census becomes zero [111.69ms]
+226 |   const first = { id: batch[0]!.id, version: batch[0]!.version, get embedding() { controller.abort(); return vector; } };
+227 |   const outcome = await e.installFactEmbeddings({ sourceId: 'default', incarnation: source!.incarnation, model: 'facts21-model', dims: 1536, columnType: 'halfvec',
+228 |     expect: { model: 'facts21-model', dims: '1536' }, signal: controller.signal, rows: [first, { id: batch[1]!.id, version: batch[1]!.version, embedding: vector }] })
+229 |     .then(value => ({ value }), (error: unknown) => ({ error: (error as Error).name }));
+230 |   const after = await census();
+231 |   expect({ outcome, staleBefore: before.count, staleAfter: after.count }).toEqual({ outcome: { error: 'AbortError' }, staleBefore: 2, staleAfter: 2 });
+                                                                                ^
+error: [postgres] expect(received).toEqual(expected)
+
+  {
+    "outcome": {
+-     "error": "AbortError",
++     "value": {
++       "installed": 2,
++     },
+    },
+-   "staleAfter": 2,
++   "staleAfter": 0,
+    "staleBefore": 2,
+  }
+
+- Expected  - 2
++ Received  + 4
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/part7-facts21.test.ts:231:75)
+      at async strict (/code/garrytan/gbrain/test/engine-parity/part7-facts21.test.ts:16:30)
+(fail) installFactEmbeddings stops a batch when its signal fires during a row and installs nothing [31.34ms]
+(pass) installFactEmbeddings refuses a stale configuration or source and installs a batch whole [90.50ms]
+[postgres arm] test/engine-parity/part7-facts21.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-facts21.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 23 filtered out
+ 1 fail
+ 36 expect() calls
+Ran 3 tests across 1 file. [5.59s]

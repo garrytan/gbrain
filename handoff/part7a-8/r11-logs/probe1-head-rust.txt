@@ -1,0 +1,78 @@
+ Downloading crates ...
+  Downloaded rand_xorshift v0.5.0
+  Downloaded unarray v0.1.4
+  Downloaded chacha20 v0.10.2
+  Downloaded cpufeatures v0.3.1
+  Downloaded autocfg v1.5.1
+  Downloaded core_detect v1.0.0
+  Downloaded rand_core v0.10.1
+  Downloaded num-traits v0.2.19
+  Downloaded getrandom v0.4.3
+  Downloaded rand v0.10.4
+  Downloaded proptest v1.12.0
+  Downloaded regex-syntax v0.8.12
+   Compiling libc v0.2.191
+   Compiling version_check v0.9.5
+   Compiling cfg-if v1.0.5
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling typenum v1.20.1
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.230
+   Compiling rand_core v0.10.1
+   Compiling zmij v1.0.23
+   Compiling autocfg v1.5.1
+   Compiling generic-array v0.14.7
+   Compiling getrandom v0.4.3
+   Compiling num-traits v0.2.19
+   Compiling serde v1.0.230
+   Compiling hashbrown v0.17.1
+   Compiling getrandom v0.3.4
+   Compiling equivalent v1.0.3
+   Compiling serde_json v1.0.157
+   Compiling redb v4.6.0
+   Compiling tinyvec v1.13.3
+   Compiling cpufeatures v0.3.1
+   Compiling foldhash v0.2.0
+   Compiling cpufeatures v0.2.17
+   Compiling memchr v2.8.3
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling itoa v1.0.19
+   Compiling digest v0.10.7
+   Compiling unicode-normalization v0.1.26
+   Compiling sha2 v0.10.9
+   Compiling indexmap v2.14.2
+   Compiling syn v3.0.10
+   Compiling chacha20 v0.10.2
+   Compiling rand_xorshift v0.5.0
+   Compiling unarray v0.1.4
+   Compiling core_detect v1.0.0
+   Compiling regex-syntax v0.8.12
+   Compiling bitflags v2.13.2
+   Compiling gbrain-sim v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-sim)
+   Compiling rand v0.10.4
+   Compiling proptest v1.12.0
+   Compiling serde_derive v1.0.230
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 10s
+     Running tests/zz_probe_scope_embed.rs (target/debug/build/gbrain-store/e80684125f712d1e/out/zz_probe_scope_embed-e80684125f712d1e)
+
+running 1 test
+PROBE ids={"inserted":1,"ids":[1],"warnings":[],"deleted":0} census_before={"count":1,"lastId":"1"} census_after_withdrawal={"count":1,"lastId":"1"} batch=[{"id":"1","fact":"the scope page secret claim","version":"1","not_withdrawn":true}]
+PROBE2 ids={"inserted":1,"ids":[2],"warnings":[],"deleted":0} batch=[{"id":"1","fact":"the scope page secret claim","version":"1","not_withdrawn":true},{"id":"2","fact":"a second scope claim re-saved after forget","version":"2","not_withdrawn":true}]
+PROBE sent-to-provider=["the scope page secret claim", "a second scope claim re-saved after forget"]
+
+thread 'probe_scope_withdrawal_vs_stale_census' (6902) panicked at crates/gbrain-store/tests/zz_probe_scope_embed.rs:48:5:
+case 1: covered scope claim would be embedded
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test probe_scope_withdrawal_vs_stale_census ... FAILED
+
+failures:
+
+failures:
+    probe_scope_withdrawal_vs_stale_census
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p gbrain-store --test zz_probe_scope_embed`

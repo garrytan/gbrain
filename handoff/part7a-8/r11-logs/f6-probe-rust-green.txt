@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-probe-f6.test.ts:
+PROBE6 outcome {"error":"AbortError"} row written: false
+(pass) rust insertFactWithdrawal under an aborted request [37.93ms]
+
+ 1 pass
+ 0 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [411.00ms]

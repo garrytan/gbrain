@@ -1,0 +1,404 @@
+bun test v1.4.5 (a7733435c)
+
+test/embedding-recovery.serial.test.ts:
+  Setting up brain schema (v349)...
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses drift before authorization on repeated same-target attempts [448.02ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses null before authorization on repeated same-target attempts [277.21ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses unsealed before authorization on repeated same-target attempts [258.47ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses chunkless before authorization on repeated same-target attempts [252.99ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses signature before authorization on repeated same-target attempts [253.24ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses false-stamp before authorization on repeated same-target attempts [251.88ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived unsealed [211.60ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived null [192.62ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived drift [188.11ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived signature [189.66ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived chunkless [188.46ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: existing same-target authorization and uncertain debits survive repeated refusal [264.99ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: current retained control permits live migration without archived smoke input [376.04ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: null-hash retained control permits live migration without archived smoke input [401.17ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: drift preserves raw archived rows with brain scope [140.33ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: drift preserves raw archived rows with active source scope [137.33ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: raw-signature preserves raw archived rows with brain scope [139.70ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: raw-signature preserves raw archived rows with active source scope [137.83ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded-signature preserves raw archived rows with brain scope [142.14ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded-signature preserves raw archived rows with active source scope [143.70ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded-restamp preserves raw archived rows with brain scope [143.53ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded-restamp preserves raw archived rows with active source scope [145.00ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: false-stamp preserves raw archived rows with brain scope [143.41ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: false-stamp preserves raw archived rows with active source scope [144.79ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: reconcile preserves raw archived rows with brain scope [161.43ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: reconcile preserves raw archived rows with active source scope [161.00ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: smoke verification never sends archived-only current content [138.47ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: smoke rechecks a candidate archived after selection without dispatching it [139.81ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: active unsealed recovery progresses without repairing archived unsupported media [210.99ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: raw NULL-signature invalidation with includeNull=false [141.18ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: raw NULL-signature invalidation with includeNull=true [139.81ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded NULL-signature invalidation with includeNull=false [144.53ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded NULL-signature invalidation with includeNull=true [145.48ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain provider runs without a source lock and archive wins final installation [178.23ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: source provider runs without a source lock and archive wins final installation [170.75ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: smoke provider runs without a source lock and archive wins final installation [155.45ms]
+(skip) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: PostgreSQL serializes archive before invalidation
+(skip) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: PostgreSQL serializes invalidation before archive
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses null archived work without hiding active work [149.84ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses null archived work within its source [146.40ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves dry-run counts and archived null bytes [182.52ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses current archived work without hiding active work [149.24ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses current archived work within its source [151.08ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves dry-run counts and archived current bytes [141.88ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses unsealed archived work without hiding active work [154.74ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses unsealed archived work within its source [151.95ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves dry-run counts and archived unsealed bytes [146.65ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses chunkless archived work without hiding active work [146.93ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses chunkless archived work within its source [147.35ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves dry-run counts and archived chunkless bytes [144.17ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves active source-scoped admission with an identically named archive [160.71ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug reports an archive racing installation without holding provider locks [160.27ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses null archived work without hiding active work [171.21ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses null archived work within its source [148.39ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves dry-run counts and archived null bytes [147.43ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses current archived work without hiding active work [169.15ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses current archived work within its source [145.77ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves dry-run counts and archived current bytes [142.76ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses unsealed archived work without hiding active work [173.31ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses unsealed archived work within its source [149.97ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves dry-run counts and archived unsealed bytes [144.98ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses chunkless archived work without hiding active work [169.45ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses chunkless archived work within its source [152.01ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves dry-run counts and archived chunkless bytes [147.86ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves active source-scoped admission with an identically named archive [162.85ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs reports an archive racing installation without holding provider locks [163.13ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses null archived work without hiding active work [176.84ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses null archived work within its source [151.41ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves dry-run counts and archived null bytes [151.59ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses current archived work without hiding active work [167.44ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses current archived work within its source [156.40ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves dry-run counts and archived current bytes [152.11ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses unsealed archived work without hiding active work [166.38ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses unsealed archived work within its source [156.38ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves dry-run counts and archived unsealed bytes [151.40ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses chunkless archived work without hiding active work [167.85ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses chunkless archived work within its source [153.18ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves dry-run counts and archived chunkless bytes [151.31ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves active source-scoped admission with an identically named archive [163.76ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all reports an archive racing installation without holding provider locks [167.10ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug reports archive after sealed preparation before dispatch [222.22ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug reports archive after chunkless preparation before dispatch [158.12ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs reports archive after sealed preparation before dispatch [184.70ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs reports archive after chunkless preparation before dispatch [161.46ms]
+(pass) embedding recovery safety (pglite) > chunkless embed racing the resident projection rebuild > the embed re-reads and embeds the chunks the resident sealed instead of recording an unavailable page [267.86ms]
+(pass) embedding recovery safety (pglite) > chunkless embed racing the resident projection rebuild > an embed that keeps losing reports page_projection_conflict after the bounded retries [200.88ms]
+(pass) embedding recovery safety (pglite) > deleted legacy drift: unscoped invalidation preserves retained bytes and grandfathered controls [249.70ms]
+(pass) embedding recovery safety (pglite) > deleted legacy drift: scoped invalidation preserves retained bytes and grandfathered controls [242.65ms]
+(pass) embedding recovery safety (pglite) > deleted legacy drift: same-width migration completes and preserves deleted vector hash and timestamp [529.41ms]
+(pass) embedding recovery safety (pglite) > deleted completion retained vector: stale count and cost exclude only deleted rows [293.22ms]
+(pass) embedding recovery safety (pglite) > deleted completion retained vector: stale listing preserves all cursor branches and scopes [263.87ms]
+(pass) embedding recovery safety (pglite) > deleted completion retained vector: missing embedding health respects live and source scopes [194.16ms]
+(pass) embedding recovery safety (pglite) > deleted completion retained vector: same-width migration completes without changing deleted bytes [432.58ms]
+(pass) embedding recovery safety (pglite) > deleted completion NULL vector: stale count and cost exclude only deleted rows [288.96ms]
+(pass) embedding recovery safety (pglite) > deleted completion NULL vector: stale listing preserves all cursor branches and scopes [261.51ms]
+(pass) embedding recovery safety (pglite) > deleted completion NULL vector: missing embedding health respects live and source scopes [197.30ms]
+(pass) embedding recovery safety (pglite) > deleted completion NULL vector: same-width migration completes without changing deleted bytes [435.07ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: imported sealed image migrates model after stale embedding [407.81ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/4)
+[migrate] vector index idx_chunks_embedding ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_query_cache_embedding_hnsw (2/4)
+[migrate] vector index idx_query_cache_embedding_hnsw ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_facts_embedding_hnsw (3/4)
+[migrate] vector index idx_facts_embedding_hnsw ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_takes_embedding_hnsw (4/4)
+[migrate] vector index idx_takes_embedding_hnsw ready (0s)
+(pass) embedding recovery safety (pglite) > retention mutation parity: imported sealed image migrates width after stale embedding [472.62ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions same-target [413.23ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions resume-cleared [409.61ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions resume-first-clear [235.70ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions resume-first-width-clear [239.84ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions retarget-cleared-marker [236.39ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions pinned-fact-width [248.30ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: target-stamped archived legacy alias is not invalidated [138.96ms]
+(pass) embedding recovery safety (pglite) > legacy unsealed and already-zero pages recover through canonical projection before embedding [187.38ms]
+(pass) embedding recovery safety (pglite) > same-width migration counts and repairs facts with unknown generation, but skips TTL and audit rows [122.41ms]
+(pass) embedding recovery safety (pglite) > fact changes during provider work cannot install a late vector [74.35ms]
+(pass) embedding recovery safety (pglite) > nonfinite vectors never install and provider failure remains incomplete [67.81ms]
+(pass) embedding recovery safety (pglite) > duplicate cosine lookup withholds unknown and incompatible same-width generations [59.38ms]
+(pass) embedding recovery safety (pglite) > authorization debits before dispatch and an interrupted request cannot reset on resume [71.72ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > facts-only brain completes through the full orchestrator and records authorization [239.80ms]
+(pass) embedding recovery safety (pglite) > provider preflight outage preserves blocked page vectors and durable uncertain debit [150.14ms]
+(pass) embedding recovery safety (pglite) > losing migration ownership during provider work refuses schema or fact installation [126.83ms]
+(pass) embedding recovery safety (pglite) > source-enumeration failure never becomes an empty-brain migration [100.99ms]
+(pass) embedding recovery safety (pglite) > source creation during preflight stops the flow before destructive work [122.25ms]
+(pass) embedding recovery safety (pglite) > lease loss during the fact phase cannot install or mark complete [184.57ms]
+(pass) embedding recovery safety (pglite) > uncertain attempts remain charged while unknown pricing refuses dispatch [76.29ms]
+(pass) embedding recovery safety (pglite) > actual page vector search withholds incompatible and unknown same-width generations [130.52ms]
+(pass) embedding recovery safety (pglite) > unsupported projection refuses invalidation while preserving existing vectors [91.53ms]
+(pass) embedding recovery safety (pglite) > a text migration does not suppress the independent image vector column [88.94ms]
+(pass) embedding recovery safety (pglite) > archived unsealed projections refuse a destructive transition without losing vectors [88.13ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: archived-page-same-width [178.77ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: archived-page-width [187.48ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: archived-fact-same-width [163.09ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: archived-fact-width [157.41ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: skip-page-width [181.79ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: media-page-width [190.95ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: deleted-page-width [189.72ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal after normal archive after-plan [118.39ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal after normal archive before-ddl [125.44ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal after normal archive before-companions [110.37ms]
+(pass) embedding recovery safety (pglite) > retained vector flow refusal before-provider preserves vectors and configuration [118.16ms]
+(pass) embedding recovery safety (pglite) > retained vector flow refusal during-provider preserves vectors and configuration [130.15ms]
+(pass) embedding recovery safety (pglite) > retained vector guard preserves archived takes and refuses destructive companion changes [118.33ms]
+(pass) embedding recovery safety (pglite) > retained vector guard distinguishes intentionally retired fact vectors [208.89ms]
+(pass) embedding recovery safety (pglite) > retained vector guard fails closed on unreadable registry or unknown counts [66.58ms]
+
+  [embed-stale] error on default/synthetic-failed: Synthetic provider failure
+(pass) embedding recovery safety (pglite) > cursor EOF does not masquerade as completed work after a provider failure [107.86ms]
+(pass) embedding recovery safety (pglite) > a lowered authorization never silently reuses the previous higher cap [78.37ms]
+(pass) embedding recovery safety (pglite) > fresh cycle facts retain their captured vector identity and enter dedup without repair [135.77ms]
+(pass) embedding recovery safety (pglite) > stale projection recovery preserves grandfathered vectors until explicitly widened [175.63ms]
+(pass) embedding recovery safety (pglite) > stale projection recovery stops when aborted before preflight [78.11ms]
+(pass) embedding recovery safety (pglite) > stale projection recovery stops when aborted during probe [76.94ms]
+(pass) embedding recovery safety (pglite) > one stale invocation repairs and embeds more than one bounded projection batch [1753.08ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > one migration invocation repairs and embeds more than one bounded projection batch [2384.93ms]
+(pass) embedding recovery safety (pglite) > one standalone invocation repairs and embeds more than one bounded projection batch [1909.17ms]
+(pass) embedding recovery safety (pglite) > standalone recovery refuses grandfathered paid work with signature=%s [121.37ms]
+(pass) embedding recovery safety (pglite) > standalone recovery refuses grandfathered paid work with signature=%s [88.08ms]
+(pass) embedding recovery safety (pglite) > standalone recovery honors cancellation before preflight [70.97ms]
+(pass) embedding recovery safety (pglite) > standalone recovery honors cancellation during probe [71.13ms]
+(pass) embedding recovery safety (pglite) > standalone recovery honors cancellation expired deadline [66.76ms]
+(pass) embedding recovery safety (pglite) > standalone recovery refuses installation after its source lease is lost during the probe [144.95ms]
+(pass) embedding recovery safety (pglite) > background handler repairs and embeds pending pages under its actual source lease [233.15ms]
+(pass) embedding recovery safety (pglite) > an expired stale budget prevents probing or repairing pending projections [87.93ms]
+(pass) embedding recovery safety (pglite) > multi-batch projection recovery stops on cancellation and resumes the remaining work [1669.93ms]
+(skip) embedding recovery safety (pglite) > file publication holds the lease against a second PostgreSQL owner through the real publisher
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: migration refuses drift before authorization on repeated same-target attempts [256.89ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: migration refuses null before authorization on repeated same-target attempts [205.26ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: migration refuses unsealed before authorization on repeated same-target attempts [205.27ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: migration refuses chunkless before authorization on repeated same-target attempts [155.59ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: migration refuses signature before authorization on repeated same-target attempts [143.55ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: migration refuses false-stamp before authorization on repeated same-target attempts [158.18ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived unsealed [144.87ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived null [127.40ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived drift [103.12ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived signature [95.35ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived chunkless [99.94ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: existing same-target authorization and uncertain debits survive repeated refusal [155.48ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: current retained control permits live migration without archived smoke input [301.80ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: null-hash retained control permits live migration without archived smoke input [287.81ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: drift preserves raw archived rows with brain scope [53.98ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: drift preserves raw archived rows with active source scope [49.77ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: raw-signature preserves raw archived rows with brain scope [48.16ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: raw-signature preserves raw archived rows with active source scope [64.63ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: guarded-signature preserves raw archived rows with brain scope [51.81ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: guarded-signature preserves raw archived rows with active source scope [51.86ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: guarded-restamp preserves raw archived rows with brain scope [48.69ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: guarded-restamp preserves raw archived rows with active source scope [49.18ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: false-stamp preserves raw archived rows with brain scope [47.38ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: false-stamp preserves raw archived rows with active source scope [46.78ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: reconcile preserves raw archived rows with brain scope [59.72ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: reconcile preserves raw archived rows with active source scope [61.92ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: smoke verification never sends archived-only current content [44.15ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: smoke rechecks a candidate archived after selection without dispatching it [47.70ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: active unsealed recovery progresses without repairing archived unsupported media [101.44ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: raw NULL-signature invalidation with includeNull=false [50.15ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: raw NULL-signature invalidation with includeNull=true [46.45ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: guarded NULL-signature invalidation with includeNull=false [50.47ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: guarded NULL-signature invalidation with includeNull=true [55.06ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: plain provider runs without a source lock and archive wins final installation [82.65ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: source provider runs without a source lock and archive wins final installation [76.43ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: smoke provider runs without a source lock and archive wins final installation [65.68ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: PostgreSQL serializes archive before invalidation [67.72ms]
+(pass) embedding recovery safety (postgres) > archived eligibility boundary > archived eligibility: PostgreSQL serializes invalidation before archive [59.53ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses null archived work without hiding active work [64.18ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses null archived work within its source [55.91ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug preserves dry-run counts and archived null bytes [53.38ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses current archived work without hiding active work [60.73ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses current archived work within its source [54.06ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug preserves dry-run counts and archived current bytes [50.24ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses unsealed archived work without hiding active work [49.94ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses unsealed archived work within its source [63.35ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug preserves dry-run counts and archived unsealed bytes [51.43ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses chunkless archived work without hiding active work [55.11ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug refuses chunkless archived work within its source [51.43ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug preserves dry-run counts and archived chunkless bytes [46.76ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug preserves active source-scoped admission with an identically named archive [65.13ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug reports an archive racing installation without holding provider locks [65.06ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses null archived work without hiding active work [65.21ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses null archived work within its source [55.28ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs preserves dry-run counts and archived null bytes [55.39ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses current archived work without hiding active work [74.99ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses current archived work within its source [58.62ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs preserves dry-run counts and archived current bytes [54.19ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses unsealed archived work without hiding active work [77.72ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses unsealed archived work within its source [53.91ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs preserves dry-run counts and archived unsealed bytes [50.32ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses chunkless archived work without hiding active work [70.84ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs refuses chunkless archived work within its source [63.06ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs preserves dry-run counts and archived chunkless bytes [57.79ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs preserves active source-scoped admission with an identically named archive [67.79ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs reports an archive racing installation without holding provider locks [76.21ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses null archived work without hiding active work [71.21ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses null archived work within its source [57.47ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all preserves dry-run counts and archived null bytes [56.18ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses current archived work without hiding active work [79.44ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses current archived work within its source [68.02ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all preserves dry-run counts and archived current bytes [51.43ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses unsealed archived work without hiding active work [70.71ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses unsealed archived work within its source [62.51ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all preserves dry-run counts and archived unsealed bytes [55.34ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses chunkless archived work without hiding active work [66.69ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all refuses chunkless archived work within its source [63.09ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all preserves dry-run counts and archived chunkless bytes [60.13ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all preserves active source-scoped admission with an identically named archive [62.67ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > all reports an archive racing installation without holding provider locks [55.18ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug reports archive after sealed preparation before dispatch [58.46ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slug reports archive after chunkless preparation before dispatch [59.02ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs reports archive after sealed preparation before dispatch [60.50ms]
+(pass) embedding recovery safety (postgres) > explicit archived admission > slugs reports archive after chunkless preparation before dispatch [58.77ms]
+(pass) embedding recovery safety (postgres) > chunkless embed racing the resident projection rebuild > the embed re-reads and embeds the chunks the resident sealed instead of recording an unavailable page [68.44ms]
+(pass) embedding recovery safety (postgres) > chunkless embed racing the resident projection rebuild > an embed that keeps losing reports page_projection_conflict after the bounded retries [108.88ms]
+(pass) embedding recovery safety (postgres) > deleted legacy drift: unscoped invalidation preserves retained bytes and grandfathered controls [153.82ms]
+(pass) embedding recovery safety (postgres) > deleted legacy drift: scoped invalidation preserves retained bytes and grandfathered controls [143.79ms]
+(pass) embedding recovery safety (postgres) > deleted legacy drift: same-width migration completes and preserves deleted vector hash and timestamp [520.35ms]
+(pass) embedding recovery safety (postgres) > deleted completion retained vector: stale count and cost exclude only deleted rows [189.24ms]
+(pass) embedding recovery safety (postgres) > deleted completion retained vector: stale listing preserves all cursor branches and scopes [158.60ms]
+(pass) embedding recovery safety (postgres) > deleted completion retained vector: missing embedding health respects live and source scopes [124.80ms]
+(pass) embedding recovery safety (postgres) > deleted completion retained vector: same-width migration completes without changing deleted bytes [534.97ms]
+(pass) embedding recovery safety (postgres) > deleted completion NULL vector: stale count and cost exclude only deleted rows [196.65ms]
+(pass) embedding recovery safety (postgres) > deleted completion NULL vector: stale listing preserves all cursor branches and scopes [172.93ms]
+(pass) embedding recovery safety (postgres) > deleted completion NULL vector: missing embedding health respects live and source scopes [125.94ms]
+(pass) embedding recovery safety (postgres) > deleted completion NULL vector: same-width migration completes without changing deleted bytes [494.32ms]
+(pass) embedding recovery safety (postgres) > retention mutation parity: imported sealed image migrates model after stale embedding [388.42ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/4)
+[migrate] vector index idx_chunks_embedding ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_query_cache_embedding_hnsw (2/4)
+[migrate] vector index idx_query_cache_embedding_hnsw ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_facts_embedding_hnsw (3/4)
+[migrate] vector index idx_facts_embedding_hnsw ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_takes_embedding_hnsw (4/4)
+[migrate] vector index idx_takes_embedding_hnsw ready (0s)
+(pass) embedding recovery safety (postgres) > retention mutation parity: imported sealed image migrates width after stale embedding [478.66ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (postgres) > retention mutation parity: archived companions same-target [467.86ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (postgres) > retention mutation parity: archived companions resume-cleared [432.27ms]
+(pass) embedding recovery safety (postgres) > retention mutation parity: archived companions resume-first-clear [126.33ms]
+(pass) embedding recovery safety (postgres) > retention mutation parity: archived companions resume-first-width-clear [135.07ms]
+(pass) embedding recovery safety (postgres) > retention mutation parity: archived companions retarget-cleared-marker [135.93ms]
+(pass) embedding recovery safety (postgres) > retention mutation parity: archived companions pinned-fact-width [225.30ms]
+(pass) embedding recovery safety (postgres) > retention mutation parity: target-stamped archived legacy alias is not invalidated [60.47ms]
+(pass) embedding recovery safety (postgres) > legacy unsealed and already-zero pages recover through canonical projection before embedding [109.03ms]
+(pass) embedding recovery safety (postgres) > same-width migration counts and repairs facts with unknown generation, but skips TTL and audit rows [53.26ms]
+(pass) embedding recovery safety (postgres) > fact changes during provider work cannot install a late vector [23.21ms]
+(pass) embedding recovery safety (postgres) > nonfinite vectors never install and provider failure remains incomplete [16.37ms]
+(pass) embedding recovery safety (postgres) > duplicate cosine lookup withholds unknown and incompatible same-width generations [17.07ms]
+(pass) embedding recovery safety (postgres) > authorization debits before dispatch and an interrupted request cannot reset on resume [26.20ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (postgres) > facts-only brain completes through the full orchestrator and records authorization [327.66ms]
+(pass) embedding recovery safety (postgres) > provider preflight outage preserves blocked page vectors and durable uncertain debit [105.74ms]
+(pass) embedding recovery safety (postgres) > losing migration ownership during provider work refuses schema or fact installation [92.41ms]
+(pass) embedding recovery safety (postgres) > source-enumeration failure never becomes an empty-brain migration [40.70ms]
+(pass) embedding recovery safety (postgres) > source creation during preflight stops the flow before destructive work [100.59ms]
+(pass) embedding recovery safety (postgres) > lease loss during the fact phase cannot install or mark complete [199.86ms]
+(pass) embedding recovery safety (postgres) > uncertain attempts remain charged while unknown pricing refuses dispatch [30.60ms]
+(pass) embedding recovery safety (postgres) > actual page vector search withholds incompatible and unknown same-width generations [63.73ms]
+(pass) embedding recovery safety (postgres) > unsupported projection refuses invalidation while preserving existing vectors [37.58ms]
+(pass) embedding recovery safety (postgres) > a text migration does not suppress the independent image vector column [32.52ms]
+(pass) embedding recovery safety (postgres) > archived unsealed projections refuse a destructive transition without losing vectors [35.58ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: archived-page-same-width [76.55ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: archived-page-width [83.75ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: archived-fact-same-width [58.11ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: archived-fact-width [63.03ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: skip-page-width [76.81ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: media-page-width [75.91ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal: deleted-page-width [74.82ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal after normal archive after-plan [52.28ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal after normal archive before-ddl [57.72ms]
+(pass) embedding recovery safety (postgres) > retained vector refusal after normal archive before-companions [50.97ms]
+(pass) embedding recovery safety (postgres) > retained vector flow refusal before-provider preserves vectors and configuration [70.60ms]
+(pass) embedding recovery safety (postgres) > retained vector flow refusal during-provider preserves vectors and configuration [106.38ms]
+(pass) embedding recovery safety (postgres) > retained vector guard preserves archived takes and refuses destructive companion changes [60.90ms]
+(pass) embedding recovery safety (postgres) > retained vector guard distinguishes intentionally retired fact vectors [106.19ms]
+(pass) embedding recovery safety (postgres) > retained vector guard fails closed on unreadable registry or unknown counts [14.42ms]
+
+  [embed-stale] error on default/synthetic-failed: Synthetic provider failure
+(pass) embedding recovery safety (postgres) > cursor EOF does not masquerade as completed work after a provider failure [45.05ms]
+(pass) embedding recovery safety (postgres) > a lowered authorization never silently reuses the previous higher cap [24.93ms]
+(pass) embedding recovery safety (postgres) > fresh cycle facts retain their captured vector identity and enter dedup without repair [53.68ms]
+(pass) embedding recovery safety (postgres) > stale projection recovery preserves grandfathered vectors until explicitly widened [102.76ms]
+(pass) embedding recovery safety (postgres) > stale projection recovery stops when aborted before preflight [24.63ms]
+(pass) embedding recovery safety (postgres) > stale projection recovery stops when aborted during probe [31.07ms]
+(pass) embedding recovery safety (postgres) > one stale invocation repairs and embeds more than one bounded projection batch [2379.50ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (postgres) > one migration invocation repairs and embeds more than one bounded projection batch [6016.67ms]
+(pass) embedding recovery safety (postgres) > one standalone invocation repairs and embeds more than one bounded projection batch [2487.04ms]
+(pass) embedding recovery safety (postgres) > standalone recovery refuses grandfathered paid work with signature=%s [33.78ms]
+(pass) embedding recovery safety (postgres) > standalone recovery refuses grandfathered paid work with signature=%s [35.73ms]
+(pass) embedding recovery safety (postgres) > standalone recovery honors cancellation before preflight [25.23ms]
+(pass) embedding recovery safety (postgres) > standalone recovery honors cancellation during probe [21.62ms]
+(pass) embedding recovery safety (postgres) > standalone recovery honors cancellation expired deadline [18.81ms]
+(pass) embedding recovery safety (postgres) > standalone recovery refuses installation after its source lease is lost during the probe [27.53ms]
+(pass) embedding recovery safety (postgres) > background handler repairs and embeds pending pages under its actual source lease [139.85ms]
+(pass) embedding recovery safety (postgres) > an expired stale budget prevents probing or repairing pending projections [28.45ms]
+(pass) embedding recovery safety (postgres) > multi-batch projection recovery stops on cancellation and resumes the remaining work [2475.99ms]
+(pass) embedding recovery safety (postgres) > file publication holds the lease against a second PostgreSQL owner through the real publisher [69.82ms]
+  Setting up brain schema (v349)...
+(pass) explicit archived admission: actual CLI refuses all three routes without leaking content or dispatching archives [6903.66ms]
+
+test/migrate-embeddings-facts-drain.serial.test.ts:
+  Setting up brain schema (v349)...
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) migration fact drain does not inherit the standalone timer and reaches the next source [331.43ms]
+(pass) migration fact drain covers more than 10000 facts without replay and completes later sources [10580.23ms]
+(pass) standalone fact repair retains its explicit row and runtime bounds [192.45ms]
+(pass) #6588 a standalone wall-clock stop is a time_budget stop, not a failure [547.76ms]
+(pass) #6588 an external abort stays a failure [57.31ms]
+(pass) provider failure retains committed batches and migration authorization for resume [445.69ms]
+(pass) lease loss during a later fact batch refuses its vectors and preserves earlier progress [288.48ms]
+(pass) new fact arrivals do not extend the initial drain census or falsely complete migration [178.17ms]
+
+3 tests skipped:
+(skip) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: PostgreSQL serializes archive before invalidation
+(skip) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: PostgreSQL serializes invalidation before archive
+(skip) embedding recovery safety (pglite) > file publication holds the lease against a second PostgreSQL owner through the real publisher
+
+ 320 pass
+ 3 skip
+ 0 fail
+ 2221 expect() calls
+Ran 323 tests across 2 files. [88.53s]

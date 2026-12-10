@@ -1,0 +1,116 @@
+bun test v1.4.5 (a7733435c)
+
+test/p0b-member-request-abort.test.ts:
+(pass) bumpSourcePurgeEpoch sends a statement outside a request [1.77ms]
+(pass) bumpSourcePurgeEpoch refuses a cancelled request and sends nothing [0.35ms]
+(pass) deleteProjectionJob sends a statement outside a request [0.20ms]
+(pass) deleteProjectionJob refuses a cancelled request and sends nothing [0.07ms]
+(pass) endBeliefLifetime sends a statement outside a request [0.12ms]
+(pass) endBeliefLifetime refuses a cancelled request and sends nothing [0.04ms]
+(pass) insertBeliefEvents sends a statement outside a request [0.10ms]
+(pass) insertBeliefEvents refuses a cancelled request and sends nothing [0.04ms]
+(pass) insertFactWithdrawal sends a statement outside a request [0.13ms]
+(pass) insertFactWithdrawal refuses a cancelled request and sends nothing [0.07ms]
+(pass) sealImportedPage sends a statement outside a request [0.31ms]
+(pass) sealImportedPage refuses a cancelled request and sends nothing [0.06ms]
+(pass) setWriteContext sends a statement outside a request [0.22ms]
+(pass) setWriteContext refuses a cancelled request and sends nothing [0.06ms]
+(pass) upsertPageWriteGateReceipt sends a statement outside a request [0.34ms]
+(pass) upsertPageWriteGateReceipt refuses a cancelled request and sends nothing [0.06ms]
+(pass) findTopologyChanges sends a statement outside a request [0.24ms]
+(pass) findTopologyChanges refuses a cancelled request and sends nothing [0.07ms]
+(pass) hasBeliefEvents sends a statement outside a request [0.15ms]
+(pass) hasBeliefEvents refuses a cancelled request and sends nothing [0.04ms]
+(pass) hasPersistenceTable sends a statement outside a request [0.11ms]
+(pass) hasPersistenceTable refuses a cancelled request and sends nothing [0.04ms]
+(pass) listManagedRootBindings sends a statement outside a request [0.09ms]
+(pass) listManagedRootBindings refuses a cancelled request and sends nothing [0.03ms]
+(pass) listPurgedTakeRows sends a statement outside a request [0.26ms]
+(pass) listPurgedTakeRows refuses a cancelled request and sends nothing [0.07ms]
+(pass) readBeliefFactsById sends a statement outside a request [0.14ms]
+(pass) readBeliefFactsById refuses a cancelled request and sends nothing [0.06ms]
+(pass) readOpenBeliefLifetimes sends a statement outside a request [0.12ms]
+(pass) readOpenBeliefLifetimes refuses a cancelled request and sends nothing [0.08ms]
+(pass) readOwnerHostBinding sends a statement outside a request [0.12ms]
+(pass) readOwnerHostBinding refuses a cancelled request and sends nothing [0.04ms]
+(pass) readSourcePurgeFlags sends a statement outside a request [0.13ms]
+(pass) readSourcePurgeFlags refuses a cancelled request and sends nothing [0.09ms]
+(pass) readWriteRequestsByRequestIds sends a statement outside a request [0.20ms]
+(pass) readWriteRequestsByRequestIds refuses a cancelled request and sends nothing [0.10ms]
+(pass) hasUnsealedPages sends a statement outside a request [0.40ms]
+(pass) hasUnsealedPages refuses a cancelled request and sends nothing [0.09ms]
+(pass) readLinkContextMatches sends a statement outside a request [0.21ms]
+(pass) readLinkContextMatches refuses a cancelled request and sends nothing [0.07ms]
+(pass) readLinkContextOriginPages sends a statement outside a request [0.13ms]
+(pass) readLinkContextOriginPages refuses a cancelled request and sends nothing [0.05ms]
+(pass) readPageTwinCandidates sends a statement outside a request [0.14ms]
+(pass) readPageTwinCandidates refuses a cancelled request and sends nothing [0.04ms]
+(pass) readPageTwinMeta sends a statement outside a request [0.11ms]
+(pass) readPageTwinMeta refuses a cancelled request and sends nothing [0.04ms]
+(pass) readManifest sends a statement outside a request [0.21ms]
+(pass) readManifest refuses a cancelled request and sends nothing [0.04ms]
+(pass) deleteChunksExcept sends a statement outside a request [0.11ms]
+(pass) deleteChunksExcept refuses a cancelled request and sends nothing [0.03ms]
+(pass) derivationScope sends no manifest read after the request aborts during the page head read [0.56ms]
+(pass) a projection replacement sends no DELETE after the request aborts during the keep-state read, inside its transaction [1.45ms]
+(pass) deleteChunksExcept outside a request still sends its DELETE inside a transaction [0.28ms]
+
+test/rust-engine-withdrawn-lead.test.ts:
+(pass) the lead of a segmented page on a Rust brain > does not show a world claim the ledger says was withdrawn [46.43ms]
+(pass) the lead of a segmented page on a Rust brain > blanks only the page whose overlay failed, not every lead read with it [35.02ms]
+(pass) the lead of a segmented page on a Rust brain > is left as it is when nothing was withdrawn [28.62ms]
+
+test/engine-parity/withdrawal-coverage-direct.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) withdrawal coverage matches a stored claim and exact subject but not another source or visibility [179.94ms]
+(pass) wildcard withdrawal covers any subject while an unrelated claim stays readable [95.08ms]
+[pglite arm] test/engine-parity/withdrawal-coverage-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/withdrawal-coverage-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/withdrawal-coverage-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/withdrawal-move-direct.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) withdrawal subject moves keep other sources unchanged [184.35ms]
+(pass) withdrawal subject moves tolerate destination collisions and repeated requests [109.84ms]
+[pglite arm] test/engine-parity/withdrawal-move-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/withdrawal-move-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/withdrawal-move-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/first-day-fact-bindings.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) engine parity: first-day fact bindings > lockSourceShared permits the source write in its transaction [215.94ms]
+(pass) engine parity: first-day fact bindings > listFactsToRetireFromPage selects session and exact or pattern context only [149.25ms]
+(pass) engine parity: first-day fact bindings > listLexicalContestCandidates respects trust, source and member-page boundaries [136.30ms]
+(pass) engine parity: first-day fact bindings > listRestatedPrivateCopies requires a stronger same-entity private row and no world copy [121.09ms]
+(pass) engine parity: first-day fact bindings > pruneHoldingPageVersions keeps the newest versions past the retention and per-write caps and is idempotent [659.93ms]
+(pass) engine parity: first-day fact bindings > readClaimWithdrawal distinguishes hidden provenance from own-page and visible ledger rows [221.05ms]
+(pass) engine parity: first-day fact bindings > readFactVisibility never returns another source fact [97.58ms]
+(pass) engine parity: first-day fact bindings > readMemberPageWithdrawal applies the members own-page and readable provenance rules [294.35ms]
+(pass) engine parity: first-day fact bindings > readMemberPageWithdrawal judges the owner by the owner read rule, which an owner-only source does not close [175.84ms]
+(pass) engine parity: first-day fact bindings > readReplacementTarget enforces source and private provenance with explicit own-page override [140.91ms]
+(pass) engine parity: first-day fact bindings > readPendingWriteReceipt matches the principal and request and returns queued state [98.95ms]
+(pass) engine parity: first-day fact bindings > keyless managed remember saves new, replacement and holding-page facts (the Rust arm stops on raw_sql) [1366.98ms]
+[pglite arm] test/engine-parity/first-day-fact-bindings.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/first-day-fact-bindings.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/first-day-fact-bindings.test.ts: 11 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/withdrawal-match-direct.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) withdrawal checks match entity or member subjects with source and visibility fences [167.48ms]
+(pass) wildcard withdrawal matches normalized claims but not unrelated claims [92.64ms]
+[pglite arm] test/engine-parity/withdrawal-match-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/withdrawal-match-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/withdrawal-match-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 74 pass
+ 0 fail
+ 421 expect() calls
+Ran 74 tests across 6 files. [30.59s]
