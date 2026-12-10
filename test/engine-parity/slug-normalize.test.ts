@@ -12,6 +12,8 @@
  *    A put by the stored decomposed spelling is refused whether or not a composed twin exists. A read of a slug that no stored page
  *    spells exactly finds the stored spelling that normalizeSlug maps to it (also `Unicode/CAFÉ-İ` for `cafe\u0301-i\u0307`),
  *    and rows in another source never use up the candidates a readable source holds.
+ *    A DIRECT `putPage` (no operation layer, so no admission refusal and no stored-slug scope) by the exact spelling a
+ *    page is stored under writes the normal form and leaves the stored row untouched: the same two rows on every arm.
  *    A read that finds no page by any exact spelling, and two stored spellings that normalize to the asked slug, is refused.
  *  - Regression: an engine that keeps the caller's NFD bytes (two pages that print the same name), or an op
  *    path that looks the raw spelling up and answers page_not_found for `People/Alice-Example`.
@@ -482,6 +484,57 @@ describe('engine parity: slug normal form', () => {
     expect(result).toEqual({ answer: { code: 'invalid_params', detail: 'legacy_slug_spelling', message: LEGACY_REFUSAL(stored, composed) }, unchanged: true });
     return result;
   });
+  parityTest('a direct putPage by the exact spelling of a capital-stored page writes the normal form, beside the stored row', { methods: ['putPage', 'readPageSnapshot', 'listPages'] }, async (engine, backend) => {
+    const stored = 'Notes/Direct-Cap';
+    const lower = 'notes/direct-cap';
+    if (backend === 'rust') {
+      // A Rust put stores the slug lowercased; a seed keeps a primary's stored spelling (seed/core.rs), and a seed needs
+      // an empty store, so the capital row goes in first, the way a seed stores it.
+      const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
+      const now = new Date().toISOString();
+      await seedPages(store.brain, 'seed-direct-put', [{ id: '90071', source_id: 'default', slug: stored, type: 'note', title: 'Cap', compiled_truth: 'Old.',
+        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }]);
+    } else {
+      await engine.putPage(lower, { type: 'note', title: 'Cap', compiled_truth: 'Old.', timeline: '' });
+      await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, lower]);
+      await engine.executeRaw('UPDATE pages SET text_projection_revision = knowledge_revision WHERE slug = $1', [stored]);
+    }
+    // A DIRECT engine.putPage: no operation layer, so no admission refusal (legacy-slug-put) and no withStoredSlug.
+    // The SQL engines' validateSlug keys the normal form with no scope set, so the upsert writes the lowercase
+    // row beside the stored capital one, which keeps its body (the exact-key read answers it unchanged).
+    const written = await engine.putPage(stored, { type: 'note', title: 'Cap', compiled_truth: 'New.', timeline: '' });
+    const kept = await engine.readPageSnapshot(stored, { sourceId: 'default', includeDeleted: true });
+    // Every page whose slug lowercases to the stored spelling, with its body and deleted state, read through the
+    // typed members on every arm (the Rust engine has no SQL dialect, a permanent named loss).
+    const rows = (await engine.listPages({ includeDeleted: true }))
+      .filter(p => p.slug.toLowerCase() === lower)
+      .sort((a, b) => a.slug.localeCompare(b.slug))
+      .map(p => ({ slug: p.slug, body: p.compiled_truth, deleted: p.deleted_at !== null && p.deleted_at !== undefined }));
+    const result = { written: { slug: written.slug, body: written.compiled_truth }, storedKept: kept?.page.compiled_truth ?? null, rows };
+    if (backend === 'rust') {
+      // KNOWN STOP (lane 1, pages): the Rust store resolves the stored spelling itself and changes that row in
+      // place, because the withStoredSlug scope the SQL engines' validateSlug honours is an in-process
+      // AsyncLocalStorage the multi-user served wire does not carry: on the served arms the publication
+      // the owner replays cannot tell a scoped existing-page write from a direct put, so the store cannot
+      // match SQL here without the scope crossing the owner-socket session protocol.
+      expect(result).toEqual({
+        written: { slug: stored, body: 'New.' },
+        storedKept: 'New.',
+        rows: [{ slug: stored, body: 'New.', deleted: false }],
+      });
+      throw capabilityMissing('pages', 'a direct putPage by a stored spelling (the multi-user served wire drops the withStoredSlug scope, so the store cannot tell a scoped existing-page write from a direct put)', 'partial');
+    }
+    expect(result).toEqual({
+      written: { slug: lower, body: 'New.' },
+      storedKept: 'Old.',
+      rows: [
+        { slug: lower, body: 'New.', deleted: false },
+        { slug: stored, body: 'Old.', deleted: false },
+      ],
+    });
+    return result;
+  });
+
   parityTest('a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters', { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
     const stored = 'Unicode/CAF\u00c9-\u0130';
     try {

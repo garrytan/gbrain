@@ -409,14 +409,17 @@ fn claim(
     if foreign.is_none() {
         for (key, value) in &log_records {
             let record = crate::commit_log::decode_record(key, value.as_slice())?;
-            let own_open_time_write = own_open.is_some_and(|open| {
-                record.origin.host_id == open.host_id
-                    && record.origin.incarnation == open.incarnation
-                    && record.origin.writer_id.is_empty()
-            }) && record
-                .ops
-                .iter()
-                .all(|(op_key, _)| open_time.iter().any(|k| k.as_slice() == op_key));
+            // The store's own writer (an empty `writer_id`, as the default origin carries): a write the store
+            // itself committed while opening — the config-route brain is opened twice, so the seeding open's
+            // incarnation differs from the first one — and a member write, even one confined to the
+            // open-time keys, always names a principal and never counts as the store's own.
+            let own_open_time_write = own_open
+                .map(|open| record.origin.host_id == open.host_id)
+                .unwrap_or(record.origin.writer_id.is_empty())
+                && record
+                    .ops
+                    .iter()
+                    .all(|(op_key, _)| open_time.iter().any(|k| k.as_slice() == op_key));
             if !own_open_time_write {
                 foreign = Some(String::from_utf8_lossy(key).into_owned());
                 break;

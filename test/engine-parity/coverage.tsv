@@ -176,10 +176,10 @@ pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
 getPage	pages	yes	418	yes	yes	yes	serves
-readPageSnapshot	pages	yes	174	no	yes	yes	serves
+readPageSnapshot	pages	yes	175	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1767	yes	yes	yes	serves
+putPage	pages	yes	1768	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -189,7 +189,7 @@ softDeletePage	pages	yes	411	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	22	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	16	no	yes	yes	serves
-listPages	pages	yes	58	yes	yes	yes	serves
+listPages	pages	yes	59	yes	yes	yes	serves
 findPages	pages	yes	6	no	yes	yes	serves
 listKnownNames	pages	yes	2	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	7	no	yes	yes	serves
