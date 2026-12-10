@@ -1,0 +1,107 @@
+bun test v1.4.5 (a7733435c)
+
+test/edit-page.test.ts:
+  Setting up brain schema (v349)...
+(pass) edit_page schema and catalog > tools/list shows the nested, closed edit and section schemas (expect_matches hidden on starter) [80.94ms]
+(pass) edit_page receipt diff > each change block lists removed lines before added lines [44.76ms]
+(pass) edit_page matching > a unique match publishes one new revision with a caller-view diff and write-through [635.97ms]
+(pass) edit_page matching > zero and multiple matches refuse with the edit index and match count, admitting nothing [276.43ms]
+(pass) edit_page matching > edits apply in order against the previous result, and a failing third edit rolls back all three [424.23ms]
+(pass) edit_page matching > a large edit still commits; its retained diff is capped at 8 KB encoded and marked truncated [506.53ms]
+[gbrain] content-sanity warn: notes/long (1388889 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) edit_page matching > a one-line edit on a 50k-line page commits with a windowed line diff [2336.77ms]
+(pass) edit_page matching > a stale revision is a revision_conflict that carries the current revision [549.05ms]
+(pass) edit_page matching > a bound client cannot edit outside its slug prefix [235.02ms]
+(pass) edit_page protected fences and privacy > protected text never matches; canonical fences stay in place; private rows never reach diff, receipt, replay or poll [550.59ms]
+(pass) edit_page protected fences and privacy > the edit surface is byte-equal to get_page content for remote and local readers [678.95ms]
+268 |     const bullet = lines.findIndex(line => line.includes('Example milestone'));
+269 |     expect(bullet).toBeGreaterThan(0);
+270 |     expect(lines[bullet - 1]).toContain('gbrain:materialized');
+271 |     const versionsBefore = await versions('notes/t');
+272 |     const removed = await edit('notes/t', [{ old_text: `${lines[bullet - 1]}\n${lines[bullet]}`, new_text: '' }]);
+273 |     expect({ isError: removed.isError, text: removed.text }).toMatchObject({ isError: false });
+                                                                   ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "isError": false,
++   "isError": true,
++   "text": 
++ "{
++   "error": "edit_no_match",
++   "code": "edit_no_match",
++   "message": "Edit 0's old_text was not found in the page.",
++   "suggestion": "Read get_page with include_content:true and copy old_text exactly, including whitespace; earlier edits in the same call have already been applied to the text it matches. Next: gbrain doctor --json",
++   "docs": "https://github.com/garrytan/gbrain/blob/master/docs/protocol/MEMORY_VERBS_v1.md#partial-page-edits-edit_page",
++   "detail": "edit_index=0 match_count=0",
++   "fix": {
++     "argv": [
++       "gbrain",
++       "doctor",
++       "--json"
++     ],
++     "command": "gbrain doctor --json",
++     "consent": [],
++     "actor": "host_admin",
++     "next": "tell_user_to_run",
++     "why": "Doctor reports what is missing or failing on the brain host.",
++     "requires_exclusive": false
++   },
++   "docs_cmd": [
++     "gbrain",
++     "errors",
++     "edit_no_match"
++   ],
++   "class": "server",
++   "retryable": false,
++   "contract_version": 1
++ }"
++ ,
+  }
+
+- Expected  - 1
++ Received  + 32
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/edit-page.test.ts:273:62)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/edit-page.test.ts:52:17)
+      at async withEnv (/code/garrytan/wt-privacy-writes-r8/test/helpers/with-env.ts:73:18)
+(fail) edit_page timeline semantics > removing a materialized timeline bullet deletes its row in one version; replay changes nothing [417.38ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section replace, append, prepend preserve outside bytes, horizontal rules, and timeline [715.17ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section create_if_missing appends ## heading before timeline; miss without it lists headings [382.20ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > duplicate headings require explicit occurrence on write [376.01ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section refuses protected_fence_in_section when target contains takes/facts fence and never leaks hidden headings [455.71ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > mutual exclusivity between edits and section, and OCC conflict on section edit [383.84ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > expect_matches replaces exact non-overlapping count and aborts atomically on mismatch [508.81ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section.content strips U+0000 and section.heading refuses U+0000; explicit inline ceilings refuse cleanly [397.08ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section edit refuses timeline delimiters (marker, dash+Timeline, cross-boundary dash, bare dated Timeline) and preserves siblings past nested code fences [489.34ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > explicit expect_matches: 1 uses non-overlapping count while omitted expect_matches keeps legacy uniqueness refusal [352.63ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > missing-section refusal redacts credential-like tokens in stored headings before persisting error details [227.39ms]
+  Setting up brain schema (v349)...
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) repo-less keyless PGLite parity for get_page section + edit_page section & expect_matches > full read/write section symmetry and expect_matches work with zero git checkout configured [579.12ms]
+
+test/timeline-correction-path-5970.test.ts:
+  Setting up brain schema (v349)...
+(pass) #5970 timeline correction path > both timeline op descriptions name the page-edit route with expected_revision [0.54ms]
+76 | 
+77 |     const edited = await dispatchToolCall(engine, 'edit_page', {
+78 |       slug: SLUG, expected_revision: read.revision,
+79 |       edits: [{ old_text: receipt.bullet as string, new_text: '- **2026-03-02** | manual — Signed the example sublease' }],
+80 |     }, OPTS);
+81 |     expect(edited.isError).toBeUndefined();
+                                ^
+error: expect(received).toBeUndefined()
+
+Received: true
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/timeline-correction-path-5970.test.ts:81:28)
+(fail) #5970 timeline correction path > the add receipt returns the rendered bullet, which is the exact line in the page, and editing that line corrects the row [354.83ms]
+
+2 tests failed:
+(fail) edit_page timeline semantics > removing a materialized timeline bullet deletes its row in one version; replay changes nothing [417.38ms]
+(fail) #5970 timeline correction path > the add receipt returns the rendered bullet, which is the exact line in the page, and editing that line corrects the row [354.83ms]
+
+ 23 pass
+ 2 fail
+ 283 expect() calls
+Ran 25 tests across 2 files. [17.08s]

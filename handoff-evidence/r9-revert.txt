@@ -1,0 +1,60 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+601 |           const snap = await stage(slug, truth);
+602 |           const rows = await engine.readManifest(snap.page.id!);
+603 |           expect(rows.map(row => [Number(row.byteStart), row.byteLen])).toEqual([[0, 11], [11, rowBytes], [11 + rowBytes, Buffer.byteLength(truth) - 11 - rowBytes]]);
+604 |           expect(truth.indexOf('|')).toBeGreaterThan(11 + rowBytes); // the pipe really arrives on a later row
+605 |           const ownerEdit = await edit(slug, snap.revision);
+606 |           expect([ownerEdit.isError, ownerEdit.code, canary]).toEqual([true, 'edit_protected_span', canary]);
+                                                                    ^
+error: expect(received).toEqual(expected)
+
+  [
+-   true,
+-   "edit_protected_span",
++   false,
++   undefined,
+    "SEP_PIPE_PIPE_CANARY",
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:606:63)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:97:11)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:570:13)
+(fail) carbon fix batch (pglite) > a separator arriving on a later row never begins the source it seeds (carbon r8 MUST 1) (pglite) [4118.86ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+601 |           const snap = await stage(slug, truth);
+602 |           const rows = await engine.readManifest(snap.page.id!);
+603 |           expect(rows.map(row => [Number(row.byteStart), row.byteLen])).toEqual([[0, 11], [11, rowBytes], [11 + rowBytes, Buffer.byteLength(truth) - 11 - rowBytes]]);
+604 |           expect(truth.indexOf('|')).toBeGreaterThan(11 + rowBytes); // the pipe really arrives on a later row
+605 |           const ownerEdit = await edit(slug, snap.revision);
+606 |           expect([ownerEdit.isError, ownerEdit.code, canary]).toEqual([true, 'edit_protected_span', canary]);
+                                                                    ^
+error: expect(received).toEqual(expected)
+
+  [
+-   true,
+-   "edit_protected_span",
++   false,
++   undefined,
+    "SEP_PIPE_PIPE_CANARY",
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:606:63)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:92:32)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:570:13)
+(fail) carbon fix batch (postgres) > a separator arriving on a later row never begins the source it seeds (carbon r8 MUST 1) (postgres) [5493.99ms]
+
+ 0 pass
+ 48 filtered out
+ 2 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [11.78s]

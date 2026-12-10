@@ -1,0 +1,58 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+592 |         };
+593 |         {
+594 |           const truth = `Intro line\n${headDash}`;
+595 |           const snap = await stage('notes/cut-dash-head', truth);
+596 |           const edit = await call(member, 'edit_page', { slug: 'notes/cut-dash-head', expected_revision: snap.revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+597 |           expect([edit.isError, edit.code]).toEqual([true, 'edit_protected_span']);
+                                                  ^
+error: expect(received).toEqual(expected)
+
+  [
+-   true,
+-   "edit_protected_span",
++   false,
++   undefined,
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:597:45)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:97:11)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:570:13)
+(fail) carbon fix batch (pglite) > a delimiter at the head boundary and on a row boundary still names its source (Capy) (pglite) [949.26ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+592 |         };
+593 |         {
+594 |           const truth = `Intro line\n${headDash}`;
+595 |           const snap = await stage('notes/cut-dash-head', truth);
+596 |           const edit = await call(member, 'edit_page', { slug: 'notes/cut-dash-head', expected_revision: snap.revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+597 |           expect([edit.isError, edit.code]).toEqual([true, 'edit_protected_span']);
+                                                  ^
+error: expect(received).toEqual(expected)
+
+  [
+-   true,
+-   "edit_protected_span",
++   false,
++   undefined,
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:597:45)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:92:32)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:570:13)
+(fail) carbon fix batch (postgres) > a delimiter at the head boundary and on a row boundary still names its source (Capy) (postgres) [2465.21ms]
+
+ 0 pass
+ 46 filtered out
+ 2 fail
+ 2 expect() calls
+Ran 2 tests across 1 file. [5.60s]

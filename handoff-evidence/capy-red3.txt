@@ -1,0 +1,98 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+647 |         const line = '- **2026-12-10** | old-name — ALIAS_CANARY';
+648 |         await engine.putPage(slug, { type: 'note', title: slug, timeline: '', compiled_truth: `Intro line\n${line}\nTail line.`, frontmatter: {} }, { sourceId: 'default' });
+649 |         // The edit view masks the citation: an edit over the citing line matches nothing.
+650 |         const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+651 |         const over = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: line, new_text: '' }], request_id: randomUUID() });
+652 |         expect([over.isError, over.code]).toEqual([true, 'edit_no_match']);
+                                                ^
+error: expect(received).toEqual(expected)
+
+  [
+-   true,
+-   "edit_no_match",
++   false,
++   undefined,
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:652:43)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:102:11)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:636:13)
+(fail) carbon fix batch (pglite) > a bare alias of a hidden page is a citation, never a label (Capy 01M9G10Y20CPJ7P8C9703J1GZS) (pglite) [491.82ms]
+(pass) carbon fix batch (pglite) > the bare-name oracle stays exactly as ruled: folder and link probes answer missing == unreadable, only a bare probe differs (Capy 01M9G10Y20CPJ7P8C9703J1GZT) (pglite) [337.29ms]
+713 |         const authority = { version: 1, principal: { kind: 'legacy_token', id: String(member.principal.id) }, remote: true, excludePrivate: true, sourceId: 'default',
+714 |           sourceIncarnation: 'unused', scopes: ['read', 'write'], operations: null, slugPrefixes: null } as unknown as WriteAuthority;
+715 |         const gate = () => authorizePageVisibility(engine, authority, 'notes/gate-private').then(() => 'allowed', (e: { code: string }) => e.code);
+716 |         const bare = await gate();
+717 |         const foreign = await withCallerAccess({ identity: ['member:fix-member'], privateReadableSources: ['default'], hidePrivate: false }, gate);
+718 |         expect(foreign).toBe(bare); // never the ambient caller's grant: same answer under a foreign scope
+                              ^
+error: expect(received).toBe(expected)
+
+Expected: "page_not_found"
+Received: "allowed"
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:718:25)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:102:11)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:701:13)
+(fail) carbon fix batch (pglite) > the publication gate never reads the ambient caller's grant, and the writer's own read grades keep its grant (Capy 01M9G10Y20CPJ7P8C9703J1GZV) (pglite) [123.64ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+647 |         const line = '- **2026-12-10** | old-name — ALIAS_CANARY';
+648 |         await engine.putPage(slug, { type: 'note', title: slug, timeline: '', compiled_truth: `Intro line\n${line}\nTail line.`, frontmatter: {} }, { sourceId: 'default' });
+649 |         // The edit view masks the citation: an edit over the citing line matches nothing.
+650 |         const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+651 |         const over = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: line, new_text: '' }], request_id: randomUUID() });
+652 |         expect([over.isError, over.code]).toEqual([true, 'edit_no_match']);
+      ^
+error: expect(received).toEqual(expected)
+
+  [
+-   true,
+-   "edit_no_match",
++   false,
++   undefined,
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at toEqual (unknown:1:1)
+      at /code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:652:43
+      at fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:97:32)
+      at /code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:636:13
+      at processTicksAndRejections (native:7:39)
+(fail) carbon fix batch (postgres) > a bare alias of a hidden page is a citation, never a label (Capy 01M9G10Y20CPJ7P8C9703J1GZS) (postgres) [2283.37ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the bare-name oracle stays exactly as ruled: folder and link probes answer missing == unreadable, only a bare probe differs (Capy 01M9G10Y20CPJ7P8C9703J1GZT) (postgres) [2260.44ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+713 |         const authority = { version: 1, principal: { kind: 'legacy_token', id: String(member.principal.id) }, remote: true, excludePrivate: true, sourceId: 'default',
+714 |           sourceIncarnation: 'unused', scopes: ['read', 'write'], operations: null, slugPrefixes: null } as unknown as WriteAuthority;
+715 |         const gate = () => authorizePageVisibility(engine, authority, 'notes/gate-private').then(() => 'allowed', (e: { code: string }) => e.code);
+716 |         const bare = await gate();
+717 |         const foreign = await withCallerAccess({ identity: ['member:fix-member'], privateReadableSources: ['default'], hidePrivate: false }, gate);
+718 |         expect(foreign).toBe(bare); // never the ambient caller's grant: same answer under a foreign scope
+                              ^
+error: expect(received).toBe(expected)
+
+Expected: "page_not_found"
+Received: "allowed"
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:718:25)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:97:32)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:701:13)
+(fail) carbon fix batch (postgres) > the publication gate never reads the ambient caller's grant, and the writer's own read grades keep its grant (Capy 01M9G10Y20CPJ7P8C9703J1GZV) (postgres) [2093.17ms]
+
+ 2 pass
+ 50 filtered out
+ 4 fail
+ 12 expect() calls
+Ran 6 tests across 1 file. [9.86s]

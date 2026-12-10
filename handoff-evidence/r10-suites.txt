@@ -1,0 +1,766 @@
+bun test v1.4.5 (a7733435c)
+
+test/cold-read-module-graph.test.ts:
+(pass) a cold read loads no write path > the get_page module loads neither the page write path nor PGLite WAL repair [176.48ms]
+(pass) a cold read loads no write path > the active-pack loader does not load the pack mutation module [47.22ms]
+
+test/member-read-access.test.ts:
+  Setting up brain schema (v349)...
+(pass) member read access (pglite, repo-less) > the brain records that it holds restrictions [0.35ms]
+(pass) member read access (pglite, repo-less) > fixture control: a trusted local caller reads every restricted page [24.89ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) member read access (pglite, repo-less) > an unbound token, a bot with granted_sources, an unknown member and an unlisted member see no restricted page on any path [7299.05ms]
+(pass) member read access (pglite, repo-less) > a listed member reads their page on the core paths, and only theirs [5765.81ms]
+(pass) member read access (pglite, repo-less) > a member's hybrid search keeps its vector arm (the index walk projects page_readers) [216.79ms]
+(pass) member read access (pglite, repo-less) > readers never relax visibility: private; a private_pages grant opens it to a listed member only [2179.62ms]
+(pass) member read access (pglite, repo-less) > GBRAIN_REMOTE_PRIVATE_PAGES=1 relaxes visibility only: restricted pages stay with their readers [4767.41ms]
+(pass) member read access (pglite, repo-less) > search.remote_private_pages=visible relaxes visibility only: restricted pages stay with their readers [3114.35ms]
+(pass) member read access (pglite, repo-less) > the publication gate applies the readers test to the stored principal, under every widening arm [288.23ms]
+(pass) member read access (pglite, repo-less) > a derivative or fact made while its origin was world stays hidden from every remote caller once the origin names readers [6780.74ms]
+(pass) member read access (pglite, repo-less) > slug enumeration answers a restricted page exactly like a missing one [784.34ms]
+(pass) member read access (pglite, repo-less) > a disabled member loses access on the next request [1020.56ms]
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) member read access (postgres, repo-less) > the brain records that it holds restrictions [0.30ms]
+(pass) member read access (postgres, repo-less) > fixture control: a trusted local caller reads every restricted page [12.12ms]
+(pass) member read access (postgres, repo-less) > an unbound token, a bot with granted_sources, an unknown member and an unlisted member see no restricted page on any path [5173.22ms]
+(pass) member read access (postgres, repo-less) > a listed member reads their page on the core paths, and only theirs [5843.58ms]
+(pass) member read access (postgres, repo-less) > a member's hybrid search keeps its vector arm (the index walk projects page_readers) [157.28ms]
+(pass) member read access (postgres, repo-less) > readers never relax visibility: private; a private_pages grant opens it to a listed member only [2248.79ms]
+(pass) member read access (postgres, repo-less) > GBRAIN_REMOTE_PRIVATE_PAGES=1 relaxes visibility only: restricted pages stay with their readers [4457.61ms]
+(pass) member read access (postgres, repo-less) > search.remote_private_pages=visible relaxes visibility only: restricted pages stay with their readers [3971.96ms]
+(pass) member read access (postgres, repo-less) > the publication gate applies the readers test to the stored principal, under every widening arm [265.13ms]
+(pass) member read access (postgres, repo-less) > a derivative or fact made while its origin was world stays hidden from every remote caller once the origin names readers [3722.55ms]
+(pass) member read access (postgres, repo-less) > slug enumeration answers a restricted page exactly like a missing one [676.34ms]
+(pass) member read access (postgres, repo-less) > a disabled member loses access on the next request [1437.58ms]
+
+test/access-writes.test.ts:
+  Setting up brain schema (v349)...
+(pass) remote writes under member read access (pglite, repo-less) > an unlisted member and an unbound token get the canonical page_not_found on every mutating op, and the page is unchanged [236.23ms]
+(pass) remote writes under member read access (pglite, repo-less) > under GBRAIN_REMOTE_PRIVATE_PAGES=1 an unlisted member is still refused [34.18ms]
+(pass) remote writes under member read access (pglite, repo-less) > a listed member writes its own page through the same ops [437.73ms]
+(pass) remote writes under member read access (pglite, repo-less) > a malformed readable_by is refused before anything is written, naming the entry and the corrected form [8.05ms]
+[persistence] phase=preparation reason=readable_by_invalid message="readable_by would leave this page unreadable by this connection." request_id=28696c0c-0a4b-4da5-b55f-3f7878c59fa0 operation=edit_page source=aw-team slug=notes/alice-ledger principal=legacy_token elapsed_ms=53; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=readable_by_invalid message="This write removes readable_by from a page that names readers." request_id=062d7aff-a310-4a09-a74b-5cfcef648395 operation=put_page source=aw-team slug=notes/alice-new principal=legacy_token elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) remote writes under member read access (pglite, repo-less) > a remote write cannot lock its writer out or drop readable_by [175.54ms]
+(pass) remote writes under member read access (pglite, repo-less) > publication re-resolves the writer: a stored write whose member is disabled before commit is refused, and a hatch does not relax it [44.02ms]
+(pass) remote writes under member read access (pglite, repo-less) > a member satisfying a folder rule writes pages under it through the durable write path; an unlisted member is still refused [273.95ms]
+(pass) remote writes under member read access (pglite, repo-less) > remove_link on an edge of a page the caller cannot read answers exactly as for a missing page and removes nothing [32.02ms]
+(pass) remote writes under member read access (pglite, repo-less) > the remote links effect skips a page the writer cannot read exactly as a missing one, under a privacy hatch too [684.90ms]
+(pass) remote writes under member read access (pglite, repo-less) > a stdio server bound to a member through mcp.stdio_member writes that member's pages; unbound it is refused [175.00ms]
+(pass) remote writes under member read access (pglite, repo-less) > GST-363: a stdio server started with --stdio-member writes as that member, ahead of config, and stamps it on the stored write [92.42ms]
+(pass) remote writes under member read access (pglite, repo-less) > under a privacy hatch the links effect resolves a stdio writer bound to a reader as that member: its mention edge is kept [114.15ms]
+[facts] keyless: automatic fact extraction off — memory comes from agent-authored `## Facts` fences and the `remember` verb. One optional key enables automatic extraction (OpenAI or Anthropic).
+(pass) remote writes under member read access (pglite, repo-less) > extract_facts treats a restricted source_slug exactly like a missing one [23.44ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) remote writes under member read access (postgres, repo-less) > an unlisted member and an unbound token get the canonical page_not_found on every mutating op, and the page is unchanged [289.29ms]
+(pass) remote writes under member read access (postgres, repo-less) > under GBRAIN_REMOTE_PRIVATE_PAGES=1 an unlisted member is still refused [38.34ms]
+(pass) remote writes under member read access (postgres, repo-less) > a listed member writes its own page through the same ops [274.89ms]
+(pass) remote writes under member read access (postgres, repo-less) > a malformed readable_by is refused before anything is written, naming the entry and the corrected form [12.02ms]
+[persistence] phase=preparation reason=readable_by_invalid message="readable_by would leave this page unreadable by this connection." request_id=fef7b99b-b6e6-463a-babd-c531fd880791 operation=edit_page source=aw-team slug=notes/alice-ledger principal=legacy_token elapsed_ms=22; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=readable_by_invalid message="This write removes readable_by from a page that names readers." request_id=23b981fb-addd-4467-9e92-a878343e493c operation=put_page source=aw-team slug=notes/alice-new principal=legacy_token elapsed_ms=27; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) remote writes under member read access (postgres, repo-less) > a remote write cannot lock its writer out or drop readable_by [140.21ms]
+(pass) remote writes under member read access (postgres, repo-less) > publication re-resolves the writer: a stored write whose member is disabled before commit is refused, and a hatch does not relax it [49.36ms]
+(pass) remote writes under member read access (postgres, repo-less) > a member satisfying a folder rule writes pages under it through the durable write path; an unlisted member is still refused [321.14ms]
+(pass) remote writes under member read access (postgres, repo-less) > remove_link on an edge of a page the caller cannot read answers exactly as for a missing page and removes nothing [44.11ms]
+(pass) remote writes under member read access (postgres, repo-less) > the remote links effect skips a page the writer cannot read exactly as a missing one, under a privacy hatch too [783.80ms]
+(pass) remote writes under member read access (postgres, repo-less) > a stdio server bound to a member through mcp.stdio_member writes that member's pages; unbound it is refused [178.06ms]
+(pass) remote writes under member read access (postgres, repo-less) > GST-363: a stdio server started with --stdio-member writes as that member, ahead of config, and stamps it on the stored write [79.27ms]
+(pass) remote writes under member read access (postgres, repo-less) > under a privacy hatch the links effect resolves a stdio writer bound to a reader as that member: its mention edge is kept [126.50ms]
+(pass) remote writes under member read access (postgres, repo-less) > extract_facts treats a restricted source_slug exactly like a missing one [13.43ms]
+
+test/edit-hidden-citations.test.ts:
+  Setting up brain schema (v349)...
+(pass) edit_page never matches inside or across a hidden citation, and keeps its bytes (pglite) [675.76ms]
+(pass) no extra newline when a hidden citation ends the body or opens the timeline (pglite) [270.15ms]
+(pass) a section holding a hidden citation is refused as a missing section (pglite) [463.36ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) edit_page never matches inside or across a hidden citation, and keeps its bytes (postgres) [2450.38ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) no extra newline when a hidden citation ends the body or opens the timeline (postgres) [2210.13ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a section holding a hidden citation is refused as a missing section (postgres) [2475.01ms]
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append no longer has the expected sha256, so nothing was appended." request_id=43a62f8f-6e47-40ab-a2b0-7e15e4178c25 operation=append_page source=default slug=notes/parent-append principal=legacy_token elapsed_ms=102; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append no longer has the expected sha256, so nothing was appended." request_id=263d4210-e85a-4555-b415-d25cff9f4493 operation=append_page source=default slug=notes/parent-append principal=legacy_token elapsed_ms=50; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append no longer has the expected sha256, so nothing was appended." request_id=56fe787a-717e-4af2-9446-ddb5606b76b0 operation=append_page source=default slug=notes/parent-append principal=legacy_token elapsed_ms=40; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/parent-append-segmented no longer has the expected sha256, so nothing was appended." request_id=113de0fd-9d4d-4d91-999a-dd4b79b9ec8c operation=append_page source=default slug=notes/parent-append-segmented principal=legacy_token elapsed_ms=65; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/parent-append-segmented no longer has the expected sha256, so nothing was appended." request_id=de3c0194-7569-4288-8f2e-2c4b61da1010 operation=append_page source=default slug=notes/parent-append-segmented principal=legacy_token elapsed_ms=34; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/parent-append-segmented no longer has the expected sha256, so nothing was appended." request_id=bc51f931-3272-46f8-8e19-238d0e2ffedb operation=append_page source=default slug=notes/parent-append-segmented principal=legacy_token elapsed_ms=45; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain] content-sanity warn: notes/parent-append-segmented (1440082 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) append_page tail checks never grade a guess of a hidden citation (pglite) [2128.68ms]
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-token-floor no longer has the expected sha256, so nothing was appended." request_id=9a8ae6b3-0366-4970-8240-78dd8019849f operation=append_page source=default slug=notes/parent-append-token-floor principal=legacy_token elapsed_ms=98; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-token-floor no longer has the expected sha256, so nothing was appended." request_id=d9d1158e-deaf-4fbc-972e-684b39f9b282 operation=append_page source=default slug=notes/parent-append-token-floor principal=legacy_token elapsed_ms=60; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-token-floor no longer has the expected sha256, so nothing was appended." request_id=dc554274-aadb-44d6-8051-641dc3c47dd4 operation=append_page source=default slug=notes/parent-append-token-floor principal=legacy_token elapsed_ms=43; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) append_page tail digest withheld for a token-floor citation (pglite) [503.87ms]
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-held-rederive no longer has the expected sha256, so nothing was appended." request_id=b14830db-c6b2-415e-810b-7e8439c77709 operation=append_page source=default slug=notes/parent-append-held-rederive principal=legacy_token elapsed_ms=108; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-held-rederive no longer has the expected sha256, so nothing was appended." request_id=3abc36aa-4cc3-4beb-8041-f68dd2b565e1 operation=append_page source=default slug=notes/parent-append-held-rederive principal=legacy_token elapsed_ms=68; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-held-rederive no longer has the expected sha256, so nothing was appended." request_id=abed1b14-0d1f-4a87-9652-b3c9596f9ebc operation=append_page source=default slug=notes/parent-append-held-rederive principal=legacy_token elapsed_ms=44; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) append_page tail digest withheld for a held-rederive citation (pglite) [417.65ms]
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-global-filter no longer has the expected sha256, so nothing was appended." request_id=3131589e-321f-4c62-ac10-22039bed00fe operation=append_page source=default slug=notes/parent-append-global-filter principal=legacy_token elapsed_ms=103; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-global-filter no longer has the expected sha256, so nothing was appended." request_id=bae74cc7-3f67-437f-a33b-05ee83ba1c24 operation=append_page source=default slug=notes/parent-append-global-filter principal=legacy_token elapsed_ms=58; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-global-filter no longer has the expected sha256, so nothing was appended." request_id=699e1801-b373-4c37-8d61-aacfb05affaa operation=append_page source=default slug=notes/parent-append-global-filter principal=legacy_token elapsed_ms=42; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) append_page tail digest withheld for a global-filter citation (pglite) [379.51ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append no longer has the expected sha256, so nothing was appended." request_id=bffe391e-0f15-4ffe-bb98-eba7a3d8979c operation=append_page source=default slug=notes/parent-append principal=legacy_token elapsed_ms=37; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append no longer has the expected sha256, so nothing was appended." request_id=a3a5a949-9495-4850-8792-c83de081fc84 operation=append_page source=default slug=notes/parent-append principal=legacy_token elapsed_ms=28; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append no longer has the expected sha256, so nothing was appended." request_id=a18a4cb8-e5f5-42f0-9764-c68a6d56aaeb operation=append_page source=default slug=notes/parent-append principal=legacy_token elapsed_ms=25; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/parent-append-segmented no longer has the expected sha256, so nothing was appended." request_id=1dab5d56-bd3e-418d-b6cf-d59124c0d14c operation=append_page source=default slug=notes/parent-append-segmented principal=legacy_token elapsed_ms=35; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/parent-append-segmented no longer has the expected sha256, so nothing was appended." request_id=a4bc885f-1332-4832-b289-a48fa3983ee0 operation=append_page source=default slug=notes/parent-append-segmented principal=legacy_token elapsed_ms=26; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/parent-append-segmented no longer has the expected sha256, so nothing was appended." request_id=58c66e8b-9544-4e32-88af-9b7e937141eb operation=append_page source=default slug=notes/parent-append-segmented principal=legacy_token elapsed_ms=27; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain] content-sanity warn: notes/parent-append-segmented (1440082 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) append_page tail checks never grade a guess of a hidden citation (postgres) [3652.67ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-token-floor no longer has the expected sha256, so nothing was appended." request_id=21d93ff6-c07b-48ed-9bc2-3522cf28a297 operation=append_page source=default slug=notes/parent-append-token-floor principal=legacy_token elapsed_ms=37; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-token-floor no longer has the expected sha256, so nothing was appended." request_id=44c2f5b4-e042-44e9-a90d-e8c30a91e3c5 operation=append_page source=default slug=notes/parent-append-token-floor principal=legacy_token elapsed_ms=25; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-token-floor no longer has the expected sha256, so nothing was appended." request_id=46f3b8a2-b6aa-4312-bb36-1b01c08dafd6 operation=append_page source=default slug=notes/parent-append-token-floor principal=legacy_token elapsed_ms=22; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) append_page tail digest withheld for a token-floor citation (postgres) [2095.60ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-held-rederive no longer has the expected sha256, so nothing was appended." request_id=ad210cc3-4ee0-41a9-b90a-e903561114f3 operation=append_page source=default slug=notes/parent-append-held-rederive principal=legacy_token elapsed_ms=43; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-held-rederive no longer has the expected sha256, so nothing was appended." request_id=5680b6c2-e6ea-4a0f-b622-aba8af38a3f3 operation=append_page source=default slug=notes/parent-append-held-rederive principal=legacy_token elapsed_ms=25; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-held-rederive no longer has the expected sha256, so nothing was appended." request_id=baf853b8-9265-41af-bab1-cf33869949a3 operation=append_page source=default slug=notes/parent-append-held-rederive principal=legacy_token elapsed_ms=27; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) append_page tail digest withheld for a held-rederive citation (postgres) [2247.86ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-global-filter no longer has the expected sha256, so nothing was appended." request_id=906c3089-8ae8-473a-a6cc-45d10cbcb532 operation=append_page source=default slug=notes/parent-append-global-filter principal=legacy_token elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-global-filter no longer has the expected sha256, so nothing was appended." request_id=17650e13-09f3-4238-8f72-e7672efb88f1 operation=append_page source=default slug=notes/parent-append-global-filter principal=legacy_token elapsed_ms=27; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The timeline tail of page notes/parent-append-global-filter no longer has the expected sha256, so nothing was appended." request_id=5ed909dd-cf39-4907-9ecd-beb9092223ab operation=append_page source=default slug=notes/parent-append-global-filter principal=legacy_token elapsed_ms=25; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) append_page tail digest withheld for a global-filter citation (postgres) [2163.09ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=935fdbc2-7e22-484b-9dd2-762d60008e68 operation=edit_page source=default slug=notes/parent-edit-segmented principal=legacy_token elapsed_ms=127; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain] content-sanity warn: notes/parent-edit-segmented (1440083 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) a segmented page with a hidden citation refuses the remote edit whole (pglite) [1816.51ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=64a861e0-549b-4d7f-bfdc-75690237b9d8 operation=edit_page source=default slug=notes/parent-edit-segmented principal=legacy_token elapsed_ms=72; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain] content-sanity warn: notes/parent-edit-segmented (1440083 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) a segmented page with a hidden citation refuses the remote edit whole (postgres) [3375.21ms]
+(pass) the edit view equals the page bytes with the hidden citation removed [2.33ms]
+
+test/edit-page.test.ts:
+  Setting up brain schema (v349)...
+(pass) edit_page schema and catalog > tools/list shows the nested, closed edit and section schemas (expect_matches hidden on starter) [76.45ms]
+(pass) edit_page receipt diff > each change block lists removed lines before added lines [43.96ms]
+(pass) edit_page matching > a unique match publishes one new revision with a caller-view diff and write-through [470.25ms]
+(pass) edit_page matching > zero and multiple matches refuse with the edit index and match count, admitting nothing [259.12ms]
+(pass) edit_page matching > edits apply in order against the previous result, and a failing third edit rolls back all three [410.62ms]
+(pass) edit_page matching > a large edit still commits; its retained diff is capped at 8 KB encoded and marked truncated [440.29ms]
+[gbrain] content-sanity warn: notes/long (1388889 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) edit_page matching > a one-line edit on a 50k-line page commits with a windowed line diff [2500.91ms]
+(pass) edit_page matching > a stale revision is a revision_conflict that carries the current revision [537.67ms]
+(pass) edit_page matching > a bound client cannot edit outside its slug prefix [250.93ms]
+(pass) edit_page protected fences and privacy > protected text never matches; canonical fences stay in place; private rows never reach diff, receipt, replay or poll [537.81ms]
+(pass) edit_page protected fences and privacy > the edit surface is byte-equal to get_page content for remote and local readers [674.50ms]
+(pass) edit_page timeline semantics > removing a materialized timeline bullet deletes its row in one version; replay changes nothing [536.86ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section replace, append, prepend preserve outside bytes, horizontal rules, and timeline [734.89ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section create_if_missing appends ## heading before timeline; miss without it lists headings [377.13ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > duplicate headings require explicit occurrence on write [389.59ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section refuses protected_fence_in_section when target contains takes/facts fence and never leaks hidden headings [430.17ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > mutual exclusivity between edits and section, and OCC conflict on section edit [388.26ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > expect_matches replaces exact non-overlapping count and aborts atomically on mismatch [508.66ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section.content strips U+0000 and section.heading refuses U+0000; explicit inline ceilings refuse cleanly [372.25ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section edit refuses timeline delimiters (marker, dash+Timeline, cross-boundary dash, bare dated Timeline) and preserves siblings past nested code fences [516.59ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > explicit expect_matches: 1 uses non-overlapping count while omitted expect_matches keeps legacy uniqueness refusal [351.07ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > missing-section refusal redacts credential-like tokens in stored headings before persisting error details [237.56ms]
+  Setting up brain schema (v349)...
+(pass) repo-less keyless PGLite parity for get_page section + edit_page section & expect_matches > full read/write section symmetry and expect_matches work with zero git checkout configured [586.67ms]
+
+test/access-on-behalf-of.test.ts:
+  Setting up brain schema (v349)...
+(pass) shared agents on_behalf_of (pglite, repo-less) > fixture control: without an audience the bot reads no restricted page and the dan-bound bot reads only dan's [3490.46ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > a two-member audience reads only the pages both members may read [2426.35ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > a one-member audience reads as that member: page readers and folder rules [3454.16ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > a group audience counts as one principal and reads what the group may read [1629.39ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > a guest reads no restricted page, and the agent's own member never adds to an audience view [3832.20ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > the audience is read on every call: switching it mid-session never keeps an earlier view [22.98ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > an audience inside tool arguments is refused before any read, even beside a valid header [2.37ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > a malformed, empty, oversized or conflicting audience is refused before any read [11.23ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > an entry outside may_act_for is refused with the operator's command, before membership is checked, and no content [3.80ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > may_act_for is read on every call: narrowing it refuses the next call [7.12ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > an unknown or disabled member, or an unknown group, is refused rather than read as a guest [8.05ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > privacy relaxes only for a one-member audience: granted_sources and the hatch never open a private page to a channel [45.31ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > every response carries _meta.access, and whoami returns the same view as access.applied [43.24ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > the semantic cache key differs for each audience, and from an unbound caller [0.61ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > a write under an audience is checked against the audience: an unreadable target is not_found, readers must keep every entry [192.31ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > a stored write keeps its audience: publication re-resolves it, never the principal's own member, and a revoked may_act_for refuses it [48.59ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > an agent job reads as the audience it was submitted for, never as its client's member [35.11ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > an agent job stays with the audience it was submitted for on every owner-fenced job read and cancel [147.08ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > a write receipt stays with the audience it was written for: get, list, cancel and request_id replay [334.07ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > a stdio server refuses every audience until mcp.stdio_may_act_for lists it [37.69ms]
+GBrain HTTP MCP server running on port 0
+  Health: http://localhost:0/health
+  MCP:    http://localhost:0/mcp
+  Auth:   Bearer token required (create with: gbrain auth create <name>)
+  CORS:   default-deny. Set GBRAIN_HTTP_CORS_ORIGIN=https://your.app to allow browser clients.
+
+⚠️  Do NOT use open OAuth registration for remote MCP access.
+   Tokens are managed via: gbrain auth create/list/revoke
+(pass) shared agents on_behalf_of (pglite, repo-less) > the legacy bearer transport reads the header and request-level _meta over a real socket [151.07ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > doctor warns on a may_act_for of * (credential or stdio) and is ok on explicit lists [3.44ms]
+(pass) shared agents on_behalf_of (pglite, repo-less) > each assertion is appended to the audit trail with its outcome [7.12ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) shared agents on_behalf_of (postgres, repo-less) > fixture control: without an audience the bot reads no restricted page and the dan-bound bot reads only dan's [2651.96ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > a two-member audience reads only the pages both members may read [2389.14ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > a one-member audience reads as that member: page readers and folder rules [2622.50ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > a group audience counts as one principal and reads what the group may read [1302.55ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > a guest reads no restricted page, and the agent's own member never adds to an audience view [4168.54ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > the audience is read on every call: switching it mid-session never keeps an earlier view [36.35ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > an audience inside tool arguments is refused before any read, even beside a valid header [2.25ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > a malformed, empty, oversized or conflicting audience is refused before any read [14.05ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > an entry outside may_act_for is refused with the operator's command, before membership is checked, and no content [3.79ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > may_act_for is read on every call: narrowing it refuses the next call [10.86ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > an unknown or disabled member, or an unknown group, is refused rather than read as a guest [9.92ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > privacy relaxes only for a one-member audience: granted_sources and the hatch never open a private page to a channel [77.56ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > every response carries _meta.access, and whoami returns the same view as access.applied [62.95ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > the semantic cache key differs for each audience, and from an unbound caller [0.19ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > a write under an audience is checked against the audience: an unreadable target is not_found, readers must keep every entry [93.52ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > a stored write keeps its audience: publication re-resolves it, never the principal's own member, and a revoked may_act_for refuses it [49.80ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > an agent job reads as the audience it was submitted for, never as its client's member [52.96ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > an agent job stays with the audience it was submitted for on every owner-fenced job read and cancel [142.56ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > a write receipt stays with the audience it was written for: get, list, cancel and request_id replay [329.07ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > a stdio server refuses every audience until mcp.stdio_may_act_for lists it [31.36ms]
+GBrain HTTP MCP server running on port 0
+  Health: http://localhost:0/health
+  MCP:    http://localhost:0/mcp
+  Auth:   Bearer token required (create with: gbrain auth create <name>)
+  CORS:   default-deny. Set GBRAIN_HTTP_CORS_ORIGIN=https://your.app to allow browser clients.
+
+⚠️  Do NOT use open OAuth registration for remote MCP access.
+   Tokens are managed via: gbrain auth create/list/revoke
+(pass) shared agents on_behalf_of (postgres, repo-less) > the legacy bearer transport reads the header and request-level _meta over a real socket [54.48ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > doctor warns on a may_act_for of * (credential or stdio) and is ok on explicit lists [7.81ms]
+(pass) shared agents on_behalf_of (postgres, repo-less) > each assertion is appended to the audit trail with its outcome [7.47ms]
+  Setting up brain schema (v349)...
+(pass) shared agents on an unrestricted brain (pglite, repo-less) > a channel audience never sees a private page under the operator hatch before any member exists [309.48ms]
+
+test/append-revocation-queue.test.ts:
+  Setting up brain schema (v349)...
+WEDGE_pglite {"revokeSettled":true,"appendSettled":true,"append":{"isError":false,"text":"{\"slug\":\"notes/wedge-target\",\"revision\":\"c8449953-7041-4ac8-94b8-1d67cc67847b\",\"body_bytes\":114,\"appended_bytes\":23,\"chunks_new\":1,\"receipt\":{\"noop\":false,\"slug\":\"notes/wedge-target\",\"chunks\":1,\"region\":\"truth\",\"status\":\"created_or_updated\",\"revision\":\"c8449953-7041-4ac8-94b8-1d67cc67847b\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"body_bytes\":114,\"chunks_new\":1,\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"disabled_by_config\",\"written\":false},\"appended_bytes\":23,\"embedding_state\":\"queued\",\"outcome\":{\"noop\":false,\"slug\":\"notes/wedge-target\",\"chunks\":1,\"region\":\"truth\",\"status\":\"created_or_updated\",\"revision\":\"c8449953-7041-4ac8-94b8-1d67cc67847b\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"body_bytes\":114,\"chunks_new\":1,\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"disabled_by_config\",\"written\":false},\"appended_bytes\":23,\"embedding_state\":\"queued\"},\"request_id\":\"abbfd942-10ea-4fb3-9679-62aa50e9d8dc\",\"state\":\"committed\",\"retry_after_ms\":null,\"created_at\":\"2026-12-10T12:52:05.534Z\",\"updated_at\":\"2026-12-10T12:52:05.777Z\"}}"}}
+WEDGE_FOLLOWUP_pglite {"settled":true}
+(pass) a group revoked while an append waits does not wedge the queue (pglite) [626.09ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+WEDGE_postgres {"revokeSettled":true,"appendSettled":true,"append":{"isError":false,"text":"{\"slug\":\"notes/wedge-target\",\"revision\":\"b3c76ba8-4447-4946-909f-b22e81142b41\",\"body_bytes\":114,\"appended_bytes\":23,\"chunks_new\":1,\"receipt\":{\"noop\":false,\"slug\":\"notes/wedge-target\",\"chunks\":1,\"region\":\"truth\",\"status\":\"created_or_updated\",\"revision\":\"b3c76ba8-4447-4946-909f-b22e81142b41\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"body_bytes\":114,\"chunks_new\":1,\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"disabled_by_config\",\"written\":false},\"appended_bytes\":23,\"embedding_state\":\"queued\",\"outcome\":{\"noop\":false,\"slug\":\"notes/wedge-target\",\"chunks\":1,\"region\":\"truth\",\"status\":\"created_or_updated\",\"revision\":\"b3c76ba8-4447-4946-909f-b22e81142b41\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"body_bytes\":114,\"chunks_new\":1,\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"disabled_by_config\",\"written\":false},\"appended_bytes\":23,\"embedding_state\":\"queued\"},\"request_id\":\"f72d2121-1270-409f-bd6b-686c29ae3dc6\",\"state\":\"committed\",\"retry_after_ms\":null,\"created_at\":\"2026-12-10T12:52:08.007Z\",\"updated_at\":\"2026-12-10T12:52:08.046Z\"}}"}}
+WEDGE_FOLLOWUP_postgres {"settled":true}
+(pass) a group revoked while an append waits does not wedge the queue (postgres) [2342.03ms]
+
+test/timeline-line-shape.test.ts:
+(pass) timeline cut-line prefix regexes > every prefix of an admitted line, cut before its source, opens a cut line (NOTE 3) [0.65ms]
+(pass) timeline cut-line prefix regexes > a line the full-line regexes never admit opens no cut [0.33ms]
+(pass) timeline cut-line prefix regexes > the separator oracle fires exactly from the header's proven completion to the source (MUST 3, carbon r3) [0.53ms]
+(pass) timeline cut-line prefix regexes > collapsing the head changes no oracle answer (carbon r4) [2.17ms]
+(pass) timeline cut-line prefix regexes > the oracles answer the pathological indents in one pass, through the scan's own wiring (carbon r4) [0.21ms]
+
+test/timeline-correction-path-5970.test.ts:
+  Setting up brain schema (v349)...
+(pass) #5970 timeline correction path > both timeline op descriptions name the page-edit route with expected_revision [0.56ms]
+(pass) #5970 timeline correction path > the add receipt returns the rendered bullet, which is the exact line in the page, and editing that line corrects the row [583.83ms]
+
+test/hidden-citation-links-and-floors.test.ts:
+  Setting up brain schema (v349)...
+(pass) markdown root citation stays absent from visible-edit receipt (pglite) [497.49ms]
+(pass) markdown relative citation stays absent from visible-edit receipt (pglite) [333.42ms]
+(pass) control: readable markdown citation is still editable (pglite) [280.07ms]
+(pass) token-floor citation stays absent from visible-edit receipt (pglite) [297.14ms]
+(pass) held-rederive citation stays absent from visible-edit receipt (pglite) [291.22ms]
+(pass) global-filter citation stays absent from visible-edit receipt (pglite) [287.14ms]
+(pass) editing the separator before a leading hidden timeline citation cannot declassify it (pglite) [109.54ms]
+(pass) editing the separator before a leading hidden truth citation cannot declassify it (pglite) [100.16ms]
+(pass) missing-section refusal never lists hidden indented heading (pglite) [91.79ms]
+(pass) probing across a hidden citation is indistinguishable from a page without it (pglite) [128.47ms]
+(pass) first visible character after an opening hidden citation is editable (pglite) [259.09ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) markdown root citation stays absent from visible-edit receipt (postgres) [2260.28ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) markdown relative citation stays absent from visible-edit receipt (postgres) [2217.40ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) control: readable markdown citation is still editable (postgres) [2353.39ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) token-floor citation stays absent from visible-edit receipt (postgres) [2295.19ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) held-rederive citation stays absent from visible-edit receipt (postgres) [2259.38ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) global-filter citation stays absent from visible-edit receipt (postgres) [2144.95ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) editing the separator before a leading hidden timeline citation cannot declassify it (postgres) [2094.27ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) editing the separator before a leading hidden truth citation cannot declassify it (postgres) [2034.83ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) missing-section refusal never lists hidden indented heading (postgres) [2126.07ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) probing across a hidden citation is indistinguishable from a page without it (postgres) [2108.55ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) first visible character after an opening hidden citation is editable (postgres) [2175.44ms]
+
+test/get-page-grep-alternatives-3786.test.ts:
+(pass) grepAlternatives > an inner pipe between non-space text names each side, lowercased, escapes dropped, deduplicated [0.30ms]
+(pass) grepAlternatives > a spaced, leading or trailing pipe, or no pipe, names none [0.06ms]
+(pass) get_page grep with a|b > each alternative matches, and the response lists them [1.07ms]
+(pass) get_page grep with a|b > a page that really holds the literal pipe still matches it, once [0.15ms]
+(pass) get_page grep with a|b > a Markdown table row term stays literal and finds only that row [0.15ms]
+(pass) get_page grep with a|b > an alternative with no match drops out; when none match the result is empty [0.23ms]
+(pass) get_page grep with a|b > a plain term is unchanged and carries no alternatives [0.13ms]
+
+test/stale-member-rebind-writes.test.ts:
+  Setting up brain schema (v349)...
+(pass) stale member snapshot cannot add tags after a credential rebind (pglite) [533.50ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) stale member snapshot cannot add tags after a credential rebind (postgres) [2321.68ms]
+(pass) an honest unbound credential snapshot still writes (pglite) [191.94ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) an honest unbound credential snapshot still writes (postgres) [2132.59ms]
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/forced-cut-read no longer has the expected sha256, so nothing was appended." request_id=d80d5746-d892-4b3a-99b5-57dff77bfc08 operation=append_page source=default slug=notes/forced-cut-read principal=legacy_token elapsed_ms=223; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > get_page body:'none' withholds a forced-cut tail digest whose hidden citation opens before the window (pglite) [6866.10ms]
+(pass) carbon fix batch (pglite) > the digest guard uses the full read policy: floors, re-derivation holds and the filter policy withhold it (pglite) [13647.79ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=426892ef-cf4d-42a4-ac3f-cfcddf7b6458 operation=edit_page source=default slug=notes/cut-hyphen-year principal=legacy_token elapsed_ms=118; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=6772814a-9767-4372-9f27-fedfbc90ff57 operation=edit_page source=default slug=notes/cut-hyphen-month principal=legacy_token elapsed_ms=61; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=f5aae8d9-3795-4a4a-95a5-424d412d1e49 operation=edit_page source=default slug=notes/cut-dashed-hyphen principal=legacy_token elapsed_ms=45; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=8bcae1ff-2d4b-4e16-9d3b-31b02a583602 operation=edit_page source=default slug=notes/cut-open-stars principal=legacy_token elapsed_ms=36; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=7f629d17-9645-407e-afe6-ac87c71c731e operation=edit_page source=default slug=notes/cut-dash-stars principal=legacy_token elapsed_ms=28; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=591043ce-9529-4ba3-a98c-0d157b9f17c9 operation=edit_page source=default slug=notes/cut-spaces-only principal=legacy_token elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=a833aee6-3168-412c-8d64-3bfbabd7a9ee operation=edit_page source=default slug=notes/cut-cn-stars principal=legacy_token elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=83506394-34d9-4e82-8e76-44d7e9e38a61 operation=edit_page source=default slug=notes/cut-cn-no-ri principal=legacy_token elapsed_ms=19; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=7c3efac7-f977-4429-819d-724eb116d037 operation=edit_page source=default slug=notes/cut-en-nbsp-4096 principal=legacy_token elapsed_ms=19; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=2700b668-c16f-4148-b6a3-8f168819dc58 operation=edit_page source=default slug=notes/cut-cn-fwsp-pipe principal=legacy_token elapsed_ms=19; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a segmented scan classifies a cut citation line with no dash or a cut year (pglite) [19254.53ms]
+(pass) carbon fix batch (pglite) > a citation's target resolves like a link: page-relative hrefs, wikilinks and mixed case (pglite) [771.97ms]
+(pass) carbon fix batch (pglite) > the owner's receipt diff after a later edit is master's real diff, not blanked (pglite) [420.15ms]
+(pass) carbon fix batch (pglite) > the citation guard judges by the caller's read policy and bounds only hidable callers (pglite) [997.10ms]
+(pass) carbon fix batch (pglite) > a citation's mixed-case basename resolves and no crowd of public pages pushes its target out (pglite) [435.49ms]
+(pass) carbon fix batch (pglite) > an owner's stale receipt over plain indented markdown is master's bytes, not blanked (MUST A) (pglite) [365.11ms]
+(pass) carbon fix batch (pglite) > an owner's stale receipt over plain indented SEGMENTED markdown is master's bytes (MUST A) (pglite) [3995.26ms]
+(pass) carbon fix batch (pglite) > a revoked reader's stale segmented receipt stays blanked over its archived base (MUST A) (pglite) [4341.04ms]
+(pass) carbon fix batch (pglite) > a writer's own citation cannot probe whether a slug exists (Capy) (pglite) [507.37ms]
+(pass) carbon fix batch (pglite) > a missing cited slug and an unreadable one answer the same through every on-behalf-of form (carbon r7 MUST 2) (pglite) [313.67ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=eb3a60dc-feb6-412b-9f6e-fb76b7ccbb95 operation=edit_page source=default slug=notes/sep-later-row-0 principal=legacy_token elapsed_ms=121; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=1857b58d-9fee-4d44-a53b-6e50caf72390 operation=edit_page source=default slug=notes/sep-later-row-1 principal=legacy_token elapsed_ms=65; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=30de13b2-8baa-4f67-a2ff-6ad6b201608a operation=edit_page source=default slug=notes/sep-later-row-2 principal=legacy_token elapsed_ms=49; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=c7ad4cc5-84fc-4bbf-99f1-45d66b4aa3a6 operation=edit_page source=default slug=notes/sep-split-row principal=legacy_token elapsed_ms=53; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a separator arriving on a later row never begins the source it seeds (carbon r8 MUST 1) (pglite) [16642.08ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=bb19d32b-7aad-4ae6-bedc-219af32d38f7 operation=edit_page source=default slug=notes/cut-dash-head principal=legacy_token elapsed_ms=113; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=afbe6930-0c6f-48b5-9eac-caf4c9177c64 operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=155; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=1a555496-e769-44c0-991d-18f5a2d5835d operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=56; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a delimiter at the head boundary and on a row boundary still names its source (Capy) (pglite) [10166.09ms]
+(pass) carbon fix batch (pglite) > ordinary long prose with a short year token does not open a cut (Capy) (pglite) [641.06ms]
+(pass) carbon fix batch (pglite) > the floorless owner's segmented edit keeps master's result on unclassifiable prose (Capy) (pglite) [633.93ms]
+(pass) carbon fix batch (pglite) > pipe-free CJK prose that names a year and a page refuses no edit (carbon r7 MUST 1) (pglite) [437.62ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=692cfeed-377e-401c-8908-2b6fd6b79f17 operation=edit_page source=default slug=notes/rowpipe-header principal=legacy_token elapsed_ms=121; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=5b5033bd-7f0c-482b-aaea-6cc07fd00b63 operation=edit_page source=default slug=notes/rowpipe-header principal=legacy_token elapsed_ms=53; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a cut-open header whose pipe lands on a later row still guards the citation it names (carbon r7 MUST 1) (pglite) [3515.85ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=415e57fd-fd01-4383-8613-feb007ce5551 operation=edit_page source=default slug=notes/owner-drop-window principal=legacy_token elapsed_ms=110; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=73038c0d-dbf9-470c-b71a-b47cc450ea5e operation=edit_page source=default slug=notes/owner-drop-window principal=legacy_token elapsed_ms=43; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > the floorless owner's scan never drops cut-line bytes past the 8 KB window (Capy) (pglite) [571.88ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=8d5974d3-a4a3-46b7-9cbe-0526882aaae8 operation=edit_page source=default slug=notes/cut-postdash-indent principal=legacy_token elapsed_ms=98; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a post-dash indent classifies in one pass, not past the prepare budget (carbon r4) (pglite) [2642.00ms]
+(pass) carbon fix batch (pglite) > a stored on_behalf_of writer's read policy mirrors its own reads (MUST B) (pglite) [316.62ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/forced-cut-read no longer has the expected sha256, so nothing was appended." request_id=e4044eaf-e835-48b6-bf04-7eac3a3eec90 operation=append_page source=default slug=notes/forced-cut-read principal=legacy_token elapsed_ms=55; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > get_page body:'none' withholds a forced-cut tail digest whose hidden citation opens before the window (postgres) [8583.55ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the digest guard uses the full read policy: floors, re-derivation holds and the filter policy withhold it (postgres) [15169.96ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=150ef54b-7c37-4d83-9ee1-0385f1e841c8 operation=edit_page source=default slug=notes/cut-hyphen-year principal=legacy_token elapsed_ms=52; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=f33c2ccc-06a9-40a5-ae98-1d2be2ad7f30 operation=edit_page source=default slug=notes/cut-hyphen-month principal=legacy_token elapsed_ms=39; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=ff8ad358-5124-4ced-b8a8-05d4964ee871 operation=edit_page source=default slug=notes/cut-dashed-hyphen principal=legacy_token elapsed_ms=38; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=9704cfe0-b73b-4011-96f9-7dfd19756e70 operation=edit_page source=default slug=notes/cut-open-stars principal=legacy_token elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=247c11f4-6f5c-4b01-a23d-e1d0c3f3e231 operation=edit_page source=default slug=notes/cut-dash-stars principal=legacy_token elapsed_ms=34; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=745d3732-25b0-4d1d-951f-a0247508ace0 operation=edit_page source=default slug=notes/cut-spaces-only principal=legacy_token elapsed_ms=28; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=1b80e84a-8081-43c4-9545-78b80e79bc12 operation=edit_page source=default slug=notes/cut-cn-stars principal=legacy_token elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=3d3cfcd5-f29d-4c30-bd72-9e6a9f0cd225 operation=edit_page source=default slug=notes/cut-cn-no-ri principal=legacy_token elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=04d41ca5-8bb5-4904-b84f-c714368cbd81 operation=edit_page source=default slug=notes/cut-en-nbsp-4096 principal=legacy_token elapsed_ms=23; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=cdef0f2b-5a6b-49ce-9d95-7536f844a605 operation=edit_page source=default slug=notes/cut-cn-fwsp-pipe principal=legacy_token elapsed_ms=21; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a segmented scan classifies a cut citation line with no dash or a cut year (postgres) [20868.11ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a citation's target resolves like a link: page-relative hrefs, wikilinks and mixed case (postgres) [2789.39ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the owner's receipt diff after a later edit is master's real diff, not blanked (postgres) [2281.39ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the citation guard judges by the caller's read policy and bounds only hidable callers (postgres) [3209.39ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a citation's mixed-case basename resolves and no crowd of public pages pushes its target out (postgres) [2411.33ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > an owner's stale receipt over plain indented markdown is master's bytes, not blanked (MUST A) (postgres) [2266.21ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > an owner's stale receipt over plain indented SEGMENTED markdown is master's bytes (MUST A) (postgres) [5745.35ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a revoked reader's stale segmented receipt stays blanked over its archived base (MUST A) (postgres) [5896.83ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a writer's own citation cannot probe whether a slug exists (Capy) (postgres) [2391.57ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a missing cited slug and an unreadable one answer the same through every on-behalf-of form (carbon r7 MUST 2) (postgres) [2276.57ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=47b24cdc-8a17-4fb3-838d-14284965cc27 operation=edit_page source=default slug=notes/sep-later-row-0 principal=legacy_token elapsed_ms=47; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=0a0c8eb9-904e-4e32-a591-d004b0159b00 operation=edit_page source=default slug=notes/sep-later-row-1 principal=legacy_token elapsed_ms=45; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=d0293645-b8a0-4b0c-832c-30fc294c5d21 operation=edit_page source=default slug=notes/sep-later-row-2 principal=legacy_token elapsed_ms=36; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=faa52ba9-d643-4a61-8c16-5e56db36949e operation=edit_page source=default slug=notes/sep-split-row principal=legacy_token elapsed_ms=37; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a separator arriving on a later row never begins the source it seeds (carbon r8 MUST 1) (postgres) [18136.26ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=5130242e-8aea-42a5-bcf5-c7476f8a8ae0 operation=edit_page source=default slug=notes/cut-dash-head principal=legacy_token elapsed_ms=42; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=f57c12a7-157d-467e-b5cb-bf91cd20757b operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=114; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=df80d2e4-9ee0-4e2c-b0f8-a5d43fd2564c operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=35; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a delimiter at the head boundary and on a row boundary still names its source (Capy) (postgres) [11732.86ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > ordinary long prose with a short year token does not open a cut (Capy) (postgres) [2299.91ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the floorless owner's segmented edit keeps master's result on unclassifiable prose (Capy) (postgres) [2419.37ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > pipe-free CJK prose that names a year and a page refuses no edit (carbon r7 MUST 1) (postgres) [2259.16ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=a3832c3c-2c1b-4ead-af74-39327e138422 operation=edit_page source=default slug=notes/rowpipe-header principal=legacy_token elapsed_ms=46; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=d7aa0c36-ab16-42aa-b958-7586de48f922 operation=edit_page source=default slug=notes/rowpipe-header principal=legacy_token elapsed_ms=32; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a cut-open header whose pipe lands on a later row still guards the citation it names (carbon r7 MUST 1) (postgres) [5427.48ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=416e207d-3368-4f02-a6f3-2ba89e662b4c operation=edit_page source=default slug=notes/owner-drop-window principal=legacy_token elapsed_ms=43; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=be997f98-7c18-4d5d-8fab-040bfe1e39a8 operation=edit_page source=default slug=notes/owner-drop-window principal=legacy_token elapsed_ms=26; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > the floorless owner's scan never drops cut-line bytes past the 8 KB window (Capy) (postgres) [2324.36ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=a8938a41-b9a2-4f0e-90e5-8b21a9be21bb operation=edit_page source=default slug=notes/cut-postdash-indent principal=legacy_token elapsed_ms=45; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a post-dash indent classifies in one pass, not past the prepare budget (carbon r4) (postgres) [4552.82ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a stored on_behalf_of writer's read policy mirrors its own reads (MUST B) (postgres) [2173.18ms]
+(pass) carbon r2 fix batch (pglite) > a receipt never leaks revoked citation bytes removed or quoted mid-block (MUST 1) (pglite) [686.69ms]
+(pass) carbon r2 fix batch (pglite) > the citation guard covers pages the owner's own reads refuse (MUST 2) (pglite) [170.49ms]
+(pass) carbon r2 fix batch (pglite) > the owner's appends, receipts and floored edits stay master's bytes (MUST 5) (pglite) [4342.99ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=49216f35-290f-4b4e-8cab-ef37832b9923 operation=edit_page source=default slug=notes/linkshape-seg principal=legacy_token elapsed_ms=126; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon r2 fix batch (pglite) > link-shaped citations stay hidden on segmented admission, publication and the receipt (MUST 6) (pglite) [4961.96ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon r2 fix batch (postgres) > a receipt never leaks revoked citation bytes removed or quoted mid-block (MUST 1) (postgres) [2476.16ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon r2 fix batch (postgres) > the citation guard covers pages the owner's own reads refuse (MUST 2) (postgres) [1993.92ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon r2 fix batch (postgres) > the owner's appends, receipts and floored edits stay master's bytes (MUST 5) (postgres) [5834.41ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=e85460cc-72f3-496f-a7b6-d95d99917384 operation=edit_page source=default slug=notes/linkshape-seg principal=legacy_token elapsed_ms=54; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon r2 fix batch (postgres) > link-shaped citations stay hidden on segmented admission, publication and the receipt (MUST 6) (postgres) [6625.76ms]
+
+test/access-qm-actor.test.ts:
+  Setting up brain schema (v349)...
+(pass) attested actor x-qm-actor (pglite, repo-less) > an attested call reads as the linked member, reports it in _meta.access, and never echoes the id [107.85ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > two linked members: each reads only their own readers pages through the same attest client [208.44ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > an attested call never reads a visibility: private page, even with granted_sources on the client and the operator hatch [156.52ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > acting_user equal to the header is accepted and stripped before the handler [6.52ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > refusals: no right, op not attested, argument mismatch, argument without attestation, invalid id [12.26ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > HARN-1: on a member-bound credential, acting_user naming its own member runs exactly as the token; anyone else is argument_mismatch [510.44ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > HARN-1: acting_user never widens a credential bound to no member: a may_act_for credential, a bare credential and stdio are refused [4.58ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > the right follows the token's grant: an authorization-code token of an attest client is not attested [9.54ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > the header beside an on_behalf_of audience is refused as an invalid audience [1.95ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > links compare exactly: case, 256 characters and colons; unlink and disable apply on the next call [24.24ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > link commands refuse duplicates, invalid ids and members that are not enabled; previews write nothing [5.77ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > GST-1158: link by declared email links exactly as link by member id; it never creates a member or picks among several [11.00ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > the attest right is granted only to a member-less client-credentials client or legacy token, for attestable ops [5.16ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > a pending attested write publishes as the member and is refused after unlink, relink to another member, or disable [274.71ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > an agent job submitted for an attested actor reads as the member until the link is gone [57.77ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > operations not keyed to the person yet are never attested: refused at rescope, at bind and at every call [59.49ms]
+GBrain HTTP MCP server running on port 0
+  Health: http://localhost:0/health
+  MCP:    http://localhost:0/mcp
+  Auth:   Bearer token required (create with: gbrain auth create <name>)
+  CORS:   default-deny. Set GBRAIN_HTTP_CORS_ORIGIN=https://your.app to allow browser clients.
+
+⚠️  Do NOT use open OAuth registration for remote MCP access.
+   Tokens are managed via: gbrain auth create/list/revoke
+(pass) attested actor x-qm-actor (pglite, repo-less) > the legacy bearer transport reads x-qm-actor over a real socket and serves the description on initialize [136.69ms]
+(pass) attested actor x-qm-actor (pglite, repo-less) > each actor assertion is appended to the audit trail with outcome and reason, never page content [12.58ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) attested actor x-qm-actor (postgres, repo-less) > an attested call reads as the linked member, reports it in _meta.access, and never echoes the id [80.39ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > two linked members: each reads only their own readers pages through the same attest client [123.11ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > an attested call never reads a visibility: private page, even with granted_sources on the client and the operator hatch [105.34ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > acting_user equal to the header is accepted and stripped before the handler [6.57ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > refusals: no right, op not attested, argument mismatch, argument without attestation, invalid id [8.38ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > HARN-1: on a member-bound credential, acting_user naming its own member runs exactly as the token; anyone else is argument_mismatch [535.44ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > HARN-1: acting_user never widens a credential bound to no member: a may_act_for credential, a bare credential and stdio are refused [4.59ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > the right follows the token's grant: an authorization-code token of an attest client is not attested [16.06ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > the header beside an on_behalf_of audience is refused as an invalid audience [1.50ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > links compare exactly: case, 256 characters and colons; unlink and disable apply on the next call [31.39ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > link commands refuse duplicates, invalid ids and members that are not enabled; previews write nothing [5.76ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > GST-1158: link by declared email links exactly as link by member id; it never creates a member or picks among several [15.40ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > the attest right is granted only to a member-less client-credentials client or legacy token, for attestable ops [8.31ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > a pending attested write publishes as the member and is refused after unlink, relink to another member, or disable [195.12ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > an agent job submitted for an attested actor reads as the member until the link is gone [50.34ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > operations not keyed to the person yet are never attested: refused at rescope, at bind and at every call [56.39ms]
+GBrain HTTP MCP server running on port 0
+  Health: http://localhost:0/health
+  MCP:    http://localhost:0/mcp
+  Auth:   Bearer token required (create with: gbrain auth create <name>)
+  CORS:   default-deny. Set GBRAIN_HTTP_CORS_ORIGIN=https://your.app to allow browser clients.
+
+⚠️  Do NOT use open OAuth registration for remote MCP access.
+   Tokens are managed via: gbrain auth create/list/revoke
+(pass) attested actor x-qm-actor (postgres, repo-less) > the legacy bearer transport reads x-qm-actor over a real socket and serves the description on initialize [48.90ms]
+(pass) attested actor x-qm-actor (postgres, repo-less) > each actor assertion is appended to the audit trail with outcome and reason, never page content [8.68ms]
+(pass) serverInfo.description (GST-359 item 6) > fits 120 characters, carries the brain-first rule, and leaves instructions byte-identical [0.19ms]
+
+test/hidden-citation-segmented-and-caps.test.ts:
+  Setting up brain schema (v349)...
+SEGMENTED_REVOKED_VALIDATE_pglite {"refusal":"edit_protected_span"}
+(pass) a citation revoked between segmented edit preparation and publication refuses the edit (pglite) [1585.14ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/forced-cut-tail no longer has the expected sha256, so nothing was appended." request_id=cea43e67-7617-4ca4-b9a5-6f2af7c220a9 operation=append_page source=default slug=notes/forced-cut-tail principal=legacy_token elapsed_ms=237; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) eof tail after a preceding forced cut never returns a hidden citation digest (pglite) [6834.17ms]
+[gbrain] content-sanity warn: notes/three-row-tail (3400119 bytes) — exceeds warn threshold; stored and searchable, no action needed
+TAIL_ROWS_DEBUG [[118,"forced","lf"],[1048576,"forced","lf"],[1048576,"forced","mid"],[1048576,"forced","mid"],[254273,"eof","mid"]]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/three-row-tail no longer has the expected sha256, so nothing was appended." request_id=fcc045d7-6d81-4c61-abef-5305801cf97a operation=append_page source=default slug=notes/three-row-tail principal=legacy_token elapsed_ms=170; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/three-row-tail no longer has the expected sha256, so nothing was appended." request_id=714f8354-f942-4dce-99b8-6cce327c9918 operation=append_page source=default slug=notes/three-row-tail principal=legacy_token elapsed_ms=83; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) a final line spanning several segment rows after an edit still grades the tail for a reader who can read the citation (pglite) [2175.92ms]
+[gbrain] content-sanity warn: notes/always-load-fallback (1200073 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[persistence] phase=preparation reason=edit_no_match message="Edit 0's old_text was not found in the page." request_id=56708c5b-8fad-40da-90a7-d7f143808c73 operation=edit_page source=default slug=notes/always-load-fallback principal=legacy_token elapsed_ms=126; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) the always-loaded segmented fallback still masks a hidden citation (pglite) [1771.46ms]
+LONG_LINE_SAMPLE {"mib":1,"ms":101.11659099999815,"splitChars":2097151,"maxLineChars":1048576,"segmentBytes":1048619,"externalMemoryGrowth":9798750,"rssGrowth":0}
+LONG_LINE_SAMPLE {"mib":2,"ms":129.40964600001462,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":2097195,"externalMemoryGrowth":33618062,"rssGrowth":34521088}
+LONG_LINE_SAMPLE {"mib":4,"ms":141.32004100002814,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":3145771,"externalMemoryGrowth":43036799,"rssGrowth":53063680}
+LONG_LINE_SAMPLE {"mib":8,"ms":149.87389200000325,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":4194347,"externalMemoryGrowth":66907258,"rssGrowth":75599872}
+LONG_LINE_SAMPLE {"mib":16,"ms":170.6209229999804,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":6291499,"externalMemoryGrowth":95248791,"rssGrowth":115003392}
+LONG_LINE_SAMPLE {"mib":32,"ms":227.4538889999967,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":10485803,"externalMemoryGrowth":151931939,"rssGrowth":196874240}
+(pass) segmented citation scan keeps long-line scan work and transient line state bounded (pglite) [2666.70ms]
+CITATION_CAP_SAMPLE {"count":100,"aliases":100,"visibility":0,"maxActive":1,"refusal":"none"}
+CITATION_CAP_SAMPLE {"count":512,"aliases":512,"visibility":0,"maxActive":1,"refusal":"none"}
+CITATION_CAP_SAMPLE {"count":513,"aliases":0,"visibility":0,"maxActive":0,"refusal":"edit_citation_limit"}
+(pass) one remote edit checks at most 512 distinct citation sources, refusing beyond the cap (pglite) [293.84ms]
+REGION_JOIN_pglite {"recognized":true}
+(pass) a segmented region join separates a timeline bullet from an unterminated truth line (pglite) [113.24ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=8d3d551b-c331-4656-89e1-bb864343fac2 operation=edit_page source=default slug=notes/carry-boundary principal=legacy_token elapsed_ms=104; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+CARRY_BOUNDARY_pglite {"refused":[true,"edit_protected_span"]}
+(pass) a segmented scan still classifies a citation bullet cut at the carry boundary (pglite) [6718.00ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/tail-scope no longer has the expected sha256, so nothing was appended." request_id=56de275d-672d-4b99-92e5-43284d737107 operation=append_page source=default slug=notes/tail-scope principal=legacy_token elapsed_ms=61; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) inline append tail does not resolve citations outside the final 4096 bytes (pglite) [457.48ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=054a687e-f267-42b8-b3b4-f8cf582e68ba operation=edit_page source=default slug=notes/pipe-cut-boundary principal=legacy_token elapsed_ms=97; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+PIPE_CUT_pglite {"refused":[true,"edit_protected_span"]}
+(pass) a segmented scan still classifies a citation bullet cut exactly after its pipe (pglite) [6758.78ms]
+(pass) get_page body:'none' withholds a segmented tail digest its hidden citation guards (pglite) [329.14ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+SEGMENTED_REVOKED_VALIDATE_postgres {"refusal":"edit_protected_span"}
+(pass) a citation revoked between segmented edit preparation and publication refuses the edit (postgres) [3206.41ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/forced-cut-tail no longer has the expected sha256, so nothing was appended." request_id=3aafc5f9-0c12-4237-978e-007ba205f8bf operation=append_page source=default slug=notes/forced-cut-tail principal=legacy_token elapsed_ms=51; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) eof tail after a preceding forced cut never returns a hidden citation digest (postgres) [8536.93ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/three-row-tail (3400119 bytes) — exceeds warn threshold; stored and searchable, no action needed
+TAIL_ROWS_DEBUG [[118,"forced","lf"],[1048576,"forced","lf"],[1048576,"forced","mid"],[1048576,"forced","mid"],[254273,"eof","mid"]]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/three-row-tail no longer has the expected sha256, so nothing was appended." request_id=4ec0289b-5ed0-46c3-a99a-47009ef357a7 operation=append_page source=default slug=notes/three-row-tail principal=legacy_token elapsed_ms=157; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/three-row-tail no longer has the expected sha256, so nothing was appended." request_id=cbb55060-8a47-4515-bba4-a295ec7abc99 operation=append_page source=default slug=notes/three-row-tail principal=legacy_token elapsed_ms=46; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) a final line spanning several segment rows after an edit still grades the tail for a reader who can read the citation (postgres) [3357.28ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/always-load-fallback (1200073 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[persistence] phase=preparation reason=edit_no_match message="Edit 0's old_text was not found in the page." request_id=3ea817de-b728-4b22-8288-208907b50b7d operation=edit_page source=default slug=notes/always-load-fallback principal=legacy_token elapsed_ms=121; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) the always-loaded segmented fallback still masks a hidden citation (postgres) [3239.69ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+LONG_LINE_SAMPLE {"mib":1,"ms":108.94092200003797,"splitChars":2097151,"maxLineChars":1048576,"segmentBytes":1048619,"externalMemoryGrowth":3343265,"rssGrowth":6230016}
+LONG_LINE_SAMPLE {"mib":2,"ms":129.5101999999606,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":2097195,"externalMemoryGrowth":6542355,"rssGrowth":15192064}
+LONG_LINE_SAMPLE {"mib":4,"ms":130.40773800003808,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":3145771,"externalMemoryGrowth":10181356,"rssGrowth":24637440}
+LONG_LINE_SAMPLE {"mib":8,"ms":139.62761399999727,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":4194347,"externalMemoryGrowth":13079680,"rssGrowth":31064064}
+LONG_LINE_SAMPLE {"mib":16,"ms":156.37529300001916,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":6291499,"externalMemoryGrowth":19706647,"rssGrowth":52125696}
+LONG_LINE_SAMPLE {"mib":32,"ms":185.2091440000222,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":10485803,"externalMemoryGrowth":33953318,"rssGrowth":92377088}
+(pass) segmented citation scan keeps long-line scan work and transient line state bounded (postgres) [4238.25ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+CITATION_CAP_SAMPLE {"count":100,"aliases":100,"visibility":0,"maxActive":1,"refusal":"none"}
+CITATION_CAP_SAMPLE {"count":512,"aliases":512,"visibility":0,"maxActive":1,"refusal":"none"}
+CITATION_CAP_SAMPLE {"count":513,"aliases":0,"visibility":0,"maxActive":0,"refusal":"edit_citation_limit"}
+(pass) one remote edit checks at most 512 distinct citation sources, refusing beyond the cap (postgres) [2095.60ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+REGION_JOIN_postgres {"recognized":true}
+(pass) a segmented region join separates a timeline bullet from an unterminated truth line (postgres) [2043.74ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=95b346b1-b49c-4622-b0dd-0a163dce3988 operation=edit_page source=default slug=notes/carry-boundary principal=legacy_token elapsed_ms=44; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+CARRY_BOUNDARY_postgres {"refused":[true,"edit_protected_span"]}
+(pass) a segmented scan still classifies a citation bullet cut at the carry boundary (postgres) [8545.62ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/tail-scope no longer has the expected sha256, so nothing was appended." request_id=b4fd545f-b738-4936-97cf-98573275231c operation=append_page source=default slug=notes/tail-scope principal=legacy_token elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) inline append tail does not resolve citations outside the final 4096 bytes (postgres) [2070.46ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=8a9dd852-8826-4733-af91-e7feb00500f8 operation=edit_page source=default slug=notes/pipe-cut-boundary principal=legacy_token elapsed_ms=46; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+PIPE_CUT_postgres {"refused":[true,"edit_protected_span"]}
+(pass) a segmented scan still classifies a citation bullet cut exactly after its pipe (postgres) [8419.82ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) get_page body:'none' withholds a segmented tail digest its hidden citation guards (postgres) [2120.47ms]
+
+test/access-room.test.ts:
+  Setting up brain schema (v349)...
+(pass) room-aware results (pglite, repo-less) > rule 1: a room never refuses, shortens, reorders or fails a read, whatever the room or the caller [1628.60ms]
+(pass) room-aware results (pglite, repo-less) > rule 2: with no room the answer carries no room key, mark or notice [38.53ms]
+(pass) room-aware results (pglite, repo-less) > the owner reads everything; each item says whether the room could have read it, and why not [34.93ms]
+(pass) room-aware results (pglite, repo-less) > readable: true means exactly what an on_behalf_of read of the same room returns [1087.05ms]
+(pass) room-aware results (pglite, repo-less) > injected argument text naming a smaller room changes nothing but the notice [31.26ms]
+(pass) room-aware results (pglite, repo-less) > who may ask: the owner needs no may_act_for, a member needs it, an unbound connection gets no marks [19.06ms]
+(pass) room-aware results (pglite, repo-less) > rule 3: the owner's room exemption never lets an on_behalf_of read through [1.05ms]
+(pass) room-aware results (pglite, repo-less) > the room argument never reaches a handler: a write with one succeeds, stores nothing of it and marks its own fact [160.85ms]
+(pass) room-aware results (pglite, repo-less) > the audit row counts what entered the room and never names it [8.56ms]
+(pass) room-aware results (pglite, repo-less) > remember and put_page mark their own result; a write the room cannot judge is unknown and never stamped degraded [346.08ms]
+(pass) room-aware results (pglite, repo-less) > a think answer is marked at the strictest class of all its evidence, and the evidence never leaves the process [20.95ms]
+(pass) room-aware results (pglite, repo-less) > think through dispatch carries its evidence to the marks [122.70ms]
+(pass) room-aware results (pglite, repo-less) > think's graph pages keep their own source, so a same-slug page elsewhere never stands in for one the room cannot read [89.51ms]
+(pass) room-aware results (pglite, repo-less) > the trusted local CLI marks the owner view; with no owner it is unbound and the fix names gbrain access owner set [6.42ms]
+(pass) room-aware results (pglite, repo-less) > a client that reached no marking brain marks every item unknown and writes no audit row [0.27ms]
+[gbrain] content-sanity warn: notes/wide-owner-plan (295289 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) room-aware results (pglite, repo-less) > rule 1 at the response cap: marks that would push a read over the cap are dropped, never the read [185.23ms]
+(pass) room-aware results (pglite, repo-less) > saved facts in a search answer are marked too, in _meta.retrieval and in the block the model reads [43.28ms]
+(pass) room-aware results (pglite, repo-less) > rule 1 at the deadline: when marking cannot finish in time the read goes out whole, on time, with the degraded stamp [91.60ms]
+(pass) room-aware results (pglite, repo-less) > a room never borrows the caller's private-pages grant: a private page stays above a one-member room [9.81ms]
+(pass) room-aware results (pglite, repo-less) > a link, a timeline row and an entity card are judged on every page that gates them, not only the one they hang on [149.26ms]
+(pass) room-aware results (pglite, repo-less) > a page in the owner's personal source is above any room holding someone else, and readable to the owner alone [20.67ms]
+(pass) room-aware results (pglite, repo-less) > if marking itself throws, the read still goes out whole, flagged mark_failed [0.22ms]
+(pass) room-aware results (pglite, repo-less) > whoami advertises room support [6.15ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) room-aware results (postgres, repo-less) > rule 1: a room never refuses, shortens, reorders or fails a read, whatever the room or the caller [1062.82ms]
+(pass) room-aware results (postgres, repo-less) > rule 2: with no room the answer carries no room key, mark or notice [62.10ms]
+(pass) room-aware results (postgres, repo-less) > the owner reads everything; each item says whether the room could have read it, and why not [45.11ms]
+(pass) room-aware results (postgres, repo-less) > readable: true means exactly what an on_behalf_of read of the same room returns [1501.93ms]
+(pass) room-aware results (postgres, repo-less) > injected argument text naming a smaller room changes nothing but the notice [25.04ms]
+(pass) room-aware results (postgres, repo-less) > who may ask: the owner needs no may_act_for, a member needs it, an unbound connection gets no marks [16.76ms]
+(pass) room-aware results (postgres, repo-less) > rule 3: the owner's room exemption never lets an on_behalf_of read through [0.95ms]
+(pass) room-aware results (postgres, repo-less) > the room argument never reaches a handler: a write with one succeeds, stores nothing of it and marks its own fact [116.45ms]
+(pass) room-aware results (postgres, repo-less) > the audit row counts what entered the room and never names it [6.99ms]
+(pass) room-aware results (postgres, repo-less) > remember and put_page mark their own result; a write the room cannot judge is unknown and never stamped degraded [245.26ms]
+(pass) room-aware results (postgres, repo-less) > a think answer is marked at the strictest class of all its evidence, and the evidence never leaves the process [18.80ms]
+(pass) room-aware results (postgres, repo-less) > think through dispatch carries its evidence to the marks [49.31ms]
+(pass) room-aware results (postgres, repo-less) > think's graph pages keep their own source, so a same-slug page elsewhere never stands in for one the room cannot read [59.51ms]
+(pass) room-aware results (postgres, repo-less) > the trusted local CLI marks the owner view; with no owner it is unbound and the fix names gbrain access owner set [9.71ms]
+(pass) room-aware results (postgres, repo-less) > a client that reached no marking brain marks every item unknown and writes no audit row [0.10ms]
+[gbrain] content-sanity warn: notes/wide-owner-plan (295289 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) room-aware results (postgres, repo-less) > rule 1 at the response cap: marks that would push a read over the cap are dropped, never the read [180.96ms]
+(pass) room-aware results (postgres, repo-less) > saved facts in a search answer are marked too, in _meta.retrieval and in the block the model reads [44.04ms]
+(pass) room-aware results (postgres, repo-less) > rule 1 at the deadline: when marking cannot finish in time the read goes out whole, on time, with the degraded stamp [86.97ms]
+(pass) room-aware results (postgres, repo-less) > a room never borrows the caller's private-pages grant: a private page stays above a one-member room [9.12ms]
+(pass) room-aware results (postgres, repo-less) > a link, a timeline row and an entity card are judged on every page that gates them, not only the one they hang on [92.49ms]
+(pass) room-aware results (postgres, repo-less) > a page in the owner's personal source is above any room holding someone else, and readable to the owner alone [102.70ms]
+(pass) room-aware results (postgres, repo-less) > if marking itself throws, the read still goes out whole, flagged mark_failed [0.12ms]
+(pass) room-aware results (postgres, repo-less) > whoami advertises room support [4.87ms]
+
+test/write-authority-revocation.test.ts:
+  Setting up brain schema (v349)...
+(pass) A: a credential rebound between admission and locked publication must refuse the queued request (pglite) [163.09ms]
+(pass) A2: an oauth client rebound between admission and locked publication must refuse the queued request (pglite) [112.66ms]
+(pass) A3: a credential unbound between admission and locked publication must refuse the queued request (pglite) [103.33ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=2add4e83-ab26-4fa6-89e8-1cb642046f2b operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=226; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=84c90435-f36c-4644-ac6a-093dbff340d0 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=59; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=a6f49ff7-9624-48ed-852b-a8ff7110ebf9 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=40; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) B: tail_changed detail recomputation answers under the stored request's own write authority (pglite) [482.18ms]
+(pass) C: a cited page revoked between edit preparation and publication refuses publication and hides the retained diff (pglite) [179.94ms]
+REDACTED_DIFF_pglite {"blanked":true}
+(pass) a committed receipt's diff blanks a citation revoked after the edit (pglite) [315.84ms]
+(pass) a stored receipt's diff blanks a citation hidden by a later floor raise (pglite) [302.15ms]
+[gbrain] content-sanity warn: notes/f-edit-target (1440211 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) a segmented receipt's diff blanks a hunk that opens inside a hidden citation (pglite) [2074.39ms]
+DRIFT_DIFF_pglite {"blankedB":true,"blankedB4":true}
+(pass) a receipt's diff blanks a revoked citation even when an admission-hidden block shifts its lines (pglite) [432.17ms]
+(pass) an inline receipt's diff blanks a hunk that opens below a hidden citation's bullet (pglite) [371.02ms]
+(pass) an inline receipt's diff blanks a hunk that opens inside a block after an earlier hunk shrank the body (pglite) [324.16ms]
+(pass) an earlier receipt's diff still blanks after a later edit moved the block's lines (pglite) [427.15ms]
+(pass) a receipt's diff never blanks an added line by matching a hidden citation line (pglite) [306.00ms]
+(pass) a receipt's diff is withheld whole once the edited page's snapshot cannot be read back (pglite) [289.91ms]
+(pass) get_page body:'none' withholds a tail digest the tail's hidden citation guards (pglite) [116.98ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) A: a credential rebound between admission and locked publication must refuse the queued request (postgres) [2179.24ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) A2: an oauth client rebound between admission and locked publication must refuse the queued request (postgres) [2169.17ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) A3: a credential unbound between admission and locked publication must refuse the queued request (postgres) [1897.73ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=7a5b5e16-8eec-485e-9e2d-5a4c2aad0959 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=31; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=76344cd8-6494-460a-bee6-fcd1bc167af9 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=31; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=35a5a299-ed46-41b3-9d5d-23f01a6ddd51 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=23; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) B: tail_changed detail recomputation answers under the stored request's own write authority (postgres) [2231.22ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) C: a cited page revoked between edit preparation and publication refuses publication and hides the retained diff (postgres) [2099.62ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+REDACTED_DIFF_postgres {"blanked":true}
+(pass) a committed receipt's diff blanks a citation revoked after the edit (postgres) [2142.29ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a stored receipt's diff blanks a citation hidden by a later floor raise (postgres) [2215.47ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/f-edit-target (1440211 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) a segmented receipt's diff blanks a hunk that opens inside a hidden citation (postgres) [3584.90ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+DRIFT_DIFF_postgres {"blankedB":true,"blankedB4":true}
+(pass) a receipt's diff blanks a revoked citation even when an admission-hidden block shifts its lines (postgres) [2150.76ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) an inline receipt's diff blanks a hunk that opens below a hidden citation's bullet (postgres) [2242.64ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) an inline receipt's diff blanks a hunk that opens inside a block after an earlier hunk shrank the body (postgres) [2065.38ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) an earlier receipt's diff still blanks after a later edit moved the block's lines (postgres) [2178.76ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a receipt's diff never blanks an added line by matching a hidden citation line (postgres) [2105.57ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a receipt's diff is withheld whole once the edited page's snapshot cannot be read back (postgres) [2337.66ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) get_page body:'none' withholds a tail digest the tail's hidden citation guards (postgres) [1991.48ms]
+
+ 366 pass
+ 0 fail
+ 6015 expect() calls
+Ran 366 tests across 17 files. [577.41s]

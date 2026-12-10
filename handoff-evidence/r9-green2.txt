@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=5182ae07-866c-4c49-82d0-cd43c621373d operation=edit_page source=default slug=notes/sep-later-row-0 principal=legacy_token elapsed_ms=299; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=a1f6f82b-9752-49ba-88a0-9c7d07b1c6ad operation=edit_page source=default slug=notes/sep-later-row-1 principal=legacy_token elapsed_ms=75; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=78bbcfb3-8f62-4e0e-a871-0e6e90630c9f operation=edit_page source=default slug=notes/sep-later-row-2 principal=legacy_token elapsed_ms=66; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=3660dcc7-1261-4277-a3d9-e86193c75706 operation=edit_page source=default slug=notes/sep-split-row principal=legacy_token elapsed_ms=50; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a separator arriving on a later row never begins the source it seeds (carbon r8 MUST 1) (pglite) [16700.63ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=edfe2966-79b6-41ab-b697-86f658cabca6 operation=edit_page source=default slug=notes/sep-later-row-0 principal=legacy_token elapsed_ms=58; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=af0d54f8-ed54-4edb-b384-76752b32d9f9 operation=edit_page source=default slug=notes/sep-later-row-1 principal=legacy_token elapsed_ms=42; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=6e74026a-c3d7-419e-9f49-9b77a3f7f87a operation=edit_page source=default slug=notes/sep-later-row-2 principal=legacy_token elapsed_ms=42; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=e5e416d5-95be-4ec9-91c6-f66168441076 operation=edit_page source=default slug=notes/sep-split-row principal=legacy_token elapsed_ms=40; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a separator arriving on a later row never begins the source it seeds (carbon r8 MUST 1) (postgres) [17923.08ms]
+
+ 2 pass
+ 48 filtered out
+ 0 fail
+ 26 expect() calls
+Ran 2 tests across 1 file. [36.74s]

@@ -1,0 +1,55 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/alias-parent no longer has the expected sha256, so nothing was appended." request_id=4c4dd842-a852-4af8-bfb8-d335d0664b2a operation=append_page source=default slug=notes/alias-parent principal=legacy_token elapsed_ms=160; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a bare alias of a hidden page is a citation, never a label (Capy 01M9G10Y20CPJ7P8C9703J1GZS) (pglite) [846.31ms]
+(pass) carbon fix batch (pglite) > the bare-name oracle stays exactly as ruled: folder and link probes answer missing == unreadable, only a bare probe differs (Capy 01M9G10Y20CPJ7P8C9703J1GZT) (pglite) [332.04ms]
+713 |         const authority = { version: 1, principal: { kind: 'legacy_token', id: String(member.principal.id) }, remote: true, excludePrivate: true, sourceId: 'default',
+714 |           sourceIncarnation: 'unused', scopes: ['read', 'write'], operations: null, slugPrefixes: null } as unknown as WriteAuthority;
+715 |         const gate = () => authorizePageVisibility(engine, authority, 'notes/gate-private').then(() => 'allowed', (e: { code: string }) => e.code);
+716 |         const bare = await gate();
+717 |         const foreign = await withCallerAccess({ identity: ['member:fix-member'], privateReadableSources: ['default'], hidePrivate: false }, gate);
+718 |         expect(foreign).toBe(bare); // never the ambient caller's grant: same answer under a foreign scope
+                              ^
+error: expect(received).toBe(expected)
+
+Expected: "page_not_found"
+Received: "allowed"
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:718:25)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:102:11)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:701:13)
+(fail) carbon fix batch (pglite) > the publication gate never reads the ambient caller's grant, and the writer's own read grades keep its grant (Capy 01M9G10Y20CPJ7P8C9703J1GZV) (pglite) [112.50ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/alias-parent no longer has the expected sha256, so nothing was appended." request_id=5c5b2d2f-c37e-40c8-8555-a3db5b039afc operation=append_page source=default slug=notes/alias-parent principal=legacy_token elapsed_ms=38; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a bare alias of a hidden page is a citation, never a label (Capy 01M9G10Y20CPJ7P8C9703J1GZS) (postgres) [2441.96ms]
+  Setting up brain schema (v349)...
+[access-read-log] write failed; reads are unaffected (best-effort): No database connection: instance connection pool was torn down (socket reaped or mid-process disconnect). Fix: Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the bare-name oracle stays exactly as ruled: folder and link probes answer missing == unreadable, only a bare probe differs (Capy 01M9G10Y20CPJ7P8C9703J1GZT) (postgres) [2314.13ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+713 |         const authority = { version: 1, principal: { kind: 'legacy_token', id: String(member.principal.id) }, remote: true, excludePrivate: true, sourceId: 'default',
+714 |           sourceIncarnation: 'unused', scopes: ['read', 'write'], operations: null, slugPrefixes: null } as unknown as WriteAuthority;
+715 |         const gate = () => authorizePageVisibility(engine, authority, 'notes/gate-private').then(() => 'allowed', (e: { code: string }) => e.code);
+716 |         const bare = await gate();
+717 |         const foreign = await withCallerAccess({ identity: ['member:fix-member'], privateReadableSources: ['default'], hidePrivate: false }, gate);
+718 |         expect(foreign).toBe(bare); // never the ambient caller's grant: same answer under a foreign scope
+                              ^
+error: expect(received).toBe(expected)
+
+Expected: "page_not_found"
+Received: "allowed"
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:718:25)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:97:32)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:701:13)
+(fail) carbon fix batch (postgres) > the publication gate never reads the ambient caller's grant, and the writer's own read grades keep its grant (Capy 01M9G10Y20CPJ7P8C9703J1GZV) (postgres) [2032.80ms]
+
+ 4 pass
+ 50 filtered out
+ 2 fail
+ 24 expect() calls
+Ran 6 tests across 1 file. [10.31s]

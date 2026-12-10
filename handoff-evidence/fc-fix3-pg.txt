@@ -1,0 +1,74 @@
+bun test v1.4.5 (a7733435c)
+
+test/cold-read-module-graph.test.ts:
+(pass) a cold read loads no write path > the get_page module loads neither the page write path nor PGLite WAL repair [178.42ms]
+(pass) a cold read loads no write path > the active-pack loader does not load the pack mutation module [46.71ms]
+
+test/member-read-access.test.ts:
+  Setting up brain schema (v349)...
+(pass) member read access (pglite, repo-less) > the brain records that it holds restrictions [0.40ms]
+(pass) member read access (pglite, repo-less) > fixture control: a trusted local caller reads every restricted page [24.93ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) member read access (pglite, repo-less) > an unbound token, a bot with granted_sources, an unknown member and an unlisted member see no restricted page on any path [7211.17ms]
+(pass) member read access (pglite, repo-less) > a listed member reads their page on the core paths, and only theirs [5729.22ms]
+(pass) member read access (pglite, repo-less) > a member's hybrid search keeps its vector arm (the index walk projects page_readers) [215.50ms]
+(pass) member read access (pglite, repo-less) > readers never relax visibility: private; a private_pages grant opens it to a listed member only [2153.96ms]
+(pass) member read access (pglite, repo-less) > GBRAIN_REMOTE_PRIVATE_PAGES=1 relaxes visibility only: restricted pages stay with their readers [4699.34ms]
+(pass) member read access (pglite, repo-less) > search.remote_private_pages=visible relaxes visibility only: restricted pages stay with their readers [3014.69ms]
+(pass) member read access (pglite, repo-less) > the publication gate applies the readers test to the stored principal, under every widening arm [288.35ms]
+(pass) member read access (pglite, repo-less) > a derivative or fact made while its origin was world stays hidden from every remote caller once the origin names readers [6686.13ms]
+(pass) member read access (pglite, repo-less) > slug enumeration answers a restricted page exactly like a missing one [779.29ms]
+(pass) member read access (pglite, repo-less) > a disabled member loses access on the next request [1014.74ms]
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) member read access (postgres, repo-less) > the brain records that it holds restrictions [0.18ms]
+(pass) member read access (postgres, repo-less) > fixture control: a trusted local caller reads every restricted page [14.57ms]
+(pass) member read access (postgres, repo-less) > an unbound token, a bot with granted_sources, an unknown member and an unlisted member see no restricted page on any path [5181.96ms]
+(pass) member read access (postgres, repo-less) > a listed member reads their page on the core paths, and only theirs [5889.10ms]
+(pass) member read access (postgres, repo-less) > a member's hybrid search keeps its vector arm (the index walk projects page_readers) [188.87ms]
+(pass) member read access (postgres, repo-less) > readers never relax visibility: private; a private_pages grant opens it to a listed member only [2407.38ms]
+(pass) member read access (postgres, repo-less) > GBRAIN_REMOTE_PRIVATE_PAGES=1 relaxes visibility only: restricted pages stay with their readers [4528.48ms]
+(pass) member read access (postgres, repo-less) > search.remote_private_pages=visible relaxes visibility only: restricted pages stay with their readers [3893.71ms]
+(pass) member read access (postgres, repo-less) > the publication gate applies the readers test to the stored principal, under every widening arm [252.26ms]
+(pass) member read access (postgres, repo-less) > a derivative or fact made while its origin was world stays hidden from every remote caller once the origin names readers [3644.59ms]
+(pass) member read access (postgres, repo-less) > slug enumeration answers a restricted page exactly like a missing one [662.30ms]
+(pass) member read access (postgres, repo-less) > a disabled member loses access on the next request [1445.26ms]
+
+test/edit-page.test.ts:
+  Setting up brain schema (v349)...
+(pass) edit_page schema and catalog > tools/list shows the nested, closed edit and section schemas (expect_matches hidden on starter) [79.10ms]
+(pass) edit_page receipt diff > each change block lists removed lines before added lines [45.26ms]
+(pass) edit_page matching > a unique match publishes one new revision with a caller-view diff and write-through [523.10ms]
+(pass) edit_page matching > zero and multiple matches refuse with the edit index and match count, admitting nothing [270.35ms]
+(pass) edit_page matching > edits apply in order against the previous result, and a failing third edit rolls back all three [413.23ms]
+(pass) edit_page matching > a large edit still commits; its retained diff is capped at 8 KB encoded and marked truncated [503.42ms]
+[gbrain] content-sanity warn: notes/long (1388889 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) edit_page matching > a one-line edit on a 50k-line page commits with a windowed line diff [2534.65ms]
+(pass) edit_page matching > a stale revision is a revision_conflict that carries the current revision [539.63ms]
+(pass) edit_page matching > a bound client cannot edit outside its slug prefix [251.84ms]
+(pass) edit_page protected fences and privacy > protected text never matches; canonical fences stay in place; private rows never reach diff, receipt, replay or poll [542.54ms]
+(pass) edit_page protected fences and privacy > the edit surface is byte-equal to get_page content for remote and local readers [685.95ms]
+(pass) edit_page timeline semantics > removing a materialized timeline bullet deletes its row in one version; replay changes nothing [539.90ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section replace, append, prepend preserve outside bytes, horizontal rules, and timeline [722.27ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section create_if_missing appends ## heading before timeline; miss without it lists headings [383.78ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > duplicate headings require explicit occurrence on write [376.66ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section refuses protected_fence_in_section when target contains takes/facts fence and never leaks hidden headings [440.40ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > mutual exclusivity between edits and section, and OCC conflict on section edit [388.01ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > expect_matches replaces exact non-overlapping count and aborts atomically on mismatch [485.17ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section.content strips U+0000 and section.heading refuses U+0000; explicit inline ceilings refuse cleanly [353.91ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section edit refuses timeline delimiters (marker, dash+Timeline, cross-boundary dash, bare dated Timeline) and preserves siblings past nested code fences [524.48ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > explicit expect_matches: 1 uses non-overlapping count while omitted expect_matches keeps legacy uniqueness refusal [364.95ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > missing-section refusal redacts credential-like tokens in stored headings before persisting error details [239.16ms]
+  Setting up brain schema (v349)...
+(pass) repo-less keyless PGLite parity for get_page section + edit_page section & expect_matches > full read/write section symmetry and expect_matches work with zero git checkout configured [594.63ms]
+
+test/timeline-correction-path-5970.test.ts:
+  Setting up brain schema (v349)...
+(pass) #5970 timeline correction path > both timeline op descriptions name the page-edit route with expected_revision [0.55ms]
+(pass) #5970 timeline correction path > the add receipt returns the rendered bullet, which is the exact line in the page, and editing that line corrects the row [598.67ms]
+
+ 51 pass
+ 0 fail
+ 709 expect() calls
+Ran 51 tests across 4 files. [84.35s]

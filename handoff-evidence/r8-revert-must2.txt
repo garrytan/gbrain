@@ -1,0 +1,56 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+556 |           ['an enforced member', owner, { enforcedMember: true }],
+557 |           ['a declared room', owner, { room: { header: 'member:fix-member' } }],
+558 |           ['an attested actor', attestAuth, { actor: { header: 'U0R7ACTOR' } }],
+559 |         ];
+560 |         for (const [label, auth, form] of forms) {
+561 |           expect([await tailShaForm(auth, form, 'notes/probe-r7-parent-missing'), label]).toEqual([undefined, label]);
+                                                                                                ^
+error: expect(received).toEqual(expected)
+
+  [
+-   undefined,
++   "2f7df6860bf5dfb42b646174104ff4a0d2414d4794fc70eb2b4d5f72d4b1ea98",
+    "the request-meta on_behalf_of audience",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:561:91)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:97:11)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:535:13)
+(fail) carbon fix batch (pglite) > a missing cited slug and an unreadable one answer the same through every on-behalf-of form (carbon r7 MUST 2) (pglite) [198.50ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+556 |           ['an enforced member', owner, { enforcedMember: true }],
+557 |           ['a declared room', owner, { room: { header: 'member:fix-member' } }],
+558 |           ['an attested actor', attestAuth, { actor: { header: 'U0R7ACTOR' } }],
+559 |         ];
+560 |         for (const [label, auth, form] of forms) {
+561 |           expect([await tailShaForm(auth, form, 'notes/probe-r7-parent-missing'), label]).toEqual([undefined, label]);
+                                                                                                ^
+error: expect(received).toEqual(expected)
+
+  [
+-   undefined,
++   "2f7df6860bf5dfb42b646174104ff4a0d2414d4794fc70eb2b4d5f72d4b1ea98",
+    "the request-meta on_behalf_of audience",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:561:91)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:92:32)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:535:13)
+(fail) carbon fix batch (postgres) > a missing cited slug and an unreadable one answer the same through every on-behalf-of form (carbon r7 MUST 2) (postgres) [2117.06ms]
+
+ 0 pass
+ 46 filtered out
+ 2 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [4.51s]

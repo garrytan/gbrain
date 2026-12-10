@@ -1,0 +1,187 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+556 |           ['an enforced member', owner, { enforcedMember: true }],
+557 |           ['a declared room', owner, { room: { header: 'member:fix-member' } }],
+558 |           ['an attested actor', attestAuth, { actor: { header: 'U0R7ACTOR' } }],
+559 |         ];
+560 |         for (const [label, auth, form] of forms) {
+561 |           expect([await tailShaForm(auth, form, 'notes/probe-r7-parent-missing'), label]).toEqual([undefined, label]);
+                                                                                                ^
+error: expect(received).toEqual(expected)
+
+  [
+-   undefined,
++   "2f7df6860bf5dfb42b646174104ff4a0d2414d4794fc70eb2b4d5f72d4b1ea98",
+    "the request-meta on_behalf_of audience",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:561:91)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:97:11)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:535:13)
+(fail) carbon fix batch (pglite) > a missing cited slug and an unreadable one answer the same through every on-behalf-of form (carbon r7 MUST 2) (pglite) [198.40ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=c16a9e19-8cf9-4c78-9fd7-d5db5ba04d9d operation=edit_page source=default slug=notes/cut-dash-head principal=legacy_token elapsed_ms=175; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=d7e68f46-3df4-4f85-b7aa-76fbe28c53d0 operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=117; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=258b3f9f-9993-469a-8082-84822953efcf operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=61; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a delimiter at the head boundary and on a row boundary still names its source (Capy) (pglite) [10366.96ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=fd66c992-a438-4df9-b9ed-0aaac5361772 operation=edit_page source=default slug=notes/owner-cjk-prose principal=legacy_token elapsed_ms=68; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+671 |         const afterOwner = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+672 |         // Carbon r7 MUST 1: the member's refusal was the classification throw on a pipe-free line — a false one,
+673 |         // since the whole-body grammar names a source only behind a `|`, so master serves this edit to every
+674 |         // caller. A pipe that never arrives seeds nothing, and the member's edit keeps master's result too.
+675 |         const memberEdit = await call(member, 'edit_page', { slug, expected_revision: afterOwner, edits: [{ old_text: 'Intro line edited', new_text: 'Intro line edited twice' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+676 |         expect(memberEdit.isError).toBe(false);
+                                         ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:676:36)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:97:11)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:652:13)
+(fail) carbon fix batch (pglite) > the floorless owner's segmented edit keeps master's result on unclassifiable prose (Capy) (pglite) [640.74ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=fcce051f-0d92-47b7-995a-307c9a98d55a operation=edit_page source=default slug=notes/cjk-pipe-free-prose principal=legacy_token elapsed_ms=85; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+693 |           declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+694 |           chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+695 |         await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+696 |         const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+697 |         const edit = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+698 |         expect(edit.isError).toBe(false);
+                                   ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:698:30)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:97:11)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:681:13)
+(fail) carbon fix batch (pglite) > pipe-free CJK prose that names a year and a page refuses no edit (carbon r7 MUST 1) (pglite) [246.84ms]
+733 |         // The pipe really opens the second line-row: `Intro line\n` is its own row, the line's first row holds
+734 |         // only pre-pipe bytes, and the pipe sits past that row's end.
+735 |         expect(rows.map(row => [Number(row.byteStart), row.byteLen])).toEqual([[0, 11], [11, rowBytes], [11 + rowBytes, Buffer.byteLength(truth) - 11 - rowBytes]]);
+736 |         expect(truth.indexOf('|')).toBeGreaterThan(11 + rowBytes);
+737 |         const ownerEdit = await call(owner, 'edit_page', { slug, expected_revision: snap.revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+738 |         expect([ownerEdit.isError, ownerEdit.code]).toEqual([true, 'edit_protected_span']);
+                                                          ^
+error: expect(received).toEqual(expected)
+
+  [
+-   true,
+-   "edit_protected_span",
++   false,
++   undefined,
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:738:53)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:97:11)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:703:13)
+(fail) carbon fix batch (pglite) > a cut-open header whose pipe lands on a later row still guards the citation it names (carbon r7 MUST 1) (pglite) [3677.30ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+556 |           ['an enforced member', owner, { enforcedMember: true }],
+557 |           ['a declared room', owner, { room: { header: 'member:fix-member' } }],
+558 |           ['an attested actor', attestAuth, { actor: { header: 'U0R7ACTOR' } }],
+559 |         ];
+560 |         for (const [label, auth, form] of forms) {
+561 |           expect([await tailShaForm(auth, form, 'notes/probe-r7-parent-missing'), label]).toEqual([undefined, label]);
+                                                                                                ^
+error: expect(received).toEqual(expected)
+
+  [
+-   undefined,
++   "2f7df6860bf5dfb42b646174104ff4a0d2414d4794fc70eb2b4d5f72d4b1ea98",
+    "the request-meta on_behalf_of audience",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:561:91)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:92:32)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:535:13)
+(fail) carbon fix batch (postgres) > a missing cited slug and an unreadable one answer the same through every on-behalf-of form (carbon r7 MUST 2) (postgres) [1763.82ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=3b0b6715-2d61-405c-a348-28bcb076594d operation=edit_page source=default slug=notes/cut-dash-head principal=legacy_token elapsed_ms=51; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[access-read-log] write failed; reads are unaffected (best-effort): No database connection: instance connection pool was torn down (socket reaped or mid-process disconnect). Fix: Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=74722b6f-fd36-4339-8fd8-5d88a3f77e98 operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=66; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=c02c02dc-b8bc-427f-bfb5-15cdcb3e3ff6 operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=31; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a delimiter at the head boundary and on a row boundary still names its source (Capy) (postgres) [11091.32ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=d9f11ba2-cdf2-476a-978d-3c0a3575bfde operation=edit_page source=default slug=notes/owner-cjk-prose principal=legacy_token elapsed_ms=31; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+671 |         const afterOwner = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+672 |         // Carbon r7 MUST 1: the member's refusal was the classification throw on a pipe-free line — a false one,
+673 |         // since the whole-body grammar names a source only behind a `|`, so master serves this edit to every
+674 |         // caller. A pipe that never arrives seeds nothing, and the member's edit keeps master's result too.
+675 |         const memberEdit = await call(member, 'edit_page', { slug, expected_revision: afterOwner, edits: [{ old_text: 'Intro line edited', new_text: 'Intro line edited twice' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+676 |         expect(memberEdit.isError).toBe(false);
+                                         ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:676:36)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:92:32)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:652:13)
+(fail) carbon fix batch (postgres) > the floorless owner's segmented edit keeps master's result on unclassifiable prose (Capy) (postgres) [2047.61ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=404ce6e4-33a4-4c8b-8a5d-53d0bc7a20c0 operation=edit_page source=default slug=notes/cjk-pipe-free-prose principal=legacy_token elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+693 |           declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+694 |           chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+695 |         await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+696 |         const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+697 |         const edit = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+698 |         expect(edit.isError).toBe(false);
+                                   ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:698:30)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:92:32)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:681:13)
+(fail) carbon fix batch (postgres) > pipe-free CJK prose that names a year and a page refuses no edit (carbon r7 MUST 1) (postgres) [2215.87ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+733 |         // The pipe really opens the second line-row: `Intro line\n` is its own row, the line's first row holds
+734 |         // only pre-pipe bytes, and the pipe sits past that row's end.
+735 |         expect(rows.map(row => [Number(row.byteStart), row.byteLen])).toEqual([[0, 11], [11, rowBytes], [11 + rowBytes, Buffer.byteLength(truth) - 11 - rowBytes]]);
+736 |         expect(truth.indexOf('|')).toBeGreaterThan(11 + rowBytes);
+737 |         const ownerEdit = await call(owner, 'edit_page', { slug, expected_revision: snap.revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+738 |         expect([ownerEdit.isError, ownerEdit.code]).toEqual([true, 'edit_protected_span']);
+                                                          ^
+error: expect(received).toEqual(expected)
+
+  [
+-   true,
+-   "edit_protected_span",
++   false,
++   undefined,
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:738:53)
+      at async fixture (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:92:32)
+      at async <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/carbon-fixbatch.test.ts:703:13)
+(fail) carbon fix batch (postgres) > a cut-open header whose pipe lands on a later row still guards the citation it names (carbon r7 MUST 1) (postgres) [5433.83ms]
+
+ 2 pass
+ 38 filtered out
+ 8 fail
+ 28 expect() calls
+Ran 10 tests across 1 file. [39.80s]

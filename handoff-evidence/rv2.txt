@@ -1,0 +1,56 @@
+bun test v1.4.5 (a7733435c)
+
+test/member-read-access.test.ts:
+  Setting up brain schema (v349)...
+276 |       return out;
+277 |     }
+278 | 
+279 |     test('the publication gate applies the readers test to the stored principal, under every widening arm', async () => {
+280 |       const expected: Record<string, PageKey[]> = { alice: ['alice'], bob: ['team'], dan: [], unbound: [], bot: [], ghost: [], 'alice-granted': ['alice'] };
+281 |       for (const [who, keys] of Object.entries(expected)) expect({ who, keys: await publishable(who) }).toEqual({ who, keys });
+                                                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "keys": [
+      "alice",
++     "privateAlice",
+    ],
+    "who": "alice-granted",
+  }
+
+- Expected  - 0
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/member-read-access.test.ts:281:105)
+(fail) member read access (pglite, repo-less) > the publication gate applies the readers test to the stored principal, under every widening arm [182.02ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+276 |       return out;
+277 |     }
+278 | 
+279 |     test('the publication gate applies the readers test to the stored principal, under every widening arm', async () => {
+280 |       const expected: Record<string, PageKey[]> = { alice: ['alice'], bob: ['team'], dan: [], unbound: [], bot: [], ghost: [], 'alice-granted': ['alice'] };
+281 |       for (const [who, keys] of Object.entries(expected)) expect({ who, keys: await publishable(who) }).toEqual({ who, keys });
+                                                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "keys": [
+      "alice",
++     "privateAlice",
+    ],
+    "who": "alice-granted",
+  }
+
+- Expected  - 0
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/member-read-access.test.ts:281:105)
+(fail) member read access (postgres, repo-less) > the publication gate applies the readers test to the stored principal, under every widening arm [122.65ms]
+
+ 0 pass
+ 22 filtered out
+ 2 fail
+ 14 expect() calls
+Ran 2 tests across 1 file. [7.17s]

@@ -1,0 +1,27 @@
+bun test v1.4.5 (a7733435c)
+
+test/cold-read-module-graph.test.ts:
+19 | const REPO_ROOT = resolve(import.meta.dir, '..');
+20 | 
+21 | function loadedBy(entry: string): string[] {
+22 |   const script = `await import(${JSON.stringify(resolve(REPO_ROOT, entry))}); console.log(JSON.stringify(Object.keys(require.cache)));`;
+23 |   const r = Bun.spawnSync([process.execPath, '-e', script], { cwd: REPO_ROOT, stdout: 'pipe', stderr: 'pipe' });
+24 |   expect(r.exitCode, r.stderr.toString()).toBe(0);
+                                               ^
+error: SyntaxError: Export named 'segmentedRegionTail' not found in module '/code/garrytan/wt-privacy-writes-r8/src/core/persistence/page-append.ts'.
+
+Bun v1.4.5 (Linux x64)
+
+
+Expected: 0
+Received: 1
+
+      at loadedBy (/code/garrytan/wt-privacy-writes-r8/test/cold-read-module-graph.test.ts:24:43)
+      at <anonymous> (/code/garrytan/wt-privacy-writes-r8/test/cold-read-module-graph.test.ts:30:20)
+(fail) a cold read loads no write path > the get_page module loads neither the page write path nor PGLite WAL repair [263.72ms]
+(pass) a cold read loads no write path > the active-pack loader does not load the pack mutation module [46.89ms]
+
+ 1 pass
+ 1 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [412.00ms]
