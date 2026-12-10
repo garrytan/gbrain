@@ -105,3 +105,21 @@ arrives; batch its items; one plain ff of 15d3b42373; evidence on the evidence b
 with 15d3b42373..<new head> and a revert table ((a)-delta alone, the allowed_operations revert, the double-rebind
 hooks). Context is at about 75-85%: keep loops lean, and if near the limit before READY, push the handoff and
 report DONE instead of half a batch.
+
+## Round-7 addendum 2: EMBER-mu-unitA-r3-carbon-pass
+
+Carbon round 3 on `12a67a1dff..15d3b42373`: VERDICT PASS, 0 MUST (120/120 rebind/demotion cases refuse on all
+5 arms; every guard reds on revert; byte-identical to `bebc7552c3`). Neon's 2 test-only MUSTs stand. The push hold
+is lifted. The test-only batch (commit `8176495f1d` over `15d3b42373`) fixes both MUSTs:
+- M3-2A/M3-2D rebind-back moved onto `read*MemberGrant` (it fires), `reboundBack === true` asserted,
+  `reason: member_mismatch` restored; M3-2H added (a claimed plain record on a double rebind).
+- M2-r3 added: `readOAuthClientWriteGrant` patched to return `allowed_operations: 'get_page'` (a non-string-array)
+  must refuse `operation_not_granted`.
+- The addon-required lane proof raised `all:38 -> all:52`.
+Revert table at the new head: guard-(a) delta alone (`!claimed?.actor && !claimed?.audience?.length` back to
+`claimed === null`) reds M3-2D x2 + M3-2H x2 (`rv-a-delta.log`); the `?? []` fallback revert reds M2-r3
+(`rv-ops.log`); the double-rebind hooks fire (`reboundBack === true` asserted in the tests). Gates: typecheck,
+regen-all fresh, no-undo A pair only (2/843), 5-arm core sets green (pglite+pg17 122/0, embedded claims 52/0,
+served-env 131/0, served-config 123/0). Rust tree unchanged from `15d3b42373` (test-only commit), so the cargo
+1958/0 + clippy run there covers it. Only a neon test-only re-check follows; if it passes, Unit A closes and
+Unit B (the capital-stored slug unit, due 2026-12-16) may start.
