@@ -123,3 +123,51 @@ regen-all fresh, no-undo A pair only (2/843), 5-arm core sets green (pglite+pg17
 served-env 131/0, served-config 123/0). Rust tree unchanged from `15d3b42373` (test-only commit), so the cargo
 1958/0 + clippy run there covers it. Only a neon test-only re-check follows; if it passes, Unit A closes and
 Unit B (the capital-stored slug unit, due 2026-12-16) may start.
+
+## ROUND 7 CLOSE (EMBER-mu-unitA-closed, 11:20 PM PST Dec 9)
+
+Unit A is CLOSED at vorflux/mu10-delta-review = 8176495f1d (neon round 4 PASS 0 MUST; carbon round 3 PASS).
+The managed tally landed on the trunk earlier (rust-engine/multiuser = 3edf7f6056).
+
+THE ONE OPEN ITEM I left (report to Ember first): rust-engine/multiuser does NOT carry the Unit A chain.
+`git merge-base 3edf7f6056 8176495f1d` = 5cafa46b5b (the trunk7 backup): the branches are siblings, so no
+fast-forward exists, and the Unit A chain also depends on `eb991de85a..bebc7552c3` (11 commits not on the
+trunk). Carrying it needs an Ember ruling on the mechanism (merge delta-review into the trunk branch, rebase,
+or wait for the parts landing). I pushed NOTHING to rust-engine/multiuser for this — per the ruling, a
+non-ff would need force, which is forbidden.
+
+## For the round-8 owner (start here)
+
+- Unit B (Ember assigns scope; it is long TS + Rust work): build it on a detached worktree of
+  rust-engine/multiuser (3edf7f6056), branch prefix vorflux/, one plain ff push per batch, gates below.
+- The capital-stored slug unit (due 2026-12-16, EMBER-mu10-r6-slug-push): the Rust store must serve exact
+  capital-stored slug spellings (a swap from PGLite/Postgres can carry them). Done = the 4 stop pins at
+  test/rust-stop-pins/lane-1.tsv lines 19-22 are removed because test/engine-parity/slug-normalize.test.ts
+  passes on all 5 arms (PGLite, real Postgres 17, embedded Rust, served env, served config) with byte-identical
+  output. Fix the store, never the tests. NO date move without an Ember ruling. Add no pin by hand.
+- Open items I know: (1) the trunk-carry question above; (2) the pre-existing served-remote-write-requests pair
+  (cancel_write_request divergence, ruled follow-up) is unchanged 22/2; (3) the delta-review branch carries the
+  same latent served-g5 defect fixed on the trunk (9546a395b5) — it heals at the branches' next merge; (4) the
+  gbrain_test Postgres role password may reset after a machine restart (see the gotchas below).
+- What is NOT done: no master merge, no master PR, no Unit B start, no Gemini review run by us (Ember runs them),
+  no shadow-gate or managed-mode work.
+
+## Gates and env that worked (copy-paste)
+
+- Worktrees: `git worktree add --detach /var/tmp/wt-muNN <head>`; `bun install` in each fresh worktree (a missing
+  node_modules reads as 643 tally failures); CARGO_TARGET_DIR=/home/ubuntu/.cache/cargo-target/wt-muNN (never /code).
+- Postgres: `sudo -n pg_ctlcluster 17 main start`; the machine's cluster may lose the role password after a
+  restart: `sudo -n -u postgres psql -c "ALTER ROLE ubuntu PASSWORD 'local-test-cluster'"`.
+- Arm runs: DATABASE_URL='postgres://ubuntu:local-test-cluster@127.0.0.1:5432/gbrain_test' GBRAIN_TEST_ALLOW_DATABASE_URL=1,
+  plus GBRAIN_TEST_RUST_ARM=1 GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_RUST_ENGINE_ADDON=<worktree>/rust/target/addon/gbrain_engine.linux-x64-glibc.node,
+  GBRAIN_TEST_RUST_SERVED=1 for the served arm, + GBRAIN_TEST_RUST_MU_ARM=config for served-config, GBRAIN_TEST_RUST_MANAGED=1 for the managed pins.
+- Gate commands: `bun run typecheck`; `bun scripts/regen-all.ts --check`; `bun scripts/check-master-preserved.ts --head HEAD`
+  (no-undo: expect FAIL exactly the known A pair, src/core/secret-store/marker-sql.ts move + test/openclaw-skill-plugin.test.ts
+  split — 2/843 at round-7 close; a third file blocks the push); #11305 hand check (test/recall-question-page-search.test.ts,
+  test/context-engine-prior-suppression.test.ts, src/core/context/prior-context.ts must stay absent);
+  `cargo test -p gbrain-store --lib` (1958/0) + `cargo clippy -p gbrain-store -- -D warnings`;
+  the engine-parity files touched green on all 5 arms; delegated-execution 37/0 + the 6-file set 45/0.
+- Long runs: redirect to a file, never pipe through `tail` (it eats the failing file's name). The managed tally
+  takes about 1.5-2 h. Never stash on the shared /code checkout.
+- Before any /ship or gstack-pregate run: `bash /code/garrytan/gstack/vorflux/install.sh`. Report only READY,
+  BLOCKED, DECISION or DONE; coordination lines go to Ember as your reply, never gh pr comment.
