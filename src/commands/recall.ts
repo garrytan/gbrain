@@ -491,9 +491,9 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
       );
     }
   }
-  const pinnedSource = resolveSourceIdEngineFree(thinClient && flags.sourceExplicit ? flags.source : null, routing.cwd, { env: routing.env });
+  const pinnedSource = resolveSourceIdEngineFree(flags.sourceExplicit ? flags.source : null, routing.cwd, { env: routing.env });
   const pinnedByCaller = flags.sourceExplicit || pinnedSource !== null;
-  const effectiveSourceId = pinnedSource ?? sourceId;
+  const effectiveSourceId = thinClient ? (pinnedSource ?? sourceId) : (sourceId ?? pinnedSource ?? undefined);
   const localFederated = pinnedByCaller || thinClient
     ? undefined
     : await (await import('../core/source-resolver.ts')).localFederatedSourceIds(engine, sourceId ?? 'default', 'seed_default').catch(async err => {
