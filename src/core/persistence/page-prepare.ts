@@ -1481,7 +1481,6 @@ async function editLockedPage(engine: BrainEngine, row: WriteRequest, snapshot: 
     : applyPageSectionEdit(snapshot.page, snapshot.tags, remoteView, target.section, omitRows, undefined, hidden)), hiddenSources: hidden };
 }
 
-
 /**
  * A guest note's publication with the guest checks of guests/admission.ts added to its validate and apply. Any other
  * write is returned as it is: the guest-source trigger refuses it in a source that became a guest source after it was

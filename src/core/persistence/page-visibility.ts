@@ -80,7 +80,7 @@ async function authorizePageVisibilityInner(engine: VisibilityEngine, authority:
   if (excludePrivate) {
     try {
       probe = await engine.readWriteVisibilityProbe(authority.sourceId, slug);
-    } catch {
+    } catch { // silent-read-ok: the probe is one optimization read; a brain that cannot answer it keeps the gate's own fail-closed per-page reads
       probe = undefined;
     }
   }

@@ -1487,7 +1487,6 @@ src/core/persistence/page-prepare.ts#prepareInlineOrSegmentedMutation<anon@3>	pr
 src/core/persistence/page-prepare.ts#prepareSegmentedTagMutation	promise_catch_empty	1
 src/core/persistence/page-visibility.ts#assertLabelledOnlyCreate	capability_refusal_swallowed	1
 src/core/persistence/page-visibility.ts#assertLabelledOnlyCreate	promise_catch_empty	1
-src/core/persistence/page-visibility.ts#authorizePageVisibility	catch_empty	1
 src/core/persistence/physical-root-record.ts#excludeMarkersInLaterCheckout	catch_empty	1
 src/core/persistence/physical-root-record.ts#excludeOwnershipMarkers	catch_empty	1
 src/core/persistence/physical-root-record.ts#openOwnershipRecord	catch_empty	1

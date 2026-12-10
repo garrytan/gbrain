@@ -729,7 +729,7 @@ src/core/page-body/segment-ledger.ts	execute_raw	1
 src/core/page-body/segment-rewrite.ts	execute_raw	9
 src/core/page-body/segmented-embedding.ts	execute_raw	7
 src/core/page-body/splice.ts	execute_raw	2
-src/core/page-body/tail-digest.ts	execute_raw	1
+src/core/page-body/tail-digest.ts	execute_raw	2	PR 11321 carbon r10: segmentedRegionTail moved here from page-append (the cold-read fix), its manifest read moved with it; net 0 with page-append below
 src/core/page-embedding-budget.ts	execute_raw	7
 src/core/page-embedding-lease.ts	execute_raw	1
 src/core/page-searchability.ts	execute_raw	3
@@ -875,7 +875,7 @@ src/core/persistence/overwritten-edits.ts	execute_raw	3
 src/core/persistence/owner-activity.ts	execute_raw	1
 src/core/persistence/ownership.ts	execute_raw	1
 src/core/persistence/page-advisories.ts	execute_raw	1
-src/core/persistence/page-append.ts	execute_raw	3
+src/core/persistence/page-append.ts	execute_raw	2	PR 11321 carbon r10: segmentedRegionTail moved to page-body/tail-digest.ts (the cold-read fix), its manifest read moved with it; net 0 with tail-digest above
 src/core/persistence/page-batch.ts	execute_raw	2
 src/core/persistence/page-edit.ts	execute_raw	5	PR 11321 carbon fix batches: writerCannotRead applies the writer's live read policy (one lookup per distinct citation), resolveCitationTarget resolves through extractBodyLinks' engine-backed resolver (whose matches read backs the SlugResolver's basename probe), and liveCredentialFloor re-reads the bound credential's min_trust floor; typed engine methods do not exist for these reads yet
 src/core/persistence/page-mutations.ts	execute_raw	4

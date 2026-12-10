@@ -379,8 +379,8 @@ export async function resolveCitationTarget(engine: BrainEngine, sourceId: strin
   if (bare && !/[/[]/.test(source)) {
     const aliased = await engine.resolveSlugWithAlias(bare, sourceId);
     if (aliased !== bare) return aliased;
-    const [live] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`, [sourceId, bare]);
-    if (!live) return '';
+    // getPage is the engine's own live-page existence read: soft-deleted rows answer null, source-scoped.
+    if (!await engine.getPage(bare, { sourceId })) return '';
   }
   return bare;
 }
