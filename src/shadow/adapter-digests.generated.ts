@@ -315,7 +315,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/tags.ts", "9c52dd16755fd41eab2d0afcddb196a17e8864e59ce823d6a42717f1f8085521"],
 
-  ["store-members/takes-reads.ts", "091ff579bbf4759010e08fd278903a61fd04427b4851a1897c8322d6d663aed7"],
+  ["store-members/takes-reads.ts", "33c9b173712883099834cfc94c1537efa191cb3a6a4a0d7333408a1227ea10b7"],
 
   ["store-members/takes.ts", "908635c55a4703c783f9323ade2e1c5213c04933fbfbf90ed90e11dc12f5dc2a"],
 
@@ -347,7 +347,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/vectors.ts", "e08c55172bc06f931b4dddc1bc8b6b1d79bcc545b697d54c768c1af1f6e34c18"],
 
-  ["store-members/versions.ts", "371fa95492a338ce29f3f637b480dacd8997827e6f696de326cc43e478117edc"],
+  ["store-members/versions.ts", "b3a49af4858408fd0bba9ee545e8af390975e525b181ff922fcffce857544c32"],
 
   ["store-members/volunteer-events.ts", "47ce488f5233299f9e237d53462bb4ed245c9eaf19e18b68df2eabdfbde9d7ec"],
 

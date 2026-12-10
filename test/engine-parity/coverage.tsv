@@ -794,7 +794,7 @@ readLinkContextOriginPages	link_reads	no	0	no	-	-	-
 getLatestCalibrationProfile	calibration_profiles	no	0	no	-	-	-
 insertCalibrationProfile	calibration_profiles	no	0	no	-	-	-
 purgeCalibrationProfilesByWave	calibration_profiles	no	0	no	-	-	-
-insertFactWithdrawal	trust	yes	1	no	yes	yes	serves
+insertFactWithdrawal	trust	yes	2	no	yes	yes	serves
 isFactPurged	trust	yes	1	no	yes	yes	serves
 readSourcePurgeFlags	trust	no	0	no	-	-	-
 listPurgedTakeRows	trust	no	0	no	-	-	-
@@ -1416,9 +1416,9 @@ expireAndDetachFact	part7_facts_exact21	yes	1	no	yes	yes	serves
 expireFactInPlace	part7_facts_exact21	yes	1	no	yes	yes	serves
 expireFactsByIds	part7_facts_exact21	yes	1	no	yes	yes	serves
 factsOrAliasesMayMatch	part7_facts_exact21	yes	1	no	yes	yes	serves
-readStaleFactEmbeddingCensus	part7_facts_exact21	yes	2	no	yes	yes	serves
-listStaleFactEmbeddingBatch	part7_facts_exact21	yes	2	no	yes	yes	serves
-installFactEmbeddings	part7_facts_exact21	yes	2	no	yes	yes	serves
+readStaleFactEmbeddingCensus	part7_facts_exact21	yes	3	no	yes	yes	serves
+listStaleFactEmbeddingBatch	part7_facts_exact21	yes	3	no	yes	yes	serves
+installFactEmbeddings	part7_facts_exact21	yes	3	no	yes	yes	serves
 linkConversationFact	part7_facts_exact21	yes	1	no	yes	yes	serves
 lockPageById	part7_facts_exact21	yes	1	no	yes	yes	serves
 maxConversationRowNum	part7_facts_exact21	yes	2	no	yes	yes	serves
