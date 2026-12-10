@@ -301,7 +301,10 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
   let para: Paragraph | null = null;
   let paraIsRow = false;
   let inFence = false;
+  const overlap = Math.max(...needles.map(n => n.length)) - 1;
+  let previousTail = '';
   for await (const l of documentLines(stream)) {
+    if (!l.continued) previousTail = '';
     if (!l.continued && /^\s*(```|~~~)/.test(l.text)) inFence = !inFence;
     if (!l.continued && !l.text.trim()) {
       if (para) close(para);
@@ -322,7 +325,9 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
     if (para.text.length <= budget) para.text += sep + head(l.text, budget + 1 - para.text.length);
     para.line_end = l.line;
     if (!para.match) {
-      const low = l.text.toLowerCase();
+      // A term can start in one piece of a long line and end in its continuation, so carry the previous piece's tail.
+      const low = previousTail + l.text.toLowerCase();
+      previousTail = overlap > 0 ? low.slice(-overlap) : '';
       if (needles.some(n => low.includes(n))) para.match = true;
     }
   }
