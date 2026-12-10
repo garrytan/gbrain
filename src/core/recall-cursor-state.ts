@@ -2,8 +2,15 @@
  * v0.32 — Per-source last-run cursor for `gbrain recall --since-last-run`.
  *
  * Two cursor variants per source (Codex round 2 #8):
- *   'briefing' → ~/.gbrain/recall-cursors/<source>.json
- *   'watch'    → ~/.gbrain/recall-cursors/<source>.watch.json
+ *   'briefing' → $GBRAIN_HOME/.gbrain/recall-cursors/<source>[.<conn>].json (via configDir())
+ *   'watch'    → $GBRAIN_HOME/.gbrain/recall-cursors/<source>[.<conn>].watch.json (via configDir())
+ *
+ * Local brains omit `<conn>` (`<source>.json`). Remote thin-client brains include
+ * a 16-hex SHA-256 fingerprint of `mcp_url|oauth_client_id` so principal/host
+ * switches isolate cursors while same-principal secret rotation preserves them.
+ * When `harness-connection.json` records `replaced_at` after a principal switch,
+ * non-paged cursor writes whose `tStart` precedes `replaced_at` are fenced so an
+ * in-flight recall against the old host cannot seed the replacement principal.
  *
  * Standalone `--since-last-run` reads + writes the briefing cursor. `--watch`
  * ticks write only the watch cursor. Operator who quits a watch session does
@@ -22,10 +29,11 @@
  * repeat, never a skipped fact.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
 import { gbrainPath } from './config.ts';
+import { assertNoSymlinks } from './agent-install/state.ts';
 
 export type CursorVariant = 'briefing' | 'watch';
 
@@ -54,8 +62,42 @@ export interface RecallCursor {
 
 const CURSOR_DIR_SEGMENT = 'recall-cursors';
 
-function cursorPath(sourceId: string, variant: CursorVariant): string {
-  const basename = variant === 'watch' ? `${sourceId}.watch.json` : `${sourceId}.json`;
+export function activeRemoteConnectionKey(): string | null {
+  const cfgPath = gbrainPath('config.json');
+  if (!existsSync(cfgPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(cfgPath, 'utf8')) as {
+      remote_mcp?: { mcp_url?: unknown; oauth_client_id?: unknown };
+    };
+    const remote = parsed?.remote_mcp;
+    if (typeof remote?.mcp_url !== 'string' || typeof remote?.oauth_client_id !== 'string') return null;
+    if (!remote.mcp_url || !remote.oauth_client_id) return null;
+    return createHash('sha256')
+      .update(`${remote.mcp_url}|${remote.oauth_client_id}`)
+      .digest('hex')
+      .slice(0, 16);
+  } catch { // silent-read-ok: uninitialized or non-JSON config falls back to unscoped local cursor path
+    return null;
+  }
+}
+
+function activeConnectionReplacedAtMs(): number | null {
+  const receiptPath = gbrainPath('harness-connection.json');
+  if (!existsSync(receiptPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(receiptPath, 'utf8')) as { replaced_at?: unknown };
+    if (typeof parsed?.replaced_at !== 'string') return null;
+    const ms = Date.parse(parsed.replaced_at);
+    return Number.isFinite(ms) ? ms : null;
+  } catch { // silent-read-ok: missing or unreadable harness receipt has no replacement fence timestamp
+    return null;
+  }
+}
+
+function cursorPath(sourceId: string, variant: CursorVariant, connKey?: string | null): string {
+  const key = connKey === undefined ? activeRemoteConnectionKey() : connKey;
+  const stem = key ? `${sourceId}.${key}` : sourceId;
+  const basename = variant === 'watch' ? `${stem}.watch.json` : `${stem}.json`;
   return gbrainPath(CURSOR_DIR_SEGMENT, basename);
 }
 
@@ -67,9 +109,23 @@ function cursorPath(sourceId: string, variant: CursorVariant): string {
  * Each null-return path emits a stderr warn (except missing-file, which is
  * the normal first-run case).
  */
+function existingCursorReadPath(sourceId: string, variant: CursorVariant): string | null {
+  const connKey = activeRemoteConnectionKey();
+  const primary = cursorPath(sourceId, variant, connKey);
+  if (existsSync(primary)) return primary;
+  // Upgrade continuity: before any principal --replace (replaced_at absent),
+  // read a pre-upgrade unscoped <source>[.watch].json checkpoint once so
+  // remote thin-clients never drop saved recall history on upgrade.
+  if (connKey && activeConnectionReplacedAtMs() === null) {
+    const legacy = cursorPath(sourceId, variant, null);
+    if (existsSync(legacy)) return legacy;
+  }
+  return null;
+}
+
 export function readCursor(sourceId: string, variant: CursorVariant = 'briefing'): Date | null {
-  const path = cursorPath(sourceId, variant);
-  if (!existsSync(path)) return null;
+  const path = existingCursorReadPath(sourceId, variant);
+  if (!path) return null;
   let raw: string;
   try {
     raw = readFileSync(path, 'utf8');
@@ -111,9 +167,11 @@ export function readCursor(sourceId: string, variant: CursorVariant = 'briefing'
 export function readRecallCursor(sourceId: string, variant: CursorVariant = 'briefing'): RecallCursor | null {
   const since = readCursor(sourceId, variant);
   if (!since) return null;
+  const path = existingCursorReadPath(sourceId, variant);
+  if (!path) return { since, resumeAfter: null };
   let rec: Partial<CursorRecord>;
   try {
-    rec = JSON.parse(readFileSync(cursorPath(sourceId, variant), 'utf8')) as Partial<CursorRecord>;
+    rec = JSON.parse(readFileSync(path, 'utf8')) as Partial<CursorRecord>;
   } catch {
     return { since, resumeAfter: null };
   }
@@ -151,7 +209,16 @@ export function writePagedCursor(sourceId: string, variant: CursorVariant, resum
 }
 
 function writeRecord(sourceId: string, variant: CursorVariant, rec: CursorRecord): void {
-  const path = cursorPath(sourceId, variant);
+  const connKey = activeRemoteConnectionKey();
+  if (connKey && rec.after_created_at === undefined) {
+    const replacedAtMs = activeConnectionReplacedAtMs();
+    const recMs = Date.parse(rec.last_run_iso);
+    if (replacedAtMs !== null && Number.isFinite(recMs) && recMs < replacedAtMs) {
+      process.stderr.write('[recall] active remote connection changed mid-run; skipping stale cursor write\n');
+      return;
+    }
+  }
+  const path = cursorPath(sourceId, variant, connKey);
   const dir = dirname(path);
   try {
     mkdirSync(dir, { recursive: true });
@@ -172,8 +239,54 @@ function writeRecord(sourceId: string, variant: CursorVariant, rec: CursorRecord
   } catch (e) {
     process.stderr.write(`[recall] cursor rename failed at ${path}: ${(e as Error).message}\n`);
     // Best-effort cleanup of the orphaned tmp file.
-    try { unlinkSync(tmp); } catch { /* ignore */ }
+    try { unlinkSync(tmp); } catch { // silent-read-ok: best-effort orphan tmp cleanup after rename failure
+    }
   }
+}
+
+/**
+ * Preflight check on `<gbrainStateDir>/recall-cursors` before any live
+ * replacement mutation: rejects symlinks anywhere along the directory or its
+ * cursor files so cleanup cannot fail mid-transaction.
+ */
+export function preflightRecallCursorsAt(gbrainStateDir: string): void {
+  const dir = join(gbrainStateDir, CURSOR_DIR_SEGMENT);
+  assertNoSymlinks(dir);
+  if (!existsSync(dir)) return;
+  const dirStat = lstatSync(dir);
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+    throw new Error('configuration_conflict: recall-cursors path is not a regular directory');
+  }
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.json') && !name.includes('.json.tmp.')) continue;
+    assertNoSymlinks(join(dir, name));
+  }
+}
+
+/**
+ * Clear stored recall cursor files inside a managed `.gbrain` state directory.
+ * Used on principal/host replacement (`gbrain connect --replace`) so a previous
+ * host's timestamps never silently skip records on the new host. Confines to
+ * regular cursor files under `<gbrainStateDir>/recall-cursors` without
+ * following symlinks.
+ */
+export function clearRecallCursorsAt(gbrainStateDir: string): number {
+  const dir = join(gbrainStateDir, CURSOR_DIR_SEGMENT);
+  assertNoSymlinks(dir);
+  if (!existsSync(dir)) return 0;
+  const dirStat = lstatSync(dir);
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return 0;
+  let cleared = 0;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.json') && !name.includes('.json.tmp.')) continue;
+    const target = join(dir, name);
+    assertNoSymlinks(target);
+    const stat = lstatSync(target);
+    if (!stat.isFile() || stat.isSymbolicLink()) continue;
+    unlinkSync(target);
+    cleared += 1;
+  }
+  return cleared;
 }
 
 /**

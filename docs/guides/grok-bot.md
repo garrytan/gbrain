@@ -89,30 +89,70 @@ and its linked hosted-access guide.
 
 The brain is published at https://your-machine.your-tailnet.ts.net/mcp and my
 private credential file is at /private/bot-example.json on this computer.
-Install GBrain under /workspace/gbrain on the Grok Bot cloud computer (reuse an
-existing matching installation; do not replace existing state), then run
-gbrain connect with --harness grok-bot, that credentials file, --install and
---root /workspace/gbrain. Use the generated absolute /workspace/gbrain/bin/gbrain
-launcher for every memory command. Keep secrets out of chat and command output.
+Install the GBrain CLI runtime outside /workspace/gbrain (for example with
+`bun install -g github:garrytan/gbrain#stable` or under /workspace/gbrain-runtime)
+so /workspace/gbrain holds only GBrain-managed thin-client state. Then run:
+gbrain connect https://your-machine.your-tailnet.ts.net/mcp --harness grok-bot
+--credentials-file /private/bot-example.json --root /workspace/gbrain --install.
+(Re-running with the same client and URL is idempotent; rotating to a new client
+or URL on an existing managed root uses --replace.) Use the generated absolute
+/workspace/gbrain/bin/gbrain launcher for every memory command. Keep secrets out
+of chat and command output.
 
-Run gbrain mcp verify --credentials-file /private/bot-example.json and show
-me the server checks. Save the generated
-GBRAIN-INSTRUCTIONS.md as a private native skill and enable it for this Bot;
-keep your current identity and other instructions. Then remember a harmless
-randomized test fact with provenance, recall it in a fresh conversation, and
-tell me which native steps remain unverified.
+Show me the post-install launcher verification result from `gbrain connect`,
+run `/workspace/gbrain/bin/gbrain doctor --json` (or `gbrain mcp verify
+--credentials-file /private/bot-example.json`) for full diagnostics, and save
+the generated /workspace/gbrain/GBRAIN-INSTRUCTIONS.md as a private native skill
+(or install public remote skills into <workflows-dir>). Keep your current
+identity and other instructions. Then remember a harmless randomized test fact
+with provenance, recall it in a fresh conversation, and tell me which native
+steps remain unverified.
 ```
 
 The Bot's memory now lives on your machine: back it up, inspect it, and
 revoke the Bot's client on the host whenever it should stop. `gbrain mcp
 expose --status` on your computer re-checks the service and the public URL.
 
+Non-loopback hosted endpoints must use HTTPS (such as `https://brain.example/mcp`
+or a Tailscale Funnel URL from `gbrain mcp expose --funnel`). Thin-client
+connections authenticate exclusively with OAuth 2.1 `client_credentials`
+provisioned via `gbrain mcp grant --harness grok-bot --credentials-out <file>`.
+
+### Launcher isolation, idempotency, and `--replace`
+
+- **Keep runtime and `--root` separate.** Installing GBrain packages directly
+  into `/workspace/gbrain` causes a `configuration_conflict` on first
+  `gbrain connect --root /workspace/gbrain --install`. Keep the CLI binary
+  global (`bun install -g`) or under `/workspace/gbrain-runtime` so
+  `/workspace/gbrain` holds only `bin/gbrain`, `.gbrain/`, and
+  `GBRAIN-INSTRUCTIONS.md`.
+- **Zero `~/.gbrain` writes and safe relative paths.** `/workspace/gbrain/bin/gbrain`
+  strips inherited `GBRAIN_*` and provider environment variables, pins
+  `GBRAIN_HOME=/workspace/gbrain`, keeps `cd /workspace/gbrain` so a caller
+  directory's `.env` can never redirect state back to `~/.gbrain`, and exports
+  `GBRAIN_CALLER_CWD` so relative file arguments (`--file`, `publish`,
+  `check-backlinks`) still resolve from the caller's working directory.
+- **Bounded post-install verification.** `gbrain connect ... --install` runs
+  `/workspace/gbrain/bin/gbrain whoami --json` through the installed launcher
+  by default (`--timeout-ms` bounds it; `--no-verify` opts out for offline
+  staging). It checks transport and identity without failing installation on
+  corpus hygiene checks such as `orphan_ratio`.
+- **Safe credential or host rotation (`--replace`).** Re-running with the same
+  `(client_id, mcp_url, root)` (including a rotated `client_secret`) is
+  idempotent. Switching an existing managed root to a new `client_id` or
+  `mcp_url` requires `--replace`: it verifies owned-file SHA-256 hashes,
+  verifies the candidate credential before overwriting, rolls back atomically on
+  failure, clears `$GBRAIN_HOME/.gbrain/recall-cursors/` and prior-principal
+  owned `shared-skills/` state, and prints the host revoke command for the old
+  client. It never converts a local database or overwrites edited files.
+
 ### Troubleshoot calls from the Bot
 
-- **Check the connection from the Bot.** Run `whoami` through the generated
-  launcher to check the client and source. A platform connector's Connected
-  badge, missing tool namespace, or trust refusal for the current turn isn't
-  a GBrain server response.
+- **Check the connection from the Bot.** Run `whoami --json` or `doctor --json`
+  (including the `whoami_capabilities` check) through the generated launcher to
+  check the client, sources, and available operations. A platform connector's
+  Connected badge, missing tool namespace, or trust refusal for the current turn
+  isn't a GBrain server response.
 - **Keep the CLI result intact.** Capture stdout and stderr separately and
   save the CLI's exit status before parsing JSON. Don't pipe `2>&1` into a JSON
   parser. Check each command's `--help`; don't assume every command takes
