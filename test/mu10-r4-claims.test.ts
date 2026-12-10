@@ -25,7 +25,7 @@ const OWNER = 'alice-example';
 const OTHER = 'bob-example';
 
 type Fixture = { engine: BrainEngine; store: BrainEngine; auth: AuthInfo };
-async function fixture(engine: BrainEngine, backend: 'pglite' | 'postgres' | 'rust', kind: 'token' | 'client' = 'token', bound = true, privateGranted = false, allowedOperations?: string[]): Promise<Fixture> {
+async function fixture(engine: BrainEngine, backend: 'pglite' | 'postgres' | 'rust', kind: 'token' | 'client' = 'token', bound = true, privateGranted = false, allowedOperations?: string[], scopes: string[] = ['read', 'write']): Promise<Fixture> {
   const store = (servedOwnerOf(engine) as BrainEngine | undefined) ?? engine;
   await createSource(store, backend, SRC);
   await addMember(store, OWNER);
@@ -33,18 +33,23 @@ async function fixture(engine: BrainEngine, backend: 'pglite' | 'postgres' | 'ru
   await setOwner(store, OWNER);
   await store.setConfig('mcp.publish_skills', 'true');
   let id: string;
-  if (kind === 'token') id = (await mintLegacyToken(store, { name: 'round-four', scopes: ['read', 'write'], sourceGrant: [SRC], takesHolders: ['world'], ...(allowedOperations ? { allowedOperations } : {}) })).id;
-  else { id = 'round-four-client'; await store.insertOauthClient({ client_id: id, client_name: id, scope: 'read write', source_id: SRC, ...(allowedOperations ? { allowed_operations: allowedOperations } : {}), ...(privateGranted ? { private_pages: 'granted_sources', private_facts: 'granted_sources' } : {}) } as never); }
+  if (kind === 'token') id = (await mintLegacyToken(store, { name: 'round-four', scopes, sourceGrant: [SRC], takesHolders: ['world'], ...(allowedOperations ? { allowedOperations } : {}) })).id;
+  else { id = 'round-four-client'; await store.insertOauthClient({ client_id: id, client_name: id, scope: scopes.join(' '), source_id: SRC, ...(allowedOperations ? { allowed_operations: allowedOperations } : {}), ...(privateGranted ? { private_pages: 'granted_sources', private_facts: 'granted_sources' } : {}) } as never); }
   if (bound) await bindCredential(store, { kind, id }, { member: OWNER });
   return { engine, store, auth: { token: '', clientId: id, principal: { kind: kind === 'token' ? 'legacy_token' : 'oauth_client', id },
-    scopes: ['read', 'write'], sourceId: SRC, allowedSources: [SRC], member: bound ? { id: OWNER, groups: [] } : null } as AuthInfo };
+    scopes: [...scopes], sourceId: SRC, allowedSources: [SRC], member: bound ? { id: OWNER, groups: [] } : null } as AuthInfo };
+}
+
+/** The engine the claim check reads on this arm: the served owner's on a served arm, the case's own elsewhere. */
+function claimEngine(f: Fixture): BrainEngine {
+  return (servedConnectionOf(f.engine) ? servedOwnerOf(f.engine) : f.engine) as BrainEngine;
 }
 
 type Patchable = 'readOauthClient' | 'readAccessTokenWriteGrant' | 'readLiveMember';
 
 /** Run `run` with one store member wrapped on the engine the claim check reads (the served owner's engine on a served arm). */
 async function patchAround<T>(f: Fixture, method: Patchable, wrap: (orig: (...args: never[]) => Promise<unknown>) => (...args: never[]) => Promise<unknown>, run: () => Promise<T>): Promise<T> {
-  const target = (servedConnectionOf(f.engine) ? servedOwnerOf(f.engine) : f.engine) as BrainEngine;
+  const target = claimEngine(f);
   const slot = target as unknown as Record<string, (...args: never[]) => Promise<unknown>>;
   const hadOwn = Object.prototype.hasOwnProperty.call(slot, method);
   const own = slot[method];
@@ -258,7 +263,7 @@ for (const kind of ['token', 'client'] as const) {
   test(`M2 ${kind}: the credential's stored operation list governs served whole operations`, async () => {
     await onArms(async arm => {
       await resetArm(arm);
-      const restricted = await fixture(arm.engine, arm.backend, kind, true, false, ['get_page']);
+      const restricted = await fixture(arm.engine, arm.backend, kind, true, false, ['get_page'], ['read', 'write', 'admin']);
       for (const [name, params] of [['run_doctor', { tier: 'ops' }], ['list_jobs', {}], ['get_job_stats', {}], ['request_tools', { surface: 'full' }]] as const) {
         // The frame omits allowedOperations; the stored list decides, on every arm. The same credential's
         // unrestricted twin (an unset list) is the honest record-less call the earlier cases run.
@@ -395,11 +400,11 @@ for (const kind of ['token', 'client'] as const) {
       await resetArm(arm);
       const f = await fixture(arm.engine, arm.backend, kind);
       const resolved = await withoutCallerAccess(() => withRemoteCaller(true, () =>
-        verifyRemoteClaim(f.engine, 'list_skills', operationsByName['list_skills']!, f.auth, 'stdio'))) as { access?: { owner?: boolean; ownerReads?: boolean } };
+        verifyRemoteClaim(claimEngine(f), 'list_skills', operationsByName['list_skills']!, f.auth, 'stdio'))) as { access?: { owner?: boolean; ownerReads?: boolean } };
       expect(resolved?.access?.owner).toBe(true);
       expect(resolved?.access?.ownerReads).toBe(false);
       const http = await withoutCallerAccess(() => withRemoteCaller(true, () =>
-        verifyRemoteClaim(f.engine, 'list_skills', operationsByName['list_skills']!, f.auth, 'http'))) as { access?: { ownerReads?: boolean } };
+        verifyRemoteClaim(claimEngine(f), 'list_skills', operationsByName['list_skills']!, f.auth, 'http'))) as { access?: { ownerReads?: boolean } };
       expect(http?.access?.ownerReads).toBe(true);
     });
   });
