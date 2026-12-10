@@ -112,6 +112,8 @@ export const MEMORY_HEAVY_UNIT_FILES: readonly string[] = [
   "test/belief-ledger-restore.test.ts",
   "test/concept-rebuild-holds-managed-9653.test.ts",
   "test/contacts-relist-checkpoint-8906.slow.test.ts",
+  "test/export-surface-golden.test.ts",
+  "test/export-surface-normalization.test.ts",
   "test/large-pages/remote-get-page-privacy.test.ts",
   "test/large-pages/remote-window-privacy.test.ts",
   "test/large-pages/segmented-facts-reconcile.test.ts",

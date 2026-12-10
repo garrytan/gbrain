@@ -41,6 +41,8 @@ describe('unit shard budget', () => {
 
   test('no test.yml runner holds more than its share of the memory-heavy files', () => {
     expect(MEMORY_HEAVY_UNIT_FILES.filter(f => !existsSync(join(REPO, f)))).toEqual([]);
+    expect(MEMORY_HEAVY_UNIT_FILES).toContain('test/export-surface-normalization.test.ts');
+    expect(MEMORY_HEAVY_UNIT_FILES).toContain('test/export-surface-golden.test.ts');
     const plan = unitShardPlan(REPO);
     const heavy = new Set(MEMORY_HEAVY_UNIT_FILES);
     const runners = Math.ceil(UNIT_SHARDS / UNIT_SHARDS_PER_JOB);
