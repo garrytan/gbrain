@@ -36,12 +36,16 @@ function citationLine(line: string): { source: string | null; pipe: boolean } {
 }
 
 /**
- * A cut head the citation grammar may still finish as a pipe bullet: a line-start prefix of a dated line that ends
- * before its separator run closes, or just past a separator run that carries a pipe (a closed run without one names
- * no source). Each whitespace token is a `\s*` run, so it answers on the collapsed text (oracleText) in one pass.
+ * A cut head the citation grammar may still finish as a pipe bullet: a line-start prefix of a line TIMELINE_LINE_RE
+ * or TIMELINE_LINE_RE_CN admits — cut inside the date header, or past the whole header and its closing bold, before
+ * the separator run closes or just past a run that carries a pipe (a closed run without one names no source). Every
+ * date part before the separator is as required as the whole-line grammar makes it, so a bare separator run (no
+ * date, or an EN date without its bold) is no open head at any length (Capy pipe finding). Each whitespace token is
+ * a `\s*` run, so it answers on the collapsed text (oracleText) in one pass; the separator tail has one split per
+ * head, so a long run never backtracks.
  */
-const OPEN_PIPE_HEAD_RE = /^\s*(?:-\s*)?\*{0,2}\d{0,4}(?:-\d{0,2}){0,2}\*{0,2}\s*(?:[|\-–—]*|[|\-–—]*\|[|\-–—]*\s*)$/;
-const OPEN_PIPE_HEAD_RE_CN = /^\s*(?:-\s*)?(?:\*\*)?\d{0,4}(?:年\d{0,2})?(?:月\d{0,2})?日?(?:\*\*)?\s*(?:[|\-–—]*|[|\-–—]*\|[|\-–—]*\s*)$/;
+const OPEN_PIPE_HEAD_RE = /^\s*(?:-\s*)?(?:\*?|\*\*\d{0,4}|\*\*\d{4}-\d{0,2}|\*\*\d{4}-\d{2}-\d{0,2}|\*\*\d{4}-\d{2}-\d{2}\*|\*\*\d{4}-\d{2}-\d{2}\*\*\s*(?:[|\-–—]*|[\-–—]*\|[|\-–—]*\s))$/;
+const OPEN_PIPE_HEAD_RE_CN = /^\s*(?:-\s*)?(?:\*?|(?:\*\*)?\d{0,4}|(?:\*\*)?\d{4}年\d{0,2}|(?:\*\*)?\d{4}年\d{1,2}月\d{0,2}|(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}日?\*|(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}日?(?:\*\*)?\s*(?:[|\-–—]*|[\-–—]*\|[|\-–—]*\s))$/;
 const openPipeHead = (head: string): boolean => {
   const text = oracleText(head);
   return OPEN_PIPE_HEAD_RE.test(text) || OPEN_PIPE_HEAD_RE_CN.test(text);

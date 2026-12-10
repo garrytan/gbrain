@@ -33,7 +33,7 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { segmentedHiddenCitationLineTexts } from '../src/core/persistence/segmented-citation-lines.ts';
+import { CITATION_LINE_HEAD_CHARS, segmentedHiddenCitationLineTexts } from '../src/core/persistence/segmented-citation-lines.ts';
 import { tailDigestCites } from '../src/core/ops/get-page-body.ts';
 import { hiddenCitationLineTexts } from '../src/core/persistence/page-edit.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -151,6 +151,39 @@ async function citingPage(slug: string, source: string, canary: string): Promise
   return line;
 }
 
+/**
+ * Owner and member edit the intro line of a segmented page and of an inline page that both carry `lines` (each line
+ * ending in a newline); each reads its own receipt. Neither diff is redacted, and the changed lines served match
+ * across storages: the segmented scan reads the lines as the whole-body grammar does.
+ */
+async function expectRealReceiptsInlineAndSegmented(prefix: string, lines: string): Promise<void> {
+  const owner = await memberAuth('fix-owner');
+  const member = await memberAuth('fix-member');
+  const truth = `Intro 0\n${SPACER}${lines}${FILLER_600K}`;
+  await createSegmentedPage(engine, { slug: `${prefix}-seg`, truth });
+  await engine.putPage(`${prefix}-inline`, { type: 'note', title: `${prefix}-seg`, timeline: '', compiled_truth: truth, frontmatter: {} }, { sourceId: 'default' });
+  // The diff's changed lines, as served: a redaction blanks them. Context and headers differ by storage (the
+  // slug, the serialized frontmatter an inline write adds, segment-relative numbers), so they are not compared.
+  const contentOf = (diff: string) => diff.split('\n').filter(line => /^[+-]/.test(line) && !/^(?:--- a\/|\+\+\+ b\/)/.test(line));
+  const served: Record<string, string[]> = {};
+  // Each writer reads its own receipt (a receipt is its writer's): the member's edit, then the owner's.
+  for (const slug of [`${prefix}-seg`, `${prefix}-inline`]) {
+    for (const [i, [who, writer]] of ([['member', member], ['owner', owner]] as const).entries()) {
+      const edited = await call(writer, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: `Intro ${i}`, new_text: `Intro ${i + 1}` }], request_id: randomUUID() });
+      expect([slug, who, edited.isError, edited.code ?? null]).toEqual([slug, who, false, null]);
+      const diff = await receiptDiff(writer, String(edited.body.request_id));
+      expect([slug, who, diff.includes(`-Intro ${i}\n+Intro ${i + 1}`), diff.includes('[hidden]')]).toEqual([slug, who, true, false]);
+      served[`${slug}:${who}`] = contentOf(diff);
+    }
+  }
+  const [storage] = await engine.executeRaw<{ seg: string; inline: string }>(
+    `SELECT max(body_storage) FILTER (WHERE slug = '${prefix}-seg') AS seg, max(body_storage) FILTER (WHERE slug = '${prefix}-inline') AS inline FROM pages`);
+  expect([storage!.seg, storage!.inline]).toEqual(['segmented', 'inline']);
+  // The same content gives the same redaction on either storage: none.
+  expect(served[`${prefix}-seg:member`]).toEqual(served[`${prefix}-inline:member`]);
+  expect(served[`${prefix}-seg:owner`]).toEqual(served[`${prefix}-inline:owner`]);
+}
+
 for (const kind of testBackends()) {
   describe(`hidden-citation review m1 (${kind})`, () => {
 
@@ -249,6 +282,17 @@ for (const kind of testBackends()) {
           ['CN pipe bullet with its delimiter past the head', `- 2026年12月10日 | ${CITED} (${'x'.repeat(PAST_HEAD)}) — summary`, true],
           ['pipe bullet behind an indent longer than the head', `${' '.repeat(PAST_HEAD)}- **2026-12-10** | ${CITED} — summary`, true],
           ['separator past the head', `- **2026-12-10**${' '.repeat(PAST_HEAD)}| ${CITED} — summary`, true],
+          // Capy pipe: a run of separators with no date before it never becomes a dated bullet, cut or whole.
+          ['bare pipe run, then text', `${'|'.repeat(PAST_HEAD)} text`, false],
+          ['bare dash run, then text', `${'-'.repeat(PAST_HEAD)} text`, false],
+          ['bare en and em dash run, then text', `${'–—'.repeat(PAST_HEAD / 2)} text`, false],
+          ['dash bullet of a bare pipe run', `- ${'|'.repeat(PAST_HEAD)} ${CITED} — x`, false],
+          ['undated bold before a pipe run', `- **note** ${'|'.repeat(PAST_HEAD)} ${CITED} — x`, false],
+          ['unbolded EN date before a pipe run', `- 2026-12-10 ${'|'.repeat(PAST_HEAD)} ${CITED} — x`, false],
+          ['CN date before a pipe run past the head', `- 2026年12月10日 ${'|'.repeat(PAST_HEAD)} ${CITED} — x`, true],
+          // A head cut inside the date (a long indent first) may still become a dated pipe bullet: it stays fail-closed.
+          ['cut inside the EN date', `${' '.repeat(CITATION_LINE_HEAD_CHARS - 5)}- **2026-12-10** | ${CITED} — summary`, true],
+          ['cut inside the CN date', `${' '.repeat(CITATION_LINE_HEAD_CHARS - 8)}- 2026年12月10日 | ${CITED} — summary`, true],
         ];
         const judged: Array<[string, boolean, boolean]> = [];
         for (const [i, [name, line]] of cases.entries()) {
@@ -266,31 +310,18 @@ for (const kind of testBackends()) {
 
     test(`finding 1, Capy cut: a cut dash bullet and an undelimited pipe bullet keep the real receipt diff, inline and segmented alike (${kind})`, async () => {
       await fixture(kind, async () => {
-        const owner = await memberAuth('fix-owner');
-        const member = await memberAuth('fix-member');
-        const truth = `Intro 0\n${SPACER}- **2026-12-10** - DASH_CUT ${'d'.repeat(PAST_HEAD)}\n- **2026-12-10** | PIPE_NO_DELIMITER plain summary\n${FILLER_600K}`;
-        await createSegmentedPage(engine, { slug: 'notes/cut-seg', truth });
-        await engine.putPage('notes/cut-inline', { type: 'note', title: 'notes/cut-seg', timeline: '', compiled_truth: truth, frontmatter: {} }, { sourceId: 'default' });
-        // The diff's changed lines, as served: a redaction blanks them. Context and headers differ by storage (the
-        // slug, the serialized frontmatter an inline write adds, segment-relative numbers), so they are not compared.
-        const contentOf = (diff: string) => diff.split('\n').filter(line => /^[+-]/.test(line) && !/^(?:--- a\/|\+\+\+ b\/)/.test(line));
-        const served: Record<string, string[]> = {};
-        // Each writer reads its own receipt (a receipt is its writer's): the member's edit, then the owner's.
-        for (const slug of ['notes/cut-seg', 'notes/cut-inline']) {
-          for (const [i, [who, writer]] of ([['member', member], ['owner', owner]] as const).entries()) {
-            const edited = await call(writer, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: `Intro ${i}`, new_text: `Intro ${i + 1}` }], request_id: randomUUID() });
-            expect([slug, who, edited.isError, edited.code ?? null]).toEqual([slug, who, false, null]);
-            const diff = await receiptDiff(writer, String(edited.body.request_id));
-            expect([slug, who, diff.includes(`-Intro ${i}\n+Intro ${i + 1}`), diff.includes('[hidden]')]).toEqual([slug, who, true, false]);
-            served[`${slug}:${who}`] = contentOf(diff);
-          }
-        }
-        const [storage] = await engine.executeRaw<{ seg: string; inline: string }>(
-          `SELECT max(body_storage) FILTER (WHERE slug = 'notes/cut-seg') AS seg, max(body_storage) FILTER (WHERE slug = 'notes/cut-inline') AS inline FROM pages`);
-        expect([storage!.seg, storage!.inline]).toEqual(['segmented', 'inline']);
-        // The same content gives the same redaction on either storage: none.
-        expect(served['notes/cut-seg:member']).toEqual(served['notes/cut-inline:member']);
-        expect(served['notes/cut-seg:owner']).toEqual(served['notes/cut-inline:owner']);
+        await expectRealReceiptsInlineAndSegmented('notes/cut', `- **2026-12-10** - DASH_CUT ${'d'.repeat(PAST_HEAD)}\n- **2026-12-10** | PIPE_NO_DELIMITER plain summary\n`);
+      });
+    }, 300_000);
+
+    test(`finding 1, Capy pipe: a bare separator run is no open pipe head and keeps the real receipt diff, inline and segmented alike (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // A run of pipes or dashes, then text: no date, so the whole-body grammar reads no citation at any length.
+        // The 5K runs fit the line head; the PAST_HEAD runs are cut by it.
+        await expectRealReceiptsInlineAndSegmented('notes/bare-run', [
+          `${'|'.repeat(5 * 1024)} PIPE_RUN_5K text`, `${'-'.repeat(5 * 1024)} DASH_RUN_5K text`,
+          `${'|'.repeat(PAST_HEAD)} PIPE_RUN_CUT text`, `${'-'.repeat(PAST_HEAD)} DASH_RUN_CUT text`,
+        ].map(line => `${line}\n`).join(''));
       });
     }, 300_000);
 
