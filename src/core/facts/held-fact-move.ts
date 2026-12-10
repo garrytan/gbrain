@@ -254,7 +254,10 @@ function planningView(engine: BrainEngine, deadlineAt: number): BrainEngine {
     // as its master `executeRaw` did (#6318).
     if (key === 'heldMoveDue' || key === 'heldEntityPageDeleted' || key === 'heldTargetPageLive') {
       const bounded = Object.create(target) as BrainEngine;
-      Object.defineProperty(bounded, 'engineSql', { get: () => ({ ...Reflect.get(target, 'engineSql', target), executeRaw: boundedRaw }) });
+      const boundedSql = () => ({ ...Reflect.get(target, 'engineSql', target), executeRaw: boundedRaw });
+      // The facade prefers Postgres's read-write retry executor (`autocommitSql`) when the engine has one; bound both.
+      Object.defineProperty(bounded, 'engineSql', { get: boundedSql });
+      Object.defineProperty(bounded, 'autocommitSql', { get: boundedSql });
       return (value as (...args: unknown[]) => unknown).bind(bounded);
     }
     if (key === 'getConfig') return async (name: string) => {
