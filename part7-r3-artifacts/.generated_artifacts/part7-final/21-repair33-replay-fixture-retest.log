@@ -1,0 +1,35 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-repair33.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) replayPagePurges preserves purged_at while replacing slug and request [199.87ms]
+(pass) restoreArchivedSource restores exactly one archived source [105.89ms]
+(pass) writeReasonPurgeTombstones deduplicates repeated input [88.40ms]
+(pass) expireCapturedFacts expires only its supplied captured fact [139.03ms]
+(pass) insertImpactLogRow accepts nullable fields and structured details at the write boundary [97.58ms]
+(pass) reattributeSessionFacts changes the supplied active user fact [113.70ms]
+(pass) rehomeEntityFacts moves only the requested source and leaves other entities alone [125.27ms]
+(pass) replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version [97.26ms]
+(pass) restoreOntologyFact reactivates an eligible expired ontology observation only [115.68ms]
+(pass) retireSessionTakes retires one eligible self fact take and preserves its control [155.58ms]
+(pass) deriveAccessReaders preserves the page revision and its restrictive frontmatter reader policy [117.28ms]
+(pass) rewriteTimelineRow changes only the target global timeline row [121.09ms]
+[pglite arm] test/engine-parity/part7-repair33.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-repair33.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-repair33.test.ts: 12 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7-repair33-replay.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) replayPagePurges preserves purged_at while replacing slug and request [181.92ms]
+[pglite arm] test/engine-parity/part7-repair33-replay.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-repair33-replay.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-repair33-replay.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 13 pass
+ 0 fail
+ 190 expect() calls
+Ran 13 tests across 2 files. [15.25s]

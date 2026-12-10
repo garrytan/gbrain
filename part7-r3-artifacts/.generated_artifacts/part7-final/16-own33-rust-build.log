@@ -1,0 +1,756 @@
+$ bun rust/scripts/build.ts
+   Compiling version_check v0.9.5
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling typenum v1.20.1
+   Compiling memchr v2.8.3
+   Compiling libc v0.2.191
+   Compiling cfg-if v1.0.5
+   Compiling serde_core v1.0.230
+   Compiling generic-array v0.14.7
+   Compiling futures-core v0.3.34
+   Compiling napi-build v2.6.0
+   Compiling futures-sink v0.3.34
+   Compiling zmij v1.0.23
+   Compiling futures-channel v0.3.34
+   Compiling futures-task v0.3.34
+   Compiling serde v1.0.230
+   Compiling equivalent v1.0.3
+   Compiling pin-project-lite v0.2.19
+   Compiling serde_json v1.0.157
+   Compiling slab v0.4.12
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling futures-io v0.3.34
+   Compiling hashbrown v0.17.1
+   Compiling syn v3.0.10
+   Compiling digest v0.10.7
+   Compiling cpufeatures v0.2.17
+   Compiling getrandom v0.3.4
+   Compiling foldhash v0.2.0
+   Compiling unicode-segmentation v1.13.3
+   Compiling napi-sys v3.4.1
+   Compiling itoa v1.0.19
+   Compiling redb v4.6.0
+   Compiling sha2 v0.10.9
+   Compiling convert_case v0.12.0
+   Compiling napi v3.16.2
+   Compiling indexmap v2.14.2
+   Compiling libloading v0.9.1
+   Compiling semver v1.0.28
+   Compiling tinyvec v1.13.3
+   Compiling gbrain-napi v0.0.0 (/code/part7-final/rust/crates/gbrain-napi)
+   Compiling unicode-normalization v0.1.26
+   Compiling ctor v1.0.14
+   Compiling bitflags v2.13.2
+   Compiling rustc-hash v2.1.3
+   Compiling nohash-hasher v0.2.0
+   Compiling napi-derive-backend v7.0.1
+   Compiling futures-macro v0.3.34
+   Compiling serde_derive v1.0.230
+   Compiling futures-util v0.3.34
+   Compiling napi-derive v3.7.1
+   Compiling gbrain-store v0.0.0 (/code/part7-final/rust/crates/gbrain-store)
+error[E0753]: expected outer doc comment
+ --> crates/gbrain-store/src/facts.rs:2:1
+  |
+2 | //! Facts and their supersession chains: the `facts` table of the PGLite engine.
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+  |
+2 - //! Facts and their supersession chains: the `facts` table of the PGLite engine.
+2 + // Facts and their supersession chains: the `facts` table of the PGLite engine.
+  |
+
+error[E0753]: expected outer doc comment
+ --> crates/gbrain-store/src/facts.rs:3:1
+  |
+3 | //!
+  | ^^^
+  |
+  = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+  |
+3 - //!
+3 + //
+  |
+
+error[E0753]: expected outer doc comment
+ --> crates/gbrain-store/src/facts.rs:4:1
+  |
+4 | //! Members: insertFact, insertFacts, deleteFactsForPage, expireFact, listFactsByEntity,
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+  |
+4 - //! Members: insertFact, insertFacts, deleteFactsForPage, expireFact, listFactsByEntity,
+4 + // Members: insertFact, insertFacts, deleteFactsForPage, expireFact, listFactsByEntity,
+  |
+
+error[E0753]: expected outer doc comment
+ --> crates/gbrain-store/src/facts.rs:5:1
+  |
+5 | //! listFactsSince, listFactsKeyset, listFactsBySession, listSupersessions,
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+  |
+5 - //! listFactsSince, listFactsKeyset, listFactsBySession, listSupersessions,
+5 + // listFactsSince, listFactsKeyset, listFactsBySession, listSupersessions,
+  |
+
+error[E0753]: expected outer doc comment
+ --> crates/gbrain-store/src/facts.rs:6:1
+  |
+6 | //! countUnconsolidatedFacts, findCandidateDuplicates, consolidateFact, findTrajectory,
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+  |
+6 - //! countUnconsolidatedFacts, findCandidateDuplicates, consolidateFact, findTrajectory,
+6 + // countUnconsolidatedFacts, findCandidateDuplicates, consolidateFact, findTrajectory,
+  |
+
+error[E0753]: expected outer doc comment
+ --> crates/gbrain-store/src/facts.rs:7:1
+  |
+7 | //! getFactsHealth, migrateFactsToCanonical, the `listUnattributedFacts` review-list read and
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+  |
+7 - //! getFactsHealth, migrateFactsToCanonical, the `listUnattributedFacts` review-list read and
+7 + // getFactsHealth, migrateFactsToCanonical, the `listUnattributedFacts` review-list read and
+  |
+
+error[E0753]: expected outer doc comment
+ --> crates/gbrain-store/src/facts.rs:8:1
+  |
+8 | //! the `pageCollapseFacts` search read (`facts/collapse.rs`) and the `moveKeptFactRows` fence
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+  |
+8 - //! the `pageCollapseFacts` search read (`facts/collapse.rs`) and the `moveKeptFactRows` fence
+8 + // the `pageCollapseFacts` search read (`facts/collapse.rs`) and the `moveKeptFactRows` fence
+  |
+
+error[E0753]: expected outer doc comment
+ --> crates/gbrain-store/src/facts.rs:9:1
+  |
+9 | //! row move (`facts/kept_rows.rs`), and the conversation publication and relink members
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+  |
+9 - //! row move (`facts/kept_rows.rs`), and the conversation publication and relink members
+9 + // row move (`facts/kept_rows.rs`), and the conversation publication and relink members
+  |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:10:1
+   |
+10 | //! (`facts/conversation.rs`, `facts/conversation_reads.rs`). Other families read the rows
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+10 - //! (`facts/conversation.rs`, `facts/conversation_reads.rs`). Other families read the rows
+10 + // (`facts/conversation.rs`, `facts/conversation_reads.rs`). Other families read the rows
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:11:1
+   |
+11 | //! through `fact_exists`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+11 - //! through `fact_exists`
+11 + // through `fact_exists`
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:12:1
+   |
+12 | //! (eval capture) and write them through `write_fact` / `delete_fact` (ontology).
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+12 - //! (eval capture) and write them through `write_fact` / `delete_fact` (ontology).
+12 + // (eval capture) and write them through `write_fact` / `delete_fact` (ontology).
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:13:1
+   |
+13 | //!
+   | ^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+13 - //!
+13 + //
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:14:1
+   |
+14 | //! Keys (every one starts with `keys::FACT`, `F`; a text part ends with a NUL byte, and no text
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+14 - //! Keys (every one starts with `keys::FACT`, `F`; a text part ends with a NUL byte, and no text
+14 + // Keys (every one starts with `keys::FACT`, `F`; a text part ends with a NUL byte, and no text
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:15:1
+   |
+15 | //! column may hold one):
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+15 - //! column may hold one):
+15 + // column may hold one):
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:16:1
+   |
+16 | //! - `F 0x01 id -> FactRecord`: one fact row, the `id` primary key (8 big-endian bytes).
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+16 - //! - `F 0x01 id -> FactRecord`: one fact row, the `id` primary key (8 big-endian bytes).
+16 + // - `F 0x01 id -> FactRecord`: one fact row, the `id` primary key (8 big-endian bytes).
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:17:1
+   |
+17 | //! - `F 0x02 source_id id -> ()`: the rows of a source.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+17 - //! - `F 0x02 source_id id -> ()`: the rows of a source.
+17 + // - `F 0x02 source_id id -> ()`: the rows of a source.
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:18:1
+   |
+18 | //! - `F 0x03 source_id entity_slug id -> ()`: the rows of an entity (`entity_slug` not NULL).
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+18 - //! - `F 0x03 source_id entity_slug id -> ()`: the rows of an entity (`entity_slug` not NULL).
+18 + // - `F 0x03 source_id entity_slug id -> ()`: the rows of an entity (`entity_slug` not NULL).
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:19:1
+   |
+19 | //! - `F 0x04 source_id source_markdown_slug id -> ()`: the rows of a page (slug not NULL).
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+19 - //! - `F 0x04 source_id source_markdown_slug id -> ()`: the rows of a page (slug not NULL).
+19 + // - `F 0x04 source_id source_markdown_slug id -> ()`: the rows of a page (slug not NULL).
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:20:1
+   |
+20 | //! - `F 0x05 source_id source_markdown_slug row_num -> id`: the `idx_facts_fence_key` unique
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+20 - //! - `F 0x05 source_id source_markdown_slug row_num -> id`: the `idx_facts_fence_key` unique
+20 + // - `F 0x05 source_id source_markdown_slug row_num -> id`: the `idx_facts_fence_key` unique
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:21:1
+   |
+21 | //!   index (`row_num` not NULL). `row_num` is 4 big-endian bytes with the sign bit flipped.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+21 - //!   index (`row_num` not NULL). `row_num` is 4 big-endian bytes with the sign bit flipped.
+21 + //   index (`row_num` not NULL). `row_num` is 4 big-endian bytes with the sign bit flipped.
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:22:1
+   |
+22 | //! - `F 0x06 superseded_by id -> ()`: the rows that name a row as their successor, for the
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+22 - //! - `F 0x06 superseded_by id -> ()`: the rows that name a row as their successor, for the
+22 + // - `F 0x06 superseded_by id -> ()`: the rows that name a row as their successor, for the
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:23:1
+   |
+23 | //!   `ON DELETE SET NULL` foreign key.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+23 - //!   `ON DELETE SET NULL` foreign key.
+23 + //   `ON DELETE SET NULL` foreign key.
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:24:1
+   |
+24 | //! - `F 0x07 source_id entity_slug dimension value_hash source_markdown_slug valid_from -> id`:
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+24 - //! - `F 0x07 source_id entity_slug dimension value_hash source_markdown_slug valid_from -> id`:
+24 + // - `F 0x07 source_id entity_slug dimension value_hash source_markdown_slug valid_from -> id`:
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:25:1
+   |
+25 | //!   the `idx_facts_ontology_stint_dedup` unique index (every part not NULL, as Postgres counts
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+25 - //!   the `idx_facts_ontology_stint_dedup` unique index (every part not NULL, as Postgres counts
+25 + //   the `idx_facts_ontology_stint_dedup` unique index (every part not NULL, as Postgres counts
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:26:1
+   |
+26 | //!   NULLs distinct).
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+26 - //!   NULLs distinct).
+26 + //   NULLs distinct).
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:27:1
+   |
+27 | //! - `F 0x08` and `F 0x09`: the `open_loops` table (`facts/loops.rs` lists them).
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+27 - //! - `F 0x08` and `F 0x09`: the `open_loops` table (`facts/loops.rs` lists them).
+27 + // - `F 0x08` and `F 0x09`: the `open_loops` table (`facts/loops.rs` lists them).
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:28:1
+   |
+28 | //! - `F 0x0A` and `F 0x0B`: the `fact_relink_attempts` table (`facts/relink.rs` lists them).
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+28 - //! - `F 0x0A` and `F 0x0B`: the `fact_relink_attempts` table (`facts/relink.rs` lists them).
+28 + // - `F 0x0A` and `F 0x0B`: the `fact_relink_attempts` table (`facts/relink.rs` lists them).
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:29:1
+   |
+29 | //! - `F 0x0C source content_hash`: the `page_purges` ledger (`facts/page_purges.rs` lists it).
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+29 - //! - `F 0x0C source content_hash`: the `page_purges` ledger (`facts/page_purges.rs` lists it).
+29 + // - `F 0x0C source content_hash`: the `page_purges` ledger (`facts/page_purges.rs` lists it).
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:30:1
+   |
+30 | //! - `F 0x0D page_id`: the `page_facts_reconcile` watermark (`facts/reconcile.rs`), read only.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+30 - //! - `F 0x0D page_id`: the `page_facts_reconcile` watermark (`facts/reconcile.rs`), read only.
+30 + // - `F 0x0D page_id`: the `page_facts_reconcile` watermark (`facts/reconcile.rs`), read only.
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:31:1
+   |
+31 | //! - `F 0x0F source visibility subject fact_hash`: the `fact_purges` ledger
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+31 - //! - `F 0x0F source visibility subject fact_hash`: the `fact_purges` ledger
+31 + // - `F 0x0F source visibility subject fact_hash`: the `fact_purges` ledger
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:32:1
+   |
+32 | //!   (`facts/purge_ledger.rs`).
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+32 - //!   (`facts/purge_ledger.rs`).
+32 + //   (`facts/purge_ledger.rs`).
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:33:1
+   |
+33 | //! - `F 0x10 source subject claim_hash`: the `take_purges` ledger (`facts/take_purges.rs`).
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+33 - //! - `F 0x10 source subject claim_hash`: the `take_purges` ledger (`facts/take_purges.rs`).
+33 + // - `F 0x10 source subject claim_hash`: the `take_purges` ledger (`facts/take_purges.rs`).
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:34:1
+   |
+34 | //! - `F 0x11 source kind value`: the `loop_suppressions` table, the loop mutes
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+34 - //! - `F 0x11 source kind value`: the `loop_suppressions` table, the loop mutes
+34 + // - `F 0x11 source kind value`: the `loop_suppressions` table, the loop mutes
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:35:1
+   |
+35 | //!   (`facts/loops/mutes.rs`). Store formats 6 and older kept them at `F 0x10` beside the take
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+35 - //!   (`facts/loops/mutes.rs`). Store formats 6 and older kept them at `F 0x10` beside the take
+35 + //   (`facts/loops/mutes.rs`). Store formats 6 and older kept them at `F 0x10` beside the take
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:36:1
+   |
+36 | //!   purges; `facts/key_split.rs` moves them when such a brain opens. `0x0E` is retired (the
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+36 - //!   purges; `facts/key_split.rs` moves them when such a brain opens. `0x0E` is retired (the
+36 + //   purges; `facts/key_split.rs` moves them when such a brain opens. `0x0E` is retired (the
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:37:1
+   |
+37 | //!   v0.60.766.0 addon's inline generation ledger, `seed/format_5.rs`); never reuse it.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+37 - //!   v0.60.766.0 addon's inline generation ledger, `seed/format_5.rs`); never reuse it.
+37 + //   v0.60.766.0 addon's inline generation ledger, `seed/format_5.rs`); never reuse it.
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:38:1
+   |
+38 | //! - `F 0x12 id -> u64`: the store-private monotonic write token for `FactRecord`, used only by
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+38 - //! - `F 0x12 id -> u64`: the store-private monotonic write token for `FactRecord`, used only by
+38 + // - `F 0x12 id -> u64`: the store-private monotonic write token for `FactRecord`, used only by
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:39:1
+   |
+39 | //!   the fact embedding compare-and-swap.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+39 - //!   the fact embedding compare-and-swap.
+39 + //   the fact embedding compare-and-swap.
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:40:1
+   |
+40 | //!
+   | ^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+40 - //!
+40 + //
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:41:1
+   |
+41 | //! No two record kinds may share an `F` sub-tag: `tests/key_registry.rs` fails when they do.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+41 - //! No two record kinds may share an `F` sub-tag: `tests/key_registry.rs` fails when they do.
+41 + // No two record kinds may share an `F` sub-tag: `tests/key_registry.rs` fails when they do.
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:42:1
+   |
+42 | //! - meta `next_facts_id`: the id sequence. An insert that `ON CONFLICT DO NOTHING` skips still
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+42 - //! - meta `next_facts_id`: the id sequence. An insert that `ON CONFLICT DO NOTHING` skips still
+42 + // - meta `next_facts_id`: the id sequence. An insert that `ON CONFLICT DO NOTHING` skips still
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:43:1
+   |
+43 | //!   takes an id, as `nextval` does.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+43 - //!   takes an id, as `nextval` does.
+43 + //   takes an id, as `nextval` does.
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:44:1
+   |
+44 | //!
+   | ^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+44 - //!
+44 + //
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:45:1
+   |
+45 | //! Time: every `*_us` field is a UTC microsecond time from the store's clock; one write or read
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+45 - //! Time: every `*_us` field is a UTC microsecond time from the store's clock; one write or read
+45 + // Time: every `*_us` field is a UTC microsecond time from the store's clock; one write or read
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:46:1
+   |
+46 | //! reads the clock once, as `now()` is the transaction's start time.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+46 - //! reads the clock once, as `now()` is the transaction's start time.
+46 + // reads the clock once, as `now()` is the transaction's start time.
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:47:1
+   |
+47 | //!
+   | ^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+47 - //!
+47 + //
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:48:1
+   |
+48 | //! Vectors: `embedding` is the `halfvec(N)` column, held in the row as `f16` bit patterns;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+48 - //! Vectors: `embedding` is the `halfvec(N)` column, held in the row as `f16` bit patterns;
+48 + // Vectors: `embedding` is the `halfvec(N)` column, held in the row as `f16` bit patterns;
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:49:1
+   |
+49 | //! `facts/embedding.rs` reads the literal, rounds it and computes the cosine distance as pgvector.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+49 - //! `facts/embedding.rs` reads the literal, rounds it and computes the cosine distance as pgvector.
+49 + // `facts/embedding.rs` reads the literal, rounds it and computes the cosine distance as pgvector.
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:50:1
+   |
+50 | //!
+   | ^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+50 - //!
+50 + //
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:51:1
+   |
+51 | //! Text: `ILIKE` and `gbrain_fact_normalize` lower-case with `pg_lower` (Postgres `lower()` on a
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+51 - //! Text: `ILIKE` and `gbrain_fact_normalize` lower-case with `pg_lower` (Postgres `lower()` on a
+51 + // Text: `ILIKE` and `gbrain_fact_normalize` lower-case with `pg_lower` (Postgres `lower()` on a
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:52:1
+   |
+52 | //! UTF-8 database); `ILIKE` and `LIKE` read `\` as the escape character.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+53 |
+54 | pub mod captured;
+   | ----------------- the inner doc comment doesn't annotate this module
+   |
+help: to annotate the module, change the doc comment from inner to outer style
+   |
+52 - //! UTF-8 database); `ILIKE` and `LIKE` read `\` as the escape character.
+52 + /// UTF-8 database); `ILIKE` and `LIKE` read `\` as the escape character.
+   |
+
+   Compiling futures-executor v0.3.34
+   Compiling futures v0.3.34
+error[E0432]: unresolved import `crate::trust::fingerprint::fact_fingerprint`
+   --> crates/gbrain-store/src/facts/embed_backfill.rs:24:33
+    |
+ 24 | use crate::trust::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+    |                                 ^^^^^^^^^^^^^^^^ no `fact_fingerprint` in `trust::fingerprint`
+    |
+note: found an item that was configured out
+   --> crates/gbrain-store/src/trust/fingerprint.rs:251:4
+    |
+250 | #[cfg(test)]
+    |       ---- the item is gated here
+251 | fn fact_fingerprint(text: &str) -> String {
+    |    ^^^^^^^^^^^^^^^^
+help: a similar name exists in the module
+    |
+ 24 | use crate::trust::fingerprint::{fact_fingerprint_v1, fact_fingerprint_v1};
+    |                                                 +++
+
+error[E0603]: function `fact_fingerprint_v1` is private
+   --> crates/gbrain-store/src/facts/embed_backfill.rs:24:51
+    |
+ 24 | use crate::trust::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+    |                                                   ^^^^^^^^^^^^^^^^^^^ private function
+    |
+note: the function `fact_fingerprint_v1` is defined here
+   --> crates/gbrain-store/src/trust/fingerprint.rs:258:1
+    |
+258 | fn fact_fingerprint_v1(text: &str) -> String {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Some errors have detailed explanations: E0432, E0603, E0753.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `gbrain-store` (lib) due to 53 previous errors
+rust:build: cargo build failed (exit 101). No addon was written.
+error: script "rust:build" exited with code 1

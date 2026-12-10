@@ -1,0 +1,286 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-facts-master-sql-pin.test.ts:
+(pass) expireFactInPlace retains its master statement and bind vector [1.90ms]
+(pass) expireAndDetachFact retains its master statement and bind vector [0.14ms]
+(pass) setFactSupersededBy retains its master statement and bind vector [0.09ms]
+(pass) updateFenceFactCells retains its master statement and bind vector [0.10ms]
+(pass) adoptFactIntoFence retains its master statement and bind vector [0.09ms]
+(pass) moveKeptFactRows retains its master statement and bind vector [0.09ms]
+(pass) clearFenceHoldRows retains its master statement and bind vector [0.07ms]
+(pass) conversation publication leaves preserve master lock, outcome, move, stamp, narrow, and max-row statements [1.60ms]
+(pass) conversation clear variants retain master statement order, whitespace, and repeated bind vectors [0.26ms]
+(pass) facts read and relink leaves retain their master statements and bind vectors [0.22ms]
+(pass) conversation relink branches retain the pinned master predicates and positional binds [0.12ms]
+(pass) trust tier static table variants retain master update text and return shaping [0.22ms]
+(pass) embedding census, batch, and both vector install variants retain master text, binds, and count [0.29ms]
+
+test/part7-facts-caller-output-capture.test.ts:
+(pass) clearConversationFacts freezes the immutable-master result and reaches its typed branch [1.33ms]
+(pass) moveKeptRows freezes the immutable-master void result and reaches its typed branch [0.14ms]
+(pass) scanFactsHome freezes the immutable-master report and reaches scanUnfencedFactRows [12.11ms]
+(pass) clearFenceHold freezes the immutable-master void result and reaches clearFenceHoldRows [0.17ms]
+(pass) setRowTier freezes the immutable-master same-tier result and reaches setRowTrustTier [1.21ms]
+(pass) prepareConversationRelink.apply freezes immutable-master output and reaches linkConversationFact [1.05ms]
+(pass) prepareDeletedPageFactsExpiry.apply freezes immutable-master output and reaches expireFactsByIds [1.03ms]
+(pass) prepareConversationFactsPublication.apply freezes immutable-master blocked output and reaches maxConversationRowNum [9.11ms]
+(pass) publishConversationFacts freezes immutable-master outputs and positively reaches all four typed publication mutations [8970.90ms]
+(pass) prepareFenceFactsReconcile.apply freezes immutable-master outputs and reaches detach, update, and supersede mutations [4520.24ms]
+(pass) prepareFenceFactsReconcile.apply freezes immutable-master vector-protected expiry output and reaches expireFactInPlace [2208.92ms]
+(pass) embedStaleFacts freezes immutable-master output and positively reaches installFactEmbeddings [2097.61ms]
+(pass) runRecall freezes immutable-master JSON output and positively reaches factsOrAliasesMayMatch [2071.08ms]
+(pass) processSegmentedConversationPage freezes immutable-master non-extractable output and positively reaches lockPageById [2230.31ms]
+(pass) fenceUnfencedFacts freezes immutable-master output and positively reaches adoptFactIntoFence [2279.61ms]
+(pass) prepareRelinkMutation freezes immutable-master output and positively reaches placeRelinkedFact [2219.98ms]
+(pass) all 21 members map to a real exported caller, with shared callers enumerated explicitly [0.18ms]
+
+test/part7-facts-sql-abort.test.ts:
+(pass) facts SQL facade rejects pre-abort before any statement reaches the executor [0.54ms]
+(pass) facts SQL facade refuses the second clear statement when the request aborts between statements [0.17ms]
+
+test/part7-repair33-master-sql.test.ts:
+(pass) replayPagePurges preserves master statement and bind order [0.18ms]
+(pass) restoreArchivedSource binds the master federated patch and source [0.18ms]
+(pass) the literal restore statements remain pinned to their canonical policy fragments [0.08ms]
+(pass) writeReasonPurgeTombstones preserves master statement and bind vectors [0.12ms]
+(pass) expireCapturedFacts preserves master statement and duplicate-id bind vector [0.12ms]
+(pass) insertImpactLogRow preserves all eleven master values and JSON bytes [0.10ms]
+(pass) reattributeSessionFacts preserves JSON recordset payload and separator [0.09ms]
+(pass) rehomeEntityFacts preserves master statement and source/from/to order [0.06ms]
+(pass) replaceOpCheckpointAtVersion preserves JSON payload and expected version [0.09ms]
+(pass) restoreOntologyFact preserves master null-safe predicate and binds [0.08ms]
+(pass) retireSessionTakes preserves master statement and ids [0.07ms]
+(pass) deriveAccessReaders preserves SQL repair statement [0.07ms]
+(pass) rewriteTimelineRow is the master id-only four-bind update [0.06ms]
+
+test/part7-facts-rust-adapter.test.ts:
+(pass) clearConversationPageFacts pre-abort dispatches no native store call [0.21ms]
+(pass) deleteConversationOutcomeRows pre-abort dispatches no native store call [0.04ms]
+(pass) expireAndDetachFact pre-abort dispatches no native store call [0.04ms]
+(pass) expireFactInPlace pre-abort dispatches no native store call [0.03ms]
+(pass) expireFactsByIds pre-abort dispatches no native store call [0.06ms]
+(pass) factsOrAliasesMayMatch pre-abort dispatches no native store call [0.03ms]
+(pass) readStaleFactEmbeddingCensus pre-abort dispatches no native store call [0.03ms]
+(pass) listStaleFactEmbeddingBatch pre-abort dispatches no native store call [0.05ms]
+(pass) installFactEmbeddings pre-abort dispatches no native store call [0.03ms]
+(pass) linkConversationFact pre-abort dispatches no native store call [0.03ms]
+(pass) lockPageById pre-abort dispatches no native store call [0.03ms]
+(pass) maxConversationRowNum pre-abort dispatches no native store call [0.02ms]
+(pass) moveConversationSourceWindows pre-abort dispatches no native store call [0.02ms]
+(pass) narrowConversationExpiredCopies pre-abort dispatches no native store call [0.02ms]
+(pass) placeRelinkedFact pre-abort dispatches no native store call [0.04ms]
+(pass) scanUnfencedFactRows pre-abort dispatches no native store call [0.03ms]
+(pass) setFactSupersededBy pre-abort dispatches no native store call [0.03ms]
+(pass) stampConversationSourceWindows pre-abort dispatches no native store call [0.03ms]
+(pass) updateFenceFactCells pre-abort dispatches no native store call [0.03ms]
+(pass) adoptFactIntoFence pre-abort dispatches no native store call [0.03ms]
+(pass) clearFenceHoldRows pre-abort dispatches no native store call [0.02ms]
+(pass) moveKeptFactRows pre-abort dispatches no native store call [0.03ms]
+(pass) setRowTrustTier pre-abort dispatches no native store call [0.04ms]
+(pass) facts adapters preserve object and positional N-API payload shapes [0.30ms]
+
+test/part7-repair33-rust-adapter.test.ts:
+(pass) replayPagePurges serializes its exact native contract [0.24ms]
+(pass) replayPagePurges rejects a pre-aborted request before dispatching to the store [0.10ms]
+(pass) restoreArchivedSource serializes its exact native contract [0.05ms]
+(pass) restoreArchivedSource rejects a pre-aborted request before dispatching to the store [0.04ms]
+(pass) writeReasonPurgeTombstones serializes its exact native contract [0.11ms]
+(pass) writeReasonPurgeTombstones rejects a pre-aborted request before dispatching to the store [0.03ms]
+(pass) expireCapturedFacts serializes its exact native contract [0.08ms]
+(pass) expireCapturedFacts rejects a pre-aborted request before dispatching to the store [0.03ms]
+(pass) insertImpactLogRow serializes its exact native contract [0.08ms]
+(pass) insertImpactLogRow rejects a pre-aborted request before dispatching to the store [0.02ms]
+(pass) reattributeSessionFacts serializes its exact native contract [0.07ms]
+(pass) reattributeSessionFacts rejects a pre-aborted request before dispatching to the store [0.02ms]
+(pass) rehomeEntityFacts serializes its exact native contract [0.05ms]
+(pass) rehomeEntityFacts rejects a pre-aborted request before dispatching to the store [0.02ms]
+(pass) replaceOpCheckpointAtVersion serializes its exact native contract [0.07ms]
+(pass) replaceOpCheckpointAtVersion rejects a pre-aborted request before dispatching to the store [0.03ms]
+(pass) restoreOntologyFact serializes its exact native contract [0.07ms]
+(pass) restoreOntologyFact rejects a pre-aborted request before dispatching to the store [0.05ms]
+(pass) retireSessionTakes serializes its exact native contract [0.06ms]
+(pass) retireSessionTakes rejects a pre-aborted request before dispatching to the store [0.05ms]
+(pass) deriveAccessReaders serializes its exact native contract [0.06ms]
+(pass) deriveAccessReaders rejects a pre-aborted request before dispatching to the store [0.03ms]
+(pass) rewriteTimelineRow serializes its exact native contract [0.05ms]
+(pass) rewriteTimelineRow rejects a pre-aborted request before dispatching to the store [0.02ms]
+
+test/part7-repair33-request-abort.test.ts:
+(pass) PostgresEngine.replayPagePurges sends one statement normally and none after cancellation [0.28ms]
+(pass) PostgresEngine.restoreArchivedSource sends one statement normally and none after cancellation [0.05ms]
+(pass) PostgresEngine.writeReasonPurgeTombstones sends one statement normally and none after cancellation [0.07ms]
+(pass) PostgresEngine.expireCapturedFacts sends one statement normally and none after cancellation [0.06ms]
+(pass) PostgresEngine.insertImpactLogRow sends one statement normally and none after cancellation [0.06ms]
+(pass) PostgresEngine.reattributeSessionFacts sends one statement normally and none after cancellation [0.04ms]
+(pass) PostgresEngine.rehomeEntityFacts sends one statement normally and none after cancellation [0.03ms]
+(pass) PostgresEngine.replaceOpCheckpointAtVersion sends one statement normally and none after cancellation [0.06ms]
+(pass) PostgresEngine.restoreOntologyFact sends one statement normally and none after cancellation [0.04ms]
+(pass) PostgresEngine.retireSessionTakes sends one statement normally and none after cancellation [0.04ms]
+(pass) PostgresEngine.deriveAccessReaders sends one statement normally and none after cancellation [0.03ms]
+(pass) PostgresEngine.rewriteTimelineRow sends one statement normally and none after cancellation [0.04ms]
+(pass) PostgresEngine refuses the next repair statement when cancellation follows the first [0.17ms]
+(pass) PGLiteEngine.replayPagePurges sends one statement normally and none after cancellation [0.07ms]
+(pass) PGLiteEngine.restoreArchivedSource sends one statement normally and none after cancellation [0.03ms]
+(pass) PGLiteEngine.writeReasonPurgeTombstones sends one statement normally and none after cancellation [0.08ms]
+(pass) PGLiteEngine.expireCapturedFacts sends one statement normally and none after cancellation [0.03ms]
+(pass) PGLiteEngine.insertImpactLogRow sends one statement normally and none after cancellation [0.03ms]
+(pass) PGLiteEngine.reattributeSessionFacts sends one statement normally and none after cancellation [0.02ms]
+(pass) PGLiteEngine.rehomeEntityFacts sends one statement normally and none after cancellation [0.02ms]
+(pass) PGLiteEngine.replaceOpCheckpointAtVersion sends one statement normally and none after cancellation [0.02ms]
+(pass) PGLiteEngine.restoreOntologyFact sends one statement normally and none after cancellation [0.02ms]
+(pass) PGLiteEngine.retireSessionTakes sends one statement normally and none after cancellation [0.02ms]
+(pass) PGLiteEngine.deriveAccessReaders sends one statement normally and none after cancellation [0.02ms]
+(pass) PGLiteEngine.rewriteTimelineRow sends one statement normally and none after cancellation [0.02ms]
+(pass) PGLiteEngine refuses the next repair statement when cancellation follows the first [0.03ms]
+
+test/part7-facts-member-isolation.test.ts:
+(pass) clearConversationPageFacts emits its own statement; a no-op mutant is red here [0.15ms]
+(pass) deleteConversationOutcomeRows emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) expireAndDetachFact emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) expireFactInPlace emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) expireFactsByIds emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) factsOrAliasesMayMatch emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) installFactEmbeddings emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) linkConversationFact emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) lockPageById emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) maxConversationRowNum emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) moveConversationSourceWindows emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) narrowConversationExpiredCopies emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) placeRelinkedFact emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) scanUnfencedFactRows emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) setFactSupersededBy emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) stampConversationSourceWindows emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) updateFenceFactCells emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) adoptFactIntoFence emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) clearFenceHoldRows emits its own statement; a no-op mutant is red here [0.04ms]
+(pass) moveKeptFactRows emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) setRowTrustTier emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) independent no-op suite uses the pinned audit-source domain [0.03ms]
+
+test/part7-repair33-caller-bytes.test.ts:
+(pass) every converted master caller reaches its typed member instead of retaining its converted raw write [0.40ms]
+(pass) impact caller preserves master default bytes before the typed call [0.31ms]
+(pass) impact caller retains its best-effort user-visible write error [1.03ms]
+(pass) agent-session caller sends reattribution before take retirement and preserves typed ids [0.25ms]
+(pass) restore-source caller computes federation before invoking its typed write [0.36ms]
+(pass) fence-attempt caller inserts first state raw then delegates versioned replacement [0.68ms]
+(pass) access repair apply invokes the typed derivation member with its planned page id [0.17ms]
+(pass) reason-purge caller scans its prepared Git range then sends the typed tombstone rows [36.37ms]
+(pass) captured-facts prepared caller applies exactly its typed expiry payload [0.43ms]
+(pass) ontology repair apply carries its fenced snapshot into the typed restore member [0.82ms]
+(pass) timeline repair apply locks its scoped page then rewrites the exact typed row [0.67ms]
+(pass) facts-rehome repair rechecks the candidate then invokes its typed move [0.56ms]
+(pass) purge replay caller preserves the recorded request and hash in its typed replay write [1.75ms]
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) expireFactInPlace expires target and preserves control [247.50ms]
+(pass) expireAndDetachFact clears an existing row number and preserves control row [125.07ms]
+(pass) expireFactsByIds returns and expires only named active target [118.16ms]
+(pass) setFactSupersededBy links target to successor and leaves control [133.32ms]
+(pass) factsOrAliasesMayMatch recognizes an entity token but not unrelated token [112.93ms]
+(pass) scanUnfencedFactRows preserves null-first and non-ASCII fact rows [117.39ms]
+(pass) scanUnfencedFactRows reports accented SQL locale order separately from native UTF-8 byte order [109.91ms]
+(pass) lockPageById retains a real page and accepts a missing page no-op [129.03ms]
+(pass) maxConversationRowNum returns highest row among a page and ignores control page [101.26ms]
+(pass) stampConversationSourceWindows makes selected row clearable and leaves anchored control active [125.22ms]
+(pass) moveConversationSourceWindows moves key so old key clear expires target only [121.64ms]
+(pass) narrowConversationExpiredCopies makes distinct active and expired copies private and leaves control world [121.50ms]
+(pass) clearConversationPageFacts expires active extraction row but deletes audit row [116.93ms]
+(pass) deleteConversationOutcomeRows returns and removes only outcome row [121.23ms]
+(pass) updateFenceFactCells changes target cells and preserves control [121.50ms]
+(pass) adoptFactIntoFence gives unfenced target a fence coordinate only once [111.30ms]
+(pass) moveKeptFactRows moves claimed coordinate above page high-water mark [110.12ms]
+(pass) clearFenceHoldRows deletes a held generation seeded through its public writer [98.87ms]
+(pass) placeRelinkedFact links eligible row and rejects already linked control [114.33ms]
+(pass) linkConversationFact links exact extractor row and rejects wrong claim control [142.44ms]
+(pass) installFactEmbeddings installs a current batch token and stale census becomes zero [129.21ms]
+(pass) setRowTrustTier lowers tier and records its owner decision [119.38ms]
+[pglite arm] test/engine-parity/part7-facts21.test.ts: 22 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-facts21.test.ts: 22 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-facts21.test.ts: 22 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7-repair33-checkpoint.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version [175.39ms]
+[pglite arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7-repair33.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+error: [rust] shadow_seed: seed part7-repair33-replay must configure a fingerprint context before importing rows
+ code: "invalid_state"
+
+(fail) replayPagePurges preserves purged_at while replacing slug and request [166.78ms]
+(pass) restoreArchivedSource restores exactly one archived source [100.22ms]
+(pass) writeReasonPurgeTombstones deduplicates repeated input [88.51ms]
+(pass) expireCapturedFacts expires only its supplied captured fact [124.26ms]
+(pass) insertImpactLogRow accepts nullable fields and structured details at the write boundary [91.40ms]
+(pass) reattributeSessionFacts changes the supplied active user fact [112.65ms]
+(pass) rehomeEntityFacts moves only the requested source and leaves other entities alone [135.07ms]
+(pass) replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version [103.55ms]
+(pass) restoreOntologyFact reactivates an eligible expired ontology observation only [118.23ms]
+(pass) retireSessionTakes retires one eligible self fact take and preserves its control [152.74ms]
+(pass) deriveAccessReaders preserves the page revision and its restrictive frontmatter reader policy [125.42ms]
+(pass) rewriteTimelineRow changes only the target global timeline row [129.15ms]
+[pglite arm] test/engine-parity/part7-repair33.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-repair33.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-repair33.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+38 |   for (const backend of ['pglite', 'postgres', 'rust']) {
+39 |     for (const name of [
+40 |       'replayPagePurges', 'restoreArchivedSource', 'writeReasonPurgeTombstones', 'expireCapturedFacts',
+41 |       'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts', 'replaceOpCheckpointAtVersion',
+42 |       'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders', 'rewriteTimelineRow',
+43 |     ]) expect(reached.has(`${backend}:${name}`)).toBe(true);
+                                                      ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/part7-final/test/engine-parity/part7-repair33.test.ts:43:50)
+(fail) (unnamed) [1.19ms]
+
+test/engine-parity/part7-repair33-replay.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+error: [rust] shadow_seed: seed part7-repair33-replay must configure a fingerprint context before importing rows
+ code: "invalid_state"
+
+(fail) replayPagePurges preserves purged_at while replacing slug and request [165.36ms]
+[pglite arm] test/engine-parity/part7-repair33-replay.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-repair33-replay.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-repair33-replay.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+30 |   const result = await served(name, body);
+31 |   reached.add(`${backend}:${name}`);
+32 |   return result;
+33 | }
+34 | 
+35 | afterAll(() => { for (const backend of ['pglite', 'postgres', 'rust']) expect(reached.has(`${backend}:replayPagePurges`)).toBe(true); });
+                                                                                                                               ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/part7-final/test/engine-parity/part7-repair33-replay.test.ts:35:123)
+(fail) (unnamed) [0.21ms]
+
+4 tests failed:
+(fail) replayPagePurges preserves purged_at while replacing slug and request [166.78ms]
+(fail) (unnamed) [1.19ms]
+(fail) replayPagePurges preserves purged_at while replacing slug and request [165.36ms]
+(fail) (unnamed) [0.21ms]
+
+ 188 pass
+ 4 fail
+ 950 expect() calls
+Ran 192 tests across 13 files. [57.91s]
