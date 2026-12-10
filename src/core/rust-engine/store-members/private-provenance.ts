@@ -32,7 +32,9 @@ import { ownerOnlyPageSql } from '../../access/owner-only.ts';
 import {
   currentCallerAccess,
   privacyAliasSql,
+  callerAccessAllowedSql,
   privatePagesFilterForCaller,
+  remoteReadFloorSql,
   privateSnapshotFilterFragment,
   withCallerAccess,
   withoutCallerAccess,
@@ -43,6 +45,7 @@ import {
 import { MEMBER_PAGE_PREFIX } from '../../access/principals.ts';
 import type { HybridSearchOpts, PostFusionOpts } from '../../search/hybrid.ts';
 import type { PageReadScope } from '../../types.ts';
+import type { RetirementPrivacy } from '../../engine-sql/entity-reads.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall } from './common.ts';
 
@@ -218,6 +221,20 @@ export function storeSourceMentionPolicy(member: string, part: 'read' | 'access'
   // omit the privacy conjunct that the normal page filter adds.
   return part === 'access' ? { ...policy, entityPrivacy: false } : policy;
 }
+
+/** The store page policy a retirement hop applies: caller, remote-floor, member-access, or no policy. */
+export function retirementHopPolicy(privacy: RetirementPrivacy, member = 'readRetirementHop'): StorePrivacyPolicy | undefined {
+  if (privacy === 'none') return undefined;
+  if (privacy === 'caller') return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), { callerReaders: true });
+  if (privacy === 'floor') return storePageTextPolicy(member, () => remoteReadFloorSql('p'), { callerReaders: true });
+  const text = callerAccessAllowedSql('p');
+  const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
+  if (text === baseline) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, baseline, 'p') };
+  const access = currentCallerAccess();
+  const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
+  const canonical = withoutCallerAccess(() => withCallerAccess({ ...readers, hidePrivate: true }, () => callerAccessAllowedSql('p')));
+  if (text === canonical) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, canonical, 'p'), ...readers };
+  refuseMember(member, 'a caller whose member pages, grants or lineage widen the member-access policy');}
 
 /**
  * The store page policy for a read whose page fragment over `p` is `rendered` in the current context: the caller's

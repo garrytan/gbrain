@@ -11,7 +11,7 @@ as each statement did.
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
-| `brain.listDoctorSources()` | every source, archived ones too, as `{id, name, local_path, archived, config, incarnation, last_sync_at, chunker_version}` in id byte order (`default` is not forced first) | the `sources` columns the statements select |
+| `brain.listDoctorSources()` | every source, archived ones too, as `{id, name, local_path, archived, config, incarnation, last_sync_at, chunker_version, upstream_checked_at, upstream_commit, upstream_behind}` in id byte order (`default` is not forced first) | the `sources` columns the statements select |
 | `brain.listSourceIdsWithLivePages()` | the ids of the sources that hold a live page, in id order | `SELECT s.id FROM sources s WHERE EXISTS (a live page)` |
 | `brain.countDefaultSourceFiles()` | `{live, file_backed}`: the live pages of the `default` source and those that record a source path | the `COUNT(*)` and `COUNT(*) FILTER (WHERE source_path IS NOT NULL)` over `default` |
 
@@ -40,10 +40,11 @@ Statements with no `ORDER BY` in SQL (`roots_live_fallback`, `live_path_ids`, `l
 | Column | Read as |
 | --- | --- |
 | `last_commit` (`strict_git`, `detached`, `freshness`, the roster) | null |
-| `newest_content_at` and `upstream_checked_at`, `upstream_commit`, `upstream_behind` (`freshness`) | null |
+| `newest_content_at` (`freshness`) | null |
 | `managed` (`listPendingRoster`) | false; the roster root is the source's own `local_path` |
 
-A source's `last_sync_at` is served as a `Date`.
+A source's `last_sync_at` and stored `upstream_checked_at` are served as `Date` values.
+The freshness projection returns the stored `upstream_commit` and `upstream_behind`.
 
 ## The other members
 

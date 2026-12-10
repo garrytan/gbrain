@@ -11,17 +11,43 @@
  * before.
  */
 import type { LegacyUnscopedRead } from './brands.ts';
-import { sqlFragment } from './fragment.ts';
+import { sqlFragment, trustedSql } from './fragment.ts';
 import { rows } from './search-reads.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
 /** Bytewise order, the order a Rust store sorts strings in. */
 const byteCmp = (a: string | null, b: string | null): number => Buffer.compare(Buffer.from(a ?? ''), Buffer.from(b ?? ''));
+
+/** A live page whose lower-cased title is one of the asked titles: `t` is `lower(title)`. */
+export interface TitleHitRow { slug: string; source_id: string; t: string }
 
 /** A case-sensitive `page_aliases` row: the alias matches only as written (`alias_text`). */
 export interface CaseSensitiveAliasRow { slug: string; alias_norm: string; alias_text: string | null }
 
 /** One `page_aliases` row of a fan-out page. */
 export interface PageAliasRow { slug: string; source_id: string; alias_norm: string; alias_text: string | null; origin: string | null }
+
+/**
+ * Live pages of `sourceIds` with a type in `types` whose `lower(title)` is in `titleNorms`, by source then slug (byte
+ * order, as the other reads here sort: master left the order to the plan, and the caller takes the first title hit as
+ * the group's lead); `excludePrivate` adds the caller's page policy (`privatePagesFilterForCaller`). Quarantined pages
+ * and archived sources are not filtered, as on master. The statement is the one search/alias-fanout.ts ran.
+ */
+export async function findPagesByTitles(
+  exec: LegacyUnscopedRead,
+  titleNorms: readonly string[],
+  sourceIds: readonly string[],
+  types: readonly string[],
+  opts?: { excludePrivate?: boolean },
+): Promise<TitleHitRow[]> {
+  if (!titleNorms.length || !sourceIds.length || !types.length) return [];
+  const privacy = opts?.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
+  const found = await rows<TitleHitRow>(exec, sqlFragment`SELECT slug, source_id, lower(title) AS t FROM pages
+    WHERE lower(title) = ANY(${[...titleNorms]}::text[]) AND source_id = ANY(${[...sourceIds]}::text[]) AND type = ANY(${[...types]}::text[]) AND deleted_at IS NULL
+    AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))}${privacy}`);
+  return found.sort((a, b) => byteCmp(a.source_id, b.source_id) || byteCmp(a.slug, b.slug));
+}
 
 /** The case-sensitive alias rows of `norms` in `sources`, by source, slug, then alias. */
 export async function resolveCaseSensitiveAliases(exec: LegacyUnscopedRead, norms: readonly string[], sources: readonly string[]): Promise<CaseSensitiveAliasRow[]> {

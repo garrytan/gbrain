@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **685 module pairs** with
-**8,709 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,720 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,11 +104,11 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,267 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,277 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 105 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 191 | 1,845 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, other functions imported | 191 | 1,846 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
@@ -663,9 +663,9 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `identity_reviews` | `alias_fanout_reads` | 9 | `alias_fanout_reads::reject_nul` | dep links → pages |
 | `identity_reviews` | `pages` | 14 | `pages::PageRecord`, `pages::all_pages`, `pages::read_page` | dep links → pages |
 | `identity_reviews` | `sources` | 3 | `sources::read_source` | dep links → pages |
-| `link_queries` | `generations` | 22 | `generations::atom_reads::held_atom_inputs`, `generations::needs_rederive::page_marked` | dep links → pages |
+| `link_queries` | `generations` | 21 | `generations::atom_reads::held_atom_inputs`, `generations::needs_rederive::page_marked` | dep links → pages |
 | `link_queries` | `page_body` | 2 | `page_body::segmented_body_flags`, `page_body::truth_lead` | dep links → pages |
-| `link_queries` | `pages` | 131 | `pages::PageRecord`, `pages::all_pages`, `pages::clean`, `pages::find_in_scope`, +4 | dep links → pages |
+| `link_queries` | `pages` | 132 | `pages::PageRecord`, `pages::all_pages`, `pages::clean`, `pages::find_in_scope`, +4 | dep links → pages |
 | `link_queries` | `sources` | 18 | `sources::DEFAULT_SOURCE`, `sources::SourceRecord`, `sources::all_sources`, `sources::read_source` | dep links → pages |
 | `link_slug_reads` | `aliases` | 2 | `aliases::read_slug_alias` | dep links → pages |
 | `link_slug_reads` | `pages` | 5 | `pages::PageRecord`, `pages::read_page` | dep links → pages |
@@ -693,7 +693,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 |---|---|---:|---|---|
 | `code_edges` | `chunks` | 7 (test) | `chunks::ChunkInput`, `chunks::UpsertChunksOptions` | facade tests |
 | `link_queries` | `chunk_queries` | 2 | `chunk_queries::safe_chunks` | facade (call moves up) |
-| `link_queries` | `chunks` | 17 | `chunks::SAFE_FENCE_CHUNKER_VERSION`, `chunks::in_live_body`, `chunks::read_chunks`, `chunks::read_segment_view`, +2 | facade (call moves up) |
+| `link_queries` | `chunks` | 18 | `chunks::SAFE_FENCE_CHUNKER_VERSION`, `chunks::in_live_body`, `chunks::read_chunks`, `chunks::read_segment_view`, +2 | facade (call moves up) |
 | `link_queries` | `keyword` | 7 | `keyword::FtsConfig::parse`, `keyword::parser::is_alnum_char`, `keyword::pg_lower`, `keyword::to_tsvector_in` | facade (call moves up) |
 | `link_queries` | `search` | 1 | `search::slug_matches_hard_exclude` | facade (call moves up) |
 
@@ -833,10 +833,10 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `facts` | `alias_fanout_reads` | 2 | `alias_fanout_reads::alias_row_exists` | dep facts → pages |
 | `facts` | `aliases` | 21 | `aliases::contextual_retrieval_mode`, `aliases::count_alias_rows`, `aliases::page_alias_rows`, `aliases::probe_page_aliases`, +3 | dep facts → pages |
 | `facts` | `cascade` | 5 (test) | `cascade::remove_source_rows`, `cascade::rename_slug_rows` | dev-dep facts → pages |
-| `facts` | `generations` | 37 | `generations::ActivationInput`, `generations::DerivationInputsArgs`, `generations::GenerationKey`, `generations::GenerationView`, +11 | dep facts → pages |
+| `facts` | `generations` | 38 | `generations::ActivationInput`, `generations::DerivationInputsArgs`, `generations::GenerationKey`, `generations::GenerationView`, +11 | dep facts → pages |
 | `facts` | `page_body` | 32 | `page_body::body_storage_columns`, `page_body::derivation_sweep::note_scope_entry`, `page_body::live_facts_slot_rows`, `page_body::purge_probe::count_page_texts`, +13 | dep facts → pages |
 | `facts` | `page_ops` | 2 | `page_ops::PurgeOptions::default`, `page_ops::write_changed` | dep facts → pages |
-| `facts` | `pages` | 413 | `pages::PageInput`, `pages::PageInput::default`, `pages::PageRecord`, `pages::PageText::null`, +9 | dep facts → pages |
+| `facts` | `pages` | 422 | `pages::PageInput`, `pages::PageInput::default`, `pages::PageRecord`, `pages::PageText::null`, +9 | dep facts → pages |
 | `facts` | `raw_files` | 5 | `raw_files::FileRecord`, `raw_files::probe_files`, `raw_files::purge::count_detached_named`, `raw_files::raw_records_of` | dep facts → pages |
 | `facts` | `sources` | 81 | `sources::SourceInput`, `sources::SourceRecord`, `sources::all_sources`, `sources::read_source`, +2 | dep facts → pages |
 | `handover_reads` | `pages` | 10 | `pages::PageRecord`, `pages::all_pages` | dep facts → pages |

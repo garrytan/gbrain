@@ -25,6 +25,12 @@ export async function listGuestSourceIds(exec: LegacyUnscopedRead, sourceIds: re
   return rows.map(row => row.id);
 }
 
+/** Whether any source is a guest source (guestSourceSql), read as `read_source` like search's read policy. */
+export async function hasGuestSource(exec: LegacyUnscopedRead): Promise<boolean> {
+  const [row] = await exec.executeRaw<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM sources read_source WHERE ${guestSourceSql('read_source.config', 'read_source.id')}) AS present`);
+  return row?.present !== false;
+}
+
 /** The guest flag of a brain whose schema is behind the guest-notes migration: the config record alone (guests/marker.ts withGuestSourceSql). */
 const CONFIG_GUEST_SQL = "COALESCE(s.config->>'guest' = 'true', false)";
 
@@ -178,3 +184,4 @@ export async function listStoredTimelineRows(exec: LegacyUnscopedRead, sourceId:
       JOIN pages p ON p.id = t.page_id
       WHERE p.source_id = $1 AND p.slug = $2 AND t.event_page_id IS NULL`, [sourceId, slug]);
 }
+export * from './cli-reads-import-part6a.ts';

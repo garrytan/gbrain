@@ -1,3 +1,5 @@
+import type { Part6aProducers } from './engine-members/part6a-producers.ts';
+import type { Part6aMembers } from './engine-members/part6a.ts';
 import type { CoreEditNoticeRow } from './engine-sql/trust-tier-reads.ts';
 import type { ExportPageKey, ExportPageKeyQuery, ExportPageRow, ExportWithdrawalRow, NormalizedFenceLines, SegmentedPageHead, BodyManifestRow, BodyManifestMeta, BodyManifestOutline } from './engine-sql/export-reads.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
@@ -65,7 +67,6 @@ import type {
   AdjacencyRow,
   EnrichCandidatesOpts, EnrichCandidate,
 } from './types.ts';
-
 /**
  * v0.38: bare row shape returned by `BrainEngine.listAllSources()`.
  * Kept lean (no per-source page_count) so the autopilot tick stays O(1)
@@ -79,7 +80,6 @@ export interface SourceRow {
   last_sync_at: Date | null;
   config: Record<string, unknown>;
 }
-
 /** One `sources` row with the columns import and contextual retrieval read (`BrainEngine.getSource`); values as the driver returns them. */
 export interface SourceDetailRow {
   id: string;
@@ -467,6 +467,7 @@ import type { BodyFlipInput, BodyFlipResult, BodyRegion, BodyStagingInput, BodyS
 import type { SegmentDerivationInput, SegmentDerivationKind, SegmentDerivationRow } from './page-body/derivations.ts';
 import type { SegmentRegionHit, SegmentRegionRow } from './engine-sql/segmented-regions.ts';
 import type { ListReadMembers } from './engine-members/list-reads.ts';
+import type { SetupIdentityMembers } from './engine-members/setup-identity.ts';
 import type { Part5FacadeMembers } from './engine-members/part5-facade-members.ts';
 import type { C1PrivacyMembers } from './engine-members/c1-privacy.ts';
 import type { C1CountMembers } from './engine-members/c1-count.ts';
@@ -492,7 +493,7 @@ import type { NotifierStatusRow } from './engine-sql/notifier.ts';
 import type { WorktreeClaimStore } from './engine-sql/worktree-claim.ts';
 import type { WriterAdminStateOptions, WriterAdminStore } from './engine-sql/writer-admin.ts';
 import type { LinkContextAsk, LinkContextMatch, LinkContextOriginPage } from './engine-sql/link-reads.ts';
-import type { UnsealedPageScope } from './engine-sql/chunk-reads.ts';
+import type { FrozenHitKey, FrozenHitRow, UnsealedPageScope } from './engine-sql/chunk-reads.ts';
 import type { SlugAliasRow } from './engine-sql/alias-fanout-reads.ts';
 import type { SegmentedEmbedPage, SegmentedEmbedRef } from './page-body/types.ts';
 import type { PublicationJournalStore } from './engine-sql/publication-journal.ts';
@@ -1005,7 +1006,7 @@ export interface SourceRecordRow {
   created_at: Date; archived?: boolean; newest_content_at?: Date | null;
 }
 
-export interface BrainEngine extends Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers {
+export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
@@ -1515,6 +1516,12 @@ export interface BrainEngine extends Part5FacadeMembers, C1PrivacyMembers, C1Cou
    * sources of pages and dedup by slug+source_id.
    */
   listCorpusSample(opts: CorpusSampleOpts): Promise<DomainBankRow[]>;
+
+  /**
+   * Records now as the last retrieval of each listed page that exists (the page_retrievals row `bumpLastRetrievedAt`
+   * writes after a read returned it), at most once per 5 minutes per page. Ids that name no page are skipped; an empty
+   * list writes nothing. */
+  bumpPageRetrievals(pageIds: number[]): Promise<void>;
 
   // Search
   searchKeyword(query: string, opts?: SearchOpts): Promise<SearchResult[]>;
@@ -3276,6 +3283,7 @@ export interface BrainEngine extends Part5FacadeMembers, C1PrivacyMembers, C1Cou
   countSearchVectorRows(): Promise<{ pages: number; chunks: number }>;
   /** Whether a live page in scope is below the safe-chunk fence, under search's type and slug-prefix filters. */
   hasUnsealedPages(scope: UnsealedPageScope): Promise<boolean>;
+  resolveFrozenHits(hits: FrozenHitKey[], scope: PageReadScope): Promise<FrozenHitRow[]>;
 
   /**
    * Whether a page known by its slug sits under an applied folder rule, a pending or invalid folder prefix, or the

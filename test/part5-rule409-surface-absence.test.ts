@@ -1,8 +1,56 @@
+// Test-only future-addition gate: exact set equality permits only these implemented Part 6 additions;
+// every other historical name stays absent. A later part extends the exact list in its own master merge.
+// Each name has a three-engine implementation and a parity test:
+// readChatUsage: test/engine-parity/part6-telemetry-proof.test.ts (priced/unpriced calls and window exclusion).
+// renameSource: test/engine-parity/part6-sources-proof.test.ts (display name changes, identity/pages preserved).
+// C1a adds 39 historical names under an exact allow-list; every other name stays absent; a later part that adds one extends the list in its own PR.
 import { expect, test } from 'bun:test';
 import fixture from './fixtures/rule409-historical-surface.json';
 import { interfaceMethods } from './engine-parity/coverage.ts';
 
 const historicalNames = fixture.names;
+const PART6_ALLOWED = ['readChatUsage', 'renameSource'];
+const C1A_ALLOWED = [
+  'admitJob',
+  'advanceEffectRow',
+  'bumpPageRetrievals',
+  'countPageChunks',
+  'countPendingProjectionPages',
+  'findPagesByTitles',
+  'hasGuestSource',
+  'isSourceClaimed',
+  'listEmbeddingStores',
+  'listExactRescanChunks',
+  'listFactQuotedPageMatches',
+  'listFileClaimCandidates',
+  'listMentionSourceIds',
+  'listQuarantinedSlugs',
+  'maxFenceRowNum',
+  'parkEffectRow',
+  'probeTargetRows',
+  'projectionRebuildProgress',
+  'pruneSatisfiedWantedMarkers',
+  'readContentSetupSource',
+  'readExactSnippetChunks',
+  'readFreshContentDatabase',
+  'readPageDatabaseOnlyReason',
+  'readPageFileOrigin',
+  'readPageStampTimes',
+  'readProjectionReadiness',
+  'readProjectionReadinessGeneration',
+  'readReasonPurgeTombstones',
+  'readRetirementHop',
+  'readSourceLocalPath',
+  'readSourceMaxPageId',
+  'readStoredPageTier',
+  'readStoredSlugSpellings',
+  'readSyncDispatchRow',
+  'readWindowChunk',
+  'recordNotifierSyncerHost',
+  'requeueEffectRow',
+  'retryBusyEffectRow',
+  'retryEffectRow',
+];
 
 test('Rule409 historical surface fixture is complete, unique, and sorted', () => {
   expect(historicalNames).toHaveLength(409);
@@ -10,9 +58,9 @@ test('Rule409 historical surface fixture is complete, unique, and sorted', () =>
   expect(historicalNames).toEqual([...historicalNames].sort());
 });
 
-test('Rule409 historical names remain absent from the current BrainEngine closure', () => {
+test('Rule409 historical additions exactly match the implemented C1a and Part 6 allow-lists', () => {
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([]);
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED])].sort());
 });

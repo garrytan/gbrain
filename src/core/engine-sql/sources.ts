@@ -15,6 +15,7 @@ import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { renderFragment } from './fragment.ts';
 import { ANY_OWNER_ONLY_SQL, OWNER_ONLY_LINEAGE_PRESENT_SQL } from '../access/owner-only.ts';
 import { scrubCapturedSource } from '../persistence/capture-scrub.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
 
 function parseSourceConfig(raw: unknown): Record<string, unknown> {
   if (typeof raw === 'string') {
@@ -471,4 +472,41 @@ export async function deleteSourceRecord(exec: SqlExecutor, id: string, opts: { 
 export async function listSourceIds(exec: LegacyUnscopedRead): Promise<string[]> {
   const rows = await exec.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id COLLATE "C"');
   return rows.map(r => r.id);
+}
+export * from './sources-part6a.ts';
+
+export * from './sources-producers6a.ts';
+
+/**
+ * Whether a writer binding claims the source's current incarnation (classic sync refuses a claimed source while managed
+ * persistence is off). False for an unknown source. The text is the statement sync-authority.ts ran through executeRaw.
+ */
+export const SOURCE_CLAIMED_SQL = `SELECT
+    EXISTS(SELECT 1 FROM persistence_source_bindings WHERE source_id=s.id AND source_incarnation=s.incarnation) AS claimed
+    FROM sources s WHERE s.id=$1`;
+
+/** True when a writer binding claims the source's current incarnation; false when none does or the source is unknown. Unscoped on master. */
+export async function isSourceClaimed(exec: LegacyUnscopedRead, sourceId: string): Promise<boolean> {
+  const [row] = await exec.executeRaw<{ claimed: boolean }>(SOURCE_CLAIMED_SQL, [sourceId]);
+  return row?.claimed === true;
+}
+
+/** A (commit, path) pair a purge recorded as redacted (`reason_purge_tombstones`). */
+export interface ReasonPurgeTombstone { commit_sha: string; path: string }
+
+/**
+ * The source's reason-purge tombstones: the one `pair` when given (a snapshot insert checks its own pair), else every pair
+ * by commit then path (the sync reason scan and the purged-reason repair). Unscoped on master.
+ */
+export async function readReasonPurgeTombstones(exec: LegacyUnscopedRead, sourceId: string, pair?: ReasonPurgeTombstone): Promise<ReasonPurgeTombstone[]> {
+  return pair
+    ? exec.executeRaw<ReasonPurgeTombstone>('SELECT commit_sha, path FROM reason_purge_tombstones WHERE source_id = $1 AND commit_sha = $2 AND path = $3', [sourceId, pair.commit_sha, pair.path])
+    : exec.executeRaw<ReasonPurgeTombstone>('SELECT commit_sha, path FROM reason_purge_tombstones WHERE source_id = $1 ORDER BY commit_sha, path', [sourceId]);
+}
+
+/** The slugs of one source's live quarantined pages, in no set order: the pages link and timeline extraction skips (quarantine.ts `quarantinedSlugs`). */
+export async function listQuarantinedSlugs(exec: LegacyUnscopedRead, sourceId: string): Promise<string[]> {
+  const { rows } = await exec.run<{ slug: string }>(
+    sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND NOT ${trustedSql(quarantineFilterFragment('pages'))}`);
+  return rows.map(row => row.slug);
 }

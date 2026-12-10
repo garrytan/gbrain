@@ -32,7 +32,8 @@ function gatedEngine() {
     kind: 'postgres',
     resolveAliases: (norms: string[]) => gate('aliases', new Map([[norms.find(n => n === 'acme example')!, [{ slug: 'companies/acme-example', source_id: 'default' }]]])),
     resolveCaseSensitiveAliases: () => gate('case-sensitive aliases', []),
-    executeRaw: (sql: string) => gate(sql.includes('page_aliases') ? 'case-sensitive aliases' : sql.includes('lower(title)') ? 'titles' : `other: ${sql.slice(0, 40)}`, []),
+    findPagesByTitles: () => gate('titles', []),
+    executeRaw: (sql: string) => gate(sql.includes('page_aliases') ? 'case-sensitive aliases' : `other: ${sql.slice(0, 40)}`, []),
     getAllConfig: async () => { started.push('config (snapshot)'); return {}; },
     getConfig: async () => null,
   } as unknown as BrainEngine;

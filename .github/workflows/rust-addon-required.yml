@@ -151,10 +151,15 @@ jobs:
           lane rust-engine-addon-loader all:19 test/rust-engine-addon-loader.test.ts "$t"
           # Every arm (PGLite, Postgres, the real addon); the unit suite runs only the arms that need no addon.
           lane rust-engine-aborted-transaction all:38 test/rust-engine-aborted-transaction.test.ts "$pg $t"
+          lane part6-owner-ipc "test:1:a remote client transports every permitted Part 6 read through a live owner store" test/rust-owner-ipc-remote.test.ts "$t"
+          lane part6-facade-atomic "suite:facade multi-statement atomicity (rust)" test/facade-member-atomic.test.ts "env GBRAIN_TEST_RUST_ARM=1 $pg $t"
+          lane part6-source-lock-invariant all:10 test/part6-source-lock-invariant.test.ts "$pg $t"
           lane backup-rust-cli all:6 test/backup-rust-cli.serial.test.ts "$t"
           # Parity files outside test/engine-parity whose Rust arm no other workflow runs (the unit suite runs them
           # without it).
           r="env GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
+          lane consumer-registry-refusal all:1 test/consumer-registry-refusal.test.ts "$r"
+          lane embedding-held-pages-refusal all:1 test/embedding-held-pages-refusal.test.ts "$r"
           lane part5-typed-belief-privacy all:24 test/typed-belief-privacy.test.ts "$pg $r"
           lane part5-jobs-product all:25 test/part5-refusal-jobs.test.ts "$pg env PART5_REFUSAL_JOBS_PRODUCT=1 $r"
           lane part5-facade-atomic "suite:facade multi-statement atomicity (rust)" test/facade-member-atomic.test.ts "$pg $r"

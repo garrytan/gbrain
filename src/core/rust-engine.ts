@@ -28,6 +28,7 @@ import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-eng
 import { openRustStore, storedSeedIdAt, type RustStore, type StoreBrain } from './rust-engine/store.ts';
 import { isAbortedTransaction, mapStoreError, storeErrorCode } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
+import { markSchemaInitialised, schemaInitialised } from './rust-engine/store-members/common.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
 import { electOwner, type OwnerRole } from './rust-engine/owner-ipc/election.ts';
@@ -694,6 +695,7 @@ export class RustEngine implements BrainEngine {
     const { Pool, Brain } = this.addon as { Pool: new (threads: number) => { shutdown(waitMs: number): Promise<unknown> }; Brain: new (pool: unknown) => StoreBrain };
     this._txPool ??= new Pool(TRANSACTION_POOL_THREADS);
     const brain = new Brain(this._txPool);
+    if (schemaInitialised(rootBrain)) markSchemaInitialised(brain);
     bindRelationshipRefreshRoot(brain, rootBrain);
     const scope: RustTransactionScope = { root: this, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() };
     const release = (): void => {

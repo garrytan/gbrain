@@ -6,9 +6,9 @@ export const STORE_ABSENT_PROBE_TABLES: ReadonlySet<string> = new Set([
   'page_body_staging_parts',
   // The store keeps no learning ledger (master's v334 learning_items; the nightly learning pass is TypeScript-only).
   'learning_items',
-  // The store keeps no provider batch items and no people candidate labels or promotion receipts (master's v346 and v347
-  // tables, written only through raw SQL, which the Rust engine refuses); relationExists refuses these probes too.
-  'model_batch_items', 'people_candidate_labels', 'people_promotion_receipts',
+  // Provider batch items and people candidate labels are not stored natively.
+  // Promotion receipts have their own 0x34 store and are not absent.
+  'model_batch_items', 'people_candidate_labels',
 ]);
 
 export const RECEIPT_ABSENT_SLUG_STORES: ReadonlySet<string> = new Set([
