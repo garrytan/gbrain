@@ -2,60 +2,14 @@
 //! with its embedding, and answers exactly as the whole-source filter it replaced.
 
 use super::contest::LexicalContestQuery;
-use super::{InsertFactsArgs, ROW, source_rows};
-use crate::error::Result;
-use crate::kv::{Kv, KvRead, KvWrite};
-use crate::{OpenOptions, Store, SystemEnv, keys};
+use super::{FACT_ROWS_READ, InsertFactsArgs, source_rows};
 use serde_json::{Value, json};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-
-/// A read that counts its point reads of fact rows.
-struct FactReads(Box<dyn KvRead>, Arc<AtomicUsize>);
-
-impl KvRead for FactReads {
-    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        if key.starts_with(&[keys::FACT, ROW]) {
-            self.1.fetch_add(1, SeqCst);
-        }
-        self.0.get(key)
-    }
-
-    fn scan(
-        &self,
-        start: &[u8],
-        end: &[u8],
-        reverse: bool,
-        f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
-    ) -> Result<()> {
-        self.0.scan(start, end, reverse, f)
-    }
-}
-
-struct CountingKv(Arc<dyn Kv>, Arc<AtomicUsize>);
-
-impl Kv for CountingKv {
-    fn snapshot(&self) -> Result<Box<dyn KvRead>> {
-        Ok(Box::new(FactReads(self.0.snapshot()?, self.1.clone())))
-    }
-    fn versioned_snapshot(&self) -> Result<(Box<dyn KvRead + Send>, u64)> {
-        self.0.versioned_snapshot()
-    }
-    fn begin_write(&self) -> Result<Box<dyn KvWrite>> {
-        self.0.begin_write()
-    }
-    fn version(&self) -> Result<u64> {
-        self.0.version()
-    }
-}
 
 const OTHER_ROWS: usize = 60;
 
 #[test]
 fn lexical_contest_reads_only_the_entitys_facts_and_answers_as_the_source_filter() {
-    let reads = Arc::new(AtomicUsize::new(0));
-    let kv = CountingKv(crate::test_support::mem_kv(), reads.clone());
-    let store = Store::open_kv(Arc::new(kv), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+    let store = crate::test_support::store();
     let mut rows: Vec<Value> = (0..OTHER_ROWS)
         .map(|i| json!({ "fact": format!("other {i}"), "entity_slug": "people/bob-example", "visibility": "world", "source": "t" }))
         .collect();
@@ -88,9 +42,9 @@ fn lexical_contest_reads_only_the_entitys_facts_and_answers_as_the_source_filter
         writer: "nobody".into(),
     };
 
-    let before = reads.load(SeqCst);
+    let before = FACT_ROWS_READ.with(|n| n.get());
     let got = store.list_lexical_contest_candidates(&q).unwrap();
-    let used = reads.load(SeqCst) - before;
+    let used = FACT_ROWS_READ.with(|n| n.get()) - before;
 
     let read = store.read().unwrap();
     let mut want: Vec<_> = source_rows(&*read, "default")

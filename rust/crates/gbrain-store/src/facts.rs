@@ -697,7 +697,15 @@ pub(crate) fn stint_holder(
 
 /// Fact row `id`, when it exists.
 pub(crate) fn read_fact(read: &dyn KvRead, id: u64) -> Result<Option<FactRecord>> {
+    #[cfg(test)]
+    FACT_ROWS_READ.with(|n| n.set(n.get() + 1));
     get_json(read, &fact_key(id))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The fact rows `read_fact` read on this thread: the probe a test uses to show a read stays on its index.
+    pub(crate) static FACT_ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The `facts` row trigger `gbrain_stamp_trust_tier` (`trust::stamp`): the row `new` with the tier
