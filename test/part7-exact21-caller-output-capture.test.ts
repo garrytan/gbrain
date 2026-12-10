@@ -53,7 +53,6 @@ test('selectFactsReconcileDrain forwards the empty default options object', asyn
   expect(typed).toEqual([['synthetic-source', {}]]);
 });
 
-<<<<<<< HEAD
 // --- 7.1b: the purge expire, held-move reads and lock members ---
 
 test('expireGonePageFacts delegates to the typed member with the paired source id and slug vectors', async () => {
@@ -200,7 +199,6 @@ test('clearBatch reaches replaceVersionChangeReasons with the master argument ve
   const result = await clearBatch(tx, batch, [{ id: 9, text: 'leak' }]);
   expect(typed).toEqual([['src', [{ id: 9, text: 'leak' }].map(({ id, text }) => ({ id, reason: text })), '[purged]']]);
   expect(result).toEqual({ cleared: [9], changed: [10] });
-=======
 // The 7.4/7.5 master callers are repair handlers without thin exported wrappers (the
 // part7-repair33-caller-bytes precedent), so their captures pin the caller source on the
 // typed branch with the exact master argument vector, and pin the converted raw SQL gone.
@@ -219,7 +217,6 @@ test('the 7.4/7.5 master callers reach their typed members with the master argum
     ['repair/take-supersession.ts', 'tx.setTakeSupersededBy(plan.page.id, row.row_num, row.to)'],
   ];
   for (const [path, call] of expected) expect(source(path), `${path}: ${call}`).toContain(call);
-});
 
 test('the 7.4/7.5 master callers no longer hold their converted raw statements', () => {
   expect(source('repair/duplicate-facts.ts')).not.toContain('UPDATE facts SET expired_at = now(), superseded_by = $3');
@@ -228,5 +225,4 @@ test('the 7.4/7.5 master callers no longer hold their converted raw statements',
   expect(source('repair/fact-claim-dates.ts')).not.toContain('jsonb_to_recordset($2::text::jsonb)');
   expect(source('repair/url-clone-fences.ts')).not.toContain('UPDATE facts SET row_num = NULL, source_markdown_slug = NULL WHERE source_id = $1');
   expect(source('repair/take-supersession.ts')).not.toContain('UPDATE takes SET superseded_by = $3 WHERE page_id = $1 AND row_num = $2');
->>>>>>> vorflux/part7a-c
 });

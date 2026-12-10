@@ -305,17 +305,6 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'rehomeEntityFacts', 'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes',
   'deriveAccessReaders', 'rewriteTimelineRow',
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
-<<<<<<< HEAD
-<<<<<<< HEAD
-  'expireFactsOfGonePages', 'lockSourceShared', 'lockAgentWritebackSetting',
-  'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
-=======
-  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
-  'detachFenceRowFacts', 'setTakeSupersededBy',
->>>>>>> vorflux/part7a-c
-=======
-  'pruneHoldingPageVersions',
->>>>>>> vorflux/part7a-d
   // Part 6 writes retain fail-closed invalidation until a complete relation plan exists.
   'advanceSourceCommit',
   'backfillSearchVectors',
@@ -523,3 +512,9 @@ export function memberKind(name: string): MemberKind {
   if (READ_ONLY_MEMBERS.has(name) || (READ_PREFIX.test(name))) return 'read_name';
   return 'unmapped';
 }
+
+  'expireFactsOfGonePages', 'lockSourceShared', 'lockAgentWritebackSetting',
+  'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
+  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
+  'detachFenceRowFacts', 'setTakeSupersededBy',
+  'pruneHoldingPageVersions',

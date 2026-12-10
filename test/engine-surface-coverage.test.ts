@@ -227,13 +227,11 @@ const INTERFACE_METHODS: readonly string[] = [
   // Their exact master SQL/binds are pinned by part7-exact21-master-sql-pin; parity
   // coverage is in part7-exact21 (per cut) plus the caller byte capture tests.
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
-<<<<<<< HEAD
   'expireFactsOfGonePages', 'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
   'lockSourceShared', 'lockAgentWritebackSetting',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
   'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
   'detachFenceRowFacts', 'setTakeSupersededBy',
-=======
   // First-day fact bindings (7.2 owner-identity privacy and the reads a remember, a retire, a forget and the
   // write gate use): contracts in engine-members/facts-statements.ts and persistence.ts, SQL in
   // engine-sql/facts-trust.ts and version-prune.ts, Rust adapters in store-members/facts-remember.ts,
@@ -242,7 +240,6 @@ const INTERFACE_METHODS: readonly string[] = [
   'readPendingWriteReceipt', 'lockSourceShared', 'listFactsToRetireFromPage',
   'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget', 'readFactForForget',
   'pruneHoldingPageVersions', 'countPageVersionRows',
->>>>>>> vorflux/part7a-d
 ];
 
 /**

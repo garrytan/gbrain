@@ -86,7 +86,6 @@ export interface Part7FactsMembers {
   lockReconcileRevision(sourceId: string, slug: string, revision: string | null): Promise<boolean>;
   /** extract_facts' drain: settles the fenceless due pages in bulk, then returns up to `opts.pageLimit` due retryable slugs, never-attempted first. */
   selectFactsReconcileDrain(sourceId: string, opts: FactsReconcileDrainOpts): Promise<string[]>;
-<<<<<<< HEAD
   /** The retention purge's four expire statements (facts/gone-page-facts.ts), in order, each on the paired `$1` source ids and `$2` slugs. */
   expireFactsOfGonePages(sourceIds: string[], slugs: string[]): Promise<void>;
   /** held-fact-move's holdingHome: whether the entity's page exists and is soft-deleted, so its facts are not held. */
@@ -111,7 +110,6 @@ export interface Part7FactsMembers {
   expireApprovedFacts(sourceId: string, factIds: readonly number[]): Promise<number[]>;
   /** repair's purged-change-reasons apply: sets `replacement` on each named version only while it still holds the reason it is named with; the ids that took it, by id. */
   replaceVersionChangeReasons(sourceId: string, rows: ReadonlyArray<{ id: number; reason: string }>, replacement: string): Promise<number[]>;
-=======
   /** duplicate-facts' retire: expires the named live same-claim copies as superseded by `keptId` while it stays active; the ids it changed. */
   supersedeDuplicateFacts(sourceId: string, factIds: readonly number[], keptId: number, visibility: string, fingerprint: string): Promise<number[]>;
   /** duplicate-facts' fence strike: links the already-expired unlinked copies to `keptId`; the ids it changed. */
@@ -122,5 +120,4 @@ export interface Part7FactsMembers {
   moveFactClaimDates(sourceId: string, rows: readonly ClaimDateMove[]): Promise<number[]>;
   /** url-clone-fences' keep-rows-database-only: the fact at fence row `rowNum` of `slug` becomes database-only; the ids it changed. */
   detachFenceRowFacts(sourceId: string, slug: string, rowNum: number): Promise<number[]>;
->>>>>>> vorflux/part7a-c
 }

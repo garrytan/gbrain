@@ -289,16 +289,13 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // Own-33 served reads. The two embedding helpers are support reads for installFactEmbeddings.
   'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
   'maxConversationRowNum', 'scanUnfencedFactRows',
-<<<<<<< HEAD
   // Exact-21 (7.1b) served reads: the held-move planners' page and due reads.
   'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
-=======
   // First-day fact bindings: the reads a remember, a retire, a forget and the write gate use.
   'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies',
   'readPendingWriteReceipt', 'lockSourceShared', 'listFactsToRetireFromPage',
   'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget',
   'readFactForForget', 'readWriteRequest', 'countPageVersionRows', 'readSourceMembership',
->>>>>>> vorflux/part7a-d
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
@@ -499,13 +496,10 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'setFactSupersededBy', 'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence',
   'clearFenceHoldRows', 'moveKeptFactRows', 'setRowTrustTier',
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
-<<<<<<< HEAD
   'expireFactsOfGonePages', 'lockSourceShared', 'lockAgentWritebackSetting',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
-=======
   'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
   'detachFenceRowFacts', 'setTakeSupersededBy',
->>>>>>> vorflux/part7a-c
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */
