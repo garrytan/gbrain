@@ -88,6 +88,7 @@ import {
 import { formatRememberResult } from './remember-format.ts';
 import { formatEntityResult, markEntityMiss } from './entity-format.ts';
 import { applyCliOpNotices, captureCapacityNotices, captureOpNotice, captureRetrievalNotices, retrievalIncompleteLine, withExplainTargetJson, withRoutedDegradedStamp } from './op-notices.ts';
+import { enableCliSharedCapacityCache } from './capacity-shared-cache.ts';
 import { admitAcrossCliCalls } from '../core/notice-ledger.ts';
 import { searchTimingsDocument, searchTimingsLine, timeCliPhase } from './search-timings.ts';
 import { AMBIENT_FREE_SCOPE_OPS, ambientFreeThinClientScope, knownNamesRemoteError, memberReadBesideServe, takeExplicitSource } from './known-names-cli.ts';
@@ -2863,6 +2864,7 @@ export function printOpHelp(op: OperationMeta, invokedName?: string) {
  * delivery) before calling this.
  */
 export function runCli(): void {
+  enableCliSharedCapacityCache();
   main().then(
     () => {
       if (!shouldForceExitAfterMain()) return;
