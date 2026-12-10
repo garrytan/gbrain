@@ -1,0 +1,3 @@
+$ bun run scripts/build-llms.ts
+wrote /code/garrytan/gbrain/llms.txt (30219 bytes)
+wrote /code/garrytan/gbrain/llms-full.txt (416753 bytes)

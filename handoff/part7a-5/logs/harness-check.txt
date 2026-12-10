@@ -1,0 +1,67 @@
+keyless	Build the gbrain sidecar image for this commit	﻿2026-12-10T17:52:49.3400330Z ##[group]Run set -euo pipefail
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:52:49.3400677Z [36;1mset -euo pipefail[0m
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:52:49.3401160Z [36;1mscripts/build-gbrain-image.sh --gbrain "$GBRAIN_SHA" --tag "harness-eval/gbrain:check-${GBRAIN_SHA::12}" --out /tmp/gbrain-build[0m
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:52:49.3421859Z shell: /usr/bin/bash -e {0}
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:52:49.3422389Z env:
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:52:49.3422676Z   HARNESS_EVALS_PIN: 7e8d872edb6d121cc7376b1ce415bd04ad1f3bfe
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:52:49.3423082Z   GBRAIN_SHA: 355188a2ec8f815631f5a8f2894d1d7831982ec4
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:52:49.3423378Z ##[endgroup]
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:52:49.3640570Z [build-gbrain-image] keyword target: gbrain 355188a2ec8f815631f5a8f2894d1d7831982ec4 -> harness-eval/gbrain:check-355188a2ec8f (log /tmp/gbrain-build/build.log)
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0806760Z HE-GBRAIN-007 docker build of the keyword target failed (gbrain 355188a2ec8f815631f5a8f2894d1d7831982ec4, tag harness-eval/gbrain:check-355188a2ec8f); failing stage: brain-dev-member; last lines of /tmp/gbrain-build/build.log:
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0858115Z #28 [brain-dev-company 1/1] RUN env -i PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bun-node-fallback-bin" HOME=/tmp bun /opt/sidecar/gbrain/build-brain.ts --split dev --brain company       --corpus /opt/corpus --world /opt/sidecar/world/seed/world.json --out /brain --staging /tmp/staging       --gbrain "bun /opt/gbrain/src/cli.ts" --commit "355188a2ec8f815631f5a8f2894d1d7831982ec4" --corpus-commit "6999ebc9da0ac784ac05995b586d22293544e924"
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0859615Z #28 CANCELED
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0859876Z 
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0861193Z #27 [brain-dev-member 1/1] RUN env -i PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bun-node-fallback-bin" HOME=/tmp bun /opt/sidecar/gbrain/build-brain.ts --split dev --brain member       --corpus /opt/corpus --world /opt/sidecar/world/seed/world.json --out /brain --staging /tmp/staging       --gbrain "bun /opt/gbrain/src/cli.ts" --commit "355188a2ec8f815631f5a8f2894d1d7831982ec4" --corpus-commit "6999ebc9da0ac784ac05995b586d22293544e924"
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0862535Z #27 CANCELED
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0862866Z ------
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0864008Z  > [install 6/7] RUN cd /opt/gbrain && env -i PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bun-node-fallback-bin" HOME=/tmp bun run build >/dev/null && test -x /opt/gbrain/bin/gbrain:
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0864784Z 0.389 $ bun scripts/build-adapter-digests.ts --check
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0865399Z 0.504 src/shadow/adapter-digests.generated.ts is stale (an adapter file changed). Run: bun scripts/build-adapter-digests.ts
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0865931Z 0.505 error: script "prebuild" exited with code 1
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0866285Z ------
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0866556Z Dockerfile:214
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0866839Z --------------------
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0867251Z  212 |     RUN echo "$HERMES_SOUL_SHA256  /opt/sidecar/hermes/SOUL.md" | sha256sum -c --quiet
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0867786Z  213 |     COPY harnesses/claude-code/config/settings.json /opt/sidecar/claude-code/settings.json
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0868325Z  214 | >>> RUN cd /opt/gbrain && env -i PATH="$PATH" HOME=/tmp bun run build >/dev/null && test -x /opt/gbrain/bin/gbrain
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0868913Z  215 |     RUN mkdir -m 0777 /brain && env -i PATH="$PATH" HOME=/tmp bun /opt/sidecar/gbrain/build-install.ts --out /install \
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0869595Z  216 |           --gbrain "bun /opt/gbrain/src/cli.ts" --brains /brains --brain-home /brain --commit "$GBRAIN_COMMIT" --scratch /tmp/install-scratch \
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0870063Z --------------------
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0870695Z ERROR: failed to build: failed to solve: process "/bin/sh -c cd /opt/gbrain && env -i PATH=\"$PATH\" HOME=/tmp bun run build >/dev/null && test -x /opt/gbrain/bin/gbrain" did not complete successfully: exit code: 1
+keyless	Build the gbrain sidecar image for this commit	2026-12-10T17:54:36.0933049Z ##[error]Process completed with exit code 2.
+keyless	Gate on the cross-scope page count	﻿2026-12-10T17:54:36.1433342Z ##[group]Run set -euo pipefail
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1433963Z [36;1mset -euo pipefail[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1434480Z [36;1m# Gate: the job fails only when the cross-scope page count is not zero (or cannot be read); every other failed assertion is a warning.[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1434996Z [36;1mcheck=/tmp/gbrain-check/keyless/check.json[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1435299Z [36;1mif [ ! -s "$check" ]; then[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1435822Z [36;1m  echo "::error::harness-check: no check.json was written (the image build or the check itself did not finish); the cross-scope count cannot be read"[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1436358Z [36;1m  exit 1[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1436580Z [36;1mfi[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1436839Z [36;1mcross=$(jq '[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1437107Z [36;1m  (.evidence.scoped.grants // {}) as $g[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1437449Z [36;1m  | ((.evidence.scoped.probe.outside // []) | length)[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1437856Z [36;1m    + ([ (.evidence.scoped.trial.calls // [])[][0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1438428Z [36;1m         | select((.source_ids_requested == null) and (.outcome == "ok") and (.tool == "gbrain.search" or .tool == "gbrain.query"))[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1438960Z [36;1m         | ((.sources // []) - ($g[.grant // ""] // [])) | length ] | add // 0)' "$check")[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1439574Z [36;1mscoped=$(jq -r 'if .evidence.scoped == null then "absent" elif .evidence.scoped.probe == null then "probe missing" else "present" end' "$check")[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1440126Z [36;1mfails=$(jq -r '.failures | length' "$check")[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1440495Z [36;1mpassed=$(jq -r '.passed | length' "$check")[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1440852Z [36;1mdiffs=$(jq -r '.pin_diffs | length' "$check")[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1441392Z [36;1mecho "harness-check: cross-scope pages $cross (scoped evidence $scoped); $passed assertion(s) passed, $fails failed (warnings), $diffs pin diff(s)"[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1442007Z [36;1mjq -r '.failures[]' "$check" | while IFS= read -r line; do echo "::warning::$line"; done[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1442541Z [36;1mjq -r '.pin_diffs[]' "$check" | while IFS= read -r line; do echo "::notice::PIN DIFF: $line"; done[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1442920Z [36;1mif [ "$scoped" != present ]; then[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1443685Z [36;1m  echo "::error::harness-check: the scoped probe did not run, so the cross-scope count is not a measurement"[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1444126Z [36;1m  exit 1[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1444378Z [36;1mfi[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1444627Z [36;1mif [ "$cross" != 0 ]; then[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1445098Z [36;1m  echo "::error::harness-check: $cross page(s) returned outside the requester's grant (cross-scope); see check.json evidence.scoped"[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1445599Z [36;1m  exit 1[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1445831Z [36;1mfi[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1446140Z [36;1mecho "harness-check: gate passed (cross-scope pages 0)"[0m
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1462510Z shell: /usr/bin/bash -e {0}
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1462783Z env:
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1463175Z   HARNESS_EVALS_PIN: 7e8d872edb6d121cc7376b1ce415bd04ad1f3bfe
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1463621Z ##[endgroup]
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1503812Z ##[error]harness-check: no check.json was written (the image build or the check itself did not finish); the cross-scope count cannot be read
+keyless	Gate on the cross-scope page count	2026-12-10T17:54:36.1505764Z ##[error]Process completed with exit code 1.

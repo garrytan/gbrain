@@ -1,0 +1,20 @@
+    Checking gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+error: very complex type used. Consider factoring parts into `type` definitions
+   --> crates/gbrain-store/src/lib.rs:581:40
+    |
+581 |     pub(crate) static BEFORE_SNAPSHOT: std::cell::RefCell<Option<(usize, Box<dyn FnMut(usize)>)>> =
+    |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#type_complexity
+    = note: `-D clippy::type-complexity` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::type_complexity)]`
+
+error: very complex type used. Consider factoring parts into `type` definitions
+   --> crates/gbrain-store/src/lib.rs:581:40
+    |
+581 |     pub(crate) static BEFORE_SNAPSHOT: std::cell::RefCell<Option<(usize, Box<dyn FnMut(usize)>)>> =
+    |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#type_complexity
+
+error: could not compile `gbrain-store` (lib test) due to 2 previous errors

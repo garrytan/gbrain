@@ -1,0 +1,11 @@
+Rust engine: the conflict check reads only the entity's facts
+
+The keyless conflict slot (listLexicalContestCandidates) decoded every
+fact of the source, embeddings included, before it kept the entity's
+rows. It now reads the entity's index only. The answer is unchanged:
+the same filter still runs on those rows.
+
+Red: 65 fact rows read for an entity with 4; green: 4 or fewer, and the
+answer equals the old whole-source filter byte for byte.
+
+Review-Finding: p3/outside-voice#5 reader=outside-voice

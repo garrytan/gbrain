@@ -1,0 +1,24 @@
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 32.90s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a880745827e82754/out/gbrain_store-a880745827e82754)
+
+running 1 test
+test facts::replacement_target_snapshot_tests::replacement_target_reads_fact_and_withdrawals_in_one_snapshot ... FAILED
+
+failures:
+
+---- facts::replacement_target_snapshot_tests::replacement_target_reads_fact_and_withdrawals_in_one_snapshot stdout ----
+
+thread 'facts::replacement_target_snapshot_tests::replacement_target_reads_fact_and_withdrawals_in_one_snapshot' (225904) panicked at crates/gbrain-store/src/facts/replacement_target_snapshot_tests.rs:53:5:
+assertion `left == right` failed: the fact row and its withdrawal flag come from different states: {"id":1,"source_id":"default","entity_slug":null,"fact":"Alpha example ships on Fridays.","kind":"fact","visibility":"private","notability":"medium","context":null,"valid_from":null,"valid_until":null,"expired_at":null,"superseded_by":null,"consolidated_at":null,"consolidated_into":null,"source":"mcp:put_page","source_session":null,"confidence":1.0,"embedding":null,"embedding_model":null,"embedded_text_hash":null,"embedded_at":null,"created_at":"2026-12-10T20:15:31.036681Z","trust_tier":"unknown","write_origin":null,"row_num":null,"source_markdown_slug":null,"event_type":null,"dimension":null,"value":null,"value_hash":null,"dim_status":null,"withdrawn":true}
+  left: Bool(true)
+ right: Bool(false)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    facts::replacement_target_snapshot_tests::replacement_target_reads_fact_and_withdrawals_in_one_snapshot
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1742 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

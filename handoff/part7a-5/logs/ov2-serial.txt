@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/migrate-embeddings-facts-drain.serial.test.ts:
+  Setting up brain schema (v349)...
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) migration fact drain does not inherit the standalone timer and reaches the next source [561.29ms]
+(pass) migration fact drain covers more than 10000 facts without replay and completes later sources [14163.51ms]
+(pass) standalone fact repair retains its explicit row and runtime bounds [210.93ms]
+(pass) #6588 a standalone wall-clock stop is a time_budget stop, not a failure [591.90ms]
+(pass) #6588 an external abort stays a failure [78.23ms]
+(pass) provider failure retains committed batches and migration authorization for resume [544.27ms]
+(pass) lease loss during a later fact batch refuses its vectors and preserves earlier progress [345.45ms]
+(pass) new fact arrivals do not extend the initial drain census or falsely complete migration [199.92ms]
+
+ 8 pass
+ 0 fail
+ 43 expect() calls
+Ran 8 tests across 1 file. [19.14s]

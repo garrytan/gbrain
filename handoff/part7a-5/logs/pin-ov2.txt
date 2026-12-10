@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-facts-master-sql-pin.test.ts:
+(pass) expireFactInPlace retains its master statement and bind vector [0.48ms]
+(pass) expireAndDetachFact retains its master statement and bind vector [0.14ms]
+(pass) setFactSupersededBy retains its master statement and bind vector [0.09ms]
+(pass) updateFenceFactCells retains its master statement and bind vector [0.10ms]
+(pass) adoptFactIntoFence retains its master statement and bind vector [0.11ms]
+(pass) moveKeptFactRows retains its master statement and bind vector [0.09ms]
+(pass) clearFenceHoldRows retains its master statement and bind vector [0.07ms]
+(pass) conversation publication leaves preserve master lock, outcome, move, stamp, narrow, and max-row statements [0.29ms]
+(pass) conversation clear variants retain master statement order, whitespace, and repeated bind vectors [0.21ms]
+(pass) facts read and relink leaves retain their master statements and bind vectors [0.23ms]
+(pass) conversation relink branches retain the pinned master predicates and positional binds [0.14ms]
+(pass) trust tier static table variants retain master update text and return shaping [0.17ms]
+(pass) embedding census, batch, and both vector install variants pin master PR #11356 text, binds, and count [0.48ms]
+
+ 13 pass
+ 0 fail
+ 23 expect() calls
+Ran 13 tests across 1 file. [141.00ms]

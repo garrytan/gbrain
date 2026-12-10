@@ -1,0 +1,52 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) expireFactInPlace expires target and preserves control [80.66ms]
+(pass) expireAndDetachFact clears an existing row number and preserves control row [33.09ms]
+(pass) expireFactsByIds returns and expires only named active target [27.45ms]
+(pass) setFactSupersededBy links target to successor and leaves control [30.39ms]
+(pass) factsOrAliasesMayMatch recognizes an entity token but not unrelated token [23.10ms]
+(pass) scanUnfencedFactRows preserves null-first and non-ASCII fact rows [30.02ms]
+(pass) scanUnfencedFactRows reports accented SQL locale order separately from native UTF-8 byte order [25.60ms]
+(pass) lockPageById retains a real page and accepts a missing page no-op [33.29ms]
+(pass) maxConversationRowNum returns highest row among a page and ignores control page [20.38ms]
+(pass) maxConversationRowNum answers exactly null for an empty page (never 0) [20.69ms]
+(pass) stampConversationSourceWindows makes selected row clearable and leaves anchored control active [28.91ms]
+(pass) moveConversationSourceWindows moves key so old key clear expires target only [27.04ms]
+(pass) narrowConversationExpiredCopies makes distinct active and expired copies private and leaves control world [27.84ms]
+(pass) clearConversationPageFacts expires active extraction row but deletes audit row [31.85ms]
+(pass) deleteConversationOutcomeRows returns and removes only outcome row [31.06ms]
+(pass) updateFenceFactCells changes target cells and preserves control [35.66ms]
+(pass) adoptFactIntoFence gives unfenced target a fence coordinate only once [27.14ms]
+(pass) moveKeptFactRows moves claimed coordinate above page high-water mark [29.16ms]
+(pass) clearFenceHoldRows deletes a held generation seeded through its public writer [25.54ms]
+(pass) placeRelinkedFact links eligible row and rejects already linked control [30.01ms]
+(pass) linkConversationFact links exact extractor row and rejects wrong claim control [38.21ms]
+(pass) installFactEmbeddings installs a current batch token and stale census becomes zero [35.47ms]
+(pass) installFactEmbeddings refuses a stale configuration or source and installs a batch whole [41.54ms]
+(pass) setRowTrustTier lowers tier and records its owner decision [32.64ms]
+[postgres arm] test/engine-parity/part7-facts21.test.ts: 24 served, 0 typed refusals, 0 capability exclusions
+55 |   const completed: InsertedPageFact[] = rows.map((row, index) => ({ ...row, row_num: row.row_num ?? index + 1, source_markdown_slug: row.source_markdown_slug ?? 'notes/facts21' }));
+56 |   return e.insertFacts(completed, { source_id: 'default' });
+57 | };
+58 | 
+59 | // Every selected arm must positively reach every named member; no terminal refusal or skipped arm is accepted.
+60 | afterAll(() => { const expected = onlyMember ? [onlyMember] : MEMBERS; for (const backend of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) for (const member of expected) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
+                                                                                                                                                                                                                                                                                                                                               ^
+error: pglite:clearConversationPageFacts not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/part7-facts21.test.ts:60:331)
+(fail) (unnamed) [0.37ms]
+
+1 tests failed:
+(fail) (unnamed) [0.37ms]
+
+ 24 pass
+ 1 fail
+ 115 expect() calls
+Ran 25 tests across 1 file. [6.38s]

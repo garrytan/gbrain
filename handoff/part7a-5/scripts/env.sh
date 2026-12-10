@@ -1,0 +1,1 @@
+export GBRAIN_RUST_ENGINE_ADDON=/code/garrytan/gbrain/rust/target/addon/gbrain_engine.linux-x64-glibc.node GBRAIN_TEST_RUST_ARM=1 DATABASE_URL=postgresql://postgres:postgres@localhost:5434/gbrain_test GBRAIN_TEST_ALLOW_DATABASE_URL=1

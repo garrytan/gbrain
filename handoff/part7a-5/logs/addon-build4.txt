@@ -1,0 +1,9 @@
+$ bun rust/scripts/build.ts
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+   Compiling gbrain-napi v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-napi)
+    Finished `release` profile [optimized] target(s) in 4m 36s
+
+Built /code/garrytan/gbrain/rust/target/addon/gbrain_engine.linux-x64-glibc.node
+Point gbrain at it with:
+
+  export GBRAIN_RUST_ENGINE_ADDON=/code/garrytan/gbrain/rust/target/addon/gbrain_engine.linux-x64-glibc.node

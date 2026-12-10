@@ -1,0 +1,328 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-facts-master-sql-pin.test.ts:
+(pass) expireFactInPlace retains its master statement and bind vector [0.49ms]
+(pass) expireAndDetachFact retains its master statement and bind vector [0.13ms]
+(pass) setFactSupersededBy retains its master statement and bind vector [0.10ms]
+(pass) updateFenceFactCells retains its master statement and bind vector [0.16ms]
+(pass) adoptFactIntoFence retains its master statement and bind vector [0.09ms]
+(pass) moveKeptFactRows retains its master statement and bind vector [0.08ms]
+(pass) clearFenceHoldRows retains its master statement and bind vector [0.07ms]
+(pass) conversation publication leaves preserve master lock, outcome, move, stamp, narrow, and max-row statements [0.28ms]
+(pass) conversation clear variants retain master statement order, whitespace, and repeated bind vectors [0.22ms]
+(pass) facts read and relink leaves retain their master statements and bind vectors [0.23ms]
+(pass) conversation relink branches retain the pinned master predicates and positional binds [0.12ms]
+(pass) trust tier static table variants retain master update text and return shaping [0.17ms]
+(pass) embedding census, batch, and both vector install variants pin master PR #11356 text, binds, and count [0.52ms]
+
+test/fact-embedding-opt-out.test.ts:
+  Setting up brain schema (v349)...
+(pass) fact writes on a brain that opted out of embedding send nothing to the provider (pglite) > unmanaged writeSingleFact with embedding_disabled on the brain [60.33ms]
+  Setting up brain schema (v349)...
+(pass) fact writes on a brain that opted out of embedding send nothing to the provider (pglite) > managed writeSingleFact and remember under a keyless consumer [2452.78ms]
+(pass) fact writes on a brain that opted out of embedding send nothing to the provider (pglite) > turn extraction (facts backstop, conversation extraction) with embedding_disabled on the brain [8.03ms]
+
+test/part7-facts-caller-output-capture.test.ts:
+(pass) clearConversationFacts freezes the immutable-master result and reaches its typed branch [1.12ms]
+(pass) moveKeptRows freezes the immutable-master void result and reaches its typed branch [0.18ms]
+(pass) scanFactsHome freezes the immutable-master report and reaches scanUnfencedFactRows [14.51ms]
+(pass) clearFenceHold freezes the immutable-master void result and reaches clearFenceHoldRows [0.17ms]
+(pass) setRowTier freezes the immutable-master same-tier result and reaches setRowTrustTier [0.93ms]
+(pass) prepareConversationRelink.apply freezes immutable-master output and reaches linkConversationFact [0.56ms]
+(pass) prepareDeletedPageFactsExpiry.apply freezes immutable-master output and reaches expireFactsByIds [1.17ms]
+(pass) prepareConversationFactsPublication.apply freezes immutable-master blocked output and reaches maxConversationRowNum [5.72ms]
+(pass) publishConversationFacts freezes immutable-master outputs and positively reaches all four typed publication mutations [10282.74ms]
+(pass) prepareFenceFactsReconcile.apply freezes immutable-master outputs and reaches detach, update, and supersede mutations [5053.29ms]
+(pass) prepareFenceFactsReconcile.apply freezes immutable-master vector-protected expiry output and reaches expireFactInPlace [2441.51ms]
+(pass) embedStaleFacts freezes immutable-master output and positively reaches installFactEmbeddings [2366.99ms]
+(pass) runRecall freezes immutable-master JSON output and positively reaches factsOrAliasesMayMatch [2366.99ms]
+(pass) processSegmentedConversationPage freezes immutable-master non-extractable output and positively reaches lockPageById [2534.58ms]
+(pass) fenceUnfencedFacts freezes immutable-master output and positively reaches adoptFactIntoFence [2538.95ms]
+(pass) prepareRelinkMutation freezes immutable-master output and positively reaches placeRelinkedFact [2446.91ms]
+(pass) all 21 members map to a real exported caller, with shared callers enumerated explicitly [0.27ms]
+
+test/fact-embedding-withdrawal-antijoin-6960.test.ts:
+  Setting up brain schema (v349)...
+(pass) fact embedding withdrawal anti-join (pglite) > withdrawn facts are excluded exactly as before [889.50ms]
+(pass) fact embedding withdrawal anti-join (pglite) > fact_hash is a join key, never only a per-pair filter [3.29ms]
+(pass) fact embedding withdrawal anti-join (pglite) > on the primary-key path, fact_hash is part of the Index Cond [3.09ms]
+
+test/fact-embedding-truncation-6975.test.ts:
+  Setting up brain schema (v349)...
+(pass) fact embedding truncation (pglite) > a fact over the input cap embeds once, reports partially embedded, and stays fresh [396.90ms]
+(pass) fact embedding truncation (pglite) > facts without a current vector are stale, not partially embedded [73.94ms]
+
+test/part7-facts-rust-adapter.test.ts:
+(pass) clearConversationPageFacts pre-abort dispatches no native store call [6.74ms]
+(pass) deleteConversationOutcomeRows pre-abort dispatches no native store call [0.18ms]
+(pass) expireAndDetachFact pre-abort dispatches no native store call [0.18ms]
+(pass) expireFactInPlace pre-abort dispatches no native store call [0.07ms]
+(pass) expireFactsByIds pre-abort dispatches no native store call [0.08ms]
+(pass) factsOrAliasesMayMatch pre-abort dispatches no native store call [0.05ms]
+(pass) readStaleFactEmbeddingCensus pre-abort dispatches no native store call [0.05ms]
+(pass) listStaleFactEmbeddingBatch pre-abort dispatches no native store call [0.05ms]
+(pass) installFactEmbeddings pre-abort dispatches no native store call [0.04ms]
+(pass) linkConversationFact pre-abort dispatches no native store call [0.06ms]
+(pass) lockPageById pre-abort dispatches no native store call [0.05ms]
+(pass) maxConversationRowNum pre-abort dispatches no native store call [0.04ms]
+(pass) moveConversationSourceWindows pre-abort dispatches no native store call [0.05ms]
+(pass) narrowConversationExpiredCopies pre-abort dispatches no native store call [0.06ms]
+(pass) placeRelinkedFact pre-abort dispatches no native store call [0.05ms]
+(pass) scanUnfencedFactRows pre-abort dispatches no native store call [0.04ms]
+(pass) setFactSupersededBy pre-abort dispatches no native store call [0.05ms]
+(pass) stampConversationSourceWindows pre-abort dispatches no native store call [0.06ms]
+(pass) updateFenceFactCells pre-abort dispatches no native store call [0.07ms]
+(pass) adoptFactIntoFence pre-abort dispatches no native store call [0.05ms]
+(pass) clearFenceHoldRows pre-abort dispatches no native store call [0.10ms]
+(pass) moveKeptFactRows pre-abort dispatches no native store call [0.07ms]
+(pass) setRowTrustTier pre-abort dispatches no native store call [0.06ms]
+(pass) settleFactsReconcile pre-abort dispatches no native store call [0.05ms]
+(pass) lockReconcileRevision pre-abort dispatches no native store call [0.04ms]
+(pass) selectFactsReconcileDrain pre-abort dispatches no native store call [0.06ms]
+(pass) expireFactsOfGonePages pre-abort dispatches no native store call [0.06ms]
+(pass) heldEntityPageDeleted pre-abort dispatches no native store call [0.06ms]
+(pass) heldTargetPageLive pre-abort dispatches no native store call [0.05ms]
+(pass) heldMoveDue pre-abort dispatches no native store call [0.07ms]
+(pass) lockAgentWritebackSetting pre-abort dispatches no native store call [0.07ms]
+(pass) linkSupersededFact pre-abort dispatches no native store call [0.07ms]
+(pass) expireFactsByWithdrawal pre-abort dispatches no native store call [0.06ms]
+(pass) setPurgeEffectData pre-abort dispatches no native store call [0.06ms]
+(pass) lockApprovedFacts pre-abort dispatches no native store call [0.19ms]
+(pass) expireApprovedFacts pre-abort dispatches no native store call [0.09ms]
+(pass) replaceVersionChangeReasons pre-abort dispatches no native store call [0.06ms]
+(pass) facts adapters preserve object and positional N-API payload shapes [0.56ms]
+(pass) fact id members refuse a string id that is not plain decimal digits, before any native call [0.68ms]
+(pass) updateFenceFactCells sends only the permitted cells; extra properties cannot redirect the explicit fact or source [0.20ms]
+(pass) supersedeDuplicateFacts pre-abort dispatches no native store call [0.24ms]
+(pass) linkStruckDuplicateFacts pre-abort dispatches no native store call [0.11ms]
+(pass) restoreExtractorFact pre-abort dispatches no native store call [0.08ms]
+(pass) moveFactClaimDates pre-abort dispatches no native store call [0.10ms]
+(pass) detachFenceRowFacts pre-abort dispatches no native store call [0.07ms]
+
+test/embed-facts-delegate.test.ts:
+(pass) owner-delegated CLI refusals name their own next step > every funnel call site carries a site-specific suggestion [40.61ms]
+(pass) owner-delegated CLI refusals name their own next step > fact repair usage refusals offer the embed help and never echo a flag value [1.77ms]
+(pass) owner-delegated CLI refusals name their own next step > applying fact repair without a cap names the preview and the approved cap [0.25ms]
+(pass) owner-delegated CLI refusals name their own next step > an unsupported delegated sync flag lists the flags the owner accepts [0.55ms]
+
+test/fact-embedding-oversized-7211.test.ts:
+  Setting up brain schema (v349)...
+(pass) oversized facts never wedge the fact backfill (pglite) > the fixtures cross the cap by tokens, not only by characters [2.85ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > normal facts embed, oversized facts are refused with their ids, and a second run does not wedge [59.79ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > refused facts do not use up --max-facts [22.59ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > an edit that makes the fact fit embeds it; an edit to an embedded fact makes it stale again [30.42ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > the preview counts refused facts apart from the work it would do [5.70ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > doctor and embed --held name the refused facts and the fix [13.15ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [12.20ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.52ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.46ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [810.40ms]
+  Setting up brain schema (v349)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.12ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.06ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.14ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: upsertChronicleRow [1.90ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [0.93ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.49ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.80ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.36ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.73ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [0.74ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.53ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.77ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.36ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [5.85ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [4.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.91ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [5.60ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.18ms]
+
+test/part7-track2-member-registration.test.ts:
+(pass) Own33 registration receipt names exactly 33 distinct members [0.20ms]
+(pass) clearConversationPageFacts > PGLiteEngine has a concrete installed descriptor [0.07ms]
+(pass) clearConversationPageFacts > PostgresEngine has a concrete installed descriptor [0.03ms]
+(pass) clearConversationPageFacts > Rust explicitly classifies and dispatches a concrete store adapter [0.12ms]
+(pass) deleteConversationOutcomeRows > PGLiteEngine has a concrete installed descriptor [0.02ms]
+(pass) deleteConversationOutcomeRows > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) deleteConversationOutcomeRows > Rust explicitly classifies and dispatches a concrete store adapter [0.03ms]
+(pass) expireAndDetachFact > PGLiteEngine has a concrete installed descriptor [0.02ms]
+(pass) expireAndDetachFact > PostgresEngine has a concrete installed descriptor [11.26ms]
+(pass) expireAndDetachFact > Rust explicitly classifies and dispatches a concrete store adapter [0.08ms]
+(pass) expireFactInPlace > PGLiteEngine has a concrete installed descriptor [0.02ms]
+(pass) expireFactInPlace > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) expireFactInPlace > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) expireFactsByIds > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) expireFactsByIds > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) expireFactsByIds > Rust explicitly classifies and dispatches a concrete store adapter [0.04ms]
+(pass) factsOrAliasesMayMatch > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) factsOrAliasesMayMatch > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) factsOrAliasesMayMatch > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) installFactEmbeddings > PGLiteEngine has a concrete installed descriptor [0.02ms]
+(pass) installFactEmbeddings > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) installFactEmbeddings > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) linkConversationFact > PGLiteEngine has a concrete installed descriptor [0.02ms]
+(pass) linkConversationFact > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) linkConversationFact > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) lockPageById > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) lockPageById > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) lockPageById > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) maxConversationRowNum > PGLiteEngine has a concrete installed descriptor [0.02ms]
+(pass) maxConversationRowNum > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) maxConversationRowNum > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) moveConversationSourceWindows > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) moveConversationSourceWindows > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) moveConversationSourceWindows > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) narrowConversationExpiredCopies > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) narrowConversationExpiredCopies > PostgresEngine has a concrete installed descriptor [0.03ms]
+(pass) narrowConversationExpiredCopies > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) placeRelinkedFact > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) placeRelinkedFact > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) placeRelinkedFact > Rust explicitly classifies and dispatches a concrete store adapter [0.04ms]
+(pass) scanUnfencedFactRows > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) scanUnfencedFactRows > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) scanUnfencedFactRows > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) setFactSupersededBy > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) setFactSupersededBy > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) setFactSupersededBy > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) stampConversationSourceWindows > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) stampConversationSourceWindows > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) stampConversationSourceWindows > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) updateFenceFactCells > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) updateFenceFactCells > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) updateFenceFactCells > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) adoptFactIntoFence > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) adoptFactIntoFence > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) adoptFactIntoFence > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) clearFenceHoldRows > PGLiteEngine has a concrete installed descriptor [0.04ms]
+(pass) clearFenceHoldRows > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) clearFenceHoldRows > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) moveKeptFactRows > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) moveKeptFactRows > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) moveKeptFactRows > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) setRowTrustTier > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) setRowTrustTier > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) setRowTrustTier > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) replayPagePurges > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) replayPagePurges > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) replayPagePurges > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) restoreArchivedSource > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) restoreArchivedSource > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) restoreArchivedSource > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) writeReasonPurgeTombstones > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) writeReasonPurgeTombstones > PostgresEngine has a concrete installed descriptor [0.04ms]
+(pass) writeReasonPurgeTombstones > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) expireCapturedFacts > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) expireCapturedFacts > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) expireCapturedFacts > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) insertImpactLogRow > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) insertImpactLogRow > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) insertImpactLogRow > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) reattributeSessionFacts > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) reattributeSessionFacts > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) reattributeSessionFacts > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) rehomeEntityFacts > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) rehomeEntityFacts > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) rehomeEntityFacts > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) replaceOpCheckpointAtVersion > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) replaceOpCheckpointAtVersion > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) replaceOpCheckpointAtVersion > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) restoreOntologyFact > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) restoreOntologyFact > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) restoreOntologyFact > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) retireSessionTakes > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) retireSessionTakes > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) retireSessionTakes > Rust explicitly classifies and dispatches a concrete store adapter [0.03ms]
+(pass) deriveAccessReaders > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) deriveAccessReaders > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) deriveAccessReaders > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) rewriteTimelineRow > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) rewriteTimelineRow > PostgresEngine has a concrete installed descriptor
+(pass) rewriteTimelineRow > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+
+test/part7-facts-member-isolation.test.ts:
+(pass) clearConversationPageFacts emits its own statement; a no-op mutant is red here [0.27ms]
+(pass) deleteConversationOutcomeRows emits its own statement; a no-op mutant is red here [0.04ms]
+(pass) expireAndDetachFact emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) expireFactInPlace emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) expireFactsByIds emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) factsOrAliasesMayMatch emits its own statement; a no-op mutant is red here [0.03ms]
+52 |  * the Rust member checks inside its write: the configuration still records `expect`, embeddings are not turned off,
+53 |  * and the source keeps its incarnation. A direct caller without the CLI's outer checks then cannot stamp a stale model,
+54 |  * and a row the store refuses rolls back the rows before it.
+55 |  */
+56 | export async function installFactEmbeddings(exec: SqlExecutor, q: FactEmbeddingInstall): Promise<{ installed: number }> {
+57 |   return exec.transaction(async tx => {
+                   ^
+TypeError: exec.transaction is not a function. (In 'exec.transaction(async (tx) => {
+    const config = new Map((await tx.executeRaw(INSTALL_CONFIG_SQL)).map((row) => [row.key, row.value])), disabled = config.get("embedding_disabled");
+    if (q.model !== q.expect.model || Number(q.expect.dims.trim()) !== q.dims || config.get("embedding_model") !== q.expect.model || config.get("embedding_dimensions") !== q.expect.dims || disabled !== void 0 && disabled !== "false")
+      throw Error("Embedding model changed during fact backfill; rerun the scoped preview");
+    const [source] = await tx.executeRaw(INSTALL_SOURCE_SQL, [q.sourceId]);
+    if (!source || source.archived || source.incarnation !== q.incarnation)
+      throw Error("Source identity changed during fact backfill; rerun the scoped preview");
+    let installed = 0;
+    for (const row of q.rows) {
+      const rows = await tx.executeRaw(INSTALL_FACT_EMBEDDINGS_SQL[q.columnType], [q.sourceId, [...AUDIT_ROW_SOURCES], q.model, q.dims, row.id, row.version, row.embedding]);
+      installed += rows.length;
+    }
+    return { installed };
+  })', 'exec.transaction' is undefined)
+      at installFactEmbeddings (/code/garrytan/gbrain/src/core/facts/embedding-stale-members.ts:57:15)
+      at <anonymous> (/code/garrytan/gbrain/test/part7-facts-member-isolation.test.ts:48:11)
+(fail) installFactEmbeddings emits its own statement; a no-op mutant is red here [0.17ms]
+(pass) linkConversationFact emits its own statement; a no-op mutant is red here [0.04ms]
+(pass) lockPageById emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) maxConversationRowNum emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) moveConversationSourceWindows emits its own statement; a no-op mutant is red here [0.05ms]
+(pass) narrowConversationExpiredCopies emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) placeRelinkedFact emits its own statement; a no-op mutant is red here [0.06ms]
+(pass) scanUnfencedFactRows emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) setFactSupersededBy emits its own statement; a no-op mutant is red here [0.02ms]
+(pass) stampConversationSourceWindows emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) updateFenceFactCells emits its own statement; a no-op mutant is red here [0.09ms]
+(pass) adoptFactIntoFence emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) clearFenceHoldRows emits its own statement; a no-op mutant is red here [0.03ms]
+(pass) moveKeptFactRows emits its own statement; a no-op mutant is red here [0.04ms]
+(pass) setRowTrustTier emits its own statement; a no-op mutant is red here [0.04ms]
+(pass) independent no-op suite uses the pinned audit-source domain [0.04ms]
+
+test/part7-track2-write-classification.test.ts:
+(pass) all 33 converted members retain explicit read or fail-closed write classification [0.23ms]
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v349)...
+(pass) expireFactInPlace expires target and preserves control [102.55ms]
+(pass) expireAndDetachFact clears an existing row number and preserves control row [64.45ms]
+(pass) expireFactsByIds returns and expires only named active target [58.01ms]
+(pass) setFactSupersededBy links target to successor and leaves control [58.22ms]
+(pass) factsOrAliasesMayMatch recognizes an entity token but not unrelated token [52.35ms]
+(pass) scanUnfencedFactRows preserves null-first and non-ASCII fact rows [57.43ms]
+(pass) scanUnfencedFactRows reports accented SQL locale order separately from native UTF-8 byte order [51.06ms]
+(pass) lockPageById retains a real page and accepts a missing page no-op [75.82ms]
+(pass) maxConversationRowNum returns highest row among a page and ignores control page [56.30ms]
+(pass) maxConversationRowNum answers exactly null for an empty page (never 0) [52.51ms]
+(pass) stampConversationSourceWindows makes selected row clearable and leaves anchored control active [62.95ms]
+(pass) moveConversationSourceWindows moves key so old key clear expires target only [57.15ms]
+(pass) narrowConversationExpiredCopies makes distinct active and expired copies private and leaves control world [59.47ms]
+(pass) clearConversationPageFacts expires active extraction row but deletes audit row [58.46ms]
+(pass) deleteConversationOutcomeRows returns and removes only outcome row [60.16ms]
+(pass) updateFenceFactCells changes target cells and preserves control [60.24ms]
+(pass) adoptFactIntoFence gives unfenced target a fence coordinate only once [57.14ms]
+(pass) moveKeptFactRows moves claimed coordinate above page high-water mark [61.67ms]
+(pass) clearFenceHoldRows deletes a held generation seeded through its public writer [46.14ms]
+(pass) placeRelinkedFact links eligible row and rejects already linked control [53.84ms]
+(pass) linkConversationFact links exact extractor row and rejects wrong claim control [64.53ms]
+(pass) installFactEmbeddings installs a current batch token and stale census becomes zero [61.19ms]
+(pass) installFactEmbeddings refuses a stale configuration or source and installs a batch whole [66.39ms]
+(pass) setRowTrustTier lowers tier and records its owner decision [60.77ms]
+[pglite arm] test/engine-parity/part7-facts21.test.ts: 24 served, 0 typed refusals, 0 capability exclusions
+
+1 tests failed:
+(fail) installFactEmbeddings emits its own statement; a no-op mutant is red here [0.17ms]
+
+ 261 pass
+ 1 fail
+ 773 expect() calls
+Ran 262 tests across 13 files. [47.59s]

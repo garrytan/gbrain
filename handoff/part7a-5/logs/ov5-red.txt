@@ -1,0 +1,22 @@
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 31.12s
+     Running unittests src/lib.rs (/code/garrytan/gbrain/rust/target/debug/build/gbrain-store/a880745827e82754/out/gbrain_store-a880745827e82754)
+
+running 1 test
+test facts::contest_entity_scan_tests::lexical_contest_reads_only_the_entitys_facts_and_answers_as_the_source_filter ... FAILED
+
+failures:
+
+---- facts::contest_entity_scan_tests::lexical_contest_reads_only_the_entitys_facts_and_answers_as_the_source_filter stdout ----
+
+thread 'facts::contest_entity_scan_tests::lexical_contest_reads_only_the_entitys_facts_and_answers_as_the_source_filter' (227490) panicked at crates/gbrain-store/src/facts/contest_entity_scan_tests.rs:116:5:
+read 65 fact rows for an entity with 4
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    facts::contest_entity_scan_tests::lexical_contest_reads_only_the_entitys_facts_and_answers_as_the_source_filter
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1744 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

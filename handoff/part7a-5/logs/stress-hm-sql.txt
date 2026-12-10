@@ -1,0 +1,17 @@
+$ bun run scripts/stress/run.ts "test/held-move-plan-gst2497.test.ts" --iterations "10"
+test:stress: 1 file(s) × 10 iteration(s) at b97e56a114c3 on Bun 1.4.5
+  unit         test/held-move-plan-gst2497.test.ts
+  note: test/held-move-plan-gst2497.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too
+  setup 0.3s
+  ✓ test/held-move-plan-gst2497.test.ts iteration 1 (seed 808392) 3.1s, 1 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 2 (seed 808393) 3.2s, 1 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 3 (seed 808394) 3.1s, 1 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 4 (seed 808395) 3.0s, 1 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 5 (seed 808396) 3.1s, 1 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 6 (seed 808397) 3.0s, 1 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 7 (seed 808398) 3.1s, 1 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 8 (seed 808399) 3.0s, 1 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 9 (seed 808400) 3.0s, 1 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 10 (seed 808401) 3.0s, 1 executed
+
+test:stress: 1 passed, 0 failed, 0 not stressed (setup 0.3s, run 30.9s). Manifest: .context/test-stress/stress-manifest.json

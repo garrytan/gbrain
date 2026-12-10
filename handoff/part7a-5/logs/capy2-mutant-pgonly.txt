@@ -1,0 +1,58 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) expireFactInPlace expires target and preserves control [78.60ms]
+(pass) expireAndDetachFact clears an existing row number and preserves control row [31.50ms]
+(pass) expireFactsByIds returns and expires only named active target [26.41ms]
+(pass) setFactSupersededBy links target to successor and leaves control [29.98ms]
+(pass) factsOrAliasesMayMatch recognizes an entity token but not unrelated token [21.67ms]
+(pass) scanUnfencedFactRows preserves null-first and non-ASCII fact rows [29.19ms]
+(pass) scanUnfencedFactRows reports accented SQL locale order separately from native UTF-8 byte order [26.14ms]
+(pass) lockPageById retains a real page and accepts a missing page no-op [34.32ms]
+(pass) maxConversationRowNum returns highest row among a page and ignores control page [19.48ms]
+(pass) maxConversationRowNum answers exactly null for an empty page (never 0) [19.00ms]
+(pass) stampConversationSourceWindows makes selected row clearable and leaves anchored control active [26.95ms]
+(pass) moveConversationSourceWindows moves key so old key clear expires target only [27.73ms]
+(pass) narrowConversationExpiredCopies makes distinct active and expired copies private and leaves control world [26.87ms]
+(pass) clearConversationPageFacts expires active extraction row but deletes audit row [27.51ms]
+(pass) deleteConversationOutcomeRows returns and removes only outcome row [26.06ms]
+(pass) updateFenceFactCells changes target cells and preserves control [28.84ms]
+(pass) adoptFactIntoFence gives unfenced target a fence coordinate only once [23.32ms]
+(pass) moveKeptFactRows moves claimed coordinate above page high-water mark [25.26ms]
+(pass) clearFenceHoldRows deletes a held generation seeded through its public writer [20.43ms]
+(pass) placeRelinkedFact links eligible row and rejects already linked control [25.60ms]
+(pass) linkConversationFact links exact extractor row and rejects wrong claim control [33.29ms]
+(pass) installFactEmbeddings installs a current batch token and stale census becomes zero [34.79ms]
+(pass) installFactEmbeddings refuses a stale configuration or source and installs a batch whole [51.46ms]
+(pass) setRowTrustTier lowers tier and records its owner decision [34.69ms]
+[postgres arm] test/engine-parity/part7-facts21.test.ts: 24 served, 0 typed refusals, 0 capability exclusions
+
+test/engine-parity/part7-repair33-checkpoint.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version [58.74ms]
+[postgres arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+32 |   const result = await served(name, body);
+33 |   if (backend !== "postgres") reached.add(`${backend}:${name}`); // MUTANT
+34 |   return result;
+35 | }
+36 | 
+37 | afterAll(() => { for (const backend of selected()) expect(reached.has(`${backend}:replaceOpCheckpointAtVersion`), `${backend}:replaceOpCheckpointAtVersion not reached`).toBe(true); });
+                                                                                                                                                                              ^
+error: postgres:replaceOpCheckpointAtVersion not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/part7-repair33-checkpoint.test.ts:37:170)
+(fail) (unnamed) [0.29ms]
+
+1 tests failed:
+(fail) (unnamed) [0.29ms]
+
+ 25 pass
+ 1 fail
+ 123 expect() calls
+Ran 26 tests across 2 files. [11.66s]

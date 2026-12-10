@@ -1,0 +1,11 @@
+Diff in /code/garrytan/gbrain/rust/crates/gbrain-store/src/facts/contest_entity_scan_tests.rs:2:
+ //! with its embedding, and answers exactly as the whole-source filter it replaced.
+ 
+ use super::contest::LexicalContestQuery;
+-use super::{FACT_ROWS_READ, InsertFactsArgs, source_rows};
+-use serde_json::{Value, json};
++use super::{source_rows, InsertFactsArgs, FACT_ROWS_READ};
++use serde_json::{json, Value};
+ 
+ const OTHER_ROWS: usize = 60;
+ 

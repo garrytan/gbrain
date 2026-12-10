@@ -1,0 +1,39 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-adapter-identity.test.ts:
+(pass) the generated adapter digests > list every adapter file on disk, with the SHA-256 of its exact bytes, and nothing else [8.59ms]
+(pass) the generated adapter digests > the committed file is exactly what the generator writes (run bun scripts/build-adapter-digests.ts if not) [2.43ms]
+(pass) the generated adapter digests > the chunk-input, store-error and member capability mappings are part of the adapter [0.18ms]
+(pass) the generated adapter digests > store.ts (the follower and reconcile calls into the addon) is part of the adapter [0.14ms]
+(pass) the generated adapter digests > a file name with a quote or a backslash still renders a table that loads [0.91ms]
+(pass) the generated adapter digests > a store-members file missing from the digest list changes the adapter digest [0.37ms]
+(pass) the computed adapter version > one changed byte in an adapter file gives a new version and opens a new epoch [1.74ms]
+(pass) the computed adapter version > a changed rule tag, with the same adapter source, gives a new version and opens a new epoch [1.43ms]
+(pass) the computed adapter version > the version does not depend on the order the sources are listed in [0.10ms]
+(pass) the computed adapter version > this build computes its version from the generated file digests and the rule tags [2.18ms]
+run-time adapter hash: 182 files in 2.0 ms
+(pass) the run-time hash of a source checkout > equals the generated table on the same tree, and is what this process uses [2.21ms]
+(pass) the run-time hash of a source checkout > a source checkout hashes its files at run time, so an edit with a stale table still moves the version [46.20ms]
+(pass) a shadow from the last hand-numbered build > the real adapter 54 build (store.ts included) still maps to 54, so this change opens no new evidence epoch [0.44ms]
+(pass) a shadow from the last hand-numbered build > keeps its epoch while the adapter source and rule tags are that build's, and re-epochs on the first change [1.57ms]
+(pass) a shadow from the last hand-numbered build > a removed or renamed rule area is a change, not a kept epoch [0.16ms]
+(pass) a shadow from the last hand-numbered build > the committed rule tags are still the tags the legacy build had [0.04ms]
+(pass) a shadow from the last hand-numbered build > the legacy pin is a full SHA-256 and a whole number [0.14ms]
+(pass) an epoch file written by an older build > with a hand-numbered adapter (adapter47...) loads without error and opens a new epoch through the normal path [1.57ms]
+(pass) an epoch file written by an older build > with a bare number loads without error and opens a new epoch through the normal path [1.15ms]
+(pass) an epoch file written by an older build > with null loads without error and opens a new epoch through the normal path [1.13ms]
+(pass) an epoch file written by an older build > with an object loads without error and opens a new epoch through the normal path [1.16ms]
+(pass) an epoch file written by an older build > with an empty string loads without error and opens a new epoch through the normal path [1.22ms]
+(pass) an epoch file written by an older build > with a missing field loads without error and opens a new epoch through the normal path [1.16ms]
+(pass) an epoch file written by an older build > with an unreadable manifest opens a new epoch without throwing [1.20ms]
+(pass) parallel branches > two branches that edit different adapter files merge with no conflict, and the merge gets its own version [220.08ms]
+(pass) parallel branches > a CRLF checkout of the adapter files gets the same digests, and the generated file still checks clean [59.67ms]
+(pass) parallel branches > an edit to chunk-input.ts, store-errors.ts or members/access.ts is caught as stale, like any other adapter file [195.71ms]
+(pass) parallel branches > an adapter edit committed without regenerating the digests is caught [65.07ms]
+(pass) parallel branches > two branches that change different rule areas merge with no conflict, for every pair of areas [581.09ms]
+(pass) relationship refresh alone rotates adapter identity without changing comparator rules [4.08ms]
+
+ 30 pass
+ 0 fail
+ 343 expect() calls
+Ran 30 tests across 1 file. [1455.00ms]

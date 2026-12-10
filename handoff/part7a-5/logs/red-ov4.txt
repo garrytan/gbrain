@@ -1,0 +1,125 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-facts-rust-adapter.test.ts:
+(pass) clearConversationPageFacts pre-abort dispatches no native store call [0.77ms]
+(pass) deleteConversationOutcomeRows pre-abort dispatches no native store call [0.13ms]
+(pass) expireAndDetachFact pre-abort dispatches no native store call [0.11ms]
+(pass) expireFactInPlace pre-abort dispatches no native store call [0.06ms]
+(pass) expireFactsByIds pre-abort dispatches no native store call [0.06ms]
+(pass) factsOrAliasesMayMatch pre-abort dispatches no native store call [0.03ms]
+(pass) readStaleFactEmbeddingCensus pre-abort dispatches no native store call [0.03ms]
+(pass) listStaleFactEmbeddingBatch pre-abort dispatches no native store call [0.03ms]
+(pass) installFactEmbeddings pre-abort dispatches no native store call [0.04ms]
+(pass) linkConversationFact pre-abort dispatches no native store call [0.05ms]
+(pass) lockPageById pre-abort dispatches no native store call [0.04ms]
+(pass) maxConversationRowNum pre-abort dispatches no native store call [0.04ms]
+(pass) moveConversationSourceWindows pre-abort dispatches no native store call [0.06ms]
+(pass) narrowConversationExpiredCopies pre-abort dispatches no native store call [0.04ms]
+(pass) placeRelinkedFact pre-abort dispatches no native store call [0.03ms]
+(pass) scanUnfencedFactRows pre-abort dispatches no native store call [0.05ms]
+(pass) setFactSupersededBy pre-abort dispatches no native store call [0.06ms]
+(pass) stampConversationSourceWindows pre-abort dispatches no native store call [0.06ms]
+(pass) updateFenceFactCells pre-abort dispatches no native store call [0.03ms]
+(pass) adoptFactIntoFence pre-abort dispatches no native store call [0.03ms]
+(pass) clearFenceHoldRows pre-abort dispatches no native store call [0.02ms]
+(pass) moveKeptFactRows pre-abort dispatches no native store call [0.04ms]
+(pass) setRowTrustTier pre-abort dispatches no native store call [0.03ms]
+(pass) settleFactsReconcile pre-abort dispatches no native store call [0.02ms]
+(pass) lockReconcileRevision pre-abort dispatches no native store call [0.02ms]
+(pass) selectFactsReconcileDrain pre-abort dispatches no native store call [0.03ms]
+(pass) expireFactsOfGonePages pre-abort dispatches no native store call [0.03ms]
+(pass) heldEntityPageDeleted pre-abort dispatches no native store call [0.02ms]
+(pass) heldTargetPageLive pre-abort dispatches no native store call [0.03ms]
+(pass) heldMoveDue pre-abort dispatches no native store call [0.02ms]
+(pass) lockAgentWritebackSetting pre-abort dispatches no native store call [0.02ms]
+(pass) linkSupersededFact pre-abort dispatches no native store call [0.03ms]
+(pass) expireFactsByWithdrawal pre-abort dispatches no native store call [0.02ms]
+(pass) setPurgeEffectData pre-abort dispatches no native store call [0.09ms]
+(pass) lockApprovedFacts pre-abort dispatches no native store call [0.09ms]
+(pass) expireApprovedFacts pre-abort dispatches no native store call [0.06ms]
+(pass) replaceVersionChangeReasons pre-abort dispatches no native store call [0.03ms]
+(pass) facts adapters preserve object and positional N-API payload shapes [0.35ms]
+(pass) fact id members refuse a string id that is not plain decimal digits, before any native call [0.59ms]
+(pass) updateFenceFactCells sends only the permitted cells; extra properties cannot redirect the explicit fact or source [0.13ms]
+144 |     const brain = new Proxy({}, { get: (_target, member) => (...nativeArgs: unknown[]) => {
+145 |       calls.push([member, nativeArgs]);
+146 |       return Promise.resolve([]);
+147 |     } }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+148 |     const result = await withRequestSignal(aborted(), async () => (repairAdapters[name] as Adapter)(brain, ...args)).then(() => null, error => error);
+149 |     expect((result as Error | null)?.name).toBe('AbortError');
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "AbortError"
+Received: undefined
+
+      at <anonymous> (/code/garrytan/gbrain/test/part7-facts-rust-adapter.test.ts:149:44)
+(fail) supersedeDuplicateFacts pre-abort dispatches no native store call [1.31ms]
+144 |     const brain = new Proxy({}, { get: (_target, member) => (...nativeArgs: unknown[]) => {
+145 |       calls.push([member, nativeArgs]);
+146 |       return Promise.resolve([]);
+147 |     } }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+148 |     const result = await withRequestSignal(aborted(), async () => (repairAdapters[name] as Adapter)(brain, ...args)).then(() => null, error => error);
+149 |     expect((result as Error | null)?.name).toBe('AbortError');
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "AbortError"
+Received: undefined
+
+      at <anonymous> (/code/garrytan/gbrain/test/part7-facts-rust-adapter.test.ts:149:44)
+(fail) linkStruckDuplicateFacts pre-abort dispatches no native store call [0.14ms]
+144 |     const brain = new Proxy({}, { get: (_target, member) => (...nativeArgs: unknown[]) => {
+145 |       calls.push([member, nativeArgs]);
+146 |       return Promise.resolve([]);
+147 |     } }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+148 |     const result = await withRequestSignal(aborted(), async () => (repairAdapters[name] as Adapter)(brain, ...args)).then(() => null, error => error);
+149 |     expect((result as Error | null)?.name).toBe('AbortError');
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "AbortError"
+Received: undefined
+
+      at <anonymous> (/code/garrytan/gbrain/test/part7-facts-rust-adapter.test.ts:149:44)
+(fail) restoreExtractorFact pre-abort dispatches no native store call [0.09ms]
+144 |     const brain = new Proxy({}, { get: (_target, member) => (...nativeArgs: unknown[]) => {
+145 |       calls.push([member, nativeArgs]);
+146 |       return Promise.resolve([]);
+147 |     } }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+148 |     const result = await withRequestSignal(aborted(), async () => (repairAdapters[name] as Adapter)(brain, ...args)).then(() => null, error => error);
+149 |     expect((result as Error | null)?.name).toBe('AbortError');
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "AbortError"
+Received: undefined
+
+      at <anonymous> (/code/garrytan/gbrain/test/part7-facts-rust-adapter.test.ts:149:44)
+(fail) moveFactClaimDates pre-abort dispatches no native store call [0.13ms]
+144 |     const brain = new Proxy({}, { get: (_target, member) => (...nativeArgs: unknown[]) => {
+145 |       calls.push([member, nativeArgs]);
+146 |       return Promise.resolve([]);
+147 |     } }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+148 |     const result = await withRequestSignal(aborted(), async () => (repairAdapters[name] as Adapter)(brain, ...args)).then(() => null, error => error);
+149 |     expect((result as Error | null)?.name).toBe('AbortError');
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "AbortError"
+Received: undefined
+
+      at <anonymous> (/code/garrytan/gbrain/test/part7-facts-rust-adapter.test.ts:149:44)
+(fail) detachFenceRowFacts pre-abort dispatches no native store call [0.07ms]
+
+5 tests failed:
+(fail) supersedeDuplicateFacts pre-abort dispatches no native store call [1.31ms]
+(fail) linkStruckDuplicateFacts pre-abort dispatches no native store call [0.14ms]
+(fail) restoreExtractorFact pre-abort dispatches no native store call [0.09ms]
+(fail) moveFactClaimDates pre-abort dispatches no native store call [0.13ms]
+(fail) detachFenceRowFacts pre-abort dispatches no native store call [0.07ms]
+
+ 40 pass
+ 5 fail
+ 111 expect() calls
+Ran 45 tests across 1 file. [178.00ms]

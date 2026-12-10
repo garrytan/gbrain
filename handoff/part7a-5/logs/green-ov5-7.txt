@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-confirming-reads.test.ts:
+(pass) the confirming read for each forwarded write > every forwarded write has an entry, and no read or unknown member has one [0.90ms]
+(pass) the confirming read for each forwarded write > each member an entry names exists and only reads [0.43ms]
+(pass) the confirming read for each forwarded write > C1a reads are read-only routes and retrieval accounting remains a write [0.08ms]
+(pass) the confirming read for each forwarded write > transaction-opening reads use the writer gate [0.04ms]
+(pass) the confirming read for each forwarded write > Part 6 has 32 reads and 16 writes with the intended remote boundary [0.10ms]
+(pass) the confirming read for each forwarded write > insertFact names the facts read for that entity; a read says a rerun is safe [0.08ms]
+(pass) the confirming read for each forwarded write > Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry [0.31ms]
+(pass) the confirming read for each forwarded write > a purge replay and a Chronicle judge reservation require operator inspection [0.04ms]
+(pass) the confirming read for each forwarded write > every advice row is either operator inspection, a safe rerun, or names real read members [2.16ms]
+(pass) the confirming read for each forwarded write > the holding-page prune advice states the per-call cap instead of promising a rerun deletes nothing more [0.18ms]
+(pass) the confirming read for each forwarded write > Own-33 idempotent and served-read advice names only recoverable output limits [0.06ms]
+(pass) a sent call whose answer never came back > cancel, deadline and owner exit after the send: unknown, retryable only for a read, with the confirming read [2.11ms]
+(pass) a sent call whose answer never came back > before the send nothing ran, so the answers stay as they were [0.09ms]
+(pass) the decide queue writes, whose confirming reads list only due rows > applyDecideReviewQueue and applyDecideSweepDeferred name the due-only rule [0.05ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > each error renders gbrain doctor --json as its fix, appended to the suggestion [1.16ms]
+(pass) the owner errors render a read-only fix and redact host details over HTTP > over HTTP the socket path and the owner pid are redacted [0.51ms]
+
+ 16 pass
+ 0 fail
+ 1173 expect() calls
+Ran 16 tests across 1 file. [149.00ms]

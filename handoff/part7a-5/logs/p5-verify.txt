@@ -1,0 +1,10 @@
+BRIEF adversarial-native NOT_SENT rendered=f3fd63a662f7 sent=-
+BRIEF outside-voice NOT_SENT rendered=015cdc8b119a sent=-
+BRIEF targeted MATCH rendered=5c851c5c4d0c sent=5c851c5c4d0c
+OUTPUT targeted MATCH sha=604cfdf7b0d4 findings=0
+JUDGE - MISSING outputs were collected but no judged set was checked
+VERDICT targeted AGREES declared=0 parsed=0
+TARGETED_RECORD: classes=money,gate,auth status=done findings=0 brief=11e787e14e2e rules=28a7f7bb37a3f1bd read=f2e50a6fd9d0
+REVIEW_EXCLUDE_RECORD: digest=df6e93e58d4c219a1234415d193cdf264eab2238c67f1f55d94957323ccbb5a0 (gstack-ship-receipt write --review-exclude df6e93e58d4c219a1234415d193cdf264eab2238c67f1f55d94957323ccbb5a0)
+VERIFY_VERDICT: agree=1 asked=1 (informational: a disagreeing count already counts its blockers; docs/review-policy.md#verdict-line)
+VERIFY: dirty briefs=3 outputs=1 voided=0

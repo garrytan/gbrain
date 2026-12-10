@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-seeded-embedding-withdrawal.test.ts:
+  Setting up brain schema (v349)...
+(pass) a withdrawal recorded after the fact keeps it out of the stale-embedding census and flags it in the batch beside an eligible control [111.38ms]
+(pass) a seeded en_US withdrawal keeps an already-active fact out of the stale-embedding census and flags it in the batch beside an eligible control [62.42ms]
+(pass) embedStaleFacts embeds the eligible stale facts in one install call and skips a withdrawn one [189.59ms]
+[pglite arm] test/engine-parity/part7-seeded-embedding-withdrawal.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+
+ 3 pass
+ 0 fail
+ 18 expect() calls
+Ran 3 tests across 1 file. [2.75s]

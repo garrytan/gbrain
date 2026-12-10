@@ -1,0 +1,6 @@
+codex: codex-cli 0.175.0
+key: using OPENAI_API_KEY__OPEN_AI_KEY
+CODEX_LOGIN: ok (api-key)
+READY codex-cli access=read-only label="repository review"
+UNAVAILABLE api access=none label="supplied-input review" (--model <id> is required for the api runner)
+VORFLUX_GPT_REVIEW: ok (codex-cli runner ready; prepend $HOME/.npm-global/bin to PATH for gstack)

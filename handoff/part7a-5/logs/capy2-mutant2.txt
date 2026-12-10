@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-facts21.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+17 |   catch (error) {
+       ^
+error: Unexpected catch
+    at /code/garrytan/gbrain/test/engine-parity/part7-facts21.test.ts:17:3
+-------------------------------
+
+
+ 0 pass
+ 1 fail
+ 1 error
+Ran 1 test across 1 file. [129.00ms]

@@ -1,0 +1,11 @@
+test/engine-parity/coverage.ts
+test/engine-parity/part7-facts21.test.ts
+test/engine-surface-coverage.test.ts
+test/helpers/postgres-engine-sql-cases.ts
+test/part7-embedding-worker.ts
+test/part7-facts-caller-output-capture.test.ts
+test/part7-facts-master-sql-pin.test.ts
+test/part7-facts-member-isolation.test.ts
+test/part7-facts-rust-adapter.test.ts
+test/part7-track2-member-registration.test.ts
+test/part7-track2-write-classification.test.ts

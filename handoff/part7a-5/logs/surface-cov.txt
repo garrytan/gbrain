@@ -1,0 +1,44 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [1.23ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.57ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.95ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [1259.14ms]
+  Setting up brain schema (v349)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.05ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.15ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: upsertChronicleRow [3.69ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [4.24ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.76ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [1.08ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [2.24ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.78ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [1.26ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.87ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [1.13ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [6.65ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [8.02ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [6.62ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [1.21ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [8.35ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [2.01ms]
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [616.54ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [430.48ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [32.35ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [36.06ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [32.02ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [27.58ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [31.90ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [278.19ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [4.00ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.26ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.26ms]
+
+ 33 pass
+ 0 fail
+ 2662 expect() calls
+Ran 33 tests across 2 files. [7.01s]

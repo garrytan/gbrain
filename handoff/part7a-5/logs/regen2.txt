@@ -1,0 +1,8 @@
+$ bun scripts/regen-all.ts --check
+STALE shadow adapter digests (check: bun scripts/build-adapter-digests.ts --check)
+  | src/shadow/adapter-digests.generated.ts is stale (an adapter file changed). Run: bun scripts/build-adapter-digests.ts
+regen:all --check: 1 generated artifact(s) stale: shadow adapter digests
+Why: a committed artifact no longer matches its generator, so CI fails the freshness gate.
+Fix: bun run regen:all   (then commit the changed files it lists)
+Docs: docs/RELEASING.md#generated-artifacts
+error: script "check:regen-all" exited with code 1

@@ -1,0 +1,16 @@
+Parity tests: completion checks expect exactly the arms the file registered
+
+The part 7 parity files' completion checks hard-coded the PGLite arm, so
+a Postgres-only selection (GBRAIN_TEST_BACKEND=postgres) failed with
+'pglite:... not reached' although PGLite was never selected. The harness
+now reports the backends a file registered (selected()), and the checks
+in part7-repair33-checkpoint, part7-repair33-replay, part7-facts21 and
+part7-exact21 expect every one of them to reach every named member.
+
+Red: Postgres-only selection, 4 afterAll failures. Green: the census
+lane (no DATABASE_URL), the Postgres-only selection and all three arms
+pass 47/47. A mutant that drops the Postgres arm's reach record still
+fails on the Postgres-only and full selections.
+
+Capy-Finding: "Parity completion checks require backends that were not selected" (Medium)
+

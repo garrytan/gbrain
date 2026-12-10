@@ -1,0 +1,27 @@
+$ bun run scripts/stress/run.ts "test/part7-repair33-request-abort.test.ts" test/engine-surface-coverage.test.ts --iterations "10"
+test:stress: 2 file(s) × 10 iteration(s) at 0b135c51d6ab on Bun 1.4.5
+  unit         test/part7-repair33-request-abort.test.ts
+  unit         test/engine-surface-coverage.test.ts
+  setup 4.0s
+  ✓ test/part7-repair33-request-abort.test.ts iteration 1 (seed 590755) 0.4s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 2 (seed 590756) 0.4s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 3 (seed 590757) 0.4s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 4 (seed 590758) 0.4s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 5 (seed 590759) 0.4s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 6 (seed 590760) 0.4s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 7 (seed 590761) 0.4s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 8 (seed 590762) 0.4s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 9 (seed 590763) 0.4s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 10 (seed 590764) 0.4s, 26 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 1 (seed 734275) 2.9s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 2 (seed 734276) 2.7s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 3 (seed 734277) 2.1s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 4 (seed 734278) 1.9s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 5 (seed 734279) 1.9s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 6 (seed 734280) 1.9s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 7 (seed 734281) 1.9s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 8 (seed 734282) 1.9s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 9 (seed 734283) 1.9s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 10 (seed 734284) 1.9s, 22 executed
+
+test:stress: 2 passed, 0 failed, 0 not stressed (setup 4.0s, run 29.1s). Manifest: .context/test-stress/stress-manifest.json

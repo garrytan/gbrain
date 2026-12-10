@@ -1,0 +1,12 @@
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 29.13s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a880745827e82754/out/gbrain_store-a880745827e82754)
+
+running 4 tests
+test facts::part7_repair33::tests::deleting_a_job_sets_null_on_its_durable_impact_rows_only ... ok
+test jobs::subagent::tests::deleting_a_job_leaves_no_record_or_index_key_behind ... ok
+test facts::embed_backfill::tests::a_full_batch_reads_no_fact_past_its_last_row ... ok
+test facts::part7_repair33::tests::deleting_a_job_reads_only_its_own_impact_rows ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1737 filtered out; finished in 0.05s
+

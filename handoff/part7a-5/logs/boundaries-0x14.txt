@@ -1,0 +1,1 @@
+ok: 546 files, 8755 cross-domain imports, all on the allowlist

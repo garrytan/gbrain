@@ -1,0 +1,35 @@
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 28.95s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a880745827e82754/out/gbrain_store-a880745827e82754)
+
+running 27 tests
+test jobs::access_tokens::tests::digests_equal_matches_only_the_same_digest ... ok
+test facts::part7_repair33::tests::impact_append_survives_reopen_and_a_rejected_write_leaves_no_partial_row ... ok
+test jobs::checks::tests::a_failed_job_with_no_finish_time_is_counted_but_never_after_a_cut ... ok
+test jobs::access_tokens::tests::a_touch_that_writes_nothing_opens_no_write_transaction ... ok
+test jobs::checks::tests::chunk_suffix_and_filename_follow_the_patterns ... ok
+test jobs::checks::tests::jsonb_has_matches_object_keys_array_strings_and_string_scalars ... ok
+test jobs::checks::tests::timeout_verdict_follows_bool_and ... ok
+test jobs::oauth_clients::tests::a_jsonb_time_has_the_offset_and_no_trailing_zeros ... ok
+test jobs::oauth_clients::tests::budget_rounds_half_away_from_zero_to_cents ... ok
+test jobs::oauth_clients::tests::a_scope_split_by_a_pglite_space_holds_the_agent_word ... ok
+test jobs::oauth_clients::tests::budget_text_prints_two_decimals_with_the_sign ... ok
+test jobs::access_tokens::tests::an_unreadable_record_fails_the_sign_in_only_when_it_is_the_target ... ok
+test facts::part7_repair33::tests::deleting_a_job_sets_null_on_its_durable_impact_rows_only ... ok
+test jobs::spend::tests::numeric_rounds_half_away_from_zero_to_four_decimals ... ok
+test jobs::spend::tests::uuids_take_both_spellings ... ok
+test jobs::status::tests::like_follows_postgres ... ok
+test jobs::status::tests::whole_seconds_round_half_away_from_zero ... ok
+test jobs::subagent::tests::a_slug_comes_from_the_input_object_or_its_double_encoded_text ... ok
+test jobs::subagent::tests::a_uuid_is_stored_lowercase_and_hyphenated ... ok
+test jobs::subagent::tests::like_follows_the_default_escape ... ok
+test facts::part7_repair33::tests::deleting_a_job_clears_impact_rows_that_have_no_job_index_entry ... ok
+test jobs::row_walk_tests::a_status_walk_reads_the_index_a_page_at_a_time_and_loads_rows_outside_the_scan ... ok
+test jobs::checks::tests::a_dead_child_with_no_error_text_does_not_veto_the_phase ... ok
+test jobs::subagent::tests::deleting_a_job_leaves_no_record_or_index_key_behind ... ok
+test jobs::checks::tests::a_row_with_no_authority_is_live_unreviewed_and_a_finished_keyed_one_is_counted ... ok
+test facts::part7_repair33::tests::deleting_a_job_reads_each_impact_row_once ... ok
+test jobs::oauth_clients::tests::the_agent_word_split_uses_pglite_space_class ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 1715 filtered out; finished in 0.13s
+

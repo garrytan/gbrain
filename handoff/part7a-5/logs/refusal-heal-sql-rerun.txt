@@ -1,0 +1,45 @@
+bun test v1.4.5 (a7733435c)
+
+test/facts-embedding-refusal-heal-8526.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=77dcc22d-5bde-8b3b-a844-3e7efb3effda operation=extract_facts source=default slug=companies/acme-example principal=local_cli elapsed_ms=54; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #8526 [pglite]: a refused batch spends nothing while the refusing owner runs, then publishes once the owner restarts repaired [2915.40ms]
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=316a8072-d4a7-8638-a494-3e5e0355367c operation=extract_facts source=default slug=companies/acme-example principal=local_cli elapsed_ms=50; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #8526 [pglite]: after a real model change the retry keeps the refusal and admits nothing [2164.51ms]
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=76d98216-f4cb-88a2-a0e3-5cc77ce80239 operation=extract_facts source=default slug=companies/acme-example principal=local_cli elapsed_ms=44; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #8526 [pglite]: a database-only batch (no worktree) waits on every live consumer of the brain [2243.20ms]
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=5ca3f6c5-b537-8e51-a701-85ef10445f29 operation=extract_facts source=default slug=companies/acme-example principal=local_cli elapsed_ms=49; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=287d3ec1-12de-85e4-a8f6-80e8eda67c22 operation=extract_facts source=default slug=memory/unattributed principal=local_cli elapsed_ms=64; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #8526 [pglite]: a batch with an unattributed fact recovers too [2340.76ms]
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=293f8897-e5c4-8100-a881-46d3c34cae09 operation=extract_facts source=default slug=companies/acme-example principal=local_cli elapsed_ms=49; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #8526 [pglite]: a claim forgotten while the batch waited is not saved again [2435.28ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=15c168e7-26b9-8fd6-a937-e11d3b27fe3f operation=extract_facts source=default slug=companies/acme-example principal=local_cli elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #8526 [postgres]: a refused batch spends nothing while the refusing owner runs, then publishes once the owner restarts repaired [5708.78ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=d30bac8e-2ce0-8baf-acf6-2485fe8d15ed operation=extract_facts source=default slug=companies/acme-example principal=local_cli elapsed_ms=28; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #8526 [postgres]: after a real model change the retry keeps the refusal and admits nothing [5465.45ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=84586445-7142-8d31-a07e-925cc61ebdcd operation=extract_facts source=default slug=companies/acme-example principal=local_cli elapsed_ms=27; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #8526 [postgres]: a database-only batch (no worktree) waits on every live consumer of the brain [5336.50ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=00c9da56-f200-8d42-a6dc-04fe54d0f19b operation=extract_facts source=default slug=companies/acme-example principal=local_cli elapsed_ms=34; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=e4ecb85c-6d3d-84e6-abc9-8e77eb73884f operation=extract_facts source=default slug=memory/unattributed principal=local_cli elapsed_ms=50; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #8526 [postgres]: a batch with an unattributed fact recovers too [5636.20ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=embedding_configuration message="The selected brain facts embedding policy or model changed; retained vectors cannot be installed." request_id=14b7eeea-9674-8d29-a1f5-db2a16a435ed operation=extract_facts source=default slug=companies/acme-example principal=local_cli elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #8526 [postgres]: a claim forgotten while the batch waited is not saved again [5505.65ms]
+
+ 10 pass
+ 0 fail
+ 68 expect() calls
+Ran 10 tests across 1 file. [40.16s]

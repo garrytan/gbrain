@@ -1,0 +1,64 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) expireFactInPlace expires target and preserves control [240.67ms]
+(pass) expireAndDetachFact clears an existing row number and preserves control row [134.57ms]
+(pass) expireFactsByIds returns and expires only named active target [122.00ms]
+(pass) setFactSupersededBy links target to successor and leaves control [133.81ms]
+(pass) factsOrAliasesMayMatch recognizes an entity token but not unrelated token [113.15ms]
+(pass) scanUnfencedFactRows preserves null-first and non-ASCII fact rows [139.73ms]
+(pass) scanUnfencedFactRows reports accented SQL locale order separately from native UTF-8 byte order [141.54ms]
+(pass) lockPageById retains a real page and accepts a missing page no-op [141.69ms]
+(pass) maxConversationRowNum returns highest row among a page and ignores control page [103.88ms]
+(pass) maxConversationRowNum answers exactly null for an empty page (never 0) [106.62ms]
+(pass) stampConversationSourceWindows makes selected row clearable and leaves anchored control active [139.15ms]
+(pass) moveConversationSourceWindows moves key so old key clear expires target only [140.93ms]
+(pass) narrowConversationExpiredCopies makes distinct active and expired copies private and leaves control world [135.82ms]
+(pass) clearConversationPageFacts expires active extraction row but deletes audit row [115.75ms]
+(pass) deleteConversationOutcomeRows returns and removes only outcome row [122.62ms]
+(pass) updateFenceFactCells changes target cells and preserves control [130.86ms]
+(pass) adoptFactIntoFence gives unfenced target a fence coordinate only once [128.94ms]
+(pass) moveKeptFactRows moves claimed coordinate above page high-water mark [129.64ms]
+(pass) clearFenceHoldRows deletes a held generation seeded through its public writer [119.20ms]
+(pass) placeRelinkedFact links eligible row and rejects already linked control [134.29ms]
+(pass) linkConversationFact links exact extractor row and rejects wrong claim control [151.22ms]
+(pass) installFactEmbeddings installs a current batch token and stale census becomes zero [153.96ms]
+(pass) installFactEmbeddings refuses a stale configuration or source and installs a batch whole [191.81ms]
+(pass) setRowTrustTier lowers tier and records its owner decision [131.84ms]
+[pglite arm] test/engine-parity/part7-facts21.test.ts: 24 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-facts21.test.ts: 24 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-facts21.test.ts: 24 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7-repair33-checkpoint.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version [190.80ms]
+[pglite arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+32 |   const result = await served(name, body);
+33 |   if (backend !== "postgres") reached.add(`${backend}:${name}`); // MUTANT
+34 |   return result;
+35 | }
+36 | 
+37 | afterAll(() => { for (const backend of selected()) expect(reached.has(`${backend}:replaceOpCheckpointAtVersion`), `${backend}:replaceOpCheckpointAtVersion not reached`).toBe(true); });
+                                                                                                                                                                              ^
+error: postgres:replaceOpCheckpointAtVersion not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/part7-repair33-checkpoint.test.ts:37:170)
+(fail) (unnamed) [0.27ms]
+
+1 tests failed:
+(fail) (unnamed) [0.27ms]
+
+ 25 pass
+ 1 fail
+ 392 expect() calls
+Ran 26 tests across 2 files. [17.89s]

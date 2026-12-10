@@ -1,0 +1,65 @@
+ Downloading crates ...
+  Downloaded rand v0.10.4
+  Downloaded cpufeatures v0.3.1
+  Downloaded unarray v0.1.4
+  Downloaded autocfg v1.5.1
+  Downloaded rand_core v0.10.1
+  Downloaded rand_xorshift v0.5.0
+  Downloaded core_detect v1.0.0
+  Downloaded chacha20 v0.10.2
+  Downloaded getrandom v0.4.3
+  Downloaded num-traits v0.2.19
+  Downloaded proptest v1.12.0
+  Downloaded regex-syntax v0.8.12
+   Compiling libc v0.2.191
+   Compiling version_check v0.9.5
+   Compiling cfg-if v1.0.5
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling typenum v1.20.1
+   Compiling rand_core v0.10.1
+   Compiling serde_core v1.0.230
+   Compiling getrandom v0.4.3
+   Compiling zmij v1.0.23
+   Compiling autocfg v1.5.1
+   Compiling hashbrown v0.17.1
+   Compiling generic-array v0.14.7
+   Compiling getrandom v0.3.4
+   Compiling redb v4.6.0
+   Compiling serde v1.0.230
+   Compiling equivalent v1.0.3
+   Compiling serde_json v1.0.157
+   Compiling num-traits v0.2.19
+   Compiling tinyvec v1.13.3
+   Compiling syn v3.0.10
+   Compiling memchr v2.8.3
+   Compiling cpufeatures v0.3.1
+   Compiling indexmap v2.14.2
+   Compiling itoa v1.0.19
+   Compiling foldhash v0.2.0
+   Compiling cpufeatures v0.2.17
+   Compiling unicode-normalization v0.1.26
+   Compiling chacha20 v0.10.2
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling rand_xorshift v0.5.0
+   Compiling sha2 v0.10.9
+   Compiling regex-syntax v0.8.12
+   Compiling rand v0.10.4
+   Compiling bitflags v2.13.2
+   Compiling unarray v0.1.4
+   Compiling core_detect v1.0.0
+   Compiling gbrain-sim v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-sim)
+   Compiling serde_derive v1.0.230
+   Compiling proptest v1.12.0
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 21s
+     Running tests/chronicle_reads.rs (target/debug/build/gbrain-store/e3893542968b4c0a/out/chronicle_reads-e3893542968b4c0a)
+
+running 1 test
+test the_batch_skips_quarantined_rederive_and_archived_pages ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+

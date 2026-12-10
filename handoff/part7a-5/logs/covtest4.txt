@@ -1,0 +1,52 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-adapter-identity.test.ts:
+(pass) the generated adapter digests > list every adapter file on disk, with the SHA-256 of its exact bytes, and nothing else [9.70ms]
+(pass) the generated adapter digests > the committed file is exactly what the generator writes (run bun scripts/build-adapter-digests.ts if not) [2.58ms]
+(pass) the generated adapter digests > the chunk-input, store-error and member capability mappings are part of the adapter [0.12ms]
+(pass) the generated adapter digests > store.ts (the follower and reconcile calls into the addon) is part of the adapter [0.09ms]
+(pass) the generated adapter digests > a file name with a quote or a backslash still renders a table that loads [1.26ms]
+(pass) the generated adapter digests > a store-members file missing from the digest list changes the adapter digest [0.41ms]
+(pass) the computed adapter version > one changed byte in an adapter file gives a new version and opens a new epoch [2.20ms]
+(pass) the computed adapter version > a changed rule tag, with the same adapter source, gives a new version and opens a new epoch [1.46ms]
+(pass) the computed adapter version > the version does not depend on the order the sources are listed in [0.10ms]
+(pass) the computed adapter version > this build computes its version from the generated file digests and the rule tags [2.29ms]
+run-time adapter hash: 182 files in 2.0 ms
+(pass) the run-time hash of a source checkout > equals the generated table on the same tree, and is what this process uses [2.24ms]
+(pass) the run-time hash of a source checkout > a source checkout hashes its files at run time, so an edit with a stale table still moves the version [46.18ms]
+(pass) a shadow from the last hand-numbered build > the real adapter 54 build (store.ts included) still maps to 54, so this change opens no new evidence epoch [0.46ms]
+(pass) a shadow from the last hand-numbered build > keeps its epoch while the adapter source and rule tags are that build's, and re-epochs on the first change [1.54ms]
+(pass) a shadow from the last hand-numbered build > a removed or renamed rule area is a change, not a kept epoch [0.16ms]
+(pass) a shadow from the last hand-numbered build > the committed rule tags are still the tags the legacy build had [0.07ms]
+(pass) a shadow from the last hand-numbered build > the legacy pin is a full SHA-256 and a whole number [0.07ms]
+(pass) an epoch file written by an older build > with a hand-numbered adapter (adapter47...) loads without error and opens a new epoch through the normal path [1.58ms]
+(pass) an epoch file written by an older build > with a bare number loads without error and opens a new epoch through the normal path [1.25ms]
+(pass) an epoch file written by an older build > with null loads without error and opens a new epoch through the normal path [1.20ms]
+(pass) an epoch file written by an older build > with an object loads without error and opens a new epoch through the normal path [1.18ms]
+(pass) an epoch file written by an older build > with an empty string loads without error and opens a new epoch through the normal path [1.17ms]
+(pass) an epoch file written by an older build > with a missing field loads without error and opens a new epoch through the normal path [1.15ms]
+(pass) an epoch file written by an older build > with an unreadable manifest opens a new epoch without throwing [1.29ms]
+(pass) parallel branches > two branches that edit different adapter files merge with no conflict, and the merge gets its own version [234.68ms]
+(pass) parallel branches > a CRLF checkout of the adapter files gets the same digests, and the generated file still checks clean [62.08ms]
+(pass) parallel branches > an edit to chunk-input.ts, store-errors.ts or members/access.ts is caught as stale, like any other adapter file [216.19ms]
+(pass) parallel branches > an adapter edit committed without regenerating the digests is caught [73.00ms]
+(pass) parallel branches > two branches that change different rule areas merge with no conflict, for every pair of areas [582.70ms]
+(pass) relationship refresh alone rotates adapter identity without changing comparator rules [4.29ms]
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [445.82ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [288.57ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [21.50ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [19.93ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [16.18ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [16.44ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [23.90ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [161.55ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [3.22ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.20ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.19ms]
+
+ 41 pass
+ 0 fail
+ 2946 expect() calls
+Ran 41 tests across 2 files. [2.83s]

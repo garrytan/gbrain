@@ -1,0 +1,34 @@
+REVIEW_CLASS: gate (code: .gstack/pregate.json; gate scan tagged 1 hunk(s); auth paths)
+REVIEW_DEPTH: full runtime_lines=5641 rules=81dbe6d226e4212a reasons=gate-class,risk:money,risk:auth,risk:security,risk:data,runtime=5641 codes=none
+GATE_SCAN: tagged=1 head=f2e50a6fd9d04244cae5775201fe375ca6f76c9c
+REVIEW_BASE: origin/master c55646b7c393
+TARGETED: classes=money,gate,auth rules=28a7f7bb37a3f1bd brief=11e787e14e2e0f793358c8486a66dac20358dde9a875fc139d63a6d909143892 targeted_patch_id=0ad0f928299bb623387fb9a507740b0eb87a52cf reasons=money path: rust/crates/gbrain-store/src/chronicle_ledger.rs; gate scan tagged 1 hunk(s); auth path: src/core/repair/agent-session-facts.ts
+REVIEW_EXCLUDE: patterns=1/6 excluded=4 bytes=531053 kept=7 content=data:4 source=origin/master@c55646b7c393 digest=df6e93e58d4c219a1234415d193cdf264eab2238c67f1f55d94957323ccbb5a0 unmatched=rust/crates/gbrain-store/tests/fixtures/english_stem.tsv,rust/crates/gbrain-store/tests/fixtures/ts_parse.json,rust/crates/gbrain-store/tests/fixtures/tsearch.json
+REVIEW_EXCLUDE_KEPT: named-by-code docs/architecture/canonical-writers.tsv
+REVIEW_EXCLUDE_KEPT: named-by-code docs/architecture/system-of-record.md
+REVIEW_EXCLUDE_KEPT: named-by-code docs/designs/RUST_STORE_CRATE_BOUNDARIES.md
+REVIEW_EXCLUDE_KEPT: named-by-code rust/docs/store/chronicle-reads.md
+REVIEW_EXCLUDE_KEPT: named-by-code test/fixtures/goldens/exports/types.json
+REVIEW_EXCLUDE_KEPT: named-by-code test/fixtures/goldens/rls-scope-inventory.json
+REVIEW_EXCLUDE_KEPT: named-by-code test/fixtures/goldens/sql-text/_classification.json
+REVIEW_EXCLUDE_REFERENCE: test/fixtures/goldens/ is named by .gitleaks.toml, scripts/build-pglite-upgrade-fixture.ts, scripts/check-public-surface.ts (+15 more); the files stay excluded, so readers see that code without the files it reads (REVIEW_EXCLUDE_REFERENCE)
+READERS: default (fetch rule only)
+REVIEW_MODE: panel panel=all reader_model=lane platform=off
+FIX_RANGE: runtime_lines=322 base=b97e56a114c33ec305570091c080e9c395231134
+REVIEW_PLAN: class=gate pass=3 next=voices dispatches=3 numbers=yes(9) fingerprint=a0ba78e5814a0747 reason="gate class: Step 11's voices (adversarial, outside, targeted) run before the owner's exit, then ask again with --adversarial-ran (a fix followed the read-only final review: the lane's Captain decides (R51): ship with it as a ruled note, or keep the fix and run /gstack-ship again for one read-only full review of the final head)"
+NEXT: voices (gate class: Step 11's voices (adversarial, outside, targeted) run before the owner's exit, then ask again with --adversarial-ran (a fix followed the read-only final review: the lane's Captain decides (R51): ship with it as a ruled note, or keep the fix and run /gstack-ship again for one read-only full review of the final head))
+PASS_COUNT: finished=3
+DISPATCH: adversarial-native adversarial effort=full
+DIFF_CMD: adversarial git diff <diff-base> -- . ':(top,exclude,glob)test/fixtures/goldens/**'
+DIFF_KEEP: adversarial git diff <diff-base> -- ':(top,literal)test/fixtures/goldens/exports/types.json' ':(top,literal)test/fixtures/goldens/rls-scope-inventory.json' ':(top,literal)test/fixtures/goldens/sql-text/_classification.json'
+DISPATCH: outside-voice outside-voice effort=host
+DIFF_CMD: outside-voice git diff <diff-base> -- . ':(top,exclude,glob)test/fixtures/goldens/**'
+DIFF_KEEP: outside-voice git diff <diff-base> -- ':(top,literal)test/fixtures/goldens/exports/types.json' ':(top,literal)test/fixtures/goldens/rls-scope-inventory.json' ':(top,literal)test/fixtures/goldens/sql-text/_classification.json'
+DISPATCH: targeted targeted effort=full
+DIFF_CMD: targeted git diff <diff-base> -- . ':(top,exclude,glob)test/fixtures/goldens/**'
+DIFF_KEEP: targeted git diff <diff-base> -- ':(top,literal)test/fixtures/goldens/exports/types.json' ':(top,literal)test/fixtures/goldens/rls-scope-inventory.json' ':(top,literal)test/fixtures/goldens/sql-text/_classification.json'
+AUDIT_EFFORT: light (coverage, plan-completion and docs audits, decision-trail reviewers, watchers; reviewers above run at their effort=)
+MANIFEST: file=/code/.generated_artifacts/part7a-ship-d728b0/p5/pass-manifest.json pass=p5 readers=3 first=0 specialists=0 red-team=0 voices=3
+READER: adversarial-native stage=voices state=planned title="ship p5 adversarial-native"
+READER: outside-voice stage=voices state=planned title="ship p5 outside-voice"
+READER: targeted stage=voices state=planned title="ship p5 targeted"

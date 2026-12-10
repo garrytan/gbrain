@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-seeded-embedding-withdrawal.test.ts:
+  Setting up brain schema (v349)...
+(pass) a withdrawal recorded after the fact keeps it out of the stale-embedding census and flags it in the batch beside an eligible control [116.09ms]
+(pass) a seeded en_US withdrawal keeps an already-active fact out of the stale-embedding census and flags it in the batch beside an eligible control [66.32ms]
+132 |     await e.insertFact({ fact: `${CONTROL} two`, entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'default' });
+133 |     expect(await e.insertFactWithdrawal('default', 'private', WITHDRAWN, '*', WITHDRAWN_AT)).toBe(true);
+134 |     const result = await embedStaleFacts(e, { sourceId: 'default', yes: true, maxCostUsd: 1 });
+135 |     expect(result.attempted).toBeGreaterThan(0);
+136 |     expect(result.embedded).toBeGreaterThan(0);
+137 |     expect(installs).toEqual([2]);
+                           ^
+error: [pglite] expect(received).toEqual(expected)
+
+- [
+-   2,
+- ]
++ []
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/part7-seeded-embedding-withdrawal.test.ts:137:22)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:429:25)
+(fail) embedStaleFacts embeds the eligible stale facts in one install call and skips a withdrawn one [193.52ms]
+[pglite arm] test/engine-parity/part7-seeded-embedding-withdrawal.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+
+ 2 pass
+ 1 fail
+ 15 expect() calls
+Ran 3 tests across 1 file. [2.77s]

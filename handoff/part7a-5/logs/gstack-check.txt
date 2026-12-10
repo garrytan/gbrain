@@ -1,0 +1,19 @@
+required: claude codex patch runtime pins state-root privacy cores revision floor wrapper
+FAIL claude — Claude skills not installed from /home/ubuntu/.local/share/gstack; fix: cd /home/ubuntu/.local/share/gstack && ./setup --host claude --no-prefix (COMPONENT_MISSING; https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#doctor-component-missing)
+FAIL codex — Codex skills not installed from /home/ubuntu/.local/share/gstack; fix: cd /home/ubuntu/.local/share/gstack && ./setup --host codex --model <model id, e.g. gpt-6.2-astra> (COMPONENT_MISSING; https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#doctor-component-missing)
+FAIL patch — Codex skills are not installed, so the Codex render carries no behavioral patch; fix: cd /home/ubuntu/.local/share/gstack && ./setup --host codex --model <model id, e.g. gpt-6.2-astra> (COMPONENT_MISSING; https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#doctor-component-missing)
+SKIP codex-cli (optional; a Claude subagent serves as the outside voice; Codex CLI not installed)
+SKIP browse-bundle (not needed; browse bundle not built)
+SKIP browser (lazy; gstack-browser-ensure installs on first use)
+SKIP helpers (not needed; --for review-voice certifies them)
+PASS runtime bun 1.4.5 at /home/ubuntu/.bun/bin/bun (floor 1.3.3, supported minimum 1.4.2)
+FAIL pins — bun 1.4.5 outside CI 1.4.4 (.github/workflows/ci-health.yml:72; CI linux lane, harness-check.yml:101 pins 1.4.3; CI, release.yml:273 +3 more pins 1.4.4; CI exact pins are alternatives, any one of 1.4.4, 1.4.3 satisfies CI); node 24.23.0 outside CI 24.18.0 (.github/workflows/e2e.yml:1005); node read from /usr/bin/node; fix: nvm install 24.18.0 and put its bin directory first on PATH (the Capy skill installer installs it into gstack's runtime store instead), or change the pin in /code/garrytan/gbrain (PROJECT_PIN_MISMATCH; https://github.com/garrytan/gstack/blob/main/docs/troubleshooting.md#doctor-project-pin-mismatch)
+PASS state-root /home/ubuntu/.gstack durable=no (selected by default; GSTACK_EPHEMERAL=1: learnings and logs vanish with this machine; set GSTACK_STATE_ROOT for a durable root)
+PASS privacy telemetry=off artifacts_sync=off codex_reviews=enabled update_check=true
+PASS cores 8 test_backend=local
+PASS revision 1.110.2.0 (c5ac3d0d)
+PASS floor 1.105.3.0 declared by /code/garrytan/gbrain/.gstack/ship-policy.json (installed 1.110.2.0)
+SKIP wrapper (no Capy skill copy in ~/.capy/drive and no active wrapper (not a Capy machine))
+gstack-capy-install: total: 0s
+GSTACK_LAUNCH: GSTACK_SESSION_KIND=unattended GSTACK_STATE_ROOT=/home/ubuntu/.gstack GSTACK_EPHEMERAL=1 GSTACK_CAPY=1 GSTACK_INSTALL_VERDICT=/home/ubuntu/.gstack/install-verdicts/d72cc3eee7e40a31206789ce107673648b75651237c4f9749869b71a6746e144/bb3a478498950b5fba5143af74729fcdd700ad39de2bda7433902126a92badd3.json
+gstack: fail claude,codex,patch,pins

@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/e2e/pooler-inherited-read-only-7183.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) writes on read-only-default server connections (postgres-direct) > precondition: the borrowed server connection defaults to read-only, so the probe is not vacuous [0.88ms]
+(pass) writes on read-only-default server connections (postgres-direct) > an engine transaction writes [4.47ms]
+(pass) writes on read-only-default server connections (postgres-direct) > an autocommit write outside any transaction writes [2.20ms]
+(pass) writes on read-only-default server connections (postgres-direct) > typed autocommit writes outside any transaction write: writer registration and page upkeep [26.09ms]
+(pass) writes on read-only-default server connections (postgres-direct) > typed autocommit writes outside any transaction write: open loops, memory proposal upkeep and source attach [14.13ms]
+(pass) writes on read-only-default server connections (postgres-direct) > typed autocommit writes outside any transaction write: the archived-source restore [5.66ms]
+(pass) writes on read-only-default server connections (postgres-direct) > typed autocommit writes outside any transaction write: the facts reconcile drain [6.18ms]
+(pass) writes on read-only-default server connections (postgres-direct) > a deliberately read-only transaction still refuses a write [1.78ms]
+(pass) writes on read-only-default server connections (postgres-direct) > the database lease is taken and released [6.12ms]
+Job 1 (ro-probe) permanently failed: handler failure
+Minion worker stopped.
+(pass) writes on read-only-default server connections (postgres-direct) > a Minions job is queued, claimed, run and recorded failed by a worker [143.76ms]
+(pass) writes on read-only-default server connections (postgres-direct) > the stall detector reclaims a job a worker left active with an expired lock, and leaves the drain-lease holder record (#7261) [25.65ms]
+
+ 11 pass
+ 0 fail
+ 21 expect() calls
+Ran 11 tests across 1 file. [5.84s]

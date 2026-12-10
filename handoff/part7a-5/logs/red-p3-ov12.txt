@@ -1,0 +1,100 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-facts-rust-adapter.test.ts:
+(pass) clearConversationPageFacts pre-abort dispatches no native store call [0.75ms]
+(pass) deleteConversationOutcomeRows pre-abort dispatches no native store call [0.11ms]
+(pass) expireAndDetachFact pre-abort dispatches no native store call [0.09ms]
+(pass) expireFactInPlace pre-abort dispatches no native store call [0.07ms]
+(pass) expireFactsByIds pre-abort dispatches no native store call [0.08ms]
+(pass) factsOrAliasesMayMatch pre-abort dispatches no native store call [0.04ms]
+(pass) readStaleFactEmbeddingCensus pre-abort dispatches no native store call [0.03ms]
+(pass) listStaleFactEmbeddingBatch pre-abort dispatches no native store call [0.03ms]
+(pass) installFactEmbeddings pre-abort dispatches no native store call [0.05ms]
+(pass) linkConversationFact pre-abort dispatches no native store call [0.07ms]
+(pass) lockPageById pre-abort dispatches no native store call [0.05ms]
+(pass) maxConversationRowNum pre-abort dispatches no native store call [0.03ms]
+(pass) moveConversationSourceWindows pre-abort dispatches no native store call [0.03ms]
+(pass) narrowConversationExpiredCopies pre-abort dispatches no native store call [0.04ms]
+(pass) placeRelinkedFact pre-abort dispatches no native store call [0.03ms]
+(pass) scanUnfencedFactRows pre-abort dispatches no native store call [0.02ms]
+(pass) setFactSupersededBy pre-abort dispatches no native store call [0.05ms]
+(pass) stampConversationSourceWindows pre-abort dispatches no native store call [0.07ms]
+(pass) updateFenceFactCells pre-abort dispatches no native store call [0.04ms]
+(pass) adoptFactIntoFence pre-abort dispatches no native store call [0.03ms]
+(pass) clearFenceHoldRows pre-abort dispatches no native store call [0.03ms]
+(pass) moveKeptFactRows pre-abort dispatches no native store call [0.02ms]
+(pass) setRowTrustTier pre-abort dispatches no native store call [0.03ms]
+(pass) settleFactsReconcile pre-abort dispatches no native store call [0.03ms]
+(pass) lockReconcileRevision pre-abort dispatches no native store call [0.03ms]
+(pass) selectFactsReconcileDrain pre-abort dispatches no native store call [0.03ms]
+(pass) expireFactsOfGonePages pre-abort dispatches no native store call [0.03ms]
+(pass) heldEntityPageDeleted pre-abort dispatches no native store call [0.02ms]
+(pass) heldTargetPageLive pre-abort dispatches no native store call [0.04ms]
+(pass) heldMoveDue pre-abort dispatches no native store call [0.02ms]
+(pass) lockAgentWritebackSetting pre-abort dispatches no native store call [0.02ms]
+(pass) linkSupersededFact pre-abort dispatches no native store call [0.03ms]
+(pass) expireFactsByWithdrawal pre-abort dispatches no native store call [0.03ms]
+(pass) setPurgeEffectData pre-abort dispatches no native store call [0.06ms]
+(pass) lockApprovedFacts pre-abort dispatches no native store call [0.14ms]
+(pass) expireApprovedFacts pre-abort dispatches no native store call [0.12ms]
+(pass) replaceVersionChangeReasons pre-abort dispatches no native store call [0.05ms]
+(pass) facts adapters preserve object and positional N-API payload shapes [0.29ms]
+(pass) fact id members refuse a string id that is not plain decimal digits, before any native call [0.61ms]
+(pass) updateFenceFactCells sends only the permitted cells; extra properties cannot redirect the explicit fact or source [0.14ms]
+(pass) supersedeDuplicateFacts pre-abort dispatches no native store call [0.20ms]
+(pass) linkStruckDuplicateFacts pre-abort dispatches no native store call [0.07ms]
+(pass) restoreExtractorFact pre-abort dispatches no native store call [0.06ms]
+(pass) moveFactClaimDates pre-abort dispatches no native store call [0.09ms]
+(pass) detachFenceRowFacts pre-abort dispatches no native store call [0.08ms]
+168 |     const brain = new Proxy({}, { get: (_target, member) => (...nativeArgs: unknown[]) => {
+169 |       calls.push([member, nativeArgs]);
+170 |       return Promise.resolve(0);
+171 |     } }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+172 |     const result = await withRequestSignal(aborted(), async () => adapter(brain, ...args)).then(() => null, error => error);
+173 |     expect((result as Error | null)?.name).toBe('AbortError');
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "AbortError"
+Received: undefined
+
+      at <anonymous> (/code/garrytan/gbrain/test/part7-facts-rust-adapter.test.ts:173:44)
+(fail) pruneHoldingPageVersions pre-abort dispatches no native store call [0.28ms]
+168 |     const brain = new Proxy({}, { get: (_target, member) => (...nativeArgs: unknown[]) => {
+169 |       calls.push([member, nativeArgs]);
+170 |       return Promise.resolve(0);
+171 |     } }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+172 |     const result = await withRequestSignal(aborted(), async () => adapter(brain, ...args)).then(() => null, error => error);
+173 |     expect((result as Error | null)?.name).toBe('AbortError');
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "AbortError"
+Received: undefined
+
+      at <anonymous> (/code/garrytan/gbrain/test/part7-facts-rust-adapter.test.ts:173:44)
+(fail) setTakeSupersededBy pre-abort dispatches no native store call [0.19ms]
+184 |   const brain = { setTakeSupersededBy: (...nativeArgs: unknown[]) => { calls.push(nativeArgs); return Promise.resolve(); } } as
+185 |     unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+186 |   const set = takeAdapters.setTakeSupersededBy as unknown as Adapter;
+187 |   for (const args of [[7, 4294967297, 1], [7, 2, 4294967297], [7, 2147483648, null], [7, 2, -2147483649]]) {
+188 |     const result = await set(brain, ...args).then(() => null, error => error);
+189 |     expect(result).toBeInstanceOf(Error);
+                         ^
+error: expect(received).toBeInstanceOf(expected)
+
+Expected constructor: [class Error]
+Received value: null
+
+      at <anonymous> (/code/garrytan/gbrain/test/part7-facts-rust-adapter.test.ts:189:20)
+(fail) setTakeSupersededBy refuses a row number or pointer outside signed 32 bits [0.19ms]
+
+3 tests failed:
+(fail) pruneHoldingPageVersions pre-abort dispatches no native store call [0.28ms]
+(fail) setTakeSupersededBy pre-abort dispatches no native store call [0.19ms]
+(fail) setTakeSupersededBy refuses a row number or pointer outside signed 32 bits [0.19ms]
+
+ 45 pass
+ 3 fail
+ 124 expect() calls
+Ran 48 tests across 1 file. [168.00ms]

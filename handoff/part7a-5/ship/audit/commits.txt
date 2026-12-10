@@ -1,0 +1,133 @@
+d728b0446b Update the store boundary plan's import-site totals for the new embedding batch test
+019a51c1e0 Merge origin/master into vorflux/part7a-wip after the embedding batch parity fix
+557a5f4f74 Return withdrawn facts flagged in the Rust embedding backfill batch, as master does
+ab4e85cd9c Merge origin/master into vorflux/part7a-wip before the part 7a ready report
+afd497ef49 Fix the carbon and neon round-1 findings on PR 11384
+1d4d07bc15 Fix the first-day bindings methods list and the repair33 afterAll arm gates
+f5c5ff1ee2 Declare the part 7a worker helpers lane in the pregate map
+c5606a9ef5 Remove the part 7a working handoff note
+f0c8e2995a Resolve the master merge: dedupe the takes rows, refresh the boundary totals and the generated plugin
+49a3566cc9 Merge origin/master into vorflux/part7a-wip before opening the Rust engine part 7a pull request
+bf37cfc5fa Keep postgres-engine.ts under its ceiling while restoring the trust rows
+1fc2ba1889 Drop the eighteen write-gate exemptions the Track 2 conversions emptied
+5e8791677f Re-pin the source inventories over the Track 2 conversions
+502d44e16d Restore the seventy PostgresEngine members the facade recovery dropped
+dce0d0f367 Shrink the raw-SQL and page-body-reader baselines to the converted sites
+f104bf4ae1 Type-complete the part7 rust-adapter table and refresh generated artifacts
+2cc642742d Keep the store crate's domain boundaries honest after the Chronicle mirrors
+1988ef7242 Restore the Exact-21 member rows lost in the facade recovery and pin the capability floor
+cb37bb53ba Repair the owner-IPC operator inventory: restore the eleven lock and Exact-21 members, drop the six covered extras
+45bd77b321 Complete the facade wiring: takes rows on the PGLite engine, decide rows on its facade, PageInput re-export
+af5d41bd54 Restore the engine facades to their last consistent states and re-land the lane and C1a rows in class-body form
+6c0ae829f0 Recover the integration files cleanly: decide-module wiring, facade rows, orphan fixes and ratchet updates
+3b52075ea7 Bring engine, PGLite and Postgres back under their size ceilings by narrow factoring: decide members to their own module, chronicle and takes delegations to the facades
+9da0929a80 Regenerate the parity coverage table from the current generator
+2f2e3f0338 Complete the parity coverage inventory: part7 facts, repair and first-day families, lane the two new parity suites
+a0fec80644 Repair the Exact-21 pin and capture suites left malformed by the lane merges
+2b4e44a729 Complete the owner-IPC confirming-read inventory for the merged part 6 head: all forwarded writes covered, C1a reads classified, operator set at 40
+74c309034e Merge part 6's fixed head: seed fingerprint context, master through d79edbe1ff, C1a's typed members
+481fe0b810 Assemble the merged Exact-21 parity suite: all 21 members green on PGLite, Postgres and Rust
+15459afb7b Resolve merge markers left by the lane merges; regenerate the Rust engine status doc
+6849bb2495 Repair the merged parity suite member list
+28c6409af5 Restore the full 21-member list in the merged Exact-21 parity suite
+969cbc763a Merge the Chronicle retirement mirrors as typed members
+70dd71ef23 Merge the fence-fields and owner-privacy repairs with the first-day fact bindings
+8c369fd7c6 Merge the 7.4 repair and 7.5 takes Exact-21 members
+6ddb90e188 Merge the 7.2+7.3 Exact-21 groups (trust and purge-reason members)
+28473521d1 Merge the 7.1b Exact-21 group (held, purge and source-lock members)
+4b34eb4e54 Convert the 7.2+7.3 Exact-21 groups to typed members on all three engines
+043339c3ae Preserve fence fields in Rust recall rows and wire the first-day fact bindings on all three engines
+4c49cc9c34 Add fail-first tests for the fence-fields fix and the first-day fact bindings (red)
+7a021ca5be Serve the Chronicle retirement mirrors as typed members on all three engines
+380a596930 Add fail-first Chronicle retirement-mirror parity tests (red)
+7a8649b4a7 Keep the current installation guidance with typed storage changes
+ee3dc6100a Fix the facade raw-read generic and the parity fixture's page typing flagged by the scoped typecheck
+0ec31a6c86 Preserve typed storage and seed validation after the prerequisite merge
+2bf3ddc3c7 Convert the 7.1b Exact-21 group to typed members on all three engines
+bba61cf2b5 Regenerate derived artifacts for the 7.4/7.5 Exact-21 member conversions
+ffb4b29125 Fix verify gate findings at the trio head: lane the part7 parity suites on Postgres, prune stale silent-read-catch rows, repair file-URL pathname escapes, refresh the Rust engine status doc
+352ca32bb7 Convert the 7.4 repair and 7.5 takes Exact-21 members to typed members on all three engines
+f580ac4e5c Add fail-first Exact-21 parity tests for the 7.2+7.3 groups (red)
+d42f3e000b Add fail-first Exact-21 parity tests for the 7.4 repair and 7.5 takes members (red)
+cf46c4fb3d Add fail-first Exact-21 parity tests for the 7.1b six (red)
+76b484d514 Convert the 7.1 reconcile trio to typed members on all three engines
+a471cca293 Add fail-first Exact-21 parity tests for the 7.1 reconcile trio (red)
+031edb2ef8 Initialize the take fixture seed context and integrate native link refresh
+bfa0e4d1f4 Record unfinished scope and verification for the next owner
+634ba52df4 Preserve typed fact and repair work for the next owner
+1e39bb86ed Integrate the landed Rust build and CI prerequisites
+1b63b27103 Recognize the moved preview-approved fact restore
+f5e8d6a240 Gate the two implemented Part 6 historical methods exactly
+ac7d0dee4a Keep SQL size readers independent of page projection imports
+e377e5c311 Integrate CI checks for the master base
+6b3d562e76 Refresh typed storage inventories and the generated plugin
+c6e1e1cc3d Run CI against the master base
+a5b791e21f Keep the ordering fixture in exact ASCII byte order
+eb7de3a98f Test bytewise page ordering with distinct normalized slugs
+82694462a8 Integrate the landed storage prerequisites for typed diagnostics
+1e993b2ec0 Bind canonical writer locally and keep cancellation fixtures typed
+2f097f43d3 Keep telemetry proof within the assigned public API scope
+18bc6884ed Keep part 6 telemetry proof on supported APIs
+a71e272e69 Prove keyword language effects and resumed page and chunk ranges
+f84fbebe2a Strengthen keyword parity proof
+9fbf5fdbf0 Apply workspace import ordering to diagnostic source files
+16e764ef8d Use one canonical relationship state writer
+2ab481df67 Remove duplicate link relationship writer
+13020b4956 Clarify catalog follow-up date never expires a CI check
+43b14c1335 Make page status ordering match native byte order
+771e3b92ba Order page status rows by bytewise reference
+0ccfc4fc26 Refuse cancelled SQL across every migrated diagnostic member
+98ff99b30f Format diagnostic source imports and regression fixtures
+25db6a93d9 Refresh keyword adapter digest after result typing
+f83a6531f1 Type native keyword batch results and refresh inventories
+4522073d86 Preserve populated same-page relationship move results
+a8edb75546 Preserve populated same-id twin moves
+c01914a324 Resume keyword rebuilds with matching range cursors
+b3ab1254f7 Keep native usage fixtures current and require a selected engine
+d347855178 Resume Rust keyword backfills by ID
+efe341da6b Keep telemetry fixture time identical between engines
+6a148a20da Share telemetry fixture time across parity arms
+6c9356873f Match diagnostic host identity text comparisons
+f6a7454bb3 Match pending roster host UUID text semantics
+195a171476 Run native proofs only in supported checks and stop cancelled source writes
+4e1b8de676 Keep facade spacing within unchanged module ceilings
+10e00b55dc Run cancellation parity in the Postgres check and refresh coverage
+562739a31f Refresh generated engine adapters and plugin after review fixes
+6b264ee204 Type the atomic removal fixture with a supported scope
+be1d256441 Preserve link compatibility and diagnostic facade type contracts
+359fc0991b Cover repeated link status references
+898a779576 Match link query compatibility behavior
+10e9065d67 Preserve diagnostic sync anchors and usage timestamps
+2973731295 Keep diagnostics parity anchors and timestamps
+d8b5cf195f Keep public engine surface inventories complete
+29e995e379 Classify part 6 engine surface exports
+863ebfe30e Keep diagnostic guard inventories and addon proofs current
+4111fde2c2 Require all source lock cases in addon lane
+3c0a44258e Tighten part 6 guard inventories
+c0ecd70384 Preserve current master and the reverted context change
+70b8f38796 Keep keyword rebuild progress and writer admission
+8e045fb828 Keep Rust keyword reindex progress
+44d4e54948 Make direct diagnostic writes atomic across engines
+79fbae80c9 Make facade relationship writes atomic
+df1b6c6aa5 Refuse private diagnostic reads with unmodelled lineage
+508bb8902f Refuse unmodeled lineage diagnostics on Rust
+bd9b88cd29 Include native owner socket diagnostic parity proof
+ffc3370c5c Exercise Part 6 reads through Rust owner IPC
+04a72cc433 Include owner socket diagnostic read classification
+73ef79b231 Classify Part 6 owner IPC calls
+1c225b702a Remove unused spacing from the engine contract
+7539761490 Keep diagnostic facade files small and cancel all migrated Postgres reads
+06fcc9e4a7 Stop cancelled diagnostic requests before engine reads
+9411535007 Refresh generated diagnostics status and adapter identities
+947023fc14 Keep diagnostics from duplicating full page body readers
+2d1b7338a9 Classify diagnostics calls without hiding shadow invalidation gaps
+3ede5a19c4 Classify diagnostics reads and writes for the native writer gate
+e9a764a176 Keep Rust engine handoff files outside the review branch
+33ea9fcfe5 Include portable test evidence and normalized handoff checksums
+94daca213d Preserve diagnostics handoff and reproducible checks for the next workspace
+14117aa016 Preserve current master changes in the diagnostics cut
+84c324ff8d Read chat usage through typed members with consistent equal-cost ordering
+188dfb338f Rename source display names through typed engine members
+214fe3b1ed Add source and relationship producers required by diagnostic proofs
+8d7e7f37f6 Register isolated diagnostics proofs in coverage and Postgres checks
+c61599228e Isolate approved engine diagnostics on master with explicit proof prerequisites

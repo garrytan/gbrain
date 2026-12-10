@@ -1,0 +1,731 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-facts-master-sql-pin.test.ts:
+(pass) expireFactInPlace retains its master statement and bind vector [0.46ms]
+(pass) expireAndDetachFact retains its master statement and bind vector [0.14ms]
+(pass) setFactSupersededBy retains its master statement and bind vector [0.08ms]
+(pass) updateFenceFactCells retains its master statement and bind vector [0.16ms]
+(pass) adoptFactIntoFence retains its master statement and bind vector [0.08ms]
+(pass) moveKeptFactRows retains its master statement and bind vector [0.08ms]
+(pass) clearFenceHoldRows retains its master statement and bind vector [0.07ms]
+(pass) conversation publication leaves preserve master lock, outcome, move, stamp, narrow, and max-row statements [0.25ms]
+(pass) conversation clear variants retain master statement order, whitespace, and repeated bind vectors [0.20ms]
+(pass) facts read and relink leaves retain their master statements and bind vectors [0.24ms]
+(pass) conversation relink branches retain the pinned master predicates and positional binds [0.13ms]
+(pass) trust tier static table variants retain master update text and return shaping [0.16ms]
+(pass) embedding census, batch, and both vector install variants pin master PR #11356 text, binds, and count [0.34ms]
+
+test/shadow-follow-producer.test.ts:
+  Setting up brain schema (v349)...
+(pass) committed writes publish once after commit > a transaction publishes one batch with the rows and tables its writes touched [171.98ms]
+(pass) committed writes publish once after commit > a transaction whose writes need no pre-read keeps its row items [64.42ms]
+(pass) committed writes publish once after commit > a standalone write publishes right after it resolves; seq rises by one [67.82ms]
+(pass) committed writes publish once after commit > deletePage is sent at once, reads nothing and names the deleted page by its selector (the follower rechecks pages: the selector is not its key) [66.44ms]
+(pass) committed writes publish once after commit > removeTag names the removed tag row after the call (a delete) and still names the page row [65.56ms]
+(pass) committed writes publish once after commit > addTag resolves its page id after the call: the row item names the page the call wrote to [66.44ms]
+(pass) committed writes publish once after commit > a write that touches nothing the follower copies publishes nothing [51.08ms]
+(pass) rollbacks publish nothing > a rolled-back transaction publishes nothing [62.25ms]
+(pass) rollbacks publish nothing > a rolled-back savepoint inside a committed transaction publishes only the outer writes [64.37ms]
+(pass) rollbacks publish nothing > a committed savepoint merges into the outer batch [61.36ms]
+(pass) rollbacks publish nothing > a rejected standalone write publishes the relation-level answer and rethrows the original error [46.63ms]
+(pass) raw SQL and unmapped writes > executeRaw publishes the tables the statement writes, and nothing for a SELECT [50.88ms]
+(pass) raw SQL and unmapped writes > raw SQL inside a transaction publishes with the commit, not before [47.68ms]
+(pass) raw SQL and unmapped writes > raw SQL on a reserved connection publishes when the callback ends [48.12ms]
+(pass) raw SQL and unmapped writes > a migration publishes an invalid item [42.36ms]
+(pass) raw SQL and unmapped writes > onCheckout publishes nothing, and an unlisted member beside it still publishes unmapped_write [44.04ms]
+(pass) raw SQL and unmapped writes > a write member missing from the map publishes unmapped_write [46.76ms]
+(pass) persistence-journal bookkeeping > the exempt members are exactly the named list; every other member the map does not cover still publishes invalid [56.24ms]
+(pass) persistence-journal bookkeeping > onCheckout, which every Postgres serve start calls to add a pool listener, publishes nothing [50.24ms]
+(pass) persistence-journal bookkeeping > each listed member publishes the tables its statements write as relation items, and the lock-only ones nothing [49.74ms]
+(pass) persistence-journal bookkeeping > a listed member whose statements write a page, link, chunk, alias or tag table makes that relation dirty; one the parser cannot read is invalid [49.89ms]
+(pass) persistence-journal bookkeeping > a real page, link, chunk, alias and tag write still publishes its rows [102.91ms]
+(pass) the shadow never changes what the caller sees > shadow off runs no pre-read and publishes nothing [72.95ms]
+(pass) the shadow never changes what the caller sees > a failing page-id read becomes a relation-level item and the write still succeeds [61.51ms]
+(pass) the shadow never changes what the caller sees > a sink that throws does not fail the write [59.68ms]
+(pass) invalidation items and lines > mergeItems drops duplicates, unions before_keys and lets a relation item stand for its rows [49.34ms]
+(pass) a failed pre-read > does not abort the transaction around it [63.19ms]
+(pass) a failed pre-read > does not undo sibling writes of the transaction that were in flight around it [161.15ms]
+(pass) a failed pre-read > a pre-read waits for a running nested transaction, whose own followed write never waits for it: both commit with no stall [120.59ms]
+(pass) a failed pre-read > a callback that throws at once rolls back the write its pre-read held [573.31ms]
+(pass) a failed pre-read > with write sampling on too, a call the sampler held does not wait for itself when it is let go [67.05ms]
+(pass) a failed pre-read > a followed write the callback did not await is sent before the COMMIT and commits [58.46ms]
+(pass) a failed pre-read > followed writes inside a nested transaction stay in its savepoint and never wait on it [55.13ms]
+(pass) a failed pre-read > writes keep their submission order beside a running nested transaction [130.63ms]
+(pass) a failed pre-read > a driver-handle write survives a failed shadow pre-read and reaches the follower [131.24ms]
+(pass) a failed pre-read > a write sent with the transaction handle's tagged template reaches the follower [61.15ms]
+(pass) a failed pre-read > a nested transaction beside held outer calls commits what it commits with shadow off (a nested rollback, a later outer write) [370.65ms]
+(pass) a failed pre-read > a call held behind a slow pre-read is rolled back with its transaction when the callback fails [424.10ms]
+(pass) a failed pre-read > a write sent while a nested transaction runs is not undone by that nested rollback [103.44ms]
+(pass) a failed pre-read > a call held behind a pre-read keeps its own caller's context (a stored legacy slug spelling) [76.00ms]
+(pass) a failed pre-read > a nested transaction already awaited does not make the next followed write busy [68.54ms]
+(pass) raw SQL write targets > insert [49.76ms]
+(pass) raw SQL write targets > insert with conflict update [51.13ms]
+(pass) raw SQL write targets > update [49.22ms]
+(pass) raw SQL write targets > delete [47.75ms]
+(pass) raw SQL write targets > merge [47.98ms]
+(pass) raw SQL write targets > truncate list [45.87ms]
+(pass) raw SQL write targets > data-modifying CTE [45.39ms]
+(pass) raw SQL write targets > quoted identifier [47.57ms]
+(pass) raw SQL write targets > schema-qualified public [47.88ms]
+(pass) raw SQL write targets > schema-qualified other [49.15ms]
+(pass) raw SQL write targets > two statements [50.13ms]
+(pass) raw SQL write targets > keyword inside a string and a comment [51.49ms]
+(pass) raw SQL write targets > dollar-quoted text [49.02ms]
+(pass) raw SQL write targets > comment markers inside a string [46.50ms]
+(pass) raw SQL write targets > block comment marker inside a string [47.89ms]
+(pass) raw SQL write targets > doubled quote inside a string [46.00ms]
+(pass) raw SQL write targets > backslash escape in an E string [44.91ms]
+(pass) raw SQL write targets > a backslash is plain in a normal string [44.96ms]
+(pass) raw SQL write targets > dollar quote with a tag around a comment marker [46.81ms]
+(pass) raw SQL write targets > a $1 parameter is not a dollar quote [47.69ms]
+(pass) raw SQL write targets > nested block comment [47.34ms]
+(pass) raw SQL write targets > comment marker inside a quoted name [44.43ms]
+(pass) raw SQL write targets > unterminated string [43.74ms]
+(pass) raw SQL write targets > unterminated block comment [47.09ms]
+(pass) raw SQL write targets > unterminated dollar quote [48.76ms]
+(pass) raw SQL write targets > unterminated quoted name [50.04ms]
+(pass) raw SQL write targets > plain select [50.07ms]
+(pass) raw SQL write targets > select for update [49.78ms]
+(pass) raw SQL write targets > select for no key update [124.70ms]
+(pass) raw SQL write targets > share update exclusive lock [49.06ms]
+(pass) raw SQL write targets > share update exclusive lock, then a write [44.28ms]
+(pass) raw SQL write targets > transaction control [42.53ms]
+(pass) raw SQL write targets > ddl create [44.76ms]
+(pass) raw SQL write targets > ddl alter [43.73ms]
+(pass) raw SQL write targets > ddl drop [42.02ms]
+(pass) raw SQL write targets > truncate cascade [42.57ms]
+(pass) raw SQL write targets > select into [43.52ms]
+(pass) raw SQL write targets > call [41.63ms]
+(pass) raw SQL write targets > copy [41.22ms]
+(pass) selectors match the real schema > every selector column and key column the write map uses exists on its relation [49.73ms]
+(pass) selectors match the real schema > members that delete rows run no read before their call and mark each relation they delete from [133.39ms]
+(pass) members that write more than their arguments name > a rename also reports the page versions, facts, withdrawals, page aliases and owner marks it rewrites [82.82ms]
+(pass) members that write more than their arguments name > the writers N3 added report the rows they touch: open loops, a page timeline, a source path [60.72ms]
+(pass) members that write more than their arguments name > the decide store members report the relation each one writes [49.16ms]
+(pass) members that write more than their arguments name > deleting pages also reports the owner marks and the slug stores it scrubs [76.13ms]
+(pass) write map coverage > every PGLite engine member is a mirrored read, a transaction, raw, ignored, read-named or mapped [54.13ms]
+(pass) write map coverage > C1a registers six read-only members and thirteen unmapped writers [55.71ms]
+(pass) write map coverage > the 12 members the N3 step added are classified: six writers mapped or ignored, six reads read-only [54.62ms]
+(pass) write map coverage > every mapped, ignored, raw, schema and read-named-write entry names a real engine member (of PGLite or Postgres) [54.25ms]
+(pass) write map coverage > a mapped member is never also ignored, and a map entry with no plan says which tables it writes [52.02ms]
+
+test/part7-facts-caller-output-capture.test.ts:
+(pass) clearConversationFacts freezes the immutable-master result and reaches its typed branch [0.32ms]
+(pass) moveKeptRows freezes the immutable-master void result and reaches its typed branch [0.12ms]
+(pass) scanFactsHome freezes the immutable-master report and reaches scanUnfencedFactRows [6.35ms]
+(pass) clearFenceHold freezes the immutable-master void result and reaches clearFenceHoldRows [0.18ms]
+(pass) setRowTier freezes the immutable-master same-tier result and reaches setRowTrustTier [1.21ms]
+(pass) prepareConversationRelink.apply freezes immutable-master output and reaches linkConversationFact [1.05ms]
+(pass) prepareDeletedPageFactsExpiry.apply freezes immutable-master output and reaches expireFactsByIds [1.24ms]
+(pass) prepareConversationFactsPublication.apply freezes immutable-master blocked output and reaches maxConversationRowNum [9.30ms]
+(pass) publishConversationFacts freezes immutable-master outputs and positively reaches all four typed publication mutations [9523.25ms]
+(pass) prepareFenceFactsReconcile.apply freezes immutable-master outputs and reaches detach, update, and supersede mutations [4864.54ms]
+(pass) prepareFenceFactsReconcile.apply freezes immutable-master vector-protected expiry output and reaches expireFactInPlace [2355.95ms]
+(pass) embedStaleFacts freezes immutable-master output and positively reaches installFactEmbeddings [2333.57ms]
+(pass) runRecall freezes immutable-master JSON output and positively reaches factsOrAliasesMayMatch [2294.90ms]
+(pass) processSegmentedConversationPage freezes immutable-master non-extractable output and positively reaches lockPageById [2426.68ms]
+(pass) fenceUnfencedFacts freezes immutable-master output and positively reaches adoptFactIntoFence [2433.11ms]
+(pass) prepareRelinkMutation freezes immutable-master output and positively reaches placeRelinkedFact [2380.05ms]
+(pass) all 21 members map to a real exported caller, with shared callers enumerated explicitly [0.27ms]
+
+test/fact-embedding-truncation-6975.test.ts:
+  Setting up brain schema (v349)...
+(pass) fact embedding truncation (pglite) > a fact over the input cap embeds once, reports partially embedded, and stays fresh [407.73ms]
+(pass) fact embedding truncation (pglite) > facts without a current vector are stale, not partially embedded [75.49ms]
+
+test/part7-repair33-master-sql.test.ts:
+(pass) replayPagePurges preserves master statement and bind order [5.38ms]
+(pass) restoreArchivedSource binds the master federated patch and source [0.17ms]
+(pass) the literal restore statements remain pinned to their canonical policy fragments [0.05ms]
+(pass) writeReasonPurgeTombstones preserves master statement and bind vectors [0.13ms]
+(pass) expireCapturedFacts preserves master statement and duplicate-id bind vector [0.17ms]
+(pass) insertImpactLogRow preserves all eleven master values and JSON bytes [0.15ms]
+(pass) reattributeSessionFacts preserves JSON recordset payload and separator [0.11ms]
+(pass) rehomeEntityFacts preserves master statement and source/from/to order [0.08ms]
+(pass) replaceOpCheckpointAtVersion preserves JSON payload and expected version [0.09ms]
+(pass) restoreOntologyFact preserves master null-safe predicate and binds [0.12ms]
+(pass) retireSessionTakes preserves master statement and ids [0.10ms]
+(pass) deriveAccessReaders preserves SQL repair statement [0.08ms]
+(pass) rewriteTimelineRow is the master id-only four-bind update [0.07ms]
+
+test/part7-facts-rust-adapter.test.ts:
+(pass) clearConversationPageFacts pre-abort dispatches no native store call [0.37ms]
+(pass) deleteConversationOutcomeRows pre-abort dispatches no native store call [0.05ms]
+(pass) expireAndDetachFact pre-abort dispatches no native store call [0.11ms]
+(pass) expireFactInPlace pre-abort dispatches no native store call [0.05ms]
+(pass) expireFactsByIds pre-abort dispatches no native store call [0.07ms]
+(pass) factsOrAliasesMayMatch pre-abort dispatches no native store call [0.04ms]
+(pass) readStaleFactEmbeddingCensus pre-abort dispatches no native store call [0.04ms]
+(pass) listStaleFactEmbeddingBatch pre-abort dispatches no native store call [0.03ms]
+(pass) installFactEmbeddings pre-abort dispatches no native store call [0.03ms]
+(pass) linkConversationFact pre-abort dispatches no native store call [0.03ms]
+(pass) lockPageById pre-abort dispatches no native store call [0.03ms]
+(pass) maxConversationRowNum pre-abort dispatches no native store call [0.02ms]
+(pass) moveConversationSourceWindows pre-abort dispatches no native store call [0.03ms]
+(pass) narrowConversationExpiredCopies pre-abort dispatches no native store call [0.05ms]
+(pass) placeRelinkedFact pre-abort dispatches no native store call [0.07ms]
+(pass) scanUnfencedFactRows pre-abort dispatches no native store call [0.05ms]
+(pass) setFactSupersededBy pre-abort dispatches no native store call [0.04ms]
+(pass) stampConversationSourceWindows pre-abort dispatches no native store call [0.04ms]
+(pass) updateFenceFactCells pre-abort dispatches no native store call [0.04ms]
+(pass) adoptFactIntoFence pre-abort dispatches no native store call [0.04ms]
+(pass) clearFenceHoldRows pre-abort dispatches no native store call [0.04ms]
+(pass) moveKeptFactRows pre-abort dispatches no native store call [0.03ms]
+(pass) setRowTrustTier pre-abort dispatches no native store call [0.03ms]
+(pass) settleFactsReconcile pre-abort dispatches no native store call [0.03ms]
+(pass) lockReconcileRevision pre-abort dispatches no native store call [0.02ms]
+(pass) selectFactsReconcileDrain pre-abort dispatches no native store call [0.03ms]
+(pass) expireFactsOfGonePages pre-abort dispatches no native store call [0.02ms]
+(pass) heldEntityPageDeleted pre-abort dispatches no native store call [0.02ms]
+(pass) heldTargetPageLive pre-abort dispatches no native store call [0.02ms]
+(pass) heldMoveDue pre-abort dispatches no native store call [0.02ms]
+(pass) lockAgentWritebackSetting pre-abort dispatches no native store call [0.02ms]
+(pass) linkSupersededFact pre-abort dispatches no native store call [0.03ms]
+(pass) expireFactsByWithdrawal pre-abort dispatches no native store call [0.02ms]
+(pass) setPurgeEffectData pre-abort dispatches no native store call [0.08ms]
+(pass) lockApprovedFacts pre-abort dispatches no native store call [0.07ms]
+(pass) expireApprovedFacts pre-abort dispatches no native store call [0.04ms]
+(pass) replaceVersionChangeReasons pre-abort dispatches no native store call [0.04ms]
+(pass) facts adapters preserve object and positional N-API payload shapes [0.48ms]
+(pass) fact id members refuse a string id that is not plain decimal digits, before any native call [0.59ms]
+
+test/part5-rule409-surface-absence.test.ts:
+(pass) Rule409 historical surface fixture is complete, unique, and sorted [0.20ms]
+(pass) Rule409 historical additions exactly match the implemented C1a and Part 6 allow-lists [48.45ms]
+
+test/rust-engine-member-access.test.ts:
+(pass) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.43ms]
+(pass) Rust engine member access > every listed member is a served member of the engine [1.23ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.25ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.05ms]
+(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.05ms]
+
+test/fact-embedding-oversized-7211.test.ts:
+  Setting up brain schema (v349)...
+(pass) oversized facts never wedge the fact backfill (pglite) > the fixtures cross the cap by tokens, not only by characters [2.93ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > normal facts embed, oversized facts are refused with their ids, and a second run does not wedge [59.53ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > refused facts do not use up --max-facts [22.30ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > an edit that makes the fact fit embeds it; an edit to an embedded fact makes it stale again [29.68ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > the preview counts refused facts apart from the work it would do [6.35ms]
+(pass) oversized facts never wedge the fact backfill (pglite) > doctor and embed --held name the refused facts and the fix [14.43ms]
+
+test/part7-repair33-rust-adapter.test.ts:
+(pass) replayPagePurges serializes its exact native contract [3.91ms]
+(pass) replayPagePurges rejects a pre-aborted request before dispatching to the store [0.36ms]
+(pass) restoreArchivedSource serializes its exact native contract [0.12ms]
+(pass) restoreArchivedSource rejects a pre-aborted request before dispatching to the store [0.07ms]
+(pass) writeReasonPurgeTombstones serializes its exact native contract [0.16ms]
+(pass) writeReasonPurgeTombstones rejects a pre-aborted request before dispatching to the store [0.06ms]
+(pass) expireCapturedFacts serializes its exact native contract [0.19ms]
+(pass) expireCapturedFacts rejects a pre-aborted request before dispatching to the store [0.08ms]
+(pass) insertImpactLogRow serializes its exact native contract [0.16ms]
+(pass) insertImpactLogRow rejects a pre-aborted request before dispatching to the store [0.06ms]
+(pass) reattributeSessionFacts serializes its exact native contract [0.18ms]
+(pass) reattributeSessionFacts rejects a pre-aborted request before dispatching to the store [0.05ms]
+(pass) rehomeEntityFacts serializes its exact native contract [0.11ms]
+(pass) rehomeEntityFacts rejects a pre-aborted request before dispatching to the store [0.05ms]
+(pass) replaceOpCheckpointAtVersion serializes its exact native contract [0.09ms]
+(pass) replaceOpCheckpointAtVersion rejects a pre-aborted request before dispatching to the store [0.03ms]
+(pass) restoreOntologyFact serializes its exact native contract [0.18ms]
+(pass) restoreOntologyFact rejects a pre-aborted request before dispatching to the store [0.06ms]
+(pass) retireSessionTakes serializes its exact native contract [0.13ms]
+(pass) retireSessionTakes rejects a pre-aborted request before dispatching to the store [0.04ms]
+(pass) deriveAccessReaders serializes its exact native contract [0.10ms]
+(pass) deriveAccessReaders rejects a pre-aborted request before dispatching to the store [0.04ms]
+(pass) rewriteTimelineRow serializes its exact native contract [0.13ms]
+(pass) rewriteTimelineRow rejects a pre-aborted request before dispatching to the store [0.03ms]
+
+test/fact-withdrawal-antijoin-plan-11350.test.ts:
+  Setting up brain schema (v349)...
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > forced probe: pre-#11350 SQL traps Postgres into visibility-only Merge Anti Join with Join Filter fingerprints [600.89ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > fixed census, doctor, batch, and retainedFactEmbedding never plan a visibility-only Merge Anti Join or per-pair fingerprint filter [1290.06ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > single-row embed UPDATE keeps leading (source_id, visibility) and fact_hash in fact_withdrawals_pkey Index Cond [4.98ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > open-facts skips fingerprinting expired rows while still fencing active rows behind OFFSET 0 [630.08ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > bounded embed batch LIMIT 5 fingerprints at most 5 candidates and pins source_id on fact_withdrawals [596.00ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > entity-views OR (ENDED_FACT_SQL) keeps (source_id, visibility, fact_hash) in fact_withdrawals_pkey Index Cond [3.99ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > value card factsRow skips fingerprinting completely when fact_withdrawals is empty [594.82ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > EXPLAIN ANALYZE proves LATERAL fingerprint barrier evaluates at most once per eligible fact under stale 1-row stats [738.03ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > embedStaleFacts, doctor fact_take_vectors, and countStaleFactEmbeddings preserve exact withdrawal semantics [1083.84ms]
+(pass) fact_withdrawals anti-join plan safety #11350 (pglite) > notWithdrawnFactSql matches exact withdrawal semantics across visibility, subject, and member pages [642.39ms]
+
+test/part7-track2-member-registration.test.ts:
+(pass) Own33 registration receipt names exactly 33 distinct members [0.16ms]
+(pass) clearConversationPageFacts > PGLiteEngine has a concrete installed descriptor [0.07ms]
+(pass) clearConversationPageFacts > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) clearConversationPageFacts > Rust explicitly classifies and dispatches a concrete store adapter [0.07ms]
+(pass) deleteConversationOutcomeRows > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) deleteConversationOutcomeRows > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) deleteConversationOutcomeRows > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) expireAndDetachFact > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) expireAndDetachFact > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) expireAndDetachFact > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) expireFactInPlace > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) expireFactInPlace > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) expireFactInPlace > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) expireFactsByIds > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) expireFactsByIds > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) expireFactsByIds > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) factsOrAliasesMayMatch > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) factsOrAliasesMayMatch > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) factsOrAliasesMayMatch > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) installFactEmbeddings > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) installFactEmbeddings > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) installFactEmbeddings > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) linkConversationFact > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) linkConversationFact > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) linkConversationFact > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) lockPageById > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) lockPageById > PostgresEngine has a concrete installed descriptor [0.03ms]
+(pass) lockPageById > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) maxConversationRowNum > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) maxConversationRowNum > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) maxConversationRowNum > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) moveConversationSourceWindows > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) moveConversationSourceWindows > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) moveConversationSourceWindows > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) narrowConversationExpiredCopies > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) narrowConversationExpiredCopies > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) narrowConversationExpiredCopies > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) placeRelinkedFact > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) placeRelinkedFact > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) placeRelinkedFact > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) scanUnfencedFactRows > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) scanUnfencedFactRows > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) scanUnfencedFactRows > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) setFactSupersededBy > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) setFactSupersededBy > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) setFactSupersededBy > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) stampConversationSourceWindows > PGLiteEngine has a concrete installed descriptor [0.02ms]
+(pass) stampConversationSourceWindows > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) stampConversationSourceWindows > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) updateFenceFactCells > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) updateFenceFactCells > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) updateFenceFactCells > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) adoptFactIntoFence > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) adoptFactIntoFence > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) adoptFactIntoFence > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) clearFenceHoldRows > PGLiteEngine has a concrete installed descriptor [0.02ms]
+(pass) clearFenceHoldRows > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) clearFenceHoldRows > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) moveKeptFactRows > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) moveKeptFactRows > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) moveKeptFactRows > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) setRowTrustTier > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) setRowTrustTier > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) setRowTrustTier > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) replayPagePurges > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) replayPagePurges > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) replayPagePurges > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) restoreArchivedSource > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) restoreArchivedSource > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) restoreArchivedSource > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) writeReasonPurgeTombstones > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) writeReasonPurgeTombstones > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) writeReasonPurgeTombstones > Rust explicitly classifies and dispatches a concrete store adapter [0.03ms]
+(pass) expireCapturedFacts > PGLiteEngine has a concrete installed descriptor [0.02ms]
+(pass) expireCapturedFacts > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) expireCapturedFacts > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) insertImpactLogRow > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) insertImpactLogRow > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) insertImpactLogRow > Rust explicitly classifies and dispatches a concrete store adapter [0.02ms]
+(pass) reattributeSessionFacts > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) reattributeSessionFacts > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) reattributeSessionFacts > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) rehomeEntityFacts > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) rehomeEntityFacts > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) rehomeEntityFacts > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) replaceOpCheckpointAtVersion > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) replaceOpCheckpointAtVersion > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) replaceOpCheckpointAtVersion > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) restoreOntologyFact > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) restoreOntologyFact > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) restoreOntologyFact > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) retireSessionTakes > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) retireSessionTakes > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) retireSessionTakes > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) deriveAccessReaders > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) deriveAccessReaders > PostgresEngine has a concrete installed descriptor [0.01ms]
+(pass) deriveAccessReaders > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+(pass) rewriteTimelineRow > PGLiteEngine has a concrete installed descriptor [0.01ms]
+(pass) rewriteTimelineRow > PostgresEngine has a concrete installed descriptor [0.02ms]
+(pass) rewriteTimelineRow > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]
+
+test/embedding-recovery.serial.test.ts:
+  Setting up brain schema (v349)...
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses drift before authorization on repeated same-target attempts [379.18ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses null before authorization on repeated same-target attempts [275.76ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses unsealed before authorization on repeated same-target attempts [266.73ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses chunkless before authorization on repeated same-target attempts [273.47ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses signature before authorization on repeated same-target attempts [290.70ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: migration refuses false-stamp before authorization on repeated same-target attempts [279.69ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived unsealed [232.54ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived null [226.56ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived drift [211.36ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived signature [212.12ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain stale repairs active work and honestly skips archived chunkless [224.59ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: existing same-target authorization and uncertain debits survive repeated refusal [303.18ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: current retained control permits live migration without archived smoke input [408.08ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: null-hash retained control permits live migration without archived smoke input [442.46ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: drift preserves raw archived rows with brain scope [170.89ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: drift preserves raw archived rows with active source scope [164.71ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: raw-signature preserves raw archived rows with brain scope [160.11ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: raw-signature preserves raw archived rows with active source scope [158.40ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded-signature preserves raw archived rows with brain scope [164.26ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded-signature preserves raw archived rows with active source scope [185.49ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded-restamp preserves raw archived rows with brain scope [172.60ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded-restamp preserves raw archived rows with active source scope [173.29ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: false-stamp preserves raw archived rows with brain scope [172.14ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: false-stamp preserves raw archived rows with active source scope [186.80ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: reconcile preserves raw archived rows with brain scope [200.55ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: reconcile preserves raw archived rows with active source scope [191.17ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: smoke verification never sends archived-only current content [166.88ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: smoke rechecks a candidate archived after selection without dispatching it [180.53ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: active unsealed recovery progresses without repairing archived unsupported media [252.59ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: raw NULL-signature invalidation with includeNull=false [160.43ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: raw NULL-signature invalidation with includeNull=true [168.40ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded NULL-signature invalidation with includeNull=false [181.79ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: guarded NULL-signature invalidation with includeNull=true [182.13ms]
+
+  [embed] catch-up finished but 1 chunk(s) remain stale after 1 embed failure(s). These are not embeddable as-is; re-running won't clear them until the underlying error is resolved.
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: plain provider runs without a source lock and archive wins final installation [217.57ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: source provider runs without a source lock and archive wins final installation [201.51ms]
+(pass) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: smoke provider runs without a source lock and archive wins final installation [178.59ms]
+(skip) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: PostgreSQL serializes archive before invalidation
+(skip) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: PostgreSQL serializes invalidation before archive
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses null archived work without hiding active work [172.52ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses null archived work within its source [175.27ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves dry-run counts and archived null bytes [171.39ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses current archived work without hiding active work [177.94ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses current archived work within its source [168.10ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves dry-run counts and archived current bytes [174.45ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses unsealed archived work without hiding active work [177.30ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses unsealed archived work within its source [178.71ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves dry-run counts and archived unsealed bytes [171.61ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses chunkless archived work without hiding active work [204.51ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug refuses chunkless archived work within its source [181.84ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves dry-run counts and archived chunkless bytes [174.22ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug preserves active source-scoped admission with an identically named archive [203.00ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug reports an archive racing installation without holding provider locks [203.14ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses null archived work without hiding active work [202.10ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses null archived work within its source [185.25ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves dry-run counts and archived null bytes [180.11ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses current archived work without hiding active work [199.42ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses current archived work within its source [189.77ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves dry-run counts and archived current bytes [184.38ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses unsealed archived work without hiding active work [194.20ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses unsealed archived work within its source [182.39ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves dry-run counts and archived unsealed bytes [188.67ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses chunkless archived work without hiding active work [212.48ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs refuses chunkless archived work within its source [195.58ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves dry-run counts and archived chunkless bytes [191.39ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs preserves active source-scoped admission with an identically named archive [212.26ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs reports an archive racing installation without holding provider locks [214.49ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses null archived work without hiding active work [209.79ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses null archived work within its source [197.07ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves dry-run counts and archived null bytes [200.63ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses current archived work without hiding active work [231.20ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses current archived work within its source [195.36ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves dry-run counts and archived current bytes [205.10ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses unsealed archived work without hiding active work [255.10ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses unsealed archived work within its source [217.03ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves dry-run counts and archived unsealed bytes [223.29ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses chunkless archived work without hiding active work [215.18ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all refuses chunkless archived work within its source [225.38ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves dry-run counts and archived chunkless bytes [213.03ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all preserves active source-scoped admission with an identically named archive [216.50ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > all reports an archive racing installation without holding provider locks [210.26ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug reports archive after sealed preparation before dispatch [294.67ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slug reports archive after chunkless preparation before dispatch [212.50ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs reports archive after sealed preparation before dispatch [219.81ms]
+(pass) embedding recovery safety (pglite) > explicit archived admission > slugs reports archive after chunkless preparation before dispatch [224.77ms]
+(pass) embedding recovery safety (pglite) > chunkless embed racing the resident projection rebuild > the embed re-reads and embeds the chunks the resident sealed instead of recording an unavailable page [342.44ms]
+(pass) embedding recovery safety (pglite) > chunkless embed racing the resident projection rebuild > an embed that keeps losing reports page_projection_conflict after the bounded retries [250.70ms]
+(pass) embedding recovery safety (pglite) > deleted legacy drift: unscoped invalidation preserves retained bytes and grandfathered controls [287.84ms]
+(pass) embedding recovery safety (pglite) > deleted legacy drift: scoped invalidation preserves retained bytes and grandfathered controls [284.10ms]
+(pass) embedding recovery safety (pglite) > deleted legacy drift: same-width migration completes and preserves deleted vector hash and timestamp [603.27ms]
+(pass) embedding recovery safety (pglite) > deleted completion retained vector: stale count and cost exclude only deleted rows [328.85ms]
+(pass) embedding recovery safety (pglite) > deleted completion retained vector: stale listing preserves all cursor branches and scopes [309.74ms]
+(pass) embedding recovery safety (pglite) > deleted completion retained vector: missing embedding health respects live and source scopes [227.39ms]
+(pass) embedding recovery safety (pglite) > deleted completion retained vector: same-width migration completes without changing deleted bytes [497.71ms]
+(pass) embedding recovery safety (pglite) > deleted completion NULL vector: stale count and cost exclude only deleted rows [337.03ms]
+(pass) embedding recovery safety (pglite) > deleted completion NULL vector: stale listing preserves all cursor branches and scopes [302.95ms]
+(pass) embedding recovery safety (pglite) > deleted completion NULL vector: missing embedding health respects live and source scopes [246.76ms]
+(pass) embedding recovery safety (pglite) > deleted completion NULL vector: same-width migration completes without changing deleted bytes [517.85ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: imported sealed image migrates model after stale embedding [522.85ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/4)
+[migrate] vector index idx_chunks_embedding ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_query_cache_embedding_hnsw (2/4)
+[migrate] vector index idx_query_cache_embedding_hnsw ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_facts_embedding_hnsw (3/4)
+[migrate] vector index idx_facts_embedding_hnsw ready (0s)
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_takes_embedding_hnsw (4/4)
+[migrate] vector index idx_takes_embedding_hnsw ready (0s)
+(pass) embedding recovery safety (pglite) > retention mutation parity: imported sealed image migrates width after stale embedding [551.70ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions same-target [458.10ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions resume-cleared [453.64ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions resume-first-clear [305.68ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions resume-first-width-clear [307.70ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions retarget-cleared-marker [285.71ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: archived companions pinned-fact-width [300.82ms]
+(pass) embedding recovery safety (pglite) > retention mutation parity: target-stamped archived legacy alias is not invalidated [163.92ms]
+(pass) embedding recovery safety (pglite) > legacy unsealed and already-zero pages recover through canonical projection before embedding [210.96ms]
+(pass) embedding recovery safety (pglite) > same-width migration counts and repairs facts with unknown generation, but skips TTL and audit rows [137.53ms]
+(pass) embedding recovery safety (pglite) > fact changes during provider work cannot install a late vector [89.59ms]
+(pass) embedding recovery safety (pglite) > nonfinite vectors never install and provider failure remains incomplete [85.75ms]
+(pass) embedding recovery safety (pglite) > duplicate cosine lookup withholds unknown and incompatible same-width generations [79.77ms]
+(pass) embedding recovery safety (pglite) > authorization debits before dispatch and an interrupted request cannot reset on resume [116.51ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > facts-only brain completes through the full orchestrator and records authorization [271.14ms]
+(pass) embedding recovery safety (pglite) > provider preflight outage preserves blocked page vectors and durable uncertain debit [169.35ms]
+(pass) embedding recovery safety (pglite) > losing migration ownership during provider work refuses schema or fact installation [155.82ms]
+(pass) embedding recovery safety (pglite) > source-enumeration failure never becomes an empty-brain migration [136.97ms]
+(pass) embedding recovery safety (pglite) > source creation during preflight stops the flow before destructive work [165.64ms]
+(pass) embedding recovery safety (pglite) > lease loss during the fact phase cannot install or mark complete [224.15ms]
+(pass) embedding recovery safety (pglite) > uncertain attempts remain charged while unknown pricing refuses dispatch [99.73ms]
+(pass) embedding recovery safety (pglite) > actual page vector search withholds incompatible and unknown same-width generations [160.38ms]
+(pass) embedding recovery safety (pglite) > unsupported projection refuses invalidation while preserving existing vectors [108.29ms]
+(pass) embedding recovery safety (pglite) > a text migration does not suppress the independent image vector column [105.48ms]
+(pass) embedding recovery safety (pglite) > archived unsealed projections refuse a destructive transition without losing vectors [117.89ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: archived-page-same-width [231.16ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: archived-page-width [248.18ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: archived-fact-same-width [209.61ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: archived-fact-width [216.03ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: skip-page-width [238.34ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: media-page-width [237.23ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal: deleted-page-width [225.04ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal after normal archive after-plan [140.93ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal after normal archive before-ddl [140.84ms]
+(pass) embedding recovery safety (pglite) > retained vector refusal after normal archive before-companions [134.69ms]
+(pass) embedding recovery safety (pglite) > retained vector flow refusal before-provider preserves vectors and configuration [146.68ms]
+(pass) embedding recovery safety (pglite) > retained vector flow refusal during-provider preserves vectors and configuration [161.14ms]
+(pass) embedding recovery safety (pglite) > retained vector guard preserves archived takes and refuses destructive companion changes [147.40ms]
+(pass) embedding recovery safety (pglite) > retained vector guard distinguishes intentionally retired fact vectors [266.07ms]
+(pass) embedding recovery safety (pglite) > retained vector guard fails closed on unreadable registry or unknown counts [101.57ms]
+
+  [embed-stale] error on default/synthetic-failed: Synthetic provider failure
+(pass) embedding recovery safety (pglite) > cursor EOF does not masquerade as completed work after a provider failure [134.09ms]
+(pass) embedding recovery safety (pglite) > a lowered authorization never silently reuses the previous higher cap [96.05ms]
+(pass) embedding recovery safety (pglite) > fresh cycle facts retain their captured vector identity and enter dedup without repair [155.77ms]
+(pass) embedding recovery safety (pglite) > stale projection recovery preserves grandfathered vectors until explicitly widened [197.80ms]
+(pass) embedding recovery safety (pglite) > stale projection recovery stops when aborted before preflight [89.50ms]
+(pass) embedding recovery safety (pglite) > stale projection recovery stops when aborted during probe [94.78ms]
+(pass) embedding recovery safety (pglite) > one stale invocation repairs and embeds more than one bounded projection batch [1808.48ms]
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) embedding recovery safety (pglite) > one migration invocation repairs and embeds more than one bounded projection batch [2707.33ms]
+(pass) embedding recovery safety (pglite) > one standalone invocation repairs and embeds more than one bounded projection batch [2050.17ms]
+(pass) embedding recovery safety (pglite) > standalone recovery refuses grandfathered paid work with signature=%s [151.93ms]
+(pass) embedding recovery safety (pglite) > standalone recovery refuses grandfathered paid work with signature=%s [108.70ms]
+(pass) embedding recovery safety (pglite) > standalone recovery honors cancellation before preflight [102.22ms]
+(pass) embedding recovery safety (pglite) > standalone recovery honors cancellation during probe [99.34ms]
+(pass) embedding recovery safety (pglite) > standalone recovery honors cancellation expired deadline [106.60ms]
+(pass) embedding recovery safety (pglite) > standalone recovery refuses installation after its source lease is lost during the probe [103.71ms]
+(pass) embedding recovery safety (pglite) > background handler repairs and embeds pending pages under its actual source lease [290.11ms]
+(pass) embedding recovery safety (pglite) > an expired stale budget prevents probing or repairing pending projections [120.45ms]
+(pass) embedding recovery safety (pglite) > multi-batch projection recovery stops on cancellation and resumes the remaining work [1894.67ms]
+(skip) embedding recovery safety (pglite) > file publication holds the lease against a second PostgreSQL owner through the real publisher
+  Setting up brain schema (v349)...
+(pass) explicit archived admission: actual CLI refuses all three routes without leaking content or dispatching archives [7600.04ms]
+
+test/migrate-embeddings-facts-drain.serial.test.ts:
+  Setting up brain schema (v349)...
+[migrate] building vector index after re-embed (search runs unindexed until done): idx_chunks_embedding (1/1)
+[migrate] vector index idx_chunks_embedding ready (0s)
+(pass) migration fact drain does not inherit the standalone timer and reaches the next source [353.22ms]
+(pass) migration fact drain covers more than 10000 facts without replay and completes later sources [11166.94ms]
+(pass) standalone fact repair retains its explicit row and runtime bounds [230.00ms]
+(pass) #6588 a standalone wall-clock stop is a time_budget stop, not a failure [582.50ms]
+(pass) #6588 an external abort stays a failure [68.12ms]
+(pass) provider failure retains committed batches and migration authorization for resume [482.64ms]
+(pass) lease loss during a later fact batch refuses its vectors and preserves earlier progress [324.38ms]
+(pass) new fact arrivals do not extend the initial drain census or falsely complete migration [210.37ms]
+
+test/part7-repair33-caller-bytes.test.ts:
+(pass) every converted master caller reaches its typed member instead of retaining its converted raw write [0.63ms]
+(pass) impact caller preserves master default bytes before the typed call [0.52ms]
+(pass) impact caller retains its best-effort user-visible write error [0.20ms]
+(pass) agent-session caller sends reattribution before take retirement and preserves typed ids [0.29ms]
+(pass) restore-source caller computes federation before invoking its typed write [0.39ms]
+(pass) fence-attempt caller inserts first state raw then delegates versioned replacement [0.92ms]
+(pass) access repair apply invokes the typed derivation member with its planned page id [0.14ms]
+(pass) reason-purge caller scans its prepared Git range then sends the typed tombstone rows [43.20ms]
+(pass) captured-facts prepared caller applies exactly its typed expiry payload [0.62ms]
+(pass) ontology repair apply carries its fenced snapshot into the typed restore member [1.62ms]
+(pass) timeline repair apply locks its scoped page then rewrites the exact typed row [0.86ms]
+(pass) facts-rehome repair rechecks the candidate then invokes its typed move [0.53ms]
+(pass) purge replay caller preserves the recorded request and hash in its typed replay write [1.99ms]
+
+test/part7-track2-write-classification.test.ts:
+(pass) all 33 converted members retain explicit read or fail-closed write classification [0.21ms]
+
+test/engine-parity/part7-seeded-embedding-withdrawal.test.ts:
+  Setting up brain schema (v349)...
+(pass) a withdrawal recorded after the fact keeps it out of the stale-embedding census and flags it in the batch beside an eligible control [111.36ms]
+(pass) a seeded en_US withdrawal keeps an already-active fact out of the stale-embedding census and flags it in the batch beside an eligible control [66.16ms]
+[pglite arm] test/engine-parity/part7-seeded-embedding-withdrawal.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+
+test/engine-parity/chronicle-backfill.test.ts:
+  Setting up brain schema (v349)...
+(pass) engine parity: the chronicle-backfill page batch > chronicle_backfill --dry-run reports the same candidates and queues nothing [118.65ms]
+(pass) engine parity: the chronicle-backfill page batch > the source-list, one-source, unscoped and since scans agree, and a future since scans nothing [90.53ms]
+(pass) engine parity: the chronicle-backfill page batch > an empty source list scans no source, whatever the one source says [73.20ms]
+(pass) engine parity: the chronicle-backfill page batch > the batch skips a quarantined page, a page awaiting rederive and a page of an archived source [77.73ms]
+[pglite arm] test/engine-parity/chronicle-backfill.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v349)...
+(pass) expireFactInPlace expires target and preserves control [105.93ms]
+(pass) expireAndDetachFact clears an existing row number and preserves control row [65.30ms]
+(pass) expireFactsByIds returns and expires only named active target [62.30ms]
+(pass) setFactSupersededBy links target to successor and leaves control [61.04ms]
+(pass) factsOrAliasesMayMatch recognizes an entity token but not unrelated token [60.94ms]
+(pass) scanUnfencedFactRows preserves null-first and non-ASCII fact rows [65.45ms]
+(pass) scanUnfencedFactRows reports accented SQL locale order separately from native UTF-8 byte order [60.02ms]
+(pass) lockPageById retains a real page and accepts a missing page no-op [77.42ms]
+(pass) maxConversationRowNum returns highest row among a page and ignores control page [56.34ms]
+(pass) maxConversationRowNum answers exactly null for an empty page (never 0) [53.74ms]
+(pass) stampConversationSourceWindows makes selected row clearable and leaves anchored control active [62.82ms]
+(pass) moveConversationSourceWindows moves key so old key clear expires target only [63.75ms]
+(pass) narrowConversationExpiredCopies makes distinct active and expired copies private and leaves control world [65.11ms]
+(pass) clearConversationPageFacts expires active extraction row but deletes audit row [62.45ms]
+(pass) deleteConversationOutcomeRows returns and removes only outcome row [66.75ms]
+(pass) updateFenceFactCells changes target cells and preserves control [69.75ms]
+(pass) adoptFactIntoFence gives unfenced target a fence coordinate only once [67.36ms]
+(pass) moveKeptFactRows moves claimed coordinate above page high-water mark [66.88ms]
+(pass) clearFenceHoldRows deletes a held generation seeded through its public writer [60.32ms]
+(pass) placeRelinkedFact links eligible row and rejects already linked control [63.78ms]
+(pass) linkConversationFact links exact extractor row and rejects wrong claim control [69.98ms]
+(pass) installFactEmbeddings installs a current batch token and stale census becomes zero [63.68ms]
+(pass) setRowTrustTier lowers tier and records its owner decision [59.12ms]
+[pglite arm] test/engine-parity/part7-facts21.test.ts: 23 served, 0 typed refusals, 0 capability exclusions
+
+test/engine-parity/part7-repair33.test.ts:
+  Setting up brain schema (v349)...
+(pass) replayPagePurges preserves purged_at while replacing slug and request [89.35ms]
+(pass) restoreArchivedSource restores exactly one archived source [53.21ms]
+(pass) writeReasonPurgeTombstones deduplicates repeated input [49.30ms]
+(pass) expireCapturedFacts expires only its supplied captured fact [68.63ms]
+(pass) insertImpactLogRow accepts nullable fields and structured details at the write boundary [51.53ms]
+(pass) reattributeSessionFacts changes the supplied active user fact [59.01ms]
+(pass) rehomeEntityFacts moves only the requested source and leaves other entities alone [78.49ms]
+(pass) replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version [74.86ms]
+(pass) restoreOntologyFact reactivates an eligible expired ontology observation only [75.44ms]
+(pass) retireSessionTakes retires one eligible self fact take and preserves its control [87.23ms]
+(pass) deriveAccessReaders preserves the page revision and its restrictive frontmatter reader policy [69.75ms]
+(pass) rewriteTimelineRow changes only the target global timeline row [66.87ms]
+[pglite arm] test/engine-parity/part7-repair33.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+
+test/e2e/fact-embedding-backfill-parity.test.ts:
+  Setting up brain schema (v349)...
+(pass) pglite explicit fact embedding backfill > preview is read-only and scoped; null active facts only, with zero provider calls [45.00ms]
+(pass) pglite explicit fact embedding backfill > bounded runs bank progress, restart from remaining nulls, and are idempotent [303.29ms]
+(pass) pglite explicit fact embedding backfill > stops after a failed batch and resumes without re-embedding completed facts [49.72ms]
+(pass) pglite explicit fact embedding backfill > cost cap rejects before any provider request [10.71ms]
+(pass) pglite explicit fact embedding backfill > unexpected billed usage cannot silently exceed the cap on the final batch [10.16ms]
+(pass) pglite explicit fact embedding backfill > a zero budget cannot admit a paid request for an empty legacy fact [9.97ms]
+(pass) pglite explicit fact embedding backfill > missing valid provider usage retains a conservative reported charge [9.96ms]
+(pass) pglite explicit fact embedding backfill > disabled embeddings refuse before provider spend [6.01ms]
+(pass) pglite explicit fact embedding backfill > direct fact repair honors the selected off-switch instead of the enabled host [5.46ms]
+(pass) pglite explicit fact embedding backfill > engine off-switch overrides an enabled selected configuration [4.07ms]
+(pass) pglite explicit fact embedding backfill > an engine off-switch changed during provider work prevents installation [7.56ms]
+(pass) pglite explicit fact embedding backfill > provider failure samples redact connection credentials and bearer tokens [6.74ms]
+(pass) pglite explicit fact embedding backfill > managed repair updates only physical vectors and preserves canonical rows and guards [19.42ms]
+(pass) pglite explicit fact embedding backfill > managed repair refuses installing a vector after the model changes [6.78ms]
+(pass) pglite explicit fact embedding backfill > abort after provider response installs nothing [5.55ms]
+(pass) pglite explicit fact embedding backfill > an incomplete provider result writes no partial batch [6.60ms]
+(pass) pglite explicit fact embedding backfill > source incarnation changes prevent installing vectors into a new identity [9.52ms]
+(pass) pglite explicit fact embedding backfill > BIGSERIAL fact IDs retain exact identity and JSON-safe results [8.40ms]
+(pass) pglite explicit fact embedding backfill > concurrent text and visibility edits never receive a stale vector [10.79ms]
+(pass) pglite explicit fact embedding backfill > withdrawals recorded during embedding remain unembedded [8.34ms]
+(pass) pglite explicit fact embedding backfill > missing scope, missing spend consent, and conflicting modes are rejected [2.44ms]
+{
+  "source_id": "fact-backfill-example",
+  "dryRun": true,
+  "total_stale": 1,
+  "would_embed": 1,
+  "attempted": 0,
+  "embedded": 0,
+  "remaining": 1,
+  "failures": 0,
+  "failure_samples": [],
+  "cost_usd": 0,
+  "cost_estimated": false,
+  "stopped": "preview",
+  "refused_oversized": 0,
+  "refused_samples": []
+}
+(pass) pglite explicit fact embedding backfill > the public command defaults to a scoped read-only fact preview [3.61ms]
+(skip) postgres explicit fact embedding backfill > (unnamed)
+(skip) postgres explicit fact embedding backfill > preview is read-only and scoped; null active facts only, with zero provider calls
+(skip) postgres explicit fact embedding backfill > bounded runs bank progress, restart from remaining nulls, and are idempotent
+(skip) postgres explicit fact embedding backfill > stops after a failed batch and resumes without re-embedding completed facts
+(skip) postgres explicit fact embedding backfill > cost cap rejects before any provider request
+(skip) postgres explicit fact embedding backfill > unexpected billed usage cannot silently exceed the cap on the final batch
+(skip) postgres explicit fact embedding backfill > a zero budget cannot admit a paid request for an empty legacy fact
+(skip) postgres explicit fact embedding backfill > missing valid provider usage retains a conservative reported charge
+(skip) postgres explicit fact embedding backfill > disabled embeddings refuse before provider spend
+(skip) postgres explicit fact embedding backfill > direct fact repair honors the selected off-switch instead of the enabled host
+(skip) postgres explicit fact embedding backfill > engine off-switch overrides an enabled selected configuration
+(skip) postgres explicit fact embedding backfill > an engine off-switch changed during provider work prevents installation
+(skip) postgres explicit fact embedding backfill > provider failure samples redact connection credentials and bearer tokens
+(skip) postgres explicit fact embedding backfill > managed repair updates only physical vectors and preserves canonical rows and guards
+(skip) postgres explicit fact embedding backfill > managed repair refuses installing a vector after the model changes
+(skip) postgres explicit fact embedding backfill > abort after provider response installs nothing
+(skip) postgres explicit fact embedding backfill > an incomplete provider result writes no partial batch
+(skip) postgres explicit fact embedding backfill > source incarnation changes prevent installing vectors into a new identity
+(skip) postgres explicit fact embedding backfill > BIGSERIAL fact IDs retain exact identity and JSON-safe results
+(skip) postgres explicit fact embedding backfill > concurrent text and visibility edits never receive a stale vector
+(skip) postgres explicit fact embedding backfill > withdrawals recorded during embedding remain unembedded
+(skip) postgres explicit fact embedding backfill > missing scope, missing spend consent, and conflicting modes are rejected
+(skip) postgres explicit fact embedding backfill > the public command defaults to a scoped read-only fact preview
+(skip) postgres explicit fact embedding backfill > (unnamed)
+
+27 tests skipped:
+(skip) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: PostgreSQL serializes archive before invalidation
+(skip) embedding recovery safety (pglite) > archived eligibility boundary > archived eligibility: PostgreSQL serializes invalidation before archive
+(skip) embedding recovery safety (pglite) > file publication holds the lease against a second PostgreSQL owner through the real publisher
+(skip) postgres explicit fact embedding backfill > (unnamed)
+(skip) postgres explicit fact embedding backfill > preview is read-only and scoped; null active facts only, with zero provider calls
+(skip) postgres explicit fact embedding backfill > bounded runs bank progress, restart from remaining nulls, and are idempotent
+(skip) postgres explicit fact embedding backfill > stops after a failed batch and resumes without re-embedding completed facts
+(skip) postgres explicit fact embedding backfill > cost cap rejects before any provider request
+(skip) postgres explicit fact embedding backfill > unexpected billed usage cannot silently exceed the cap on the final batch
+(skip) postgres explicit fact embedding backfill > a zero budget cannot admit a paid request for an empty legacy fact
+(skip) postgres explicit fact embedding backfill > missing valid provider usage retains a conservative reported charge
+(skip) postgres explicit fact embedding backfill > disabled embeddings refuse before provider spend
+(skip) postgres explicit fact embedding backfill > direct fact repair honors the selected off-switch instead of the enabled host
+(skip) postgres explicit fact embedding backfill > engine off-switch overrides an enabled selected configuration
+(skip) postgres explicit fact embedding backfill > an engine off-switch changed during provider work prevents installation
+(skip) postgres explicit fact embedding backfill > provider failure samples redact connection credentials and bearer tokens
+(skip) postgres explicit fact embedding backfill > managed repair updates only physical vectors and preserves canonical rows and guards
+(skip) postgres explicit fact embedding backfill > managed repair refuses installing a vector after the model changes
+(skip) postgres explicit fact embedding backfill > abort after provider response installs nothing
+(skip) postgres explicit fact embedding backfill > an incomplete provider result writes no partial batch
+(skip) postgres explicit fact embedding backfill > source incarnation changes prevent installing vectors into a new identity
+(skip) postgres explicit fact embedding backfill > BIGSERIAL fact IDs retain exact identity and JSON-safe results
+(skip) postgres explicit fact embedding backfill > concurrent text and visibility edits never receive a stale vector
+(skip) postgres explicit fact embedding backfill > withdrawals recorded during embedding remain unembedded
+(skip) postgres explicit fact embedding backfill > missing scope, missing spend consent, and conflicting modes are rejected
+(skip) postgres explicit fact embedding backfill > the public command defaults to a scoped read-only fact preview
+(skip) postgres explicit fact embedding backfill > (unnamed)
+
+ 562 pass
+ 27 skip
+ 0 fail
+ 3244 expect() calls
+Ran 589 tests across 21 files. [127.94s]

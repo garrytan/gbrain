@@ -1,0 +1,2 @@
+BUDGET_RUN: id=ship-20261210T185409-a3992e ledger=/home/ubuntu/.gstack/ship-runs/ship-20261210T185409-a3992e/budget.json
+BUDGET: used=0 reserved=0 unknown=0 admission_cap=none tail=4480000 unit=estimate-tokens meter=estimate epoch=1 call=unknown call_floor=0 above_floor=unknown next=1 projected=0 calibration=step:prior,dispatch:prior verdict=continue

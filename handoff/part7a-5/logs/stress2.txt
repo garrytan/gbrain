@@ -1,0 +1,61 @@
+$ bun run scripts/stress/run.ts "test/part7-facts-rust-adapter.test.ts" test/rust-owner-ipc-confirming-reads.test.ts "test/part7-facts-member-isolation.test.ts" "test/part7-facts-master-sql-pin.test.ts" "test/engine-parity/part7-facts21.test.ts" --iterations "10"
+test:stress: 5 file(s) × 10 iteration(s) at b97e56a114c3 on Bun 1.4.5
+  unit         test/part7-facts-rust-adapter.test.ts
+  unit         test/rust-owner-ipc-confirming-reads.test.ts
+  unit         test/part7-facts-member-isolation.test.ts
+  unit         test/part7-facts-master-sql-pin.test.ts
+  unit         test/engine-parity/part7-facts21.test.ts
+  note: test/engine-parity/part7-facts21.test.ts has a DATABASE_URL-gated PostgreSQL arm; add --postgres to stress it too
+  setup 0.3s
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 1 (seed 170566) 0.2s, 45 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 2 (seed 170567) 0.2s, 45 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 3 (seed 170568) 0.2s, 45 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 4 (seed 170569) 0.2s, 45 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 5 (seed 170570) 0.2s, 45 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 6 (seed 170571) 0.2s, 45 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 7 (seed 170572) 0.2s, 45 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 8 (seed 170573) 0.2s, 45 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 9 (seed 170574) 0.2s, 45 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 10 (seed 170575) 0.2s, 45 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 1 (seed 335917) 0.2s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 2 (seed 335918) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 3 (seed 335919) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 4 (seed 335920) 0.2s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 5 (seed 335921) 0.2s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 6 (seed 335922) 0.2s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 7 (seed 335923) 0.2s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 8 (seed 335924) 0.2s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 9 (seed 335925) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 10 (seed 335926) 0.2s, 16 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 1 (seed 170629) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 2 (seed 170630) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 3 (seed 170631) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 4 (seed 170632) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 5 (seed 170633) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 6 (seed 170634) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 7 (seed 170635) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 8 (seed 170636) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 9 (seed 170637) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 10 (seed 170638) 0.1s, 22 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 1 (seed 351362) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 2 (seed 351363) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 3 (seed 351364) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 4 (seed 351365) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 5 (seed 351366) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 6 (seed 351367) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 7 (seed 351368) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 8 (seed 351369) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 9 (seed 351370) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 10 (seed 351371) 0.1s, 13 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 1 (seed 454093) 2.6s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 2 (seed 454094) 2.8s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 3 (seed 454095) 2.7s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 4 (seed 454096) 2.8s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 5 (seed 454097) 2.7s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 6 (seed 454098) 2.7s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 7 (seed 454099) 2.7s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 8 (seed 454100) 2.7s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 9 (seed 454101) 2.7s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 10 (seed 454102) 2.8s, 24 executed
+
+test:stress: 5 passed, 0 failed, 0 not stressed (setup 0.3s, run 33.4s). Manifest: .context/test-stress/stress-manifest.json

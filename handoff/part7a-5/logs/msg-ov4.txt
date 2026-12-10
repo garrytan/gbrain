@@ -1,0 +1,16 @@
+Rust engine: a withdrawal read sees the fact and the ledger at one moment
+
+readReplacementTarget and readWithdrawalAnchor read the fact in one
+snapshot and the withdrawal ledger in a second one. A withdrawal that
+committed between the two was paired with the fact as it was before,
+so a live fact could come back flagged withdrawn: a state that never
+existed. Both reads now scan the ledger in the snapshot they read the
+fact from, as master's single SQL statement does.
+
+A test-only seam (BEFORE_SNAPSHOT, cfg(test)) commits a write between
+two snapshots of one read.
+Red: replacement target returned a live row with withdrawn=true; the
+anchor returned withdrawn=true for the pre-write fact. Green: 53 pass
+in the withdrawal, remember_reads and forget Rust tests.
+
+Review-Finding: p3/outside-voice#4 reader=outside-voice

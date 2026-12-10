@@ -1,0 +1,4 @@
+STAGE: voices rendered=3
+READER: adversarial-native stage=voices state=rendered title="ship p2 adversarial-native" sha256=f3fd63a662f7150b34d57a49a4b489081c2a29cffea36a49b4e0a8ff17d20a3d bytes=5780 chunks=1
+READER: outside-voice stage=voices state=rendered title="ship p2 outside-voice" sha256=3ac5f95bedd760599e0b7c6bfab8e4ee509dbaa8bac042affa14b3b5b54c28f8 bytes=4929 chunks=1
+READER: targeted stage=voices state=rendered title="ship p2 targeted" sha256=5c851c5c4d0c0a9ba0ac12754bf980c69a47a7e11c507b5a641186f31bfbf059 bytes=7877 chunks=1

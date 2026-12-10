@@ -1,0 +1,25 @@
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 26.15s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a880745827e82754/out/gbrain_store-a880745827e82754)
+
+running 2 tests
+test facts::replacement_target_snapshot_tests::replacement_target_reads_fact_and_withdrawals_in_one_snapshot ... ok
+test facts::replacement_target_snapshot_tests::withdrawal_anchor_reads_fact_and_withdrawals_in_one_snapshot ... FAILED
+
+failures:
+
+---- facts::replacement_target_snapshot_tests::withdrawal_anchor_reads_fact_and_withdrawals_in_one_snapshot stdout ----
+
+thread 'facts::replacement_target_snapshot_tests::withdrawal_anchor_reads_fact_and_withdrawals_in_one_snapshot' (226592) panicked at crates/gbrain-store/src/facts/replacement_target_snapshot_tests.rs:89:5:
+assertion `left == right` failed
+  left: Object {"withdrawn": Bool(true)}
+ right: Object {"withdrawn": Bool(false)}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    facts::replacement_target_snapshot_tests::withdrawal_anchor_reads_fact_and_withdrawals_in_one_snapshot
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1742 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

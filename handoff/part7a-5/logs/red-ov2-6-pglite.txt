@@ -1,0 +1,49 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v349)...
+220 |   await e.setConfig('embedding_disabled', 'false');
+221 |   outcomes.push(await install({ incarnation: '00000000-0000-4000-8000-000000000000' }));
+222 |   // The second vector has the wrong width, so the store refuses it after the first row's write.
+223 |   const failed = await install({}, [{ id: rows[0]!.id, version: rows[0]!.version, embedding: vector(1536) }, { id: rows[1]!.id, version: rows[1]!.version, embedding: vector(3) }]);
+224 |   const after = await census();
+225 |   expect(outcomes).toEqual([
+                         ^
+error: [pglite] expect(received).toEqual(expected)
+
+  [
+-   "Embedding model changed during fact backfill; rerun the scoped preview",
+-   "Embedding model changed during fact backfill; rerun the scoped preview",
+-   "Source identity changed during fact backfill; rerun the scoped preview",
++   "installed 2",
++   "installed 0",
++   "installed 0",
+  ]
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/part7-facts21.test.ts:225:20)
+      at async strict (/code/garrytan/gbrain/test/engine-parity/part7-facts21.test.ts:14:30)
+(fail) installFactEmbeddings refuses a stale configuration or source and installs a batch whole [144.76ms]
+[pglite arm] test/engine-parity/part7-facts21.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+55 |   const completed: InsertedPageFact[] = rows.map((row, index) => ({ ...row, row_num: row.row_num ?? index + 1, source_markdown_slug: row.source_markdown_slug ?? 'notes/facts21' }));
+56 |   return e.insertFacts(completed, { source_id: 'default' });
+57 | };
+58 | 
+59 | // Every selected arm must positively reach every named member; no terminal refusal or skipped arm is accepted.
+60 | afterAll(() => { const expected = onlyMember ? [onlyMember] : MEMBERS; for (const backend of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) for (const member of expected) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true); });
+                                                                                                                                                                                                                                                                                                                                               ^
+error: pglite:installFactEmbeddings not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/part7-facts21.test.ts:60:331)
+(fail) (unnamed) [0.41ms]
+
+ 0 pass
+ 23 filtered out
+ 2 fail
+ 5 expect() calls
+Ran 2 tests across 1 file. [2.57s]

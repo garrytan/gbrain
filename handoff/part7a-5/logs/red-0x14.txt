@@ -1,0 +1,25 @@
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 36.04s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a880745827e82754/out/gbrain_store-a880745827e82754)
+
+running 4 tests
+test facts::part7_repair33::tests::impact_append_survives_reopen_and_a_rejected_write_leaves_no_partial_row ... ok
+test facts::part7_repair33::tests::deleting_a_job_clears_impact_rows_that_have_no_job_index_entry ... FAILED
+test facts::part7_repair33::tests::deleting_a_job_sets_null_on_its_durable_impact_rows_only ... ok
+test facts::part7_repair33::tests::deleting_a_job_reads_only_its_own_impact_rows ... ok
+
+failures:
+
+---- facts::part7_repair33::tests::deleting_a_job_clears_impact_rows_that_have_no_job_index_entry stdout ----
+
+thread 'facts::part7_repair33::tests::deleting_a_job_clears_impact_rows_that_have_no_job_index_entry' (98081) panicked at crates/gbrain-store/src/facts/part7_repair33.rs:432:9:
+assertion failed: rows.iter().all(|row| row.job_id != Some(job))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    facts::part7_repair33::tests::deleting_a_job_clears_impact_rows_that_have_no_job_index_entry
+
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 1738 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

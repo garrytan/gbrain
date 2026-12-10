@@ -1,0 +1,2 @@
+    Checking gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 19.59s

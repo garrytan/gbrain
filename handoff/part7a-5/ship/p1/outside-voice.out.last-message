@@ -1,0 +1,65 @@
+REVIEWED_TREE: b0351a6f34f25f698fe247ac95755dde71f28391 /code/garrytan/gbrain
+REVIEW_VERDICT: blocking=13 at=src/core/rust-engine/store-members/chronicle-reads.ts:18,rust/crates/gbrain-store/src/chronicle_reads.rs:72,src/core/rust-engine/store-members/private-provenance.ts:188,src/core/engine-sql/version-prune.ts:22,src/core/rust-engine/owner-ipc/confirming-reads.ts:721,src/core/rust-engine/store-members/part7-facts.ts:16,src/core/engine-sql/track2-repair-facade.ts:11,rust/crates/gbrain-store/src/facts/embed_backfill.rs:143,src/core/rust-engine/store-members/chronicle-ledger.ts:92,src/core/rust-engine/store-members/chronicle-ledger.ts:94,src/shadow/write-map.ts:253,src/core/rust-engine/member-access.ts:530,src/core/rust-engine/store-members/chronicle-reads.ts:22
+
+1. **An empty source scope returns pages from every source.** The Rust adapter turns `sourceIds: []` into `null`. With no scalar `sourceId`, the native scan accepts every source and returns matching page bodies and frontmatter. The SQL member explicitly returns an empty result for the same request. Return before invoking the native scan when the caller supplies an empty list. [chronicle-reads.ts:18](/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-reads.ts:18)  
+   Severity: High  
+   Blocks: yes
+
+2. **Rust Chronicle backfill admits pages that are withheld from processing.** The native scan checks deletion and retirement but omits the SQL checks for quarantine, pending rederivation, and archived sources. A qualifying meeting in any of those states reaches the batch with its body and counts toward the backfill preview and budget. Apply all three exclusions before returning the page. [chronicle_reads.rs:72](/code/garrytan/gbrain/rust/crates/gbrain-store/src/chronicle_reads.rs:72)  
+   Severity: High  
+   Blocks: yes
+
+3. **The Rust withdrawal guard can allow a forgotten claim to be saved again.** `storeMemberReadPolicy` builds the ordinary member policy even when `q.owner` is true. During a stored write, an expired backing fact on an otherwise readable page in an owner-only source therefore fails the native visibility check. The member-page guard receives no withdrawal and allows the save to proceed. Use the explicit owner policy that the SQL member applies. [private-provenance.ts:188](/code/garrytan/gbrain/src/core/rust-engine/store-members/private-provenance.ts:188)  
+   Severity: High  
+   Blocks: yes
+
+4. **SQL history pruning can commit deletion before recording the history gap.** Both SQL engines expose this member on the root engine. There, the `DELETE` and the two marker updates execute as separate autocommits. A failure after deletion leaves missing versions without `successor_pruned` or `version_history_gap_at`. A retry that finds no excess versions skips both markers, so historical reads can permanently treat incomplete history as continuous. Commit the deletion and markers atomically. [version-prune.ts:22](/code/garrytan/gbrain/src/core/engine-sql/version-prune.ts:22)  
+   Severity: High  
+   Blocks: yes
+
+5. **Lost-response instructions can cause a second destructive prune.** The owner error tells the operator that rerunning a committed prune deletes nothing more. With 106 inline versions, the first call deletes 100 and leaves six. A retry deletes another version. The branch’s own parity test asserts both deletions. The recovery advice must account for the per-call cap before recommending a retry. [confirming-reads.ts:721](/code/garrytan/gbrain/src/core/rust-engine/owner-ipc/confirming-reads.ts:721)  
+   Severity: High  
+   Blocks: yes
+
+6. **Malformed fact IDs can mutate a real row.** The Rust adapters call `Number(id)` before validating string IDs. For example, `"1e2"` passes the safe-integer check and `expireAndDetachFact` expires fact 100 and clears its row number. PostgreSQL rejects that input as a bigint. The same coercion affects supersession and fence updates. Validate the original string as an integer before conversion. [part7-facts.ts:16](/code/garrytan/gbrain/src/core/rust-engine/store-members/part7-facts.ts:16)  
+   Severity: High  
+   Blocks: yes
+
+7. **Postgres source restore loses its read-only-session recovery.** The unmanaged `sources restore` path now writes through `engineSql`, bypassing the `retryReadOnlyAutocommit` handling its previous `executeRaw` call used. On a writable database with a pooled session defaulting to read-only, restore now fails with `25006`. The impact logger uses the same facade and catches the failure, dropping the log row. Preserve the autocommit retry on these root-engine writes. [track2-repair-facade.ts:11](/code/garrytan/gbrain/src/core/engine-sql/track2-repair-facade.ts:11)  
+   Severity: High  
+   Blocks: yes
+
+8. **A wildcard withdrawal suppresses an independent member-page embedding.** For a member-page fact, the Rust code selects the page slug but passes it to `withdrawal_hash_under`, which also checks `*`. A wildcard receipt for another copy of the same claim therefore removes the active member-page copy from the stale census and prevents vector installation. SQL matches only the member page’s exact subject in this case. [embed_backfill.rs:143](/code/garrytan/gbrain/rust/crates/gbrain-store/src/facts/embed_backfill.rs:143)  
+   Severity: Medium  
+   Blocks: yes
+
+9. **Chronicle writes can deadlock inside a Rust transaction.** The returned Chronicle store captures the native `brain` handle. Only creation of that store passes through writer admission. If a caller obtains it from the root engine and awaits `setNextAttempt` inside a transaction on that engine, the native write can wait for the writer held by the transaction awaiting it. Route each operation through admission so the existing transaction-reentry check runs. [chronicle-ledger.ts:92](/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-ledger.ts:92)  
+   Severity: High  
+   Blocks: yes
+
+10. **A second process cannot obtain the Chronicle store over owner IPC.** `chronicleStore` is forwarded to the owner and returns an object of functions. The response codec rejects function values, so the call fails while encoding its result, before the client can issue a Chronicle operation. Dispatch individual operations over IPC or give this factory the explicit capability refusal used by the other local store factories. [chronicle-ledger.ts:94](/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-ledger.ts:94)  
+    Severity: Medium  
+    Blocks: yes
+
+11. **Checking for held-page work invalidates the shadow follower.** I verified that `memberKind` returns `unmapped` for `heldMoveDue`, `heldTargetPageLive`, and `heldEntityPageDeleted`. The follower consequently publishes an invalidation after a successful read, including an ordinary sync check that finds no work. These methods also violate the existing exact-inventory test. Register them as reads. [write-map.ts:253](/code/garrytan/gbrain/src/shadow/write-map.ts:253)  
+    Severity: Medium  
+    Blocks: yes
+
+12. **`lockSourceShared` has contradictory writer-admission classifications.** I verified that it belongs to both `READ_MEMBERS` and `WRITE_MEMBERS`. The read classification wins at runtime, and the existing test requiring exactly one classification for each served member fails. Choose one classification consistent with the lock’s admission contract. [member-access.ts:530](/code/garrytan/gbrain/src/core/rust-engine/member-access.ts:530)  
+    Severity: Medium  
+    Blocks: yes
+
+13. **A 500-page Rust backfill batch loads the entire brain into memory.** The newly wired native scanner calls `all_pages`, deserializes every page, then filters the cursor and sorts the survivors. It repeats that work for every batch, even for a single-source preview. A large unrelated source can exhaust memory while scanning a small one. Walk the page-ID index from `afterId` and stop once the batch is full. [chronicle-reads.ts:22](/code/garrytan/gbrain/src/core/rust-engine/store-members/chronicle-reads.ts:22)  
+    Severity: High  
+    Blocks: yes
+
+14. **Every native job deletion scans the entire migration impact log.** The delete path deserializes every impact record under the writer lock, including records belonging to other jobs. Purging a batch of completed jobs repeats that scan once per job and holds up unrelated writers. An index by job ID would bound the work to affected records. [part7_repair33.rs:87](/code/garrytan/gbrain/rust/crates/gbrain-store/src/facts/part7_repair33.rs:87)  
+    Severity: Medium  
+    Blocks: no
+
+15. **A full embedding batch keeps scanning for another stale fact.** After appending the last requested row, the callback returns `true`. The limit check runs again only when another stale candidate reaches the callback. A one-row request can therefore read and evaluate an arbitrarily long tail of fresh facts after its result is complete. Stop immediately after appending the final row and return early for a zero limit. [embed_backfill.rs:272](/code/garrytan/gbrain/rust/crates/gbrain-store/src/facts/embed_backfill.rs:272)  
+    Severity: Medium  
+    Blocks: no
+
+Recommendation: Block the merge because an explicitly empty Rust Chronicle source scope returns page bodies and frontmatter from every source.
+VERDICT: FINDINGS

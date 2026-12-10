@@ -1,0 +1,34 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-repair33-request-abort.test.ts:
+(pass) PostgresEngine.replayPagePurges sends one statement normally and none after cancellation [1.36ms]
+(pass) PostgresEngine.restoreArchivedSource sends one statement normally and none after cancellation [0.26ms]
+(pass) PostgresEngine.writeReasonPurgeTombstones sends one statement normally and none after cancellation [0.44ms]
+(pass) PostgresEngine.expireCapturedFacts sends one statement normally and none after cancellation [0.20ms]
+(pass) PostgresEngine.insertImpactLogRow sends one statement normally and none after cancellation [0.15ms]
+(pass) PostgresEngine.reattributeSessionFacts sends one statement normally and none after cancellation [0.29ms]
+(pass) PostgresEngine.rehomeEntityFacts sends one statement normally and none after cancellation [0.13ms]
+(pass) PostgresEngine.replaceOpCheckpointAtVersion sends one statement normally and none after cancellation [0.10ms]
+(pass) PostgresEngine.restoreOntologyFact sends one statement normally and none after cancellation [0.15ms]
+(pass) PostgresEngine.retireSessionTakes sends one statement normally and none after cancellation [0.09ms]
+(pass) PostgresEngine.deriveAccessReaders sends one statement normally and none after cancellation [0.09ms]
+(pass) PostgresEngine.rewriteTimelineRow sends one statement normally and none after cancellation [0.09ms]
+(pass) PostgresEngine refuses the next repair statement when cancellation follows the first [0.41ms]
+(pass) PGLiteEngine.replayPagePurges sends one statement normally and none after cancellation [0.10ms]
+(pass) PGLiteEngine.restoreArchivedSource sends one statement normally and none after cancellation [0.05ms]
+(pass) PGLiteEngine.writeReasonPurgeTombstones sends one statement normally and none after cancellation [0.04ms]
+(pass) PGLiteEngine.expireCapturedFacts sends one statement normally and none after cancellation [0.30ms]
+(pass) PGLiteEngine.insertImpactLogRow sends one statement normally and none after cancellation [0.05ms]
+(pass) PGLiteEngine.reattributeSessionFacts sends one statement normally and none after cancellation [0.04ms]
+(pass) PGLiteEngine.rehomeEntityFacts sends one statement normally and none after cancellation [0.03ms]
+(pass) PGLiteEngine.replaceOpCheckpointAtVersion sends one statement normally and none after cancellation [0.03ms]
+(pass) PGLiteEngine.restoreOntologyFact sends one statement normally and none after cancellation [0.03ms]
+(pass) PGLiteEngine.retireSessionTakes sends one statement normally and none after cancellation [0.05ms]
+(pass) PGLiteEngine.deriveAccessReaders sends one statement normally and none after cancellation [0.03ms]
+(pass) PGLiteEngine.rewriteTimelineRow sends one statement normally and none after cancellation [0.03ms]
+(pass) PGLiteEngine refuses the next repair statement when cancellation follows the first [0.06ms]
+
+ 26 pass
+ 0 fail
+ 78 expect() calls
+Ran 26 tests across 1 file. [466.00ms]

@@ -1,0 +1,85 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-exact21.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) settleFactsReconcile records a complete outcome so a fenced page stops draining, and a deferred page stays due [267.78ms]
+(pass) settleFactsReconcile at a stale revision records nothing for a page that moved on [138.37ms]
+(pass) lockReconcileRevision confirms the live revision, rejects a stale one and a missing page [129.87ms]
+(pass) selectFactsReconcileDrain bulk-settles fenceless pages, returns only fenced ones and honors pageLimit [165.80ms]
+(pass) expireFactsOfGonePages expires the gone slugs' filed and about facts and keeps a control slug's [174.98ms]
+(pass) heldEntityPageDeleted sees a soft-deleted page and not a live or missing one [157.99ms]
+(pass) heldTargetPageLive sees a live page and not a soft-deleted or missing one [146.55ms]
+(pass) heldMoveDue is false for a held row no rule narrows and for a source with no rows [133.80ms]
+(pass) lockSourceShared resolves on a live source and a missing one and writes nothing [114.26ms]
+(pass) lockAgentWritebackSetting resolves on the setting key and a write lands after it [99.49ms]
+(pass) linkSupersededFact points the old fact at its replacement and leaves a control pair unlinked [137.54ms]
+(pass) expireFactsByWithdrawal expires every live copy of the claim at its subject and keeps a different claim [135.20ms]
+(pass) setPurgeEffectData replaces one Git effect data wholesale and leaves a control effect untouched [152.79ms]
+(pass) lockApprovedFacts holds the batch and expireApprovedFacts expires exactly the named active facts [139.30ms]
+(pass) replaceVersionChangeReasons replaces only the versions still holding the reason they were named with [142.56ms]
+(pass) supersedeDuplicateFacts expires the named live same-claim copies as superseded by the kept row and leaves the kept row alone [131.28ms]
+(pass) linkStruckDuplicateFacts links already-expired unlinked copies to the kept row and leaves live and linked rows alone [128.15ms]
+(pass) restoreExtractorFact revives an expired unpositioned fact only at the exact previewed expiry text [136.49ms]
+(pass) moveFactClaimDates moves each still-previewed database-only claim to UTC midnight of its day and leaves edited rows alone [135.89ms]
+(pass) detachFenceRowFacts clears the row number and fence page of the named row only [121.29ms]
+(pass) setTakeSupersededBy points a stored take at its successor, clears it again and leaves other rows alone [157.07ms]
+[pglite arm] test/engine-parity/part7-exact21.test.ts: 21 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-exact21.test.ts: 21 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-exact21.test.ts: 21 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) expireFactInPlace expires target and preserves control [218.30ms]
+(pass) expireAndDetachFact clears an existing row number and preserves control row [128.20ms]
+(pass) expireFactsByIds returns and expires only named active target [116.13ms]
+(pass) setFactSupersededBy links target to successor and leaves control [125.81ms]
+(pass) factsOrAliasesMayMatch recognizes an entity token but not unrelated token [113.91ms]
+(pass) scanUnfencedFactRows preserves null-first and non-ASCII fact rows [130.23ms]
+(pass) scanUnfencedFactRows reports accented SQL locale order separately from native UTF-8 byte order [124.85ms]
+(pass) lockPageById retains a real page and accepts a missing page no-op [138.02ms]
+(pass) maxConversationRowNum returns highest row among a page and ignores control page [130.81ms]
+(pass) maxConversationRowNum answers exactly null for an empty page (never 0) [107.40ms]
+(pass) stampConversationSourceWindows makes selected row clearable and leaves anchored control active [132.99ms]
+(pass) moveConversationSourceWindows moves key so old key clear expires target only [128.52ms]
+(pass) narrowConversationExpiredCopies makes distinct active and expired copies private and leaves control world [120.11ms]
+(pass) clearConversationPageFacts expires active extraction row but deletes audit row [112.74ms]
+(pass) deleteConversationOutcomeRows returns and removes only outcome row [115.59ms]
+(pass) updateFenceFactCells changes target cells and preserves control [122.21ms]
+(pass) adoptFactIntoFence gives unfenced target a fence coordinate only once [114.22ms]
+(pass) moveKeptFactRows moves claimed coordinate above page high-water mark [122.07ms]
+(pass) clearFenceHoldRows deletes a held generation seeded through its public writer [122.07ms]
+(pass) placeRelinkedFact links eligible row and rejects already linked control [138.46ms]
+(pass) linkConversationFact links exact extractor row and rejects wrong claim control [154.82ms]
+(pass) installFactEmbeddings installs a current batch token and stale census becomes zero [135.90ms]
+(pass) installFactEmbeddings refuses a stale configuration or source and installs a batch whole [205.39ms]
+(pass) setRowTrustTier lowers tier and records its owner decision [130.63ms]
+[pglite arm] test/engine-parity/part7-facts21.test.ts: 24 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-facts21.test.ts: 24 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-facts21.test.ts: 24 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7-repair33-checkpoint.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version [191.09ms]
+[pglite arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7-repair33-replay.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) replayPagePurges preserves purged_at while replacing slug and request [198.63ms]
+[pglite arm] test/engine-parity/part7-repair33-replay.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-repair33-replay.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-repair33-replay.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 47 pass
+ 0 fail
+ 817 expect() calls
+Ran 47 tests across 4 files. [34.06s]

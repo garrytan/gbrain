@@ -1,0 +1,34 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-facts21.test.ts:
+  Setting up brain schema (v349)...
+(pass) expireFactInPlace expires target and preserves control [120.80ms]
+(pass) expireAndDetachFact clears an existing row number and preserves control row [67.09ms]
+(pass) expireFactsByIds returns and expires only named active target [55.27ms]
+(pass) setFactSupersededBy links target to successor and leaves control [58.58ms]
+(pass) factsOrAliasesMayMatch recognizes an entity token but not unrelated token [46.17ms]
+(pass) scanUnfencedFactRows preserves null-first and non-ASCII fact rows [56.34ms]
+(pass) scanUnfencedFactRows reports accented SQL locale order separately from native UTF-8 byte order [57.59ms]
+(pass) lockPageById retains a real page and accepts a missing page no-op [66.88ms]
+(pass) maxConversationRowNum returns highest row among a page and ignores control page [51.85ms]
+(pass) maxConversationRowNum answers exactly null for an empty page (never 0) [55.89ms]
+(pass) stampConversationSourceWindows makes selected row clearable and leaves anchored control active [60.97ms]
+(pass) moveConversationSourceWindows moves key so old key clear expires target only [65.99ms]
+(pass) narrowConversationExpiredCopies makes distinct active and expired copies private and leaves control world [66.24ms]
+(pass) clearConversationPageFacts expires active extraction row but deletes audit row [60.51ms]
+(pass) deleteConversationOutcomeRows returns and removes only outcome row [58.65ms]
+(pass) updateFenceFactCells changes target cells and preserves control [57.33ms]
+(pass) adoptFactIntoFence gives unfenced target a fence coordinate only once [52.40ms]
+(pass) moveKeptFactRows moves claimed coordinate above page high-water mark [55.78ms]
+(pass) clearFenceHoldRows deletes a held generation seeded through its public writer [49.10ms]
+(pass) placeRelinkedFact links eligible row and rejects already linked control [56.76ms]
+(pass) linkConversationFact links exact extractor row and rejects wrong claim control [70.31ms]
+(pass) installFactEmbeddings installs a current batch token and stale census becomes zero [64.49ms]
+(pass) installFactEmbeddings refuses a stale configuration or source and installs a batch whole [78.03ms]
+(pass) setRowTrustTier lowers tier and records its owner decision [60.42ms]
+[pglite arm] test/engine-parity/part7-facts21.test.ts: 24 served, 0 typed refusals, 0 capability exclusions
+
+ 24 pass
+ 0 fail
+ 115 expect() calls
+Ran 24 tests across 1 file. [3.90s]
