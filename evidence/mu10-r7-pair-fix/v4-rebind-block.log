@@ -1,0 +1,687 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [134.05ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: narrowed owner cannot overwrite a private page [121.05ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: an honest record-less call emits no replacement warning [73.83ms]
+[mu10-r4 pglite] PASS
+(pass) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [78.02ms]
+[mu10-r4 pglite] PASS
+(pass) N3-3 token: group additions and removals refuse with and without a record [86.23ms]
+[mu10-r4 pglite] PASS
+(pass) C3-10 token: omitted member cannot become the replacement owner [61.56ms]
+[mu10-r4 pglite] PASS
+(pass) R1 token: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [94.50ms]
+[mu10-r4 pglite] PASS
+(pass) N3-9 token: malformed member claims produce the typed authority refusal [91.83ms]
+[mu10-r4 pglite] PASS
+(pass) C3-2 token: a stored private-source grant reads the private page it names [147.35ms]
+[mu10-r4 pglite] PASS
+(pass) C3-3 token: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [102.49ms]
+[mu10-r4 pglite] PASS
+(pass) N3-5 token: a disabled member's credential answers member_mismatch with any claim on every arm [57.95ms]
+[mu10-r4 pglite] PASS
+(pass) M2 token: the credential's stored operation list governs served whole operations [58.44ms]
+[mu10-r4 pglite] FAIL 304 |       }, async () => {
+305 |         try { promoted = await check(f, auth, null); } catch (error) { promoted = error; }
+306 |       }));
+307 |       expect(rebound).toBe(true);
+308 |       expect(liveReads).toBeGreaterThanOrEqual(2);
+309 |       expect(promoted).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+                             ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
++   "access": {
++     "applyRemoteReadPolicy": false,
++     "audience": null,
++     "audienceIdentities": [],
++     "audienceKindMembers": [],
++     "folderCoverage": [],
++     "hidePrivate": false,
++     "identity": [
++       "member:alice-example",
++     ],
++     "labelledOnly": false,
++     "lineage": true,
++     "owner": true,
++     "ownerReads": true,
++     "ownerReadsRestricted": false,
++     "privateFactSources": [],
++     "privateReadableSources": [],
++     "remotePolicy": {
++       "membersReadLineage": false,
++       "ownerMember": "alice-example",
++       "ownerReadsRestricted": false,
++       "privacyRelaxed": false,
++       "restricted": true,
++       "schemaVersion": 355,
++       "serves": {
++         "enforce": true,
++         "from": "members",
++         "several": true,
++         "since": 1796870553.821,
++       },
++     },
++     "restricted": true,
++     "satisfiedRuleIds": [],
++   },
++   "auth": {
++     "allowedSources": [
++       "work",
++     ],
++     "clientId": "94016fa4-0d84-4271-bb52-36d18bf1f506",
++     "member": {
++       "groups": [],
++       "id": "bob-example",
++     },
++     "principal": {
++       "id": "94016fa4-0d84-4271-bb52-36d18bf1f506",
++       "kind": "legacy_token",
++     },
++     "scopes": [
++       "read",
++       "write",
++     ],
++     "sourceId": "work",
++     "token": "",
++   },
++   "bound": null,
++   "claimed": null,
+  }
+
+- Expected  - 2
++ Received  + 56
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:309:24)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:275:11)
+
+304 |       }, async () => {
+305 |         try { promoted = await check(f, auth, null); } catch (error) { promoted = error; }
+306 |       }));
+307 |       expect(rebound).toBe(true);
+308 |       expect(liveReads).toBeGreaterThanOrEqual(2);
+309 |       expect(promoted).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+                             ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
++   "access": {
++     "applyRemoteReadPolicy": false,
++     "audience": null,
++     "audienceIdentities": [],
++     "audienceKindMembers": [],
++     "folderCoverage": [],
++     "hidePrivate": false,
++     "identity": [
++       "member:alice-example",
++     ],
++     "labelledOnly": false,
++     "lineage": true,
++     "owner": true,
++     "ownerReads": true,
++     "ownerReadsRestricted": false,
++     "privateFactSources": [],
++     "privateReadableSources": [],
++     "remotePolicy": {
++       "membersReadLineage": false,
++       "ownerMember": "alice-example",
++       "ownerReadsRestricted": false,
++       "privacyRelaxed": false,
++       "restricted": true,
++       "schemaVersion": 355,
++       "serves": {
++         "enforce": true,
++         "from": "members",
++         "several": true,
++         "since": 1796870553.821,
++       },
++     },
++     "restricted": true,
++     "satisfiedRuleIds": [],
++   },
++   "auth": {
++     "allowedSources": [
++       "work",
++     ],
++     "clientId": "94016fa4-0d84-4271-bb52-36d18bf1f506",
++     "member": {
++       "groups": [],
++       "id": "bob-example",
++     },
++     "principal": {
++       "id": "94016fa4-0d84-4271-bb52-36d18bf1f506",
++       "kind": "legacy_token",
++     },
++     "scopes": [
++       "read",
++       "write",
++     ],
++     "sourceId": "work",
++     "token": "",
++   },
++   "bound": null,
++   "claimed": null,
+  }
+
+- Expected  - 2
++ Received  + 56
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:309:24)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:275:11)
+(fail) M3-2A token: a double rebind around the store record never promotes a record-less frame to the owner [61.05ms]
+[mu10-r4 pglite] FAIL 339 |       }, async () => {
+340 |         try { answered = await check(f, f.auth, null); } catch (error) { answered = error; }
+341 |       }));
+342 |       expect(rebound).toBe(true);
+343 |       expect(liveReads).toBeGreaterThanOrEqual(2);
+344 |       expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+                             ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
++   "access": {
++     "applyRemoteReadPolicy": false,
++     "audience": null,
++     "audienceIdentities": [],
++     "audienceKindMembers": [],
++     "folderCoverage": [],
++     "hidePrivate": false,
++     "identity": [
++       "member:alice-example",
++     ],
++     "labelledOnly": false,
++     "lineage": true,
++     "owner": true,
++     "ownerReads": true,
++     "ownerReadsRestricted": false,
++     "privateFactSources": [],
++     "privateReadableSources": [],
++     "remotePolicy": {
++       "membersReadLineage": false,
++       "ownerMember": "alice-example",
++       "ownerReadsRestricted": false,
++       "privacyRelaxed": false,
++       "restricted": true,
++       "schemaVersion": 355,
++       "serves": {
++         "enforce": true,
++         "from": "members",
++         "several": true,
++         "since": 1796870553.887,
++       },
++     },
++     "restricted": true,
++     "satisfiedRuleIds": [],
++   },
++   "auth": {
++     "allowedSources": [
++       "work",
++     ],
++     "clientId": "246c95fa-a6bf-4b12-85a4-ce4056326b3d",
++     "member": null,
++     "principal": {
++       "id": "246c95fa-a6bf-4b12-85a4-ce4056326b3d",
++       "kind": "legacy_token",
++     },
++     "scopes": [
++       "read",
++       "write",
++     ],
++     "sourceId": "work",
++     "token": "",
++   },
++   "bound": null,
++   "claimed": null,
+  }
+
+- Expected  - 2
++ Received  + 53
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:344:24)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:313:11)
+
+339 |       }, async () => {
+340 |         try { answered = await check(f, f.auth, null); } catch (error) { answered = error; }
+341 |       }));
+342 |       expect(rebound).toBe(true);
+343 |       expect(liveReads).toBeGreaterThanOrEqual(2);
+344 |       expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+                             ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
++   "access": {
++     "applyRemoteReadPolicy": false,
++     "audience": null,
++     "audienceIdentities": [],
++     "audienceKindMembers": [],
++     "folderCoverage": [],
++     "hidePrivate": false,
++     "identity": [
++       "member:alice-example",
++     ],
++     "labelledOnly": false,
++     "lineage": true,
++     "owner": true,
++     "ownerReads": true,
++     "ownerReadsRestricted": false,
++     "privateFactSources": [],
++     "privateReadableSources": [],
++     "remotePolicy": {
++       "membersReadLineage": false,
++       "ownerMember": "alice-example",
++       "ownerReadsRestricted": false,
++       "privacyRelaxed": false,
++       "restricted": true,
++       "schemaVersion": 355,
++       "serves": {
++         "enforce": true,
++         "from": "members",
++         "several": true,
++         "since": 1796870553.887,
++       },
++     },
++     "restricted": true,
++     "satisfiedRuleIds": [],
++   },
++   "auth": {
++     "allowedSources": [
++       "work",
++     ],
++     "clientId": "246c95fa-a6bf-4b12-85a4-ce4056326b3d",
++     "member": null,
++     "principal": {
++       "id": "246c95fa-a6bf-4b12-85a4-ce4056326b3d",
++       "kind": "legacy_token",
++     },
++     "scopes": [
++       "read",
++       "write",
++     ],
++     "sourceId": "work",
++     "token": "",
++   },
++   "bound": null,
++   "claimed": null,
+  }
+
+- Expected  - 2
++ Received  + 53
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:344:24)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:313:11)
+(fail) M3-2B token: a rebind to the owner followed by a disable never answers owner access [67.19ms]
+[mu10-r4 pglite] PASS
+(pass) R2 token: a credential revoked between the claim check's two grant reads fails closed [57.92ms]
+[mu10-r4 pglite] PASS
+(pass) R3 token: a claimed ownerReads or hidePrivate wider than the store record refuses [63.31ms]
+[mu10-r4 pglite] PASS
+(pass) R4 token: a self-audience owner frame never carries owner reads [73.04ms]
+[mu10-r4 pglite] PASS
+(pass) R5 token: a stdio frame never yields owner reads [66.79ms]
+[mu10-r4 pglite] PASS
+(pass) R6 token: the store's remote policy governs the session when the claimed record omits it [58.84ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [68.61ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: narrowed owner cannot overwrite a private page [76.27ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: an honest record-less call emits no replacement warning [63.73ms]
+[mu10-r4 pglite] PASS
+(pass) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [65.79ms]
+[mu10-r4 pglite] PASS
+(pass) N3-3 client: group additions and removals refuse with and without a record [62.97ms]
+[mu10-r4 pglite] PASS
+(pass) C3-10 client: omitted member cannot become the replacement owner [51.02ms]
+[mu10-r4 pglite] PASS
+(pass) R1 client: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [65.06ms]
+[mu10-r4 pglite] PASS
+(pass) N3-9 client: malformed member claims produce the typed authority refusal [55.36ms]
+[mu10-r4 pglite] PASS
+(pass) C3-2 client: a stored private-source grant reads the private page it names [81.79ms]
+[mu10-r4 pglite] PASS
+(pass) C3-3 client: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [71.90ms]
+[mu10-r4 pglite] PASS
+(pass) N3-5 client: a disabled member's credential answers member_mismatch with any claim on every arm [53.77ms]
+[mu10-r4 pglite] PASS
+(pass) M2 client: the credential's stored operation list governs served whole operations [53.19ms]
+[mu10-r4 pglite] FAIL 304 |       }, async () => {
+305 |         try { promoted = await check(f, auth, null); } catch (error) { promoted = error; }
+306 |       }));
+307 |       expect(rebound).toBe(true);
+308 |       expect(liveReads).toBeGreaterThanOrEqual(2);
+309 |       expect(promoted).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+                             ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
++   "access": {
++     "applyRemoteReadPolicy": false,
++     "audience": null,
++     "audienceIdentities": [],
++     "audienceKindMembers": [],
++     "folderCoverage": [],
++     "hidePrivate": false,
++     "identity": [
++       "member:alice-example",
++     ],
++     "labelledOnly": false,
++     "lineage": true,
++     "owner": true,
++     "ownerReads": true,
++     "ownerReadsRestricted": false,
++     "privateFactSources": [],
++     "privateReadableSources": [],
++     "remotePolicy": {
++       "membersReadLineage": false,
++       "ownerMember": "alice-example",
++       "ownerReadsRestricted": false,
++       "privacyRelaxed": false,
++       "restricted": true,
++       "schemaVersion": 355,
++       "serves": {
++         "enforce": true,
++         "from": "members",
++         "several": true,
++         "since": 1796870555.042,
++       },
++     },
++     "restricted": true,
++     "satisfiedRuleIds": [],
++   },
++   "auth": {
++     "allowedSources": [
++       "work",
++     ],
++     "clientId": "round-four-client",
++     "member": {
++       "groups": [],
++       "id": "bob-example",
++     },
++     "principal": {
++       "id": "round-four-client",
++       "kind": "oauth_client",
++     },
++     "scopes": [
++       "read",
++       "write",
++     ],
++     "sourceId": "work",
++     "token": "",
++   },
++   "bound": null,
++   "claimed": null,
+  }
+
+- Expected  - 2
++ Received  + 56
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:309:24)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:275:11)
+
+304 |       }, async () => {
+305 |         try { promoted = await check(f, auth, null); } catch (error) { promoted = error; }
+306 |       }));
+307 |       expect(rebound).toBe(true);
+308 |       expect(liveReads).toBeGreaterThanOrEqual(2);
+309 |       expect(promoted).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+                             ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
++   "access": {
++     "applyRemoteReadPolicy": false,
++     "audience": null,
++     "audienceIdentities": [],
++     "audienceKindMembers": [],
++     "folderCoverage": [],
++     "hidePrivate": false,
++     "identity": [
++       "member:alice-example",
++     ],
++     "labelledOnly": false,
++     "lineage": true,
++     "owner": true,
++     "ownerReads": true,
++     "ownerReadsRestricted": false,
++     "privateFactSources": [],
++     "privateReadableSources": [],
++     "remotePolicy": {
++       "membersReadLineage": false,
++       "ownerMember": "alice-example",
++       "ownerReadsRestricted": false,
++       "privacyRelaxed": false,
++       "restricted": true,
++       "schemaVersion": 355,
++       "serves": {
++         "enforce": true,
++         "from": "members",
++         "several": true,
++         "since": 1796870555.042,
++       },
++     },
++     "restricted": true,
++     "satisfiedRuleIds": [],
++   },
++   "auth": {
++     "allowedSources": [
++       "work",
++     ],
++     "clientId": "round-four-client",
++     "member": {
++       "groups": [],
++       "id": "bob-example",
++     },
++     "principal": {
++       "id": "round-four-client",
++       "kind": "oauth_client",
++     },
++     "scopes": [
++       "read",
++       "write",
++     ],
++     "sourceId": "work",
++     "token": "",
++   },
++   "bound": null,
++   "claimed": null,
+  }
+
+- Expected  - 2
++ Received  + 56
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:309:24)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:275:11)
+(fail) M3-2A client: a double rebind around the store record never promotes a record-less frame to the owner [61.53ms]
+[mu10-r4 pglite] FAIL 339 |       }, async () => {
+340 |         try { answered = await check(f, f.auth, null); } catch (error) { answered = error; }
+341 |       }));
+342 |       expect(rebound).toBe(true);
+343 |       expect(liveReads).toBeGreaterThanOrEqual(2);
+344 |       expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+                             ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
++   "access": {
++     "applyRemoteReadPolicy": false,
++     "audience": null,
++     "audienceIdentities": [],
++     "audienceKindMembers": [],
++     "folderCoverage": [],
++     "hidePrivate": false,
++     "identity": [
++       "member:alice-example",
++     ],
++     "labelledOnly": false,
++     "lineage": true,
++     "owner": true,
++     "ownerReads": true,
++     "ownerReadsRestricted": false,
++     "privateFactSources": [],
++     "privateReadableSources": [],
++     "remotePolicy": {
++       "membersReadLineage": false,
++       "ownerMember": "alice-example",
++       "ownerReadsRestricted": false,
++       "privacyRelaxed": false,
++       "restricted": true,
++       "schemaVersion": 355,
++       "serves": {
++         "enforce": true,
++         "from": "members",
++         "several": true,
++         "since": 1796870555.101,
++       },
++     },
++     "restricted": true,
++     "satisfiedRuleIds": [],
++   },
++   "auth": {
++     "allowedSources": [
++       "work",
++     ],
++     "clientId": "round-four-client",
++     "member": null,
++     "principal": {
++       "id": "round-four-client",
++       "kind": "oauth_client",
++     },
++     "scopes": [
++       "read",
++       "write",
++     ],
++     "sourceId": "work",
++     "token": "",
++   },
++   "bound": null,
++   "claimed": null,
+  }
+
+- Expected  - 2
++ Received  + 53
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:344:24)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:313:11)
+
+339 |       }, async () => {
+340 |         try { answered = await check(f, f.auth, null); } catch (error) { answered = error; }
+341 |       }));
+342 |       expect(rebound).toBe(true);
+343 |       expect(liveReads).toBeGreaterThanOrEqual(2);
+344 |       expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+                             ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "code": "permission_denied",
+-   "reason": "member_mismatch",
++   "access": {
++     "applyRemoteReadPolicy": false,
++     "audience": null,
++     "audienceIdentities": [],
++     "audienceKindMembers": [],
++     "folderCoverage": [],
++     "hidePrivate": false,
++     "identity": [
++       "member:alice-example",
++     ],
++     "labelledOnly": false,
++     "lineage": true,
++     "owner": true,
++     "ownerReads": true,
++     "ownerReadsRestricted": false,
++     "privateFactSources": [],
++     "privateReadableSources": [],
++     "remotePolicy": {
++       "membersReadLineage": false,
++       "ownerMember": "alice-example",
++       "ownerReadsRestricted": false,
++       "privacyRelaxed": false,
++       "restricted": true,
++       "schemaVersion": 355,
++       "serves": {
++         "enforce": true,
++         "from": "members",
++         "several": true,
++         "since": 1796870555.101,
++       },
++     },
++     "restricted": true,
++     "satisfiedRuleIds": [],
++   },
++   "auth": {
++     "allowedSources": [
++       "work",
++     ],
++     "clientId": "round-four-client",
++     "member": null,
++     "principal": {
++       "id": "round-four-client",
++       "kind": "oauth_client",
++     },
++     "scopes": [
++       "read",
++       "write",
++     ],
++     "sourceId": "work",
++     "token": "",
++   },
++   "bound": null,
++   "claimed": null,
+  }
+
+- Expected  - 2
++ Received  + 53
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:344:24)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:313:11)
+(fail) M3-2B client: a rebind to the owner followed by a disable never answers owner access [59.69ms]
+[mu10-r4 pglite] PASS
+(pass) R2 client: a credential revoked between the claim check's two grant reads fails closed [60.17ms]
+[mu10-r4 pglite] PASS
+(pass) R3 client: a claimed ownerReads or hidePrivate wider than the store record refuses [63.95ms]
+[mu10-r4 pglite] PASS
+(pass) R4 client: a self-audience owner frame never carries owner reads [61.06ms]
+[mu10-r4 pglite] PASS
+(pass) R5 client: a stdio frame never yields owner reads [57.95ms]
+[mu10-r4 pglite] PASS
+(pass) R6 client: the store's remote policy governs the session when the claimed record omits it [56.34ms]
+
+4 tests failed:
+(fail) M3-2A token: a double rebind around the store record never promotes a record-less frame to the owner [61.05ms]
+(fail) M3-2B token: a rebind to the owner followed by a disable never answers owner access [67.19ms]
+(fail) M3-2A client: a double rebind around the store record never promotes a record-less frame to the owner [61.53ms]
+(fail) M3-2B client: a rebind to the owner followed by a disable never answers owner access [59.69ms]
+
+ 34 pass
+ 4 fail
+ 110 expect() calls
+Ran 38 tests across 1 file. [5.29s]

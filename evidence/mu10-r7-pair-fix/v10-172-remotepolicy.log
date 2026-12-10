@@ -1,0 +1,213 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [125.71ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: narrowed owner cannot overwrite a private page [118.39ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: an honest record-less call emits no replacement warning [62.63ms]
+[mu10-r4 pglite] PASS
+(pass) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [72.89ms]
+[mu10-r4 pglite] PASS
+(pass) N3-3 token: group additions and removals refuse with and without a record [70.47ms]
+[mu10-r4 pglite] PASS
+(pass) C3-10 token: omitted member cannot become the replacement owner [52.93ms]
+[mu10-r4 pglite] PASS
+(pass) R1 token: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [74.38ms]
+[mu10-r4 pglite] PASS
+(pass) N3-9 token: malformed member claims produce the typed authority refusal [63.31ms]
+[mu10-r4 pglite] PASS
+(pass) C3-2 token: a stored private-source grant reads the private page it names [118.32ms]
+[mu10-r4 pglite] PASS
+(pass) C3-3 token: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [97.83ms]
+[mu10-r4 pglite] PASS
+(pass) N3-5 token: a disabled member's credential answers member_mismatch with any claim on every arm [63.01ms]
+[mu10-r4 pglite] PASS
+(pass) M2 token: the credential's stored operation list governs served whole operations [68.60ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2A token: a double rebind around the store record never promotes a record-less frame to the owner [75.69ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2B token: a rebind to the owner followed by a disable never answers owner access [79.67ms]
+[mu10-r4 pglite] PASS
+(pass) R2 token: a credential revoked between the claim check's two grant reads fails closed [61.73ms]
+[mu10-r4 pglite] PASS
+(pass) R3 token: a claimed ownerReads or hidePrivate wider than the store record refuses [70.03ms]
+[mu10-r4 pglite] PASS
+(pass) R4 token: a self-audience owner frame never carries owner reads [72.65ms]
+[mu10-r4 pglite] PASS
+(pass) R5 token: a stdio frame never yields owner reads [63.60ms]
+[mu10-r4 pglite] FAIL 415 |       const own = await record(f);
+416 |       const claimed = { ...own, remotePolicy: null } as unknown as CallerAccess;
+417 |       const result = await check(f, f.auth, claimed) as { access?: CallerAccess };
+418 |       // The claimed record's absent policy never reaches the session: the store's policy rides along.
+419 |       if (servedConnectionOf(f.engine)) expect(result && typeof result === 'object').toBe(true);
+420 |       else expect(result.access?.remotePolicy).toEqual(own.remotePolicy);
+                                                     ^
+error: expect(received).toEqual(expected)
+
+- {
+-   "membersReadLineage": false,
+-   "ownerMember": "alice-example",
+-   "ownerReadsRestricted": false,
+-   "privacyRelaxed": false,
+-   "restricted": true,
+-   "schemaVersion": 355,
+-   "serves": {
+-     "enforce": true,
+-     "from": "members",
+-     "several": true,
+-     "since": 1796870586.12,
+-   },
+- }
++ null
+
+- Expected  - 14
++ Received  + 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:420:48)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:412:11)
+
+415 |       const own = await record(f);
+416 |       const claimed = { ...own, remotePolicy: null } as unknown as CallerAccess;
+417 |       const result = await check(f, f.auth, claimed) as { access?: CallerAccess };
+418 |       // The claimed record's absent policy never reaches the session: the store's policy rides along.
+419 |       if (servedConnectionOf(f.engine)) expect(result && typeof result === 'object').toBe(true);
+420 |       else expect(result.access?.remotePolicy).toEqual(own.remotePolicy);
+                                                     ^
+error: expect(received).toEqual(expected)
+
+- {
+-   "membersReadLineage": false,
+-   "ownerMember": "alice-example",
+-   "ownerReadsRestricted": false,
+-   "privacyRelaxed": false,
+-   "restricted": true,
+-   "schemaVersion": 355,
+-   "serves": {
+-     "enforce": true,
+-     "from": "members",
+-     "several": true,
+-     "since": 1796870586.12,
+-   },
+- }
++ null
+
+- Expected  - 14
++ Received  + 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:420:48)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:412:11)
+(fail) R6 token: the store's remote policy governs the session when the claimed record omits it [60.25ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [59.92ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: narrowed owner cannot overwrite a private page [76.50ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: an honest record-less call emits no replacement warning [59.91ms]
+[mu10-r4 pglite] PASS
+(pass) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [57.78ms]
+[mu10-r4 pglite] PASS
+(pass) N3-3 client: group additions and removals refuse with and without a record [72.23ms]
+[mu10-r4 pglite] PASS
+(pass) C3-10 client: omitted member cannot become the replacement owner [52.27ms]
+[mu10-r4 pglite] PASS
+(pass) R1 client: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [67.47ms]
+[mu10-r4 pglite] PASS
+(pass) N3-9 client: malformed member claims produce the typed authority refusal [64.76ms]
+[mu10-r4 pglite] PASS
+(pass) C3-2 client: a stored private-source grant reads the private page it names [83.66ms]
+[mu10-r4 pglite] PASS
+(pass) C3-3 client: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [70.82ms]
+[mu10-r4 pglite] PASS
+(pass) N3-5 client: a disabled member's credential answers member_mismatch with any claim on every arm [64.71ms]
+[mu10-r4 pglite] PASS
+(pass) M2 client: the credential's stored operation list governs served whole operations [53.08ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2A client: a double rebind around the store record never promotes a record-less frame to the owner [57.90ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2B client: a rebind to the owner followed by a disable never answers owner access [57.21ms]
+[mu10-r4 pglite] PASS
+(pass) R2 client: a credential revoked between the claim check's two grant reads fails closed [53.05ms]
+[mu10-r4 pglite] PASS
+(pass) R3 client: a claimed ownerReads or hidePrivate wider than the store record refuses [64.02ms]
+[mu10-r4 pglite] PASS
+(pass) R4 client: a self-audience owner frame never carries owner reads [63.95ms]
+[mu10-r4 pglite] PASS
+(pass) R5 client: a stdio frame never yields owner reads [60.73ms]
+[mu10-r4 pglite] FAIL 415 |       const own = await record(f);
+416 |       const claimed = { ...own, remotePolicy: null } as unknown as CallerAccess;
+417 |       const result = await check(f, f.auth, claimed) as { access?: CallerAccess };
+418 |       // The claimed record's absent policy never reaches the session: the store's policy rides along.
+419 |       if (servedConnectionOf(f.engine)) expect(result && typeof result === 'object').toBe(true);
+420 |       else expect(result.access?.remotePolicy).toEqual(own.remotePolicy);
+                                                     ^
+error: expect(received).toEqual(expected)
+
+- {
+-   "membersReadLineage": false,
+-   "ownerMember": "alice-example",
+-   "ownerReadsRestricted": false,
+-   "privacyRelaxed": false,
+-   "restricted": true,
+-   "schemaVersion": 355,
+-   "serves": {
+-     "enforce": true,
+-     "from": "members",
+-     "several": true,
+-     "since": 1796870587.321,
+-   },
+- }
++ null
+
+- Expected  - 14
++ Received  + 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:420:48)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:412:11)
+
+415 |       const own = await record(f);
+416 |       const claimed = { ...own, remotePolicy: null } as unknown as CallerAccess;
+417 |       const result = await check(f, f.auth, claimed) as { access?: CallerAccess };
+418 |       // The claimed record's absent policy never reaches the session: the store's policy rides along.
+419 |       if (servedConnectionOf(f.engine)) expect(result && typeof result === 'object').toBe(true);
+420 |       else expect(result.access?.remotePolicy).toEqual(own.remotePolicy);
+                                                     ^
+error: expect(received).toEqual(expected)
+
+- {
+-   "membersReadLineage": false,
+-   "ownerMember": "alice-example",
+-   "ownerReadsRestricted": false,
+-   "privacyRelaxed": false,
+-   "restricted": true,
+-   "schemaVersion": 355,
+-   "serves": {
+-     "enforce": true,
+-     "from": "members",
+-     "several": true,
+-     "since": 1796870587.321,
+-   },
+- }
++ null
+
+- Expected  - 14
++ Received  + 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:420:48)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:412:11)
+(fail) R6 client: the store's remote policy governs the session when the claimed record omits it [59.16ms]
+
+2 tests failed:
+(fail) R6 token: the store's remote policy governs the session when the claimed record omits it [60.25ms]
+(fail) R6 client: the store's remote policy governs the session when the claimed record omits it [59.16ms]
+
+ 36 pass
+ 2 fail
+ 110 expect() calls
+Ran 38 tests across 1 file. [5.19s]

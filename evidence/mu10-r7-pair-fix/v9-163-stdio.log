@@ -1,0 +1,149 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [127.66ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: narrowed owner cannot overwrite a private page [124.96ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: an honest record-less call emits no replacement warning [74.08ms]
+[mu10-r4 pglite] PASS
+(pass) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [89.22ms]
+[mu10-r4 pglite] PASS
+(pass) N3-3 token: group additions and removals refuse with and without a record [98.08ms]
+[mu10-r4 pglite] PASS
+(pass) C3-10 token: omitted member cannot become the replacement owner [57.96ms]
+[mu10-r4 pglite] PASS
+(pass) R1 token: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [87.69ms]
+[mu10-r4 pglite] PASS
+(pass) N3-9 token: malformed member claims produce the typed authority refusal [66.39ms]
+[mu10-r4 pglite] PASS
+(pass) C3-2 token: a stored private-source grant reads the private page it names [113.34ms]
+[mu10-r4 pglite] PASS
+(pass) C3-3 token: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [88.54ms]
+[mu10-r4 pglite] PASS
+(pass) N3-5 token: a disabled member's credential answers member_mismatch with any claim on every arm [63.43ms]
+[mu10-r4 pglite] PASS
+(pass) M2 token: the credential's stored operation list governs served whole operations [57.01ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2A token: a double rebind around the store record never promotes a record-less frame to the owner [61.44ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2B token: a rebind to the owner followed by a disable never answers owner access [64.00ms]
+[mu10-r4 pglite] PASS
+(pass) R2 token: a credential revoked between the claim check's two grant reads fails closed [57.97ms]
+[mu10-r4 pglite] PASS
+(pass) R3 token: a claimed ownerReads or hidePrivate wider than the store record refuses [63.16ms]
+[mu10-r4 pglite] PASS
+(pass) R4 token: a self-audience owner frame never carries owner reads [65.80ms]
+[mu10-r4 pglite] FAIL 400 |       await resetArm(arm);
+401 |       const f = await fixture(arm.engine, arm.backend, kind);
+402 |       const resolved = await withoutCallerAccess(() => withRemoteCaller(true, () =>
+403 |         verifyRemoteClaim(claimEngine(f), 'list_skills', operationsByName['list_skills']!, f.auth, 'stdio'))) as { access?: { owner?: boolean; ownerReads?: boolean } };
+404 |       expect(resolved?.access?.owner).toBe(true);
+405 |       expect(resolved?.access?.ownerReads).toBe(false);
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:405:44)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:399:11)
+
+400 |       await resetArm(arm);
+401 |       const f = await fixture(arm.engine, arm.backend, kind);
+402 |       const resolved = await withoutCallerAccess(() => withRemoteCaller(true, () =>
+403 |         verifyRemoteClaim(claimEngine(f), 'list_skills', operationsByName['list_skills']!, f.auth, 'stdio'))) as { access?: { owner?: boolean; ownerReads?: boolean } };
+404 |       expect(resolved?.access?.owner).toBe(true);
+405 |       expect(resolved?.access?.ownerReads).toBe(false);
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:405:44)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:399:11)
+(fail) R5 token: a stdio frame never yields owner reads [74.93ms]
+[mu10-r4 pglite] PASS
+(pass) R6 token: the store's remote policy governs the session when the claimed record omits it [75.68ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [59.63ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: narrowed owner cannot overwrite a private page [75.06ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: an honest record-less call emits no replacement warning [55.01ms]
+[mu10-r4 pglite] PASS
+(pass) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [54.69ms]
+[mu10-r4 pglite] PASS
+(pass) N3-3 client: group additions and removals refuse with and without a record [57.10ms]
+[mu10-r4 pglite] PASS
+(pass) C3-10 client: omitted member cannot become the replacement owner [55.11ms]
+[mu10-r4 pglite] PASS
+(pass) R1 client: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [71.55ms]
+[mu10-r4 pglite] PASS
+(pass) N3-9 client: malformed member claims produce the typed authority refusal [57.38ms]
+[mu10-r4 pglite] PASS
+(pass) C3-2 client: a stored private-source grant reads the private page it names [83.03ms]
+[mu10-r4 pglite] PASS
+(pass) C3-3 client: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [68.75ms]
+[mu10-r4 pglite] PASS
+(pass) N3-5 client: a disabled member's credential answers member_mismatch with any claim on every arm [53.55ms]
+[mu10-r4 pglite] PASS
+(pass) M2 client: the credential's stored operation list governs served whole operations [51.24ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2A client: a double rebind around the store record never promotes a record-less frame to the owner [57.66ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2B client: a rebind to the owner followed by a disable never answers owner access [55.04ms]
+[mu10-r4 pglite] PASS
+(pass) R2 client: a credential revoked between the claim check's two grant reads fails closed [52.60ms]
+[mu10-r4 pglite] PASS
+(pass) R3 client: a claimed ownerReads or hidePrivate wider than the store record refuses [61.78ms]
+[mu10-r4 pglite] PASS
+(pass) R4 client: a self-audience owner frame never carries owner reads [63.05ms]
+[mu10-r4 pglite] FAIL 400 |       await resetArm(arm);
+401 |       const f = await fixture(arm.engine, arm.backend, kind);
+402 |       const resolved = await withoutCallerAccess(() => withRemoteCaller(true, () =>
+403 |         verifyRemoteClaim(claimEngine(f), 'list_skills', operationsByName['list_skills']!, f.auth, 'stdio'))) as { access?: { owner?: boolean; ownerReads?: boolean } };
+404 |       expect(resolved?.access?.owner).toBe(true);
+405 |       expect(resolved?.access?.ownerReads).toBe(false);
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:405:44)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:399:11)
+
+400 |       await resetArm(arm);
+401 |       const f = await fixture(arm.engine, arm.backend, kind);
+402 |       const resolved = await withoutCallerAccess(() => withRemoteCaller(true, () =>
+403 |         verifyRemoteClaim(claimEngine(f), 'list_skills', operationsByName['list_skills']!, f.auth, 'stdio'))) as { access?: { owner?: boolean; ownerReads?: boolean } };
+404 |       expect(resolved?.access?.owner).toBe(true);
+405 |       expect(resolved?.access?.ownerReads).toBe(false);
+                                                 ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:405:44)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:399:11)
+(fail) R5 client: a stdio frame never yields owner reads [55.43ms]
+[mu10-r4 pglite] PASS
+(pass) R6 client: the store's remote policy governs the session when the claimed record omits it [56.36ms]
+
+2 tests failed:
+(fail) R5 token: a stdio frame never yields owner reads [74.93ms]
+(fail) R5 client: a stdio frame never yields owner reads [55.43ms]
+
+ 36 pass
+ 2 fail
+ 108 expect() calls
+Ran 38 tests across 1 file. [5.19s]

@@ -1,0 +1,203 @@
+bun test v1.4.5 (a7733435c)
+
+test/minions/delegated-execution.serial.test.ts:
+  Setting up brain schema (v355)...
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-mu10r4/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-mu10r4/src/core/persistence/authority.ts:437:11)
+      at async <anonymous> (/var/tmp/wt-mu10r4/src/core/ops/pages.ts:381:45)
+      at async <anonymous> (/var/tmp/wt-mu10r4/src/core/operation-load.ts:161:26)
+(fail) remote-owned production tool visibility > durable writes and same-ID replay belong to the OAuth owner without a local writer registration [112.30ms]
+116 |     let held = await acquireWorktree(binding);
+117 |     expect(held).not.toBeNull();
+118 |     const params = { request_id: randomUUID(), slug: 'wiki/agents/queued-owner', content: 'Must retain OAuth authority while queued' };
+119 |     const write = productionTools(ctx).find(tool => tool.name === 'brain_put_page')!;
+120 |     try {
+121 |       await expect(write.execute(params, { engine, jobId: ctx.id, remote: true })).rejects.toMatchObject({ code: 'write_pending' });
+                                                                                                 ^
+error: expect(received).toMatchObject(expected)
+
+- {
+-   "code": "write_pending",
+- }
++ [OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.]
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/minions/delegated-execution.serial.test.ts:121:92)
+(fail) remote-owned production tool visibility > queued delegated publication rechecks OAuth revoked after its canonical owner returns [101.41ms]
+116 |     let held = await acquireWorktree(binding);
+117 |     expect(held).not.toBeNull();
+118 |     const params = { request_id: randomUUID(), slug: 'wiki/agents/queued-owner', content: 'Must retain OAuth authority while queued' };
+119 |     const write = productionTools(ctx).find(tool => tool.name === 'brain_put_page')!;
+120 |     try {
+121 |       await expect(write.execute(params, { engine, jobId: ctx.id, remote: true })).rejects.toMatchObject({ code: 'write_pending' });
+                                                                                                 ^
+error: expect(received).toMatchObject(expected)
+
+- {
+-   "code": "write_pending",
+- }
++ [OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.]
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/minions/delegated-execution.serial.test.ts:121:92)
+(fail) remote-owned production tool visibility > queued delegated publication rechecks OAuth operation after its canonical owner returns [80.91ms]
+116 |     let held = await acquireWorktree(binding);
+117 |     expect(held).not.toBeNull();
+118 |     const params = { request_id: randomUUID(), slug: 'wiki/agents/queued-owner', content: 'Must retain OAuth authority while queued' };
+119 |     const write = productionTools(ctx).find(tool => tool.name === 'brain_put_page')!;
+120 |     try {
+121 |       await expect(write.execute(params, { engine, jobId: ctx.id, remote: true })).rejects.toMatchObject({ code: 'write_pending' });
+                                                                                                 ^
+error: expect(received).toMatchObject(expected)
+
+- {
+-   "code": "write_pending",
+- }
++ [OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.]
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/minions/delegated-execution.serial.test.ts:121:92)
+(fail) remote-owned production tool visibility > queued delegated publication rechecks OAuth prefix after its canonical owner returns [77.75ms]
+(pass) remote-owned production tool visibility > GBRA-218: a job reads as its client's bound member, re-resolved on every tool call [266.69ms]
+(pass) remote-owned production tool visibility > every source-selecting read enforces the current grant including explicit overrides [175.35ms]
+184 |     await seedPage('wiki/agents/hidden', 'private-body-marker', 'default', true);
+185 |     const tools = productionTools(ctx);
+186 |     const invoke = (name: string, input: unknown) => tools.find(t => t.name === `brain_${name}`)!.execute(input, { engine, jobId: ctx.id, remote: true });
+187 |     await expect(invoke('get_page', { slug: 'wiki/agents/hidden' })).rejects.toThrow('Page not found');
+188 |     for (const content of ['Replacement', '', '---\nvisibility: public\n---\nReplacement']) {
+189 |       await expect(invoke('put_page', { slug: 'wiki/agents/hidden', content, allow_empty: true })).rejects.toThrow('Page not found');
+                                                                                                                 ^
+error: expect(received).toThrow(expected)
+
+Expected substring: "Page not found"
+Received message: "The call claimed a member other than the one its credential is bound to, so nothing ran."
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/minions/delegated-execution.serial.test.ts:189:108)
+(fail) remote-owned production tool visibility > agent-only bindings can write visible pages but cannot overwrite or append to private pages [133.12ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-mu10r4/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-mu10r4/src/core/persistence/authority.ts:437:11)
+      at async <anonymous> (/var/tmp/wt-mu10r4/src/core/ops/pages.ts:381:45)
+      at async <anonymous> (/var/tmp/wt-mu10r4/src/core/operation-load.ts:161:26)
+(fail) remote-owned production tool visibility > delegated writes never expose private-target resolution counts or enable automatic links [112.61ms]
+(pass) remote-owned production tool visibility > legacy loop rejects a foreign source using real operation handlers [116.20ms]
+(pass) remote-owned production tool visibility > gateway loop rejects a foreign source using real operation handlers [108.76ms]
+247 |     ];
+248 |     const handler = makeSubagentHandler({ engine, client: rawClient(async () => { throw new Error('Unexpected agentic fallback'); }),
+249 |       _chat: async () => { calls++; return result(JSON.stringify({ pages, skipped: false })); } });
+250 |     const output = await runHandler(handler, ctx);
+251 |     expect(output.synth_mode_used).toBe('oneshot'); expect(output.written_refs).toHaveLength(3);
+252 |     expect(output.written_refs?.every(ref => ref.status === 'complete')).toBe(true);
+                                                                               ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/minions/delegated-execution.serial.test.ts:252:74)
+(fail) remote-owned production tool visibility > oneshot treats private and missing link targets identically without running either auto-link pass [107.14ms]
+(pass) remote-owned production tool visibility > oneshot cannot overwrite a private page inside its allowed write prefix [105.22ms]
+(pass) durable delegated provider accounting > reserves a priced maximum before IO and settles measured usage [56.45ms]
+(pass) durable delegated provider accounting > delegated local calls honor registered prices while retaining finite caps [54.59ms]
+(pass) durable delegated provider accounting > finite caps refuse unknown prices or absent enforced bounds before IO [62.42ms]
+(pass) durable delegated provider accounting > unlimited unknown pricing is explicit, never a fabricated zero-dollar result [60.39ms]
+(pass) durable delegated provider accounting > missing usage and ambiguous provider errors retain unresolved holds [60.13ms]
+(pass) durable delegated provider accounting > revocation stops the next provider attempt without another reservation [59.45ms]
+(pass) durable delegated provider accounting > revocation between preflight and locked admission still prevents IO [54.86ms]
+(pass) durable delegated provider accounting > concurrent local work does not inherit a delegated owner or permit [44.11ms]
+(pass) durable delegated provider accounting > an already-running legacy snapshot adopts the original cap frozen during rescope [58.53ms]
+(pass) durable delegated provider accounting > a delegated job reads its client's stored takes holders list, read fresh with the grant (GST-3058) [53.02ms]
+(pass) durable delegated provider accounting > protected ownership wins over caller-selected accounting fields [41.81ms]
+(pass) durable delegated provider accounting > SDK total input and raw Anthropic uncached input settle to the same usage [41.92ms]
+(pass) delegated execution across loop and recovery paths > replay rejects forged identity and changes to original delegated bounds [54.69ms]
+(pass) delegated execution across loop and recovery paths > replay preserves the original owner and finite ceiling and atomically consumes a slot [68.15ms]
+(pass) delegated execution across loop and recovery paths > retry admission shares the same client cap and preserves data [60.26ms]
+(pass) delegated execution across loop and recovery paths > legacy terminal jobs without an original ceiling require fresh authenticated submission [51.67ms]
+(pass) delegated execution across loop and recovery paths > nondelegated replay also forbids caller-selected spend attribution [46.37ms]
+(pass) delegated execution across loop and recovery paths > queued jobs stop before provider IO when submit_agent authority is removed [51.50ms]
+(pass) delegated execution across loop and recovery paths > running jobs stop at the next model boundary after submit_agent is removed [65.34ms]
+(pass) delegated execution across loop and recovery paths > running jobs cannot invoke a tool removed only from operation authority [71.74ms]
+(pass) delegated execution across loop and recovery paths > nested paid tool work uses the same trusted owner and reserves separately [82.52ms]
+(pass) delegated execution across loop and recovery paths > legacy Anthropic loop rechecks grant before a returned tool call [67.92ms]
+(pass) delegated execution across loop and recovery paths > gateway loop rechecks a withdrawn tool and accounts its model call [71.27ms]
+(pass) delegated execution across loop and recovery paths > replay cannot dispatch a stored tool call after its grant was narrowed [64.29ms]
+(pass) delegated execution across loop and recovery paths > oneshot honors revocation between model completion and writes [68.13ms]
+
+7 tests failed:
+(fail) remote-owned production tool visibility > durable writes and same-ID replay belong to the OAuth owner without a local writer registration [112.30ms]
+(fail) remote-owned production tool visibility > queued delegated publication rechecks OAuth revoked after its canonical owner returns [101.41ms]
+(fail) remote-owned production tool visibility > queued delegated publication rechecks OAuth operation after its canonical owner returns [80.91ms]
+(fail) remote-owned production tool visibility > queued delegated publication rechecks OAuth prefix after its canonical owner returns [77.75ms]
+(fail) remote-owned production tool visibility > agent-only bindings can write visible pages but cannot overwrite or append to private pages [133.12ms]
+(fail) remote-owned production tool visibility > delegated writes never expose private-target resolution counts or enable automatic links [112.61ms]
+(fail) remote-owned production tool visibility > oneshot treats private and missing link targets identically without running either auto-link pass [107.14ms]
+
+ 30 pass
+ 7 fail
+ 124 expect() calls
+Ran 37 tests across 1 file. [5.41s]

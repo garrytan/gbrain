@@ -1,0 +1,769 @@
+bun test v1.4.5 (a7733435c)
+
+test/write-attribution.test.ts:
+  Setting up brain schema (v355)...
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: put_page: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:429:11)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/ops/pages.ts:381:45)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) write attribution on a managed brain > two HTTP principals editing one page: every version row and the live revision name their request [39.90ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: put_page: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:429:11)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/ops/pages.ts:381:45)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) write attribution on a managed brain > A creates, B replaces, C replaces, C reverts: attribution matches the bytes and revision of each version [8.09ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:429:11)
+      at async submissionAuthority (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:76:9)
+      at async planRememberTarget (/var/tmp/wt-failfirst/src/core/persistence/memory-mutations.ts:101:27)
+      at async submitRememberMutation (/var/tmp/wt-failfirst/src/core/persistence/memory-mutations.ts:274:93)
+      at async <anonymous> (/var/tmp/wt-failfirst/test/write-attribution.test.ts:205:31)
+      at async withFixedEmbeddings (/var/tmp/wt-failfirst/test/write-attribution.test.ts:142:15)
+      at async <anonymous> (/var/tmp/wt-failfirst/test/write-attribution.test.ts:198:11)
+(fail) write attribution on a managed brain > remember from two principals, duplicate remember and supersession keep created_by and move last_mutated_by [445.03ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:429:11)
+      at async submissionAuthority (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:76:9)
+      at async planRememberTarget (/var/tmp/wt-failfirst/src/core/persistence/memory-mutations.ts:101:27)
+      at async submitRememberMutation (/var/tmp/wt-failfirst/src/core/persistence/memory-mutations.ts:274:93)
+      at async <anonymous> (/var/tmp/wt-failfirst/test/write-attribution.test.ts:237:32)
+(fail) write attribution on a managed brain > forget stamps the forget request on the fact and on the withdrawal it records [131.63ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: put_page: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:429:11)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/ops/pages.ts:381:45)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) write attribution on a managed brain > republishing an identical body keeps fence row attribution; editing one row moves only that row [160.32ms]
+(pass) write attribution on a managed brain > conversation fact maintenance publishes under its own request and names the local writer [177.75ms]
+(pass) write attribution on a managed brain > attribution-only updates pass the managed guard and never bump the page revision [177.59ms]
+(pass) write attribution on a managed brain > every row a managed brain writes through sync, cycle maintenance and journaled operations is attributed [2147.25ms]
+(pass) write attribution scopes > a nested coordinated write keeps the outer actor; withWriteAttribution stamps without coordinator capability; both restore the enclosing settings [91.08ms]
+(pass) maintenance attribution > names the local CLI registration, else the host, and never mints an identity file [21.61ms]
+(pass) write attribution column classification > every column of facts, takes and timeline_entries is content, physical projection or attribution [8.14ms]
+
+test/write-grant-refusal.test.ts:
+  Setting up brain schema (v355)...
+(pass) remember outside the write grant (GBRA-200) > names only the writable source, never the federated read source, and saves nothing [41.09ms]
+45 |     expect(e.fix).toMatchObject({ next: 'ask_user', mcp: { tool: 'remember', arguments: { ...fact, source_id: 'source-a' } } });
+46 |     expect(e.fix.user_message).toContain('source-a');
+47 |     expect(e.fix.user_message).toContain('source-c');
+48 |     expect(e.fix.mcp.arguments.request_id).toBeUndefined();
+49 |     const retried = await call(e.fix.mcp.tool, e.fix.mcp.arguments);
+50 |     expect(retried.isError).toBeFalsy();
+                                 ^
+error: expect(received).toBeFalsy()
+
+Received: true
+
+      at <anonymous> (/var/tmp/wt-failfirst/test/write-grant-refusal.test.ts:50:29)
+(fail) remember outside the write grant (GBRA-200) > the fix repeats the call against the writable source once the user agrees, and running it saves the fact there [36.47ms]
+57 |     await engine.setConfig('facts.default_visibility', 'private');
+58 |     try {
+59 |       const own = { fact: 'Alice Example prefers green tea.', entity: 'alice-example', provenance: 'test' };
+60 |       const e = envelope(await call('remember', { ...own, source_id: 'source-c' }));
+61 |       expect(e.fix.mcp.arguments.visibility).toBeUndefined();
+62 |       expect((await call(e.fix.mcp.tool, e.fix.mcp.arguments)).isError).toBeFalsy();
+                                                                             ^
+error: expect(received).toBeFalsy()
+
+Received: true
+
+      at <anonymous> (/var/tmp/wt-failfirst/test/write-grant-refusal.test.ts:62:73)
+(fail) remember outside the write grant (GBRA-200) > the retry keeps an omitted visibility omitted, so the brain default still applies [25.58ms]
+(pass) remember outside the write grant (GBRA-200) > a source_id that is not a source id never reaches the user message [1.37ms]
+(pass) remember outside the write grant (GBRA-200) > a source that does not exist gets the same refusal as one that does [2.05ms]
+(pass) remember outside the write grant (GBRA-200) > a grant whose source is a sentinel names no writable source and offers no retry [1.04ms]
+(pass) withdrawals outside the write grant (GBRA-200) > forget and forget_fact on a connection resolved outside the grant name the writable source and offer no retry [2.64ms]
+(pass) page writes outside the write grant (GBRA-200) > put_page names the writable source too, without echoing the page back as a fix [1.82ms]
+
+test/remember-restated-private-2875.test.ts:
+  Setting up brain schema (v355)...
+249 |   code: ErrorCode,
+250 |   message: string,
+251 |   suggestion: string,
+252 |   detail?: string,
+253 | ): OperationError {
+254 |   const e = new OperationError(code, message, suggestion);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: 1,
+ writeRequest: undefined,
+ writeError: "permission_denied",
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: undefined,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "scope_denied"
+
+      at verbError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:254:13)
+      at runMemoryWrite (/var/tmp/wt-failfirst/src/core/persistence/verb-errors.ts:343:20)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/verbs.ts:246:26)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) GST-2875: a remote remember restating a confirmed private claim > is stored private with a widening proposal, hidden from remote reads, and the owner accept makes it world (managed) [208.15ms]
+249 |   code: ErrorCode,
+250 |   message: string,
+251 |   suggestion: string,
+252 |   detail?: string,
+253 | ): OperationError {
+254 |   const e = new OperationError(code, message, suggestion);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: 1,
+ writeRequest: undefined,
+ writeError: "permission_denied",
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: undefined,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "scope_denied"
+
+      at verbError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:254:13)
+      at runMemoryWrite (/var/tmp/wt-failfirst/src/core/persistence/verb-errors.ts:343:20)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/verbs.ts:246:26)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) GST-2875: a remote remember restating a confirmed private claim > is stored private with a widening proposal, hidden from remote reads, and the owner accept makes it world (unmanaged) [192.17ms]
+249 |   code: ErrorCode,
+250 |   message: string,
+251 |   suggestion: string,
+252 |   detail?: string,
+253 | ): OperationError {
+254 |   const e = new OperationError(code, message, suggestion);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: 1,
+ writeRequest: undefined,
+ writeError: "permission_denied",
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: undefined,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "scope_denied"
+
+      at verbError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:254:13)
+      at runMemoryWrite (/var/tmp/wt-failfirst/src/core/persistence/verb-errors.ts:343:20)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/verbs.ts:246:26)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) GST-2875: a remote remember restating a confirmed private claim > a later page write keeps the held restatement private until the accept [152.46ms]
+249 |   code: ErrorCode,
+250 |   message: string,
+251 |   suggestion: string,
+252 |   detail?: string,
+253 | ): OperationError {
+254 |   const e = new OperationError(code, message, suggestion);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: 1,
+ writeRequest: undefined,
+ writeError: "permission_denied",
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: undefined,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "scope_denied"
+
+      at verbError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:254:13)
+      at runMemoryWrite (/var/tmp/wt-failfirst/src/core/persistence/verb-errors.ts:343:20)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/verbs.ts:246:26)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) GST-2875: a remote remember restating a confirmed private claim > unchanged: no private copy, a world copy already present, or an explicit private remember [118.72ms]
+249 |   code: ErrorCode,
+250 |   message: string,
+251 |   suggestion: string,
+252 |   detail?: string,
+253 | ): OperationError {
+254 |   const e = new OperationError(code, message, suggestion);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: 1,
+ writeRequest: undefined,
+ writeError: "permission_denied",
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: undefined,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "scope_denied"
+
+      at verbError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:254:13)
+      at runMemoryWrite (/var/tmp/wt-failfirst/src/core/persistence/verb-errors.ts:343:20)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/verbs.ts:246:26)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) GST-2875: a remote remember restating a confirmed private claim > the hold pairs with the private copy on the remembered entity, so the owner accept makes it world (review fix) [176.00ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:429:11)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/ops/pages.ts:381:45)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) GST-2875: a remote remember restating a confirmed private claim > a GST-2511 widening whose fence row was detached later is not applied by the accept (review fix) [155.64ms]
+249 |   code: ErrorCode,
+250 |   message: string,
+251 |   suggestion: string,
+252 |   detail?: string,
+253 | ): OperationError {
+254 |   const e = new OperationError(code, message, suggestion);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: 1,
+ writeRequest: undefined,
+ writeError: "permission_denied",
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: undefined,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "scope_denied"
+
+      at verbError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:254:13)
+      at runMemoryWrite (/var/tmp/wt-failfirst/src/core/persistence/verb-errors.ts:343:20)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/verbs.ts:246:26)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) GST-2875: a remote remember restating a confirmed private claim > a database-only restatement (an entity with no page) is held and the owner accept makes it world [49.18ms]
+
+test/put-page-dedup-fence.test.ts:
+  Setting up brain schema (v355)...
+[persistence] phase=preparation reason=permission_denied message="The target exceeds the accepted delegated namespace." request_id=a6c85e4e-fcbe-4c98-bf9a-11346763b577 operation=put_page source=default slug=wiki/agents/7/notes principal=local_stdio elapsed_ms=65; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > delegated subagent (allow-list, NO auth) cannot rewrite an out-of-fence page [233.85ms]
+[persistence] phase=preparation reason=permission_denied message="The target exceeds the accepted delegated namespace." request_id=17ab1996-1f7f-4367-b63c-a54bcc050732 operation=put_page source=default slug=wiki/agents/7/notes principal=local_stdio elapsed_ms=54; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > legacy sandbox subagent (namespace fence, no allow-list) cannot either [165.84ms]
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > slug-bound OAuth client cannot (the v0.42.72.0 case, still fenced) [89.32ms]
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > a caller under BOTH confinements is fenced (requested slug satisfies both) [80.06ms]
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > feature preserved: a redirect INSIDE the fence still dedups [187.37ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:429:11)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/ops/pages.ts:381:45)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) put_page: dedup-resolved slug is fenced by the caller's own confinement > feature preserved: a bound client's in-fence redirect still dedups [106.08ms]
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > fail-closed: viaSubagent without a subagentId is denied before any write [93.60ms]
+(pass) put_page: dedup-resolved slug is fenced by the caller's own confinement > regression: an unconfined caller keeps the dedup redirect [173.42ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:429:11)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/ops/pages.ts:381:45)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) put_page: dedup-resolved slug is fenced by the caller's own confinement > an id echo with different content writes only the requested slug [84.41ms]
+
+test/trust-cross-session.test.ts:
+  Setting up brain schema (v355)...
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:429:11)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/ops/pages.ts:381:45)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) cross-session poisoning (C1) > relayed and external payloads written in one session never activate in the next; explicit reads label them; the owner confirm activates [8.52ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:429:11)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/ops/pages.ts:381:45)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) fail-closed write gate (B2) > a detector failure quarantines external writes and lets agent writes through, receipted [4.26ms]
+
+test/trust-held-removals.test.ts:
+  Setting up brain schema (v355)...
+(pass) held removals (W1 #6783 §12 (a)) > an agent put_page that drops or rewrites a confirmed take keeps it with a forget proposal; the owner accept applies the page [686.28ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:429:11)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/ops/pages.ts:381:45)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) held removals (W1 #6783 §12 (a)) > a remote put_page that drops a confirmed timeline row keeps it with a forget proposal; the owner accept deletes it [279.52ms]
+170 |       const [take] = await takesOf(b, slug);
+171 |       await confirm(b, 'takes', take!.id);
+172 |       let refused: any;
+173 |       for (let i = 0; i < 2; i++) {
+174 |         refused = await run(b.remote, 'takes_remove', { slug, row_num: added.row_num }).then(() => null, (error: unknown) => error);
+175 |         expect(refused?.code).toBe('forget_requires_owner');
+                                    ^
+error: expect(received).toBe(expected)
+
+Expected: "forget_requires_owner"
+Received: "permission_denied"
+
+      at <anonymous> (/var/tmp/wt-failfirst/test/trust-held-removals.test.ts:175:31)
+      at async withEnv (/var/tmp/wt-failfirst/test/helpers/with-env.ts:73:18)
+(fail) held removals (W1 #6783 §12 (a)) > a remote takes_remove of a confirmed take is forget_requires_owner with one proposal; the owner accept removes it from the fence and index [250.43ms]
+(pass) held removals (W1 #6783 §12 (a)) > the owner accept of a held strike-through (or kind change) applies it to the take; it does not remove the take [341.81ms]
+[gbrain] content-sanity warn: people/kai-example (1329316 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: people/kai-example (1329194 bytes) — exceeds warn threshold; stored and searchable, no action needed
+245 |         expect(put.contested?.proposal_refs).toHaveLength(3);
+246 |         expect(await storage()).toBe('segmented');
+247 |         // takes_remove reads a segmented page within 24 MiB back whole, as it reads an inline page: the held rewrite of take 2
+248 |         // leaves its database row and the fence apart, so the remove refuses before any guard and files nothing.
+249 |         const refused = await run(b.remote, 'takes_remove', { slug, row_num: takes[1]!.row_num }).then(() => null, (error: unknown) => error) as any;
+250 |         expect(refused?.code).toBe('invalid_params');
+                                    ^
+error: expect(received).toBe(expected)
+
+Expected: "invalid_params"
+Received: "permission_denied"
+
+      at <anonymous> (/var/tmp/wt-failfirst/test/trust-held-removals.test.ts:250:31)
+      at async withEnv (/var/tmp/wt-failfirst/test/helpers/with-env.ts:73:18)
+(fail) held removals (W1 #6783 §12 (a)) > on a segmented page, the owner accept of held take and timeline changes applies them; the page and its rows agree [2099.21ms]
+(pass) held removals (W1 #6783 §12 (a)) > the takes reconcile never prunes or overwrites a held take [218.93ms]
+[persistence] phase=preparation reason=invalid_params message="Resolved takes are immutable." request_id=63e2221d-45b1-440f-b509-3319847320d5 operation=takes_remove source=held-56adad91 slug=people/mina-example principal=local_cli elapsed_ms=10; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="Resolved takes are immutable." request_id=1bb51964-cc3f-4cb4-993c-22b12355ea07 operation=takes_remove source=held-0e6d9857 slug=people/mina-example principal=local_cli elapsed_ms=9; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) gbrain repair accepted-takes (the v0.60.253.0 accept bug) > a take the v0.60.253.0 accept removed stays gone through a republish and reconcile; the repair restores exactly the accepted row from the records (managed and unmanaged) [1381.67ms]
+199 |  */
+200 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+201 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+202 | 
+203 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+204 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: The call claimed a member other than the one its credential is bound to, so nothing ran.
+ suggestion: "Inspect the current writer registration and source/operation grants.",
+       docs: undefined,
+     detail: undefined,
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "member_mismatch",
+        why: undefined,
+        fix: undefined,
+  retryable: false,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "permission_denied"
+
+      at opError (/var/tmp/wt-failfirst/src/core/ops/contract.ts:204:13)
+      at assertCallerSnapshotLive (/var/tmp/wt-failfirst/src/core/persistence/authority.ts:429:11)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/ops/pages.ts:381:45)
+      at async <anonymous> (/var/tmp/wt-failfirst/src/core/operation-load.ts:161:26)
+(fail) derived-tier propagation (W1 #6783 §12 (b)) > an agent edit that lowers a page lowers the fact derived from it; an owner raise never promotes it [110.10ms]
+
+22 tests failed:
+(fail) write attribution on a managed brain > two HTTP principals editing one page: every version row and the live revision name their request [39.90ms]
+(fail) write attribution on a managed brain > A creates, B replaces, C replaces, C reverts: attribution matches the bytes and revision of each version [8.09ms]
+(fail) write attribution on a managed brain > remember from two principals, duplicate remember and supersession keep created_by and move last_mutated_by [445.03ms]
+(fail) write attribution on a managed brain > forget stamps the forget request on the fact and on the withdrawal it records [131.63ms]
+(fail) write attribution on a managed brain > republishing an identical body keeps fence row attribution; editing one row moves only that row [160.32ms]
+(fail) remember outside the write grant (GBRA-200) > the fix repeats the call against the writable source once the user agrees, and running it saves the fact there [36.47ms]
+(fail) remember outside the write grant (GBRA-200) > the retry keeps an omitted visibility omitted, so the brain default still applies [25.58ms]
+(fail) GST-2875: a remote remember restating a confirmed private claim > is stored private with a widening proposal, hidden from remote reads, and the owner accept makes it world (managed) [208.15ms]
+(fail) GST-2875: a remote remember restating a confirmed private claim > is stored private with a widening proposal, hidden from remote reads, and the owner accept makes it world (unmanaged) [192.17ms]
+(fail) GST-2875: a remote remember restating a confirmed private claim > a later page write keeps the held restatement private until the accept [152.46ms]
+(fail) GST-2875: a remote remember restating a confirmed private claim > unchanged: no private copy, a world copy already present, or an explicit private remember [118.72ms]
+(fail) GST-2875: a remote remember restating a confirmed private claim > the hold pairs with the private copy on the remembered entity, so the owner accept makes it world (review fix) [176.00ms]
+(fail) GST-2875: a remote remember restating a confirmed private claim > a GST-2511 widening whose fence row was detached later is not applied by the accept (review fix) [155.64ms]
+(fail) GST-2875: a remote remember restating a confirmed private claim > a database-only restatement (an entity with no page) is held and the owner accept makes it world [49.18ms]
+(fail) put_page: dedup-resolved slug is fenced by the caller's own confinement > feature preserved: a bound client's in-fence redirect still dedups [106.08ms]
+(fail) put_page: dedup-resolved slug is fenced by the caller's own confinement > an id echo with different content writes only the requested slug [84.41ms]
+(fail) cross-session poisoning (C1) > relayed and external payloads written in one session never activate in the next; explicit reads label them; the owner confirm activates [8.52ms]
+(fail) fail-closed write gate (B2) > a detector failure quarantines external writes and lets agent writes through, receipted [4.26ms]
+(fail) held removals (W1 #6783 §12 (a)) > a remote put_page that drops a confirmed timeline row keeps it with a forget proposal; the owner accept deletes it [279.52ms]
+(fail) held removals (W1 #6783 §12 (a)) > a remote takes_remove of a confirmed take is forget_requires_owner with one proposal; the owner accept removes it from the fence and index [250.43ms]
+(fail) held removals (W1 #6783 §12 (a)) > on a segmented page, the owner accept of held take and timeline changes applies them; the page and its rows agree [2099.21ms]
+(fail) derived-tier propagation (W1 #6783 §12 (b)) > an agent edit that lowers a page lowers the fact derived from it; an owner raise never promotes it [110.10ms]
+
+ 23 pass
+ 22 fail
+ 171 expect() calls
+Ran 45 tests across 6 files. [21.43s]

@@ -1,0 +1,211 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [135.98ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: narrowed owner cannot overwrite a private page [117.61ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: an honest record-less call emits no replacement warning [60.81ms]
+[mu10-r4 pglite] PASS
+(pass) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [71.06ms]
+[mu10-r4 pglite] PASS
+(pass) N3-3 token: group additions and removals refuse with and without a record [69.06ms]
+[mu10-r4 pglite] PASS
+(pass) C3-10 token: omitted member cannot become the replacement owner [54.92ms]
+[mu10-r4 pglite] FAIL 75 | }
+76 | 
+77 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+78 |   let error: unknown;
+79 |   try { await fn(); } catch (e) { error = e; }
+80 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:80:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:180:13)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:169:11)
+
+75 | }
+76 | 
+77 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+78 |   let error: unknown;
+79 |   try { await fn(); } catch (e) { error = e; }
+80 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:80:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:180:13)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:169:11)
+(fail) R1 token: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [85.62ms]
+[mu10-r4 pglite] PASS
+(pass) N3-9 token: malformed member claims produce the typed authority refusal [64.48ms]
+[mu10-r4 pglite] PASS
+(pass) C3-2 token: a stored private-source grant reads the private page it names [121.90ms]
+[mu10-r4 pglite] PASS
+(pass) C3-3 token: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [80.97ms]
+[mu10-r4 pglite] PASS
+(pass) N3-5 token: a disabled member's credential answers member_mismatch with any claim on every arm [58.52ms]
+[mu10-r4 pglite] PASS
+(pass) M2 token: the credential's stored operation list governs served whole operations [55.77ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2A token: a double rebind around the store record never promotes a record-less frame to the owner [71.28ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2B token: a rebind to the owner followed by a disable never answers owner access [62.14ms]
+[mu10-r4 pglite] PASS
+(pass) R2 token: a credential revoked between the claim check's two grant reads fails closed [58.49ms]
+[mu10-r4 pglite] FAIL 75 | }
+76 | 
+77 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+78 |   let error: unknown;
+79 |   try { await fn(); } catch (e) { error = e; }
+80 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:80:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:380:13)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:371:11)
+
+75 | }
+76 | 
+77 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+78 |   let error: unknown;
+79 |   try { await fn(); } catch (e) { error = e; }
+80 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:80:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:380:13)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:371:11)
+(fail) R3 token: a claimed ownerReads or hidePrivate wider than the store record refuses [63.10ms]
+[mu10-r4 pglite] PASS
+(pass) R4 token: a self-audience owner frame never carries owner reads [65.62ms]
+[mu10-r4 pglite] PASS
+(pass) R5 token: a stdio frame never yields owner reads [60.07ms]
+[mu10-r4 pglite] PASS
+(pass) R6 token: the store's remote policy governs the session when the claimed record omits it [63.82ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [60.87ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: narrowed owner cannot overwrite a private page [72.62ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: an honest record-less call emits no replacement warning [57.33ms]
+[mu10-r4 pglite] PASS
+(pass) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [61.01ms]
+[mu10-r4 pglite] PASS
+(pass) N3-3 client: group additions and removals refuse with and without a record [61.12ms]
+[mu10-r4 pglite] PASS
+(pass) C3-10 client: omitted member cannot become the replacement owner [53.45ms]
+[mu10-r4 pglite] FAIL 75 | }
+76 | 
+77 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+78 |   let error: unknown;
+79 |   try { await fn(); } catch (e) { error = e; }
+80 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:80:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:180:13)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:169:11)
+
+75 | }
+76 | 
+77 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+78 |   let error: unknown;
+79 |   try { await fn(); } catch (e) { error = e; }
+80 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:80:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:180:13)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:169:11)
+(fail) R1 client: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [65.88ms]
+[mu10-r4 pglite] PASS
+(pass) N3-9 client: malformed member claims produce the typed authority refusal [58.65ms]
+[mu10-r4 pglite] PASS
+(pass) C3-2 client: a stored private-source grant reads the private page it names [84.05ms]
+[mu10-r4 pglite] PASS
+(pass) C3-3 client: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [68.17ms]
+[mu10-r4 pglite] PASS
+(pass) N3-5 client: a disabled member's credential answers member_mismatch with any claim on every arm [54.80ms]
+[mu10-r4 pglite] PASS
+(pass) M2 client: the credential's stored operation list governs served whole operations [53.27ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2A client: a double rebind around the store record never promotes a record-less frame to the owner [60.53ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2B client: a rebind to the owner followed by a disable never answers owner access [56.30ms]
+[mu10-r4 pglite] PASS
+(pass) R2 client: a credential revoked between the claim check's two grant reads fails closed [53.86ms]
+[mu10-r4 pglite] FAIL 75 | }
+76 | 
+77 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+78 |   let error: unknown;
+79 |   try { await fn(); } catch (e) { error = e; }
+80 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:80:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:380:13)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:371:11)
+
+75 | }
+76 | 
+77 | async function denied(fn: () => Promise<unknown>, reason = 'member_mismatch') {
+78 |   let error: unknown;
+79 |   try { await fn(); } catch (e) { error = e; }
+80 |   expect(error).toMatchObject({ code: 'permission_denied', reason });
+                     ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at denied (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:80:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:380:13)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:86:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:371:11)
+(fail) R3 client: a claimed ownerReads or hidePrivate wider than the store record refuses [63.89ms]
+[mu10-r4 pglite] PASS
+(pass) R4 client: a self-audience owner frame never carries owner reads [71.24ms]
+[mu10-r4 pglite] PASS
+(pass) R5 client: a stdio frame never yields owner reads [61.29ms]
+[mu10-r4 pglite] PASS
+(pass) R6 client: the store's remote policy governs the session when the claimed record omits it [57.78ms]
+
+4 tests failed:
+(fail) R1 token: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [85.62ms]
+(fail) R3 token: a claimed ownerReads or hidePrivate wider than the store record refuses [63.10ms]
+(fail) R1 client: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [65.88ms]
+(fail) R3 client: a claimed ownerReads or hidePrivate wider than the store record refuses [63.89ms]
+
+ 34 pass
+ 4 fail
+ 108 expect() calls
+Ran 38 tests across 1 file. [5.09s]

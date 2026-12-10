@@ -1,0 +1,119 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/hidden-edit-boundaries.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+(pass) the edit view of a page with hidden citation bullets is byte-equal to its visible body [291.07ms]
+(pass) an edit whose old_text runs across a hidden citation bullet applies to the visible view [1414.00ms]
+(pass) old_text inside a hidden citation block refuses like an unknown old_text [422.31ms]
+(pass) within ranges in stored bytes reach visible text across hidden citation blocks [180.48ms]
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+[rust arm] test/engine-parity/hidden-edit-boundaries.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/stale-credential-binding.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+(pass) a disabled credential snapshot is still requester-scoped before an open read runs [280.92ms]
+(pass) a rebound credential snapshot cannot read as its former member [199.54ms]
+(pass) a rebound credential snapshot cannot validate readers as its replacement member [180.53ms]
+(pass) a rebind between dispatch identity and reader admission cannot name its replacement [198.53ms]
+(pass) a rebound labelled-only replacement cannot broaden a stale writer snapshot [181.52ms]
+[rust arm] test/engine-parity/stale-credential-binding.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/served-remote-write-requests.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+167 |       remoteCall(engine, 'list_write_requests', {}, rebound.ctx),
+168 |       remoteCall(engine, 'cancel_write_request', { request_id: OWN_3 }, rebound.ctx),
+169 |     ]);
+170 |     // The snapshot no longer matches the stored binding, so it is nobody: the reads stop at the requester-scope gate
+171 |     // (access/caller.ts memberIdentityFor) and the cancel finds no receipt of its own.
+172 |     expect(answers.map(codeOf)).toEqual(['requester_scope_required', 'requester_scope_required', 'not_found']);
+                                      ^
+error: expect(received).toEqual(expected)
+
+  [
+    "requester_scope_required",
+    "requester_scope_required",
+-   "not_found",
++   "permission_denied",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:172:33)
+      at async withEnv (/var/tmp/wt-mu10r4/test/helpers/with-env.ts:73:18)
+      at async inFreshHome (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:106:22)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:158:35)
+(fail) L3 credential rebound to another enabled member cannot inherit its queued receipt [167.45ms]
+binding arm pglite: PASS
+binding arm postgres: PASS
+binding arm rust: FAIL 191 |     };
+192 |     expect(await read()).toEqual({ get: null, ids: [OWN_4] });
+193 |     await bindCredential(engine, target, { member: 'dana-member' });
+194 |     expect(await read()).toEqual({ get: 'requester_scope_required', ids: [] });
+195 |     const cancel = await remoteCall(engine, 'cancel_write_request', { request_id: OWN_4 }, me.ctx);
+196 |     expect(codeOf(cancel)).toBe('not_found');
+                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "not_found"
+Received: "permission_denied"
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:196:28)
+      at async withEnv (/var/tmp/wt-mu10r4/test/helpers/with-env.ts:73:18)
+      at async inFreshHome (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:106:22)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:181:41)
+
+208 |     await expect(authorizeStoredRequest(engine, legacy)).rejects.toMatchObject({ code: 'permission_denied' });
+209 |     const restored = await remoteCall(engine, 'cancel_write_request', { request_id: OWN_4, dry_run: true }, me.ctx);
+210 |     expect(codeOf(restored)).toBeNull();
+211 |     expect(restored.body.action).toBe('cancel_write_request');
+212 |   }); console.log(`binding arm ${arm.backend}: PASS`); } catch (error) { console.error(`binding arm ${arm.backend}: FAIL`, error); failures.push(error); }
+213 |   expect(failures).toEqual([]);
+                         ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   [Error: expect(received).toBe(expected)
++ 
++ Expected: "not_found"
++ Received: "permission_denied"
++ ],
++ ]
+
+- Expected  - 1
++ Received  + 7
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/engine-parity/served-remote-write-requests.test.ts:213:20)
+(fail) credential binding at receipt admission survives get list cancel and stored authorization [246.98ms]
+(pass) a remote get_write_request answers the caller's own receipt and one not_found for a foreign and a missing id [338.35ms]
+(pass) a remote get_write_request adds the checkpoint timeout hint to a receipt that ended in checkpoint_validation_timeout [253.52ms]
+(pass) a remote get_write_request with applied: true carries the watermark and not_written for a failed and a cancelled receipt [341.07ms]
+(pass) a disabled or removed bound token cannot read, list, or cancel its own receipt with stale verified auth [317.07ms]
+(pass) a remote list_write_requests answers the caller's own receipts newest first and none another principal holds [292.01ms]
+(pass) a remote non-owner member token and a token bound to no member read none of the stdio writer's receipts: no more than the same caller in process [324.81ms]
+(pass) the member lookups behind get_write_request and list_write_requests are not served reads: a raw remote readLiveMember frame still refuses, in and out of a held transaction [1.82ms]
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) on a served client a caller with no credential, and a stdio caller naming a member, are refused every receipt read; in process the stdio caller still reads its own receipts [144.56ms]
+(pass) a token caller reads its own receipt on a page it may read, and once the page is no longer readable to it the same receipt is not_found and unlisted (the per-page fence, not only the principal-keyed lookup) [342.78ms]
+(pass) a remote list_write_conflicts groups the source_changed receipts of a live page and carries no request id [238.98ms]
+(pass) a remote get_write_attribution of a fact answers who wrote it, and finds no fact that does not exist [387.86ms]
+(pass) unbound-token receipt authority JSON retains the pre-binding shape [52.92ms]
+(pass) T-C3 the server itself refuses the raw readLiveMember frame and the owner never runs it [3.16ms]
+[rust arm] test/engine-parity/served-remote-write-requests.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-write-requests.test.ts did better than its pin; pin the new counts (test/engine-parity/served-remote-write-requests.test.ts 9 0) with GBRAIN_TEST_RUST_MANAGED=1 bun test/engine-parity/rust-tally.ts --write
+
+2 tests failed:
+(fail) L3 credential rebound to another enabled member cannot inherit its queued receipt [167.45ms]
+(fail) credential binding at receipt admission survives get list cancel and stored authorization [246.98ms]
+
+ 22 pass
+ 2 fail
+ 445 expect() calls
+Ran 24 tests across 3 files. [21.36s]
