@@ -292,7 +292,7 @@ async function assembleTailEphemeral(
       if (checkpointState.block && !checkpointState.settled) dynamicParts.push(checkpointState.block);
       if (reflexRes.text) dynamicParts.push(reflexRes.text);
       if (
-        (contextBlock.trim().length > 0 || Boolean(reflexRes.text?.trim())) &&
+        Boolean(reflexRes.text?.trim()) &&
         !dynamicParts.some((part) => part.includes(PROACTIVE_CONTEXT_VERIFICATION_CUE))
       ) {
         dynamicParts.push(PROACTIVE_CONTEXT_VERIFICATION_CUE);

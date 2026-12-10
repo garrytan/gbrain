@@ -18,6 +18,7 @@ import {
   applyTemporalDateBoost,
   fetchTemporalDateRescue,
   matchCalendarDate,
+  mergeTemporalRescueLists,
   parseQueryCalendarDate,
   parseTitleCalendarDates,
 } from '../../src/core/search/temporal-date-boost.ts';
@@ -556,6 +557,26 @@ describe('temporal-date-boost + recall headers: end-to-end PGLite retrieval regr
     expect(fromTill).not.toBeNull();
     expect(fromTill!.windows).toEqual([{ start: '2024-01-01', end: '2024-03-31' }]);
 
+    // Non-adjacent until stays excluded; Day Month Year until-range preserves day specificity;
+    // winter range endpoint resolves forward (never Dec of the previous year).
+    const nonAdjUntil = parseQueryCalendarDate('May 2023 work; nothing until Jan 2024');
+    expect(nonAdjUntil!.windows).toEqual([{ start: '2023-05-01', end: '2023-05-31' }]);
+    const dmyRange = parseQueryCalendarDate('from 4 May 2023 until 8 August 2023');
+    expect(dmyRange!.windows).toEqual([{ start: '2023-05-04', end: '2023-08-08' }]);
+    expect(dmyRange!.specificity).toBe('day');
+    const toRange = parseQueryCalendarDate('Sam work from May 2023 to August 2023');
+    expect(toRange!.residualQuery.toLowerCase()).not.toMatch(/\bto\b|august/);
+    expect(toRange!.hasResidualContentTerms).toBe(true);
+    const fallToWinter = parseQueryCalendarDate('from fall 2023 until winter 2023');
+    expect(fallToWinter!.windows).toEqual([{ start: '2023-09-01', end: '2023-12-31' }]);
+    const winterToSpring = parseQueryCalendarDate('from winter 2023 to spring 2023');
+    expect(winterToSpring!.windows).toEqual([{ start: '2022-12-01', end: '2023-05-31' }]);
+
+    // Apostrophes inside double-quoted titles must not close the quote early; impossible calendar days must abstain.
+    expect(parseQueryCalendarDate('Find "Sam\'s May 2023 memo"')).toBeNull();
+    expect(parseQueryCalendarDate('What happened on 31 February 2023?')).toBeNull();
+    expect(parseQueryCalendarDate('Notes from February 30, 2023')).toBeNull();
+
     // Ordinary numbering prefixes before bare Day Month Year fall through to month (not day 10/12).
     const top10 = parseQueryCalendarDate('top 10 Jan 2024 notes');
     expect(top10).not.toBeNull();
@@ -589,6 +610,55 @@ describe('temporal-date-boost + recall headers: end-to-end PGLite retrieval regr
       effective_date_source: 'created',
       title: 'Imported note',
     }, may8)?.strength).toBe('exact');
+  });
+
+  test('keyless pure-date query rescues metadata-dated pages via listPages and merge prefers exact vector hits over full near lexical list', async () => {
+    const parsed = parseQueryCalendarDate('What happened on December 4, 2023?')!;
+    expect(parsed.hasResidualContentTerms).toBe(false);
+    // Insert a page titled "Planning notes" whose date lives ONLY in frontmatter (not title or body).
+    await addSession(
+      'notes/planning-notes-dec4',
+      'Planning notes',
+      'Reviewed Q4 hiring headcount and budget allocation.',
+      { date: '2023-12-04', dateSource: 'event_date' },
+    );
+    const out = await hybridSearch(engine, 'What happened on December 4, 2023?', { limit: 10 });
+    expect(out.some(r => r.slug === 'notes/planning-notes-dec4')).toBe(true);
+
+    // mergeTemporalRescueLists must preserve exact-day vector matches even when lexical list fills the cap with near-day hits.
+    const nearLex: SearchResult[] = Array.from({ length: 20 }, (_, i) => ({
+      page_id: i + 1,
+      slug: `notes/near-${i}`,
+      source_id: 'default',
+      title: `Near ${i}`,
+      type: 'note',
+      chunk_id: i + 1,
+      chunk_index: 0,
+      chunk_text: 'adjacent day',
+      chunk_source: 'compiled_truth' as const,
+      score: 1,
+      stale: false,
+      effective_date: '2023-12-03',
+      effective_date_source: 'event_date',
+    }));
+    const exactVec: SearchResult[] = [{
+      page_id: 999,
+      slug: 'notes/exact-vec',
+      source_id: 'default',
+      title: 'Exact vector hit',
+      type: 'note',
+      chunk_id: 999,
+      chunk_index: 0,
+      chunk_text: 'exact day',
+      chunk_source: 'compiled_truth' as const,
+      score: 1,
+      stale: false,
+      effective_date: '2023-12-04',
+      effective_date_source: 'event_date',
+    }];
+    const merged = mergeTemporalRescueLists(nearLex, exactVec, 20, parsed);
+    expect(merged[0]!.slug).toBe('notes/exact-vec');
+    expect(merged).toHaveLength(20);
   });
 
   test('preserves sub-millisecond since bounds, exclusive next-day end, orFallback=false, and Rust capability fail-open', async () => {
@@ -629,6 +699,30 @@ describe('temporal-date-boost + recall headers: end-to-end PGLite retrieval regr
     expect(seenKw[0]!.afterDate).toBe('2023-05-01T00:00:00.000500Z');
     expect(seenKw[0]!.beforeDate).toBe('2023-06-01T00:00:00.000Z');
     expect(seenKw[0]!.beforeDateInclusive).toBe(false);
+
+    // Valid Postgres sub-millisecond exclusive range within the same ms must not be dropped as empty.
+    const subMsCaptured: SearchOpts[] = [];
+    const subMsReq = {
+      engine: {
+        kind: 'postgres',
+        searchKeyword: async (_q: string, o?: SearchOpts) => { if (o) subMsCaptured.push(o); return []; },
+        searchTitles: async () => [],
+        searchVector: async () => [],
+      },
+      limit: 5,
+      operators: null,
+      searchOpts: {
+        limit: 5,
+        afterDate: '2023-05-20T10:00:00.000100Z',
+        afterDateInclusive: false,
+        beforeDate: '2023-05-20T10:00:00.000900Z',
+        beforeDateInclusive: false,
+      },
+    } as unknown as Parameters<typeof fetchTemporalDateRescue>[0];
+    await fetchTemporalDateRescue(subMsReq, parseQueryCalendarDate('Sam May 2023'));
+    expect(subMsCaptured.length).toBe(1);
+    expect(subMsCaptured[0]!.afterDate).toBe('2023-05-20T10:00:00.000100Z');
+    expect(subMsCaptured[0]!.beforeDate).toBe('2023-05-20T10:00:00.000900Z');
 
     // Non-rust engine whose vector rescue throws engine_capability_missing when caller passed NO date filter also fails open.
     const capRefuseReq = {

@@ -161,7 +161,16 @@ describe('GST-6154: OpenClaw tail_ephemeral delivery + #11374 prefix stability',
           promptCacheMode: 'tail_ephemeral',
           tailCoordinator: coordinator,
           resolveEntities: async () => ({
-            pointers: [],
+            pointers: [{
+              name: 'Acme',
+              display: 'Acme',
+              slug: 'companies/acme',
+              source_id: 'default',
+              synopsis: 'Acme summary.',
+              arm: 'title',
+              confidence: 0.9,
+              rationale: 'exact title',
+            }],
             text: `## Brain pages mentioned this turn\n- **Acme** → \`companies/acme\`\n\n${PROACTIVE_CONTEXT_VERIFICATION_CUE}`,
           }),
         });
@@ -235,6 +244,22 @@ describe('GST-6154: OpenClaw tail_ephemeral delivery + #11374 prefix stability',
       const noticeTail = noticeCoord.resolveForModelRequest({ sessionId: 'sess-notice-only', turnId: 't1' });
       expect(noticeTail).toContain('Backup reminder');
       expect(noticeTail).not.toContain(PROACTIVE_CONTEXT_VERIFICATION_CUE);
+
+      // Production createGBrainContextEngine always emits Live Context; when reflex recalls nothing,
+      // the abstention cue must NOT fire on every empty-recall turn.
+      await withEnv({ GBRAIN_BACKUP_CHECK: 'off' }, async () => {
+        const liveOnlyCoord = new TurnTailCoordinator({ initialMode: 'model_request' });
+        const liveOnlyEngine = createGBrainContextEngine({
+          workspaceDir: dir,
+          promptCacheMode: 'tail_ephemeral',
+          tailCoordinator: liveOnlyCoord,
+          resolveEntities: async () => ({ pointers: [], text: '' }),
+        });
+        await liveOnlyEngine.assemble({ sessionId: 'sess-live-only', turnId: 't1', messages });
+        const liveOnlyTail = liveOnlyCoord.resolveForModelRequest({ sessionId: 'sess-live-only', turnId: 't1' });
+        expect(liveOnlyTail).toContain('Live Context');
+        expect(liveOnlyTail).not.toContain(PROACTIVE_CONTEXT_VERIFICATION_CUE);
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -15,10 +15,12 @@
  * bounds across PGLite, Postgres, Rust, and repo-less brains with zero
  * migrations and zero raw SQL.
  */
-import type { SearchOpts, SearchResult } from '../types.ts';
+import type { Page, SearchOpts, SearchResult } from '../types.ts';
 import { addDays, asksForDuration, toDay, type DayRange } from '../temporal-grammar.ts';
-import { contentChunkDate } from './chunk-header.ts';
+import { applyEffectiveDate, warnOncePerProcess } from '../utils.ts';
+import { CONTENT_DATE_SOURCES, contentChunkDate } from './chunk-header.ts';
 import { filterExcludedRows } from './query-operators.ts';
+import { resolveHardExcludes } from './source-boost.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { HybridRequest } from './hybrid/request.ts';
 import type { ModalityMode } from './query-intent.ts';
@@ -167,18 +169,27 @@ function seasonWindows(year: number, seasonRaw: string, qual: QualifierKind): Da
 
 function quotedSpans(text: string): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
-  const re = /(["“'‘])([^"”'’\n]{1,120})(["”'’])/g;
-  for (const m of text.matchAll(re)) {
-    const open = m[1];
-    const close = m[3];
-    const pair =
-      (open === '"' && close === '"') ||
-      (open === '“' && close === '”') ||
-      (open === "'" && close === "'") ||
-      (open === '‘' && close === '’');
-    if (!pair) continue;
-    if (open === "'" && /\w/.test(text[(m.index ?? 0) - 1] ?? '')) continue;
-    spans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+  const pairs: Record<string, string> = { '"': '"', '“': '”', "'": "'", '‘': '’' };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    const closer = pairs[ch];
+    if (!closer) continue;
+    if ((ch === "'" || ch === '‘') && /\w/.test(text[i - 1] ?? '')) continue;
+    let end = -1;
+    const limit = Math.min(text.length, i + 122);
+    for (let j = i + 1; j < limit; j++) {
+      const c = text[j]!;
+      if (c === '\n') break;
+      if (c === closer) {
+        if (closer === "'" && /\w/.test(text[j - 1] ?? '') && /\w/.test(text[j + 1] ?? '')) continue;
+        end = j;
+        break;
+      }
+    }
+    if (end > i + 1) {
+      spans.push([i, end + 1]);
+      i = end;
+    }
   }
   return spans;
 }
@@ -206,7 +217,12 @@ const NUMBERING_PREFIX_RE =
 
 interface CalendarRule {
   re: RegExp;
-  resolve: (m: RegExpMatchArray, text: string, index: number, isQuery: boolean) => { windows: DayRange[]; specificity: CalendarSpecificity } | null;
+  resolve: (
+    m: RegExpMatchArray,
+    text: string,
+    index: number,
+    isQuery: boolean,
+  ) => { windows: DayRange[]; specificity: CalendarSpecificity; invalidCalendarDay?: boolean } | null;
 }
 
 const CALENDAR_RULES: CalendarRule[] = [
@@ -215,7 +231,7 @@ const CALENDAR_RULES: CalendarRule[] = [
     re: /\b((?:19|20|21)\d{2})[-/](\d{1,2})[-/](\d{1,2})\b/g,
     resolve: (m) => {
       const y = Number(m[1]), mo = Number(m[2]) - 1, d = Number(m[3]);
-      if (!isRealDay(y, mo, d)) return null;
+      if (!isRealDay(y, mo, d)) return { windows: [], specificity: 'day', invalidCalendarDay: true };
       const day = ymd(y, mo, d);
       return { windows: [{ start: day, end: day }], specificity: 'day' };
     },
@@ -226,7 +242,8 @@ const CALENDAR_RULES: CalendarRule[] = [
     resolve: (m) => {
       const mo = MONTH_INDEX[m[1]!.toLowerCase()];
       const d = Number(m[2]), y = Number(m[3]);
-      if (mo === undefined || !isRealDay(y, mo, d)) return null;
+      if (mo === undefined) return null;
+      if (!isRealDay(y, mo, d)) return { windows: [], specificity: 'day', invalidCalendarDay: true };
       const day = ymd(y, mo, d);
       return { windows: [{ start: day, end: day }], specificity: 'day' };
     },
@@ -241,7 +258,8 @@ const CALENDAR_RULES: CalendarRule[] = [
         if (NUMBERING_PREFIX_RE.test(before) || /#\s*$/.test(before)) return null;
       }
       const d = Number(m[1]), mo = MONTH_INDEX[m[2]!.toLowerCase()], y = Number(m[3]);
-      if (mo === undefined || !isRealDay(y, mo, d)) return null;
+      if (mo === undefined) return null;
+      if (!isRealDay(y, mo, d)) return { windows: [], specificity: 'day', invalidCalendarDay: true };
       const day = ymd(y, mo, d);
       return { windows: [{ start: day, end: day }], specificity: 'day' };
     },
@@ -301,6 +319,18 @@ function extractMentions(text: string, ignoreQuotes: boolean): RawCalendarMentio
       if (ignoreQuotes && inSpans(index, quotes)) continue;
       const resolved = rule.resolve(m, text, index, ignoreQuotes);
       if (!resolved) continue;
+      if (resolved.invalidCalendarDay) {
+        // Record impossible day spans (e.g. "31 February 2023") as rejected sentinels so
+        // overlap dedup swallows nested "February 2023" rather than falling through to a whole-month query.
+        raw.push({
+          index,
+          length: m[0].length,
+          windows: [],
+          specificity: 'day',
+          directionalRejected: true,
+        });
+        continue;
+      }
       const prefix = ignoreQuotes ? text.slice(Math.max(0, index - 32), index) : '';
       const directionalRejected = ignoreQuotes && DIRECTIONAL_BOUNDARY_PREFIX_RE.test(prefix);
       const isRangeEndConnector = ignoreQuotes && UNTIL_BOUNDARY_PREFIX_RE.test(prefix);
@@ -418,10 +448,19 @@ export function parseQueryCalendarDate(query: string): ParsedCalendarQuery | nul
       const between = query.slice(prevMention.index + prevMention.length, cur.index).trim().toLowerCase();
       if (/^(?:to|through|until|till|-|–|—)$/.test(between) || (between === 'and' && /\bbetween\s+$/i.test(query.slice(0, prevMention.index)))) {
         const prevGroup = groups[groups.length - 1]!;
-        const all = [...prevGroup.windows, ...cur.windows];
-        const minStart = all.reduce((acc, w) => (w.start < acc ? w.start : acc), all[0]!.start);
-        const maxEnd = all.reduce((acc, w) => (w.end > acc ? w.end : acc), all[0]!.end);
-        prevGroup.windows = [{ start: minStart, end: maxEnd }];
+        const curMaxEnd = cur.windows.reduce((acc, w) => (w.end > acc ? w.end : acc), cur.windows[0]!.end);
+        const startCands = prevGroup.windows.filter(w => w.start <= curMaxEnd);
+        const startPool = startCands.length > 0 ? startCands : prevGroup.windows;
+        const minStart = startPool.reduce((acc, w) => (w.start < acc ? w.start : acc), startPool[0]!.start);
+        const endsOnOrAfterStart = cur.windows.filter(w => w.start >= minStart);
+        const endsReachingStart = cur.windows.filter(w => w.end >= minStart);
+        const endPool = endsOnOrAfterStart.length > 0
+          ? endsOnOrAfterStart
+          : endsReachingStart.length > 0
+            ? endsReachingStart
+            : cur.windows;
+        const maxEnd = endPool.reduce((acc, w) => (w.end > acc ? w.end : acc), endPool[0]!.end);
+        prevGroup.windows = [{ start: minStart <= maxEnd ? minStart : maxEnd, end: maxEnd >= minStart ? maxEnd : minStart }];
         if (SPECIFICITY_RANK[cur.specificity] < SPECIFICITY_RANK[prevGroup.specificity]) {
           prevGroup.specificity = cur.specificity;
         }
@@ -533,18 +572,23 @@ function intersectWithCallerBounds(
   const winStartMs = Date.parse(winStartIso);
   const winEndMs = Date.parse(winEndIso);
 
+  const TZ_LESS_TIME_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?$/i;
+  const MAX_TZ_OFFSET_MS = 15 * 3_600_000;
+
   let afterDate = winStartIso;
   let afterMs = winStartMs;
   let afterDateInclusive = true;
+  let afterTzUncertain = false;
   if (callerBounds.afterDate) {
     const ms = Date.parse(callerBounds.afterDate);
     const callerInc = Boolean(callerBounds.afterDateInclusive);
+    const tzLess = TZ_LESS_TIME_RE.test(callerBounds.afterDate.trim());
     if (Number.isFinite(ms)) {
-      // At equal millisecond (e.g. Postgres sub-ms .000500Z), keep the caller's exact string so precision is never widened.
-      if (ms >= afterMs) {
+      if (ms >= afterMs || (tzLess && ms + MAX_TZ_OFFSET_MS >= afterMs)) {
         afterDate = callerBounds.afterDate;
         afterDateInclusive = ms > afterMs ? callerInc : (afterDateInclusive && callerInc);
         afterMs = ms;
+        afterTzUncertain = tzLess;
       }
     }
   }
@@ -552,19 +596,28 @@ function intersectWithCallerBounds(
   let beforeDate = winEndIso;
   let beforeMs = winEndMs;
   let beforeDateInclusive = false;
+  let beforeTzUncertain = false;
   if (callerBounds.beforeDate) {
     const ms = Date.parse(callerBounds.beforeDate);
     const callerInc = Boolean(callerBounds.beforeDateInclusive);
+    const tzLess = TZ_LESS_TIME_RE.test(callerBounds.beforeDate.trim());
     if (Number.isFinite(ms)) {
-      if (ms <= beforeMs) {
+      if (ms <= beforeMs || (tzLess && ms - MAX_TZ_OFFSET_MS <= beforeMs)) {
         beforeDate = callerBounds.beforeDate;
         beforeDateInclusive = ms < beforeMs ? callerInc : (beforeDateInclusive && callerInc);
         beforeMs = ms;
+        beforeTzUncertain = tzLess;
       }
     }
   }
 
-  if (afterMs > beforeMs || (afterMs === beforeMs && (!afterDateInclusive || !beforeDateInclusive))) {
+  const tzMargin = (afterTzUncertain ? MAX_TZ_OFFSET_MS : 0) + (beforeTzUncertain ? MAX_TZ_OFFSET_MS : 0);
+  if (afterMs - beforeMs > tzMargin) {
+    return null;
+  }
+  // Only declare an equal-millisecond range empty when both bounds are the identical string
+  // (preserving valid Postgres sub-millisecond ranges like .000100Z..000900Z).
+  if (afterMs === beforeMs && afterDate === beforeDate && (!afterDateInclusive || !beforeDateInclusive)) {
     return null;
   }
   return { afterDate, afterDateInclusive, beforeDate, beforeDateInclusive };
@@ -611,6 +664,11 @@ export async function fetchTemporalDateRescue(
       if (!allowCapabilityFailOpen || callerRequestedDateBound) {
         rethrowCapabilityRefusal(err);
       }
+      const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (code !== 'engine_capability_missing' && !msg.includes('engine_capability_missing')) {
+        warnOncePerProcess('temporal-date-boost-rescue-failed', `[gbrain] temporal date rescue arm failed (fail-open): ${msg}`);
+      }
       return [];
     });
 
@@ -641,6 +699,115 @@ export async function fetchTemporalDateRescue(
         orFallback: false,
       };
       tasks.push(runSafe(engine.searchTitles(tq, titleOpts), false));
+    }
+  }
+
+  // 2b. Keyless / pure-date metadata rescue (e.g. "What happened on December 4, 2023?" where
+  // there are no residual content terms and no vector search): bounded, read-policy-scoped
+  // lookup by effective_date via engine.listPages + representative chunk lookup.
+  if (
+    !opts?.vectorOnly &&
+    !parsed.hasResidualContentTerms &&
+    !opts?.queryEmbedding &&
+    typeof engine.listPages === 'function' &&
+    !searchOpts.language &&
+    !searchOpts.symbolKind &&
+    !searchOpts.nearSymbol &&
+    !searchOpts.minTrust &&
+    !searchOpts.suppressFlagged
+  ) {
+    const excludeSlugs = searchOpts.exclude_slugs?.length ? new Set(searchOpts.exclude_slugs) : null;
+    const allowedTypes = searchOpts.types?.length ? new Set(searchOpts.types) : null;
+    const hardExcludes = resolveHardExcludes(searchOpts.exclude_slug_prefixes, searchOpts.include_slug_prefixes);
+    const listSourceId = searchOpts.sourceId && searchOpts.sourceId !== '__all__' ? searchOpts.sourceId : undefined;
+    for (const bw of boundedWindows) {
+      const afterMs = Date.parse(bw.afterDate);
+      const beforeMs = Date.parse(bw.beforeDate);
+      const fetchDatePages = async (): Promise<SearchResult[]> => {
+        const pages = await engine.listPages({
+          effective_after: bw.afterDate,
+          effective_before: bw.beforeDate,
+          limit: Math.min(rescueLimit * 2, 40),
+          excludePrivate: searchOpts.excludePrivate,
+          sourceId: listSourceId,
+          sourceIds: searchOpts.sourceIds,
+          type: searchOpts.type ?? (searchOpts.types?.length === 1 ? searchOpts.types[0] : undefined),
+          where: searchOpts.where,
+          excludeSlugPrefixes: hardExcludes,
+          omitBodies: true,
+        });
+        const matched: Page[] = [];
+        for (const p of pages) {
+          if (!p.effective_date_source || !CONTENT_DATE_SOURCES.has(p.effective_date_source)) continue;
+          if (allowedTypes && !allowedTypes.has(p.type)) continue;
+          if (excludeSlugs && excludeSlugs.has(p.slug)) continue;
+          if (p.effective_date != null) {
+            const pMs = p.effective_date instanceof Date ? p.effective_date.getTime() : Date.parse(String(p.effective_date));
+            if (Number.isFinite(pMs)) {
+              if (Number.isFinite(afterMs) && (bw.afterDateInclusive ? pMs < afterMs : pMs <= afterMs)) continue;
+              if (Number.isFinite(beforeMs) && (bw.beforeDateInclusive ? pMs > beforeMs : pMs >= beforeMs)) continue;
+            }
+          }
+          const rawEff: unknown = p.effective_date;
+          const effDateStr = rawEff instanceof Date
+            ? rawEff.toISOString().slice(0, 10)
+            : typeof rawEff === 'string'
+              ? rawEff.slice(0, 10)
+              : null;
+          const probe = { effective_date: effDateStr, effective_date_source: p.effective_date_source, title: p.title };
+          if (!matchCalendarDate(probe, parsed)) continue;
+          matched.push(p);
+          if (matched.length >= rescueLimit) break;
+        }
+        const rows = await Promise.all(matched.map(async (p): Promise<SearchResult | null> => {
+          let chunkId = 0;
+          let chunkIndex = 0;
+          let chunkText = p.title || '';
+          let chunkSource: SearchResult['chunk_source'] = 'compiled_truth';
+          let gotChunk = false;
+          if (typeof engine.getChunks === 'function') {
+            const chunks = await engine.getChunks(p.slug, {
+              sourceId: p.source_id,
+              excludePrivate: searchOpts.excludePrivate,
+              requireSafeChunks: searchOpts.requireSafeChunks,
+            }).catch((err: unknown) => {
+              // silent-read-ok: best-effort representative chunk lookup for auxiliary date-only rescue; falls back to page title
+              rethrowCapabilityRefusal(err);
+              warnOncePerProcess('temporal-date-boost-chunk-fetch-failed', `[gbrain] temporal date rescue chunk fetch failed (fail-open): ${err instanceof Error ? err.message : String(err)}`);
+              return [];
+            });
+            const rep = chunks.find(c => c.chunk_source === 'compiled_truth') ?? chunks[0];
+            if (rep) {
+              chunkId = rep.id;
+              chunkIndex = rep.chunk_index;
+              chunkText = rep.chunk_text;
+              chunkSource = rep.chunk_source;
+              gotChunk = true;
+            }
+          }
+          if (searchOpts.requireSafeChunks && !gotChunk) return null;
+          const row: SearchResult = {
+            page_id: p.id,
+            slug: p.slug,
+            source_id: p.source_id,
+            title: p.title,
+            type: p.type,
+            chunk_id: chunkId,
+            chunk_index: chunkIndex,
+            chunk_text: chunkText,
+            chunk_source: chunkSource,
+            score: 1,
+            stale: false,
+          };
+          applyEffectiveDate(row, {
+            effective_date: p.effective_date,
+            effective_date_source: p.effective_date_source,
+          });
+          return row;
+        }));
+        return rows.filter((r): r is SearchResult => r !== null);
+      };
+      tasks.push(runSafe(fetchDatePages(), true));
     }
   }
 
@@ -824,27 +991,46 @@ export async function resolveTemporalList(
     embeddingColumn,
     vectorOnly: true,
   });
-  return mergeTemporalRescueLists(temporalBase, temporalVector);
+  return mergeTemporalRescueLists(temporalBase, temporalVector, MAX_RESCUE_LIMIT, parsed);
 }
 
-/** Merge lexical/title and vector temporal rescue lists, deduplicated by (source_id, slug). */
+/** Merge lexical/title and vector temporal rescue lists, preserving stronger calendar matches before truncation. */
 export function mergeTemporalRescueLists(
   primary: readonly SearchResult[],
   secondary: readonly SearchResult[],
   limit = MAX_RESCUE_LIMIT,
+  parsed?: ParsedCalendarQuery | null,
 ): SearchResult[] {
   if (secondary.length === 0) return primary.slice(0, limit);
   if (primary.length === 0) return secondary.slice(0, limit);
-  const seen = new Set<string>();
-  const out: SearchResult[] = [];
-  for (const list of [primary, secondary]) {
-    for (const r of list) {
-      const key = `${r.source_id ?? 'default'}::${r.slug}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(r);
-      if (out.length >= limit) return out;
+  const rankStrength = (r: SearchResult): number => {
+    if (!parsed) return 0;
+    const m = matchCalendarDate(r, parsed);
+    if (!m) return 0;
+    return m.strength === 'exact' ? 2 : 1;
+  };
+  const merged: Array<{ row: SearchResult; strength: number; listIdx: number; pos: number }> = [];
+  const byKey = new Map<string, number>();
+  const ingest = (list: readonly SearchResult[], listIdx: number) => {
+    for (let pos = 0; pos < list.length; pos++) {
+      const row = list[pos]!;
+      const key = `${row.source_id ?? 'default'}::${row.slug}`;
+      const strength = rankStrength(row);
+      const existingIdx = byKey.get(key);
+      if (existingIdx !== undefined) {
+        if (strength > merged[existingIdx]!.strength) {
+          merged[existingIdx] = { row, strength, listIdx, pos };
+        }
+        continue;
+      }
+      byKey.set(key, merged.length);
+      merged.push({ row, strength, listIdx, pos });
     }
+  };
+  ingest(primary, 0);
+  ingest(secondary, 1);
+  if (parsed) {
+    merged.sort((a, b) => b.strength - a.strength || a.listIdx - b.listIdx || a.pos - b.pos);
   }
-  return out;
+  return merged.slice(0, limit).map(entry => entry.row);
 }
