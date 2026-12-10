@@ -1601,10 +1601,14 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
   let carry = '';
   const CARRY_MAX_CHARS = 4096;
   const SOURCE_MAX_CHARS = 8192;
+  const tooLong = () => editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
+    'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
   const scan = (text: string) => { for (const block of citationBlocks(text)) if (block.source) sources.add(block.source); };
   // The unfinished cut line's source: opened by a dated bullet whose rest carries no ` — ` delimiter in its head.
-  // `source` is the rest so far (capped), `scanned`/`depth` the delimiter walk's progress through it.
-  type Cut = { source: string; scanned: number; depth: number };
+  // `source` is the rest so far (capped), `scanned`/`depth` the delimiter walk's progress through it, and
+  // `awaitPipe`/`held` the MUST 1 (carbon r7) hold: a cut whose head has no pipe yet seeds nothing until the pipe
+  // arrives, counting the bytes it holds instead of walking them.
+  type Cut = { source: string; scanned: number; depth: number; awaitPipe?: boolean; held?: number };
   let cut: Cut | null = null;
   const delimiterAt = (text: string, from: number, depth: number): { at: number; depth: number } => {
     // A delimiter dash that ended the previously scanned piece sits at from − 1: its following char lay past that
@@ -1643,10 +1647,20 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
       // including before the year's first digit and inside a date hyphen, opens the cut. The source begins at the
       // remainder's start when the header is complete through its closing bold (EN) or day unit (CN) — a trailing
       // hyphen before the closing bold is a date hyphen, never a separator — else past the remainder's next pipe.
-      const tooLong = () => editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
-        'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+      // MUST 1 (carbon r7): a head with no pipe past it — the head or the row cut inside the bullet header, so the
+      // pipe has not arrived yet, or a line that has no pipe at all — must never seed a source from its header
+      // bytes. `from = pipe + 1 = 0` glued them onto the source: the floorless owner's per-citation check then
+      // judged a header-prefixed blob that resolves to nothing while the real citation past the pipe went
+      // unguarded, and a guarded caller was refused up front although pipe-free prose is no citation in the
+      // whole-body grammar (citationBlocks names a source only behind a `|`). Hold the bytes and wait for the pipe
+      // instead: it seeds the source past itself when it arrives, and a line that ends with none names no page for
+      // any caller — exactly the whole-body scan's answer for the same line.
       const pipe = atSeparator ? -1 : remainder.indexOf('|');
-      if (!atSeparator && pipe < 0 && await classificationGuarded) throw tooLong();
+      if (!atSeparator && pipe < 0) {
+        if (remainder.length > SOURCE_MAX_CHARS && await classificationGuarded) throw tooLong();
+        cut = { source: '', scanned: 0, depth: 0, awaitPipe: true, held: remainder.length };
+        return;
+      }
       const from = atSeparator ? 0 : pipe + 1;
       const seeded = remainder.slice(from, from + SOURCE_MAX_CHARS).replace(/^[|\-–—\s]+/, '');
       const walked = delimiterAt(seeded, 0, 0);
@@ -1684,10 +1698,29 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
   /** The cut line's next piece; a piece ending without a newline extends it, the newline closes it. */
   const extendCut = async (piece: string, closed: boolean): Promise<void> => {
     const state = cut!;
+    if (state.awaitPipe === true) {
+      // MUST 1 (carbon r7): the pipe this line's source seeds from has not arrived yet. Header bytes are never
+      // source bytes, so a piece with no pipe is counted, never walked — a dash inside it is not any citation's
+      // `Source — Summary` delimiter — and a guarded caller still refuses once the hold itself outgrows the source
+      // window. The pipe seeds the source past itself and the walk resumes from there; a line that closes with no
+      // pipe names no page.
+      const pipeAt = piece.indexOf('|');
+      if (pipeAt < 0) {
+        state.held = (state.held ?? 0) + piece.length;
+        if (state.held > SOURCE_MAX_CHARS && await classificationGuarded) throw tooLong();
+        if (closed) cut = null;
+        return;
+      }
+      state.awaitPipe = false;
+      state.held = undefined;
+      piece = piece.slice(pipeAt + 1);
+      state.source = '';
+      state.scanned = 0;
+      state.depth = 0;
+    }
     state.source += piece;
     if (state.source.length > SOURCE_MAX_CHARS && await classificationGuarded) {
-      throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
-        'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+      throw tooLong();
     }
     const { at, depth } = delimiterAt(state.source, state.scanned, state.depth);
     state.scanned = state.source.length;

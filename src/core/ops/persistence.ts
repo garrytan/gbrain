@@ -139,7 +139,7 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   const slug = String(row.slug ?? '');
   const content = (line: string) => (line.startsWith('+') || line.startsWith('-') || line.startsWith(' ') ? line.slice(1) : null);
   const { citationBlocks, resolveCitationTarget, writerCannotRead } = await import('../persistence/page-edit.ts');
-  const { ownerSpeaksForItselfOnRead, remoteTargetHiddenForRead } = await import('../persistence/page-visibility.ts');
+  const { ownerSpeaksForItselfForGrades, remoteTargetHiddenForRead } = await import('../persistence/page-visibility.ts');
   // The reader's own read rules decide: the stored writer's full cannot-read predicate (its read policy, the
   // stricter of its admission and live credential floor, the filter policy, the re-derivation hold) for the request's
   // own credential, and the full read policy for any other remote reader.
@@ -150,7 +150,7 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
     if (!check) {
       check = resolveCitationTarget(ctx.engine, sourceId, slug, source).then(resolved => ctx.engine.resolveSlugWithAlias(resolved, sourceId)).then(resolved => writer
         ? writer(resolved)
-        : remoteTargetHiddenForRead(ctx.engine, ctx.remote !== false, ctx.auth, sourceId, resolved, () => ownerSpeaksForItselfOnRead(ctx.engine, ctx.auth as never, (ctx as unknown as { onBehalfOf?: { requestMeta?: { on_behalf_of?: readonly string[] } } }).onBehalfOf?.requestMeta?.on_behalf_of)));
+        : remoteTargetHiddenForRead(ctx.engine, ctx.remote !== false, ctx.auth, sourceId, resolved, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))));
       hidden.set(source, check);
     }
     return check;

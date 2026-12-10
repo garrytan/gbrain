@@ -39,6 +39,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
+import { linkMember } from '../src/core/access/actor.ts';
 import { setMemberLabelledOnly } from '../src/core/access/labelled-only.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -111,6 +112,24 @@ async function callAs(auth: Auth, audience: readonly string[], name: string, par
   const out = await dispatchToolCall(engine, name, params, ctx as never);
   const body = JSON.parse(out.content[0]!.text) as Record<string, unknown>;
   return { isError: out.isError === true, code: body.code, body };
+}
+
+/** Every "this call is for someone else" form the dispatch resolves (carbon r7 MUST 2): the on_behalf_of channels
+ * (header and request meta), an enforced member, a declared room and an attested actor. */
+type Form = { onBehalfOf?: { header?: string; requestMeta?: { on_behalf_of: readonly string[] } }; enforcedMember?: true; room?: { header: string }; actor?: { header: string } };
+
+async function callForm(auth: Auth, name: string, params: Record<string, unknown>, form: Form = {}): Promise<{ isError: boolean; code: unknown; body: Record<string, unknown> }> {
+  const ctx = { ...(remoteCtx(auth) as Record<string, unknown>), ...form };
+  const out = await dispatchToolCall(engine, name, params, ctx as never);
+  const body = JSON.parse(out.content[0]!.text) as Record<string, unknown>;
+  return { isError: out.isError === true, code: body.code, body };
+}
+
+/** The tail digest a get_page body:'none' serves to `slug` under one on-behalf-of form. */
+async function tailShaForm(auth: Auth, form: Form, slug: string): Promise<unknown> {
+  const out = await callForm(auth, 'get_page', { slug, body: 'none' }, form);
+  expect(out.isError).toBe(false);
+  return (out.body.size as Record<string, unknown> | undefined)?.tail_sha256;
 }
 
 async function tailSha(auth: Auth, slug: string): Promise<unknown> {
@@ -512,6 +531,41 @@ for (const kind of testBackends()) {
       });
     }, 180_000);
 
+    test(`a missing cited slug and an unreadable one answer the same through every on-behalf-of form (carbon r7 MUST 2) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The reviewer's repro: under onBehalfOf:{header:'fix-member'} the tail digest was withheld for the
+        // unreadable notes/probe-hidden but served for the missing notes/probe-missing — the slug-existence
+        // oracle. readAudienceOf read only ctx.onBehalfOf?.requestMeta?.on_behalf_of, a shape no dispatched
+        // context carries, and ownerSpeaksForItselfOnRead re-derived the owner from the auth binding alone, so
+        // every form left the owner's dangling-citation exception attached to the owner's credential. Each form
+        // must answer through the caller-access record the dispatch established (and a declared room through the
+        // context), so the digest never names whether an inaccessible slug exists.
+        const owner = await memberAuth('fix-owner', {}, ['member:fix-member']);
+        await addMember(engine, 'reader-example');
+        await engine.putPage('notes/probe-r7-hidden', { type: 'note', title: 'Probe r7 hidden', compiled_truth: 'PROBE r7 hidden private.', timeline: '', frontmatter: { readable_by: ['member:reader-example'] } }, { sourceId: 'default' });
+        const parent = (slug: string, cited: string) => engine.putPage(slug, { type: 'note', title: slug, timeline: '', compiled_truth: `Tail head.\n- **2026-12-09** | ${cited} — probe-r7`, frontmatter: {} }, { sourceId: 'default' });
+        await parent('notes/probe-r7-parent-unreadable', 'notes/probe-r7-hidden');
+        await parent('notes/probe-r7-parent-missing', 'notes/probe-r7-missing');
+        // The attested form needs a member-less credential holding the attest right, and its actor linked to a member.
+        const attestClient = await mintLegacyToken(engine, { name: `fixbatch-attest-${randomUUID().slice(0, 8)}`, scopes: ['read'], sourceGrant: ['default'], takesHolders: ['world'] });
+        await linkMember(engine, 'fix-member', 'qm', 'U0R7ACTOR');
+        const attestAuth = { token: attestClient.token, principal: { kind: 'legacy_token', id: attestClient.id }, scopes: ['read'], sourceId: 'default', allowedSources: ['default'], attest: { system: 'qm', ops: ['get_page'], sources: null } } as unknown as Auth;
+        const forms: Array<[string, Auth, Form]> = [
+          ['the request-meta on_behalf_of audience', owner, { onBehalfOf: { requestMeta: { on_behalf_of: ['member:fix-member'] } } }],
+          ['the X-Gbrain-On-Behalf-Of header audience', owner, { onBehalfOf: { header: 'member:fix-member' } }],
+          ['an enforced member', owner, { enforcedMember: true }],
+          ['a declared room', owner, { room: { header: 'member:fix-member' } }],
+          ['an attested actor', attestAuth, { actor: { header: 'U0R7ACTOR' } }],
+        ];
+        for (const [label, auth, form] of forms) {
+          expect([await tailShaForm(auth, form, 'notes/probe-r7-parent-missing'), label]).toEqual([undefined, label]);
+          expect([await tailShaForm(auth, form, 'notes/probe-r7-parent-unreadable'), label]).toEqual([undefined, label]);
+        }
+        // The owner with no form keeps master's answer: its own reads already tell a missing page from an unreadable one.
+        expect(String(await tailSha(owner, 'notes/probe-r7-parent-missing'))).toMatch(/^[0-9a-f]{64}$/);
+      });
+    }, 180_000);
+
     test(`a delimiter at the head boundary and on a row boundary still names its source (Capy) (${kind})`, async () => {
       await fixture(kind, async () => {
         // The ` — ` separator whose dash is the carry head's final character (its space past the boundary), and
@@ -519,31 +573,59 @@ for (const kind of testBackends()) {
         // dash and never test it, so the cited page went unguarded and a writer who cannot read it could edit
         // through the block.
         const member = await memberAuth('fix-member');
+        const owner = await memberAuth('fix-owner');
+        await addMember(engine, 'reader-example');
         await engine.putPage('people/cited-hidden', { type: 'person', title: 'Cited hidden', compiled_truth: 'CITED hidden private.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default' });
+        await engine.putPage('people/cited-row', { type: 'person', title: 'Cited row', compiled_truth: 'CITED row private.', timeline: '', frontmatter: { readable_by: ['member:reader-example'] } }, { sourceId: 'default' });
         const href = '/people/cited-hidden.md';
         // (a) the dash at line index 4095 — the carry head's final character, its space past the boundary — on a
         // line that never terminates (the carry path only runs for the page's unfinished last line).
         const headDash = `- **2025-06-18** | [${'L'.repeat(4048)}](${href}) — CUT_DASH_HEAD_CANARY ${'x'.repeat(2000)}`;
-        // (b) the dash at a segment row boundary: the dash lands on truth byte 1048575 (row 1's final byte) at
-        // line offset 8000, inside the source cap, its space opening row 2; the filler pads the truth so the
-        // citation line starts exactly there.
-        const rowDashLine = `- **2025-06-18** | [A](${href}) ${'z'.repeat(7952)} — CUT_DASH_ROW_CANARY`;
-        const fillerBytes = 1048575 - 8000 - 11 - 1;
-        const rowDash = `Intro line\n${'f'.repeat(fillerBytes)}\n${rowDashLine}`;
-        for (const [slug, line, canary] of [['notes/cut-dash-head', headDash, 'CUT_DASH_HEAD_CANARY'], ['notes/cut-dash-row', rowDash, 'CUT_DASH_ROW_CANARY']] as const) {
-          const truth = `Intro line\n${line}`;
+        const stage = async (slug: string, truth: string) => {
           const meta = { type: 'note', title: slug, frontmatter: {} };
           const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
             truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
             declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
             chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
           await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
-          const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
-          const edit = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
-          expect([edit.isError, edit.code, canary]).toEqual([true, 'edit_protected_span', canary]);
+          return (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+        };
+        {
+          const truth = `Intro line\n${headDash}`;
+          const snap = await stage('notes/cut-dash-head', truth);
+          const edit = await call(member, 'edit_page', { slug: 'notes/cut-dash-head', expected_revision: snap.revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+          expect([edit.isError, edit.code]).toEqual([true, 'edit_protected_span']);
+        }
+        // (b) MUST 3 (carbon r7): the dash at a segment row boundary — a line longer than one row, so the
+        // segmenter cuts it mid-line, with the ` — ` dash as the row's final bytes and its space opening the next
+        // row. The old fixture prepended `Intro line\n` twice and cut row 0 at the filler's newline, so the whole
+        // 8,022-byte bullet landed in one row and the dash never crossed a row boundary at all; the test passed
+        // for the wrong reason and an isolated revert of the delimiter walk's resume (page-edit.ts) stayed green.
+        // The row byte ranges are asserted now, so the dash really sits on the boundary; the floorless owner is
+        // the caller whose ungated walk reaches a dash two rows in (a guarded caller's window refuses first), so
+        // the resume is what guards the citation for it.
+        const bulletPrefix = `- **2025-06-18** | [A](/people/cited-row.md) `;
+        const rowBytes = 1024 * 1024;
+        // rows: `Intro line\n` alone (11 bytes), then the line in row-byte slices; the dash's last byte sits at the
+        // second line-row's final byte (line offset 2 * rowBytes - 1): z-run + ` ` + the 3-byte dash lead there.
+        const fillToDash = 2 * rowBytes - 4 - bulletPrefix.length;
+        const rowDashLine = `${bulletPrefix}${'z'.repeat(fillToDash)} — CUT_DASH_ROW_CANARY`;
+        {
+          const truth = `Intro line\n${rowDashLine}`;
+          const snap = await stage('notes/cut-dash-row', truth);
+          const rows = await engine.readManifest(snap.page.id!);
+          const ranges = rows.map(row => [Number(row.byteStart), row.byteLen]);
+          expect(ranges).toEqual([[0, 11], [11, rowBytes], [11 + rowBytes, rowBytes], [11 + 2 * rowBytes, Buffer.byteLength(truth) - 11 - 2 * rowBytes]]);
+          const dashLastByte = Buffer.byteLength(truth.slice(0, truth.indexOf('—') + 1)) - 1; // the 3-byte em dash's final byte
+          expect(dashLastByte).toBe(11 + 2 * rowBytes - 1); // the second line-row's final byte
+          expect(String.fromCharCode(Buffer.from(truth, 'utf8')[11 + 2 * rowBytes]!)).toBe(' '); // its space opens the next row
+          const ownerEdit = await call(owner, 'edit_page', { slug: 'notes/cut-dash-row', expected_revision: snap.revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+          expect([ownerEdit.isError, ownerEdit.code]).toEqual([true, 'edit_protected_span']);
+          const memberEdit = await call(member, 'edit_page', { slug: 'notes/cut-dash-row', expected_revision: snap.revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+          expect([memberEdit.isError, memberEdit.code]).toEqual([true, 'edit_protected_span']);
         }
       });
-    }, 300_000);
+    }, 600_000);
 
     test(`ordinary long prose with a short year token does not open a cut (Capy) (${kind})`, async () => {
       await fixture(kind, async () => {
@@ -587,10 +669,78 @@ for (const kind of testBackends()) {
         const ownerEdit = await call(owner, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
         expect(ownerEdit.isError).toBe(false);
         const afterOwner = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+        // Carbon r7 MUST 1: the member's refusal was the classification throw on a pipe-free line — a false one,
+        // since the whole-body grammar names a source only behind a `|`, so master serves this edit to every
+        // caller. A pipe that never arrives seeds nothing, and the member's edit keeps master's result too.
         const memberEdit = await call(member, 'edit_page', { slug, expected_revision: afterOwner, edits: [{ old_text: 'Intro line edited', new_text: 'Intro line edited twice' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
-        expect([memberEdit.isError, memberEdit.code]).toEqual([true, 'edit_protected_span']);
+        expect(memberEdit.isError).toBe(false);
       });
     }, 300_000);
+
+    test(`pipe-free CJK prose that names a year and a page refuses no edit (carbon r7 MUST 1) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The reviewer's false-refusal repro: `2024年 memory/members/reader-example — …` pipe-free opens the cut
+        // through the CN tail shape, and `!atSeparator && pipe < 0` threw the classification refusal at a guarded
+        // caller up front. The line carries no `|`, so no citation grammar of the whole-body scan names a source
+        // from it; the member's edit must keep master's answer.
+        const member = await memberAuth('fix-member');
+        const slug = 'notes/cjk-pipe-free-prose';
+        const prose = '2024年 memory/members/reader-example — 这段总结没有竖线分隔符，不构成任何引用语法。';
+        const truth = `Intro line\n${prose.repeat(Math.ceil(4500 / prose.length))}`;
+        const meta = { type: 'note', title: slug, frontmatter: {} };
+        const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
+          truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
+          declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+          chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+        await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+        const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+        const edit = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        expect(edit.isError).toBe(false);
+      });
+    }, 300_000);
+
+    test(`a cut-open header whose pipe lands on a later row still guards the citation it names (carbon r7 MUST 1) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The reviewer's bypass repro shape: the carry head cut inside a dated bullet's header, a decoy spaced
+        // dash sat in the pre-pipe bytes, and the row ended before the pipe, so `from = pipe + 1 = 0` seeded the
+        // source with the header bytes themselves. The walk matched the decoy dash, named a prose fragment that
+        // resolves to nothing, and the floorless owner's per-citation check never saw the real citation
+        // (`| memory/members/reader-example`) that the next row brought. The pipe must seed the source past
+        // itself — never a header byte — so the owner's own reads keep refusing the cited member page.
+        const owner = await memberAuth('fix-owner');
+        const member = await memberAuth('fix-member');
+        await addMember(engine, 'reader-example');
+        await engine.putPage('memory/members/reader-example', { type: 'note', title: 'Reader example', compiled_truth: 'READER EXAMPLE own member page.', timeline: '', frontmatter: { readable_by: ['member:reader-example'] } }, { sourceId: 'default' });
+        const slug = 'notes/rowpipe-header';
+        const rowBytes = 1024 * 1024;
+        const headCut = 4096;
+        const bullet = 'p'.repeat(4000) + '- **2025-06-18** '; // ends at 4017; the 4096-char head cuts inside the filler past it
+        const decoy = 'plain filler words with no slash and no pipe at all — spaced decoy dash then more plain filler ';
+        const line = bullet
+          + 'b'.repeat(headCut - bullet.length) // the head ends inside this filler
+          + decoy // its spaced dash is the first delimiter past the head, still before the pipe
+          + 'h'.repeat(rowBytes + 24 - headCut - decoy.length) // the row ends still inside the pre-pipe bytes
+          + '| memory/members/reader-example — ROWPIPE_CANARY' + 'q'.repeat(100);
+        const truth = `Intro line\n${line}`;
+        const meta = { type: 'note', title: slug, frontmatter: {} };
+        const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
+          truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
+          declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+          chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+        await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+        const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+        const rows = await engine.readManifest(snap.page.id!);
+        // The pipe really opens the second line-row: `Intro line\n` is its own row, the line's first row holds
+        // only pre-pipe bytes, and the pipe sits past that row's end.
+        expect(rows.map(row => [Number(row.byteStart), row.byteLen])).toEqual([[0, 11], [11, rowBytes], [11 + rowBytes, Buffer.byteLength(truth) - 11 - rowBytes]]);
+        expect(truth.indexOf('|')).toBeGreaterThan(11 + rowBytes);
+        const ownerEdit = await call(owner, 'edit_page', { slug, expected_revision: snap.revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        expect([ownerEdit.isError, ownerEdit.code]).toEqual([true, 'edit_protected_span']);
+        // A guarded caller keeps the fail-closed classification refusal on a line this long — nothing is loosened.
+        const memberEdit = await call(member, 'edit_page', { slug, expected_revision: snap.revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        expect([memberEdit.isError, memberEdit.code]).toEqual([true, 'edit_protected_span']);
+      });
+    }, 600_000);
 
     test(`the floorless owner's scan never drops cut-line bytes past the 8 KB window (Capy) (${kind})`, async () => {
       await fixture(kind, async () => {

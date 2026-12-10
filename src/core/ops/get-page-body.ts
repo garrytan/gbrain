@@ -35,7 +35,7 @@
 import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
-import { ownerSpeaksForItselfOnRead, remoteTargetHiddenForRead } from '../persistence/page-visibility.ts';
+import { ownerSpeaksForItselfForGrades, remoteTargetHiddenForRead } from '../persistence/page-visibility.ts';
 import { remoteReadStrips } from '../remote-body.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
@@ -525,14 +525,13 @@ export function partialBodyStrips(ctx: OperationContext, input: Pick<PartialRead
 /** The tail-digest guard for get_page body:'none': the caller's own full read policy decides whether a cited page in
  * the tail is withheld from it — the member-access and privacy part, the re-derivation hold and the caller's trust
  * floor, the same parts get_page itself refuses a page on. A trusted local caller is never guarded. */
-/** The request's on_behalf_of audience, when this read carries one (the read channel's own request meta). */
-function readAudienceOf(ctx: OperationContext): readonly string[] | undefined {
-  return (ctx as unknown as { onBehalfOf?: { requestMeta?: { on_behalf_of?: readonly string[] } } }).onBehalfOf?.requestMeta?.on_behalf_of;
-}
-
 function tailDigestCites(ctx: OperationContext, page: Pick<Page, 'source_id' | 'slug'>): { sourceId: string; slug: string; hidden: (slug: string) => Promise<boolean> } | undefined {
   if (ctx.remote === false) return undefined;
-  return { sourceId: page.source_id, slug: page.slug, hidden: at => remoteTargetHiddenForRead(ctx.engine, true, ctx.auth, page.source_id, at, () => ownerSpeaksForItselfOnRead(ctx.engine, ctx.auth as never, readAudienceOf(ctx))) };
+  // MUST 2 (carbon r7): the dangling-citation exception belongs only to the member who speaks for itself on THIS
+  // call — answered through the caller-access record the dispatch established, so every on-behalf-of form (an
+  // on_behalf_of header or request-meta audience, an attested actor, an enforced member) and a declared room take
+  // it away — never re-derived from the auth binding alone.
+  return { sourceId: page.source_id, slug: page.slug, hidden: at => remoteTargetHiddenForRead(ctx.engine, true, ctx.auth, page.source_id, at, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))) };
 }
 
 /**

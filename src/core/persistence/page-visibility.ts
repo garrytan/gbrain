@@ -1,10 +1,10 @@
-import { OperationError, opError } from '../ops/contract.ts';
+import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import { admitsTrust, isTrustTier, type TrustTier } from '../trust/tier.ts';
 import { remotePrivacyRelaxed, requestRemotePolicy, type FolderCoverage } from '../search/private-visibility.ts';
 import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { audienceMemberIds } from '../access/members.ts';
-import { ownerMemberId } from '../access/owner.ts';
+import { ownerSpeaksForItself } from '../access/member-facts.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { folderAccessForAll, memberIdentityFor, resolveAudienceIdentities } from '../access/caller.ts';
@@ -312,15 +312,19 @@ export async function remoteTargetHiddenForRead(engine: BrainEngine, remote: boo
 }
 
 /**
- * Capy (PR 11321): the member who speaks for itself — the brain's owner on a direct call with no on_behalf_of
- * audience — is the one caller whose grades keep master's answer for a dangling citation (its own reads never
- * distinguish a missing page from an unreadable one on this caller's behalf); every other caller's grades treat
- * the two identically so nothing can probe page existence.
+ * Capy (PR 11321, carbon r7 MUST 2): the caller a read-side grade — a get_page tail digest, a receipt's
+ * hidden-citation diff — treats as the member who speaks for itself, the one caller whose dangling-citation grades
+ * keep master's answer (its own reads never distinguish a missing page from an unreadable one on this caller's
+ * behalf). That caller is the canonical ownerSpeaksForItself (access/member-facts.ts) answered over the
+ * caller-access record the dispatch established, so every on-behalf-of form reaches it through the record — the
+ * X-Gbrain-On-Behalf-Of header and the request-level _meta.on_behalf_of audience, an attested actor, an enforced
+ * member: the record's owner, actor and audience — and a room the call declared reads as a call whose answer is
+ * for the room. Nothing re-derives the owner from the auth binding (the shape readAudienceOf read exists on no
+ * dispatched context), so no form of "this call is for someone else" keeps the exception that lets a missing slug
+ * and an existing unreadable one answer differently, and nothing can probe page existence through a grade.
  */
-export async function ownerSpeaksForItselfOnRead(engine: BrainEngine, auth: { member?: { id?: string } } | undefined, audience?: readonly string[]): Promise<boolean> {
-  if (audience?.length) return false;
-  const owner = await ownerMemberId(engine);
-  return owner !== null && auth?.member?.id === owner;
+export function ownerSpeaksForItselfForGrades(ctx: Pick<OperationContext, 'remote' | 'viaSubagent' | 'allowedSlugPrefixes' | 'auth'> & { roomDeclaration?: unknown }): boolean {
+  return !ctx.roomDeclaration && ownerSpeaksForItself(ctx);
 }
 
 /**
