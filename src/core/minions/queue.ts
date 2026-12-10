@@ -17,7 +17,9 @@ import type {
 import { rowToMinionJob, rowToInboxMessage, rowToAttachment, jobOwnedSql, jobOwnerParams, NO_JOB_ACTOR, type JobActor, type JobOwner } from './types.ts';
 import { WATCHDOG_SUSPECT_MARK, markedJobSql, releaseWatchdogClaim, requeueCoRunnerStalls, unmarkedJobSql } from './watchdog-attribution.ts';
 export { WATCHDOG_SUSPECT_MARK } from './watchdog-attribution.ts';
-import { coalesceOnIdempotencyKey, decideCoalesce, insertOrCoalesce } from './idempotency-coalesce.ts';
+import { decideCoalesce } from './idempotency-coalesce.ts';
+import type { AdmitJobPolicy, AdmitJobSpec, CoalesceAuditEvent } from '../engine-sql/jobs.ts';
+import * as jobsAdmission from '../engine-sql/jobs.ts';
 import { withSubmitterLabel } from './job-insight.ts';
 import { adoptSpendAuthorization, legacyDefaultClaimSetSql, legacyDefaultClaimParams, type SpendAuthorization } from './spend-authorization.ts';
 import { validateAttachment } from './attachments.ts';
@@ -157,39 +159,6 @@ const NON_TERMINAL_STATUSES: MinionJobStatus[] = ['waiting', 'active', 'delayed'
  * Values are internal constants, never user input.
  */
 const NON_TERMINAL_SQL_LIST = NON_TERMINAL_STATUSES.map(st => `'${st}'`).join(', ');
-
-/** Audit payload deferred from inside the submission transaction. */
-type CoalesceAuditEvent = {
-  queue: string; name: string; returned_job_id: number;
-  waiting_count?: number; max_waiting?: number;
-  pending_count?: number; max_pending?: number;
-  /** Set when the coalesce matched on an identical payload hash (admission). */
-  param_hash?: string;
-};
-
-/** Shared cap-hit coalesce return for the backpressure guards: hydrate the
- *  existing row, stamp the non-persisted `coalesced` marker, hand the audit
- *  payload to the caller's sink, return. Both maxWaiting and maxPending route
- *  through here so the coalesce contract cannot drift between them.
- *
- *  The sink DEFERS the audit write to after the transaction commits: the
- *  audit append is filesystem I/O, and doing it while holding the advisory
- *  lock + a pool connection would let a hung audit volume serialize every
- *  submission for the scope (adversarial-review finding). */
-async function coalesceReturn(
-  tx: BrainEngine,
-  row: Record<string, unknown>,
-  audit: Omit<CoalesceAuditEvent, 'returned_job_id'>,
-  sink: (ev: CoalesceAuditEvent) => void,
-  authority: SubmissionAuthority,
-): Promise<MinionJob> {
-  if (await decideCoalesce(tx, row, authority) !== 'coalesce') throw new Error(`job ${String(row.id)} is ${String(row.status)} and cannot be a coalesce target`);
-  const coalesced = rowToMinionJob(row);
-  coalesced.coalesced = true;
-  sink({ ...audit, returned_job_id: coalesced.id });
-  return coalesced;
-}
-
 
 /** SQL true for a job with the watchdog mark (`mark`) whose last requeue is at least `waitMs` milliseconds old (GST-2529). */
 function overdueSuspectSql(mark: string, waitMs: string): string {
@@ -352,344 +321,74 @@ export class MinionQueue {
       data = { ...(data ?? {}), __param_hash: paramHash };
     }
 
-    // Set inside the transaction by a cap-hit coalesce; flushed AFTER commit
-    // so audit filesystem I/O never runs while holding the advisory lock.
-    let coalesceAudit: CoalesceAuditEvent | null = null;
-
-    const result = await this.engine.transaction(async (tx) => {
-      // Client lock spans grant validation, capacity check and insertion.
-      const delegatedLimit = await lockDelegatedSubmission(tx, delegatedClientId, jobName, data);
-      // 1. Idempotency fast path — if a row already exists for this key, return it
-      //    without doing any other work. The unique partial index guarantees
-      //    no second row can be inserted with the same non-null key.
-      //
-      //    Dead/cancelled jobs represent permanently-failed work whose
-      //    idempotency slot must be freed so a fresh attempt can be inserted.
-      //    We NULL the key (preserving the row, with the released key in its
-      //    data for the dream breaker) and fall through to the INSERT below.
-      if (opts?.idempotency_key) {
-        const existing = await coalesceOnIdempotencyKey(tx, opts.idempotency_key, authority);
-        if (existing) return existing;
-      }
-
-      // 1a. Param-coalescing (admission): an identical parentless submit —
-      // same (name, queue, payload hash, incl. __owner_client_id so owner
-      // lanes never cross) — returns the newest matching WAITING row instead
-      // of inserting a duplicate. Honest-dispatch contract holds (coalesced:
-      // true), and unlike the cap-hit coalesce below, returning this row to a
-      // result-consumer is semantically exact: identical params ⇒ identical
-      // result. Waiting-only by design (a RUNNING identical job does not
-      // suppress a re-run; maxPending exists for single-flight callers).
-      // Age-bounded to ttl/2: coalescing onto a nearly-TTL-expired row would
-      // silently kill the fresh intent an hour later (round-2 V7).
-      if (coalesceActive && paramHash) {
-        const admissionQueue = opts?.queue ?? 'default';
-        // Lock-census (PR6 D5): INTENTIONALLY not source-keyed — admission identity is (name, queue, param-hash); any source in the payload is already folded into paramHash.
-        await tx.executeRaw(
-          `SELECT pg_advisory_xact_lock(hashtext('minion_admission:' || $1 || ':' || $2 || ':' || $3))`,
-          [jobName, admissionQueue, paramHash]
-        );
-        const ttlHours = policy.ttlWaitingHours;
-        // updated_at, matching the TTL sweep's key: a requeued row has a
-        // fresh TTL window and is a legitimate coalesce target again.
-        const ageCond = ttlHours != null
-          ? `AND updated_at > now() - ($4 * interval '1 hour')`
-          : '';
-        const matchParams: unknown[] = [jobName, admissionQueue, paramHash];
-        if (ttlHours != null) matchParams.push(ttlHours / 2);
-        const match = await tx.executeRaw<Record<string, unknown>>(
-          `SELECT *, ${LEGACY_AUTHORITY_COLUMN} FROM minion_jobs
-            WHERE name = $1 AND queue = $2 AND status = 'waiting'
-              AND parent_job_id IS NULL
-              AND data->>'__param_hash' = $3
-              ${ageCond}
-            ORDER BY created_at DESC, id DESC
-            LIMIT 1`,
-          matchParams
-        );
-        if (match.length > 0) {
-          return coalesceReturn(tx, match[0], {
-            queue: admissionQueue,
-            name: jobName,
-            param_hash: paramHash,
-          }, ev => { coalesceAudit = ev; }, authority);
+    // The admission writes (idempotency, parameter coalesce, delegated capacity, quota, backpressure caps,
+    // parent checks, insert, parent flip) run in one engine transaction (engine-sql/jobs.ts
+    // admitJobInTransaction); the audit is flushed AFTER commit so audit filesystem I/O never runs while
+    // holding the advisory lock. max_stalled is INSERT-only (codex iter 3): an idempotency-key hit returns
+    // the EXISTING row and never mutates the first submitter's durability semantics.
+    const hasMaxStalled = opts?.max_stalled !== undefined && opts.max_stalled !== null;
+    const d = data as Record<string, unknown> | undefined;
+    const queueName = opts?.queue ?? 'default';
+    const admitted = await jobsAdmission.admitJobInTransaction(this.engine, {
+      insert: {
+        name: jobName,
+        queue: queueName,
+        status: childStatus,
+        priority: opts?.priority ?? 0,
+        data: withSubmitterLabel(data, authority.kind === 'application'),
+        max_attempts: opts?.max_attempts ?? 3,
+        backoff_type: opts?.backoff_type ?? 'exponential',
+        backoff_delay: opts?.backoff_delay ?? 1000,
+        backoff_jitter: opts?.backoff_jitter ?? 0.2,
+        delay_until: delayUntil?.toISOString() ?? null,
+        parent_job_id: opts?.parent_job_id ?? null,
+        on_child_fail: opts?.on_child_fail ?? 'fail_parent',
+        max_children: opts?.max_children ?? null,
+        // #1737: long handlers get a sane long wall-clock default stamped at submit when the caller didn't pass one.
+        timeout_ms: opts?.timeout_ms ?? defaultTimeoutMsFor(jobName),
+        // #4145: explicit input is clamped to [5s,1h]; absent → handler map default; NULL row = worker-global lease at claim.
+        lock_duration_ms: opts?.lock_duration_ms != null ? clampLockDurationMs(opts.lock_duration_ms) : defaultLockDurationMsFor(jobName),
+        remove_on_complete: opts?.remove_on_complete ?? false,
+        remove_on_fail: opts?.remove_on_fail ?? false,
+        idempotency_key: opts?.idempotency_key ?? null,
+        quiet_hours: opts?.quiet_hours ?? null,
+        stagger_key: opts?.stagger_key ?? null,
+        private_queue_owner_job_id: opts?.private_queue_owner_job_id ?? null,
+        private_queue_owner_token: opts?.private_queue_owner_token ?? null,
+        private_queue_lease_until: opts?.private_queue_lease_ms != null
+          ? new Date(Date.now() + Math.max(1, Math.floor(opts.private_queue_lease_ms))).toISOString()
+          : null,
+        submission_authority: authority,
+        spend_authorization: trusted?.spendAuthorization ? JSON.stringify(trusted.spendAuthorization) : null,
+        max_stalled: hasMaxStalled ? Math.max(1, Math.min(100, Math.floor(opts!.max_stalled as number))) : null,
+      },
+      // Age-bounded to ttl/2: coalescing onto a nearly-TTL-expired row would silently kill the fresh intent (round-2 V7).
+      paramCoalesce: coalesceActive && paramHash
+        ? { paramHash, maxAgeHours: policy.ttlWaitingHours != null ? policy.ttlWaitingHours / 2 : null }
+        : null,
+      quotaMaxWaiting: policy.quotaMaxWaiting ?? null,
+      // Multi-source scope: both payload spellings (camelCase sourceId, snake_case source_id) are read.
+      backpressure: opts?.maxWaiting !== undefined || opts?.maxPending !== undefined
+        ? {
+          sourceId: typeof d?.sourceId === 'string' ? d.sourceId as string : typeof d?.source_id === 'string' ? d.source_id as string : null,
+          ...(opts?.maxPending !== undefined ? { maxPending: opts.maxPending } : {}),
+          ...(opts?.maxWaiting !== undefined ? { maxWaiting: opts.maxWaiting } : {}),
         }
-      }
-
-      await checkDelegatedCapacity(tx, delegatedClientId, delegatedLimit);
-
-      // 1a2. Name-global waiting quota (admission; config-only, no shipped
-      // default — user decision D2C). Counts the name across ALL queues:
-      // fanout producers use per-run private queues (dream-inline-*), so a
-      // queue-scoped count would reset per run and never bind. REJECTION,
-      // not coalesce — quota-coalescing would hand result-consumers an
-      // unrelated row. The name-global advisory lock below serializes
-      // check+insert across concurrent submitters (adversarial finding:
-      // without it, N parallel distinct-payload submits each observed
-      // capacity and inserted, so overshoot was bounded only by attacker
-      // concurrency — defeating the DoS backstop). Serialization cost only
-      // applies to names with a quota configured, i.e. the runaway ones.
-      if (policy.quotaMaxWaiting != null) {
-        // Lock-census (PR6 D5): INTENTIONALLY cross-source AND cross-queue — the quota is a name-global DoS backstop; scoping the key would let per-source submitters overshoot it in parallel.
-        await tx.executeRaw(
-          `SELECT pg_advisory_xact_lock(hashtext('minion_quota:' || $1))`,
-          [jobName]
-        );
-        const quotaRows = await tx.executeRaw<{ count: string }>(
-          `SELECT count(*)::text AS count FROM minion_jobs WHERE name = $1 AND status = 'waiting'`,
-          [jobName]
-        );
-        const waitingTotal = parseInt(quotaRows[0]?.count ?? '0', 10);
-        if (waitingTotal >= policy.quotaMaxWaiting) {
-          throw new QueueQuotaExceededError(jobName, waitingTotal, policy.quotaMaxWaiting);
-        }
-      }
-
-      // 1b. Submission-time backpressure for high-frequency named jobs.
-      // Two guards share the advisory-lock machinery but differ in what they
-      // count and how they scope:
-      //   - maxWaiting (rate cap): counts status='waiting' only. Source scope
-      //     is NULL-as-wildcard — a submission with no source key counts ALL
-      //     rows for (name, queue). Intentional; existing callers rely on it.
-      //   - maxPending (single-flight): counts waiting rows PLUS live-lock
-      //     active rows (lock_until > now()). An expired-lock active belongs
-      //     to a dead/blocked worker and must NOT suppress dispatch — the
-      //     fresh waiting row keeps feeding the waitingClaimable>0 wedge
-      //     detectors (supervisor watchdog, jobs stats) that a suppressed
-      //     queue would otherwise starve. Source scope is EXACT (NULL matches
-      //     only NULL-source rows), so a legacy no-source dispatch can never
-      //     coalesce into an arbitrary per-source row.
-      //
-      // Correctness: two concurrent submitters could both see count < cap and
-      // both insert, violating the cap. `pg_advisory_xact_lock` keyed on
-      // (name, queue, source) serializes concurrent count+insert decisions
-      // for the SAME scope while leaving other scopes fully parallel; both
-      // guards share the key namespace so maxWaiting and maxPending
-      // submitters for one scope serialize against each other. The lock
-      // releases on txn commit/rollback automatically — no cleanup path to
-      // leak.
-      //
-      // Queue scope: the filters include `queue=$2` so a waiting
-      // 'autopilot-cycle' in queue 'default' does NOT suppress submissions
-      // to queue 'shell' with the same name (pre-D2 cross-queue bleed).
-      //
-      // Engine compatibility: PGLite (WASM Postgres 17) supports
-      // pg_advisory_xact_lock, so this works on both engines without branching.
-      if (opts?.maxWaiting !== undefined || opts?.maxPending !== undefined) {
-        const backpressureQueue = opts?.queue ?? 'default';
-        // Multi-source scope: jobs of the same (name, queue) but different
-        // source are independent workstreams (per-source sync/cycle). Counting
-        // them together made a waiting default-source sync swallow every other
-        // source's freshness sync. Both payload spellings are read: sync/
-        // webhook payloads carry camelCase sourceId; per-source autopilot
-        // payloads carry snake_case source_id.
-        const d = data as Record<string, unknown> | undefined;
-        const bpSourceId = typeof d?.sourceId === 'string' ? d.sourceId as string
-          : typeof d?.source_id === 'string' ? d.source_id as string
-          : null;
-        // Lock-census (PR6 D5): COMPLIANT — key already folds the payload source (coalesce($3,'')); the NULL-source wildcard arm is the documented maxWaiting contract above.
-        await tx.executeRaw(
-          `SELECT pg_advisory_xact_lock(hashtext('minion_maxwaiting:' || $1 || ':' || $2 || ':' || coalesce($3, '')))`,
-          [jobName, backpressureQueue, bpSourceId]
-        );
-        const scopeExact = `COALESCE(data->>'sourceId', data->>'source_id') IS NOT DISTINCT FROM $3`;
-        const scopeWildcard = `($3::text IS NULL OR ${scopeExact})`;
-
-        // maxPending first: the stricter, in-flight-aware guard.
-        if (opts?.maxPending !== undefined) {
-          const maxPending = Math.max(1, Math.floor(opts.maxPending));
-          const pendingCond = `(status = 'waiting' OR (status = 'active' AND lock_until > now()))`;
-          const pendingCountRows = await tx.executeRaw<{ count: string }>(
-            `SELECT count(*)::text AS count
-             FROM minion_jobs
-             WHERE name = $1 AND queue = $2 AND ${pendingCond}
-               AND ${scopeExact}`,
-            [jobName, backpressureQueue, bpSourceId]
-          );
-          const pendingCount = parseInt(pendingCountRows[0]?.count ?? '0', 10);
-          if (pendingCount >= maxPending) {
-            const existingPending = await tx.executeRaw<Record<string, unknown>>(
-              `SELECT *, ${LEGACY_AUTHORITY_COLUMN} FROM minion_jobs
-               WHERE name = $1 AND queue = $2 AND ${pendingCond}
-                 AND ${scopeExact}
-               ORDER BY CASE WHEN status = 'waiting' THEN 0 ELSE 1 END, created_at DESC, id DESC
-               LIMIT 1`,
-              [jobName, backpressureQueue, bpSourceId]
-            );
-            if (existingPending.length > 0) {
-              return coalesceReturn(tx, existingPending[0], {
-                queue: backpressureQueue,
-                name: jobName,
-                pending_count: pendingCount,
-                max_pending: maxPending,
-              }, ev => { coalesceAudit = ev; }, authority);
-            }
-          }
-        }
-
-        if (opts?.maxWaiting !== undefined) {
-          const maxWaiting = Math.max(1, Math.floor(opts.maxWaiting));
-          const waitingCountRows = await tx.executeRaw<{ count: string }>(
-            `SELECT count(*)::text AS count
-             FROM minion_jobs
-             WHERE name = $1 AND queue = $2 AND status = 'waiting'
-               AND ${scopeWildcard}`,
-            [jobName, backpressureQueue, bpSourceId]
-          );
-          const waitingCount = parseInt(waitingCountRows[0]?.count ?? '0', 10);
-          if (waitingCount >= maxWaiting) {
-            const existingWaiting = await tx.executeRaw<Record<string, unknown>>(
-              `SELECT *, ${LEGACY_AUTHORITY_COLUMN} FROM minion_jobs
-               WHERE name = $1 AND queue = $2 AND status = 'waiting'
-                 AND ${scopeWildcard}
-               ORDER BY created_at DESC, id DESC
-               LIMIT 1`,
-              [jobName, backpressureQueue, bpSourceId]
-            );
-            if (existingWaiting.length > 0) {
-              return coalesceReturn(tx, existingWaiting[0], {
-                queue: backpressureQueue,
-                name: jobName,
-                waiting_count: waitingCount,
-                max_waiting: maxWaiting,
-              }, ev => { coalesceAudit = ev; }, authority);
-            }
-          }
-        }
-      }
-
-      // 2. Parent lock + depth/cap validation
-      let depth = 0;
-      if (opts?.parent_job_id) {
-        const parentRows = await tx.executeRaw<Record<string, unknown>>(
-          `SELECT * FROM minion_jobs WHERE id = $1 FOR UPDATE`,
-          [opts.parent_job_id]
-        );
-        if (parentRows.length === 0) {
-          throw new Error(`parent_job_id ${opts.parent_job_id} not found`);
-        }
-        const parent = rowToMinionJob(parentRows[0]);
-        if (parent.submission_authority && parent.submission_authority.kind !== 'application') throw new Error('Remote jobs cannot have descendants');
-        if (!NON_TERMINAL_STATUSES.includes(parent.status)) throw new Error(`parent job ${opts.parent_job_id} is ${parent.status}; a finished job cannot get new children`);
-
-        depth = parent.depth + 1;
-        if (depth > maxSpawnDepth) {
-          throw new Error(`spawn depth ${depth} exceeds maxSpawnDepth ${maxSpawnDepth}`);
-        }
-
-        if (parent.max_children !== null) {
-          const countRows = await tx.executeRaw<{ count: string }>(
-            `SELECT count(*)::text as count FROM minion_jobs
-             WHERE parent_job_id = $1 AND status NOT IN ('completed','failed','dead','cancelled')`,
-            [opts.parent_job_id]
-          );
-          const live = parseInt(countRows[0]?.count ?? '0', 10);
-          if (live >= parent.max_children) {
-            throw new Error(`parent ${opts.parent_job_id} already has ${live} live children (max_children=${parent.max_children})`);
-          }
-        }
-      }
-
-      // 3. Insert child. Use ON CONFLICT for idempotency; if a concurrent submit
-      //    raced past the fast-path SELECT, the unique index catches it here.
-      //    quiet_hours + stagger_key always present (null fallback; schema
-      //    stores NULL). max_stalled is conditional: provided values get
-      //    clamped to [1, 100] and included in the INSERT; omitted values
-      //    skip the column so the schema DEFAULT (5 as of v0.14.1) kicks in.
-      //    Keeps the app layer from hardcoding the schema default constant.
-      //
-      //    Footgun note (codex iter 3): threading max_stalled on INSERT only is
-      //    deliberate. An idempotency-key hit returns the EXISTING row via the
-      //    fast-path SELECT above — we do NOT UPDATE max_stalled on a re-submit,
-      //    because letting a second submitter mutate the first submitter's
-      //    durability semantics is a nasty surprise.
-      const hasMaxStalled = opts?.max_stalled !== undefined && opts.max_stalled !== null;
-      const clampedMaxStalled = hasMaxStalled
-        ? Math.max(1, Math.min(100, Math.floor(opts!.max_stalled as number)))
-        : null;
-
-      const privateQueueLeaseUntil = opts?.private_queue_lease_ms != null
-        ? new Date(Date.now() + Math.max(1, Math.floor(opts.private_queue_lease_ms))).toISOString()
-        : null;
-
-      const baseCols = `name, queue, status, priority, data, max_attempts, backoff_type,
-            backoff_delay, backoff_jitter, delay_until, parent_job_id, on_child_fail,
-            depth, max_children, timeout_ms, lock_duration_ms, remove_on_complete, remove_on_fail, idempotency_key,
-            quiet_hours, stagger_key, private_queue_owner_job_id, private_queue_owner_token, private_queue_lease_until, submission_authority, spend_authorization`;
-      const baseVals = `$1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20::jsonb, $21`;
-      const baseValsWithOwner = `${baseVals}, $22, $23, $24, $25::jsonb, $26::text::jsonb`;
-      const cols = hasMaxStalled ? `${baseCols}, max_stalled` : baseCols;
-      const vals = hasMaxStalled ? `${baseValsWithOwner}, $27` : baseValsWithOwner;
-
-      const insertSql = opts?.idempotency_key
-        ? `INSERT INTO minion_jobs (${cols})
-           VALUES (${vals})
-           ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
-           RETURNING *`
-        : `INSERT INTO minion_jobs (${cols})
-           VALUES (${vals})
-           RETURNING *`;
-
-      const params: unknown[] = [
-        jobName,
-        opts?.queue ?? 'default',
-        childStatus,
-        opts?.priority ?? 0,
-        withSubmitterLabel(data, authority.kind === 'application'),
-        opts?.max_attempts ?? 3,
-        opts?.backoff_type ?? 'exponential',
-        opts?.backoff_delay ?? 1000,
-        opts?.backoff_jitter ?? 0.2,
-        delayUntil?.toISOString() ?? null,
-        opts?.parent_job_id ?? null,
-        opts?.on_child_fail ?? 'fail_parent',
-        depth,
-        opts?.max_children ?? null,
-        // #1737: long handlers (subagent, embed-backfill, autopilot-cycle) get a
-        // sane long wall-clock default stamped at submit when the caller didn't
-        // pass one, so they aren't killed mid-progress by the short null-default.
-        opts?.timeout_ms ?? defaultTimeoutMsFor(jobName),
-        // #4145: same three-layer pattern for the lock lease. Explicit input
-        // is clamped to [5s,1h]; absent → handler map default; NULL row =
-        // worker-global lockDuration at claim. INSERT-only (see the
-        // max_stalled footgun note above): an idempotency-key re-submit
-        // never mutates the first submitter's lease.
-        opts?.lock_duration_ms != null
-          ? clampLockDurationMs(opts.lock_duration_ms)
-          : defaultLockDurationMsFor(jobName),
-        opts?.remove_on_complete ?? false,
-        opts?.remove_on_fail ?? false,
-        opts?.idempotency_key ?? null,
-        opts?.quiet_hours ?? null,
-        opts?.stagger_key ?? null,
-        opts?.private_queue_owner_job_id ?? null,
-        opts?.private_queue_owner_token ?? null,
-        privateQueueLeaseUntil,
-        authority,
-        trusted?.spendAuthorization ? JSON.stringify(trusted.spendAuthorization) : null,
-      ];
-      if (hasMaxStalled) params.push(clampedMaxStalled);
-
-      // ON CONFLICT DO NOTHING returns 0 rows: a concurrent submit won the
-      // race, and its row goes through the same coalesce rule (third path).
-      const outcome = await insertOrCoalesce(tx, insertSql, params, opts?.idempotency_key, authority);
-      if ('coalesced' in outcome) return outcome.coalesced;
-
-      const child = rowToMinionJob(outcome.inserted);
-
-      // 4. Flip parent to waiting-children if this is a fresh child insert.
-      //    Only transition from non-terminal, non-already-waiting-children states.
-      if (opts?.parent_job_id) {
-        await tx.executeRaw(
-          `UPDATE minion_jobs SET status = 'waiting-children', updated_at = now()
-           WHERE id = $1 AND status IN ('waiting','active','delayed')`,
-          [opts.parent_job_id]
-        );
-      }
-
-      return child;
+        : null,
+      maxSpawnDepth,
+    }, {
+      ...(delegatedClientId ? {
+        // Client lock spans grant validation, capacity check and insertion.
+        lock: (tx: BrainEngine) => lockDelegatedSubmission(tx, delegatedClientId, jobName, data),
+        checkCapacity: (tx: BrainEngine, limit: number | null) => checkDelegatedCapacity(tx, delegatedClientId, limit),
+      } : {}),
+      decide: (tx, row) => decideCoalesce(tx, row, authority),
+      parentAuthorityKind: raw => parseSubmissionAuthority(raw)?.kind ?? null,
     });
-
+    // Master opened this transaction in the queue; engine-sql/jobs.ts admitJobInTransaction keeps it there (the Rust store's native admitJob member takes over inside it when raw SQL refuses).
+    const result = rowToMinionJob(admitted.row);
+    if (admitted.coalesced) result.coalesced = true;
+    const coalesceAudit: CoalesceAuditEvent | null = admitted.audit;
     // Deferred audit flush — after commit, advisory lock released, connection
     // returned to the pool. A hung/slow audit volume degrades only this one
     // submission's latency, never the queue.

@@ -136,8 +136,8 @@ the page projection, repair contextual-mode and evidence delivery. Each answers 
 - `countOversizedEmbedSkips(maxBytes)` counts live pages with `embed_skip.reason = 'oversized'` and a body of at most
   `maxBytes` bytes, and how many of them have no chunk row. `countOrphanChunks` counts chunk rows whose page id names
   no page. `countCodeChunkPages` counts the chunks with no symbol name and no language on live `type: code` pages.
-- `listWithdrawalChunks` lowers each chunk's text as Postgres `lower()` does and keeps a chunk when every pattern of
-  some key for its page (subject `*` or the page slug) matches, by chunk id after the cursor.
+- `listWithdrawalChunks` lowers each chunk's text with the store's validated fingerprint context and keeps a chunk when
+  every pattern of some key for its page (subject `*` or the page slug) matches, by chunk id after the cursor.
 - `deleteChunksForPages` removes every chunk of the named pages and seals nothing. `deleteChunksExcept` keeps the
   seal.
 - `listContextualModeCandidates` lists live markdown pages of the named sources with no contextual retrieval mode,

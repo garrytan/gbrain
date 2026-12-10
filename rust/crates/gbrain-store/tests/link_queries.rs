@@ -1138,16 +1138,16 @@ fn long_page_sizes_count_served_bodies_in_characters_and_bytes() {
     assert_eq!(
         sizes(true, default_scope.clone()),
         json!([
-            { "id": euro, "chars": 2 + 21 + 2, "bytes": 2 + 21 + 4 },
             { "id": spaces, "chars": 5, "bytes": 6 },
+            { "id": euro, "chars": 2 + 21 + 2, "bytes": 2 + 21 + 4 },
             { "id": nbsp, "chars": 21 + 1, "bytes": 21 + 2 },
         ])
     );
     assert_eq!(
         sizes(false, default_scope),
         json!([
-            { "id": euro, "chars": 2, "bytes": 2 + 4 },
             { "id": spaces, "chars": 5, "bytes": 6 + 3 },
+            { "id": euro, "chars": 2, "bytes": 2 + 4 },
             { "id": nbsp, "chars": 0, "bytes": 2 },
         ])
     );

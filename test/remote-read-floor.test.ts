@@ -15,6 +15,7 @@ import { privatePagesFilterFragment, privateProvenanceFilterFragment, remoteProv
 
 /** file, enclosing top-level declaration, fragment: why it stays plain. */
 const PLAIN: Record<string, string> = {
+  'src/core/rust-engine/relationship-refresh.ts relationshipRefreshContext privatePagesFilterFragment': 'write-side refresh classification: captures caller-independent origin policy before native link writes; the transaction rebuilds relationship state after mutation and serves no remote reader',
   'src/core/engine-sql/belief-purge-ledger.ts listPurgeCarrierVersions privatePagesFilterFragment': 'purge maintenance: classifies version carriers with the caller-independent world flag under withoutCallerAccess',
   'src/core/engine-sql/list-reads.ts readChatCensusRows privatePagesFilterFragment': 'world census classification: hidePrivate counts world-readable chat pages under withoutCallerAccess, not a caller-specific remote grant',
   'src/core/engine-sql/page-visibility.ts readPageWorldVisible privatePagesFilterFragment': 'world-flag read: renders withoutCallerAccess; this is not the caller read gate',

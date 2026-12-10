@@ -30,13 +30,14 @@ import { atomicRedactionSplit, redactRetrievalOutput } from './output-redaction.
 import { buildSnippetMarker } from './snippet-cap.ts';
 import { deliveredQuoteText, deliveredQuoteTitle, fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, type OperatorMeetingSet } from './transcript-quote.ts';
 import { stampPageTrust } from '../eligibility/stamp.ts';
+import { requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from './safe-chunks.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
-import { chunkGenerationFilter, chunkManifestReads, safeChunksFilter, requiresSafeChunks, servedTextProjectionFilter } from './safe-chunks.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { safeSplitIndex } from '../text-safe.ts';
 import { loadFenceChunkOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { DEFAULT_INLINE_BODY_BYTES, locateChunksByStoredSpans, projectPageText, TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { readSegmentedWindows } from './segmented-evidence.ts';
+import { longPageSizeStatement } from './long-page-sizes.ts';
 import { adjustClippedLineRange, attachDeliveredLineMeta, copyDeliveredLineMeta, deliveredBlockLineRange, type DeliveredLineRangeResult } from '../line-anchors.ts';
 import { stripChunkHeader } from '../chunkers/code.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -411,14 +412,8 @@ export async function selectLongPages(engine: BrainEngine, plan: EvidencePlan | 
   const { unit, minChars } = plan.longPage;
   let sizes: Map<number, { chars: number; bytes: number }>;
   try {
-    const params: unknown[] = [ids];
-    const filter = pageReadFilter('p', scope, params, true);
-    const tl = scope.detail === 'low' ? null : `CASE WHEN COALESCE(p.timeline, '') !~ '\\S' THEN 0 ELSE ${TIMELINE_SEPARATOR.length} + `;
-    const rows = await withTimeout(engine.executeRaw<{ id: number; chars: number; bytes: number }>(
-      `SELECT p.id, char_length(COALESCE(p.compiled_truth, ''))${tl ? ` + ${tl}char_length(p.timeline) END` : ''} AS chars,
-              octet_length(COALESCE(p.compiled_truth, '')) + ${tl ? `${tl}octet_length(p.timeline) END` : `octet_length(COALESCE(p.timeline, ''))`} AS bytes FROM pages p
-        WHERE p.id = ANY($1::int[]) AND ${filter} AND ${servedTextProjectionFilter('p')}${requiresSafeChunks(scope) ? ` AND ${safeChunksFilter('p')}` : ''}`,
-      params), LONG_PAGE_DEADLINE_MS);
+    const { text, params } = longPageSizeStatement(ids, scope, scope.detail !== 'low');
+    const rows = await withTimeout(engine.executeRaw<{ id: number; chars: number; bytes: number }>(text, params), LONG_PAGE_DEADLINE_MS);
     sizes = new Map(rows.map(r => [Number(r.id), { chars: Number(r.chars), bytes: Number(r.bytes) }]));
   } catch (e) {
     return { plan: base, ...(base ? { longPages: { unit, minChars, pages: new Set(), kept: new Map(), deadlineAt, fallbacks: [e instanceof EvidenceTimeout ? 'long_page_deadline' : 'long_page_preflight_failed'] } } : {}) };
@@ -1664,26 +1659,9 @@ export async function resolveFrozenHits(
   scope: PageReadScope,
 ): Promise<{ rows: SearchResult[]; unresolved: number[] }> {
   if (hits.length === 0) return { rows: [], unresolved: [] };
-  const params: unknown[] = [
-    hits.map(h => String(h.source_id)),
-    hits.map(h => String(h.slug)),
-    hits.map(h => (Number.isInteger(h.chunk_id) ? h.chunk_id : -1)),
-    hits.map((_, i) => i),
-  ];
-  const filter = pageReadFilter('p', scope, params, true);
-  const safe = requiresSafeChunks(scope) ? `AND ${safeChunksFilter('p')}` : '';
-  const rows = await engine.executeRaw<Record<string, unknown>>(
-    `SELECT h.ord, p.id AS page_id, p.slug, p.source_id, p.title, p.type,
-            p.effective_date, p.effective_date_source,
-            cc.id AS chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source
-       FROM unnest($1::text[], $2::text[], $3::int[], $4::int[]) AS h(source_id, slug, chunk_id, ord)
-       JOIN pages p ON p.source_id = h.source_id AND p.slug = h.slug
-       LEFT JOIN content_chunks cc ON cc.page_id = p.id AND ${chunkGenerationFilter('p', 'cc', await chunkManifestReads(engine))}
-            AND CASE WHEN h.chunk_id > 0 THEN cc.id = h.chunk_id ELSE cc.chunk_index = 0 END
-      WHERE ${filter} AND ${servedTextProjectionFilter('p')} ${safe}`,
-    params,
-  );
-  const byOrd = new Map<number, Record<string, unknown>>();
+  const rows = await engine.resolveFrozenHits(hits.map((h, ord) => ({ source_id: String(h.source_id), slug: String(h.slug),
+    chunk_id: Number.isInteger(h.chunk_id) ? h.chunk_id : -1, ord })), scope);
+  const byOrd = new Map<number, (typeof rows)[number]>();
   for (const r of rows) byOrd.set(Number(r.ord), r);
   const out: SearchResult[] = [];
   const unresolved: number[] = [];
@@ -1705,7 +1683,7 @@ export async function resolveFrozenHits(
     };
     // The page date, normalized exactly as live search rows are, so frozen
     // and live delivery hand a reader the same date fields.
-    applyEffectiveDate(row, r);
+    applyEffectiveDate(row, { ...r });
     out.push(row);
   });
   return { rows: out, unresolved };

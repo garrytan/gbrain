@@ -20,6 +20,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { fingerprintRow } from './helpers/seed-fingerprint-row.ts';
 
 const homes: string[] = [];
 afterEach(() => { for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true }); });
@@ -81,7 +82,7 @@ async function inCase(fn: (c: Case) => Promise<void>): Promise<void> {
         openPrimary: async () => {
           const e = {
             capabilities: new Set(), disconnect: async () => undefined,
-            executeRaw: async (sql: string) => { if (!/current_setting\('search_path'\)/.test(sql)) return []; c.queries++; return [{ ...c.resolved, schemas: JSON.stringify(c.resolved.schemas) }]; },
+            executeRaw: async (sql: string) => { const fp = fingerprintRow(sql); if (fp) return fp; if (!/current_setting\('search_path'\)/.test(sql)) return []; c.queries++; return [{ ...c.resolved, schemas: JSON.stringify(c.resolved.schemas) }]; },
             transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(e),
           };
           return e as unknown as BrainEngine;

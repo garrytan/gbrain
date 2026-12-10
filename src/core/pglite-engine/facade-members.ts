@@ -1,4 +1,5 @@
 import * as segmentedWritesImpl from '../engine-sql/segmented-writes.ts';
+import * as jobsAdmission from '../engine-sql/jobs.ts';
 import * as segmentedRegionsImpl from '../engine-sql/segmented-regions.ts';
 import * as catalogIdentityImpl from '../engine-sql/shared-catalog-identity.ts';
 import * as originHoldDeleteImpl from '../engine-sql/origin-hold-delete.ts';
@@ -21,6 +22,7 @@ import * as linkTemporalImpl from '../engine-sql/link-temporal.ts';
 import * as trustFenceImpl from '../engine-sql/trust-fence.ts';
 import * as fenceProjectionImpl from '../engine-sql/fence-projection.ts';
 import * as pageSpendImpl from '../engine-sql/page-spend.ts';
+import * as pagesImpl from '../engine-sql/pages.ts';
 import * as accessGrantsImpl from '../engine-sql/access-grants.ts';
 import * as jobsWake from '../engine-sql/jobs-wake.ts';
 import * as timelineRepairImpl from '../engine-sql/timeline-repair-reads.ts';
@@ -51,6 +53,11 @@ import type { ExactScanOpts } from '../search/exact-scan.ts';
 import * as gitHoldsImpl from '../engine-sql/git-holds.ts';
 import * as memoryMutationReads from '../engine-sql/memory-mutation-reads.ts';
 import * as listReadsImpl from '../engine-sql/list-reads.ts';
+import * as embeddingCatalogImpl from '../engine-sql/embedding-catalog.ts';
+import * as contentSetupImpl from '../engine-sql/content-setup.ts';
+import * as aliasFanoutReadsImpl from '../engine-sql/alias-fanout-reads.ts';
+import * as pageWindowChunks from '../engine-sql/page-window-chunks.ts';
+import * as slugSpellingsImpl from '../engine-sql/slug-spellings.ts';
 import * as purgeReceiptImpl from '../engine-sql/purge-receipt.ts';
 import * as fenceHoldsImpl from '../engine-sql/fence-holds.ts';
 import * as remirrorEffects from '../engine-sql/segmented-mirror-effects.ts';
@@ -87,6 +94,11 @@ import * as factsImpl from '../engine-sql/facts.ts';
 import { scopedRead, unscopedExecutor } from '../engine-sql/brands.ts';
 import * as timelineImpl from '../engine-sql/timeline.ts';
 import * as sourcesImpl from '../engine-sql/sources.ts';
+import * as mentionPassImpl from '../engine-sql/mention-pass.ts';
+import * as mentionReadsImpl from '../engine-sql/mention-reads.ts';
+import * as pageMutationReadsImpl from '../engine-sql/page-mutation-reads.ts';
+import * as syncDispatchImpl from '../engine-sql/sync-dispatch.ts';
+import * as fileClaimsImpl from '../engine-sql/file-claims.ts';
 import * as writeMiscImpl from '../engine-sql/write-misc.ts';
 import * as persistenceStateImpl from '../engine-sql/persistence-state.ts';
 import * as transactionSettingsImpl from '../engine-sql/transaction-settings.ts';
@@ -119,7 +131,9 @@ import * as persistenceClaimsImpl from '../engine-sql/persistence-claims.ts';
 import * as housekeepingImpl from '../engine-sql/persistence-housekeeping.ts';
 import * as effectScansImpl from '../engine-sql/persistence-effect-scans.ts';
 import * as effectWorkerImpl from '../engine-sql/persistence-effect-worker.ts';
+import * as noopSettleImpl from '../engine-sql/persistence-embedding-noop-settle.ts';
 import * as cliReadsOpsImpl from '../engine-sql/cli-reads-ops.ts';
+import * as retrievalCoverageImpl from '../engine-sql/retrieval-coverage.ts';
 import * as dreamCycleImpl from '../engine-sql/dream-cycle.ts';
 import * as writerAdminImpl from '../engine-sql/writer-admin.ts';
 import * as persistenceJournalImpl from '../engine-sql/persistence-journal.ts';
@@ -150,13 +164,17 @@ import type { OauthClientGrantInsert, OauthTokenRung, TokenByHashCaller } from '
 import type { ScopeSourceLock } from '../engine-sql/access-credentials.ts';
 
 import type { ReservedConnection } from '../engine.ts';
-import type { ResolvedColumn } from '../types.ts';
+import type { PageReadScope, ResolvedColumn } from '../types.ts';
 
 // Pure method moves from pglite-engine.ts; descriptors preserve the engine receiver.
 export class PgliteFacadeMembers {
   declare private readonly _pageTransaction: boolean;
   declare private readonly engineSql: SqlExecutor;
   declare private readonly rawRead: cliReadsOpsImpl.EngineRawRead;
+
+  findPagesByTitles(titleNorms: readonly string[], sourceIds: readonly string[], types: readonly string[], opts?: { excludePrivate?: boolean }) {
+    return aliasFanoutReadsImpl.findPagesByTitles(unscopedExecutor(this.engineSql, 'alias fan-out reads: master engine.executeRaw, unscoped'), titleNorms, sourceIds, types, opts);
+  }
   declare private readonly untimedRead: entityReadsImpl.TimedRawRead;
   declare private readonly linkRead: ReturnType<typeof unscopedExecutor>;
   declare private readonly timelineRead: ReturnType<typeof unscopedExecutor>;
@@ -313,6 +331,7 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     countSearchVectorRows() { return searchVectorImpl.countSearchVectorRows(this); }
     private get chunkRead() { return unscopedExecutor(this.engineSql, 'chunk reads: master engine.executeRaw, unscoped'); }
     hasUnsealedPages(scope: UnsealedPageScope) { return chunkReadsImpl.hasUnsealedPages(this.chunkRead, scope); }
+    resolveFrozenHits(hits: chunkReadsImpl.FrozenHitKey[], scope: PageReadScope) { return chunkReadsImpl.resolveFrozenHits(this.chunkRead, hits, scope, true); }
     async listCoveredSources(subjectKey: string) { return beliefImpl.listCoveredSources(this, subjectKey); }
     isFolderRestricted(sourceId: string, slug: string, _opts?: { timeoutMs?: number }) { return accessControlImpl.isFolderRestricted(unscopedExecutor(this.engineSql, 'access: folder rule read ran unscoped through executeRaw'), sourceId, slug); }
     readIgnoredPrivacyLabelPages(sourceId: string, scope: { slugs: readonly string[] } | { since: string }, opts?: { limit?: number; timeoutMs?: number; honorAliases?: boolean }) { return entityReadsImpl.readIgnoredPrivacyLabelPages(this.untimedRead, sourceId, scope, opts); }
@@ -355,6 +374,7 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     readSourceIncarnation(sourceId: string) { return cliReadsImpl.readSourceIncarnation(this.cliReads, sourceId); }
     hasCompanyBrainReceipt(sourceId: string) { return cliReadsImpl.hasCompanyBrainReceipt(this.cliReads, sourceId); }
     listGuestSourceIds(sourceIds: readonly string[]) { return cliReadsImpl.listGuestSourceIds(this.cliReads, sourceIds); }
+    hasGuestSource() { return cliReadsImpl.hasGuestSource(this.cliReads); }
     readPageTrustRows(lookup: PageTrustLookup) { return cliReadsImpl.readPageTrustRows(this.cliReads, lookup); }
     readRowTrustRows(lookup: RowTrustLookup) { return cliReadsImpl.readRowTrustRows(this.cliReads, lookup); }
 
@@ -477,6 +497,12 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readFactActivity(id: number, sourceId: string) { return factsTrustImpl.readFactActivity(this.rawRead, id, sourceId); }
     readCurrentWriteTrust() { return transactionSettingsImpl.readCurrentWriteTrust(unscopedExecutor(this.engineSql, 'transaction settings: write trust read ran through the transaction executeRaw')); }
     listLiveSlugSourceIds(slug: string) { return listReadsImpl.listLiveSlugSourceIds(this.rawRead, slug); }
+    readChunkVectorColumn(column: string) { return embeddingCatalogImpl.readChunkVectorColumn(this.rawRead, column); }
+    readEmbeddingIdentity() { return embeddingCatalogImpl.readEmbeddingIdentity(this.rawRead, () => this.getConfig('embedding_model')); }
+    listEmbeddingStores() { return embeddingCatalogImpl.listEmbeddingStores(this.rawRead); }
+    hasStoredVectors(store: embeddingCatalogImpl.EmbeddingStore) { return embeddingCatalogImpl.hasStoredVectors(this.rawRead, store); }
+    readFreshContentDatabase() { return contentSetupImpl.readFreshContentDatabase(this.rawRead); }
+    readContentSetupSource(sourceId: string) { return contentSetupImpl.readContentSetupSource(this.rawRead, sourceId); }
     listDerivationClaimForms(claims: readonly string[]) { return purgeReceiptImpl.listDerivationClaimForms(this, claims); }
     listFenceRetireCandidates(target: factsImpl.FenceProjectionTarget) {
       return factsImpl.listFenceRetireCandidates(unscopedExecutor(this.engineSql, 'fence projection: fact read ran unscoped through executeRaw'), target);
@@ -486,11 +512,36 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     hasCoveringFactWithdrawal(sourceId: string, visibility: string, factHash: string, claim: string, subject: string) { return trustWithdrawalsImpl.hasCoveringFactWithdrawal(unscopedExecutor(this.engineSql, 'trust: the withdrawal ledger read ran through executeRaw unscoped'), sourceId, visibility, factHash, claim, subject); }
     readRequestIndexStates(names: readonly string[]) { return doctorPersistenceImpl.readRequestIndexStates(this.rawRead, names); }
     resolveChainAnchorRows(slug: string, policy: PageReadPolicy) { return listReadsImpl.resolveChainAnchorRows(this.rawRead, slug, policy); }
+    probeTargetRows(slug: string, policy: PageReadPolicy, chunkManifest?: boolean) { return listReadsImpl.probeTargetRows(this.rawRead, slug, policy, chunkManifest); }
     hasSharedSkillPack(sourceId: string, incarnation: string) { return writeMiscImpl.hasSharedSkillPack(this.writeMiscReads, sourceId, incarnation); }
     async planFactPurgeTakes(spec: takesReads.PurgeTakesSpec) { return takesReads.planFactPurgeTakes(this, spec); }
     requestGitHoldRetry(sourceId: string, incarnation: string, paths: readonly string[], requestedAt: string) { return gitHoldsImpl.requestGitHoldRetry(this, sourceId, incarnation, paths, requestedAt); }
     scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number) { return cliReadsOpsImpl.scanExactBatch(this.rawRead, opts, afterPageId, batchPages, timeoutMs); }
+    readExactSnippetChunks(keys: readonly cliReadsOpsImpl.ExactSnippetKey[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.readExactSnippetChunks(this.rawRead, keys, opts); }
+    listExactRescanChunks(pageIds: readonly number[], opts: { excludePrivate: boolean }) { return cliReadsOpsImpl.listExactRescanChunks(this.rawRead, pageIds, opts); }
+    countPendingProjectionPages(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope, relevance: import('../search/retrieval-coverage.ts').CoverageRelevance) { return retrievalCoverageImpl.countPendingProjectionPages(this.rawRead, scope, relevance); }
+    projectionRebuildProgress(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope) { return retrievalCoverageImpl.projectionRebuildProgress(this.rawRead, scope); }
+    readProjectionReadinessGeneration() { return retrievalCoverageImpl.readProjectionReadinessGeneration(this.rawRead); }
+    readProjectionReadiness(scope: import('../search/projection-readiness.ts').ProjectionReadinessScope) { return retrievalCoverageImpl.readProjectionReadiness(this.rawRead, scope); }
+    readWindowChunk(chunkId: number, pageId: number) { return pageWindowChunks.readWindowChunk(this, chunkId, pageId); }
+    countPageChunks(pageId: number) { return pageWindowChunks.countPageChunks(this, pageId); }
+    readStoredSlugSpellings(key: string, scope: slugSpellingsImpl.StoredSpellingScope, after: string, keys?: readonly string[] | null) {
+      return slugSpellingsImpl.readStoredSlugSpellings(unscopedExecutor(this.engineSql, 'slug params: the stored-spelling scan read unscoped through executeRaw'), key, scope, after, keys);
+    }
     stampEffectClaim<R = Record<string, unknown>>(claim: effectWorkerImpl.EffectClaim) { return effectWorkerImpl.stampEffectClaim<R>(this, claim); }
+    maxFenceRowNum(sourceId: string, slug: string) { return factsCycleImpl.maxFenceRowNum(this.rawRead, sourceId, slug); }
+    selectClaimableEffect<R = Record<string, unknown>>(hostId: string, deadOwners: readonly string[]) { return effectScansImpl.selectClaimableEffect<R>(unscopedExecutor(this.engineSql, 'persistence: effect claim read ran unscoped through the transaction executeRaw'), hostId, deadOwners); }
+    advanceEffectRow(claim: effectWorkerImpl.EffectClaimRef & { slug: string }) { return effectWorkerImpl.advanceEffectRow(this, claim); }
+    retryEffectRow(claim: effectWorkerImpl.EffectClaimRef & { reason: string; delayMs: number }) { return effectWorkerImpl.retryEffectRow(this, claim); }
+    retryBusyEffectRow(claim: effectWorkerImpl.EffectClaimRef & { dataJson: string; delayMs: number }) { return effectWorkerImpl.retryBusyEffectRow(this, claim); }
+    requeueEffectRow(claim: effectWorkerImpl.EffectClaimRef & { dataJson: string; reason: string | null; delayMs: number }) { return effectWorkerImpl.requeueEffectRow(this, claim); }
+    parkEffectRow(claim: effectWorkerImpl.EffectClaimRef & { dataJson: string }) { return effectWorkerImpl.parkEffectRow(this, claim); }
+    readMirrorGateRows(requestIds: readonly string[]) { return effectWorkerImpl.readMirrorGateRows(this, requestIds); }
+    probeNoopEmbeddingSettle(from: string) { return noopSettleImpl.probeNoopEmbeddingSettle(this, from); }
+    lockNoopEmbeddingWindow(spec: { from: string; limit: number }) { return noopSettleImpl.lockNoopEmbeddingWindow(this, spec); }
+    readNoopEmbeddingCandidates(spec: noopSettleImpl.NoopSettleCandidateSpec) { return noopSettleImpl.readNoopEmbeddingCandidates(this, spec); }
+    settleNoopEmbeddingRows(ids: readonly string[]) { return noopSettleImpl.settleNoopEmbeddingRows(this, ids); }
+    readStoredPageTier(sourceId: string, slug: string) { return writeGuardsImpl.readStoredPageTier(unscopedExecutor(this.engineSql, 'page write gate: stored tier read ran unscoped through executeRaw'), sourceId, slug); }
     probeIdleWork(spec: idleProbeImpl.IdleProbeSpec, opts?: { signal?: AbortSignal; lane?: ReservedConnection; direct?: boolean }) {
       return idleProbeImpl.probeIdleWork(opts?.lane ?? this, spec, { signal: opts?.signal });
     }
@@ -526,6 +577,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     listAccessMemberRows(includeRemoved: boolean) { return doctorAccImpl.listAccessMemberRows(this.rawRead, includeRemoved); }
     readFeedbackStatus() { return doctorAccImpl.readFeedbackStatus(this.rawRead); }
     findExactSlug(sourceId: string, slugs: readonly string[], opts?: { retired?: boolean }) { return entityReadsImpl.findExactSlug(unscopedExecutor(this.engineSql, 'entities: exact slug ran unscoped through executeRaw'), sourceId, slugs, opts); }
+    readRetirementHop(sourceId: string, slug: string, privacy: entityReadsImpl.RetirementPrivacy) { return entityReadsImpl.readRetirementHop(unscopedExecutor(this.engineSql, 'entities: retirement hop ran unscoped through executeRaw'), sourceId, slug, privacy); }
     readIdentitySiblingCandidates(sourceId: string, q: entityReadsImpl.SiblingCandidateQuery) { return entityReadsImpl.readIdentitySiblingCandidates(unscopedExecutor(this.engineSql, 'entities: sibling candidates ran unscoped through executeRaw'), sourceId, q); }
     readSiblingGroupRows(sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }) { return entityReadsImpl.readSiblingGroupRows(unscopedExecutor(this.engineSql, 'entities: sibling group rows ran unscoped through executeRaw'), sourceId, slugs, opts); }
     clearOntologySlots(ids: number[]) { return ontologyRepairImpl.clearOntologySlots(this.rawRead, ids); }
@@ -559,6 +611,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     sweepPageTextsForClaims(sourceId: string, cursor: string, forms: readonly string[], chunkBytes: number) { return pagePurgeSweepImpl.sweepPageTextsForClaims(this, sourceId, cursor, forms, chunkBytes); }
     private get rawTransaction(): factsTrustImpl.EngineRawTransaction { return fn => this.transaction(tx => fn((sql, params) => tx.executeRaw(sql, params))); }
     listFactsForRelevance(q: factsTrustImpl.FactRelevanceQuery) { return factsTrustImpl.listFactsForRelevance(this.rawRead, this.rawTransaction, q); }
+    listFactQuotedPageMatches(q: Parameters<typeof factsTrustImpl.listFactQuotedPageMatches>[1]) { return factsTrustImpl.listFactQuotedPageMatches(this.rawRead, q); }
     countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }) { return sourcesImpl.countSourcePages(unscopedExecutor(this.engineSql, 'sources: source commands counted pages unscoped through executeRaw'), sourceId, opts); }
     archiveSource(sourceId: string, ttlHours: number) { return sourceArchiveImpl.archiveSource(this.engineSql, sourceId, ttlHours); }
     listArchivedSourceRows() { return sourceArchiveImpl.listArchivedSourceRows(unscopedExecutor(this.engineSql, 'source archive: the archive list read ran through executeRaw unscoped')); }
@@ -603,6 +656,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     countPendingWakeForgets() { return jobsWake.countPendingWakeForgets(this); }
     readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }) { return accessGrantsImpl.readOAuthClientReceiptGrant(unscopedExecutor(this.engineSql, 'access grants: a receipt client grant read ran unscoped through executeRaw'), clientId, opts); }
     readAccessTokenMemberGrant(tokenId: string, opts?: { lock?: boolean }) { return accessGrantsImpl.readAccessTokenMemberGrant(unscopedExecutor(this.engineSql, 'access grants: a member token grant read ran unscoped through executeRaw'), tokenId, opts); }
+    bumpPageRetrievals(pageIds: number[]) { return pagesImpl.bumpPageRetrievals(this.engineSql, pageIds); }
     listVectorlessChunkIndexes(pageId: number, column: string) { return pageSpendImpl.listVectorlessChunkIndexes(this, pageId, column); }
     listQuotedTakeRows(pageId: number, rowNums: readonly number[]) { return fenceProjectionImpl.listQuotedTakeRows(this, pageId, rowNums); }
     listFenceFactRows(target: trustFenceImpl.FenceRowsTarget) { return trustFenceImpl.listFenceFactRows(unscopedExecutor(this.engineSql, 'fence guard: locking fact read ran unscoped through executeRaw'), target); }
@@ -699,7 +753,22 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     listGuardedTakeRows(q: trustFenceImpl.GuardedTakeRowsQuery) { return trustFenceImpl.listGuardedTakeRows(unscopedExecutor(this.engineSql, 'fence guard: batch take guard ran unscoped through executeRaw'), q); }
     listStoredTimelineRows(sourceId: string, slug: string) { return cliReadsImpl.listStoredTimelineRows(this.cliReads, sourceId, slug); }
     insertCanonicalTimelineRows(pageId: number, rows: readonly timelineImpl.CanonicalTimelineRow[]) { return timelineImpl.insertCanonicalTimelineRows(this.engineSql, pageId, rows); }
+    admitJob(spec: jobsAdmission.AdmitJobSpec, policy: jobsAdmission.AdmitJobPolicy) { return this.transaction(tx => jobsAdmission.admitJob(tx, spec, policy)); }
     listSourceIds() { return sourcesImpl.listSourceIds(unscopedExecutor(this.engineSql, 'sources: get_backlinks read it unscoped through executeRaw')); }
+    isSourceClaimed(sourceId: string) { return sourcesImpl.isSourceClaimed(unscopedExecutor(this.engineSql, 'sources: sync-authority read the claim unscoped through executeRaw'), sourceId); }
+    listQuarantinedSlugs(sourceId: string) { return sourcesImpl.listQuarantinedSlugs(unscopedExecutor(this.engineSql, 'sources: the link and timeline walk read quarantined slugs unscoped through executeRaw'), sourceId); }
+    readReasonPurgeTombstones(sourceId: string, pair?: sourcesImpl.ReasonPurgeTombstone) { return sourcesImpl.readReasonPurgeTombstones(unscopedExecutor(this.engineSql, 'sources: reason tombstones were read unscoped through executeRaw'), sourceId, pair); }
+    readSyncDispatchRow(sourceId: string) { return syncDispatchImpl.readSyncDispatchRow(this, sourceId); }
+    readStoredPageHead(sourceId: string, slug: string) { return pageMutationReadsImpl.readStoredPageHead(this, sourceId, slug); }
+    readPageDatabaseOnlyReason(sourceId: string, slug: string) { return writeGuardsImpl.readPageDatabaseOnlyReason(unscopedExecutor(this.engineSql, 'write guards: the database-only reason read ran unscoped through executeRaw'), sourceId, slug); }
+    readSourceMaxPageId(sourceId: string) { return fileClaimsImpl.readSourceMaxPageId(unscopedExecutor(this.engineSql, 'file claims: the page-id ceiling read ran unscoped through executeRaw'), sourceId); }
+    listFileClaimCandidates(read: fileClaimsImpl.FileClaimCandidatesRead) { return fileClaimsImpl.listFileClaimCandidates(unscopedExecutor(this.engineSql, 'file claims: the candidate census ran unscoped through executeRaw'), read); }
+    readSourceLocalPath(sourceId: string) { return memoryMutationReads.readSourceLocalPath(this, sourceId); }
+    readPageFileOrigin(sourceId: string, slug: string, opts?: { includeDeleted?: boolean }) { return factsCycleImpl.readPageFileOrigin(this.rawRead, sourceId, slug, opts); }
+    listMentionSourceIds() { return mentionPassImpl.listMentionSourceIds(this); }
+    readPageStampTimes(slugs: string[], sourceIds: string[]) { return mentionReadsImpl.readPageStampTimes(this, slugs, sourceIds); }
+    pruneSatisfiedWantedMarkers(sourceIds: string[]) { return notifierImpl.pruneSatisfiedWantedMarkers(this.engineSql, sourceIds); }
+    recordNotifierSyncerHost(sourceId: string, hostId: string) { return notifierImpl.recordNotifierSyncerHost(this.engineSql, sourceId, hostId); }
     async readOpCheckpointDoc(op: string, fingerprint: string) { return takeProposals.readOpCheckpointDoc(this, op, fingerprint); }
     queueWakeForget(wakeUser: string, memberId: string | null) { return jobsWake.queueWakeForget(this, wakeUser, memberId); }
     claimWakeForgets(spec: { leaseSeconds: number; limit: number }) { return jobsWake.claimWakeForgets(this, spec); }
@@ -861,3 +930,14 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
 }
 
 export interface PgliteFacadeMembers extends BrainEngine {}
+
+// Receipt delegates are installed before the engine copies this facade's descriptors.
+import * as peoplePromotions from '../engine-sql/people-promotions.ts';
+Object.assign(PgliteFacadeMembers.prototype, {
+  readPeoplePromotionReceipt(this: BrainEngine, q: peoplePromotions.PeoplePromotionQuery) { return peoplePromotions.readPeoplePromotionReceipt(this.executeRaw.bind(this), q); },
+  listPendingPeoplePromotions(this: BrainEngine, sourceIds?: readonly string[]) { return peoplePromotions.listPendingPeoplePromotions(this.executeRaw.bind(this), sourceIds); },
+  insertPeoplePromotionReceipt(this: BrainEngine, row: peoplePromotions.PeoplePromotionInsert) { return peoplePromotions.insertPeoplePromotionReceipt(this.executeRaw.bind(this), row); },
+  patchPeoplePromotionReceipt(this: BrainEngine, id: string, patch: peoplePromotions.PeoplePromotionPatch) { return peoplePromotions.patchPeoplePromotionReceipt(this.executeRaw.bind(this), id, patch); },
+  acquirePeoplePromotionLease(this: BrainEngine, id: string, holder: string) { return peoplePromotions.acquirePeoplePromotionLease(this.executeRaw.bind(this), id, holder); },
+  releasePeoplePromotionLease(this: BrainEngine, id: string, holder: string) { return peoplePromotions.releasePeoplePromotionLease(this.executeRaw.bind(this), id, holder); },
+});

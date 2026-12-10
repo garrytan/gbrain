@@ -73,6 +73,7 @@ export const resolveAliases: StoreMember<[aliasNorms: string[], opts?: PageReadS
   if (aliasNorms.length === 0) return new Map();
   // `excludePrivate` is the page policy `readAliases` adds for the page an alias names and for a title that shadows one.
   const excludePrivate = storePagePolicy('resolveAliases', opts?.excludePrivate);
+  await refuseUnmodelledLineage(brain, 'resolveAliases', excludePrivate);
   const rows: Array<[string, AliasRef[]]> = await storeCall({ member: 'resolveAliases', sourceId: o.sourceId as string | undefined }, () =>
     brain.resolveAliases(aliasNorms, excludePrivate ? { ...o, excludePrivate } : o));
   return new Map(rows);

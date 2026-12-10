@@ -18,9 +18,10 @@ import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fra
 import { privatePagesFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
 import {
   buildRelationshipStateWrite, temporalKeys,
-  type AssertionRow, type ExistingRow, type RelationshipEvidence, type RelationshipKey, type RelationshipStateWrite, type TransitionRow,
+  type AssertionRow, type ExistingRow, type RelationshipEvidence, type RelationshipKey, type TransitionRow,
 } from '../link-relationships.ts';
 import type { SqlExecutor } from './executor.ts';
+import { writeLinkRelationshipState } from './link-temporal-producers6a.ts';
 
 type Exec = Pick<SqlExecutor, 'executeRaw'>;
 
@@ -70,47 +71,13 @@ export async function readLinkRelationshipEvidence(exec: Exec, keys: readonly Re
   return { assertions, transitions, existing };
 }
 
-/** Upsert and remove state rows; returns the changed upserts plus the rows removed, and bumps the graph generation when any. */
-export async function writeLinkRelationshipState(exec: Exec, write: RelationshipStateWrite): Promise<number> {
-  let changed = write.changed;
-  if (write.upserts.length) {
-    const written = await executeRawJsonb(exec,
-      `INSERT INTO link_relationships (from_page_id, to_page_id, link_type, scope, source_id, semantics, valid_ranges,
-         status_now, first_start, last_start, last_end, undated_present, undated_past, disputed, recorded_at, retired_at,
-         evidence_hash, refreshed_at)
-       SELECT v.from_page_id, v.to_page_id, v.link_type, v.scope, v.source_id, v.semantics, v.valid_ranges::datemultirange,
-              v.status_now, v.first_start, v.last_start, v.last_end, v.undated_present, v.undated_past, v.disputed,
-              v.recorded_at, v.retired_at, v.evidence_hash, now()
-         FROM jsonb_to_recordset(($1::jsonb)->'rows') AS v(from_page_id int, to_page_id int, link_type text, scope text,
-           source_id text, semantics text, valid_ranges text, status_now text, first_start date, last_start date,
-           last_end date, undated_present int, undated_past int, disputed boolean, recorded_at timestamptz,
-           retired_at timestamptz, evidence_hash text)
-       ON CONFLICT (from_page_id, to_page_id, link_type, scope) DO UPDATE SET
-         source_id = EXCLUDED.source_id, semantics = EXCLUDED.semantics, valid_ranges = EXCLUDED.valid_ranges,
-         status_now = EXCLUDED.status_now, first_start = EXCLUDED.first_start, last_start = EXCLUDED.last_start,
-         last_end = EXCLUDED.last_end, undated_present = EXCLUDED.undated_present, undated_past = EXCLUDED.undated_past,
-         disputed = EXCLUDED.disputed, recorded_at = LEAST(link_relationships.recorded_at, EXCLUDED.recorded_at),
-         retired_at = EXCLUDED.retired_at, evidence_hash = EXCLUDED.evidence_hash, refreshed_at = now()
-       RETURNING 1`,
-      [], [{ rows: write.upserts }]);
-    if (written.length !== write.upserts.length) throw new Error('link_relationships refresh did not persist every state row');
-  }
-  if (write.removals.length) {
-    const removed = await executeRawJsonb(exec,
-      `DELETE FROM link_relationships lr
-        USING jsonb_to_recordset(($1::jsonb)->'rows') AS v(from_page_id int, to_page_id int, link_type text, scope text)
-        WHERE lr.from_page_id = v.from_page_id AND lr.to_page_id = v.to_page_id AND lr.link_type = v.link_type AND lr.scope = v.scope
-        RETURNING 1`,
-      [], [{ rows: write.removals }]);
-    changed += removed.length;
-  }
-  if (changed) await exec.executeRaw(`SELECT nextval('graph_generation_seq')`);
-  return changed;
-}
-
 /** refreshRelationships over the executor itself, for the link writers of engine-sql/links.ts (same transaction). */
 export async function refreshRelationshipsSql(exec: Exec, keys: Iterable<RelationshipKey>): Promise<number> {
   const rows = temporalKeys(keys);
   if (rows.length === 0) return 0;
   return writeLinkRelationshipState(exec, buildRelationshipStateWrite(rows, await readLinkRelationshipEvidence(exec, rows)));
 }
+
+export * from './link-temporal-part6a.ts';
+
+export * from './link-temporal-producers6a.ts';

@@ -912,10 +912,20 @@ describe('fingerprint probe v2: per-code-point answers', () => {
     expect(record({ fact_purges_unverifiable: 3 })).toMatchObject({ state: 'pass' });
   });
 
+  test('actual store fingerprint disagreement fails even when no stored fact uses a differing code point', () => {
+    const sql = PROBE_CORPUS.map((): [string, string] => ['source', 'legacy']);
+    const rust = PROBE_CORPUS.map(() => ({ fingerprint: 'wrong-store-fold', fingerprint_v1: 'legacy' }));
+    expect(probeRecord(sql, rust, { differing_code_points_total: 71, facts_with_differing_code_points: 0 }, new Date(0)).state).toBe('fail');
+  });
+
   test('a corpus row that differs with no differing code point to explain it still fails', () => {
     expect(record({ corpus_mismatches: 2, corpus_mismatch_rows: ['seeded 0001'] })).toMatchObject({ state: 'fail', corpus_mismatches: 2 });
     expect(record({ corpus_mismatches: 2, differing_code_points_total: 3, facts_with_differing_code_points: 0 })).toMatchObject({ state: 'pass' });
   });
+});
+
+test('the actual-store probe includes a vertical-tab claim from the full fingerprint sample', () => {
+  expect(PROBE_CORPUS.some(text => text.includes('\u000b'))).toBe(true);
 });
 
 describe('follow status', () => {

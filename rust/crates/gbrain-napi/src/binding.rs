@@ -388,11 +388,21 @@ pub struct ShutdownReport {
     pub abandoned_running: u32,
 }
 
+/// The retire holds one pool took (`holdToRetire`), by id: the last id given and the holds.
+pub(crate) type RetireHolds = (
+    u64,
+    std::collections::HashMap<u64, gbrain_store::retire_hold::RetireHold>,
+    bool, // shutdown started: running tasks must not publish new holds
+);
+
 /// A pool of Rust worker threads. Its calls return promises; the JavaScript thread only queues
 /// work and settles results.
 #[napi]
 pub struct Pool {
     pub(crate) pool: pool::Pool,
+    /// The retire holds this pool's calls took (`holdToRetire`). They belong to the pool, not the process: a pool that is
+    /// shut down or collected, such as one in a worker that was terminated before a hold reached it, releases its locks.
+    pub(crate) retire_holds: Arc<Mutex<RetireHolds>>,
 }
 
 #[napi]
@@ -401,7 +411,10 @@ impl Pool {
     /// `internal_error` and stops the threads that did start.
     #[napi(constructor)]
     pub fn new(env: &Env, workers: u32) -> napi::Result<Self> {
-        sync_call(env, || pool::Pool::new(workers as usize)).map(|pool| Self { pool })
+        sync_call(env, || pool::Pool::new(workers as usize)).map(|pool| Self {
+            pool,
+            retire_holds: Arc::default(),
+        })
     }
 
     /// Worker threads still running their loop.
@@ -497,6 +510,7 @@ impl Pool {
         let (deferred, promise) =
             env.create_deferred::<ShutdownReport, Resolver<ShutdownReport>>()?;
         let draining = self.pool.begin_shutdown();
+        clear_retire_holds(&self.retire_holds);
         let wait = Duration::from_millis(u64::from(wait_ms));
         // The thread takes the work out of this slot. If the thread cannot start, the slot still
         // holds it here, so no queued task or promise is left unsettled.
@@ -526,7 +540,17 @@ impl Pool {
 impl Drop for Pool {
     fn drop(&mut self) {
         self.pool.close_now();
+        clear_retire_holds(&self.retire_holds);
     }
+}
+
+/// Drops every retire hold, which releases each store's lock.
+fn clear_retire_holds(holds: &Mutex<RetireHolds>) {
+    let mut state = holds.lock().unwrap_or_else(|e| e.into_inner());
+    state.2 = true;
+    let taken = std::mem::take(&mut state.1);
+    drop(state);
+    drop(taken);
 }
 
 type PendingShutdown = (

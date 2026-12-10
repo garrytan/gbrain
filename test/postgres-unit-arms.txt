@@ -1,15 +1,15 @@
-#     a fresh database per iteration);
-#     and fails on a row for a missing file or a file with no gated arm.
-#     scripts/postgres-unit-arms.ts, one Bun process per file);
-#   - persistence-validation.yml `unit-postgres-arms` (shards by
-#   - scripts/check-postgres-lane-coverage.ts, which counts each row as a lane
-#   - the scheduled race hunt (test.yml `race-hunt`, 10 iterations per file,
+# Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
+# other Postgres lane runs. The unit, serial and slow lanes unset
 # DATABASE_URL, so these arms run only where this list is read:
+#   - persistence-validation.yml `unit-postgres-arms` (shards by
+#     scripts/postgres-unit-arms.ts, one Bun process per file);
+#   - the scheduled race hunt (test.yml `race-hunt`, 10 iterations per file,
+#     a fresh database per iteration);
+#   - scripts/check-postgres-lane-coverage.ts, which counts each row as a lane
+#     and fails on a row for a missing file or a file with no gated arm.
 # Docs: docs/TESTING.md#postgres-arm-lanes
 # One repo-relative path per line, sorted; '#' starts a comment. Adding a
-# Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
 # file is a one-line edit: insert its path in sorted order. Shards balance
-# other Postgres lane runs. The unit, serial and slow lanes unset
 # themselves from cached postgres-arm-weights.json (cold fallback: uniform).
 test/access-as.test.ts
 test/access-audience-members.test.ts
@@ -213,6 +213,8 @@ test/engine-parity/doctor-fence-census.test.ts
 test/engine-parity/dream-config-direct.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
+test/engine-parity/effect-settle-direct.test.ts
+test/engine-parity/embedding-noop-settle.test.ts
 test/engine-parity/exact-scan-direct.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/fact-activity-direct.test.ts
@@ -223,6 +225,7 @@ test/engine-parity/fact-purge-writes-direct.test.ts
 test/engine-parity/fact-relevance-direct.test.ts
 test/engine-parity/fact-subject-reads-direct.test.ts
 test/engine-parity/fact-write-reads-direct.test.ts
+test/engine-parity/facts-quoted-page-matches.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/fence-checkpoint-writes.test.ts
 test/engine-parity/fence-fact-writes-direct.test.ts
@@ -240,6 +243,7 @@ test/engine-parity/graduation-gate-direct.test.ts
 test/engine-parity/grant-persist-direct.test.ts
 test/engine-parity/group-publish-direct.test.ts
 test/engine-parity/guarded-take-reads-direct.test.ts
+test/engine-parity/guest-source-presence.test.ts
 test/engine-parity/handover-counts-direct.test.ts
 test/engine-parity/handover-reads-direct.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
@@ -260,6 +264,7 @@ test/engine-parity/ledger-source-direct.test.ts
 test/engine-parity/lexical-reads-direct.test.ts
 test/engine-parity/lifecycle.test.ts
 test/engine-parity/link-evidence-direct.test.ts
+test/engine-parity/link-refresh.test.ts
 test/engine-parity/links.test.ts
 test/engine-parity/live-slug-sources-direct.test.ts
 test/engine-parity/managed-sync-statements-direct.test.ts
@@ -291,13 +296,25 @@ test/engine-parity/page-purge-journal-direct.test.ts
 test/engine-parity/page-purge-reads-direct.test.ts
 test/engine-parity/page-purge-scrubs-direct.test.ts
 test/engine-parity/page-purge-sweep-direct.test.ts
+test/engine-parity/page-retrievals.test.ts
 test/engine-parity/page-tier-reads-direct.test.ts
 test/engine-parity/page-twin.test.ts
 test/engine-parity/page-vector-flip.test.ts
 test/engine-parity/page-vector-overflow.test.ts
+test/engine-parity/page-window-chunk-reads.test.ts
 test/engine-parity/page-write-readers.test.ts
 test/engine-parity/pages.test.ts
 test/engine-parity/part5-lineage-closed-direct.test.ts
+test/engine-parity/part6-abort-proof.test.ts
+test/engine-parity/part6-access-control-proof.test.ts
+test/engine-parity/part6-catalog-proof.test.ts
+test/engine-parity/part6-chunks-proof.test.ts
+test/engine-parity/part6-keyword-proof.test.ts
+test/engine-parity/part6-links-proof.test.ts
+test/engine-parity/part6-sources-proof.test.ts
+test/engine-parity/part6-takes-proof.test.ts
+test/engine-parity/part6-telemetry-proof.test.ts
+test/engine-parity/people-promotion-receipts.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
 test/engine-parity/persistence-watermark-dates-direct.test.ts
 test/engine-parity/pooled-fact-rows-direct.test.ts
@@ -314,6 +331,7 @@ test/engine-parity/receipt-client-direct.test.ts
 test/engine-parity/receipt-diagnostics-direct.test.ts
 test/engine-parity/rekey-losers-direct.test.ts
 test/engine-parity/relation-probe-direct.test.ts
+test/engine-parity/remember-fence-numbers.test.ts
 test/engine-parity/remirror-effects-direct.test.ts
 test/engine-parity/rename-alias-direct.test.ts
 test/engine-parity/repair-frontmatter-holds.test.ts
@@ -321,10 +339,13 @@ test/engine-parity/repair-slug-spelling.test.ts
 test/engine-parity/request-index-direct.test.ts
 test/engine-parity/retained-sources-direct.test.ts
 test/engine-parity/retention-purge-direct.test.ts
+test/engine-parity/retirement-hop.test.ts
+test/engine-parity/retrieval-coverage.test.ts
 test/engine-parity/retrieval-feedback-direct.test.ts
 test/engine-parity/revival-guards-direct.test.ts
 test/engine-parity/saved-match-direct.test.ts
 test/engine-parity/search-deep-query.test.ts
+test/engine-parity/search-delivery-direct.test.ts
 test/engine-parity/search-privacy-retention.test.ts
 test/engine-parity/search-privacy.test.ts
 test/engine-parity/search-private-fence.test.ts
@@ -334,6 +355,7 @@ test/engine-parity/search.test.ts
 test/engine-parity/segmented-body.test.ts
 test/engine-parity/segmented-page-mutations-direct.test.ts
 test/engine-parity/segmented-page-reads-direct.test.ts
+test/engine-parity/setup-identity.test.ts
 test/engine-parity/shared-serving-epoch-direct.test.ts
 test/engine-parity/shared-sources-direct.test.ts
 test/engine-parity/sibling-reads-direct.test.ts
@@ -344,6 +366,7 @@ test/engine-parity/source-checkpoint-direct.test.ts
 test/engine-parity/source-checkpoint-reads-direct.test.ts
 test/engine-parity/source-creation-holds-direct.test.ts
 test/engine-parity/source-delete-direct.test.ts
+test/engine-parity/source-delete-people-promotion-receipts.test.ts
 test/engine-parity/source-page-count-direct.test.ts
 test/engine-parity/source-share-direct.test.ts
 test/engine-parity/source-suggestion.test.ts
@@ -352,10 +375,15 @@ test/engine-parity/source-write-row-direct.test.ts
 test/engine-parity/stale-origin-release-direct.test.ts
 test/engine-parity/stats-vectors.test.ts
 test/engine-parity/stats.test.ts
+test/engine-parity/stored-slug-spellings.test.ts
 test/engine-parity/sync-admission-direct.test.ts
 test/engine-parity/sync-aliases.test.ts
 test/engine-parity/sync-hold-checkpoints-direct.test.ts
 test/engine-parity/sync-restored-file-holds.test.ts
+test/engine-parity/sync-routing-file-claims-direct.test.ts
+test/engine-parity/sync-routing-job-admission-direct.test.ts
+test/engine-parity/sync-routing-notifier-direct.test.ts
+test/engine-parity/sync-routing-reads-direct.test.ts
 test/engine-parity/take-fence-direct.test.ts
 test/engine-parity/take-resolution-writes-direct.test.ts
 test/engine-parity/takes.test.ts
@@ -766,6 +794,7 @@ test/pages-prune-history-9737.test.ts
 test/pages-source-created-idx-7379.test.ts
 test/pages-status-7179.test.ts
 test/parallel-projection-drain-9192.test.ts
+test/part6-source-lock-invariant.test.ts
 test/pathological/a-36-facts-batch-partial-refusal.test.ts
 test/pathological/a-42-atom-dot-led-slug.test.ts
 test/pathological/a-51-conversation-batch-booking.test.ts
@@ -858,6 +887,7 @@ test/pathological/lp-g-file-digest-fence-bound.test.ts
 test/pathological/lp-h-purge-orphan-segment-text.test.ts
 test/pathological/w1-write-through-staging-window.serial.test.ts
 test/people-candidates-9906.test.ts
+test/people-promotion-receipts-pre-v347.test.ts
 test/people-synthesize-9906.test.ts
 test/persistence-background-pause.test.ts
 test/persistence-bounded-read-session.test.ts

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use crate::binding::Pool;
 use crate::store_binding::{Brain, required};
 use gbrain_store::error::StoreError;
-use gbrain_store::seed::{DigestInput, KeyInput, SeedRow, fact_fingerprints};
+use gbrain_store::seed::{DigestInput, KeyInput, SeedRow};
 
 /// A non-negative whole number from JS that a double holds exactly.
 fn whole_number(value: f64, what: &str) -> Result<u64, StoreError> {
@@ -33,6 +33,20 @@ fn generation(value: f64) -> Result<u64, StoreError> {
 
 #[napi]
 impl Brain {
+    /// `configureSeedFingerprintContext(seedId, context)`: atomically binds a seed to the source
+    /// fingerprint semantics before any imported rows become usable.
+    #[napi]
+    pub fn configure_seed_fingerprint_context<'env>(
+        &self,
+        env: &'env Env,
+        seed_id: String,
+        context: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.configure_seed_fingerprint_context(&seed_id, &context)
+        })
+    }
+
     /// `seedPlan()`: the relations `importRelation` takes, in import order, each with the primary
     /// key columns the caller reads the table by: `[{ relation, key }]`.
     #[napi]
@@ -152,7 +166,7 @@ impl Brain {
         env: &'env Env,
         texts: Vec<String>,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |_| Ok(fact_fingerprints(&texts)))
+        self.run(env, move |s| s.fact_fingerprints(&texts))
     }
 
     /// `storedSeedId()`: resolves the id of the seed that owns the open store, or `null` when no seed has written to it.

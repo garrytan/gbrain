@@ -1,10 +1,17 @@
 import type {OauthClientInsert,OauthClientPatch,OauthClientPatchGuard,OauthClientPatched} from '../engine-sql/oauth-clients.ts';
+import type { AdmitJobPolicy, AdmitJobResult, AdmitJobSpec } from '../engine-sql/jobs.ts';
 import type * as JobsWake from '../engine-sql/jobs-wake.ts';
 
 import type { OauthClientRow } from '../engine-sql/oauth-clients.ts';
 import type { AccessTokenInsert } from '../engine-sql/access-tokens.ts';
 
 export interface JobsMembers {
+  /**
+   * Submit one job in one transaction: idempotency key, parameter coalesce, delegated capacity, name quota,
+   * backpressure caps and parent checks, then the insert and the parent flip to `waiting-children`. Returns the new
+   * row, or an existing one with `coalesced` (and the audit of a cap or parameter coalesce).
+   */
+  admitJob(spec: AdmitJobSpec, policy: AdmitJobPolicy): Promise<AdmitJobResult>;
   /** One `access_tokens` row at grant revision 1; its generated id. A repeated token hash is a constraint error (23505). */
   insertAccessToken(row: AccessTokenInsert): Promise<{ id: string }>;
   insertOauthClient(row: OauthClientInsert): Promise<void>;

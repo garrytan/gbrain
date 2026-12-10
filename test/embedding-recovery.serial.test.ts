@@ -1067,9 +1067,9 @@ for (const kind of backends) {
         let archived = false, fileWrites = 0;
         const archive = async () => { expect(await softDeleteSource(engine, 'default')).not.toBeNull(); archived = true; };
         const raced = new Proxy(engine, { get(target, key) {
-          if (key === 'executeRaw' && phase === 'before-ddl') return async (sql: string, params?: unknown[]) => {
-            if (!archived && sql.includes('format_type') && await target.getConfig('embedding_migration.state')) await archive();
-            return target.executeRaw(sql, params);
+          if (key === 'readChunkVectorColumn' && phase === 'before-ddl') return async (column: string) => {
+            if (!archived && await target.getConfig('embedding_migration.state')) await archive();
+            return target.readChunkVectorColumn(column);
           };
           if (key === 'transaction' && phase === 'before-companions') return async (fn: (tx: BrainEngine) => Promise<unknown>) => {
             let invalidation = false;

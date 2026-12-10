@@ -28,7 +28,7 @@
  */
 import ts from 'typescript';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { PARITY_ARMS, armHas, missingCapability, type EngineCapability, type ParityArmName } from './arm-capabilities.ts';
 import { rustRefusal } from './rust-arm.ts';
 
@@ -46,6 +46,8 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  c1a_page_delivery: ['readWindowChunk', 'countPageChunks', 'readStoredSlugSpellings', 'readRetirementHop', 'probeTargetRows', 'resolveFrozenHits'],
+  c1a_readiness: ['countPendingProjectionPages', 'projectionRebuildProgress', 'readProjectionReadinessGeneration', 'readProjectionReadiness'],
   dream_config_direct: ["readDreamJobStatus", "ensureDreamMapConfigRow", "lockDreamMapConfigRow", "writeDreamMapConfigRow"],
   wake_forget_direct: ["openWakeWatch", "hasWakeTermsAcceptance", "recordWakeTermsAcceptance", "forgetWakeMember", "forgetWakeCredential"],
   access_credentials_direct: ["insertAccessToken", "revokeAccessTokensNamed", "revokeAccessToken", "insertOauthClientGrant", "readOauthAccessTokenRows", "readActiveAccessTokenByHash", "deleteExpiredOauthCredentials", "readOauthCodeChallenge", "readAccessTokenReceiptGrant"],
@@ -135,6 +137,8 @@ export const FAMILIES: Record<string, readonly string[]> = {
   source_archive_direct: ['archiveSource','listArchivedSourceRows'],
   source_page_count_direct: ['countSourcePages'],
   fact_relevance_direct: ['listFactsForRelevance'],
+  people_promotion_receipts: ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions', 'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt', 'acquirePeoplePromotionLease', 'releasePeoplePromotionLease'],
+  fact_quoted_page_matches: ['listFactQuotedPageMatches'],
   purge_trust_proposals_direct: ['deletePurgedPageTrustProposals'],
   access_member_insert_direct: ['insertAccessMember'],
   rename_alias_direct: ['recordRenameAlias'],
@@ -157,7 +161,10 @@ export const FAMILIES: Record<string, readonly string[]> = {
   relation_probe_direct: ['relationExists'],
   idle_probe_direct: ['probeIdleWork'],
   effect_claim_stamp_direct: ['stampEffectClaim'],
-  exact_scan_direct: ['scanExactBatch'],
+  effect_settle_direct: ['advanceEffectRow', 'retryEffectRow', 'retryBusyEffectRow', 'requeueEffectRow', 'parkEffectRow', 'selectClaimableEffect', 'readMirrorGateRows'],
+  embedding_noop_settle: ['probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'settleNoopEmbeddingRows'],
+  remember_fence_numbers: ['maxFenceRowNum', 'readStoredPageTier'],
+  exact_scan_direct: ['scanExactBatch', 'readExactSnippetChunks', 'listExactRescanChunks'],
   git_hold_retry_direct: ['requestGitHoldRetry'],
   purge_takes_plan_direct: ['planFactPurgeTakes'],
   pack_presence_direct: ['hasSharedSkillPack'],
@@ -169,6 +176,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   fence_retire_direct: ['listFenceRetireCandidates'],
   derivation_claim_forms_direct: ['listDerivationClaimForms'],
   live_slug_sources_direct: ['listLiveSlugSourceIds'],
+  setup_identity: ['readChunkVectorColumn', 'readEmbeddingIdentity', 'listEmbeddingStores', 'hasStoredVectors', 'readFreshContentDatabase', 'readContentSetupSource'],
   current_write_trust_direct: ['readCurrentWriteTrust'],
   fact_activity_direct: ['readFactActivity'],
   next_live_page_direct: ['nextLivePageAfter'],
@@ -213,6 +221,11 @@ export const FAMILIES: Record<string, readonly string[]> = {
   worktree_admission: ['readWorktreeAdmission', 'hasDeferralRoom', 'readRefreshTiming', 'countHeldBehindImport', 'completeSyncedRefresh'],
   fence_checkpoint_writes: ['listSourceCheckpointRecords', 'insertOpCheckpointIfAbsent', 'upsertFenceTrendRunRecord'],
   fence_census: ['listFenceCandidateRecords', 'listDerivedOriginParks', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords', 'writeFenceScanRecord', 'upsertFenceCandidatePart', 'clearFenceCandidateParts'],
+  access_control: ['hasOAuthBoundSourceColumn', 'listDanglingOAuthClients', 'listMalformedReaderPages', 'listPageAccessKeys', 'listRecentReaderNarrowings', 'listUnknownReaders'],
+  telemetry: ['readChatUsage', 'deleteVolunteerEventsOlderThan', 'insertVolunteerEvents', 'logChatUsage', 'readVolunteerUsage'],
+  salience: ['countZeroWeightWithTakes'],
+  sources: ['renameSource', 'readDoctorSources', 'advanceSourceCommit', 'countDefaultSourceFiles', 'listAdoptedSkillPackSourceIds', 'listCheckoutRoots', 'listGuestSourceRows', 'listPendingRoster', 'listStaleSyncSourceIds', 'listTrustClaimTargets', 'lockAllSourceRows', 'readSoleSourceId', 'readSourceChunkerVersion', 'setSourceChunkerVersion', 'writeSourceUpstreamObservation'],
+  keyword_search: ['backfillSearchVectors', 'ensureFactsKeywordIndex', 'replaceSearchVectorTriggerFunction'],
   mention_pass: ['storeSegmentDerivationsIfLive'],
   belief_purge: ['hasBeliefEvents', 'bumpSourcePurgeEpoch'],
   connect_gate: ['listManagedRootBindings', 'hasPersistenceTable'],
@@ -224,7 +237,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   trust: ['upsertPageWriteGateReceipt', 'listPurgedTakeRows', 'readSourcePurgeFlags', 'insertFactWithdrawal', 'getWriteGateHoldRow', 'listWriteGateHoldRows', 'upsertWriteGateHold', 'listWriteGateReceiptsFor', 'upsertWriteGateReceipt', 'isFactPurged'],
   minion_queue: ['readOauthClient', 'readScopeSourceConfigs'],
   belief_ledger: ['readBeliefFactsById', 'endBeliefLifetime', 'readOpenBeliefLifetimes', 'insertBeliefEvents', 'readBeliefStateRows', 'markBeliefCommits'],
-  persistence_journal: ['claimHousekeepingTurn', 'completeHousekeepingTurn', 'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpointPaths', 'readOpCheckpointRecord', 'readOpCheckpointRecords', 'writeOpCheckpointRecords', 'deleteProjectionJob', 'readCapacityForecastInputs', 'releaseUnpublishedClaim', 'findTopologyChanges', 'readOwnerHostBinding', 'readAdmissionRate', 'readWriteRequestsByRequestIds', 'readSourcePurgeEpoch', 'readJournalLimitRows', 'hasNotifierCoverage', 'readNotifierStatusRows', 'readSegmentedGateEvidence', 'lockEffectGuard', 'failEffectRow', 'completeEffectRow', 'renewEffectClaim', 'readRequestEffects', 'renewWriteClaim', 'readSourceMembership', 'insertPublicationEffects', 'compactTerminalIntent', 'lockWriteRequestsById', 'completeWriteRow', 'lockWriteRequest', 'stampWriteClaim', 'insertWriteRequest', 'lockPersistenceCounters', 'readCounterRows', 'shareLockWriteCredential', 'readAccessTokenWriteGrant', 'readOAuthClientWriteGrant', 'readWriteRequestById', 'readWriteRequest', 'requireSynchronousCommit', 'declarePersistence'],
+  persistence_journal: ['claimHousekeepingTurn', 'completeHousekeepingTurn', 'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpointPaths', 'readOpCheckpointRecord', 'readOpCheckpointRecords', 'writeOpCheckpointRecords', 'deleteProjectionJob', 'readCapacityForecastInputs', 'releaseUnpublishedClaim', 'findTopologyChanges', 'readOwnerHostBinding', 'readAdmissionRate', 'readWriteRequestsByRequestIds', 'readSourcePurgeEpoch', 'readJournalLimitRows', 'hasNotifierCoverage', 'readNotifierStatusRows', 'readSegmentedGateEvidence', 'lockEffectGuard', 'failEffectRow', 'completeEffectRow', 'renewEffectClaim', 'readRequestEffects', 'renewWriteClaim', 'readSourceMembership', 'insertPublicationEffects', 'compactTerminalIntent', 'lockWriteRequestsById', 'completeWriteRow', 'lockWriteRequest', 'stampWriteClaim', 'insertWriteRequest', 'lockPersistenceCounters', 'readCounterRows', 'shareLockWriteCredential', 'readAccessTokenWriteGrant', 'readOAuthClientWriteGrant', 'readWriteRequestById', 'readWriteRequest', 'requireSynchronousCommit', 'declarePersistence', 'recordHeldGenerationRow'],
   facts_recall: ['listSlotRows'],
   facts_trust: ['markNeedsRederive', 'softDeleteDerivedPages', 'deactivateDerivedTakes', 'expireDerivedFacts', 'listDerivedRows', 'listFactProvenance'],
   purge_plan: ['listRequestsHoldingStagings', 'listPurgeProbeItems', 'countPurgeProbe'],
@@ -235,13 +248,13 @@ export const FAMILIES: Record<string, readonly string[]> = {
   page_visibility: ['readWriterSlugFence', 'readWriteVisibilityProbe'],
   write_guards: ['sealImportedPage', 'readPageOrigin', 'readPageIndexingState'],
   access_members: ['readLinkedMember'],
-  cli_reads_import: ['readRowTrustRows', 'hasCompanyBrainReceipt', 'readSourceIncarnation', 'readPageTrustRows', 'listGuestSourceIds', 'listSourceRecords', 'readGuestSourceRow'],
+  cli_reads_import: ['readRowTrustRows', 'hasCompanyBrainReceipt', 'hasGuestSource', 'readSourceIncarnation', 'readPageTrustRows', 'listGuestSourceIds', 'listSourceRecords', 'readGuestSourceRow'],
   lifecycle: ['connect', 'disconnect', 'reconnect', 'initSchema', 'holdSchemaMigrationLock', 'transaction', 'transactionDirect',
     'registerBeforeDisconnect', 'withReservedConnection'],
   pages: ['readLivePageIdBySlug', 'lockSourceRow', 'readSourceRow', 'readOwnerOnlySourceConfig', 'readOwnerOnlySourcesPresent', 'getPage', 'readPageSnapshot', 'readPageSnapshotsBatch', 'lockPageKeys', 'putPage', 'findDuplicatePage', 'findDuplicatePages',
     'deletePage', 'deletePages', 'resolveSlugsByPaths', 'softDeletePage', 'softDeletePages', 'restorePage', 'purgeDeletedPages',
     'listPages', 'findPages', 'listKnownNames', 'countPagesBy', 'resolveSlugs', 'getAllSlugs', 'listAllPageRefs', 'listEntityKeyRows', 'listIdentityDecisions', 'listRestrictedIdentityMembers', 'applyIdentityDecisions', 'listAllSources', 'listSourceLocalPaths', 'updateSourceConfig', 'getSource',
-    'listPrefixSampledPages', 'listCorpusSample', 'getPageSealState', 'refreshPageOrigin', 'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'markSourceSynced', 'listActiveSourceConfigs'],
+    'listPrefixSampledPages', 'listCorpusSample', 'bumpPageRetrievals', 'getPageSealState', 'refreshPageOrigin', 'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'markSourceSynced', 'listActiveSourceConfigs'],
   search: ['searchKeyword', 'countKeywordPages', 'searchKeywordPages', 'searchTitles', 'searchVector', 'getEmbeddingsByChunkIds',
     'searchKeywordChunks'],
   search_reads: ['cosinesByChunkIds', 'hasSupersedeEdges', 'supersedingPageSlugs', 'aliasCanonicalRefs', 'pageCollapseFacts',
@@ -253,7 +266,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'moveChunkIndexes', 'getChunkReuseRows'],
   extraction: ['countStalePagesForExtraction', 'listStalePagesForExtraction', 'markPagesExtractedBatch', 'markPagesAttendanceBlocked',
     'countStaleFrontmatterKeyPages', 'listStaleFrontmatterKeyPages', 'stripStaleFrontmatterKeys'],
-  links: ['addLink', 'addLinksBatch', 'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'removeLink', 'removeLinksByPagesAndSource',
+  links: ['writeLinkRelationshipState', 'writeManualLinkTransitions', 'edgeValidityCounts', 'linkRelationshipKeysForPages', 'listAttendedOriginSlugs', 'listPageStatusByRef', 'moveTwinRelationships', 'probePageTypes', 'readLongPageSizes', 'readPageReferenceDate', 'removeManualLinkTransitions', 'staleLinkRelationshipKeys', 'addLink', 'addLinksBatch', 'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'removeLink', 'removeLinksByPagesAndSource',
     'getLinks', 'getBacklinks', 'listLinkSources', 'findByTitleFuzzy', 'traverseGraph', 'traversePaths', 'traversePathsDetailed',
     'relationalFanout', 'relationalChainHop', 'getBacklinkCounts', 'getAdjacencyBoosts', 'getContentFlagsByPageIds',
     'getUnverifiedExtractionPageIds', 'getPageTimestamps', 'getEffectiveDates', 'getSalienceScores', 'findOrphanPages'],
@@ -263,7 +276,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'countSegmentedTimelinePages', 'countTimelineCommentMarkupRows', 'deleteTimelineRows', 'listStoredTimelineRowsOrdered', 'listTimelineOrphanPages', 'readMaxTimelineEntryId', 'sampleEffectiveDateSources', 'sampleEffectiveDates', 'storedTimelineRowsByPageIds'],
   ontology: ['mergeOntologyFact', 'getOntology', 'discoverOntologyDimensions', 'findOntologyConflicts'],
   raw_files: ['putRawData', 'getRawData', 'upsertFile', 'getFile', 'listFilesForPage', 'listFiles'],
-  takes: ['findTakeId', 'addTakesBatch', 'updateTakeEmbeddings', 'listTakes', 'searchTakes', 'searchTakesVector', 'getTakeEmbeddings',
+  takes: ['countOffGridTakeWeights', 'listHeldFenceTakeRows', 'listTakeRowsForPage', 'readTakeRowTrust', 'findTakeId', 'addTakesBatch', 'updateTakeEmbeddings', 'listTakes', 'searchTakes', 'searchTakesVector', 'getTakeEmbeddings',
     'countStaleTakes', 'listStaleTakes', 'updateTake', 'supersedeTake', 'resolveTake', 'getScorecard', 'getCalibrationCurve',
     'addSynthesisEvidence', 'listActiveTakesForPages', 'matchTakeRows', 'deleteTakeRows'],
   dream: ['getDreamVerdict', 'putDreamVerdict', 'sweepDreamVerdicts'],
@@ -287,6 +300,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   import_guards: ['setWriteContext', 'beginSnapshotRead', 'ownsSchemaTables', 'readManagedModeRows', 'getSourceStrictness', 'readPersistenceBrainId', 'readLocalWriterRow', 'insertLocalWriterRow',
     'readTransactionSettings', 'applyTransactionSettings', 'readLedgerSource', 'isFolderRestricted'],
   cycle_locks: ['releasePageEmbeddingLease', 'renewPageEmbeddingLease', 'takePageEmbeddingLease', 'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale'],
+  catalog: ['listCatalogForeignKeys'],
   raw_sql: ['runMigration', 'executeRaw', 'executeRawDirect', 'keywordBoundedRead'],
   code_edges: ['addCodeEdges', 'deleteCodeEdgesForChunks', 'getCallersOf', 'getCalleesOf', 'getEdgesByChunk',
     // group D (code traversal cache)
@@ -311,7 +325,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'listDecideResolvedModels', 'listDecideSpendBySlot', 'pruneDecideReceipts', 'readDecideState',
     'setDecideCalibrationRetired', 'storeDecideQualification', 'upsertDecideState'],
   // alias_fanout_reads: the alias reads of search's alias fan-out and the entity card (engine-sql/alias-fanout-reads.ts)
-  alias_fanout_reads: ['listSlugAliases', 'resolveCaseSensitiveAliases', 'readPageTitle', 'readPageAliasRows', 'readEntityAliasRows'],
+  alias_fanout_reads: ['findPagesByTitles', 'listSlugAliases', 'resolveCaseSensitiveAliases', 'readPageTitle', 'readPageAliasRows', 'readEntityAliasRows'],
   // cli_reads_export: the reads gbrain export ran through executeRaw (engine-sql/export-reads.ts)
   cli_reads_export: ['listExportPageKeys', 'readExportWithdrawalLedgerBytes', 'listExportWithdrawals', 'readExportPageRows', 'normalizeFenceLines',
     'readSegmentedPageHead', 'readBodyManifestRows', 'readBodyManifestMeta', 'listAccessPolicySourceIds', 'readBodyManifestOutline',
@@ -339,6 +353,10 @@ export const FAMILIES: Record<string, readonly string[]> = {
   owner_only: ['ownerOnlyMarkTriggers'],
   wanted_links: ['lockRegisteredSourceIds', 'replaceWantedLinkRows'],
   salience_enrich: ['batchLoadEmotionalInputs', 'setEmotionalWeightBatch', 'getRecentSalience', 'listEnrichCandidates', 'findAnomalies'],
+  sync_routing_reads_direct: ['listQuarantinedSlugs','readSourceLocalPath','readReasonPurgeTombstones','isSourceClaimed','readSyncDispatchRow'],
+  sync_routing_file_claims_direct: ['readSourceMaxPageId','listFileClaimCandidates','listMentionSourceIds','readPageStampTimes','readPageFileOrigin','readStoredPageHead','readPageDatabaseOnlyReason'],
+  sync_routing_notifier_direct: ['recordNotifierSyncerHost','pruneSatisfiedWantedMarkers'],
+  sync_routing_job_admission_direct: ['admitJob'],
 };
 
 /**
@@ -434,8 +452,7 @@ export function legacyMethods(methods: readonly string[]): Set<string> {
 
 export interface CoverageReport { methods: string[]; covered: string[]; text: string }
 
-export function buildCoverage(): CoverageReport {
-  const methods = interfaceMethods();
+export function buildCoverage(methods = interfaceMethods()): CoverageReport {
   const family = new Map<string, string>();
   for (const [name, members] of Object.entries(FAMILIES)) {
     for (const m of members) {

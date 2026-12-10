@@ -146,7 +146,9 @@ engine_migration	sync
 git_gap_census	sync
 import_members	sync
 restore	sync
+retire_hold	sync
 seed	sync
+withdrawal_context	core
 synopsis_tier	sync
 
 # ops: persistence coordinator tables, jobs, repairs, telemetry, stats, evals, CLI reads (gbrain-store-ops)
@@ -169,3 +171,5 @@ repair_versions	ops
 stats	ops
 telemetry	ops
 volunteer_events	ops
+
+people_promotions	ops

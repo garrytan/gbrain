@@ -94,6 +94,7 @@ function assertNever(value: never): never {
 /** The Rust arm: a new brain directory per case (reset), removed when the arm closes. */
 async function openRustArm(): Promise<ParityArm> {
   const opened = await openRustBrain();
+  await opened.engine.initSchema();
   const dirs = [opened.dir];
   const arm: ParityArm = {
     backend: 'rust',
@@ -116,6 +117,8 @@ async function resetRustArm(arm: ParityArm): Promise<void> {
   await arm.engine.disconnect();
   removeBrainDir(previous.databasePath);
   arm.engine = (await openRustBrain()).engine as unknown as BrainEngine;
+  // Match the initialized SQL arms; fresh-database cases use unconnectedEngine instead.
+  await arm.engine.initSchema();
   // The brain directories of every reset are removed here; the arm's own list only holds what `unconnected` made.
 }
 
@@ -160,6 +163,8 @@ async function resetPostgres(engine: BrainEngine): Promise<void> {
   await engine.executeRaw(
     `UPDATE persistence_brain SET brain_id = gen_random_uuid(), enabled = false, activated_at = NULL WHERE singleton = 1`,
   );
+  // Match resetPgliteState: row deletion does not clear the sticky owner-only catalog marker.
+  await engine.executeRaw('COMMENT ON TABLE owner_only_marks IS NULL');
   await engine.executeRaw(
     `INSERT INTO sources (id, name, config) VALUES ('default', 'default', '{"federated": true}'::jsonb) ON CONFLICT (id) DO NOTHING`,
   );

@@ -24,7 +24,7 @@
 //! (`COALESCE(x, '')` where the SQL coalesces it), and a jsonb column's text is `jsonb_text`. Needles are matched as given.
 
 use super::purge_store_probe::{any_in, jsonb_or_empty};
-use super::{FactRecord, fact_fingerprint, for_each_source_fact, invalid, purge};
+use super::{FactRecord, for_each_source_fact, invalid, purge};
 use crate::cli_reads::pg_text::pg_lower;
 use crate::error::Result;
 use crate::journal::RequestRecord;
@@ -32,6 +32,7 @@ use crate::jsonb_exact::Exact;
 use crate::keys;
 use crate::kv::{KvRead, for_each_prefix_paged, scan_prefix};
 use crate::pages::PageRecord;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use serde_json::{Map, Value};
 
 /// `fingerprint`'s arguments: the purged fact's source, hash, visibility and subject.
@@ -89,9 +90,10 @@ fn count_facts(
 
 /// Counts the takes whose claim has the hash and whose page is in the source (and, for a named subject, has the slug).
 fn count_takes(read: &dyn KvRead, q: &Fingerprint, cap: usize) -> Result<usize> {
+    let matcher = WithdrawalMatcher::load(read)?;
     let mut count = 0;
     crate::takes::for_each_take(read, &mut |take| {
-        if fact_fingerprint(&take.claim) == q.fact_hash {
+        if matcher.current(&take.claim) == q.fact_hash {
             let page = crate::pages::read_page_by_id(read, take.page_id)?;
             count += usize::from(page.is_some_and(|p| {
                 p.source_id == q.source_id && (q.subject == "*" || p.slug == q.subject)
@@ -104,9 +106,10 @@ fn count_takes(read: &dyn KvRead, q: &Fingerprint, cap: usize) -> Result<usize> 
 
 /// Counts the take proposals of the source whose claim text has the hash.
 fn count_proposals(read: &dyn KvRead, q: &Fingerprint, cap: usize) -> Result<usize> {
+    let matcher = WithdrawalMatcher::load(read)?;
     let mut count = 0;
     crate::takes::proposals::for_each_claim(read, &mut |source_id, claim| {
-        count += usize::from(source_id == q.source_id && fact_fingerprint(claim) == q.fact_hash);
+        count += usize::from(source_id == q.source_id && matcher.current(claim) == q.fact_hash);
         count < cap
     })?;
     Ok(count)
@@ -120,10 +123,11 @@ pub(super) fn count_fingerprint(
     op: &str,
     cap: usize,
 ) -> Result<usize> {
+    let matcher = WithdrawalMatcher::load(read)?;
     match store {
         "facts" => count_facts(read, q.source_id, cap, &|row| {
             row.visibility == q.visibility
-                && fact_fingerprint(&row.fact) == q.fact_hash
+                && matcher.current(&row.fact) == q.fact_hash
                 && (q.subject == "*" || row.entity_slug.as_deref() == Some(q.subject))
                 && !purge::outcome_marker(row)
         }),
@@ -275,6 +279,7 @@ mod tests {
     use crate::OpenOptions;
     use crate::chunks::{ChunkInput, UpsertChunksOptions};
     use crate::facts::InsertFactsArgs;
+    use crate::facts::fact_fingerprint;
     use crate::kv::counting::Counting;
     use crate::pages::{PageInput, PutPageOptions};
     use crate::takes::{TakeInput, TakeProposalInput};
@@ -477,10 +482,11 @@ mod tests {
                 count_fingerprint(read, "facts", &q, "op", cap)
             })
         };
-        // (count, index entries handed out, fact records read): the index is read 8 at a time, a record when its turn comes.
-        assert_eq!(probe(1), (1, 8, 1));
-        assert_eq!(probe(9), (9, 16, 9));
-        assert_eq!(probe(500), (40, 40, 40));
+        // (count, index entries handed out, records read): the index is read 8 at a time, a record when its turn comes,
+        // plus the two reads (seed manifest, format record) that pick the store's fold (`WithdrawalMatcher::load`).
+        assert_eq!(probe(1), (1, 8, 3));
+        assert_eq!(probe(9), (9, 16, 11));
+        assert_eq!(probe(500), (40, 40, 42));
     }
 
     #[test]

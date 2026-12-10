@@ -64,6 +64,8 @@ export interface EngineShadowDeps {
   reconcileSupervisor?: Partial<import('../shadow/supervisor.ts').ShadowSupervisorOptions>;
   /** Opens the Rust store `seed` writes; default openRustStore on the loaded addon at `<dir>/store`. */
   openStore?: (addon: object, storePath: string, options?: { keepSeedFormat?: boolean }) => Promise<SeedStore>;
+  /** The retire-only open `reseed`, `seed --reseed` and `seed --restart` hold while they move or delete the store; default `openStore` when a test replaced it, else holdStoreToRetire. */
+  holdToRetire?: (addon: object, storePath: string) => Promise<{ seedId?: string | null; close(): Promise<void> }>;
   /** Test seams of `seed`: the free space of a path, the Ctrl-C subscription, the exit, and the piece options. */
   seed?: Partial<Pick<import('./engine-shadow-seed.ts').SeedCommandDeps, 'freeBytes' | 'onSignal' | 'exit' | 'pieceOptions'>>;
   /** The environment `seed` reads GBRAIN_SHADOW_SEED_BUDGET_MINUTES from; default process.env. */
@@ -368,6 +370,7 @@ function seedDeps(deps: EngineShadowDeps, out: (l: string) => void, err: (l: str
       const { openRustStore } = await import('../core/rust-engine/store.ts');
       return openRustStore(addon, path, options) as unknown as SeedStore;
     }),
+    holdToRetire: retireHold(deps),
     out, err, now, ...deps.seed,
   };
 }
@@ -622,10 +625,6 @@ async function reseedCommand(args: string[], deps: EngineShadowDeps, out: (l: st
     const { loadRustEngineAddon } = await import('../core/rust-engine/addon-loader.ts');
     return loadRustEngineAddon();
   });
-  const openStore = deps.openStore ?? (async (addon: object, path: string) => {
-    const { openRustStore } = await import('../core/rust-engine/store.ts');
-    return openRustStore(addon, path);
-  });
   return await runShadowReseedCommand(args, {
     out, err, now, statfs: deps.statfs, sleep: deps.sleep, afterStep: deps.reseedAfterStep,
     engine: () => (deps.config ?? (() => loadConfig()))()?.engine ?? null,
@@ -640,7 +639,7 @@ async function reseedCommand(args: string[], deps: EngineShadowDeps, out: (l: st
       }
     },
     usage: m => new UsageError(m),
-    steps: brain => { const bound = bindPrimary(brain, deps); return reseedSteps(brain, bound.deps, bound.schema, loadAddon, openStore, now); },
+    steps: brain => { const bound = bindPrimary(brain, deps); return reseedSteps(brain, bound.deps, bound.schema, loadAddon, retireHold(deps), now); },
   });
 }
 
@@ -690,7 +689,7 @@ function bindPrimary(brain: ResolvedBrain, deps: EngineShadowDeps): { deps: Engi
 const brainChanged = (message = 'the configured brain changed after the reseed began; this run opens only the brain its plan was made for'): Error => Object.assign(new Error(message), { code: 'brain_changed' });
 
 function reseedSteps(
-  brain: ResolvedBrain, deps: EngineShadowDeps, pinnedSchema: () => SchemaIdentity | null, loadAddon: NonNullable<EngineShadowDeps['loadAddon']>, openStore: NonNullable<EngineShadowDeps['openStore']>, now: () => Date,
+  brain: ResolvedBrain, deps: EngineShadowDeps, pinnedSchema: () => SchemaIdentity | null, loadAddon: NonNullable<EngineShadowDeps['loadAddon']>, holdToRetire: NonNullable<EngineShadowDeps['holdToRetire']>, now: () => Date,
 ): import('./engine-shadow-reseed.ts').ReseedSteps {
   const openBrain = async (): Promise<string | null> => {
     try {
@@ -713,16 +712,17 @@ function reseedSteps(
         if (!existsSync(join(brain.dir, 'store'))) return { probe: { kind: 'absent' }, release: async () => undefined };
         const load = await loadAddon();
         if (!load.ok) return { probe: { kind: 'no_addon', detail: `${load.code}: ${load.reason}` }, release: async () => undefined };
-        let handle: Awaited<ReturnType<typeof openStore>>;
+        let handle: Awaited<ReturnType<typeof holdToRetire>>;
         try {
-          handle = await openStore(load.addon, join(brain.dir, 'store'));
+          // The retire-only open: a store every normal open refuses (shadow_reseed_required) is still held under its own lock.
+          handle = await holdToRetire(load.addon, join(brain.dir, 'store'));
         } catch (e) {
           // Only the open itself can say the store is held by another process.
           return { probe: { kind: (e as { code?: unknown } | null)?.code === 'rust_store_locked' ? 'held' : 'unreadable' }, release: async () => undefined };
         }
         // From here the handle is ours and writable: whatever the seed check does, it is closed unless it is handed back as the hold.
         try {
-          if (expectSeedId !== undefined && !(await storeHoldsSeed(handle, expectSeedId))) {
+          if (expectSeedId !== undefined && !(await holdHoldsSeed(handle, expectSeedId))) {
             await handle.close().catch(() => undefined);
             return { probe: { kind: 'seed_mismatch' }, release: async () => undefined };
           }
@@ -742,7 +742,7 @@ function reseedSteps(
       async clearPartialStore(io) {
         const load = await loadAddon();
         if (!load.ok) { io.err(`engine shadow: ${load.code} (${load.reason}): ${load.message}`); return false; }
-        const cleared = await (await import('./engine-shadow-seed.ts')).clearPartialStore(brain.dir, load.addon, openStore, io.err);
+        const cleared = await (await import('./engine-shadow-seed.ts')).clearPartialStore(brain.dir, load.addon, holdToRetire, io.err);
         // A progress file of the cleared store would be read as the new seed's, and the seed would resume a store that is gone.
         if (cleared) { removeSeedProgress(brain.dir); removeSeedIncomplete(brain.dir); }
         return cleared;
@@ -756,6 +756,20 @@ function reseedSteps(
         return start(brain, { ...o, expect: shadowPlan(brain.key, brain.engine, brain.dir, o).hash }, hookDeps, io.out, io.err, now);
       },
   };
+}
+
+/** The retire hold of `deps`: a test's `holdToRetire`, else its `openStore`, else the addon's retire-only open. */
+function retireHold(deps: EngineShadowDeps): NonNullable<EngineShadowDeps['holdToRetire']> {
+  if (deps.holdToRetire) return deps.holdToRetire;
+  if (deps.openStore) return deps.openStore;
+  return async (addon, path) => (await import('../core/rust-engine/store.ts')).holdStoreToRetire(addon, path);
+}
+
+/** Whether a held store holds the seed `seedId`: the retire hold says which seed it read; a test's open store is asked. */
+async function holdHoldsSeed(hold: object, seedId: string): Promise<boolean> {
+  const held = (hold as { seedId?: unknown }).seedId;
+  if (held === null || typeof held === 'string') return held === seedId;
+  return storeHoldsSeed(hold, seedId);
 }
 
 /**
