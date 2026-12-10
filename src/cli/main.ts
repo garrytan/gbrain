@@ -2742,9 +2742,8 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   if (isThinClient(config) && !config.database_url) {
     refuseThinClient(dispatchedCommand, config.remote_mcp!.mcp_url);
   }
-  if (!opts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache();
   // The throw-only connect (src/core/engine-connect.ts) behind the CLI's exits.
-  return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, opts));
+  if (!opts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, opts));
 }
 
 /** Startup after the probe-only connect: migrations, retired-marker cleanup, DB-plane config merge. Mounts: none. */
