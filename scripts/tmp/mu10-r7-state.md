@@ -87,3 +87,21 @@ EMBER-mu10-r6-slug-push (the slug due date, 2026-12-16).
 - Postgres 17 is `pg_ctlcluster 17 main start` on 127.0.0.1:5432; the parity harness creates en_US.utf8 isolated
   databases itself. Report only READY, BLOCKED, DECISION or DONE; push a handoff branch before your context
   gets high.
+
+## Round-7 addendum (in flight): EMBER-mu-unitA-r3-neon-fix
+
+The neon round-3 review of `12a67a1dff..15d3b42373` says FIX with 2 TEST-ONLY MUSTs (the production fix is
+CLOSED — 80/80 rebind/demotion cases refuse on all 5 arms, byte-identical output):
+1. M3-2A/M3-2D's `liveReads === 2` rebind-back hook is dead (storedRecord passes verifiedMember now, so
+   remoteCallerAccess reads `read*MemberGrant`, not readLiveMember, and guard (a) throws before guard (b) reads).
+   Fix: move the rebind-back onto read*MemberGrant (as M3-2G does), assert reboundBack and member_mismatch,
+   restore >= 2, restore M3-2D's `reason`, and add a claimed !== null double-rebind case that reds when
+   guard (a) goes back to `claimed === null`.
+2. No test for the allowed_operations fail-closed change: add one that patches readOAuthClientWriteGrant to
+   return a non-string-array allowed_operations and asserts operation_not_granted.
+NOTE: raise the addon-required lane proof from all:38 to the final test count.
+Test-only round; no production change unless a test proves one. HOLD the push until the carbon round-3 verdict
+arrives; batch its items; one plain ff of 15d3b42373; evidence on the evidence branch; gates re-run; report READY
+with 15d3b42373..<new head> and a revert table ((a)-delta alone, the allowed_operations revert, the double-rebind
+hooks). Context is at about 75-85%: keep loops lean, and if near the limit before READY, push the handoff and
+report DONE instead of half a batch.
