@@ -44,11 +44,11 @@ Relay v2 speaks both MCP Era 1 (`2025-11-25`, `2025-06-18`, `2025-03-26`) and MC
 
 ## Single-Port Coexistence (`--surface both`)
 
-To host Relay v1 (`POST /relay/mcp`) and Relay v2 (`POST /relay/v2/mcp`, `GET /relay/v2/sessions/:id/events`) on one port without leaking state, tokens, or body caps across surfaces, pass an explicit `--host <ip>`:
+To host Relay v1 (`POST /relay/mcp`) and Relay v2 (`POST /relay/v2/mcp`, `GET /relay/v2/sessions/:id/events`, `POST /relay/v2/worker/*`) on one port without leaking state, tokens, or body caps across surfaces, pass an explicit `--host <ip>` (use `--worker-uds`, `--worker-socket <path>`, and `--worker-secret-path <path>` for V2's local UDS listener so V1's `--socket`/`--secret-path` stay separate):
 
 ```bash
 gbrain relay canary --v2 --host 127.0.0.1 --port 8720 --json
-gbrain relay serve --surface both --host 127.0.0.1 --port 8720 --json
+gbrain relay serve --surface both --host 127.0.0.1 --port 8720 --with-local-worker --json
 ```
 
 `--surface both` refuses ambiguous implicit host defaults, rejects `--behind-serve` and `--funnel` (Relay v1 forbids proxied internet exposure; run `--surface v2` separately for proxied listeners), and enforces `/relay/mcp`'s strict 32,768-byte pre-auth body cap before reading `req.body`.
@@ -59,3 +59,34 @@ gbrain relay serve --surface both --host 127.0.0.1 --port 8720 --json
 - **Session-bound observer grants:** Grants with `bound_session_id` see only that session and receive `session_not_found` for any other `session_id`.
 - **Explicit approval scope:** `session_approve` requires explicit `session:approve` scope on an unbound non-agent grant and verifies RFC 8785 JCS `canonical_action_sha256` once-only; `pending_approvals` exposes the domain-separated `canonical_action` envelope alongside `canonical_action_sha256` for independent verification.
 - **Non-loopback canary gate:** Starting on any non-loopback listener or with `--require-canary` requires a fresh passing `gbrain relay canary --v2` receipt matching the active release digest and listener configuration.
+
+## Worker Wire RPC, Four Fences, Non-Persistent Quarantine & ACP Worker Daemon
+
+Agent Relay v2 executes real coding harnesses through an isolated worker daemon communicating with Core over either a local mode-0600 Unix-domain socket (default) or remote HTTPS/Tailnet via `POST /relay/v2/worker/*`:
+
+```bash
+# Allowlist a local workspace repository in mode-0600 worker-v2.config.json
+gbrain relay worker repo add my-app /path/to/my-app
+
+# Probe available ACP harnesses (claude-code, codex, gemini-cli, antigravity, opencode, hermes, openclaw)
+gbrain relay worker probe --json
+
+# Option A: run Core and the local UDS worker together (or enable UDS only with --worker-uds)
+gbrain relay serve --v2 --with-local-worker --json
+
+# Option B: run the worker daemon separately (local UDS or remote Core via Ed25519 or --token-file)
+gbrain relay worker start --json
+gbrain relay worker start --core-url https://core.ts.net:8720 --grant-id <id> --key-file ~/.gbrain/relay/worker.key --audience https://core.ts.net:8720
+gbrain relay worker start --core-url https://core.ts.net:8720 --token-file ~/.gbrain/relay/worker-v2.secret
+```
+
+- **Four route-specific transactional fences (A/B/C/D):**
+  - **Fence A** (`/register`, `/pull`) verifies active `role='worker'` grant, `bound_target_id`, `worker_trust_tier`, `allowed_harnesses`, and `worker_incarnation_id`. Incarnation replacement cancels pending prior-incarnation approvals while preserving already-resolved approvals' `status`/`resolved_at` (invalidating queued deliveries), marks leased `start|steer|resume` commands `outcome_unknown`, and moves interrupted active sessions into `reconciling`.
+  - **Fence B** (`/events`, `/approvals`, `/artifacts`, active `/heartbeat`, and `/ack` for `start|resume|steer|approve|handoff_export`) verifies `lease_owner_target_id`, `lease_epoch`, non-expired `lease_expires_at`, `stop_requested_at IS NULL`, and valid command attempt token.
+  - **Fence C** (`/artifacts/read`, destination `/heartbeat`, and `/ack` for `handoff_stage|handoff_activate|handoff_abort`) binds destination workers strictly to `(to_target_id, to_epoch)` and the handoff's referenced artifacts, atomically flips leases on `handoff_stage`, and allows late idempotent `handoff_activate` close on `failed_uncertain` only with the matching `expected_activation_receipt_id`.
+  - **Fence D** (`/ack` for `stop|reconcile`) permits `stopping -> cancelled` confirmation and expired-lease `reconcile` recovery with atomic `lease_expires_at` renewal.
+- **Non-persistent artifact quarantine:** Incoming `/worker/artifacts` parts stage only in bounded process memory (`<= 2 MiB`/object, `<= 8 MiB`/grant, `<= 32 MiB` global, 120s reaper). Rejected secret-bearing artifacts return `422 relay_secret_blocked` and write zero bytes to `relay-v2.sqlite` and zero bytes to its WAL.
+- **Universal ACP stdio driver (7 harnesses):** Supports `claude-code`, `codex`, `gemini-cli`, `antigravity`, `opencode`, `hermes`, and `openclaw` using stable ACP v1 by default (opt-in pinned ACP v2 via `--experimental-acp-v2`). Child processes receive a strict allowlist environment (`buildCleanHarnessEnv`), streaming 16 KiB hold-back redaction, and honest ACP v1 steer semantics (queued prompts wait in Core until `idle`; unrelated `session/update` traffic is never reported as `applied`).
+- **Wall-clock self-fence:** Workers heartbeat every 5s and self-fence synchronously at 20s wall-clock elapsed (strictly under Core's 30s lease TTL), killing the child process group before emitting another stdout byte upon `SIGCONT` or host wake while tolerating brief Wi-Fi jitter.
+- **Local UDS hardening:** Resolves `<= 96`-byte UTF-8 socket paths (falling back to `$TMPDIR/gbrain-<uid>/` or `$XDG_RUNTIME_DIR/gbrain-<uid>/`), verifies mode-0700 parent directories with `O_NOFOLLOW` + `fstatSync`, binds mode-0600 sockets, and keeps `worker-v2.secret` and `worker-v2.config.json` mode-0600.
+
