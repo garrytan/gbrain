@@ -259,7 +259,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part6a-link-queries.ts", "24da7fc6cb84ef7bdf0c2d783b8eec4b8495cd054ef364bb66fca8ace2eb2a78"],
 
-  ["store-members/part7-facts.ts", "9f26828dbf1bef0e22e156d519cd88424dd578d6aac642504d152f6ee98ff52d"],
+  ["store-members/part7-facts.ts", "61d6bb8335bf4f8c7f3a2f1ad2ce7a19df91e9e917ab31ba85fa68bd9c050c2e"],
 
   ["store-members/people-promotions.ts", "0c4af8e2ae1778678426448068377b259edb929d28fc9411239226fd1d2ffff9"],
 
@@ -287,7 +287,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/relations.ts", "995bf1262d7d1a0bf7186477a01f6b6f491ba1b1e91cab8eea1bd3cee9bbafa6"],
 
-  ["store-members/repair-applies.ts", "b13b0ebb832cd0866f67c611c87f5d12d0182d70fdd5c2ae2dd132dfa2e8d23c"],
+  ["store-members/repair-applies.ts", "e7ededf82fe272ab9500b87d07d51c707444540fb26bdae2695d9d00683c9939"],
 
   ["store-members/repair-plan-scans.ts", "eaa14c43ea1fd3523e9e4ad464ed5e41cd1de2390df54513ea3cdf8c3378480b"],
 
