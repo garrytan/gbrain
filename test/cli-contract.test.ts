@@ -142,6 +142,7 @@ const JSON_ROWS: Record<string, JsonRow> = {
   'relay status': { ok: ['relay', 'status', '--json'], fail: ['relay', 'status', '--port', 'bogus', '--json'], okOnEmpty: true },
   'relay canary': { ok: ['relay', 'canary', '--no-record', '--json'], fail: ['relay', 'canary', '--port', 'bogus', '--json'], okOnEmpty: true },
   'relay token': { ok: ['relay', 'token', 'list', '--json'], fail: ['relay', 'token', 'mint', '--json'], okOnEmpty: true },
+  'relay grant': { ok: ['relay', 'grant', 'list', '--json'], fail: ['relay', 'grant', 'create', '--json'], okOnEmpty: true },
   'relay sync-decision': {
     ok: ['relay', 'sync-decision', '--queue-id', 'bobochang:00000000000000000000000000000000', '--decision', 'yes', '--direct', '--json'],
     fail: ['relay', 'sync-decision', '--json'],
