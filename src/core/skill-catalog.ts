@@ -588,6 +588,7 @@ export function loadConfinedHardeningDocs(
         'Fix the skill frontmatter so hardening_docs lists relative .md filenames inside the skill folder.',
       );
     }
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- doc passed isSafeHardeningDocRelPath and candidate is confined via realpathSync + relativeEscapesRoot below before any openSync
     const candidate = join(realSkillDir, doc);
     let realDoc: string;
     try {
