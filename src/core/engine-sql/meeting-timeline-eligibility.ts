@@ -6,10 +6,12 @@
 import type { BrainEngine } from '../engine.ts';
 import { parseFrontmatter } from '../backfill-effective-date.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
 import { isDerivationPrivate } from '../search/private-visibility.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 export interface LiveMeetingSnapshot {
+  slug: string;
   title: string;
   trustTier: string | null;
   contentHash: string | null;
@@ -47,6 +49,7 @@ export async function loadLiveMeetingTimelineEligibility(
     )
       AND p.deleted_at IS NULL
       AND NOT ${trustedSql(retiredPageSql('p'))}
+      AND ${trustedSql(quarantineFilterFragment('p'))}
     ORDER BY p.id ASC
     FOR SHARE
   `);
@@ -55,7 +58,7 @@ export async function loadLiveMeetingTimelineEligibility(
   const liveTargetKeys = new Set<string>();
   for (const r of rows) {
     if (r.is_meeting && !isDerivationPrivate({ frontmatter: parseFrontmatter(r.frontmatter), folder_restricted: Boolean(r.folder_restricted) })) {
-      liveMeetings.set(Number(r.id), { title: r.title, trustTier: r.trust_tier ?? null, contentHash: r.content_hash ?? null });
+      liveMeetings.set(Number(r.id), { slug: r.slug, title: r.title, trustTier: r.trust_tier ?? null, contentHash: r.content_hash ?? null });
     }
     liveTargetKeys.add(`${r.source_id}::${r.slug}`);
   }
@@ -77,4 +80,25 @@ export async function isPageRetiredByIdSql(
   `);
   const [row] = await engine.executeRaw<{ retired: boolean }>(q.text, q.params);
   return row?.retired === true;
+}
+
+/** Identify live type='note' pages carrying frontmatter.legacy_type='meeting' without materializing frontmatter JSONB. */
+export async function findLegacyMeetingPageIdsSql(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  pageIds: readonly string[],
+): Promise<Set<string>> {
+  const uniqueIds = [...new Set(pageIds.filter(id => /^\d+$/.test(id)))];
+  if (uniqueIds.length === 0) return new Set();
+  const q = renderFragment(sqlFragment`
+    SELECT p.id::text AS id
+    FROM pages p
+    WHERE p.source_id = ${sourceId}
+      AND p.id = ANY(${uniqueIds}::text[]::bigint[])
+      AND p.deleted_at IS NULL
+      AND p.type = 'note'
+      AND p.frontmatter ->> 'legacy_type' = 'meeting'
+  `);
+  const rows = await engine.executeRaw<{ id: string }>(q.text, q.params);
+  return new Set(rows.map(r => r.id));
 }

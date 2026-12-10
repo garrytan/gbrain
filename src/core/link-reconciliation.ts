@@ -1,5 +1,5 @@
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
-import { extractPageLinks, unwrapWikilink, resolvedLinkCandidate,
+import { extractPageLinks, unwrapWikilink, resolvedLinkCandidate, WIKILINK_BASENAME_LINK_TYPE,
   isCrossSourceLinksEnabled, type LinkCandidate, type LinkExtractionPack, type PageLinksResult, type SlugResolver } from './link-extraction.ts';
 import { fetchSource, isSourceFederated, parseSourceConfig } from './sources-load.ts';
 import { parseMarkdown } from './markdown.ts';
@@ -237,7 +237,20 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
   if (!extracted.attendanceComplete) return null;
   const attendance = extracted.candidates.filter(candidate => candidate.canonicalAttendance
     || (candidate.linkType === 'attended' && candidate.fromSlug && candidate.targetSlug === slug));
-  if (!ownership.origins.has(slug) && !attendance.length
+  const retiredMentionRows: LinkBatchInput[] = [];
+  if (dbRetired) {
+    for (const candidate of extracted.candidates) {
+      if ((candidate.linkType !== 'mentions' && candidate.linkType !== WIKILINK_BASENAME_LINK_TYPE)
+        || (candidate.fromSlug && candidate.fromSlug !== slug)) continue;
+      if (candidate.linkSource !== 'markdown' && candidate.linkSource !== 'wikilink-resolved') continue;
+      if (!candidate.authoredRef || candidate.targetSlug === slug) continue;
+      const resolved = resolve(slug, candidate);
+      if (!resolved.ok || resolved.fromSourceId !== sourceId || resolved.fromSlug !== slug) continue;
+      if (!metadata.has(`${resolved.toSourceId}\0${candidate.targetSlug}`)) continue;
+      retiredMentionRows.push(resolvedLinkCandidate(candidate, slug, sourceId, resolved));
+    }
+  }
+  if (!ownership.origins.has(slug) && !attendance.length && !retiredMentionRows.length
     && !links.some(link => link.link_type === 'attended' && ((link.to_slug === slug && link.origin_slug === slug) || dbRetired))) return undefined;
   const rows: LinkBatchInput[] = links.filter(link => !(link.link_type === 'attended' && link.to_slug === slug && link.origin_slug === slug)
     && metadata.has(`${sourceId}\0${link.from_slug}`)
@@ -248,6 +261,17 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
     const resolved = resolve(slug, candidate);
     if (!resolved.ok) return null;
     rows.push(resolvedLinkCandidate(candidate, slug, sourceId, resolved));
+  }
+  if (retiredMentionRows.length) {
+    const rowKey = (row: LinkBatchInput) =>
+      `${row.from_source_id ?? sourceId}\0${row.from_slug}\0${row.to_source_id ?? sourceId}\0${row.to_slug}\0${row.link_type}\0${row.link_source ?? 'markdown'}`;
+    const seen = new Set(rows.map(rowKey));
+    for (const row of retiredMentionRows) {
+      const key = rowKey(row);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push(row);
+    }
   }
   const result = await engine.replaceDerivedLinks({ slug, sourceId, expectedRevision: snapshot.revision,
     sourceIncarnation: snapshot.sourceIncarnation }, rows, { includeFrontmatter, preserveExisting: true,
