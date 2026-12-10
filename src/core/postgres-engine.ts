@@ -409,6 +409,10 @@ export function getPostgresSchema(
 // follow-up that will reintroduce a typed retry mechanism.
 /** Runs `fn` unless the request's signal already fired, as `executeRaw` and `decideRead` do (GBRA-156): an aborted request sends no statement. */
 async function whenNotAborted<T>(fn: () => Promise<T>): Promise<T> { throwIfRequestAborted(); return fn(); }
+function markCallerCancelled(err: unknown): void {
+  if (!err || typeof err !== 'object') return;
+  try { Object.defineProperty(err, Symbol.for('gbrain.callerCancelled'), { value: true, configurable: true }); } catch { /* frozen error */ }
+}
 const DISCONNECT_EPOCH = Symbol('disconnectEpoch'); const disconnectEpochOf = (e: PostgresEngine) => (e as unknown as Record<symbol, number | undefined>)[DISCONNECT_EPOCH] ?? 0; const bumpDisconnectEpoch = (e: PostgresEngine) => { (e as unknown as Record<symbol, number>)[DISCONNECT_EPOCH] = disconnectEpochOf(e) + 1; };
 export class PostgresEngine implements BrainEngine {
   readonly [ENGINE_ROOT]: object = this;
@@ -3567,14 +3571,12 @@ export class PostgresEngine implements BrainEngine {
         // describe round trip plus an execute round trip.
         const driverOpts = { cancelFence: !!signal, prepare: opts?.prepare ?? true, ...(opts?.simple === undefined ? {} : { simple: opts.simple }) };
         pending = conn.unsafe(sql, params as Parameters<typeof conn.unsafe>[1], driverOpts);
-        try { return await pending as unknown as T[]; }
-        catch (err) {
-          if (cancellation && err && typeof err === 'object') {
-            try { Object.defineProperty(err, Symbol.for('gbrain.callerCancelled'), { value: true, configurable: true }); } catch { /* frozen error */ }
-          }
-          throw err;
-        }
-        finally { settled = true; }
+        try {
+          return await pending.then(undefined, (err: unknown) => {
+            if (cancellation) markCallerCancelled(err);
+            throw err;
+          }) as unknown as T[];
+        } finally { settled = true; }
       } finally {
         signal?.removeEventListener('abort', onAbort);
         clearTimeout(settleTimer);
