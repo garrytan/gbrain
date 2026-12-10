@@ -1023,7 +1023,6 @@ src/core/repair/aliases.ts	execute_raw	3
 src/core/repair/atom-fence-rows.ts	execute_raw	3
 src/core/repair/atoms-restore.ts	execute_raw	5
 src/core/repair/attribution-backfill.ts	execute_raw	7
-src/core/repair/captured-facts.ts	execute_raw	7
 src/core/repair/connector-fences.ts	execute_raw	2
 src/core/repair/consolidate-ties.ts	execute_raw	3
 src/core/repair/contact-rows.ts	execute_raw	4

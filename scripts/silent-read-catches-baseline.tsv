@@ -1078,7 +1078,7 @@ src/core/facts/fence-write.ts#writeFactsToFence<anon@2>	capability_refusal_swall
 src/core/facts/forget.ts#forgetFactInFence>mirrorWithdrawal<anon@1>	catch_empty	1
 src/core/facts/held-fact-move.ts#holdingPageFor	capability_refusal_swallowed	1
 src/core/facts/held-fact-move.ts#moveHeldFacts	capability_refusal_swallowed	1
-src/core/facts/held-fact-move.ts#planningView>get<anon@1>	capability_refusal_swallowed	1
+src/core/facts/held-fact-move.ts#planningView>boundedRaw	capability_refusal_swallowed	1	kept: the bounded executor only reaches the store's own member, and #6318 caps its runtime; the catch there rethrows typed refusals
 src/core/facts/meta-hook.ts#getBrainHotMemoryMeta	promise_catch_empty	1
 src/core/facts/meta-hook.ts#readHotMemorySessionOnly	promise_catch_empty	1
 src/core/facts/notability-filter.ts#resolvePageWriteNotabilityFilter	promise_catch_empty	1

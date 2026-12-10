@@ -965,4 +965,13 @@ Object.assign(PgliteFacadeMembers.prototype, {
   patchPeoplePromotionReceipt(this: BrainEngine, id: string, patch: peoplePromotions.PeoplePromotionPatch) { return peoplePromotions.patchPeoplePromotionReceipt(this.executeRaw.bind(this), id, patch); },
   acquirePeoplePromotionLease(this: BrainEngine, id: string, holder: string) { return peoplePromotions.acquirePeoplePromotionLease(this.executeRaw.bind(this), id, holder); },
   releasePeoplePromotionLease(this: BrainEngine, id: string, holder: string) { return peoplePromotions.releasePeoplePromotionLease(this.executeRaw.bind(this), id, holder); },
+
+  readChronicleBackfillBatch(this: BrainEngine, q: import('../engine-sql/chronicle-reads.ts').ChronicleBackfillBatchQuery) { return import('../engine-sql/chronicle-reads.ts').readChronicleBackfillBatch(this, q); },
+  async setTakeSupersededBy(this: BrainEngine, pageId: number, rowNum: number, supersededBy: number | null) { return import('../engine-sql/takes-reads.ts').setTakeSupersededBy(this, pageId, rowNum, supersededBy); },
+
+async countOffGridTakeWeights() { return takesReads.countOffGridTakeWeights(this); }
+async listTakeRowsForPage(pageId: number) { return takesReads.listTakeRowsForPage(this, pageId); }
+async listHeldFenceTakeRows(spec: takesReads.HeldFenceTakeSpec) { return takesReads.listHeldFenceTakeRows(this, spec); }
+async readTakeRowTrust(pageId: number, rowNum: number) { return takesReads.readTakeRowTrust(this, pageId, rowNum); }
+async countZeroWeightWithTakes() { return takesReads.countZeroWeightWithTakes(this); }
 });
