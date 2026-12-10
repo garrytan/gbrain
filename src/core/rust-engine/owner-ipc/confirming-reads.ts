@@ -666,14 +666,18 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   upsertOpenLoop: 'listOpenLoops for that loop\'s source', closeOpenLoop: 'listOpenLoops for that loop\'s source',
   deleteTimelineRows: 'storedTimelineRowsByPageIds for the pages the call named', attachSourcePath: 'readSourceState for that source',
   upsertChronicleRow: 'readChronicleRow for that page, content hash and extractor version',
-  reserveChronicleJudgeSlot: 'countRecentChronicleReservations',
+  // The 24-hour reservation count moves while the caller waits (others reserve, old rows age out), so no count
+  // confirms one lost reservation, and a rerun can take a second slot for the page.
+  reserveChronicleJudgeSlot: 'operator inspection required',
   chronicleStore: 'nothing: creating the store repeats no write',
   expireMemoryProposals: 'listMemoryProposalRows for that source', purgeMemoryProposals: 'listMemoryProposalRows for that source',
   // The applied-capture purge (engine-sql/op-checkpoint.ts).
   purgeStaleAppliedCaptures: 'nothing: a purge removes only records past the retention, so running it again removes nothing more',
   // Own-33 typed caller conversions. The owner socket can lose an answer after the store call began, so every
   // mutation/lock has either a stable confirming read or a documented idempotent/ephemeral retry rule.
-  replayPagePurges: 'nothing: the source/content-hash upsert converges to the requested slug and request',
+  // A newer purge of the same source and content hash can land before a rerun, which would overwrite its slug and
+  // request id; no public read confirms this request's tombstone.
+  replayPagePurges: 'operator inspection required',
   restoreArchivedSource: 'getSource for that source id',
   writeReasonPurgeTombstones: 'nothing: duplicate source, commit and path rows conflict-do-nothing',
   expireCapturedFacts: 'operator inspection required',
@@ -769,6 +773,7 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'expireApprovedFacts', 'replaceVersionChangeReasons',
 
 
+  'replayPagePurges', 'reserveChronicleJudgeSlot',
   'detachFenceRowFacts',
   'linkStruckDuplicateFacts',
   'moveFactClaimDates',

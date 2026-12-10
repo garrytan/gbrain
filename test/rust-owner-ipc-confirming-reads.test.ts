@@ -84,7 +84,7 @@ describe('the confirming read for each forwarded write', () => {
   });
 
   test('Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry', () => {
-    expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size).toBe(46);
+    expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size).toBe(48);
     for (const member of OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED) {
       expect(writes).toContain(member);
       expect(OWNER_IPC_CONFIRMING_READS[member]).toBe('operator inspection required');
@@ -95,6 +95,17 @@ describe('the confirming read for each forwarded write', () => {
       expect(advice).not.toContain('The owner answers that read');
       expect(advice).not.toContain('rerun it only if it did not');
       expect([...membersWaitingFor(member)]).toEqual([]);
+    }
+  });
+
+  // A lost purge replay or Chronicle judge reservation has no request-specific read: a newer purge of the same source
+  // and content hash makes a rerun overwrite its tombstone, and the sliding 24-hour reservation count moves while the
+  // caller waits, so neither may promise a safe rerun or a confirming count.
+  test('a purge replay and a Chronicle judge reservation require operator inspection', () => {
+    for (const member of ['replayPagePurges', 'reserveChronicleJudgeSlot']) {
+      expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.has(member), member).toBe(true);
+      expect(OWNER_IPC_CONFIRMING_READS[member]).toBe('operator inspection required');
+      expect(confirmingReadAdvice(member)).toContain(`Do not retry ${member}`);
     }
   });
 
@@ -133,8 +144,11 @@ describe('the confirming read for each forwarded write', () => {
   });
 
   test('Own-33 idempotent and served-read advice names only recoverable output limits', () => {
+    // A purge replay does not converge when a newer purge of the same source and content hash lands first, so its
+    // advice never promises a safe rerun.
     const replay = confirmingReadAdvice('replayPagePurges');
-    expect(replay).toContain('nothing: the source/content-hash upsert converges');
+    expect(replay).toContain('Do not retry replayPagePurges');
+    expect(replay).not.toContain('there is nothing');
     expect(replay).not.toContain('affected-row count');
     const restore = confirmingReadAdvice('restoreArchivedSource');
     expect(restore).toContain('run getSource for that source id');
