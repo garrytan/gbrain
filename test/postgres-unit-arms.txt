@@ -521,6 +521,7 @@ test/hermes-clarify-transcripts-7396.test.ts
 test/hidden-citation-delivery-decorations.test.ts
 test/hidden-citation-evidence-wrapper.serial.test.ts
 test/hidden-citation-exact-and-counts.serial.test.ts
+test/hidden-citation-exact-null-snapshot.test.ts
 test/hidden-citation-image-op.serial.test.ts
 test/hidden-citation-inline-and-markers.test.ts
 test/hidden-citation-keyword-recall.test.ts
