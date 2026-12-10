@@ -611,7 +611,7 @@ export function loadConfinedHardeningDocs(
     if (isRemote && verifiedBundled === undefined) {
       // Reject unapproved remote asset names before any file I/O.
       throw new OperationError(
-        'forbidden',
+        'permission_denied',
         `Skill ${name} requires hardening_doc ${doc}, which is not an approved public bundled asset under the legacy SKILL.md-only publication grant.`,
         'Publish the skill and its hardening_docs explicitly through shared-skills (schema_version 2) or read the skill locally.',
       );
@@ -661,7 +661,7 @@ export function loadConfinedHardeningDocs(
     }
     if (isRemote && verifiedBundled !== docContent) {
       throw new OperationError(
-        'forbidden',
+        'permission_denied',
         `Skill ${name} hardening_doc ${doc} on disk differs from the verified public bundled copy under the legacy SKILL.md-only publication grant.`,
         'Sync installed skills with the running binary (e.g. gbrain setup) or publish explicitly through shared-skills (schema_version 2).',
       );
