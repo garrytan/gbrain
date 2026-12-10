@@ -756,11 +756,15 @@ export async function prepareRelayV2ForCombinedServe(opts: {
         },
       });
       if (withLocalWorker) {
+        const codexSchemaHash = readFlagValue(opts.args, '--codex-schema-hash');
         localWorker = createLocalUdsWorkerDaemon({
           socketPath: workerUds.socketPath,
           secretPath: udsGrant.secretPath,
           targetId: udsGrant.targetId,
-          experimentalAcpV2: hasFlag(opts.args, '--experimental-acp-v2'),
+          experimentalAcpV2: hasFlag(opts.args, '--experimental-acp-v2') ? true : undefined,
+          claudeBare: hasFlag(opts.args, '--claude-bare') ? true : undefined,
+          enableCodexAppServer: hasFlag(opts.args, '--enable-codex-app-server') ? true : undefined,
+          codexPinnedSchemaHashes: codexSchemaHash ? [codexSchemaHash] : undefined,
         });
         await localWorker.start();
         advisoryNotice = advisoryNotice ?? 'same_uid_advisory: local UDS worker attached';
@@ -867,11 +871,15 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
       workerUdsSecretPath: readFlagValue(args, '--worker-secret-path') ?? readFlagValue(args, '--secret-path'),
     });
     if (withLocalWorker && server.workerUds && server.workerUdsGrant) {
+      const codexSchemaHash = readFlagValue(args, '--codex-schema-hash');
       localWorker = createLocalUdsWorkerDaemon({
         socketPath: server.workerUds.socketPath,
         secretPath: server.workerUdsGrant.secretPath,
         targetId: server.workerUdsGrant.targetId,
-        experimentalAcpV2: hasFlag(args, '--experimental-acp-v2'),
+        experimentalAcpV2: hasFlag(args, '--experimental-acp-v2') ? true : undefined,
+        claudeBare: hasFlag(args, '--claude-bare') ? true : undefined,
+        enableCodexAppServer: hasFlag(args, '--enable-codex-app-server') ? true : undefined,
+        codexPinnedSchemaHashes: codexSchemaHash ? [codexSchemaHash] : undefined,
       });
       await localWorker.start();
       advisoryNotice = advisoryNotice ?? 'same_uid_advisory: local UDS worker attached';
