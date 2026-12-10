@@ -214,3 +214,31 @@ fn a_derived_link_origin_is_read_by_its_slug_as_sent() {
         .replace_derived_links(&[origin(&store, "Notes/Cap", &revision(&held))])
         .unwrap();
 }
+
+#[test]
+fn a_held_capital_page_key_is_not_a_stored_slug_scope_for_a_put() {
+    use gbrain_store::transactions::PageKeyHint;
+    let dir = TempDir::new("stored-slug-held-key");
+    let store = open(&dir);
+    put(&store, "Notes/Cap", true);
+    let tx = store.begin_transaction(false).unwrap();
+    let key = |slug: &str| PageKeyHint {
+        source_id: "default".into(),
+        slug: slug.into(),
+        incarnation: None,
+    };
+    tx.hold_page_keys(&[key("Notes/Cap"), key("Notes/None")], false)
+        .unwrap();
+    // A put with no `exactSlug` stores the normal form, as validateSlug does with no scope set, whatever page keys
+    // the transaction holds: a lock is not a claim, so locking a capital key first never creates or moves a capital row.
+    let unscoped = |slug: &str| {
+        let options: PutPageOptions = serde_json::from_value(json!({"index": false})).unwrap();
+        tx.put_page(slug, &input(slug), &options).unwrap()["slug"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(unscoped("Notes/Cap"), "notes/cap", "locked existing key");
+    assert_eq!(unscoped("Notes/None"), "notes/none", "locked new key");
+    tx.rollback_transaction().unwrap();
+}

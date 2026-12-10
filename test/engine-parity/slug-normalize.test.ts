@@ -615,6 +615,28 @@ describe('engine parity: slug normal form', () => {
     return result;
   });
 
+  parityTest('a page key locked under the stored-slug scope is not a scope for a later put: an unscoped put in that transaction writes the normal form', { methods: ['lockPageKeys', 'putPage', 'listPages'] }, async (engine, backend) => {
+    const stored = 'Notes/Cap-Locked';
+    const lower = 'notes/cap-locked';
+    await storeCapitalRow(engine, backend, stored, 'seed-cap-locked', '90091');
+    // validateSlug keeps the scope's spelling, so the lock holds the exact capital key; the put after it runs with no
+    // scope, so the SQL engines store the normal form beside the capital row. A held key never stands in for the scope.
+    const written = await engine.transaction(async tx => {
+      await withStoredSlug(stored, () => tx.lockPageKeys([{ sourceId: 'default', slug: stored }]));
+      return tx.putPage(stored, { type: 'note', title: 'Cap', compiled_truth: 'New.', timeline: '' });
+    });
+    const rows = (await engine.listPages({ includeDeleted: true }))
+      .filter(p => p.slug.toLowerCase() === lower)
+      .sort((a, b) => a.slug.localeCompare(b.slug))
+      .map(p => ({ slug: p.slug, body: p.compiled_truth }));
+    const result = { written: written.slug, rows };
+    expect(result).toEqual({
+      written: lower,
+      rows: [{ slug: lower, body: 'New.' }, { slug: stored, body: 'Stored.' }],
+    });
+    return result;
+  });
+
   parityTest('a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters', { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
     const stored = 'Unicode/CAF\u00c9-\u0130';
     try {

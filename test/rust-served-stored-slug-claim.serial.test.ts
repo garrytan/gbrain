@@ -55,14 +55,16 @@ const row = (id: string, slug: string, extra: Record<string, unknown> = {}) => {
 
 /**
  * One put inside a transaction the client holds, rolled back after, so every case starts from the seeded rows. `claim`
- * is the stored-slug scope the client's request path sends on the frame; `lock` takes that exact key first.
+ * is the stored-slug scope the client's request path sends on the put's frame; `lock` takes that exact key first, its
+ * frame sent under the stored-slug scope of the same slug (so the owner's lockPageKeys keeps the capital key), and the
+ * put after it runs with no scope unless `claim` names one.
  */
 async function putInTxn(slug: string, opts: { claim?: string; sourceId?: string; access?: unknown; lock?: boolean } = {}): Promise<string> {
   const conn = servedConnectionOf(client) as unknown as Conn;
   const ref = await conn.txn('begin', {}) as string;
   try {
     const sourceId = opts.sourceId ?? 'default';
-    if (opts.lock) await conn.request('call', 'lockPageKeys', [[{ sourceId, slug }]], { txn: ref });
+    if (opts.lock) await withStoredSlug(slug, () => conn.request('call', 'lockPageKeys', [[{ sourceId, slug }]], { txn: ref }));
     const send = () => conn.request('call', 'putPage', [slug, { type: 'note', title: 'New', compiled_truth: 'New.', timeline: '' }, { sourceId }], { txn: ref });
     const scoped = opts.claim === undefined ? send : () => withStoredSlug(opts.claim!, send);
     const page = await (opts.access ? withCallerAccess(opts.access as never, scoped) : scoped()) as { slug: string };
