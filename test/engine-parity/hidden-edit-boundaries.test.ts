@@ -145,6 +145,33 @@ parityTest('an edit whose old_text runs across a hidden citation bullet applies 
   return { storedTimeline: (stored.timeline ?? '').includes(SECRET), viewInserted: after.content.includes('inserted between') };
 });
 
+parityTest('an edit across a hidden citation bullet that ends mid-line keeps the rest of that line and one copy of the block', {
+  methods: ['putPage', 'getPage'],
+}, async engine => {
+  await seed(engine);
+  const auth = await memberAuth(engine);
+  const read = await call(engine, 'get_page', { slug: SLUG, include_content: true }, auth);
+  expect(read.isError).toBe(false);
+  const body = JSON.parse(read.json) as { revision: string; content: string };
+  // old_text starts inside the bullet before the hidden one and ends inside the bullet after it.
+  const out = await call(engine, 'edit_page', { slug: SLUG, source_id: SOURCE, expected_revision: body.revision,
+    edits: [{ old_text: 'public control\n- **2025-06-20** | notes/open', new_text: 'public edited\n- **2025-06-21** | notes/open' }] }, auth);
+  expect({ isError: out.isError, text: out.text.slice(0, 400) }).toEqual({ isError: false, text: expect.any(String) });
+  const stored = (await engine.getPage(SLUG, {})) as Page;
+  const timeline = stored.timeline ?? '';
+  const edited = ['- **2025-06-18** | notes/open — public edited', '- **2025-06-21** | notes/open — after control'];
+  // The rest of the edited line stays whole, and the hidden block's text is stored once, unchanged, on its own lines.
+  expect({ lines: timeline.split('\n').filter(Boolean), hiddenCopies: timeline.split(HIDDEN_BULLET).length - 1 })
+    .toEqual({ lines: [...edited, HIDDEN_BULLET, HIDDEN_DETAIL], hiddenCopies: 1 });
+  // The member's view after the edit is the text the member asked for.
+  const reread = await call(engine, 'get_page', { slug: SLUG, include_content: true }, auth);
+  expect(reread.isError).toBe(false);
+  const after = JSON.parse(reread.json) as { content: string };
+  expect(after.content).toContain(`${edited[0]}\n${edited[1]}`);
+  expect(after.content).not.toContain(SECRET);
+  return { lines: timeline.split('\n').filter(Boolean).length, hiddenCopies: timeline.split(HIDDEN_BULLET).length - 1 };
+});
+
 parityTest('old_text inside a hidden citation block refuses like an unknown old_text', {
   methods: ['putPage'],
 }, async engine => {

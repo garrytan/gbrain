@@ -546,10 +546,20 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
       const firstSeg = nextSegments[cross.first.index]!, lastSeg = nextSegments[cross.last.index]!;
       const localA = at - cross.first.start;
       const localB = at + edit.old_text.length - cross.last.start;
-      applied.push({ start: cross.last.canonical, oldLen: localB, newLen: 0 });
-      nextSegments[cross.last.index] = text(lastSeg.canonical.slice(localB));
-      applied.push({ start: cross.first.canonical + localA, oldLen: firstSeg.canonical.length - localA, newLen: edit.new_text.length });
-      nextSegments[cross.first.index] = text(firstSeg.canonical.slice(0, localA) + edit.new_text);
+      // A match that ends mid-line leaves the rest of that line as the right piece's head. Kept there, it would follow
+      // the hidden block's last line with no line break and change that block's text (restoreSourceBlocks would then
+      // store the block twice). The head joins the replacement instead, as the member's view shows it, and the hidden
+      // blocks follow on their own lines.
+      const middle = join(nextSegments.slice(cross.first.index + 1, cross.last.index), 'canonical');
+      const rest = lastSeg.canonical.slice(localB);
+      const lineEnd = rest.indexOf('\n');
+      const head = middle.endsWith('\n') ? '' : rest.slice(0, lineEnd < 0 ? rest.length : lineEnd);
+      const moved = head && !middle.startsWith('\n') ? `${head}\n` : head;
+      const right = head && moved !== head && lineEnd >= 0 ? rest.slice(lineEnd + 1) : rest.slice(head.length);
+      applied.push({ start: cross.last.canonical, oldLen: lastSeg.canonical.length - right.length, newLen: 0 });
+      nextSegments[cross.last.index] = text(right);
+      applied.push({ start: cross.first.canonical + localA, oldLen: firstSeg.canonical.length - localA, newLen: edit.new_text.length + moved.length });
+      nextSegments[cross.first.index] = text(firstSeg.canonical.slice(0, localA) + edit.new_text + moved);
     }
     segments = nextSegments;
   });
