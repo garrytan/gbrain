@@ -15,7 +15,7 @@ use crate::kv::scan_prefix;
 use crate::links::no_nul;
 use crate::telemetry::parse_timestamp;
 use crate::timeline::{TimelineRecord, put_entry, read_entry};
-use crate::{Store, get_json, keys, put_json};
+use crate::{Store, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -92,25 +92,46 @@ fn job_key(id: i64) -> Vec<u8> {
 }
 
 /// The native equivalent of `migration_impact_log.job_id REFERENCES minion_jobs ON DELETE SET NULL`.
-/// Called by `jobs::delete_row` while it still holds that delete's write transaction. As master
-/// does through `migration_impact_log_attribution_idx`, it reads only the job's own rows.
+/// Called by `jobs::delete_row` while it still holds that delete's write transaction.
+///
+/// A store written before the `0x14` index has impact rows with no index entry, so this reads every
+/// `0x12` row once, as the code before the index did; the index walk only removes the job's index
+/// keys. A `0x14` backfill joins the next format-changing bundle, and the scan can then go.
 pub(crate) fn clear_impact_job_id_in(tx: &mut dyn crate::kv::KvWrite, job_id: i64) -> Result<()> {
     let prefix = impact_by_job_prefix(job_id);
-    let mut ids = Vec::new();
+    let mut index_keys = Vec::new();
     scan_prefix(tx, &prefix, false, &mut |key, _| {
-        ids.extend(key.get(prefix.len()..).and_then(keys::be8));
+        index_keys.push(key.to_vec());
         true
     })?;
-    for id in ids {
-        tx.delete(&impact_by_job_key(job_id, id))?;
-        let key = impact_key(id);
-        let Some(mut record) = get_json::<ImpactLogRecord>(tx, &key)? else {
-            continue;
-        };
-        if record.job_id == Some(job_id) {
-            record.job_id = None;
-            put_json(tx, &key, &record)?;
-        }
+    for key in index_keys {
+        tx.delete(&key)?;
+    }
+    let mut rows = Vec::new();
+    let mut failure = None;
+    scan_prefix(
+        tx,
+        &[keys::TELEMETRY, keys::TELEMETRY_MIGRATION_IMPACT],
+        false,
+        &mut |key, value| match serde_json::from_slice::<ImpactLogRecord>(value) {
+            Ok(record) => {
+                if record.job_id == Some(job_id) {
+                    rows.push((key.to_vec(), record));
+                }
+                true
+            }
+            Err(error) => {
+                failure = Some(StoreError::from(error));
+                false
+            }
+        },
+    )?;
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    for (key, mut record) in rows {
+        record.job_id = None;
+        put_json(tx, &key, &record)?;
     }
     Ok(())
 }
@@ -338,11 +359,11 @@ mod tests {
         );
     }
 
-    /// Master clears a deleted job's impact rows through `migration_impact_log_attribution_idx`,
-    /// so a job deletion reads only that job's rows, never every other job's (review finding
-    /// outside-voice#14).
+    /// A job deletion reads each stored impact row exactly once: one `0x12` scan, the cost before
+    /// the `0x14` index, kept so rows written before the index still clear (review findings
+    /// outside-voice#14 and 01M9GKF71QCCZZH3E622TQCPXF). It never reads a row a second time.
     #[test]
-    fn deleting_a_job_reads_only_its_own_impact_rows() {
+    fn deleting_a_job_reads_each_impact_row_once() {
         let (store, kv) = crate::test_support::counting_store(&[
             keys::TELEMETRY,
             keys::TELEMETRY_MIGRATION_IMPACT,
@@ -360,7 +381,7 @@ mod tests {
 
         kv.take();
         assert!(store.delete_terminal_job(job).unwrap());
-        assert_eq!(kv.take(), 1);
+        assert_eq!(kv.take(), 61);
 
         let rows = impacts(&store);
         assert_eq!(rows.len(), 61);
@@ -371,14 +392,94 @@ mod tests {
                 .count(),
             30
         );
-        // The control job's rows still clear through the index when it goes.
+        // The control job's rows clear when it goes, and its index keys go with them.
         store
             .cancel_jobs(&[control_job], &CancelOpts::default())
             .unwrap();
         kv.take();
         assert!(store.delete_terminal_job(control_job).unwrap());
-        assert_eq!(kv.take(), 30);
+        assert_eq!(kv.take(), 61);
         assert!(impacts(&store).iter().all(|row| row.job_id.is_none()));
+        let read = store.read().unwrap();
+        let mut index_keys = 0;
+        scan_prefix(
+            &*read,
+            &[keys::TELEMETRY, keys::TELEMETRY_MIGRATION_IMPACT_BY_JOB],
+            false,
+            &mut |_, _| {
+                index_keys += 1;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(index_keys, 0);
+    }
+
+    /// A store written before the `0x14` job index holds impact rows with no index entry. Deleting
+    /// their job must still set `job_id` to null on every such row, as master's
+    /// `ON DELETE SET NULL` does (review finding 01M9GKF71QCCZZH3E622TQCPXF).
+    #[test]
+    fn deleting_a_job_clears_impact_rows_that_have_no_job_index_entry() {
+        let store = crate::test_support::store();
+        let job = admit_terminal_job(&store);
+        let control_job = admit_terminal_job(&store);
+        // The prior-build shape: `0x12` records only, no `0x14` key.
+        store
+            .write(|tx| {
+                // Ids above the sequence, so this build's next row cannot collide with them.
+                for (id, job_id) in [
+                    (101, Some(job)),
+                    (102, Some(control_job)),
+                    (103, Some(job)),
+                    (104, None),
+                ] {
+                    put_json(
+                        tx,
+                        &impact_key(id),
+                        &ImpactLogRecord {
+                            id,
+                            remediation_id: "prior-build".into(),
+                            metric_name: "stale_count".into(),
+                            metric_before: Some(3.5),
+                            metric_after: None,
+                            job_id,
+                            source_id: Some("default".into()),
+                            brain_id: None,
+                            started_at_us: 1,
+                            idempotency_key: None,
+                            applied_at_us: 2,
+                            applied_by: None,
+                            details: json!({"durable": true}),
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        // One row written by this build, which has an index entry.
+        store.insert_impact_log_row(&impact(Some(job))).unwrap();
+        store.cancel_jobs(&[job], &CancelOpts::default()).unwrap();
+        assert!(store.delete_terminal_job(job).unwrap());
+
+        let rows = impacts(&store);
+        assert_eq!(rows.len(), 5);
+        assert!(rows.iter().all(|row| row.job_id != Some(job)));
+        assert_eq!(rows.iter().filter(|row| row.job_id.is_none()).count(), 4);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.job_id == Some(control_job))
+                .map(|row| row.id)
+                .collect::<Vec<_>>(),
+            vec![102]
+        );
+        let read = store.read().unwrap();
+        let mut index_keys = 0;
+        scan_prefix(&*read, &impact_by_job_prefix(job), false, &mut |_, _| {
+            index_keys += 1;
+            true
+        })
+        .unwrap();
+        assert_eq!(index_keys, 0);
     }
 
     #[test]
