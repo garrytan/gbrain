@@ -36,7 +36,7 @@ import { readGitHold } from './sync-holds.ts';
 import { writeSwitchOn } from './switches.ts';
 import { adoptLocalEditsOn } from './local-edit-adoption.ts';
 import { fileMatchesSnapshot, frontmatterDriftWrite } from './page-prepare.ts';
-import { classifyFileDrift, inspectGitPathAsync, readBoundedRegularFile } from './drift-classify.ts';
+import { classifyFileDrift, inspectGitPathAsync, isExcludedPublicationGroup, readBoundedRegularFile } from './drift-classify.ts';
 import { clearDirtyHorizon, readUncommittedMaxAgeMs, readUncommittedProbeMs, recordDirtyHorizon } from './dirty-horizon.ts';
 import type { ClaimPhaseClock } from './claim-phase.ts';
 
@@ -122,6 +122,7 @@ export interface PrecheckUncommittedInput {
   remote: boolean;
   expectedRevisionSet?: boolean;
   multiPageTargets?: boolean;
+  grouped?: boolean;
   remainingWaitMs?: number;
   signal?: AbortSignal;
 }
@@ -141,7 +142,8 @@ export async function precheckUncommittedLocalEdit(engine: BrainEngine, input: P
   // silent-read-ok: switch fallback defaults off
   if (!await writeSwitchOn(engine, 'uncommitted_precheck').catch(err => { rethrowCapabilityRefusal(err); return false; })) return { status: 'proceed' };
   // When opt-in local-edit adoption is enabled for this source + operation, let the consumer adopt instead of waiting pre-admission.
-  if (ADOPTING_OPS.has(input.operation) && await adoptLocalEditsOn(engine, input.sourceId)) return { status: 'proceed' };
+  // Grouped writes (batch:*, maintenance:*) cannot adopt at the consumer, so they still probe before admission.
+  if (!input.grouped && ADOPTING_OPS.has(input.operation) && await adoptLocalEditsOn(engine, input.sourceId)) return { status: 'proceed' };
   if (!insideGitCheckout(binding.local_path) || (binding.canonical_git !== true && !(await gitDurabilityPolicy(binding, binding.local_path)).durable)) return { status: 'proceed' };
 
   const probeCapMs = await readUncommittedProbeMs(engine);
@@ -286,7 +288,7 @@ export async function probeUncommittedAtConsumer(
   const edit = (error as { uncommittedEdit?: UncommittedEditSignal } | null)?.uncommittedEdit;
   if (!edit || !(error instanceof OperationError) || error.code !== 'source_changed' || error.reason !== 'uncommitted_local_edit'
     || (row.target_kind ?? 'page') !== 'page' || !row.worktree_id || row.intent?.uncommitted_probe_attempted
-    || publicationGroupKey(row) !== null || lacksRawSql(engine)
+    || isExcludedPublicationGroup(publicationGroupKey(row)) || lacksRawSql(engine)
     // silent-read-ok: switch fallback defaults off
     || !await writeSwitchOn(engine, 'uncommitted_precheck').catch(err => { rethrowCapabilityRefusal(err); return false; })) {
     return null;
@@ -334,14 +336,23 @@ export async function probeUncommittedAtConsumer(
   if (!cleared) return null;
 
   void clearDirtyHorizon(engine, { sourceId: row.source_id, incarnation: row.source_incarnation, relPath: edit.relPath }).catch(() => undefined);
+  return stampIntentAndReleaseClaim(engine, row, { uncommitted_probe_attempted: true }, 'uncommitted_edit_cleared');
+}
+
+export async function stampIntentAndReleaseClaim(
+  engine: BrainEngine,
+  row: WriteRequest,
+  patch: Record<string, unknown>,
+  reason: string,
+): Promise<{ released: WriteRequest } | { claimLost: WriteRequest }> {
   const kept = await engine.transaction(async tx => {
     await declarePersistenceProtocol(tx);
     const [held] = await tx.executeRaw(
       `UPDATE persistence_requests SET intent=intent||$3::text::jsonb
        WHERE id=$1::uuid AND execution_token=$2::uuid AND state='running' RETURNING id`,
-      [row.id, row.execution_token, JSON.stringify({ uncommitted_probe_attempted: true })],
+      [row.id, row.execution_token, JSON.stringify(patch)],
     );
-    if (held) await releaseUnpublishedClaim(tx, row, 'uncommitted_edit_cleared');
+    if (held) await releaseUnpublishedClaim(tx, row, reason);
     return !!held;
   });
   const current = (await getWriteRequestById(engine, row.id))!;
