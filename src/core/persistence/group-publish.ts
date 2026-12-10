@@ -753,7 +753,8 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
   };
   const laneAbortSignal = run.lane?.abort?.signal;
   const prepStopSignal = run.signal && laneAbortSignal ? AbortSignal.any([run.signal, laneAbortSignal]) : run.signal ?? laneAbortSignal;
-  prepStopSignal?.addEventListener('abort', onStop, { once: true });
+  if (prepStopSignal?.aborted) onStop();
+  else prepStopSignal?.addEventListener('abort', onStop, { once: true });
   try {
     // GBRA-75 wave 10: an import group's members read their pages and duplicate candidates through one batch each (import-reads.ts).
     const reads = preparationReads(engine, publicationGroupKey(rows[0]!)?.startsWith('import:') ? importGroupReads(engine, rows) : undefined);
@@ -812,7 +813,8 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
       const row = rows[i]!, outcome = prepared[i];
       const expired = outcome !== undefined && 'released' in outcome && outcome.released === 'preparation_deadline';
       const after = ordered && cut !== null && i > cut;
-      if (!expired && !after) continue;
+      const stopped = outcome === undefined || ('released' in outcome && outcome.released === 'group_member_waiting');
+      if (!expired && !after && !stopped) continue;
       held.delete(row.id); released.add(row.id);
       // A dispatched member the deadline or the suffix abort took off this pass may still run: it blocks the root until it settles or the ceiling passes.
       if (outcome !== undefined && 'released' in outcome && preps[i]) abandon(i, preps[i]!.work);

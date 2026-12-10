@@ -27,6 +27,7 @@ import type { WriteRequest } from '../src/core/persistence/model.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runDrain } from '../src/core/persistence/sync-drain.ts';
+import { executeClaimedGroup } from '../src/core/persistence/group-publish.ts';
 import { awaitLaneBegin, awaitLaneTurn, closeLaneRun, LaneAbort, laneClaimed, laneFinished, laneOf, laneTask, openLanes } from '../src/core/persistence/sync-lanes.ts';
 import { poolHealthSnapshot } from '../src/core/postgres-engine/pool-stats.ts';
 import {
@@ -156,6 +157,60 @@ describe('serve-sync abort bounds (unit)', () => {
     // gstack-timing-ok: proves hardenedGitStream SIGKILLs the git child on abort instead of waiting for timeoutMs=10s
     expect(Date.now() - started).toBeLessThan(1_500);
     expect(outcome instanceof Error && outcome.name === 'AbortError').toBe(true);
+  });
+
+  test('executeClaimedGroup releases every claimed row cleanly when signal or lane.abort is already aborted at entry', async () => {
+    for (const [ordered, viaLane] of [[true, false], [true, true], [false, false]] as const) {
+      const released: Array<{ id: string; reason: string }> = [];
+      const fakeEngine = {
+        kind: 'postgres',
+        releaseUnpublishedClaim: async (input: { id: string; reason: string }) => {
+          released.push({ id: input.id, reason: input.reason });
+        },
+        renewClaimLeases: async () => ['r1', 'r2'],
+        executeRaw: async () => [],
+      };
+      const worktreeId = randomUUID();
+      const runId = randomUUID();
+      const mkRow = (id: string) => ({
+        id,
+        request_id: randomUUID(),
+        principal_kind: 'local_cli',
+        principal_id: 'cli-1',
+        source_id: 'src-a',
+        worktree_id: worktreeId,
+        operation: 'put_page',
+        execution_token: randomUUID(),
+        intent: ordered ? { kind: 'managed_sync_import', lane: runId, run_id: runId } : { kind: 'batch', batch_id: 'b-1' },
+      }) as unknown as WriteRequest;
+      const rows = [mkRow('r1'), mkRow('r2')];
+      const alreadyAborted = new AbortController();
+      alreadyAborted.abort(new Error('deadline'));
+      let laneState = undefined as ReturnType<typeof laneOf> | undefined;
+      if (viaLane) {
+        openLanes(worktreeId, runId, 2, null);
+        laneState = laneOf(rows[0]!);
+        expect(laneState).not.toBeNull();
+        await closeLaneRun(runId, 100, { abort: true });
+      }
+      let prepareCalls = 0;
+      const progressed = await executeClaimedGroup(fakeEngine as never, rows, {
+        hostId: 'host-1',
+        signal: viaLane ? undefined : alreadyAborted.signal,
+        lane: laneState ?? undefined,
+        prepare: async () => {
+          prepareCalls++;
+          throw new Error('must not prepare after abort');
+        },
+        settled: () => undefined,
+      });
+      expect(progressed).toBe(false);
+      expect(prepareCalls).toBe(0);
+      expect(released).toEqual([
+        { id: 'r1', reason: 'group_member_waiting' },
+        { id: 'r2', reason: 'group_member_waiting' },
+      ]);
+    }
   });
 });
 
