@@ -10,6 +10,7 @@
  *   committed or rolled back by the client, rolled back at transactionMaxMs and when the connection closes.
  */
 import { randomUUID } from 'node:crypto';
+import { withStoredSlug } from '../../utils.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
 import { withMemberClaim, type MemberClaim } from '../../member-claim.ts';
@@ -143,9 +144,13 @@ export function sessionCalls(ctx: SessionCallsContext) {
       const timer = setTimeout(() => { callbacks.delete(cb); finish(); reject(servedCallbackTimeout(call.member, ms)); }, ms);
       timer.unref?.();
       callbacks.set(cb, { resolve: v => { finish(); resolve(v); }, reject: e => { finish(); reject(e); }, timer, call });
+      // The stored-slug scope the client's transaction frame named (served/client.ts `request`)
+      // rides the callback frame back to the client, which runs the callback under it
+      // (EMBER-mu-r9-item1-A); the owner verified the claim before dispatching it.
+      const storedSlug = (call as { storedSlug?: unknown }).storedSlug;
       let encoded: Wire;
       try { encoded = encodeCallbackArgs(args, borrowed); } catch (error) { clearTimeout(timer); callbacks.delete(cb); finish(); reject(error); return; }
-      writeFrame({ t: 'cbcall', id: call.id, cb, key, args: encoded });
+      writeFrame({ t: 'cbcall', id: call.id, cb, key, args: encoded, ...(typeof storedSlug === 'string' ? { stored_slug: storedSlug } : {}) });
     });
   };
 
@@ -166,7 +171,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
 
   // ---- transactions over the wire (decision 2b) ----
   const runInTransaction = async (id: number, member: string, ref: string, args: Wire, remote: boolean, inScope?: <T>(fn: () => T) => T,
-    frameOpts: { access?: Wire; deadlineAt?: number; claim?: MemberClaim | null; memberKey?: boolean } = {}) => {
+    frameOpts: { access?: Wire; deadlineAt?: number; claim?: MemberClaim | null; memberKey?: boolean; storedSlug?: string } = {}) => {
     const open = txns.get(ref);
     if (!open) { replyDirect(id, member, ownerIpcRefusal(member, 'its transaction is not open on this connection')); return; }
     // An id still open on this connection keeps its call, its cancel and its abort, as on the ordinary route (owner-ipc/server.ts).
@@ -217,7 +222,11 @@ export function sessionCalls(ctx: SessionCallsContext) {
         } else throw ownerIpcRefusal(member, 'it is not sent across the owner socket');
       } catch (error) { replyDirect(id, member, error); return; }
       if (typeof method !== 'function') { replyDirect(id, member, ownerIpcRefusal(member, 'it is not a member of the transaction handle')); return; }
-      const fake: ServedCall = { id, member, write: !ownerMemberOnlyReads(member), done: false, reply: f => { fake.done = true; writeFrame(f, member); } };
+      // The stored-slug claim (EMBER-mu-r9-item1-A): verified against the callback's target slug and
+      // the live row it names in the caller's permitted scope below, before the callback runs scoped.
+      const storedSlug = typeof frameOpts.storedSlug === 'string' ? frameOpts.storedSlug : undefined;
+      const fake: ServedCall = { id, member, write: !ownerMemberOnlyReads(member), done: false,
+        ...(storedSlug !== undefined ? { storedSlug } : {}), reply: f => { fake.done = true; writeFrame(f, member); } };
       let decoded: unknown;
       try {
         decoded = decodeValue(args, { onFunction: wire => rebuildFunction(wire, fake), onTxRef: wire => txns.get(String(wire.id))?.engine });
@@ -231,7 +240,17 @@ export function sessionCalls(ctx: SessionCallsContext) {
         const fn = target === self ? method : (target as Record<string, unknown>)[storeMethod!];
         return (fn as (...a: unknown[]) => Promise<unknown>).apply(target, decoded as unknown[]);
       }));
-      const call = () => withMemberClaim(frameOpts.claim ?? null, () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));
+      // The claim above is the owner's own check: the stored slug must byte-match the callback's
+      // target slug and name a live row the caller's access record permits, or the field is
+      // ignored and the callback runs unscoped, as a frame without it always does.
+      const pageReader = open.engine as unknown as { readPageSnapshot?(slug: string, opts?: { includeDeleted?: boolean }): Promise<unknown> | null };
+      const claimed = storedSlug !== undefined
+        && Array.isArray(decoded) && decoded.some((a: unknown) => a === storedSlug)
+        && access !== null
+        && (await withCallerAccess(access, () => pageReader.readPageSnapshot?.(storedSlug, { includeDeleted: true }))) !== null;
+      const scopedCall = () => withStoredSlug(storedSlug!, () => withMemberClaim(frameOpts.claim ?? null, () => (access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke))));
+      const unscopedCall = () => withMemberClaim(frameOpts.claim ?? null, () => (access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke)));
+      const call = claimed ? scopedCall : unscopedCall;
       const run = inScope ? () => inScope(call) : call;
       // A call cancelled, closed or past its deadline while its store was resolved ends without running; the deadline is
       // checked on the clock too, since its timer may not have had its turn yet.

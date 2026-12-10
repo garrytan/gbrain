@@ -17,6 +17,7 @@
  * - The newest commit position any write returned is kept (`lastPosition`) for a later read that needs it.
  */
 import net, { type Socket } from 'node:net';
+import { currentStoredSlug, withStoredSlug } from '../../utils.ts';
 import tls from 'node:tls';
 import { randomUUIDv7 } from 'bun';
 import { requestSignal } from '../../request-signal.ts';
@@ -325,10 +326,15 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
       write(ok ? { t: 'cbresult', cb, ok: true, value: wire } : { t: 'cbresult', cb, ok: false, error: wire });
     };
     if (!fn) { answer(false, ownerIpcRefusal(String(frame.key ?? 'callback'), 'its callback is no longer waiting')); return; }
+    // The stored-slug scope the frame carries (EMBER-mu-r9-item1-A): the callback runs under it,
+    // so a mutation the owner replays addresses the page held under the exact spelling, and a
+    // stored_slug that names no live page (checked by the owner before dispatch) never scopes.
+    const storedSlug = typeof frame.stored_slug === 'string' ? frame.stored_slug : undefined;
     void (async () => {
       try {
         const args = decodeValue(tail ? restoreTail(frame.args as Wire, tail) : frame.args as Wire, decodeOpts()) as unknown[];
-        answer(true, await fn(...args));
+        const call = storedSlug === undefined ? () => fn(...args) : () => withStoredSlug(storedSlug, () => fn(...(args as unknown[])));
+        answer(true, await call());
       } catch (error) { answer(false, error); }
     })();
   };
@@ -455,8 +461,13 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
     const claim = remote && !floorRemote ? currentMemberClaim() : null;
     // Read-your-writes (I-2): a token the caller holds (read-position.ts) goes with the call; only a server with positions reads it.
     const minPosition = caps.has('positions') ? currentReadPosition() : undefined;
+    // The stored-slug scope the caller's write named (slug-params.ts `writeByStoredSpelling`, set
+    // by the consumer around the operation it replays): the frame carries it so the owner can
+    // verify the claim before running the callback scoped (EMBER-mu-r9-item1-A).
+    const storedSlug = currentStoredSlug();
     const frame: Record<string, unknown> = {
       t: kind, id, [kind === 'fn' ? 'name' : 'member']: member, args: wireArgs, req: randomUUIDv7(), remote,
+      ...(storedSlug !== undefined ? { stored_slug: storedSlug } : {}),
       ...(ropts.txn ? { txn: ropts.txn } : {}),
       ...(deadlineAt !== undefined ? { deadline_at: deadlineAt } : {}),
       ...(readDeadlineAt !== undefined ? { read_deadline_at: readDeadlineAt } : {}),

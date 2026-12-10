@@ -26,6 +26,7 @@
  * - The socket holds the event loop open only while a call is in flight, so a finished CLI command exits.
  */
 import net, { type Socket } from 'node:net';
+import { currentStoredSlug } from '../../utils.ts';
 import { lstatSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { engineKey } from '../../engine-key.ts';
@@ -389,10 +390,14 @@ export function connectOwner(legacySocketPath: string, opts: ConnectOwnerOptions
       // read's sources to it (served/remote-arg-scope.ts) and checks a remote side write against it.
       const mark = remoteFrameMark(callerIsRemote(), hello.capabilities);
       const claim = mark.remote ? currentMemberClaim() : null;
+      // The stored-slug scope the caller's write named (EMBER-mu-r9-item1-A): the frame carries it so
+      // the owner can verify the claim before running the operation's handler scoped.
+      const storedSlug = currentStoredSlug();
       const line = frameLine({ t: kind, id, [kind === 'fn' ? 'name' : 'member']: member, args: wireArgs,
         ...(deadlineAt !== undefined ? { deadline_at: deadlineAt } : {}),
         ...(readDeadlineAt !== undefined ? { read_deadline_at: readDeadlineAt } : {}),
-        ...(access ? { access } : {}), ...mark, ...(claim ? { claim } : {}) });
+        ...(access ? { access } : {}), ...mark, ...(claim ? { claim } : {}),
+        ...(storedSlug !== undefined ? { stored_slug: storedSlug } : {}) });
       if (line === null) return Promise.reject(ownerIpcRefusal(member, `its arguments are larger than ${OWNER_IPC_MAX_FRAME_BYTES} bytes, the most the owner socket carries`));
       return new Promise((resolveCall, rejectCall) => {
         let grace: DeadlineTimer | undefined;

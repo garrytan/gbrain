@@ -511,19 +511,6 @@ describe('engine parity: slug normal form', () => {
       .sort((a, b) => a.slug.localeCompare(b.slug))
       .map(p => ({ slug: p.slug, body: p.compiled_truth, deleted: p.deleted_at !== null && p.deleted_at !== undefined }));
     const result = { written: { slug: written.slug, body: written.compiled_truth }, storedKept: kept?.page.compiled_truth ?? null, rows };
-    if (backend === 'rust') {
-      // KNOWN STOP (lane 1, pages): the Rust store resolves the stored spelling itself and changes that row in
-      // place, because the withStoredSlug scope the SQL engines' validateSlug honours is an in-process
-      // AsyncLocalStorage the multi-user served wire does not carry: on the served arms the publication
-      // the owner replays cannot tell a scoped existing-page write from a direct put, so the store cannot
-      // match SQL here without the scope crossing the owner-socket session protocol.
-      expect(result).toEqual({
-        written: { slug: stored, body: 'New.' },
-        storedKept: 'New.',
-        rows: [{ slug: stored, body: 'New.', deleted: false }],
-      });
-      throw capabilityMissing('pages', 'a direct putPage by a stored spelling (the multi-user served wire drops the withStoredSlug scope, so the store cannot tell a scoped existing-page write from a direct put)', 'partial');
-    }
     expect(result).toEqual({
       written: { slug: lower, body: 'New.' },
       storedKept: 'Old.',
