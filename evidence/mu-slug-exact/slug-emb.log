@@ -1,0 +1,39 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/slug-normalize.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+(pass) engine parity: slug normal form > get_page reads a capitalised or decomposed spelling of the stored slug [346.20ms]
+(pass) engine parity: slug normal form > pages-01: a page written once opens by a mixed-case and by a decomposed-accent spelling of its slug, with the same page on every arm [205.02ms]
+(pass) engine parity: slug normal form > putPage stores an NFD slug in NFC, and an NFD wikilink names that page [136.54ms]
+(pass) engine parity: slug normal form > a put by the stored decomposed spelling of a page is refused with the same text, and nothing changes [235.64ms]
+(pass) engine parity: slug normal form > two pages stored under spellings of one slug: a read that finds neither exactly is refused with both named, byte for byte [169.48ms]
+(pass) engine parity: slug normal form > delete_page by the stored decomposed spelling soft-deletes that row in place, with no composed twin [509.61ms]
+(pass) engine parity: slug normal form > restore_page by the stored decomposed spelling restores the row delete_page soft-deleted by it, with no composed twin [635.32ms]
+(pass) engine parity: slug normal form > delete_page then restore_page by an ordinary slug bring the page back as it was [615.90ms]
+(pass) engine parity: slug normal form > two stored spellings of one slug, one with a capital: a read that finds neither exactly never answers the other one [150.39ms]
+(pass) engine parity: slug normal form > a put by the exact spelling of a page stored with capitals is refused, and no lowercase twin is written [159.91ms]
+(pass) engine parity: slug normal form > ontology_propose and takes horizon set by a stored decomposed spelling act on that page, not on its composed look-alike [183.08ms]
+(pass) engine parity: slug normal form > add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored decomposed spelling change that row in place, with no composed twin [902.66ms]
+(pass) engine parity: slug normal form > a capital spelling never answers its lowercase look-alike: get_page and the snapshot batch read the exact key (case-only collision) [186.38ms]
+(pass) engine parity: slug normal form > every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found) [864.73ms]
+(pass) engine parity: slug normal form > a put by the stored decomposed spelling is refused even when its composed twin exists, and neither page changes [166.53ms]
+(pass) engine parity: slug normal form > a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters [138.29ms]
+(pass) engine parity: slug normal form > rows of another source never use up the candidates the readable source holds: two readable spellings are ambiguous, byte for byte [287.30ms]
+[rust arm] test/engine-parity/slug-normalize.test.ts: 8 equal to PGLite, 9 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "a put by the stored decomposed spelling of a page is refused with the same text, and nothing changes" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "two pages stored under spellings of one slug: a read that finds neither exactly is refused with both named, byte for byte" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "delete_page by the stored decomposed spelling soft-deletes that row in place, with no composed twin" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "restore_page by the stored decomposed spelling restores the row delete_page soft-deleted by it, with no composed twin" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "ontology_propose and takes horizon set by a stored decomposed spelling act on that page, not on its composed look-alike" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored decomposed spelling change that row in place, with no composed twin" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "a put by the stored decomposed spelling is refused even when its composed twin exists, and neither page changes" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "rows of another source never use up the candidates the readable source holds: two readable spellings are ambiguous, byte for byte" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/slug-normalize.test.ts did better than its pin; pin the new counts (test/engine-parity/slug-normalize.test.ts 8 9) with bun test/engine-parity/rust-tally.ts --write
+
+ 17 pass
+ 0 fail
+ 145 expect() calls
+Ran 17 tests across 1 file. [10.24s]

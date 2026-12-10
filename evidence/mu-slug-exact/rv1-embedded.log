@@ -1,0 +1,120 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/slug-normalize.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+(pass) engine parity: slug normal form > get_page reads a capitalised or decomposed spelling of the stored slug [335.12ms]
+(pass) engine parity: slug normal form > pages-01: a page written once opens by a mixed-case and by a decomposed-accent spelling of its slug, with the same page on every arm [191.34ms]
+(pass) engine parity: slug normal form > putPage stores an NFD slug in NFC, and an NFD wikilink names that page [137.55ms]
+(pass) engine parity: slug normal form > a put by the stored decomposed spelling of a page is refused with the same text, and nothing changes [208.08ms]
+(pass) engine parity: slug normal form > two pages stored under spellings of one slug: a read that finds neither exactly is refused with both named, byte for byte [186.31ms]
+(pass) engine parity: slug normal form > delete_page by the stored decomposed spelling soft-deletes that row in place, with no composed twin [504.57ms]
+(pass) engine parity: slug normal form > restore_page by the stored decomposed spelling restores the row delete_page soft-deleted by it, with no composed twin [625.08ms]
+(pass) engine parity: slug normal form > delete_page then restore_page by an ordinary slug bring the page back as it was [643.05ms]
+282 |       answer = { code: null, detail: null, message: `read ${page.slug}` };
+283 |     } catch (e) {
+284 |       answer = { code: (e as { code?: unknown }).code, detail: (e as { detail?: unknown }).detail ?? null, message: (e as Error).message };
+285 |     }
+286 |     expect({ code: answer.code, detail: answer.detail, namesBoth: answer.message.includes(nfd) && answer.message.includes(capital) })
+287 |       .toEqual({ code: 'invalid_params', detail: 'ambiguous_slug', namesBoth: true });
+             ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "code": "invalid_params",
+-   "detail": "ambiguous_slug",
+-   "namesBoth": true,
++   "code": "engine_capability_missing",
++   "detail": "member=getPage (a page stored under a spelling with capitals) capability=pages outcome=none written=nothing",
++   "namesBoth": false,
+  }
+
+- Expected  - 3
++ Received  + 3
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/var/tmp/wt-mu12-slug/test/engine-parity/slug-normalize.test.ts:287:8)
+      at async <anonymous> (/var/tmp/wt-mu12-slug/test/engine-parity/slug-normalize.test.ts:62:22)
+      at async checkRustArm (/var/tmp/wt-mu12-slug/test/engine-parity/harness.ts:1310:32)
+      at async <anonymous> (/var/tmp/wt-mu12-slug/test/engine-parity/harness.ts:1121:21)
+(fail) engine parity: slug normal form > two stored spellings of one slug, one with a capital: a read that finds neither exactly never answers the other one [155.22ms]
+309 |       answer = { code: null, detail: null };
+310 |     } catch (e) {
+311 |       answer = { code: (e as { code?: unknown }).code, detail: (e as { detail?: unknown }).detail };
+312 |     }
+313 |     const result = { answer, before, after: await pages() };
+314 |     expect(result).toEqual({ answer: { code: 'invalid_params', detail: 'legacy_slug_spelling' }, before: [{ slug: stored, body: 'Old.' }], after: [{ slug: stored, body: 'Old.' }] });
+                         ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "after": [
+      {
+        "body": "Old.",
+        "slug": "Notes/Seed-Cap",
+      },
+    ],
+    "answer": {
+-     "code": "invalid_params",
+-     "detail": "legacy_slug_spelling",
++     "code": "engine_capability_missing",
++     "detail": "member=readPageSnapshot (a page stored under a spelling with capitals) capability=pages outcome=none written=nothing",
+    },
+    "before": [
+      {
+        "body": "Old.",
+        "slug": "Notes/Seed-Cap",
+      },
+    ],
+  }
+
+- Expected  - 2
++ Received  + 2
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/var/tmp/wt-mu12-slug/test/engine-parity/slug-normalize.test.ts:314:20)
+      at async <anonymous> (/var/tmp/wt-mu12-slug/test/engine-parity/slug-normalize.test.ts:62:22)
+      at async checkRustArm (/var/tmp/wt-mu12-slug/test/engine-parity/harness.ts:1310:32)
+      at async <anonymous> (/var/tmp/wt-mu12-slug/test/engine-parity/harness.ts:1121:21)
+(fail) engine parity: slug normal form > a put by the exact spelling of a page stored with capitals is refused, and no lowercase twin is written [162.35ms]
+(pass) engine parity: slug normal form > ontology_propose and takes horizon set by a stored decomposed spelling act on that page, not on its composed look-alike [163.58ms]
+(pass) engine parity: slug normal form > add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored decomposed spelling change that row in place, with no composed twin [911.01ms]
+1371 |     if (c.divergence) {
+1372 |       throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
+1373 |     }
+1374 |     const stop = classifyRefusal(c, outcome.error);
+1375 |     if (stop.failure !== null) {
+1376 |       if (c.pin === undefined) throw new Error(stop.failure);
+                                                ^
+error: [rust] "a capital spelling never answers its lowercase look-alike: get_page and the snapshot batch read the exact key (case-only collision)": the Rust engine serves getPage but it refused (getPage (a page stored under a spelling with capitals), capability pages); fix the member, or pin the case in test/rust-stop-pins/<family>.tsv with an owner and a due date (a capital spelling never answers its lowercase look-alike: get_page and the snapshot batch read the exact key (case-only collision))
+      at checkRustArm (/var/tmp/wt-mu12-slug/test/engine-parity/harness.ts:1376:42)
+      at async <anonymous> (/var/tmp/wt-mu12-slug/test/engine-parity/harness.ts:1121:21)
+(fail) engine parity: slug normal form > a capital spelling never answers its lowercase look-alike: get_page and the snapshot batch read the exact key (case-only collision) [183.64ms]
+1371 |     if (c.divergence) {
+1372 |       throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
+1373 |     }
+1374 |     const stop = classifyRefusal(c, outcome.error);
+1375 |     if (stop.failure !== null) {
+1376 |       if (c.pin === undefined) throw new Error(stop.failure);
+                                                ^
+error: [rust] "every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found)": the Rust engine serves readPageSnapshot but it refused (readPageSnapshot (a page stored under a spelling with capitals), capability pages); fix the member, or pin the case in test/rust-stop-pins/<family>.tsv with an owner and a due date (every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found))
+      at checkRustArm (/var/tmp/wt-mu12-slug/test/engine-parity/harness.ts:1376:42)
+      at async <anonymous> (/var/tmp/wt-mu12-slug/test/engine-parity/harness.ts:1121:21)
+(fail) engine parity: slug normal form > every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found) [816.95ms]
+(pass) engine parity: slug normal form > a put by the stored decomposed spelling is refused even when its composed twin exists, and neither page changes [163.57ms]
+(pass) engine parity: slug normal form > a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters [136.55ms]
+(pass) engine parity: slug normal form > rows of another source never use up the candidates the readable source holds: two readable spellings are ambiguous, byte for byte [309.95ms]
+[rust arm] test/engine-parity/slug-normalize.test.ts: 4 equal to PGLite, 9 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "a put by the stored decomposed spelling of a page is refused with the same text, and nothing changes" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "two pages stored under spellings of one slug: a read that finds neither exactly is refused with both named, byte for byte" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "delete_page by the stored decomposed spelling soft-deletes that row in place, with no composed twin" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "restore_page by the stored decomposed spelling restores the row delete_page soft-deleted by it, with no composed twin" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "ontology_propose and takes horizon set by a stored decomposed spelling act on that page, not on its composed look-alike" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored decomposed spelling change that row in place, with no composed twin" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "a put by the stored decomposed spelling is refused even when its composed twin exists, and neither page changes" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "rows of another source never use up the candidates the readable source holds: two readable spellings are ambiguous, byte for byte" on executeRaw (raw_sql)
+
+ 13 pass
+ 4 fail
+ 127 expect() calls
+Ran 17 tests across 1 file. [10.27s]

@@ -1,0 +1,723 @@
+[rust arm] test/engine-parity/access-flag.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-grants.test.ts: 5 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-grants.test.ts stopped: "a brain with no trust_policy_state row fails the generation read, and the cache identity read fails closed" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/access-grants.test.ts stopped: "a brain with no shared_skill_state row reads a null serving epoch, and membership denies" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/access-member-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-members.test.ts: 18 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-members.test.ts stopped: "two members that share an email both read back, so memberByEmail refuses email_ambiguous" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/access-migrate.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-policy.test.ts: 15 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-read-log.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-serves-rust-refusal.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-setup.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-sort-order.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/access-tokens.test.ts: 28 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/admin-counts.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/admin-http.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/admin-unowned-http.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/alias-fanout-reads.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/alias-trust.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/apple-contacts-connector-sync-end-to-end.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/attendance-pages.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/attest-rights.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/attested-actor-link.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/backlinks-hidden-target.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/backup-readiness-callers.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/belief-history-remote-foreign-subjects.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/belief-history-remote-named-subjects.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/belief-history-remote-page-link-only.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/belief-history-remote-read.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/belief-history-remote-rename.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/belief-history-remote-reused-old-slug.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/belief-ledger.test.ts: 13 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/belief-purge-ledger.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/belief-purge-probes.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/belief-reconcile-cause-copy.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/bench-save-repro.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/bound-write.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/brief-reads.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/budget-ledger-writes.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/calibration-profiles.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/caller-typed-reads.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/captured-record-fact-reads.test.ts: 16 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/checkpoint-validation.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chronicle-backfill-done.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chronicle-backfill.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chronicle-coverage-gap.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chronicle-decision.test.ts: 7 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chronicle-decision.test.ts stopped: "an upsert that wins keeps the events and judge columns and clears the campaign stamp; a guarded one changes nothing" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/chronicle-executor.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chronicle-publish-parity.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chronicle-reservations.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chunk-page-segmented.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chunk-reads.test.ts: 14 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chunk-safe-fence.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chunk-vector-overflow.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/chunks.test.ts: 21 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/cli-capabilities.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/cli-reads-export.test.ts: 18 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/cli-reads-import.test.ts: 23 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/cli-reads-ops.test.ts: 25 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/code-eval-salience.test.ts: 13 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-aggregated-lists.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-belief-cycle-walks.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-command-listings.test.ts: 8 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-command-listings.test.ts stopped: "proposeVisibility lists its unmatched pages by source id, then slug" on repair (raw_sql)
+[rust arm] test/engine-parity/collate-core-page-lists.test.ts: 16 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-core-page-lists.test.ts stopped: "pendingCoreNotices lists one notice per (source, slug) by byte" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-doctor-access.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-doctor-persistence.test.ts: 15 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-doctor-persistence.test.ts stopped: "persistence_capacity names the outstanding-request holders by stalled, count, then byte source id, at most 3" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-doctor-persistence.test.ts stopped: "maintenance_write_drift samples the drifted pages by byte slug, from the recent receipts then the older ones" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-doctor.test.ts: 10 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-doctor.test.ts stopped: "function-search-path reads list overloads by byte signature" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-engine-sql.test.ts: 35 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-facts-home.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-ontology-config.test.ts: 4 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-ontology-config.test.ts stopped: "the keyed config read for a handle without getConfigValues returns keys by byte" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-outputs.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-persistence-a.test.ts: 21 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-persistence-a.test.ts stopped: "retryParkedPushes lists the requests it refused by byte source id" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-persistence-a.test.ts stopped: "planGitDurabilityCatchUp lists the skipped Git effects by byte relative path, the newest of each path" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-persistence-a.test.ts stopped: "readLandingGaps lists the missing pages of a source by byte slug" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-persistence-a.test.ts stopped: "graduationBlockers lists dangling OAuth clients by byte client id" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-persistence-b.test.ts: 19 equal to PGLite, 5 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-persistence-b.test.ts stopped: "selectPurgeCandidates on an unmanaged brain lists parked tombstones by byte source id, then byte slug" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-persistence-b.test.ts stopped: "selectPurgeCandidates on a managed brain lists candidates by byte source id, then byte slug, and readPurgeParks lists records by byte key" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-persistence-b.test.ts stopped: "readUnreviewedSyncTombstones lists sync-deleted tombstones by byte source id, then byte slug" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-persistence-b.test.ts caught (answer equal): "auditCanonicalSource walks the pages of a source in byte slug order, and its next_after cursor neither repeats nor skips a page" on executeRaw@src/core/persistence/page-prepare.ts (raw_sql) pinned until 2026-12-10 (lane LM (the managed writer's page preparation, persistence/page-prepare.ts prepareFileTarget; pinned by lane 2b))
+[rust arm] test/engine-parity/collate-persistence-b.test.ts stopped: "originTwinCounts lists the sources holding twin pages by byte id, and its limit keeps the byte-first ones" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-persistence-b.test.ts stopped: "an add_link refused for undated statements names the byte-first target among several unattributed relationships" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-referrer-ties.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-repair-scans.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-schema-pack-samples.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-slug-sources.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-store-listings.test.ts: 22 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/collate-store-listings.test.ts stopped: "readMissingTables lists missing tables by byte" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-store-listings.test.ts stopped: "readBudgetLimited lists sources with equal pending chunks by byte of source id" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/collate-ties.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/concept-rebuild.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/config-ingest.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/connect-gate.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/connector-attempts.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/connector-retry-rerun.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/connector-statements-on-rust.test.ts: 14 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/connector-sync-stamp.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/content-setup.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/core-page-member-reads.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/core-page-member-reads.test.ts stopped: "a remote edit of a core page under remote_edit notify commits and records a notice; a Rust brain refuses it and changes nothing" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/count-pages-untrusted.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/credential-grant-writes.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/cycle-locks.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/cycle-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/cycle-source-window.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/cycle-txn-rerun.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/database-only-page-checks.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/decide-proposals.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/decide-store.test.ts: 44 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/delegated-grant.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/delete-page-if-unchanged.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/delete-page.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/derivation-inputs.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/derivation-purge-record.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/derivation-sweep.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/derived-edge-nonowner-proof.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/disabled-member-writes.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/distinct-page-writers.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-acc.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-brain.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-checkpoints.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-derived.test.ts: 18 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-facts-trust.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-fence-census.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-join-checks.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-pages.test.ts: 17 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-persistence.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-raw-sites.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-raw-sites.test.ts stopped: "the timeline dedup index check reads the shape of a Postgres index" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/doctor-reads.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-search.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-sources.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-sync.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/doctor-terminal.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/dream-config-members.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/dream-cycle-sites.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/duplicate-import.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/edge-proposals-cli.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/effect-claim-upkeep.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/effect-scans.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/embed-stale-facts.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/embed-stale-work.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/embedding-catalog.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/embedding-install.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/enclosed-plain-root.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/enforced-member-reads.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/entity-anchor-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/entity-basename.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/entity-card-option-reads.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/entity-card-references.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/entity-card-timeline.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/entity-fuzzy.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/entity-identities.test.ts: 13 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/entity-names-siblings.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/entity-reads.test.ts: 15 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/entity-variants.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/eval-harness-reads.test.ts: 35 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/export-bytes.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/extract-all-segmented.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/extract-bookkeeping.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/extract-entities-review-fixes.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/extract-takes-reads.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/extract-takes.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/extraction.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-fingerprint-ambiguous.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-fingerprint-corpus.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-future-order.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-insert-guard.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-keys-private-title.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-page-delete.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-pool-widening.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-provenance.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-purge-commit.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-purge-inventory-probes.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-purge-ledger.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-purge-members.test.ts: 14 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-purge-members.test.ts stopped: "the raw-only purge tables are reachable only through executeRaw, which the Rust arm refuses" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/fact-purge-probes.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-purge-receipt-e2e.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-purge-rerun.test.ts: 1 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-purge-rerun.test.ts stopped: "a restore reads the intent line of the run that did not commit as covered by the committed run, not as unverified" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/fact-purge-rerun.test.ts stopped: "an intent line with no committed line still reads unverified unless a committed line names the same request and target" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/fact-purge-sites.test.ts: 13 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-purge-sites.test.ts stopped: "listStagingPartEdges, deletePurgedStagingParts and deletePageViewDigests read and delete the upload parts and read-view digests, which have no typed writer" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/fact-purge-sites.test.ts stopped: "blankPurgeCoreEditNotices blanks the base text of the source's core edit notices that quote a purged claim, which have no typed writer" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/fact-recall-pool-widening.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-relink-attempts.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-relink-writes.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-trajectory-widening.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-update-guard.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fact-visibility-widening.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-arm-query-strict.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-conversation-sites.test.ts: 25 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-cycle-sites.test.ts: 16 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-cycle.test.ts: 15 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-doctor.test.ts: 17 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-purge-sites.test.ts: 30 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-purge.test.ts: 30 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-quoted.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-repair-sites.test.ts: 20 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-repair.test.ts: 21 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-rest-sites.test.ts: 30 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-rest-sites.test.ts stopped: "readFactsFtsIndexState reads the keyword index and swapFactsFtsIndex swaps the built one into place (ensureFactsFtsIndex)" on readFactsFtsIndexState (facts)
+[rust arm] test/engine-parity/facts-superseded-claims.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-trust-owner.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-trust.test.ts: 18 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-txn-rerun.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts-unique-violation.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/facts.test.ts: 37 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/family-tail-sites.test.ts: 13 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fence-overlay.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fence-row-trust.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fenced-import-purge.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/field-usage.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/file-claims.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/files-ops-sites.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/first-due.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/floor-folder-rule.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/folder-rule-fact-reads.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/forget-commit.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/forget-fence-path.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/forget-members.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/forget-reach-reads.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/forget-rebuild.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/forget-remember.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/forget-whole-cli.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/forget-whole.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fts-german.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/fts-german.test.ts stopped: "under a configuration with no Snowball port in the store, the Rust engine refuses the word lexemes by name" on wordLexemes (links) pinned until 2026-12-31 (lane 4 bb953c8e-f7e9-416b-900a-742c0038e047)
+[rust arm] test/engine-parity/generation-output-parity.test.ts: 15 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/generation-page-rows-order.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/generation-write-parity.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/git-durability-credential.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/git-holds.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/github-connector-sync-end-to-end.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/google-connector-sync-end-to-end.test.ts: 0 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/google-connector-sync-end-to-end.test.ts stopped: "four syncs import, update, skip and reconcile mail, events and contacts and close a quiet extracted loop; pages, loops, state and checkpoint match" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/google-connector-sync-end-to-end.test.ts stopped: "a thread that keeps failing is held, skipped, then retried on request and published" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/graduation-catalog.test.ts: 1 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/graduation-catalog.test.ts stopped: "the relation set matches the inventory; a store of keyspaces refuses the check by name" on listRelations (raw_sql)
+[rust arm] test/engine-parity/graduation-catalog.test.ts stopped: "the foreign keys read from the catalog; a store that keeps no list of them refuses by name" on listCatalogForeignKeys (raw_sql) pinned until 2027-03-01 (lane 9 68b19c2d-db49-454e-b120-391df293dafa (by design; rust/docs/store/keyspaces.md, RUST_ENGINE.md open-table row 48 on catalog-fk-stop a2c9261e54))
+[rust arm] test/engine-parity/guest-note-save.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/guest-promote.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/guest-sources.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/guests-grant-owner-clients.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/handover-reads.test.ts: 2 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/handover-reads.test.ts stopped: "--yes writes the handover on the SQL engines and refuses on Rust before writing anything" on member (raw_sql)
+[rust arm] test/engine-parity/hard-delete-holds.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/harness-consumer-stop.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/held-fact-folder-rule.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/held-fence-cells.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/hidden-edit-boundaries.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/hidden-exact-identity.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/hidden-refusals-2.test.ts: 12 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/hidden-refusals.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/holding-page-purges.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/hot-memory-meta.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/hot-memory-watermark.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/identity-auto-sweeps.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/identity-finder.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/ignored-privacy-label-reads.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/imessage-connector-sync-end-to-end.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/import-command.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/import-folder-stamp.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/import-members.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/import-path.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/import-writes.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/jobs-checks.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/jobs-health.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/jobs-insight.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/jobs-queue.test.ts: 41 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/jobs-spend.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/jobs-status.test.ts: 15 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/jobs-subagent.test.ts: 16 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/jobs-wake.test.ts: 20 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/jobs-worker-liveness.test.ts: 5 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/jobs-worker-liveness.test.ts stopped: "quiet hours skip on a claim: PGLite and Postgres log the engine error and go on; a Rust refusal is not swallowed" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/jobs.test.ts: 16 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/journal-purge-terminal.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/journal-typed-sites.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/journal-upkeep-steps.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/keyword-visibility.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/known-names.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/known-names.test.ts stopped: "listKnownNames returns titles, frontmatter aliases, handles, page aliases and retirement, within the policy" on listKnownNames (raw_sql)
+[rust arm] test/engine-parity/label-guard-tiers.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/labelled-access-allowed.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/labelled-only-floor-stops.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/labelled-only-floors.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/labelled-only-for.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/labelled-only-policy.test.ts: 29 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/labelled-only-reads.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/large-page.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/ledger-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/legacy-slug-spellings-doctor.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/lifecycle.test.ts: 10 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/lifecycle.test.ts stopped: "withReservedConnection passes the callback value through, propagates errors, and leaves the engine usable" on withReservedConnection (raw_sql)
+[rust arm] test/engine-parity/lineage-fact-reads.test.ts: 14 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/link-read-options.test.ts: 17 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/link-reads.test.ts: 16 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/link-temporal.test.ts: 23 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/links-effect-rerun.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/links.test.ts: 41 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/list-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/local-writer-admin.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/local-writer-rotate.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/loop-mutes.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/managed-claims-on-rust.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/managed-git-commit-holds.test.ts: 4 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/managed-git-commit-holds.test.ts stopped: "GCH-03a + F1: a removal whose push failed, retried after its tracking ref was pruned, pushes; the push hold names its step and reason" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/managed-import-sources-extract.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/managed-on-rust.test.ts: 12 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/managed-publication-rerun.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/managed-recovery-on-rust.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/managed-refresh-on-rust.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/managed-restore-federation.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/managed-sync-on-rust.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/managed-sync-pass-on-rust.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/managed-sync-run-on-rust.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/managed-write-scope.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 1 expected divergences
+[rust arm] test/engine-parity/mcp-get-tags.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/meeting-pages.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/meetings-connector-sync-end-to-end.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/meetings-sync.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/member-write-rechecks.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/member-writes-hidden-entities.test.ts: 16 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/member-writes-on-hidden-pages.test.ts: 19 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/memory-mutation-reads.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/memory-proposal-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/memory-recall-dates.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/mention-coverage-private.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/mention-coverage.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/mention-pass.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/migrate-embeddings-usage.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/migrate-engine-source.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/mirror-read-only-flag.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/mixed-set-forwarding.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/multi-writer-conformance.test.ts: 15 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences, 2 standalone (invariant only, not compared with PGLite)
+[rust arm] test/engine-parity/needs-rederive-pages.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/nonowner-remote-writes.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/notifier-freshness.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/notifier-resident.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/notifier.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/oauth-clients.test.ts: 19 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/oauth-clients.test.ts stopped: "agent register on a schema without sources.newest_content_at: a fresh workspace registers, an archived --source is refused, an empty workspace is reused and a dirty one refused" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/oauth-dcr.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/oauth-http.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/oauth-lifecycle.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/oauth-revocation.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/ontology-propose.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/ontology-repair-sites.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/op-checkpoint.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/open-loops.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/open-pages.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/orphan-lifetimes.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/owner-captured-record.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/owner-fact-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/owner-lineage-plain-fact-forms.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/owner-only-marks.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/owner-only-marks.test.ts stopped: "ownerOnlyMarkTriggers names a dropped trigger and ensure recreates it on a table the role owns" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/owner-only-reads.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/owner-only-row-delete-marks.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/owner-recovery-scans.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/owner-write-privacy.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-delete-slug-stores.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-embedding-budget.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-extraction-state.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-fence-writes.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-id-draws.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-lock-anchors.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-mutation-reads.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-policy-reads.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-holds.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-journal.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-probes.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-reads.test.ts: 12 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-rerun.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-rerun.test.ts stopped: "a restore from a backup older than the purge replays the rerun purge once, as it does a purge with no rerun, never as unverified" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/page-purge-scrubs.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-stores.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-sweep.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purges.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-read-options.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-repair-writes.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-snapshot-alias.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-twin.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-vector-flip.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-vector-overflow.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-visibility.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-window-chunk-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-withdrawal-overlay.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-write-readers.test.ts: 5 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-write-readers.test.ts stopped: "a database-only put to an unbound source stores the page and no file; Rust refuses it before admission" on a (raw_sql)
+[rust arm] test/engine-parity/pages.test.ts: 48 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/persistence-binding-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/persistence-declaration.test.ts: 13 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/persistence.test.ts: 72 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/person-duplicates.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/plain-member-reads.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/plain-member-writes.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/privacy-hold-reply.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/private-page-reads.test.ts: 25 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/private-reads-remote.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/projection-drain-reads.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/projection-rebuild-steps.test.ts: 14 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/projection-reseal.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/publication-retry-limit.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/publication-source-lock.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/purge-dry-run.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/purge-gazetteer.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/purge-plan.test.ts: 13 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/purge-receipt-members.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/purge-slug-stores.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/purge-slug-stores.test.ts stopped: "the stores with no typed writer: core edit notices, slug aliases, rename history and page secret occurrences" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/purge-verify.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/purge-writes.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/put-page-missing-link.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/put-page-reason.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/put-source-fork.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/query-filters.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/question-reads.test.ts: 6 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/question-reads.test.ts stopped: "the timeline and takes of the evidence pages, and the new-pages check of the watermark" on listQuestionEvidenceTimeline (pages)
+[rust arm] test/engine-parity/question-reads.test.ts stopped: "a pin with a slug prefix refreshes end to end and publishes a cited answer" on pinned (raw_sql)
+[rust arm] test/engine-parity/raw-sql.test.ts: 1 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/raw-sql.test.ts stopped: "executeRaw binds parameters, returns typed rows and sees the typed writes" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/raw-sql.test.ts stopped: "executeRawDirect answers like executeRaw and joins an open transaction" on executeRawDirect (raw_sql)
+[rust arm] test/engine-parity/raw-sql.test.ts stopped: "runMigration runs every statement of a multi-statement script" on runMigration (raw_sql)
+[rust arm] test/engine-parity/raw-sql.test.ts stopped: "keywordBoundedRead runs the read and returns its value; a throw propagates and the engine stays usable" on keywordBoundedRead (raw_sql)
+[rust arm] test/engine-parity/read-shared-revision.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/read-shared-sources.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/reads-privacy.test.ts: 80 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/reason-tombstones.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/recall-members.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/receipt-compaction-step.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/rechunk-chunk-ids.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/referrer-reads.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/refusal-blocker-sites.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/refusal-swallow-extract.test.ts: 3 equal to PGLite, 7 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: "extract-atoms-input.ts:117 releasing partial dispositions refuses instead of leaving items skipped" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: "extract-atoms-input.ts:138 a transcript tombstone is stamped or refused, never dropped" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: "extract-atoms.ts:470 page discovery refuses instead of finding no pages" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: "extract-atoms.ts:567 the idempotency read refuses instead of saying none were extracted" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: "extract-atoms.ts:612 the tombstone read refuses instead of saying none are tombstoned" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: "extract-atoms.ts:1020 a failed transcript records its strike, and the phase refuses where it cannot" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/refusal-swallow-extract.test.ts stopped: "extract-atoms phase refuses on an engine without the state store instead of reporting no work" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/refusal-swallow-health.test.ts: 5 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/refusal-swallow-health.test.ts stopped: "impact-capture.ts:157 the impact row is written, or refused by name on a store that keeps no impact log" on insertImpactLogRow (raw_sql) pinned until 2026-12-15 (lane 7 a22a4d34-fc34-4498-b3bd-e71df318503c (by design until the store format change; rust/docs/store/remediation-records.md))
+[rust arm] test/engine-parity/refusal-swallow-paths.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/refusal-swallow-sites.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/refusal-swallow-sources.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/refusal-swallows-lane4.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/relational-reads.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/relationship-note-origin-dates.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/relationship-note-origin-source.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/remember-members.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/remember-meta.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/remember-supersede.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/remember-whole.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/remote-access-matrix.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/remote-links.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/remote-policy.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-aliases.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-bookkeeping.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-busy.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-facts-previews-2.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-facts-previews-3.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-facts-previews-4.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-facts-previews.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-fence-kinds.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-fence-records.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-fence-scans.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-frontmatter-holds.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-frontmatter-holds.test.ts stopped: "held files of a purged and a soft-deleted page are needs_review for repair file-drift, and the preview brings neither back" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/repair-generation-kinds.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-history-kinds.test.ts: 15 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-hold-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-owner-kinds.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-page-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-page-scans.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-plan-scans.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-runner.test.ts: 17 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-secret-spans.test.ts: 18 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-slug-spelling.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-slug-spelling.test.ts stopped: "a page stored under an older spelling moves to its normal slug with its id kept, a collision stays, and a second apply moves nothing" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/repair-source-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-takes-timeline.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-twin-merge.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/repair-visibility-default.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/request-index-states.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/request-tools-persist.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/resident-projection.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/resolve-reads.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/restriction-flag-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/retention-purge.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/retrieval-coverage.test.ts: 17 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/retrieval-reflex.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/schema-detect.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/search-caller-refusals.test.ts: 4 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/search-caller-refusals.test.ts stopped: "gbrain questions refresh of a slug-prefix pin gathers the prefix-anchored pages first" on listQuestionCandidatePages (pages)
+[rust arm] test/engine-parity/search-cjk.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/search-deep-query.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/search-feedback-and-date-headers.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/search-privacy-retention.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/search-privacy.test.ts: 25 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/search-private-fence.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/search-reads.test.ts: 21 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/search-refusal-swallows.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/search-space-separators.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/search.test.ts: 24 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/segment-pending-stamp.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/segment-regions.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/segment-sweep-managed.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/segmented-body.test.ts: 22 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/segmented-callers.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/segmented-embedding.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/segmented-fence-staging.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/segmented-ledger-reads.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/segmented-mirror-effects.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/segmented-purge-writes.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/segmented-rewrite.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-arg-reads-entity.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-arg-reads-facts.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-arg-reads-relaxed.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-arg-reads-search.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-g5-member-reads.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-access-control.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-chunks.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-code-edges.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-context-reads.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-contradictions.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-doctor.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-embeddings.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-entity-context.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-eval-capture.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-facts.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-feedback-record.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-files.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-g1-belief-links.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-g1-body.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-g1-brief.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-g1-core-block.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-g1-exact-scan.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-g1-facts-recall.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-g1-household-members.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-g1-link-notes.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-g1-search-probes.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-graph.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-health.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-ingest-log.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-jobs.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-keyword-search.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-links.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-minion-queue.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-oauth-principal.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-ontology.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-page-body.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-page-versions.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-pages-policy.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-pages.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-pages.test.ts stopped: "a remote caller reads the known people names list as the in-process read does" on listKnownNames (raw_sql)
+[rust arm] test/engine-parity/served-remote-persistence-journal.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-raw-data.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-resolve.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-salience.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-search-reads.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-segmented.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-skills-catalog.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-skills-membership.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-sources.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-takes.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-think.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-timeline.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-transactions.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-watches.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-write-requests.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/served-remote-writes.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/session-state-cap.test.ts: 13 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/session-state.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/shared-skill-adoption.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/shared-skill-members.test.ts: 11 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/shared-skill-members.test.ts stopped: "a batch older than 24 hours is outside the replay window and the next issue drops it" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/skill-pack-roots.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/slack-connector-sync-end-to-end.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/slot-ends-callers.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/slot-ends-refusal.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/slot-ends-unslotted-gap.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/slug-normalize.test.ts: 8 equal to PGLite, 9 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "a put by the stored decomposed spelling of a page is refused with the same text, and nothing changes" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "two pages stored under spellings of one slug: a read that finds neither exactly is refused with both named, byte for byte" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "delete_page by the stored decomposed spelling soft-deletes that row in place, with no composed twin" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "restore_page by the stored decomposed spelling restores the row delete_page soft-deleted by it, with no composed twin" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "ontology_propose and takes horizon set by a stored decomposed spelling act on that page, not on its composed look-alike" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored decomposed spelling change that row in place, with no composed twin" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "a put by the stored decomposed spelling is refused even when its composed twin exists, and neither page changes" on a (pages)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/slug-normalize.test.ts stopped: "rows of another source never use up the candidates the readable source holds: two readable spellings are ambiguous, byte for byte" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/slug-spelling-repair-reads.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/slug-spelling-repair-reads.test.ts stopped: "the apply-only writes copy purge tombstones and re-key attachments on the SQL engines and refuse typed on Rust" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/snapshot-body-generation.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/soak-counter-writes.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/source-admin-writes.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/source-archive.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/source-delete.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/source-federate-writes.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/source-last-commit.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/source-order-callers.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/source-resolver-reads.test.ts: 27 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/source-scope-reads.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/source-suggestion.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/source-verify-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sources-add-json.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/spend-log.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/stale-credential-binding.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/stats-pages-by-type-ties.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/stats-vectors.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/stats.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/stored-slug-spellings.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/surfaced-reads.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sweep-reads.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-admission-effects.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-admission.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-aliases.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-checkpoint-callers.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-checkpoint.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-import-provenance.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-pass-pages.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-pass-row-first-lease.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-requests.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-restored-file-holds.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-restored-file-holds.test.ts stopped: "a restored file is held tombstone_edited, re-screened purged_differs after the retention purge, and comes back only on repair file-drift --prefer file" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/sync-route.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-run-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-run.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-stamp.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-status-reads.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-swap-reads.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-txn-rerun.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/sync-txn-rerun.test.ts stopped: "a pass whose marker retirement runs twice counts the retired marker once" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/sync20-trust-a.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/take-held-rows.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/take-proposals.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/take-purge-ledger.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/take-purge-loop-mute-keys.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/take-purge-overlay.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/take-trust-fields.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/take-trust-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/take-vector-search.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/takes-prepare.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/takes-txn-rerun.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/takes.test.ts: 33 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/telemetry.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/text-mention-cap-oracle.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/text-mention-pages-bounded.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/think-gather-takes.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/tie-break-stale-orphan-edge-downgrade.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/tie-purge-files-links-facts.test.ts: 4 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/tie-purge-files-links-facts.test.ts stopped: "the page purge receipt reads the delete request of the lowest id among equal created_at" on executeRaw (raw_sql)
+[rust arm] test/engine-parity/timeline-add.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/timeline-held-rows.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/timeline-reads.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/timeline.test.ts: 37 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/title-fuzzy-like-bound.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/title-fuzzy-unicode.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/topology-named-stop.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/transaction-settings.test.ts: 12 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/transfer-git-durability.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/traversal-cache.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/trust-backfill.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/trust-backfill.test.ts stopped: "every backfill and relower entry point refuses by name before any write on an engine without raw SQL" on runTrustBackfill (raw_sql)
+[rust arm] test/engine-parity/trust-fence.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/trust-floor-refusal.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/trust-keep-ports-sync20.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/trust-keep-ports-sync20.test.ts stopped: "#10176 the claim classifier (chronicle timeline rank included) is raw SQL: a dry run answers on SQL engines, Rust refuses it by name" on runTrustBackfill (raw_sql)
+[rust arm] test/engine-parity/trust-proposals.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/trust-reads.test.ts: 13 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/trust-tier-reads.test.ts: 30 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/trust-withdrawals.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/trust-write-gate.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/twin-merge-rows.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/two-pass-symbol-order.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/typed-config-reads.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/unbound-claim.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/unfenced-facts.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/unowned-refusal-sites.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/unrestricted-caller-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/unrestricted-fact-list-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/unrestricted-member-page-reads.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/valid-time-member-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/vector-candidate-window.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/vector-options.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/vector-score-order.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/version-preimage.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/versions-raw.test.ts: 24 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/volunteer-events.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/wanted-links.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/wanted-markers.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/wedged-reservation.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/whoami-embedding-fix.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/withdrawal-discovery-reads.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/withdrawal-fence.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/withdrawal-forget.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/worktree-terms.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/world-only-spelling-read.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/write-attribution.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/write-guards.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/write-misc.test.ts: 82 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/write-outcome-order.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/write-request-cancel.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/write-request-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/writer-admin.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/writer-registration.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/writer-release.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/writer-status.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/writer-versions.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+rust-tally: wrote /var/tmp/wt-mu12-slug/test/engine-parity/rust-tally.tsv
