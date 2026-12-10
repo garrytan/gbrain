@@ -210,6 +210,27 @@ parityTest('installFactEmbeddings installs a current batch token and stale censu
   const after = await e.readStaleFactEmbeddingCensus({ sourceId: 'default', model: 'facts21-model', dims: 1536, afterId: '0', lastId: '0', limit: 0 });
   expect(installed).toEqual({ installed: 1 }); expect(after.count).toBe(0); return { installed: installed.installed, staleAfter: after.count }; // the members' own answers
 }));
+// p6/outside-voice#9: master checked the backfill's signal before every row's install UPDATE; a signal that fires
+// during the first row stops the batch before the next row, and nothing installs.
+parityTest('installFactEmbeddings stops a batch when its signal fires during a row and installs nothing', { methods: ['installFactEmbeddings'] }, async (e, b) => strict(b, 'installFactEmbeddings', async () => {
+  await e.setConfig('embedding_model', 'facts21-model'); await e.setConfig('embedding_dimensions', '1536');
+  const source = await e.readSourceIncarnation('default'); expect(source).not.toBeNull();
+  await e.insertFact(fact('embedding abort one'), { source_id: 'default' }); await e.insertFact(fact('embedding abort two'), { source_id: 'default' });
+  const census = () => e.readStaleFactEmbeddingCensus({ sourceId: 'default', model: 'facts21-model', dims: 1536, afterId: '0', lastId: '0', limit: 0 });
+  const before = await census();
+  const batch = await e.listStaleFactEmbeddingBatch({ sourceId: 'default', model: 'facts21-model', dims: 1536, afterId: '0', lastId: before.lastId, limit: 2 });
+  expect(batch.length).toBe(2);
+  const vector = `[${Array(1536).fill(0.25).join(',')}]`;
+  const controller = new AbortController();
+  // The first row's vector is read as its install starts: the signal fires there, mid-batch.
+  const first = { id: batch[0]!.id, version: batch[0]!.version, get embedding() { controller.abort(); return vector; } };
+  const outcome = await e.installFactEmbeddings({ sourceId: 'default', incarnation: source!.incarnation, model: 'facts21-model', dims: 1536, columnType: 'halfvec',
+    expect: { model: 'facts21-model', dims: '1536' }, signal: controller.signal, rows: [first, { id: batch[1]!.id, version: batch[1]!.version, embedding: vector }] })
+    .then(value => ({ value }), (error: unknown) => ({ error: (error as Error).name }));
+  const after = await census();
+  expect({ outcome, staleBefore: before.count, staleAfter: after.count }).toEqual({ outcome: { error: 'AbortError' }, staleBefore: 2, staleAfter: 2 });
+  return { outcome, staleAfter: after.count };
+}));
 // The member re-checks the configuration and source inside its own write, and installs a batch as a whole, so a
 // direct caller without the CLI's outer checks still cannot stamp a stale model or leave half a batch.
 parityTest('installFactEmbeddings refuses a stale configuration or source and installs a batch whole', { methods: ['installFactEmbeddings'] }, async (e, b) => strict(b, 'installFactEmbeddings', async () => {

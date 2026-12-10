@@ -52,6 +52,8 @@ export interface FactEmbeddingInstall {
   columnType: 'halfvec' | 'vector';
   expect: { model: string; dims: string };
   rows: readonly { id: string; version: string; embedding: string }[];
+  /** The backfill's signal: checked before each row's install, as master checked it before each row's UPDATE. */
+  signal?: AbortSignal;
 }
 export type RowTrustTable = 'facts' | 'takes' | 'pages';
 export type UnfencedFactScanRow = UnfencedFactRow & { dimension: string | null; page_deleted: boolean };

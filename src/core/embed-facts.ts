@@ -198,7 +198,7 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
         signal.throwIfAborted();
         // One install call per batch: its config and source re-checks run once, and the rows install whole.
         const { installed } = await tx.installFactEmbeddings({ sourceId: opts.sourceId, incarnation: source.incarnation,
-          model, dims, columnType, expect: { model: dbModel ?? '', dims: dbDims ?? '' },
+          model, dims, columnType, expect: { model: dbModel ?? '', dims: dbDims ?? '' }, signal,
           rows: fitting.map((row, i) => ({ id: row.id, version: row.version, embedding: `[${Array.from(vectors[i]).join(',')}]` })) });
         signal.throwIfAborted();
         return installed;

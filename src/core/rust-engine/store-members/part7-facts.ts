@@ -26,7 +26,12 @@ export const expireFactsByIds: Member<'expireFactsByIds'> = (brain, sourceId, id
 export const factsOrAliasesMayMatch: Member<'factsOrAliasesMayMatch'> = (brain, sourceId, tokens, aliases) => guarded(() => storeCall({ member: 'factsOrAliasesMayMatch', sourceId }, () => brain.factsOrAliasesMayMatch({ sourceId, slugTokens: [...tokens], aliasNorms: [...aliases] })));
 export const readStaleFactEmbeddingCensus: Member<'readStaleFactEmbeddingCensus'> = (brain, query) => guarded(() => storeCall({ member: 'readStaleFactEmbeddingCensus', sourceId: query.sourceId }, () => brain.readStaleFactEmbeddingCensus({ ...query })));
 export const listStaleFactEmbeddingBatch: Member<'listStaleFactEmbeddingBatch'> = (brain, query) => guarded(() => storeCall({ member: 'listStaleFactEmbeddingBatch', sourceId: query.sourceId }, () => brain.listStaleFactEmbeddingBatch({ ...query })));
-export const installFactEmbeddings: Member<'installFactEmbeddings'> = (brain, query) => guarded(() => storeCall({ member: 'installFactEmbeddings', sourceId: query.sourceId }, () => brain.installFactEmbeddings({ ...query, rows: query.rows.map(row => ({ id: row.id, version: row.version, embedding: row.embedding })) })));
+// The store installs a batch in one write, so the backfill's signal is checked once, after the rows are read and before that write.
+export const installFactEmbeddings: Member<'installFactEmbeddings'> = (brain, { signal, ...query }) => guarded(() => {
+  const rows = query.rows.map(row => ({ id: row.id, version: row.version, embedding: row.embedding }));
+  signal?.throwIfAborted();
+  return storeCall({ member: 'installFactEmbeddings', sourceId: query.sourceId }, () => brain.installFactEmbeddings({ ...query, rows }));
+});
 export const linkConversationFact: Member<'linkConversationFact'> = (brain, sourceId, link) => { integer('linkConversationFact', link.factId); return guarded(() => storeCall({ member: 'linkConversationFact', sourceId }, () => brain.linkConversationFact(sourceId, { ...link, from: link.from ?? null }))); };
 export const lockPageById: Member<'lockPageById'> = (brain, id) => { integer('lockPageById', id); return guarded(() => storeCall({ member: 'lockPageById' }, () => brain.lockPageById(id))); };
 export const maxConversationRowNum: Member<'maxConversationRowNum'> = (brain, sourceId, slug) => guarded(() => storeCall({ member: 'maxConversationRowNum', sourceId }, () => brain.maxConversationRowNum({ sourceId, slug })));

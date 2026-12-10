@@ -67,6 +67,7 @@ export async function installFactEmbeddings(exec: SqlExecutor, q: FactEmbeddingI
     }
     let installed = 0;
     for (const row of q.rows) {
+      q.signal?.throwIfAborted();
       const rows = await tx.executeRaw(INSTALL_FACT_EMBEDDINGS_SQL[q.columnType], [q.sourceId, [...AUDIT_ROW_SOURCES], q.model, q.dims, row.id, row.version, row.embedding]);
       installed += rows.length;
     }
