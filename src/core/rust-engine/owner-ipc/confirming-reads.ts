@@ -667,7 +667,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   deleteTimelineRows: 'storedTimelineRowsByPageIds for the pages the call named', attachSourcePath: 'readSourceState for that source',
   upsertChronicleRow: 'readChronicleRow for that page, content hash and extractor version',
   reserveChronicleJudgeSlot: 'countRecentChronicleReservations',
-  chronicleStore: 'a SELECT of the rows the call writes',
+  chronicleStore: 'nothing: creating the store repeats no write',
   expireMemoryProposals: 'listMemoryProposalRows for that source', purgeMemoryProposals: 'listMemoryProposalRows for that source',
   // The applied-capture purge (engine-sql/op-checkpoint.ts).
   purgeStaleAppliedCaptures: 'nothing: a purge removes only records past the retention, so running it again removes nothing more',
