@@ -1244,11 +1244,7 @@ fn a_fresh_commit_log_store_that_committed_its_own_open_rows_is_fresh_for_a_seed
     // The config route's own record: the multi-user switch, written by this open through `setConfig`
     // (its commit carries the open's origin and no writer), merges with the seed's config relation.
     s.set_config(crate::MULTIUSER_CONFIG_KEY, "true").unwrap();
-    let r = import(
-        &s,
-        "config",
-        vec![row(&[("key", "k"), ("value", "v")])],
-    );
+    let r = import(&s, "config", vec![row(&[("key", "k"), ("value", "v")])]);
     assert_eq!((r.imported, r.skipped), (1, 0));
 }
 
@@ -1305,7 +1301,9 @@ fn a_put_then_hard_deleted_page_refuses_the_seed() {
     .unwrap();
     s.delete_page("notes/logged-put-delete", None).unwrap();
     assert!(
-        s.read_page_snapshot("notes/logged-put-delete", &Default::default()).unwrap().is_none(),
+        s.read_page_snapshot("notes/logged-put-delete", &Default::default())
+            .unwrap()
+            .is_none(),
         "the hard delete removed the page row"
     );
     wipe_unallowed_data_keys(&s);
@@ -1321,7 +1319,7 @@ fn log_record_count(s: &Store) -> usize {
     let read = s.read().unwrap();
     let mut n = 0;
     scan_prefix(&*read, &[], false, &mut |key, _| {
-        if crate::commit_log::is_log_key(key) && key != &crate::commit_log::meta_key() {
+        if crate::commit_log::is_log_key(key) && key != crate::commit_log::meta_key() {
             n += 1;
         }
         true
