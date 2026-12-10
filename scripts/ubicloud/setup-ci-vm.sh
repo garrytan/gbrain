@@ -33,7 +33,9 @@
 # Knobs: SLOTS (default nproc), BUN_VERSION (default 1.4.4), NODE_VERSION
 # (default 24.18.0), GITLEAKS=0|1,
 # CHECKOUT (default .), CHECKOUT_MARKER (default: none, checkout present),
-# PG_IMAGE (default pgvector/pgvector:pg16; ci-ubicloud.ts --pg-image, e.g.
+# PG_IMAGE (default pgvector/pgvector:pg16 pinned to the digest CI shadow jobs
+# use, because the shadow seed suites compare text folding against the server;
+# ci-ubicloud.ts --pg-image, e.g.
 # pgvector/pgvector:pg15 for the #7112 compatibility audit),
 # PREPARE_IMAGE=1 (install packages and pull images only, then reset
 # cloud-init so the stopped VM can be captured as a machine image).
@@ -49,7 +51,7 @@ GITLEAKS_VERSION=8.30.1
 APT_PACKAGES=(git ca-certificates python3 procps postgresql-client jq gcc libc6-dev)
 GIT_PPA=ppa:git-core/ppa
 GIT_MIN=2.47.0
-PG_IMAGE="${PG_IMAGE:-pgvector/pgvector:pg16}"
+PG_IMAGE="${PG_IMAGE:-pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f}"
 PGBOUNCER_IMAGE=edoburu/pgbouncer:latest
 # Throwaway password of the loopback-only test servers (docker-compose.ci.yml uses the same).
 PG_PASSWORD=postgres

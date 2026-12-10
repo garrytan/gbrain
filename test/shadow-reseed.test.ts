@@ -23,6 +23,7 @@ import { BYTES_PER_ROW, gbString, requiredBytes } from '../src/shadow/seed-disk.
 import { SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { fingerprintRow, NATIVE_FINGERPRINT_ROW } from './helpers/seed-fingerprint-row.ts';
 
 const homes: string[] = [];
 afterEach(() => { for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true }); });
@@ -42,7 +43,7 @@ const fakeStore = async () => ({
 const fakePrimary = (): BrainEngine => {
   const e = {
     capabilities: new Set(), disconnect: async () => undefined,
-    executeRaw: async (sql: string) => (/pg_class/.test(sql) ? [] : [{ schema: 'public', search_path: '"$user", public' }]),
+    executeRaw: async (sql: string) => fingerprintRow(sql) ?? (/pg_class/.test(sql) ? [] : [{ schema: 'public', search_path: '"$user", public' }]),
     transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(e),
   };
   return e as unknown as BrainEngine;
@@ -145,6 +146,28 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
       expect(env.fix?.next).toBe('ask_user');
       expect(`${c.out.join('\n')}${c.err.join('\n')}`).not.toContain(c.home);
     }, { engine: 'rust' });
+  });
+
+  test('a primary whose fingerprint semantics no store reads is refused before shadow mode stops or the old store moves', async () => {
+    await inCase(async c => {
+      // A Turkish-locale primary: its locale name and its "I" fingerprint both differ from what this build reads.
+      const turkish = { ...NATIVE_FINGERPRINT_ROW, datctype: 'tr_TR.UTF-8', current_i: '0'.repeat(64) };
+      const base = fakePrimary() as unknown as { executeRaw: (sql: string) => Promise<unknown[]> };
+      const e = { ...base, executeRaw: async (sql: string) => fingerprintRow(sql, turkish) ?? base.executeRaw(sql), transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(e) };
+      const openPrimary = async () => e as unknown as BrainEngine;
+      const before = snapshot(c.dir);
+      for (const args of [['reseed', '--plan'], ['reseed', '--yes', '--expect', '0000000000000000']]) {
+        c.out.length = 0; c.err.length = 0;
+        const code = await c.run(args, { openPrimary });
+        const text = c.err.join('\n');
+        expect(code, text).not.toBe(0);
+        expect(text).toContain('fingerprint_context');
+        expect(text).toContain('Shadow mode and the old store were not changed');
+        expect(c.out.join('\n')).not.toContain('plan_hash');
+        expect(existsSync(join(c.dir, 'retired'))).toBe(false);
+        expect(snapshot(c.dir)).toEqual(before);
+      }
+    }, { on: true });
   });
 
   test('free disk under twice the old store refuses before anything moves, naming the free and required bytes', async () => {
@@ -255,6 +278,8 @@ describe('gbrain engine shadow reseed: refusals change nothing', () => {
         const e = {
           capabilities: new Set(), disconnect: async () => undefined,
           executeRaw: async (sql: string) => {
+            const fp = fingerprintRow(sql);
+            if (fp) return fp;
             if (/pg_class/.test(sql)) return [{ relname: 'pages', n: -1 }];
             if (/count\(\*\)/.test(sql)) return [{ n: rows() }];
             return [{ schema: 'public', search_path: '"$user", public' }];

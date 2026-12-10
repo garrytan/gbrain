@@ -32,6 +32,8 @@ export interface RustStore {
    * Every value is the column's text form (`::text`, UTC) or null. Not a BrainEngine member.
    */
   importRelation(seedId: string, relation: string, rows: SeedRow[], digests?: SeedDigest[]): Promise<SeedImportResult>;
+  /** Binds a seed to its validated source fingerprint semantics before import. */
+  configureSeedFingerprintContext(seedId: string, context: 'native-v1' | 'en-us-v1'): Promise<void>;
   /**
    * Records that the primary's owner-only held flag (a catalog comment no row shows) was set when the seed read it, so
    * this store holds too (rust/docs/store/seed.md). Resolves true when the record was written. Rejects `invalid_state`
@@ -270,7 +272,7 @@ export interface OpenRustStoreOptions {
   /**
    * Leave a store that holds a seed record at the format number it has. The shadow seed passes it when it opens a
    * store it may resume: it checks the build and the schema before it writes a row, and its first write moves the
-   * store to the seeded-store number (rust/docs/store/format.md, format 26).
+   * store to the seeded-store number (rust/docs/store/format.md, format 28).
    */
   keepSeedFormat?: boolean;
 }
@@ -301,6 +303,10 @@ export async function openRustStore(addon: object, databasePath: string, options
     importRelation: (seedId, relation, rows, digests) => call('importRelation', () => {
       if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error(NO_HELD_RECORD);
       return brain.importRelation(seedId, relation, rows, digests ?? null);
+    }),
+    configureSeedFingerprintContext: (seedId, context) => call('configureSeedFingerprintContext', () => {
+      if (typeof brain.configureSeedFingerprintContext !== 'function') throw new Error('this Rust engine addon cannot validate seed fingerprint semantics');
+      return brain.configureSeedFingerprintContext(seedId, context);
     }),
     holdOwnerOnly: seedId => call('seedOwnerOnlyHeld', () => {
       if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error(NO_HELD_RECORD);
@@ -364,6 +370,38 @@ export async function storedSeedIdAt(addon: object, dir: string): Promise<Stored
   } finally {
     await pool?.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
   }
+}
+
+/**
+ * The retire-only exclusive open of the brain directory `dir` (`Pool.holdToRetire`): no format upgrade, no seed or
+ * fingerprint-context check and no read or write, so a reseed or restart can move or delete a store every normal open refuses
+ * (`shadow_reseed_required`) while it holds the store's own lock. A record file a crash left open gets redb's recovery first,
+ * which rewrites its housekeeping pages. `seedId` is the seed the store records, or null. Rejects as the open does
+ * (`rust_store_locked` while another handle holds it, `rust_store_unreadable`); `close` releases the lock.
+ */
+export interface RetireHold { seedId: string | null; close(): Promise<void> }
+export async function holdStoreToRetire(addon: object, dir: string): Promise<RetireHold> {
+  type HoldPool = StorePool & { holdToRetire?: (dir: string) => Promise<unknown>; releaseRetireHold?: (id: string) => Promise<unknown> };
+  const { Pool } = addon as { Pool: new (threads: number) => HoldPool };
+  const pool = new Pool(1);
+  const shutdown = (): Promise<void> => pool.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
+  let held: { holdId: string; seedId: string | null };
+  try {
+    if (typeof pool.holdToRetire !== 'function' || typeof pool.releaseRetireHold !== 'function') throw new Error('this addon has no holdToRetire');
+    held = await pool.holdToRetire(dir) as { holdId: string; seedId: string | null };
+  } catch (error) {
+    await shutdown();
+    throw mapStoreError(error, { member: 'holdToRetire' });
+  }
+  let released = false;
+  return {
+    seedId: typeof held.seedId === 'string' ? held.seedId : null,
+    async close() {
+      if (released) return;
+      released = true;
+      try { await pool.releaseRetireHold!(held.holdId); } finally { await shutdown(); }
+    },
+  };
 }
 
 export async function verifyStoreDir(addon: object, dir: string, expected?: StoreSnapshotManifest): Promise<StoreVerifyReport> {

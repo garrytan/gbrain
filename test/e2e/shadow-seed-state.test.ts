@@ -145,6 +145,7 @@ d('shadow seed of the identity, link, purge and token relations from Postgres', 
     const sent: Record<string, SeedRow[]> = {};
     const target: SeedTarget = {
       async seedPlan() { return plan; },
+      async configureSeedFingerprintContext() {},
       async holdOwnerOnly() { return true; },
       async importRelation(_seedId, relation, rows) {
         (sent[relation] ??= []).push(...rows);
