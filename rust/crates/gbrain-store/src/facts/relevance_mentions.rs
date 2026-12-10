@@ -9,14 +9,15 @@
 //!   `valid_from`, `id`.
 
 use super::relevance_history::{DatedArg, dated_branches, dated_scope, dated_windows};
-use super::trust::{EntityRef, Pool, PoolArgs, pool_row};
+use super::trust::{EntityRef, Pool, PoolArgs};
 use super::{FactRecord, OwnerOnlyCache, entity_rows, invalid, like, pg_lower_char, source_rows};
 use crate::error::Result;
+use crate::env::iso;
 use crate::keyword::{FtsConfig, or_of_lexemes, plainto_tsquery_in, to_tsvector_in, ts_matches};
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 const OP: &str = "listFactsForRelevance";
@@ -270,11 +271,19 @@ pub(super) fn unslotted_transition_rows(
     Ok(kept
         .iter()
         .map(|row| {
-            let mut value = pool_row(row, Value::Null);
-            if let Some(map) = value.as_object_mut() {
-                map.remove("similarity");
-            }
-            value
+            // The restructured member (master's #11308 port) projects the ranked CTE's eight columns,
+            // not the full pool row: id, source_id, entity_slug, valid_from, source_markdown_slug,
+            // fact, attributed_to, kind.
+            json!({
+                "id": row.id,
+                "source_id": row.source_id,
+                "entity_slug": row.entity_slug,
+                "valid_from": row.valid_from().map(iso),
+                "source_markdown_slug": row.source_markdown_slug,
+                "fact": row.fact,
+                "attributed_to": row.attributed_to,
+                "kind": row.kind,
+            })
         })
         .collect())
 }
