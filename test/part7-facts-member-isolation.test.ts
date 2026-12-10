@@ -42,12 +42,17 @@ for (const { name, run } of CASES) {
       dialect: 'postgres', capabilities: { maxBindParamsPerStatement: 65_533, transactionAdvisoryLocks: true, probesEmbeddingCast: true },
       executeRaw: async (text: string, params: unknown[] = []) => {
         statements.push({ text, params });
+        if (text.startsWith('SELECT key, value FROM config')) return [{ key: 'embedding_dimensions', value: '3' }, { key: 'embedding_model', value: 'model' }];
+        if (text.startsWith('SELECT incarnation::text')) return [{ incarnation: 'inc', archived: false }];
         return name === 'maxConversationRowNum' ? [{ n: null }] : [];
       },
+      // installFactEmbeddings re-checks its guard and writes in one transaction; the recorder runs it inline.
+      transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(exec),
     } as Parameters<typeof facts.expireFactInPlace>[0];
     await run(exec);
     expect(statements.length, `${name} did not issue its typed leaf statement`).toBeGreaterThan(0);
     expect(statements.every(statement => statement.text.length > 0 && Array.isArray(statement.params))).toBe(true);
+    if (name === 'installFactEmbeddings') expect(statements.some(statement => statement.text.startsWith('UPDATE facts f SET embedding='))).toBe(true);
   });
 }
 

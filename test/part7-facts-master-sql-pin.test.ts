@@ -11,6 +11,7 @@ function recorder(rows: unknown[][] = []): { exec: Parameters<typeof facts.expir
   const exec = {
     dialect: 'postgres', capabilities: { maxBindParamsPerStatement: 65_533, transactionAdvisoryLocks: true, probesEmbeddingCast: true },
     executeRaw: async (text: string, params: unknown[] = []) => { calls.push({ text, params }); return rows.shift() ?? []; },
+    transaction: async <T>(fn: (tx: unknown) => Promise<T>) => { calls.push({ text: '<transaction>', params: [] }); return fn(exec); },
   } as Parameters<typeof facts.expireFactInPlace>[0];
   return { exec, calls };
 }
@@ -204,7 +205,11 @@ test('embedding census, batch, and both vector install variants pin master PR #1
     AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL) AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
   OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int)`;
   const auditSources = ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'];
-  const { exec, calls } = recorder([[{ count: '2', last_id: '9' }], [{ id: '7', fact: 'a', version: '11', not_withdrawn: true }], [{ id: '7' }], []]);
+  const guardConfig = "SELECT key, value FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE";
+  const guardSource = 'SELECT incarnation::text AS incarnation, archived FROM sources WHERE id=$1 FOR SHARE';
+  const config = [{ key: 'embedding_dimensions', value: '3' }, { key: 'embedding_model', value: 'model' }];
+  const source = [{ incarnation: 'inc', archived: false }];
+  const { exec, calls } = recorder([[{ count: '2', last_id: '9' }], [{ id: '7', fact: 'a', version: '11', not_withdrawn: true }], config, source, [{ id: '7' }], config, source, []]);
   expect(await facts.readStaleFactEmbeddingCensus(exec, { sourceId: 'src', model: 'model', dims: 3, afterId: '0', lastId: '0', limit: 0 })).toEqual({ count: 2, lastId: '9' });
   expect(await facts.listStaleFactEmbeddingBatch(exec, { sourceId: 'src', model: 'model', dims: 3, afterId: '2', lastId: '9', limit: 4 })).toEqual([{ id: '7', fact: 'a', version: '11', not_withdrawn: true }]);
   expect(await facts.installFactEmbeddings(exec, { sourceId: 'src', incarnation: 'inc', model: 'model', dims: 3, columnType: 'halfvec', expect: { model: 'model', dims: '3' }, rows: [{ id: '7', version: '11', embedding: '[1,2,3]' }] })).toEqual({ installed: 1 });
@@ -212,9 +217,16 @@ test('embedding census, batch, and both vector install variants pin master PR #1
   expect(calls).toEqual([
     { text: censusText, params: ['src', auditSources, 'model', 3] },
     { text: batchText, params: ['src', auditSources, 'model', 3, '2', '9', 4] },
+    // The install's own re-check (not master text: master's caller ran these checks in its transaction), then master's statement.
+    { text: '<transaction>', params: [] },
+    { text: guardConfig, params: [] },
+    { text: guardSource, params: ['src'] },
     { text: `UPDATE facts f SET embedding=$7::halfvec, embedded_at=now(),
              embedding_model=$3,embedded_text_hash=md5(f.fact)
              WHERE ${installWhere} AND f.id=$5::bigint AND f.xmin::text=$6 RETURNING f.id::text`, params: ['src', auditSources, 'model', 3, '7', '11', '[1,2,3]'] },
+    { text: '<transaction>', params: [] },
+    { text: guardConfig, params: [] },
+    { text: guardSource, params: ['src'] },
     { text: `UPDATE facts f SET embedding=$7::vector, embedded_at=now(),
              embedding_model=$3,embedded_text_hash=md5(f.fact)
              WHERE ${installWhere} AND f.id=$5::bigint AND f.xmin::text=$6 RETURNING f.id::text`, params: ['src', auditSources, 'model', 3, '8', '12', '[4,5,6]'] },

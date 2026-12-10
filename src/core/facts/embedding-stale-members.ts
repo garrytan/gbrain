@@ -45,11 +45,31 @@ export async function readStaleFactEmbeddingCensus(exec: SqlExecutor, q: Embeddi
 export async function listStaleFactEmbeddingBatch(exec: SqlExecutor, q: EmbeddingBatchQuery): Promise<Array<{ id: string; fact: string; version: string; not_withdrawn: boolean }>> {
   return exec.executeRaw(STALE_FACT_EMBEDDING_BATCH_SQL, [q.sourceId, [...AUDIT_ROW_SOURCES], q.model, q.dims, q.afterId, q.lastId, q.limit]);
 }
+const INSTALL_SOURCE_SQL = 'SELECT incarnation::text AS incarnation, archived FROM sources WHERE id=$1 FOR SHARE';
+const INSTALL_CONFIG_SQL = "SELECT key, value FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE";
+/**
+ * The master install statement per row, in one transaction (a savepoint inside the caller's) that first re-checks what
+ * the Rust member checks inside its write: the configuration still records `expect`, embeddings are not turned off,
+ * and the source keeps its incarnation. A direct caller without the CLI's outer checks then cannot stamp a stale model,
+ * and a row the store refuses rolls back the rows before it.
+ */
 export async function installFactEmbeddings(exec: SqlExecutor, q: FactEmbeddingInstall): Promise<{ installed: number }> {
-  let installed = 0;
-  for (const row of q.rows) {
-    const rows = await exec.executeRaw(INSTALL_FACT_EMBEDDINGS_SQL[q.columnType], [q.sourceId, [...AUDIT_ROW_SOURCES], q.model, q.dims, row.id, row.version, row.embedding]);
-    installed += rows.length;
-  }
-  return { installed };
+  return exec.transaction(async tx => {
+    const config = new Map((await tx.executeRaw<{ key: string; value: string }>(INSTALL_CONFIG_SQL)).map(row => [row.key, row.value]));
+    const disabled = config.get('embedding_disabled');
+    if (q.model !== q.expect.model || Number(q.expect.dims.trim()) !== q.dims || config.get('embedding_model') !== q.expect.model
+      || config.get('embedding_dimensions') !== q.expect.dims || (disabled !== undefined && disabled !== 'false')) {
+      throw new Error('Embedding model changed during fact backfill; rerun the scoped preview');
+    }
+    const [source] = await tx.executeRaw<{ incarnation: string | null; archived: boolean }>(INSTALL_SOURCE_SQL, [q.sourceId]);
+    if (!source || source.archived || source.incarnation !== q.incarnation) {
+      throw new Error('Source identity changed during fact backfill; rerun the scoped preview');
+    }
+    let installed = 0;
+    for (const row of q.rows) {
+      const rows = await tx.executeRaw(INSTALL_FACT_EMBEDDINGS_SQL[q.columnType], [q.sourceId, [...AUDIT_ROW_SOURCES], q.model, q.dims, row.id, row.version, row.embedding]);
+      installed += rows.length;
+    }
+    return { installed };
+  });
 }

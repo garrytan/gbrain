@@ -198,6 +198,39 @@ parityTest('installFactEmbeddings installs a current batch token and stale censu
   const after = await e.readStaleFactEmbeddingCensus({ sourceId: 'default', model: 'facts21-model', dims: 1536, afterId: '0', lastId: '0', limit: 0 });
   expect(installed).toEqual({ installed: 1 }); expect(after.count).toBe(0); return { installed: installed.installed, staleAfter: after.count }; // the members' own answers
 }));
+// The member re-checks the configuration and source inside its own write, and installs a batch as a whole, so a
+// direct caller without the CLI's outer checks still cannot stamp a stale model or leave half a batch.
+parityTest('installFactEmbeddings refuses a stale configuration or source and installs a batch whole', { methods: ['installFactEmbeddings'] }, async (e, b) => strict(b, 'installFactEmbeddings', async () => {
+  await e.setConfig('embedding_model', 'facts21-model'); await e.setConfig('embedding_dimensions', '1536');
+  const source = await e.readSourceIncarnation('default'); expect(source).not.toBeNull();
+  await e.insertFact(fact('embedding guard one'), { source_id: 'default' }); await e.insertFact(fact('embedding guard two'), { source_id: 'default' });
+  const census = () => e.readStaleFactEmbeddingCensus({ sourceId: 'default', model: 'facts21-model', dims: 1536, afterId: '0', lastId: '0', limit: 0 });
+  const before = await census();
+  const rows = await e.listStaleFactEmbeddingBatch({ sourceId: 'default', model: 'facts21-model', dims: 1536, afterId: '0', lastId: before.lastId, limit: 2 });
+  expect(rows).toHaveLength(2);
+  const vector = (dims: number) => `[${Array(dims).fill(0.25).join(',')}]`;
+  const install = (over: Record<string, unknown>, batch = rows.map(row => ({ id: row.id, version: row.version, embedding: vector(1536) }))) =>
+    e.installFactEmbeddings({ sourceId: 'default', incarnation: source!.incarnation, model: 'facts21-model', dims: 1536, columnType: 'halfvec', expect: { model: 'facts21-model', dims: '1536' }, rows: batch, ...over })
+      .then(r => `installed ${r.installed}`, (error: Error) => error.message);
+  const outcomes: string[] = [];
+  await e.setConfig('embedding_model', 'facts21-other');
+  outcomes.push(await install({}));
+  await e.setConfig('embedding_model', 'facts21-model'); await e.setConfig('embedding_disabled', 'true');
+  outcomes.push(await install({}));
+  await e.setConfig('embedding_disabled', 'false');
+  outcomes.push(await install({ incarnation: '00000000-0000-4000-8000-000000000000' }));
+  // The second vector has the wrong width, so the store refuses it after the first row's write.
+  const failed = await install({}, [{ id: rows[0]!.id, version: rows[0]!.version, embedding: vector(1536) }, { id: rows[1]!.id, version: rows[1]!.version, embedding: vector(3) }]);
+  const after = await census();
+  expect(outcomes).toEqual([
+    'Embedding model changed during fact backfill; rerun the scoped preview',
+    'Embedding model changed during fact backfill; rerun the scoped preview',
+    'Source identity changed during fact backfill; rerun the scoped preview',
+  ]);
+  expect(failed.startsWith('installed')).toBe(false);
+  expect(after.count).toBe(before.count);
+  return { outcomes, failedBatchInstalledNothing: after.count === before.count, staleAfter: after.count - before.count };
+}));
 parityTest('setRowTrustTier lowers tier and records its owner decision', { methods: ['setRowTrustTier'] }, async (e, b) => strict(b, 'setRowTrustTier', async () => {
   const target = await e.insertFact(fact('trust target'), { source_id: 'default' }); const control = await e.insertFact(fact('trust control'), { source_id: 'default' });
   expect(await e.setRowTrustTier('facts', target.id, 'external_untrusted', '{"tier":"external_untrusted"}')).toEqual([target.id]);
