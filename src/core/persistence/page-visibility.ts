@@ -1,7 +1,7 @@
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
 import { admitsTrust, isTrustTier, type TrustTier } from '../trust/tier.ts';
 import { remotePrivacyRelaxed, requestRemotePolicy, type FolderCoverage } from '../search/private-visibility.ts';
-import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
+import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess, withoutCallerAccess } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { audienceMemberIds } from '../access/members.ts';
 import { ownerSpeaksForItself } from '../access/member-facts.ts';
@@ -11,7 +11,7 @@ import { folderAccessForAll, memberIdentityFor, resolveAudienceIdentities } from
 import { appliedRules } from '../access/policy.ts';
 import { folderRulesAllow, ruleCovers } from '../access/folder-rules.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { resolveReadEligibility } from '../eligibility/policy.ts';
+import { FILTER_POLICY_FLOOR, loadTrustReadConfig, resolveReadEligibility, strictestFloor } from '../eligibility/policy.ts';
 import { singleMemberAudience, type AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { grantFromClient, grantFromRow, grantFromTokenRow, privatePagesSources } from '../grants/model.ts';
@@ -56,12 +56,12 @@ export async function excludesPrivateWritesAtAdmission(engine: SqlEngine, remote
  * member-access part applies even when an operator relaxed privacy.
  */
 export function authorizePageVisibility(engine: VisibilityEngine, authority: WriteAuthority, page: string): Promise<void> {
-  // Capy 01M9G10Y20CPJ7P8C9703J1GZV: the gate renders its probe and its writer policy under an explicit empty
-  // private-pages grant, never the ambient caller's record — a stored publication answers the same under no
-  // caller scope (consumer.ts, effect-recovery.ts) and under a foreign caller's grant (the dispatch paths), and
-  // the readers test stays the gate's rule. The writer's own read grades keep its grant (writerReadPolicyForReads
-  // gathers credentialPrivateSources separately).
-  return withCallerAccess({ privateReadableSources: [] }, () => authorizePageVisibilityInner(engine, authority, page));
+  // Capy 01M9G10Y20CPJ7P8C9703J1GZV, carbon r11: the gate runs outside every caller record, never under the ambient
+  // one — a partial withCallerAccess keeps the caller's hidePrivate, owner, folder coverage and grant, so a stored
+  // publication answers the same under no caller scope (consumer.ts, effect-recovery.ts) and under a foreign
+  // caller's dispatch, and the readers test stays the gate's rule. The writer's own read grades keep its grant
+  // (writerReadPolicyForReads gathers credentialPrivateSources separately).
+  return withoutCallerAccess(() => authorizePageVisibilityInner(engine, authority, page));
 }
 
 async function authorizePageVisibilityInner(engine: VisibilityEngine, authority: WriteAuthority, page: string): Promise<void> {
@@ -169,14 +169,15 @@ export async function writerReadPolicyForReads(engine: BrainEngine, authority: W
   const folder = remotePolicy.restricted ? await folderAccessForAll(engine, identities) : { satisfiedRuleIds: [] as string[], folderCoverage: [] as FolderCoverage[] };
   const labelledOnly = !owner && remotePolicy.restricted && await anyLabelledOnlyMember(engine) && await writerLabelledOnly(engine, authority, identities);
   const privateReadableSources = single ? await credentialPrivateSources(engine, authority.principal) : [];
-  const base = currentCallerAccess();
+  // Carbon r11: built from the writer alone and rendered outside every caller record, so no field of the caller
+  // that later calls the filter (applyRemoteReadPolicy, ownerReads) carries into the writer's read grades.
   const access = {
-    ...base, identity, audience, audienceIdentities: identities.length > 1 ? identities : [], actor: null,
+    identity, audience, audienceIdentities: identities.length > 1 ? identities : [], actor: null,
     satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage,
     privateReadableSources, hidePrivate: single ? !relaxed && !owner : true, owner, lineage, ownerReadsRestricted,
     audienceKindMembers, labelledOnly, restricted: remotePolicy.restricted, remotePolicy,
   };
-  return (pageAlias: string) => withCallerAccess(access, () => privatePagesFilterForCaller(pageAlias));
+  return (pageAlias: string) => withoutCallerAccess(() => withCallerAccess(access, () => privatePagesFilterForCaller(pageAlias)));
 }
 
 /** The private-pages sources the stored credential's own grant opens (GBRA-156), re-resolved live from its row, so a
@@ -548,4 +549,63 @@ function ownerWriteKeepsLabels(frontmatter: Record<string, unknown>, stored: { f
 /** The one refusal a remote writer gets for a target it may not see; other visibility refusals reuse it verbatim. */
 export function pageNotVisibleError() {
   return opError('page_not_found', 'Page not found.', 'This page does not exist or is not visible to this connection, so nothing was written. Do not retry this slug as a create; ask the user whether the page exists and who can read it, or write to a different slug.');
+}
+
+/** The effective trust floor a stored remote writer's reads apply: the stricter of its admission floor, its credential's
+ * current floor (re-read live) and the filter policy; undefined when none applies. */
+export async function writerEffectiveReadFloor(engine: BrainEngine, authority: WriteAuthority): Promise<TrustTier | undefined> {
+  const config = await loadTrustReadConfig(engine);
+  const live = await liveCredentialFloor(engine, authority.principal);
+  return strictestFloor(isTrustTier(authority.minTrust) ? authority.minTrust : undefined, live,
+    config.mode === 'filter' ? FILTER_POLICY_FLOOR : undefined);
+}
+
+/** Whether a stored remote writer cannot read a page, by every rule its own reads answer under: the read policy a
+ * get_page of its credential applies (member access, then the privacy part when the read side has not relaxed it —
+ * writerReadPolicySql, re-resolved live for the stored authority), the re-derivation hold, and the effective trust
+ * floor (the stricter of the admission floor, the credential's current floor and the filter policy). The write-side
+ * visibility rules (owner-only sources, the owner's own-write carve-outs) answer writes, not reads, so they have no
+ * vote here: a reader the read policy admits must grade as reading. A name no live page row answers as visible, as
+ * the caller's own reads treat a dangling citation; a check that fails throws. */
+export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority): (slug: string) => Promise<boolean> {
+  let floorOnce: Promise<TrustTier | undefined> | undefined;
+  let policyOnce: Promise<(pageAlias: string) => string> | undefined;
+  const effectiveFloor = () => floorOnce ??= writerEffectiveReadFloor(engine, authority);
+  // MUST 5 (carbon r2): the writer's own READ policy, with every widening a get_page of its credential gets
+  // (writerReadPolicyForReads) — the owner's privacy relaxation, lineage and owner_reads_restricted opt-in, the
+  // credential's private-pages grant — recomputed ALS-free so a background publication judges by its writer's reads.
+  const readPolicy = () => policyOnce ??= writerReadPolicyForReads(engine, authority);
+  // Capy: a name no live page row answers and a page the caller cannot read answer the SAME way — a remote
+  // writer can cite a guessed slug on its own page and watch whether the citation block vanishes from its edit
+  // view, so a visible dangling citation would leak that an inaccessible slug exists, exactly what direct reads
+  // hide. Only the member who speaks for itself (the stored owner, no on_behalf_of audience) keeps a dangling
+  // citation as its own reads treat it — visible, editable, master's result.
+  let ownerOnce: Promise<boolean> | undefined;
+  const ownerSpeaks = () => ownerOnce ??= storedOwnerSpeaksForItself(engine, authority);
+  const missing = (error: unknown): boolean => {
+    if (error instanceof OperationError && error.code === 'page_not_found') return true;
+    throw error;
+  };
+  return slug => (async () => {
+    const [row] = await engine.executeRaw<{ trust_tier: string | null; readable: boolean | null }>(
+      `SELECT trust_tier, ${rederiveHiddenSql('pages', 'p')} AS readable FROM pages p WHERE p.source_id=$1 AND p.slug=$2`,
+      [authority.sourceId, slug]);
+    if (!row) return !(await ownerSpeaks()); // missing and unreadable answer alike, except for the stored owner
+    const [hidden] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT (${(await readPolicy())('pages')}) LIMIT 1`,
+      [authority.sourceId, slug]);
+    if (hidden) return true;
+    if (row.readable === false) return true;
+    const floor = await effectiveFloor();
+    return floor !== undefined && !admitsTrust(isTrustTier(row.trust_tier) ? row.trust_tier : 'unknown', floor);
+  })().catch(missing);
+}
+
+/** The current per-credential read floor of a legacy token or OAuth client (none for any other principal). */
+async function liveCredentialFloor(engine: BrainEngine, principal: WriteAuthority['principal']): Promise<TrustTier | undefined> {
+  const sql = principal.kind === 'legacy_token'
+    ? 'SELECT min_trust FROM access_tokens WHERE id=$1::uuid'
+    : principal.kind === 'oauth_client' ? 'SELECT min_trust FROM oauth_clients WHERE client_id=$1' : null;
+  if (!sql) return undefined;
+  const [row] = await engine.executeRaw<{ min_trust: string | null }>(sql, [principal.id]);
+  return isTrustTier(row?.min_trust) ? row.min_trust : undefined;
 }

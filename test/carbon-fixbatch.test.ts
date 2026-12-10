@@ -41,7 +41,9 @@ import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { linkMember } from '../src/core/access/actor.ts';
 import { recordSlugLineAlias } from '../src/core/page-state/rename-alias.ts';
-import { authorizePageVisibility } from '../src/core/persistence/page-visibility.ts';
+import { authorizePageVisibility, writerReadPolicy, writerReadPolicyForReads } from '../src/core/persistence/page-visibility.ts';
+import { renderWriterReadPolicy } from '../src/core/engine-sql/remote-links.ts';
+import { withEngineScope } from '../src/core/engine-scope.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { parseRescopeTokenArgs, rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
 import type { WriteAuthority } from '../src/core/persistence/model.ts';
@@ -732,6 +734,62 @@ for (const kind of testBackends()) {
       });
     }, 180_000);
 
+    test(`the publication gate never inherits the ambient caller's privacy, owner or folder-coverage fields (carbon r11 MUST 1, GZV) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // withCallerAccess resets the ambient record only when an identity or audience is passed, so the gate's
+        // { privateReadableSources: [] } wrap and renderWriterReadPolicy's own wrap still inherited the caller's
+        // hidePrivate, owner and folderCoverage: a stored member write answered one way under no caller scope and
+        // another under the owner's dispatch. Each field is checked on its own, then the reviewer's exact repro.
+        // Every operation and persistence consumer runs in its engine's scope, which carries the schema version the
+        // owner-only test renders by (outside one it fails closed and hides every page once an owner-only source exists).
+        await withEngineScope(engine, async () => {
+          const member = await memberAuth('fix-member');
+          const scene = await ambientScene(member);
+          const gate = (slug: string) => authorizePageVisibility(engine, scene.authority, slug).then(() => 'allowed', (e: { code: string }) => e.code);
+          expect([await gate(scene.privateSlug), await gate(scene.derivedSlug), await gate(scene.publicSlug)]).toEqual(['page_not_found', 'page_not_found', 'allowed']);
+          // Every field is gathered before one comparison, so a red run names each field that leaks, not the first.
+          const under: string[][] = [], bare: string[][] = [];
+          for (const { name, access, slug } of scene.ambient) {
+            under.push([name, await withCallerAccess(access, () => gate(slug))]);
+            bare.push([name, await gate(slug)]);
+          }
+          expect(under).toEqual(bare);
+          // The reviewer's exact repro: the member's write gate under the owner's dispatch record.
+          expect(await withCallerAccess({ identity: ['member:fix-owner'], hidePrivate: false, owner: true }, () => gate(scene.privateSlug))).toBe('page_not_found');
+        });
+      });
+    }, 180_000);
+
+    test(`the writer read policy renders the same text and rows under any ambient caller record (carbon r11 MUST 1, GZV) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        await withEngineScope(engine, async () => {
+          const member = await memberAuth('fix-member');
+          const scene = await ambientScene(member);
+          const policy = await writerReadPolicy(engine, scene.authority);
+          const rows = async (slug: string, sql: string) => (await engine.executeRaw<{ slug: string }>(
+            `SELECT p.slug FROM pages p WHERE p.source_id='default' AND p.slug=$1 AND ${sql}`, [slug])).map(r => r.slug);
+          for (const hidePrivate of [true, false]) {
+            const bare = renderWriterReadPolicy(policy, 'p', hidePrivate);
+            expect([hidePrivate, await rows(scene.privateSlug, bare), await rows(scene.derivedSlug, bare), await rows(scene.publicSlug, bare)])
+              .toEqual([hidePrivate, hidePrivate ? [] : [scene.privateSlug], [], [scene.publicSlug]]);
+            const underRows: unknown[][] = [], bareRows: unknown[][] = [], underText: unknown[][] = [];
+            for (const { name, access, slug } of scene.ambient) {
+              const under = withCallerAccess(access, () => renderWriterReadPolicy(policy, 'p', hidePrivate));
+              underRows.push([name, hidePrivate, await rows(slug, under)]);
+              bareRows.push([name, hidePrivate, await rows(slug, bare)]);
+              underText.push([name, hidePrivate, under === bare]);
+            }
+            expect(underRows).toEqual(bareRows);
+            expect(underText).toEqual(scene.ambient.map(({ name }) => [name, hidePrivate, true]));
+          }
+          // The writer's own read grades (writerReadPolicyForReads) render from the writer alone too.
+          const forReads = await writerReadPolicyForReads(engine, scene.authority);
+          expect(scene.ambient.map(({ name, access }) => [name, withCallerAccess(access, () => forReads('p')) === forReads('p')]))
+            .toEqual(scene.ambient.map(({ name }) => [name, true]));
+        });
+      });
+    }, 180_000);
+
     test(`a delimiter at the head boundary and on a row boundary still names its source (Capy) (${kind})`, async () => {
       await fixture(kind, async () => {
         // The ` — ` separator whose dash is the carry head's final character (its space past the boundary), and
@@ -1009,6 +1067,30 @@ for (const kind of testBackends()) {
 /** Re-grant or revoke a cited page's readers through its frontmatter (the row's readers set is derived from
  * there), then wait (bounded) until the derived row shows the intended set twice: a putPage-based change rides the
  * pending-write queue under write_through=false and can publish after a newer state, so this path never queues. */
+/** The pages and ambient records of the carbon r11 GZV tests: a private page whose readers name the member (only the
+ * privacy part hides it), a page derived from an owner-only source (only the owner-only part hides it) and a public
+ * page; each ambient record carries one field that must not bleed into the publication gate. */
+async function ambientScene(member: Auth): Promise<{ authority: WriteAuthority; privateSlug: string; derivedSlug: string; publicSlug: string;
+  ambient: Array<{ name: string; access: Parameters<typeof withCallerAccess>[0]; slug: string }> }> {
+  const privateSlug = 'notes/gate-private', derivedSlug = 'notes/gate-derived', publicSlug = 'notes/gate-public';
+  await engine.putPage(privateSlug, { type: 'note', title: 'Gate private', compiled_truth: 'GATE private.', timeline: '', frontmatter: { readable_by: ['member:fix-member'], visibility: 'private' } }, { sourceId: 'default' });
+  await engine.putPage(publicSlug, { type: 'note', title: 'Gate public', compiled_truth: 'GATE public.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+  await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault-example', 'vault-example', '{"owner_only": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config`);
+  await engine.putPage('notes/vault-secret', { type: 'note', title: 'Vault', compiled_truth: 'VAULT secret.', timeline: '', frontmatter: {} }, { sourceId: 'vault-example' });
+  await engine.putPage(derivedSlug, { type: 'note', title: 'Gate derived', compiled_truth: 'GATE derived.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+  const id = async (slug: string, source: string) => String((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1 AND source_id=$2', [slug, source]))[0]!.id);
+  await engine.executeRaw("INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')",
+    [await id(derivedSlug, 'default'), await id('notes/vault-secret', 'vault-example')]);
+  __resetPrivateVisibilityCacheForTests();
+  const authority = { version: 1, principal: { kind: 'legacy_token', id: String(member.principal.id) }, remote: true, excludePrivate: true, sourceId: 'default',
+    sourceIncarnation: 'unused', scopes: ['read', 'write'], operations: null, slugPrefixes: null } as unknown as WriteAuthority;
+  return { authority, privateSlug, derivedSlug, publicSlug, ambient: [
+    { name: 'hidePrivate:false', access: { hidePrivate: false }, slug: privateSlug },
+    { name: 'owner:true', access: { owner: true }, slug: derivedSlug },
+    { name: 'folderCoverage', access: { folderCoverage: [{ source_id: 'default', prefix: '' }] }, slug: publicSlug },
+  ] };
+}
+
 async function setReaders(slug: string, readers: string[]): Promise<void> {
   const want = readers.map(r => `member:${r}`).sort().join(',');
   const read = async (): Promise<string | null> => {

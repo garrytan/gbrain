@@ -32,13 +32,10 @@ import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { stageBatchBytes } from '../page-body/limits.ts';
 import { readEntryState } from '../page-body/entry-state.ts';
 import { hiddenBefore, openSegmentedBody, projectedLayout, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
-import { storedOwnerSpeaksForItself, storedWriterReadsHeld, writerReadPolicyForReads } from './page-visibility.ts';
+import { storedOwnerSpeaksForItself, storedWriterReadsHeld, writerCannotRead, writerEffectiveReadFloor } from './page-visibility.ts';
 import { cutOracle, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
 import { extractBodyLinks, findTimelineSourceDelimiter, unwrapWikilink, type SlugResolver } from '../link-extraction.ts';
 import { normalizeSlug } from '../utils.ts';
-import { admitsTrust, isTrustTier, type TrustTier } from '../trust/tier.ts';
-import { FILTER_POLICY_FLOOR, loadTrustReadConfig, strictestFloor } from '../eligibility/policy.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
@@ -441,61 +438,6 @@ export async function assertEditCitationsStillReadable(tx: BrainEngine, row: Wri
 
 /** One remote edit checks at most this many distinct citation sources; a page citing more is refused whole. */
 export const MAX_CITED_SOURCES_CHECKED = 512;
-
-/** Whether a stored remote writer cannot read a page, by every rule its own reads answer under: the read policy a
- * get_page of its credential applies (member access, then the privacy part when the read side has not relaxed it —
- * writerReadPolicySql, re-resolved live for the stored authority), the re-derivation hold, and the effective trust
- * floor (the stricter of the admission floor, the credential's current floor and the filter policy). The write-side
- * visibility rules (owner-only sources, the owner's own-write carve-outs) answer writes, not reads, so they have no
- * vote here: a reader the read policy admits must grade as reading. A name no live page row answers as visible, as
- * the caller's own reads treat a dangling citation; a check that fails throws. */
-export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority): (slug: string) => Promise<boolean> {
-  let floorOnce: Promise<TrustTier | undefined> | undefined;
-  let policyOnce: Promise<(pageAlias: string) => string> | undefined;
-  const effectiveFloor = () => floorOnce ??= (async () => {
-    const config = await loadTrustReadConfig(engine);
-    const live = await liveCredentialFloor(engine, authority.principal);
-    return strictestFloor(isTrustTier(authority.minTrust) ? authority.minTrust : undefined, live,
-      config.mode === 'filter' ? FILTER_POLICY_FLOOR : undefined);
-  })();
-  // MUST 5 (carbon r2): the writer's own READ policy, with every widening a get_page of its credential gets
-  // (writerReadPolicyForReads) — the owner's privacy relaxation, lineage and owner_reads_restricted opt-in, the
-  // credential's private-pages grant — recomputed ALS-free so a background publication judges by its writer's reads.
-  const readPolicy = () => policyOnce ??= writerReadPolicyForReads(engine, authority);
-  // Capy: a name no live page row answers and a page the caller cannot read answer the SAME way — a remote
-  // writer can cite a guessed slug on its own page and watch whether the citation block vanishes from its edit
-  // view, so a visible dangling citation would leak that an inaccessible slug exists, exactly what direct reads
-  // hide. Only the member who speaks for itself (the stored owner, no on_behalf_of audience) keeps a dangling
-  // citation as its own reads treat it — visible, editable, master's result.
-  let ownerOnce: Promise<boolean> | undefined;
-  const ownerSpeaks = () => ownerOnce ??= storedOwnerSpeaksForItself(engine, authority);
-  const missing = (error: unknown): boolean => {
-    if (error instanceof OperationError && error.code === 'page_not_found') return true;
-    throw error;
-  };
-  return slug => (async () => {
-    const [row] = await engine.executeRaw<{ trust_tier: string | null; readable: boolean | null }>(
-      `SELECT trust_tier, ${rederiveHiddenSql('pages', 'p')} AS readable FROM pages p WHERE p.source_id=$1 AND p.slug=$2`,
-      [authority.sourceId, slug]);
-    if (!row) return !(await ownerSpeaks()); // missing and unreadable answer alike, except for the stored owner
-    const [hidden] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT (${(await readPolicy())('pages')}) LIMIT 1`,
-      [authority.sourceId, slug]);
-    if (hidden) return true;
-    if (row.readable === false) return true;
-    const floor = await effectiveFloor();
-    return floor !== undefined && !admitsTrust(isTrustTier(row.trust_tier) ? row.trust_tier : 'unknown', floor);
-  })().catch(missing);
-}
-
-/** The current per-credential read floor of a legacy token or OAuth client (none for any other principal). */
-async function liveCredentialFloor(engine: BrainEngine, principal: WriteAuthority['principal']): Promise<TrustTier | undefined> {
-  const sql = principal.kind === 'legacy_token'
-    ? 'SELECT min_trust FROM access_tokens WHERE id=$1::uuid'
-    : principal.kind === 'oauth_client' ? 'SELECT min_trust FROM oauth_clients WHERE client_id=$1' : null;
-  if (!sql) return undefined;
-  const [row] = await engine.executeRaw<{ min_trust: string | null }>(sql, [principal.id]);
-  return isTrustTier(row?.min_trust) ? row.min_trust : undefined;
-}
 
 /** The citation sources in a page body the stored remote writer cannot read (none for a trusted local writer). The
  * guard judges every remote caller — the owner included — by its own read policy, so a cited page its get_page
@@ -1614,12 +1556,7 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
   // policy): ordinary long prose that merely names a year must not refuse that caller's edit. Sources the scan
   // does classify are still collected and still refused per-citation below, so a page that caller's own reads
   // refuse stays guarded; every other caller keeps the fail-closed refusal.
-  const classificationGuarded = !ownerCapExempt || (async () => {
-    const config = await loadTrustReadConfig(engine);
-    const live = await liveCredentialFloor(engine, authority.principal);
-    return strictestFloor(isTrustTier(authority.minTrust) ? authority.minTrust : undefined, live,
-      config.mode === 'filter' ? FILTER_POLICY_FLOOR : undefined) !== undefined;
-  })();
+  const classificationGuarded = !ownerCapExempt || writerEffectiveReadFloor(engine, authority).then(floor => floor !== undefined);
   const sources = new Set<string>();
   let decoder = new TextDecoder('utf-8');
   let carry = '';
