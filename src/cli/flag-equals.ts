@@ -109,6 +109,10 @@ export const COMMAND_VALUES: Readonly<Record<string, readonly string[]>> = {
     '--token-id', '--age-band', '--channels', '--blocked-channels', '--blocked-keywords', '--daily-limit',
     '--key-path', '--out', '--version', '--ttl-hours', '--min-duration', '--file', '--queue-id',
     '--op-id', '--action', '--decision', '--resolved-at', '--undoable-until', '--parent-note',
+    '--principal', '--label', '--auth', '--pubkey', '--require-route', '--allowed-tailnet-node-id',
+    '--allowed-tailnet-tag', '--bind-target', '--bind-session', '--isolation', '--trust-tier',
+    '--scopes', '--allowed-targets', '--allowed-harnesses', '--max-concurrent-sessions',
+    '--max-lanes', '--taint', '--out-token-file', '--out-key-file', '--grant-id',
   ],
 };
 
