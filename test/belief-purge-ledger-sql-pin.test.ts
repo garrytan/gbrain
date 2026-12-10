@@ -8,7 +8,9 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: each member sends exactly the old statement text and parameter list; the old texts below were recorded
- *    from the call sites on rust-engine/purge-receipt-e2e abd75465fb.
+ *    from the call sites on rust-engine/purge-receipt-e2e abd75465fb. One text is newer on purpose: master's #11252
+ *    (GST-5605) made the derived-stream read cross-source (`($1::text IS NULL OR source_id = $1)`, a `source_id` column),
+ *    and the member now sends master's current statement, byte for byte, binding null when the read resolves every source.
  *  - Regression: a reworded statement changes what the SQL engines redact or read, which the parity cases compare only
  *    by outcome.
  *  - Seam: a recording executor in place of the engine's `executeRaw`.
@@ -16,7 +18,7 @@
 import { describe, expect, test } from 'bun:test';
 import * as L from '../src/core/engine-sql/belief-purge-ledger.ts';
 
-const OLD_DERIVED = "SELECT 'facts:' || id AS ref, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts\n      WHERE source_id = $1 AND id = ANY($2::bigint[]) AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL\n    UNION ALL SELECT 'takes:' || k.id, p.slug FROM takes k JOIN pages p ON p.id = k.page_id WHERE p.source_id = $1 AND k.id = ANY($3::bigint[])\n    UNION ALL SELECT 'pages:' || id, slug FROM pages WHERE source_id = $1 AND id = ANY($4::int[])";
+const OLD_DERIVED = "SELECT 'facts:' || id AS ref, source_id, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts\n      WHERE ($1::text IS NULL OR source_id = $1) AND id = ANY($2::bigint[]) AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL\n    UNION ALL SELECT 'takes:' || k.id, p.source_id, p.slug FROM takes k JOIN pages p ON p.id = k.page_id WHERE ($1::text IS NULL OR p.source_id = $1) AND k.id = ANY($3::bigint[])\n    UNION ALL SELECT 'pages:' || id, source_id, slug FROM pages WHERE ($1::text IS NULL OR source_id = $1) AND id = ANY($4::int[])";
 const OLD_MISSING = "SELECT n.i FROM unnest($1::bigint[], $2::uuid[]) WITH ORDINALITY AS n(page_id, revision, i)\n    WHERE NOT EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = n.page_id AND v.knowledge_revision = n.revision)";
 const OLD_REDACT = "UPDATE belief_events SET value = NULL, value_hash = NULL, prior_hash = NULL, purged = true\n    WHERE source_id = $1 AND ((subject_kind IN ('fact','take') AND (claim_fp = ANY($2::text[])))\n        OR page_lifetime = ANY($3::uuid[]))\n      AND (purged = false OR value IS NOT NULL OR prior_hash IS NOT NULL) RETURNING id";
 const OLD_REDACT_LEGACY = "WITH legacy AS (SELECT DISTINCT e.subject_key FROM unnest($4::text[]) AS c\n  CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(c) AS fp, pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(c), '!\"$%&''()*,-/:;<=>?@[\\]^_`{|}~\u2018\u2019\u201a\u201c\u201d\u201e\u00ab\u00bb\u2039\u203a\u2013\u2014\u2015\u2026\u00b7\u2022\u00a1\u00bf', '                                               '), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|$)', ' ', 'g'), ' +', ' ', 'g'), ' '), 'UTF8')), 'hex') AS v2) x\n  JOIN belief_events e ON e.source_id = $1 AND e.claim_fp = x.v2\n  WHERE x.v2 <> x.fp AND e.subject_kind IN ('fact','take') AND e.value IS NOT NULL\n    AND gbrain_fact_fingerprint(COALESCE(e.value->>'fact', e.value->>'claim')) = x.fp)\nUPDATE belief_events SET value = NULL, value_hash = NULL, prior_hash = NULL, purged = true\n    WHERE source_id = $1 AND ((subject_kind IN ('fact','take') AND (claim_fp = ANY($2::text[]) OR subject_key IN (SELECT subject_key FROM legacy)))\n        OR page_lifetime = ANY($3::uuid[]))\n      AND (purged = false OR value IS NOT NULL OR prior_hash IS NOT NULL) RETURNING id";
@@ -47,8 +49,11 @@ describe('belief-ledger purge statements: the SQL engines run the old text', () 
   test('the derived rows\' stream slugs and the preimage check', async () => {
     const r = recorder([{ i: '2' }]);
     await L.listDerivedStreamSlugs(r.exec, 'default', [1], [2], [3]);
+    // Master's #11252 (GST-5605) cross-source arm: a null source binds the same statement with a null $1.
+    await L.listDerivedStreamSlugs(r.exec, null, [1], [], []);
     expect(await L.listMissingPreimages(r.exec, [4], ['r1'])).toEqual([2]);
-    expect(r.calls).toEqual([{ sql: OLD_DERIVED, params: ['default', [1], [2], [3]] }, { sql: OLD_MISSING, params: [[4], ['r1']] }]);
+    expect(r.calls).toEqual([{ sql: OLD_DERIVED, params: ['default', [1], [2], [3]] }, { sql: OLD_DERIVED, params: [null, [1], [], []] },
+      { sql: OLD_MISSING, params: [[4], ['r1']] }]);
   });
 
   test('the purged-key redaction, with the legacy fingerprint CTE only when a claim may have one', async () => {

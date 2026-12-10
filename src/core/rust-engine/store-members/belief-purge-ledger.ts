@@ -15,7 +15,7 @@ import { plainPageFlags } from './private-provenance.ts';
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
 export const listDerivedStreamSlugs: Member<'listDerivedStreamSlugs'> = (brain, sourceId, factIds, takeIds, pageIds) =>
-  storeCall({ member: 'listDerivedStreamSlugs', sourceId }, () => brain.listDerivedStreamSlugs({ sourceId, factIds: [...factIds], takeIds: [...takeIds], pageIds: [...pageIds] }));
+  storeCall({ member: 'listDerivedStreamSlugs', sourceId: sourceId ?? undefined }, () => brain.listDerivedStreamSlugs({ sourceId, factIds: [...factIds], takeIds: [...takeIds], pageIds: [...pageIds] }));
 
 export const listMissingPreimages: Member<'listMissingPreimages'> = (brain, pageIds, revisions) =>
   storeCall({ member: 'listMissingPreimages' }, () => brain.listMissingPreimages({ pageIds: [...pageIds], revisions: [...revisions] }));

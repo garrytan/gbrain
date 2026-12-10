@@ -18,7 +18,8 @@ use gbrain_store::trust::belief_purge_ledger::{
 
 #[napi]
 impl Brain {
-    /// `listDerivedStreamSlugs({ sourceId, factIds, takeIds, pageIds })`: resolves `{ ref, slug }` rows.
+    /// `listDerivedStreamSlugs({ sourceId, factIds, takeIds, pageIds })`: resolves `{ ref, sourceId, slug }` rows;
+    /// a null `sourceId` resolves the rows in every owning source.
     #[napi]
     pub fn list_derived_stream_slugs<'env>(
         &self,

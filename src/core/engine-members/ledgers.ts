@@ -82,8 +82,9 @@ export interface LedgerMembers {
   /** What the restored archive has that the purge replay probes: which of `stores` exist, page_versions.change_reason, persistence_brain, derivation_inputs, belief_events. */
   readPurgeReplaySchema(stores: readonly string[]): Promise<BeliefPurgeSql.PurgeReplaySchema>;
   // The belief-ledger half of a purge (engine-sql/belief-purge-ledger.ts). Each runs the statement belief/purge.ts or belief/preimages.ts ran through executeRaw.
-  /** The stream slug of each derived row of the source, as `facts:<id>`, `takes:<id>` and `pages:<id>` refs. No set order. */
-  listDerivedStreamSlugs(sourceId: string, factIds: readonly number[], takeIds: readonly number[], pageIds: readonly number[]): Promise<Array<{ ref: string; slug: string }>>;
+  /** The owning source and stream slug of each derived row, as `facts:<id>`, `takes:<id>` and `pages:<id>` refs; a null source resolves
+   * the rows in every owning source. No set order. */
+  listDerivedStreamSlugs(sourceId: string | null, factIds: readonly number[], takeIds: readonly number[], pageIds: readonly number[]): Promise<Array<{ ref: string; sourceId: string; slug: string }>>;
   /** The 1-based positions of the (page, revision) pairs no version of the page holds. No set order. */
   listMissingPreimages(pageIds: readonly number[], revisions: readonly string[]): Promise<number[]>;
   /** Clears the recorded values of the source's fact and take events with the fingerprints (and, on a SQL engine, the legacy ones) and of the lifetimes' events; how many it marked. Write. */

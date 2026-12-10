@@ -62,7 +62,8 @@ const SUBJECT_KINDS: [&str; 6] = [
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DerivedStreamQuery {
-    pub source_id: String,
+    /// The owning source to resolve; `None` (a null `sourceId`) resolves the rows in every owning source.
+    pub source_id: Option<String>,
     pub fact_ids: Vec<i64>,
     pub take_ids: Vec<i64>,
     pub page_ids: Vec<i64>,
@@ -245,32 +246,34 @@ fn text_value(text: Option<&str>) -> Value {
 impl Store {
     /// `listDerivedStreamSlugs`: `facts:<id>` with the fact's fence page, else its entity (a fact
     /// with neither is left out); `takes:<id>` with its page's slug; `pages:<id>` with its slug.
-    /// Only rows of the source; facts, then takes, then pages, each in id order.
+    /// Each row names the source that owns it; a null `sourceId` resolves the rows in every owning
+    /// source (master's #11252 cross-source read). Facts, then takes, then pages, each in id order.
     pub fn list_derived_stream_slugs(&self, q: &DerivedStreamQuery) -> Result<Vec<Value>> {
         let read = self.read()?;
         let read = &*read;
+        let source = q.source_id.as_deref();
         let mut out = Vec::new();
         for id in id_set(&q.fact_ids) {
-            if let Some(f) = read_fact(read, id)?.filter(|f| f.source_id == q.source_id)
+            if let Some(f) = read_fact(read, id)?.filter(|f| source.is_none_or(|s| f.source_id == s))
                 && let Some(slug) = f
                     .source_markdown_slug
                     .clone()
                     .or_else(|| f.entity_slug.clone())
             {
-                out.push(json!({ "ref": format!("facts:{id}"), "slug": slug }));
+                out.push(json!({ "ref": format!("facts:{id}"), "sourceId": f.source_id, "slug": slug }));
             }
         }
         for id in id_set(&q.take_ids) {
             if let Some(t) = read_take(read, id)?
                 && let Some(p) =
-                    read_page_by_id(read, t.page_id)?.filter(|p| p.source_id == q.source_id)
+                    read_page_by_id(read, t.page_id)?.filter(|p| source.is_none_or(|s| p.source_id == s))
             {
-                out.push(json!({ "ref": format!("takes:{id}"), "slug": p.slug }));
+                out.push(json!({ "ref": format!("takes:{id}"), "sourceId": p.source_id, "slug": p.slug }));
             }
         }
         for id in id_set(&q.page_ids) {
-            if let Some(p) = read_page_by_id(read, id)?.filter(|p| p.source_id == q.source_id) {
-                out.push(json!({ "ref": format!("pages:{id}"), "slug": p.slug }));
+            if let Some(p) = read_page_by_id(read, id)?.filter(|p| source.is_none_or(|s| p.source_id == s)) {
+                out.push(json!({ "ref": format!("pages:{id}"), "sourceId": p.source_id, "slug": p.slug }));
             }
         }
         Ok(out)

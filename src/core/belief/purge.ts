@@ -255,18 +255,14 @@ export async function pagePurgeClaims(tx: Pick<BrainEngine, 'listPagePurgeLiveCl
 }
 
 /** The owning source and stream slug of each derived row (fact: its fence page or entity; take: its page; page: itself). */
-export async function derivedStreamRows(tx: Pick<BrainEngine, 'executeRaw'>, rows: readonly DerivedRow[], sourceId?: string): Promise<Array<{ ref: string; sourceId: string; slug: string }>> {
+export async function derivedStreamRows(tx: Pick<BrainEngine, 'listDerivedStreamSlugs'>, rows: readonly DerivedRow[], sourceId?: string): Promise<Array<{ ref: string; sourceId: string; slug: string }>> {
   if (!rows.length) return [];
   const ids = (table: string) => rows.filter(r => r.table === table && /^\d+$/.test(r.id)).map(r => Number(r.id));
-  const found = await tx.executeRaw<{ ref: string; source_id: string; slug: string }>(`SELECT 'facts:' || id AS ref, source_id, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts
-      WHERE ($1::text IS NULL OR source_id = $1) AND id = ANY($2::bigint[]) AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL
-    UNION ALL SELECT 'takes:' || k.id, p.source_id, p.slug FROM takes k JOIN pages p ON p.id = k.page_id WHERE ($1::text IS NULL OR p.source_id = $1) AND k.id = ANY($3::bigint[])
-    UNION ALL SELECT 'pages:' || id, source_id, slug FROM pages WHERE ($1::text IS NULL OR source_id = $1) AND id = ANY($4::int[])`, [sourceId ?? null, ids('facts'), ids('takes'), ids('pages')]);
-  return found.map(r => ({ ref: r.ref, sourceId: r.source_id, slug: r.slug }));
+  return tx.listDerivedStreamSlugs(sourceId ?? null, ids('facts'), ids('takes'), ids('pages'));
 }
 
 /** The stream slug of each derived row in `sourceId` (fact: its fence page or entity; take: its page; page: itself). */
-export async function derivedStreamSlugs(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, rows: readonly DerivedRow[]): Promise<Map<string, string>> {
+export async function derivedStreamSlugs(tx: Pick<BrainEngine, 'listDerivedStreamSlugs'>, sourceId: string, rows: readonly DerivedRow[]): Promise<Map<string, string>> {
   return new Map((await derivedStreamRows(tx, rows, sourceId)).map(r => [r.ref, r.slug]));
 }
 
@@ -330,8 +326,7 @@ export async function appendDerivedHidden(tx: BrainEngine, input: { sourceId: st
     if (!source) continue;
     const group = bySource.get(targetSource)!;
     const keys = [...new Set(group.map(t => t.draft.subjectKey))];
-    const known = new Set((await tx.executeRaw<{ subject_key: string }>(`SELECT DISTINCT subject_key FROM belief_events WHERE source_id = $1 AND subject_key = ANY($2::text[])`,
-      [targetSource, keys])).map(r => r.subject_key));
+    const known = new Set(await tx.listKnownBeliefSubjectKeys(targetSource, keys));
     const active = coverageActive(source.coverage);
     const seen = new Set<string>();
     const kept: DerivedTarget[] = [];

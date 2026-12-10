@@ -28,13 +28,17 @@ export interface BeliefQuotingRow { id: number; slug: string | null; text: strin
 /** One retained version `listPurgeCarrierVersions` answers, with whether its page passes the no-caller page policy. */
 export interface PurgeCarrierVersion { page_id: number; slug: string; visible: boolean; compiled_truth: string | null; timeline: string | null }
 
-/** The stream slug of each derived row: `facts:<id>`, `takes:<id>` and `pages:<id>` refs of the source. No set order. */
-export async function listDerivedStreamSlugs(exec: LegacyUnscopedRead, sourceId: string, factIds: readonly number[], takeIds: readonly number[],
-  pageIds: readonly number[]): Promise<Array<{ ref: string; slug: string }>> {
-  return exec.executeRaw<{ ref: string; slug: string }>(`SELECT 'facts:' || id AS ref, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts
-      WHERE source_id = $1 AND id = ANY($2::bigint[]) AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL
-    UNION ALL SELECT 'takes:' || k.id, p.slug FROM takes k JOIN pages p ON p.id = k.page_id WHERE p.source_id = $1 AND k.id = ANY($3::bigint[])
-    UNION ALL SELECT 'pages:' || id, slug FROM pages WHERE source_id = $1 AND id = ANY($4::int[])`, [sourceId, [...factIds], [...takeIds], [...pageIds]]);
+/** The owning source and stream slug of each derived row (`facts:<id>`, `takes:<id>` and `pages:<id>` refs): a null
+ * source resolves the rows in every owning source. No set order. */
+export async function listDerivedStreamSlugs(exec: LegacyUnscopedRead, sourceId: string | null, factIds: readonly number[], takeIds: readonly number[],
+  pageIds: readonly number[]): Promise<Array<{ ref: string; sourceId: string; slug: string }>> {
+  // Master's #11252 (GST-5605) statement: a null source resolves the rows in every owning source,
+  // and each row names the source that owns it. Byte-identical to the text belief/purge.ts runs.
+  return (await exec.executeRaw<{ ref: string; source_id: string; slug: string }>(`SELECT 'facts:' || id AS ref, source_id, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts
+      WHERE ($1::text IS NULL OR source_id = $1) AND id = ANY($2::bigint[]) AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL
+    UNION ALL SELECT 'takes:' || k.id, p.source_id, p.slug FROM takes k JOIN pages p ON p.id = k.page_id WHERE ($1::text IS NULL OR p.source_id = $1) AND k.id = ANY($3::bigint[])
+    UNION ALL SELECT 'pages:' || id, source_id, slug FROM pages WHERE ($1::text IS NULL OR source_id = $1) AND id = ANY($4::int[])`,
+    [sourceId, [...factIds], [...takeIds], [...pageIds]])).map(r => ({ ref: r.ref, sourceId: r.source_id, slug: r.slug }));
 }
 
 /** The 1-based positions of the (page, revision) pairs that no version of the page holds. No set order. */
