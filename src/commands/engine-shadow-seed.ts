@@ -373,13 +373,16 @@ class SeedRun {
       }
     }
     // The disk check runs before anything is opened or deleted.
-    const accepted = this.a.acceptedEstimate;
-    const sized = accepted ? { estimate: accepted, rows: accepted.relations.reduce((a, r) => a + r.remaining_rows, 0) } : await this.estimate(primary, load.addon);
-    if (sized.rows > PGLITE_WARN_ROWS && !hasCapability(primary, 'postgres_admin')) this.warn(PGLITE_NO_CAP_WARNING);
-    if (!this.a.json) this.err(`engine shadow: ${estimateLine(sized.estimate)}`);
-    const check = checkSeedDisk({ estimate: sized.estimate, free: this.free(this.storePath), skipDiskCheck: this.a.skipDiskCheck });
-    if (check.status !== 'ok') return this.diskFailure(check, sized.estimate);
-    if (check.skipped) this.warn(`${SKIP_DISK_CHECK_FLAG}: the disk check was skipped on request; the 1 GiB floor between pieces still applies`);
+    if (this.a.skipDiskCheck) {
+      this.warn(`${SKIP_DISK_CHECK_FLAG}: the disk check was skipped on request; the 1 GiB floor between pieces still applies`);
+    } else {
+      const accepted = this.a.acceptedEstimate;
+      const sized = accepted ? { estimate: accepted, rows: accepted.relations.reduce((a, r) => a + r.remaining_rows, 0) } : await this.estimate(primary, load.addon);
+      if (sized.rows > PGLITE_WARN_ROWS && !hasCapability(primary, 'postgres_admin')) this.warn(PGLITE_NO_CAP_WARNING);
+      if (!this.a.json) this.err(`engine shadow: ${estimateLine(sized.estimate)}`);
+      const check = checkSeedDisk({ estimate: sized.estimate, free: this.free(this.storePath), skipDiskCheck: false });
+      if (check.status !== 'ok') return this.diskFailure(check, sized.estimate);
+    }
     if (this.a.reseed && !(await this.retireFinished(load.addon, seedRecordEntryExists(this.brain.dir) ? null : this.interruptedRetirement()))) return this.refuse('reseed_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --reseed --yes again.');
     if (this.a.restart) {
       if (!(await clearPartialStore(this.brain.dir, load.addon, retireHoldOf(this.deps), l => this.err(l)))) return this.refuse('restart_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --restart again.');
