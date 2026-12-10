@@ -8,6 +8,7 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import * as publication from '../src/core/facts/conversation-publication.ts';
 import * as fenceEvidence from '../src/core/generations/fence-evidence.ts';
 import * as factsHome from '../src/core/facts/facts-home.ts';
@@ -64,7 +65,7 @@ function deletedFactsExpiryRecorder(typed?: unknown[]) {
 }
 
 function captureWorker<T>(worker: string, marker: string, args: string[] = []): T {
-  const child = spawnSync(process.execPath, [new URL(`./${worker}`, import.meta.url).pathname, ...args], {
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL(`./${worker}`, import.meta.url)), ...args], {
     encoding: 'utf8', timeout: 120_000,
   });
   expect(child.status).toBe(0);

@@ -1,5 +1,6 @@
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { mock } from 'bun:test';
+import { fileURLToPath } from 'node:url';
 import * as caller from '../src/core/facts/relink-publish.ts';
 import { readFacts } from '../src/core/persistence/prepared-maintenance.ts';
 const e = new PGLiteEngine(); const calls: unknown[][] = [];
@@ -11,7 +12,7 @@ try {
   const [snapshot] = await readFacts(e as never, 'default', [fact.id]);
   const pageRevision = (await e.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
   const request = { id: 'r', request_id: 'r', operation: 'relink_facts', source_id: 'default', source_incarnation: 'inc', slug, page_id: p.id, principal_kind: 'local_cli', principal_id: 'writer', authority: { remote: false }, intent: { kind: 'relink_facts', run_id: 'run', queue_conflict: false, facts: [{ id: fact.id, hash: caller.relinkFactHash(snapshot!), tier: 'private', model: null, note: 'entity relinked from mention' }] } } as never;
-  mock.module(new URL('../src/core/persistence/page-prepare.ts', import.meta.url).pathname, () => ({
+  mock.module(fileURLToPath(new URL('../src/core/persistence/page-prepare.ts', import.meta.url)), () => ({
     preparePageMutation: async () => ({ observedRevision: pageRevision,
       validate: async () => {}, apply: async () => ({ source_id: 'default', chunks: 1, noop: false }) }),
     prepareFileTarget: () => null, unreadPageFile: () => null, fileMatchesSnapshot: async () => false, frontmatterDriftWrite: async () => null,

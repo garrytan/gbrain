@@ -149,6 +149,9 @@ pub struct ReplacementTargetArgs {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MemberWithdrawalArgs {
+    /// The SQL owner policy is FALSE when the owner has no valid member identity.
+    #[serde(default)]
+    pub deny_other_pages: bool,
     pub source_id: String,
     pub visibility: String,
     pub fact: String,
@@ -309,7 +312,18 @@ impl Store {
             if let Some(f) =
                 read_fact(&*read, id)?.filter(|f| args.source_ids.contains(&f.source_id))
             {
-                out.push(f.to_json(None, false));
+                let mut row = f.to_json(None, false);
+                if let Value::Object(map) = &mut row {
+                    // This member reads SELECT *, not the public rowToFact projection.
+                    map.insert("row_num".into(), json!(f.row_num));
+                    map.insert("source_markdown_slug".into(), json!(f.source_markdown_slug));
+                    map.insert("event_type".into(), json!(f.event_type));
+                    map.insert("dimension".into(), json!(f.dimension));
+                    map.insert("value".into(), json!(f.value));
+                    map.insert("value_hash".into(), json!(f.value_hash));
+                    map.insert("dim_status".into(), json!(f.dim_status));
+                }
+                out.push(row);
             }
         }
         Ok(out)
@@ -546,6 +560,9 @@ impl Store {
         let readable = |f: &FactRecord| -> Result<bool> {
             if f.source_markdown_slug.as_deref() == Some(args.page.as_str()) {
                 return Ok(true);
+            }
+            if args.deny_other_pages {
+                return Ok(false);
             }
             if !args.owner && f.visibility != "world" {
                 return Ok(false);

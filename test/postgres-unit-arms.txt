@@ -307,6 +307,11 @@ test/engine-parity/part6-links-proof.test.ts
 test/engine-parity/part6-sources-proof.test.ts
 test/engine-parity/part6-takes-proof.test.ts
 test/engine-parity/part6-telemetry-proof.test.ts
+test/engine-parity/part7-exact21.test.ts
+test/engine-parity/part7-facts21.test.ts
+test/engine-parity/part7-repair33-checkpoint.test.ts
+test/engine-parity/part7-repair33-replay.test.ts
+test/engine-parity/part7-repair33.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
 test/engine-parity/persistence-watermark-dates-direct.test.ts
 test/engine-parity/pooled-fact-rows-direct.test.ts
