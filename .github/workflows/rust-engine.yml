@@ -75,6 +75,11 @@ on:
     paths:
       - 'rust/**'
       - 'scripts/ci-bun-install.ts'
+      - 'scripts/ci-rust-*'
+      - 'scripts/ci-full-suite-tree.sh'
+      - 'scripts/ci-manifest.ts'
+      - 'scripts/ci-executed-counts.ts'
+      - 'test/scripts/rust-ci-evidence.test.ts'
       - 'bun.lock'
       - 'package.json'
       - 'src/core/rust-engine**'
@@ -115,6 +120,11 @@ on:
     paths:
       - 'rust/**'
       - 'scripts/ci-bun-install.ts'
+      - 'scripts/ci-rust-*'
+      - 'scripts/ci-full-suite-tree.sh'
+      - 'scripts/ci-manifest.ts'
+      - 'scripts/ci-executed-counts.ts'
+      - 'test/scripts/rust-ci-evidence.test.ts'
       - 'bun.lock'
       - 'package.json'
       - 'src/core/rust-engine**'
@@ -265,14 +275,38 @@ jobs:
       - name: Clippy
         working-directory: rust
         run: cargo clippy --all-targets --locked -- -D warnings
-      # No debug info in the test binaries. With it, the trunk's 235 integration test binaries took about 59 GB and filled
-      # the disk even with 26 GB of SDKs removed (run 46167447668: 59 GB free before clippy, 250 MB left after; rust/target 114 GB).
-      # Without it the whole test build is about 5 GB. A failing test still prints its panic message and file:line.
-      - name: Unit tests
-        working-directory: rust
+      - name: Test Rust evidence tooling
+        run: bun test --timeout=60000 test/scripts/rust-ci-evidence.test.ts
+      - name: Classify every Rust test source
+        run: bun scripts/ci-rust-coverage.ts
+      # Line tables map executed binary symbols to source paths. Full debug info once
+      # filled this runner's disk; line-tables-only omits local/type information.
+      - name: Unit tests with execution receipts
         env:
-          CARGO_PROFILE_TEST_DEBUG: '0'
-        run: cargo test --locked
+          CARGO_PROFILE_TEST_DEBUG: line-tables-only
+          GBRAIN_RUST_EVIDENCE_ROOT: ${{ github.workspace }}
+          GBRAIN_RUST_RECEIPT_DIR: ${{ runner.temp }}/rust-evidence/receipts
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: python3 ${{ github.workspace }}/scripts/ci-rust-test-runner.py
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path rust/Cargo.toml --locked -- --format=pretty --color=never
+          cargo test --manifest-path rust/bench/Cargo.toml --locked -- --format=pretty --color=never
+      - name: Build and check Cargo execution manifest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/rust-evidence"
+          bun scripts/ci-manifest.ts --receipts-dir "$RUNNER_TEMP/rust-evidence/receipts" --out "$RUNNER_TEMP/rust-evidence/ci-manifest.json" --deltas /dev/null
+          bun scripts/ci-rust-coverage.ts --manifest "$RUNNER_TEMP/rust-evidence/ci-manifest.json" | tee "$RUNNER_TEMP/rust-evidence/coverage.json"
+          ARTIFACT_DIR="$RUNNER_TEMP/rust-evidence" MANIFEST="$RUNNER_TEMP/rust-evidence/ci-manifest.json" RUN_ID="$GITHUB_RUN_ID" RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" WORKFLOW="$GITHUB_WORKFLOW" EVENT="$GITHUB_EVENT_NAME" bash scripts/ci-full-suite-tree.sh
+      - name: Upload Cargo execution evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-execution-evidence
+          path: ${{ runner.temp }}/rust-evidence/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
       # A pinned prebuilt binary, checked against its SHA-256, so CI does not compile cargo-deny
       # and does not depend on a third-party action.
       - name: Install cargo-deny 0.21.0
