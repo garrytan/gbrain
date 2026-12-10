@@ -397,7 +397,7 @@ export function mountMetrics(app: Express, ctx: ServeHttpContext): void {
   // is not a public surface (the original PR served it unauthenticated).
   app.get('/metrics', requireAdmin, async (_req: Request, res: Response) => {
     const summary = await cachedTerminalSummary(ctx.engine);
-    const capacity = await cachedCapacitySnapshot(ctx.engine);
+    const capacity = await cachedCapacitySnapshot(ctx.engine, Date.now(), { sharedCache: null });
     res.set('Content-Type', 'text/plain; version=0.0.4');
     res.send(renderPrometheusMetrics(metricsCounters) + renderTerminalFailureMetrics(summary) + renderCapacityMetrics(capacity));
   });

@@ -1922,7 +1922,7 @@ export async function runCycle(
   // #6696 (A5): every cycle phase is background work, even under an operator's command.
   const report = await withAdmissionOrigin('background', () => runCycleUnscoped(engine, opts));
   if (!engine || report.status === 'skipped' || opts.dryRun) return report;
-  const notices = await (await import('./persistence/capacity-snapshot.ts')).capacityNotices(engine, { throttle: false }).catch(() => []);
+  const notices = await (await import('./persistence/capacity-snapshot.ts')).capacityNotices(engine, { throttle: false, muted: (await import('./notice-ledger.ts')).mutedNoticeCodes() }).catch(() => []);
   return notices.length ? { ...report, notices } : report;
 }
 

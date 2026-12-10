@@ -235,7 +235,7 @@ export async function autopilotOwnsUpkeep(engine: BrainEngine, now: Date): Promi
 
 async function defaultCapacityPaused(engine: BrainEngine): Promise<{ command: string; config_key: string } | null> {
   const { cachedCapacitySnapshot } = await import('../persistence/capacity-snapshot.ts');
-  const snapshot = await cachedCapacitySnapshot(engine as never).catch(() => null);
+  const snapshot = await cachedCapacitySnapshot(engine as never, Date.now(), { sharedCache: null }).catch(() => null);
   const row = snapshot?.paused[0];
   return row ? { command: row.command, config_key: row.config_key } : null;
 }

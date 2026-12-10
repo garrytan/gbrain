@@ -19,7 +19,7 @@ import { loadConfig, isThinClient } from '../../core/config.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { findGbrainRoot } from '../../core/skillpack/bundle.ts';
 import { suggestNearest } from '../../core/levenshtein.ts';
-import { bundledCatalogId, bundledSkillAsset, bundledSkillDescription, bundledSkills, bundledSkillText, findBundledSkill, type SkillAudience } from '../../core/skills/bundled.ts';
+import { bundledCatalogId, bundledSkillAsset, bundledSkillDescription, bundledSkillHardeningDocs, bundledSkills, bundledSkillText, findBundledSkill, type SkillAudience } from '../../core/skills/bundled.ts';
 import { VERSION } from '../../version.ts';
 import { movedSkillNotice } from '../../core/skillpack/moved.ts';
 import { exitCliError, usageError } from '../cli-error.ts';
@@ -124,12 +124,30 @@ export async function run(args: string[]): Promise<void> {
   }
 
   const content = bundledSkillText(skill);
+  const hardeningDocs = bundledSkillHardeningDocs(skill);
   if (json) {
-    await writeStdoutFinal(`${JSON.stringify({ schema_version: 1, gbrain_version: VERSION, catalog: bundledCatalogId(), name, description: await bundledSkillDescription(skill), assets: skill.assets, content }, null, 2)}\n`);
+    await writeStdoutFinal(`${JSON.stringify({
+      schema_version: 1,
+      gbrain_version: VERSION,
+      catalog: bundledCatalogId(),
+      name,
+      description: await bundledSkillDescription(skill),
+      assets: skill.assets,
+      ...(hardeningDocs.length ? { hardening_docs: hardeningDocs.map(({ doc, asset }) => ({ doc, asset })) } : {}),
+      content,
+    }, null, 2)}\n`);
     return;
   }
+  const INLINE_HARDENING_CAP = 32768;
+  const hardeningBlock = hardeningDocs.length
+    ? hardeningDocs.map(h => (
+      Buffer.byteLength(h.content, 'utf8') <= INLINE_HARDENING_CAP
+        ? `\n---\nAuthoritative hardening doc (${h.asset} — supersedes conflicting summary lines in SKILL.md above):\n\n${h.content.trimEnd()}\n`
+        : `\n---\nAuthoritative companion doc (${h.asset}): run \`gbrain bundled-skill ${name} --asset ${h.asset}\` before executing.\n`
+    )).join('')
+    : '';
   const files = skill.assets.length
     ? `\n---\nFiles this skill names (print one by re-running this command with --asset <path>):\n${skill.assets.map(a => `- ${a}`).join('\n')}\n`
     : '';
-  await writeStdoutFinal(`${content.endsWith('\n') ? content : `${content}\n`}${files}`);
+  await writeStdoutFinal(`${content.endsWith('\n') ? content : `${content}\n`}${hardeningBlock}${files}`);
 }

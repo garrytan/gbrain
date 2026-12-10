@@ -212,10 +212,15 @@ function readMuteFile(): MuteFile {
   }
 }
 
-/** Muted codes for an audience: the owner's global list plus the client's own list on remote transports. */
+/** Muted codes for an audience: the owner's global list plus the client's own list on remote transports. Never throws. */
 export function mutedNoticeCodes(principal?: string): Set<string> {
-  const f = readMuteFile();
-  return new Set([...f.global, ...(principal ? f.clients[principal] ?? [] : [])]);
+  try {
+    const f = readMuteFile();
+    const client = principal && Object.hasOwn(f.clients, principal) && Array.isArray(f.clients[principal]) ? f.clients[principal] : [];
+    return new Set([...f.global, ...client]);
+  } catch { // silent-read-ok: mute preferences are advisory and must never fail a committed write or read
+    return new Set();
+  }
 }
 
 /** Persist a (un)mute. `principal` scopes it to one remote client; omitted = the local owner (global). */
