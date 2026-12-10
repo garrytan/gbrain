@@ -48,7 +48,7 @@ export async function buildOriginIndexIfClean(engine: BrainEngine, version: numb
   const sources = await originTwinCounts(engine);
   if (sources.length) return { state: 'pending', sources };
   try {
-    return { state: await buildIndexOnline(engine, version, ORIGIN_INDEX, { notice, rebuild: 'gbrain repair origin-twins --source <id> --apply' }) };
+    return { state: await buildIndexOnline(engine, version, ORIGIN_INDEX, { notice, reportBuilding: true, rebuild: 'gbrain repair origin-twins --source <id> --apply' }) };
   } catch (error) {
     const again = await originTwinCounts(engine);
     if (!again.length) throw error;
