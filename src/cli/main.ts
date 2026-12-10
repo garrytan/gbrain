@@ -2719,7 +2719,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   // and the search-dashboard path), so routing lands here once.
   const { resolveBrainId } = await import('../core/brain-resolver.ts');
   const brainId = resolveBrainId(getCliOptions().brain);
-  if (brainId !== 'host') return exitOnRepairFailed(() => connectMountEngine(brainId));
+  if (brainId !== 'host') { if (!opts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId)); }
 
   const config = loadConfig();
   if (!config) {
@@ -2744,7 +2744,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
     refuseThinClient(dispatchedCommand, config.remote_mcp!.mcp_url);
   }
   // The throw-only connect (src/core/engine-connect.ts) behind the CLI's exits.
-  return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, opts));
+  if (!opts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, opts));
 }
 
 /** Startup after the probe-only connect: migrations, retired-marker cleanup, DB-plane config merge. Mounts: none. */

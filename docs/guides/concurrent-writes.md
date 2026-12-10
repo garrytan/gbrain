@@ -1067,12 +1067,18 @@ notice is not a refusal" and its fix is the read-only `gbrain doctor --only pers
 `gbrain config set` command stays in doctor's finding for the brain host. Write and sync receipts carry it at most once an
 hour per engine per scope (a remote client sees only the brain and its own
 principal); `gbrain sync status`, doctor and autopilot cycle output carry it
-every time. `gbrain notices mute write_capacity_low` mutes it on receipts;
-doctor still reports it. When a cap passes
+every time. `gbrain notices mute write_capacity_low` mutes it and skips the 7-day
+forecast walk on receipts, `gbrain sync status` and cycle output;
+doctor and `/metrics` still read live. When a cap passes
 `persistence.capacity.background_pause_pct` (default 80) background
 producers pause and `[gbrain notice write_capacity_backpressure]` (kind
-`degraded`) fires once when the pause starts. Every notice reads a capacity
-snapshot that refreshes at most once a minute; no write computes a forecast.
+`degraded`, never muted) still fires once when the pause starts via a
+lightweight counter-only check. Every notice reads a capacity
+snapshot that refreshes at most once a minute in-process, and one-shot CLI
+processes share it across invocations through a mode-`0600`
+`capacity-snapshot.json` file under `GBRAIN_HOME` (TTL controlled by
+`GBRAIN_CAPACITY_SHARED_TTL_MS`, default 5 minutes, `0` disables); no write
+computes a forecast.
 
 **Alerting (hosted operators).** For a cap you set, the admin `/metrics` endpoint exports
 `gbrain_write_capacity_used`, `gbrain_write_capacity_limit` and
