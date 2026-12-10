@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 960/1210
+# covered: 963/1210
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -197,7 +197,7 @@
 # cli_reads_ops: 0/2
 # link_reads: 0/2
 # calibration_profiles: 0/3
-# trust: 2/10
+# trust: 3/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
 # persistence_journal: 11/45
@@ -261,7 +261,7 @@
 # sync_routing_file_claims_direct: 7/7
 # sync_routing_notifier_direct: 2/2
 # sync_routing_job_admission_direct: 1/1
-# part7_facts_exact21: 42/44
+# part7_facts_exact21: 44/44
 # part7_repair_exact21: 12/12
 # first_day_bindings: 11/11
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
@@ -794,7 +794,7 @@ readLinkContextOriginPages	link_reads	no	0	no	-	-	-
 getLatestCalibrationProfile	calibration_profiles	no	0	no	-	-	-
 insertCalibrationProfile	calibration_profiles	no	0	no	-	-	-
 purgeCalibrationProfilesByWave	calibration_profiles	no	0	no	-	-	-
-insertFactWithdrawal	trust	no	0	no	-	-	-
+insertFactWithdrawal	trust	yes	1	no	yes	yes	serves
 isFactPurged	trust	yes	1	no	yes	yes	serves
 readSourcePurgeFlags	trust	no	0	no	-	-	-
 listPurgedTakeRows	trust	no	0	no	-	-	-
@@ -1416,12 +1416,12 @@ expireAndDetachFact	part7_facts_exact21	yes	1	no	yes	yes	serves
 expireFactInPlace	part7_facts_exact21	yes	1	no	yes	yes	serves
 expireFactsByIds	part7_facts_exact21	yes	1	no	yes	yes	serves
 factsOrAliasesMayMatch	part7_facts_exact21	yes	1	no	yes	yes	serves
-readStaleFactEmbeddingCensus	part7_facts_exact21	no	0	no	-	-	-
-listStaleFactEmbeddingBatch	part7_facts_exact21	no	0	no	-	-	-
+readStaleFactEmbeddingCensus	part7_facts_exact21	yes	2	no	yes	yes	serves
+listStaleFactEmbeddingBatch	part7_facts_exact21	yes	2	no	yes	yes	serves
 installFactEmbeddings	part7_facts_exact21	yes	1	no	yes	yes	serves
 linkConversationFact	part7_facts_exact21	yes	1	no	yes	yes	serves
 lockPageById	part7_facts_exact21	yes	1	no	yes	yes	serves
-maxConversationRowNum	part7_facts_exact21	yes	1	no	yes	yes	serves
+maxConversationRowNum	part7_facts_exact21	yes	2	no	yes	yes	serves
 moveConversationSourceWindows	part7_facts_exact21	yes	1	no	yes	yes	serves
 narrowConversationExpiredCopies	part7_facts_exact21	yes	1	no	yes	yes	serves
 placeRelinkedFact	part7_facts_exact21	yes	1	no	yes	yes	serves

@@ -1,83 +1,99 @@
 /**
- * Regression for the native Own-33 stale-fact embedding predicate.
+ * Parity for the stale-fact embedding scan (`gbrain embed --stale --facts`) when a withdrawal
+ * names a fact that already exists.
  *
- * A shadow-seeded en_US store must use its configured current-and-legacy
- * fingerprint forms when excluding withdrawn facts from the backfill scan.
+ * Both cases seed a withdrawn fact and an unwithdrawn control, then read the census and one batch.
+ * Master's SQL (src/core/facts/embedding-stale-members.ts) counts only the control in the census,
+ * and its batch returns every stale candidate in the window with `not_withdrawn` set per row, so the
+ * withdrawn fact comes back flagged `not_withdrawn: false` and the caller (embed-facts.ts) drops it.
+ *
+ *  - The first case records the withdrawal through `insertFactWithdrawal` on every arm, so each
+ *    engine hashes the claim with its own fingerprint.
+ *  - The second case is the shadow-seed regression for the native Own-33 predicate: the Rust arm
+ *    binds an en_US seed fingerprint context and imports the withdrawal row with the en_US hash
+ *    literal, so the Rust scan must match on the configured current-and-legacy fingerprint forms
+ *    and not substitute its own fold. The SQL arms record the same claim with insertFactWithdrawal.
+ *
+ * The facts exist before the withdrawal, so a passing result cannot be explained by insertFact's
+ * withdrawal write guard expiring the fact on insertion; each case asserts both facts stay active.
  */
-import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { expect } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadRustAddon, type RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
 import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
-import { openRustEngine, RustEngine } from '../../src/core/rust-engine.ts';
+import { RustEngine } from '../../src/core/rust-engine.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
 
+// Fail, never skip, when a lane asks for the Rust arm and the addon is missing.
 const target = detectAddonTarget();
-// The addon loader's production override is GBRAIN_RUST_ENGINE_ADDON. The
-// GBRAIN_TEST_* name is the parity harness's explicit test-artifact override.
-const addonPath = process.env.GBRAIN_RUST_ENGINE_ADDON
-  ?? process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
+const addonPath = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
   ?? join(import.meta.dir, '..', '..', 'rust', 'target', 'addon', `gbrain_engine.${target ?? 'unsupported'}.node`);
 const haveAddon = target !== null && existsSync(addonPath);
-if (!haveAddon && (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' || process.env.GBRAIN_TEST_RUST_ARM === '1' || process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1')) {
+if (!haveAddon && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' || process.env.GBRAIN_TEST_RUST_ARM === '1')) {
   throw new Error(`GBRAIN_TEST_RUST_ARM=1 (or GBRAIN_TEST_REQUIRE_RUST_ADDON=1) needs the Rust addon, and ${addonPath} does not exist; run bun run rust:build`);
 }
-const testWithAddon = test.skipIf(!haveAddon);
-const dirs: string[] = [];
-const engines: RustEngine[] = [];
-let addon: RustAddon | undefined;
 
-async function open(): Promise<RustEngine> {
-  addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: addonPath } });
-  const dir = mkdtempSync(join(tmpdir(), 'gbrain-seeded-embedding-withdrawal-'));
-  dirs.push(dir);
-  const engine = openRustEngine({ addon, databasePath: dir });
-  engines.push(engine);
-  await engine.connect({ engine: 'pglite', database_path: dir } as never);
-  return engine;
+const { parityTest } = parityArms(testBackends());
+const ENTITY = 'people/seeded-withdrawal';
+const WITHDRAWN = 'Alpha\u0085Beta.';
+const CONTROL = 'Unwithdrawn control fact';
+// `Alpha\u0085Beta.` under the en_US current fingerprint. This is a Unicode collision witness:
+// the native fold must not substitute its own fingerprint for the seeded one.
+const EN_US_WITHDRAWN_HASH = 'aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec';
+const WITHDRAWN_AT = '2026-03-04T05:06:07.000Z';
+// The seed import carries Postgres's own text form of the same instant, as a shadow seed reads it.
+const SEEDED_WITHDRAWN_AT = '2026-03-04 05:06:07+00';
+
+async function seedFacts(e: BrainEngine) {
+  await e.setConfig('embedding_model', 'm1');
+  await e.setConfig('embedding_dimensions', '2');
+  const withdrawn = await e.insertFact({ fact: WITHDRAWN, entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'default' });
+  const control = await e.insertFact({ fact: CONTROL, entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'default' });
+  return { withdrawn: String(withdrawn.id), control: String(control.id) };
 }
 
-afterEach(async () => {
-  for (const engine of engines.splice(0)) await engine.disconnect().catch(() => undefined);
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+/**
+ * The census and the batch, comparable across arms. Normalized (each named): fact ids -> 'withdrawn' /
+ * 'control' (per-arm sequence ids; Postgres sequences keep counting across resets); `version` -> its
+ * type (Postgres and PGLite answer `xmin::text`, Rust an opaque write token; it is compared only within
+ * one engine). Every other field stays raw.
+ */
+async function scan(e: BrainEngine, ids: { withdrawn: string; control: string }) {
+  const label = (id: string) => (id === ids.withdrawn ? 'withdrawn' : id === ids.control ? 'control' : `other:${id}`);
+  const rows = await e.listFactsByEntity('default', ENTITY, { activeOnly: false });
+  expect(rows.find((row) => String(row.id) === ids.withdrawn)?.expired_at).toBeNull();
+  expect(rows.find((row) => String(row.id) === ids.control)?.expired_at).toBeNull();
+  const query = { sourceId: 'default', model: 'm1', dims: 2, afterId: '0', lastId: ids.control, limit: 10 };
+  const census = await e.readStaleFactEmbeddingCensus(query);
+  const batch = await e.listStaleFactEmbeddingBatch(query);
+  return {
+    census: { count: census.count, lastId: label(census.lastId) },
+    batch: batch.map((row) => ({ id: label(row.id), fact: row.fact, version: typeof row.version, not_withdrawn: row.not_withdrawn })),
+  };
+}
+
+parityTest('a withdrawal recorded after the fact keeps it out of the stale-embedding census and flags it in the batch beside an eligible control', { methods: ['readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch', 'insertFactWithdrawal'] }, async (e) => {
+  const ids = await seedFacts(e);
+  expect(await e.insertFactWithdrawal('default', 'private', WITHDRAWN, '*', WITHDRAWN_AT)).toBe(true);
+  return scan(e, ids);
 });
 
-testWithAddon('a seeded en_US withdrawal excludes an already-active fact while retaining an eligible control', async () => {
-  const engine = await open();
-  const seed = 'part7-seeded-embedding-withdrawal';
-  const store = engine.openStore(seed);
-  // Match the shadow-seed consumer contract: bind the source fold before import.
-  await store.configureSeedFingerprintContext(seed, 'en-us-v1');
-  await engine.setConfig('embedding_model', 'm1');
-  await engine.setConfig('embedding_dimensions', '2');
-
-  // The fact exists before the withdrawal import, so a passing result cannot be
-  // explained by insertFact's withdrawal write guard expiring it on insertion.
-  const withdrawn = await engine.insertFact({
-    fact: 'Alpha\u0085Beta.', entity_slug: 'people/seeded-withdrawal', visibility: 'private', source: 'chat',
-  }, { source_id: 'default' });
-  const control = await engine.insertFact({
-    fact: 'Unwithdrawn control fact', entity_slug: 'people/seeded-withdrawal', visibility: 'private', source: 'chat',
-  }, { source_id: 'default' });
-
-  await store.importRelation(seed, 'fact_withdrawals', [{
-    source_id: 'default', visibility: 'private', subject: '*',
-    // `Alpha\u0085Beta.` under the en_US current fingerprint. This is a Unicode
-    // collision witness: the native fold must not substitute its own fingerprint.
-    fact_hash: 'aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec',
-    withdrawn_at: '2026-03-04 05:06:07+00',
-  }]);
-
-  const rows = await engine.listFactsByEntity('default', 'people/seeded-withdrawal', { activeOnly: false });
-  expect(rows.find((row) => row.id === withdrawn.id)?.expired_at).toBeNull();
-  expect(rows.find((row) => row.id === control.id)?.expired_at).toBeNull();
-
-  const query = {
-    sourceId: 'default', model: 'm1', dims: 2,
-    afterId: '0', lastId: control.id.toString(), limit: 10,
-  };
-  expect(await engine.readStaleFactEmbeddingCensus(query)).toEqual({ count: 1, lastId: control.id.toString() });
-  expect(await engine.listStaleFactEmbeddingBatch(query)).toEqual([
-    expect.objectContaining({ id: control.id.toString(), fact: 'Unwithdrawn control fact' }),
-  ]);
+parityTest('a seeded en_US withdrawal keeps an already-active fact out of the stale-embedding census and flags it in the batch beside an eligible control', { methods: ['readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch'] }, async (e) => {
+  if (e instanceof RustEngine) {
+    // Match the shadow-seed consumer contract: bind the source fold before import.
+    const seed = 'part7-seeded-embedding-withdrawal';
+    const store = e.openStore(seed);
+    await store.configureSeedFingerprintContext(seed, 'en-us-v1');
+    const ids = await seedFacts(e);
+    await store.importRelation(seed, 'fact_withdrawals', [{
+      source_id: 'default', visibility: 'private', subject: '*', fact_hash: EN_US_WITHDRAWN_HASH, withdrawn_at: SEEDED_WITHDRAWN_AT,
+    }]);
+    return scan(e, ids);
+  }
+  // The SQL arms have no seed import: record the same claim, hashed by the engine's own fingerprint.
+  const ids = await seedFacts(e);
+  expect(await e.insertFactWithdrawal('default', 'private', WITHDRAWN, '*', WITHDRAWN_AT)).toBe(true);
+  return scan(e, ids);
 });

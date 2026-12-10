@@ -90,9 +90,10 @@ fn embedding_dims(op: &str, dims: f64) -> Result<i64> {
     Ok(dims as i64)
 }
 
-/// The current base's `eligibleFactEmbedding AND staleFactEmbedding`, kept local until the
-/// shared facts doctor owns the common predicate. The CAS rechecks it under the write statement.
-fn embeddable_staleness(
+/// The current base's `eligibleFactEmbeddingBase AND staleFactEmbedding` (master's batch
+/// `candidate`, which does not look at withdrawals): `None` when the fact is not embeddable,
+/// else whether its vector is stale. The CAS rechecks it under the write statement.
+fn stale_candidate(
     read: &dyn KvRead,
     row: &FactRecord,
     model: &str,
@@ -111,6 +112,18 @@ fn embeddable_staleness(
     {
         return Ok(None);
     }
+    Ok(Some(
+        row.embedding.is_none()
+            || row.embedding_model.as_deref() != Some(model)
+            || row.embedded_text_hash.as_deref() != Some(md5_hex(&row.fact).as_str())
+            || row.embedding.as_ref().map(|v| v.len() as i64) != Some(dims),
+    ))
+}
+
+/// Master's `notWithdrawnEmbeddingFactSql`, negated: whether a withdrawal of the fact's source
+/// and visibility covers it (a member-page fact by its page alone, any other fact by `*` or its
+/// entity).
+fn embedding_withdrawn(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
     // The master embedding predicate intentionally checks only current and v1 fingerprints.
     // `withdrawals_of` also accepts stored locale/v2 compatibility hashes for the write guard;
     // using it here would make a fact ineligible when master would embed it.
@@ -128,28 +141,39 @@ fn embeddable_staleness(
     for hash in &hashes {
         for subject in &subjects {
             if withdrawal_hash_under(read, &row.source_id, &row.visibility, Some(subject), hash)? {
-                return Ok(None);
+                return Ok(true);
             }
         }
     }
-    Ok(Some(
-        row.embedding.is_none()
-            || row.embedding_model.as_deref() != Some(model)
-            || row.embedded_text_hash.as_deref() != Some(md5_hex(&row.fact).as_str())
-            || row.embedding.as_ref().map(|v| v.len() as i64) != Some(dims),
-    ))
+    Ok(false)
+}
+
+/// The current base's `eligibleFactEmbedding AND staleFactEmbedding`: a stale candidate that no
+/// withdrawal covers (the census and the install recheck).
+fn embeddable_staleness(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    model: &str,
+    dims: i64,
+    now: i64,
+) -> Result<Option<bool>> {
+    match stale_candidate(read, row, model, dims, now)? {
+        Some(stale) if !embedding_withdrawn(read, row)? => Ok(Some(stale)),
+        _ => Ok(None),
+    }
 }
 
 impl Store {
-    /// The stale embeddable facts of `q.source_id` with `after < id <= last`, in id order (none for
-    /// a source that does not exist or is archived). Staleness is judged only inside that window.
+    /// The stale candidate facts of `q.source_id` with `after < id <= last`, in id order (none for
+    /// a source that does not exist or is archived), each with whether no withdrawal covers it.
+    /// Staleness is judged only inside that window.
     fn stale_source_facts(
         &self,
         op: &str,
         q: &StaleFactQuery,
         read: &dyn KvRead,
         (after, last): (u64, u64),
-        f: &mut dyn FnMut(&FactRecord) -> bool,
+        f: &mut dyn FnMut(&FactRecord, bool) -> bool,
     ) -> Result<()> {
         no_nul(
             op,
@@ -183,7 +207,10 @@ impl Store {
             let Some(row) = read_fact(read, id)? else {
                 return Ok(true);
             };
-            Ok(embeddable_staleness(read, &row, &q.model, dims, now)? != Some(true) || f(&row))
+            if stale_candidate(read, &row, &q.model, dims, now)? != Some(true) {
+                return Ok(true);
+            }
+            Ok(f(&row, !embedding_withdrawn(read, &row)?))
         })
     }
 
@@ -197,9 +224,11 @@ impl Store {
             q,
             &*read,
             (0, u64::MAX),
-            &mut |row| {
-                count += 1;
-                last = last.max(row.id);
+            &mut |row, not_withdrawn| {
+                if not_withdrawn {
+                    count += 1;
+                    last = last.max(row.id);
+                }
                 true
             },
         )?;
@@ -207,10 +236,10 @@ impl Store {
     }
 
     /// `listStaleFactEmbeddingBatch({ sourceId, model, dims, afterId, lastId, limit })`: the stale
-    /// embeddable facts of the source with `afterId < id <= lastId`, by id, at most `limit`, each
-    /// as `{ id, fact, version, not_withdrawn }`. `not_withdrawn` is always true here: the scan
-    /// (`embeddable_staleness`) drops a withdrawn fact before it reaches a row, so — as master's
-    /// SQL, whose batch row carries the same recheck — no returned row is withdrawn.
+    /// candidate facts of the source with `afterId < id <= lastId`, by id, at most `limit`, each
+    /// as `{ id, fact, version, not_withdrawn }`. As master's batch SQL, the window and the limit
+    /// count withdrawn candidates too: a withdrawn fact comes back with `not_withdrawn: false`
+    /// (the caller drops it), never silently left out.
     pub fn list_stale_fact_embedding_batch(&self, q: &StaleFactQuery) -> Result<Vec<Value>> {
         const OP: &str = "listStaleFactEmbeddingBatch";
         let after = fact_id(OP, &q.after_id)?.unwrap_or(0);
@@ -226,13 +255,13 @@ impl Store {
         let mut out = Vec::new();
         let Some(last) = last else { return Ok(out) };
         let mut failure = None;
-        self.stale_source_facts(OP, q, &*read, (after, last), &mut |row| {
+        self.stale_source_facts(OP, q, &*read, (after, last), &mut |row, not_withdrawn| {
             if out.len() >= limit {
                 return false;
             }
             match fact_write_token(&*read, row.id) {
                 Ok(Some(version)) => out.push(
-                    json!({ "id": row.id.to_string(), "fact": row.fact, "version": version, "not_withdrawn": true }),
+                    json!({ "id": row.id.to_string(), "fact": row.fact, "version": version, "not_withdrawn": not_withdrawn }),
                 ),
                 Ok(None) => {}
                 Err(error) => {
@@ -412,6 +441,69 @@ mod tests {
                 .to_string()
                 .contains("Embedding model changed during fact backfill")
         );
+    }
+
+    #[test]
+    fn batch_returns_a_withdrawn_candidate_flagged_and_counts_it_toward_the_limit() {
+        let s = store();
+        s.upsert_source(&SourceInput {
+            id: "default".into(),
+            ..SourceInput::default()
+        })
+        .unwrap();
+        s.set_config("embedding_model", "m1").unwrap();
+        s.set_config("embedding_dimensions", "2").unwrap();
+        let insert = |fact: &str| {
+            s.insert_fact(
+                &serde_json::from_value::<InsertFactArgs>(json!({
+                    "input": { "fact": fact, "visibility": "private", "source": "chat" },
+                    "sourceId": "default",
+                }))
+                .unwrap(),
+            )
+            .unwrap()["id"]
+                .as_u64()
+                .unwrap()
+        };
+        let withdrawn = insert("a withdrawn fact");
+        let control = insert("a control fact");
+        assert!(
+            s.insert_fact_withdrawal("default", "private", "a withdrawn fact", "*", None)
+                .unwrap()
+        );
+        let scan = |limit: f64| StaleFactQuery {
+            source_id: "default".into(),
+            model: "m1".into(),
+            dims: 2.0,
+            after_id: "0".into(),
+            last_id: control.to_string(),
+            limit,
+        };
+        // Master's census filters withdrawals; its batch does not and flags them instead.
+        assert_eq!(
+            s.read_stale_fact_embedding_census(&scan(10.0)).unwrap(),
+            json!({ "count": 1, "lastId": control.to_string() })
+        );
+        let flags = |limit: f64| {
+            s.list_stale_fact_embedding_batch(&scan(limit))
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    (
+                        row["id"].as_str().unwrap().to_string(),
+                        row["not_withdrawn"].clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            flags(10.0),
+            vec![
+                (withdrawn.to_string(), json!(false)),
+                (control.to_string(), json!(true))
+            ]
+        );
+        assert_eq!(flags(1.0), vec![(withdrawn.to_string(), json!(false))]);
     }
 
     #[test]
