@@ -46,7 +46,7 @@ import { join, relative, dirname } from 'path';
 import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from '../core/engine.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
 import type { PageType } from '../core/types.ts';
-import { parseMarkdown } from '../core/markdown.ts';
+import { parseMarkdown, parseMarkdownHead } from '../core/markdown.ts';
 import { resolveCandidateSources, resolveLinkFallbackDefault, loadLinkPageMetadata, capturedLinkEndpoints, fileLinkOwnership, replaceFileLinks, replacePageFileLinks, isLinkPageMetadataAttendanceOrigin, type LinkPageMetadata } from '../core/link-reconciliation.ts';
 import { extractPlainTextBodyAttendees, isAttendanceOriginPage, isTranscriptLikeOrigin, parseAttendanceEntry } from '../core/attendance-extraction.ts';
 import { isRetiredPageFrontmatter } from '../core/entities/resolve.ts';
@@ -525,14 +525,15 @@ export async function extractLinksFromFile(
   const fm = parsed.frontmatter;
   const guessedPageType = parsed.type;
 
-  // Issue #972 (codex [P2]): strip code fences before scanning so a
-  // `[[name]]` inside a code block doesn't create an FS edge. Mirrors the
-  // DB path, which goes through extractEntityRefs (which strips internally).
-  const scanContent = stripCodeBlocks(content);
+  // Exclude YAML frontmatter from body link scanning so wikilinks inside
+  // frontmatter are governed solely by includeFrontmatter, and strip code
+  // fences so a `[[name]]` inside code doesn't create an FS edge.
+  const body = parseMarkdownHead(content, { activePack }).body;
+  const scanContent = stripCodeBlocks(body);
   const isRetiredOrigin = isRetiredPageFrontmatter(fm);
   const isAttendancePage = isAttendanceOriginPage({ type: guessedPageType, slug, frontmatter: fm });
-  const attendanceRanges = !isRetiredOrigin && isAttendancePage ? attendanceEvidenceRanges(content) : [];
-  const statedType = statedRelationTypes(content, { ...opts?.lineGrammar, declaredVerbs: pack?.link_types.map(lt => lt.name) });
+  const attendanceRanges = !isRetiredOrigin && isAttendancePage ? attendanceEvidenceRanges(body) : [];
+  const statedType = statedRelationTypes(body, { ...opts?.lineGrammar, declaredVerbs: pack?.link_types.map(lt => lt.name) });
 
   for (const { name, relTarget, index } of extractMarkdownLinks(scanContent, true)) {
     const resolvedSlugs = resolveSlugAll(fileDir, relTarget, allSlugs, { globalBasename });
@@ -597,7 +598,7 @@ export async function extractLinksFromFile(
     return matches.length === 1 ? canonical(matches[0]) : null;
   };
   if (!isRetiredOrigin && isAttendancePage && !packOwnsAttendance) {
-    for (const item of extractPlainTextBodyAttendees(content, { isTranscriptLike: isTranscriptLikeOrigin({ type: guessedPageType, slug, frontmatter: fm }) })) {
+    for (const item of extractPlainTextBodyAttendees(body, { isTranscriptLike: isTranscriptLikeOrigin({ type: guessedPageType, slug, frontmatter: fm }) })) {
       const target = resolveFsAttendance(item.raw, 'people');
       if (target && target !== slug) links.push(orientCanonicalAttendance({ from_slug: slug, to_slug: target, link_type: 'attended', context: item.context, link_source: 'markdown' }));
     }
@@ -1474,7 +1475,7 @@ async function extractForSlugs(
             let written: number | null | undefined;
             if ((snapshot && isAttendanceOriginPage({ type: snapshot.page.type, slug: snapshot.page.slug, frontmatter: snapshot.page.frontmatter })) || ownership.origins.has(slug) || links.some(link => link.link_type === 'attended' && link.origin_slug === slug && link.to_slug === slug)) {
               if (!snapshot) throw new Error('Link extraction origin is missing');
-              written = await extractionWrite('links', links.length, [{ slug, source_id: sourceId ?? 'default' }], () => replaceFileLinks(engine, slug, sourceId ?? 'default', links, includeFrontmatter, snapshot!, ownership!, content, { pack, globalBasename }));
+              written = await extractionWrite('links', links.length, [{ slug, source_id: sourceId ?? 'default' }], () => replaceFileLinks(engine, slug, sourceId ?? 'default', links, includeFrontmatter, snapshot!, ownership!, content, { pack, globalBasename, aliases }));
               if (written === null) return;
             }
             linksCreated += written ?? await replaceLinksReportingLoss(slug, links, ownership);
@@ -1798,7 +1799,7 @@ export async function extractLinksForSlugs(
       if ((snapshot && isAttendanceOriginPage({ type: snapshot.page.type, slug: snapshot.page.slug, frontmatter: snapshot.page.frontmatter })) || ownership.origins.has(slug) || links.some(link => link.link_type === 'attended' && link.origin_slug === slug && link.to_slug === slug)) {
         if (!snapshot) throw new Error('Link extraction origin is missing');
         attendanceOwnership ??= await fileLinkOwnership(engine, sourceId);
-        written = await replaceFileLinks(engine, slug, sourceId, links, includeFrontmatter, snapshot, attendanceOwnership, content, { pack, globalBasename });
+        written = await replaceFileLinks(engine, slug, sourceId, links, includeFrontmatter, snapshot, attendanceOwnership, content, { pack, globalBasename, aliases });
         if (written === null) continue;
       }
       created += written ?? await replacePageFileLinks(engine, slug, sourceId, links, includeFrontmatter, ownership) ?? 0;

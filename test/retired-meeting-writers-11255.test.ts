@@ -7,7 +7,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { extractPageLinks, makeResolver, type LinkExtractionPack } from '../src/core/link-extraction.ts';
 import { extractLinksFromFile } from '../src/commands/extract.ts';
 import { isRetiredPageFrontmatter, retiredPageSql } from '../src/core/entities/resolve.ts';
-import { extractTimelineFromMeetings } from '../src/core/extract-timeline-from-meetings.ts';
+import { extractTimelineFromMeetings, MEETING_TIMELINE_INTENT } from '../src/core/extract-timeline-from-meetings.ts';
+import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { operationsByName } from '../src/core/operations.ts';
@@ -1109,10 +1110,14 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
       'meetings/stale-checkout->people/alice-stale:wikilink_basename:wikilink-resolved',
     ]);
 
-    // Review p1 Astra #1 & #2: preserve file resolver's nearest-ancestor endpoint without adding root twin,
-    // and never treat a wikilink present only in stale YAML frontmatter as an authored body mention
+    // Review p1/p2: unfiltered production extractLinksFromFile + replaceFileLinks preserves nearest-ancestor
+    // and renamed slug_aliases body endpoints while never publishing stale YAML wikilinks when includeFrontmatter=false
     await importFromContent(engine, 'meetings/alice-near', '---\ntype: person\ntitle: Alice Near\n---\n', { noEmbed: true, sourceId: 'src-stale-mentions' });
     await importFromContent(engine, 'alice-near', '---\ntype: person\ntitle: Alice Root\n---\n', { noEmbed: true, sourceId: 'src-stale-mentions' });
+    await importFromContent(engine, 'people/dave-renamed', '---\ntype: person\ntitle: Dave Renamed\n---\n', { noEmbed: true, sourceId: 'src-stale-mentions' });
+    await engine.executeRaw(
+      "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('src-stale-mentions', 'people/dave-old', 'people/dave-renamed') ON CONFLICT DO NOTHING",
+    );
     const ancestorAndFmContent = [
       '---',
       'type: meeting',
@@ -1123,16 +1128,19 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
       '',
       '## Attendees',
       '- [[alice-near]]',
+      '- [[people/dave-old]]',
       '- Bob Stale',
     ].join('\n');
-    const allSlugsNear = new Set([...allSlugs, 'meetings/alice-near', 'alice-near']);
-    const pageTypesNear = new Map([...pageTypes, ['meetings/alice-near', 'person'], ['alice-near', 'person']]);
-    const nearLinks = (await extractLinksFromFile(ancestorAndFmContent, 'meetings/stale-checkout.md', allSlugsNear, {
+    const aliasesNear = new Map([['people/dave-old', 'people/dave-renamed']]);
+    const allSlugsNear = new Set([...allSlugs, 'meetings/alice-near', 'alice-near', 'people/dave-renamed', 'people/dave-old']);
+    const pageTypesNear = new Map([...pageTypes, ['meetings/alice-near', 'person'], ['alice-near', 'person'], ['people/dave-renamed', 'person']]);
+    const nearLinks = await extractLinksFromFile(ancestorAndFmContent, 'meetings/stale-checkout.md', allSlugsNear, {
       includeFrontmatter: false,
       globalBasename: false,
       pageTypes: pageTypesNear,
+      aliases: aliasesNear,
       sourceId: 'src-stale-mentions',
-    })).filter(l => l.link_type === 'attended');
+    });
     const ownershipNear = await fileLinkOwnership(engine, 'src-stale-mentions');
     const snap3 = await engine.readPageSnapshot('meetings/stale-checkout', { sourceId: 'src-stale-mentions' });
     await replaceFileLinks(engine, 'meetings/stale-checkout', 'src-stale-mentions', nearLinks, false, snap3!, ownershipNear, ancestorAndFmContent, {
@@ -1150,6 +1158,7 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
     expect(dbLinks3.filter(l => l.link_type === 'attended')).toEqual([]);
     expect(dbLinks3.map(l => `${l.from_slug}->${l.to_slug}:${l.link_type}`)).toEqual([
       'meetings/stale-checkout->meetings/alice-near:mentions',
+      'meetings/stale-checkout->people/dave-renamed:mentions',
     ]);
   });
 
@@ -1214,6 +1223,7 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
       expect(secondQ.entries_created).toBe(0);
       const reqCountAfterSecond = Number((await managed.executeRaw<{ n: string }>("SELECT count(*) AS n FROM persistence_requests WHERE slug = 'people/bob-qtarget'"))[0]!.n);
       expect(reqCountAfterSecond).toBe(reqCountAfterFirst);
+
     }, {
       setup: async ({ engine: seedEngine }) => {
         await seedEngine.putPage('people/alice-medge', { type: 'person', title: 'Alice MEdge', compiled_truth: 'Person.', timeline: '', frontmatter: {} });
@@ -1226,6 +1236,76 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
           frontmatter: { date: '2026-06-10' }, effective_date: new Date('2026-06-10T00:00:00.000Z'),
         });
         await seedEngine.addLinksBatch([{ from_slug: 'people/alice-medge', to_slug: 'meetings/medge-only', link_type: 'attended', link_source: 'manual' }]);
+      },
+    });
+
+    // 3. Review p2 Astra #3 & #4: retyping an attendee away from person drops attended-only rows;
+    //    legacy pre-upgrade intents (via omitted) fail closed without a live person attended edge,
+    //    and body-mentioned targets publish with explicit via: 'body' + pinned meeting_content_hash
+    await managedBrain(async ({ engine: managed }) => {
+      const [medgeRow] = await managed.executeRaw<{ id: number; content_hash: string | null }>("SELECT id, content_hash FROM pages WHERE slug = 'meetings/medge-only'");
+      await managed.transaction(async tx => {
+        await tx.executeRaw(`SELECT set_config('gbrain.write_sources','["default"]',true),set_config('gbrain.persistence_protocol','2',true)`);
+        await tx.executeRaw("UPDATE pages SET type = 'note' WHERE slug = 'people/retype-target'");
+      });
+      const auth = (await maintenancePreflight(managed, 'default'))!;
+      const retypeSnap = (await managed.readPageSnapshot('people/retype-target', { sourceId: 'default' }))!;
+      const retypeReceipt = await submitDatabaseMaintenanceIntent(managed, auth, 'people/retype-target', {
+        kind: MEETING_TIMELINE_INTENT,
+        expected_revision: retypeSnap.revision,
+        rows: [{
+          date: '2026-06-10', summary: 'Discussed in MEdge Sync', source: 'extract-timeline-from-meetings:meetings/medge-only',
+          meeting_id: Number(medgeRow!.id), meeting_content_hash: medgeRow!.content_hash ?? null, via: 'attended',
+        }],
+      }, crypto.randomUUID());
+      expect(Number(retypeReceipt.added ?? 0)).toBe(0);
+      expect(Number(retypeReceipt.stale_rows ?? 0)).toBe(1);
+      expect(await managed.getTimeline('people/retype-target', { sourceId: 'default' })).toEqual([]);
+
+      const aliceSnap = (await managed.readPageSnapshot('people/alice-legacy', { sourceId: 'default' }))!;
+      const legacyEdgeDrop = await submitDatabaseMaintenanceIntent(managed, auth, 'people/alice-legacy', {
+        kind: MEETING_TIMELINE_INTENT,
+        expected_revision: aliceSnap.revision,
+        rows: [{
+          date: '2026-06-10', summary: 'Discussed in MEdge Sync', source: 'extract-timeline-from-meetings:meetings/medge-only',
+          meeting_id: Number(medgeRow!.id),
+        }],
+      }, crypto.randomUUID());
+      expect(Number(legacyEdgeDrop.added ?? 0)).toBe(0);
+      expect(Number(legacyEdgeDrop.stale_rows ?? 0)).toBe(1);
+      expect(await managed.getTimeline('people/alice-legacy', { sourceId: 'default' })).toEqual([]);
+
+      const [bodyMtg] = await managed.executeRaw<{ id: number; content_hash: string | null }>("SELECT id, content_hash FROM pages WHERE slug = 'meetings/legacy-body'");
+      const acmeSnap = (await managed.readPageSnapshot('companies/acme-legacy', { sourceId: 'default' }))!;
+      const legacyBodyStale = await submitDatabaseMaintenanceIntent(managed, auth, 'companies/acme-legacy', {
+        kind: MEETING_TIMELINE_INTENT,
+        expected_revision: acmeSnap.revision,
+        rows: [{
+          date: '2026-06-11', summary: 'Discussed in Legacy Body Sync', source: 'extract-timeline-from-meetings:meetings/legacy-body',
+          meeting_id: Number(bodyMtg!.id),
+        }],
+      }, crypto.randomUUID());
+      expect(Number(legacyBodyStale.added ?? 0)).toBe(0);
+      expect(Number(legacyBodyStale.stale_rows ?? 0)).toBe(1);
+
+      const bodyRun = await extractTimelineFromMeetings(managed);
+      expect(bodyRun.batch_errors).toBe(0);
+      expect(bodyRun.entries_created).toBe(1);
+      expect((await managed.getTimeline('companies/acme-legacy', { sourceId: 'default' })).length).toBe(1);
+    }, {
+      setup: async ({ engine: seedEngine }) => {
+        await seedEngine.putPage('people/retype-target', { type: 'person', title: 'Retype Target', compiled_truth: 'Person.', timeline: '', frontmatter: {} });
+        await seedEngine.putPage('people/alice-legacy', { type: 'person', title: 'Alice Legacy', compiled_truth: 'Person.', timeline: '', frontmatter: {} });
+        await seedEngine.putPage('companies/acme-legacy', { type: 'company', title: 'Acme Legacy', compiled_truth: 'Company.', timeline: '', frontmatter: {} });
+        await seedEngine.putPage('meetings/medge-only', {
+          type: 'meeting', title: 'MEdge Sync', compiled_truth: 'General roadmap review.', timeline: '',
+          frontmatter: { date: '2026-06-10' }, effective_date: new Date('2026-06-10T00:00:00.000Z'),
+        });
+        await seedEngine.putPage('meetings/legacy-body', {
+          type: 'meeting', title: 'Legacy Body Sync', compiled_truth: 'Reviewed roadmap with Acme Legacy team.', timeline: '',
+          frontmatter: { date: '2026-06-11' }, effective_date: new Date('2026-06-11T00:00:00.000Z'),
+        });
+        await seedEngine.addLinksBatch([{ from_slug: 'people/retype-target', to_slug: 'meetings/medge-only', link_type: 'attended', link_source: 'manual' }]);
       },
     });
   }, 180_000);

@@ -16,6 +16,8 @@ import { extractSegmentedPageLinks } from './page-body/segment-links.ts';
 import type { TemporalBody } from './link-temporal-apply.ts';
 import { buildPersonAttendanceIndex, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
 import { isRetiredPageFrontmatter } from './entities/resolve.ts';
+import { loadSourceSlugAliasesSql } from './engine-sql/meeting-timeline-eligibility.ts';
+import { isMissingSchemaObject } from './utils.ts';
 
 export interface LinkPageMetadata {
   slug: string;
@@ -246,16 +248,27 @@ function explicitBodyMarkdownTargets(
   slug: string,
   bodyContent: string,
   sourceSlugs: Set<string>,
+  aliases: ReadonlyMap<string, string>,
   globalBasename: boolean,
 ): Set<string> {
   const targets = new Set<string>();
+  const lookupSlugs = new Set(sourceSlugs);
+  const effectiveAliases = new Map<string, string>();
+  for (const [aliasSlug, canonicalSlug] of aliases) {
+    if (!sourceSlugs.has(aliasSlug) && sourceSlugs.has(canonicalSlug)) {
+      lookupSlugs.add(aliasSlug);
+      effectiveAliases.set(aliasSlug, canonicalSlug);
+    }
+  }
+  const canonical = (target: string) => effectiveAliases.get(target) ?? target;
   const fileDir = dirname(`${slug}.md`);
   const scanContent = stripCodeBlocks(bodyContent, { onHtmlComment: () => {} });
   let basenameIndex: Map<string, string[]> | undefined;
   for (const { relTarget } of extractMarkdownLinks(scanContent, false)) {
-    const direct = resolveFileBodySlug(fileDir, relTarget, sourceSlugs);
+    const direct = resolveFileBodySlug(fileDir, relTarget, lookupSlugs);
     if (direct !== null) {
-      if (direct !== slug) targets.add(direct);
+      const resolved = canonical(direct);
+      if (resolved !== slug) targets.add(resolved);
       continue;
     }
     if (!globalBasename) continue;
@@ -263,19 +276,35 @@ function explicitBodyMarkdownTargets(
     const basename = targetNoExt.includes('/')
       ? targetNoExt.slice(targetNoExt.lastIndexOf('/') + 1)
       : targetNoExt;
-    basenameIndex ??= buildBasenameIndex(sourceSlugs);
+    basenameIndex ??= buildBasenameIndex(lookupSlugs);
     for (const matched of queryBasenameIndex(basenameIndex, basename)) {
-      if (matched !== slug) targets.add(matched);
+      const resolved = canonical(matched);
+      if (resolved !== slug) targets.add(resolved);
     }
   }
   return targets;
+}
+
+async function loadEffectiveSlugAliases(
+  engine: BrainEngine,
+  sourceId: string,
+  provided?: ReadonlyMap<string, string>,
+): Promise<ReadonlyMap<string, string>> {
+  if (provided) return provided;
+  try {
+    const rows = await loadSourceSlugAliasesSql(engine, sourceId);
+    return new Map(rows.map(row => [row.alias_slug, row.canonical_slug]));
+  } catch (error) {
+    if (!isMissingSchemaObject(error, 'table', 'slug_aliases')) throw error;
+    return new Map();
+  }
 }
 
 export async function replaceFileLinks(engine: BrainEngine, slug: string, sourceId: string,
   links: LinkBatchInput[], includeFrontmatter: boolean,
   snapshot: NonNullable<Awaited<ReturnType<BrainEngine['readPageSnapshot']>>>,
   ownership: Awaited<ReturnType<typeof fileLinkOwnership>>, content: string,
-  opts: { pack: LinkExtractionPack | null; globalBasename: boolean }): Promise<number | null | undefined> {
+  opts: { pack: LinkExtractionPack | null; globalBasename: boolean; aliases?: ReadonlyMap<string, string> }): Promise<number | null | undefined> {
   const { metadata, resolver, resolve } = ownership;
   const head = parseMarkdownHead(content, { activePack: opts.pack?.page_types ? { page_types: opts.pack.page_types } : undefined });
   const bodyContent = head.body;
@@ -301,7 +330,8 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
       for (const row of metadata.values()) {
         if (row.source_id === sourceId) sourceSlugs.add(row.slug);
       }
-      const explicitTargets = explicitBodyMarkdownTargets(slug, bodyContent, sourceSlugs, opts.globalBasename);
+      const aliasMap = await loadEffectiveSlugAliases(engine, sourceId, opts.aliases);
+      const explicitTargets = explicitBodyMarkdownTargets(slug, bodyContent, sourceSlugs, aliasMap, opts.globalBasename);
       for (const link of reversedBodyAttendance) {
         if (!explicitTargets.has(link.from_slug)) continue;
         retiredMentionRows.push({

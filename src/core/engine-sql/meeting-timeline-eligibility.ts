@@ -34,6 +34,7 @@ export async function loadLiveMeetingTimelineEligibility(
     SELECT p.id::int AS id,
            p.source_id,
            p.slug,
+           p.type,
            p.title,
            p.trust_tier,
            p.content_hash,
@@ -54,23 +55,23 @@ export async function loadLiveMeetingTimelineEligibility(
     ORDER BY p.id ASC
     FOR SHARE
   `);
-  const rows = await tx.executeRaw<{ id: number; source_id: string; slug: string; title: string; trust_tier: string | null; content_hash: string | null; frontmatter: unknown; folder_restricted: boolean; is_meeting: boolean; unquarantined: boolean }>(q.text, q.params);
+  const rows = await tx.executeRaw<{ id: number; source_id: string; slug: string; type: string; title: string; trust_tier: string | null; content_hash: string | null; frontmatter: unknown; folder_restricted: boolean; is_meeting: boolean; unquarantined: boolean }>(q.text, q.params);
   const liveMeetings = new Map<number, LiveMeetingSnapshot>();
   const liveTargetKeys = new Set<string>();
-  const targetIdByKey = new Map<string, number>();
+  const personTargetIdByKey = new Map<string, number>();
   for (const r of rows) {
     if (r.is_meeting && Boolean(r.unquarantined) && !isDerivationPrivate({ frontmatter: parseFrontmatter(r.frontmatter), folder_restricted: Boolean(r.folder_restricted) })) {
       liveMeetings.set(Number(r.id), { slug: r.slug, title: r.title, trustTier: r.trust_tier ?? null, contentHash: r.content_hash ?? null });
     }
     const targetKey = `${r.source_id}::${r.slug}`;
     liveTargetKeys.add(targetKey);
-    targetIdByKey.set(targetKey, Number(r.id));
+    if (r.type === 'person') personTargetIdByKey.set(targetKey, Number(r.id));
   }
   const liveAttendedPairs = new Set<string>();
   const uniquePairs = [...new Map(
     requiredAttendedPairs
-      .filter(pair => liveMeetings.has(pair.meetingId) && targetIdByKey.has(`${pair.targetSourceId}::${pair.targetSlug}`))
-      .map(pair => [`${pair.meetingId}::${pair.targetSourceId}::${pair.targetSlug}`, { ...pair, targetId: targetIdByKey.get(`${pair.targetSourceId}::${pair.targetSlug}`)! }]),
+      .filter(pair => liveMeetings.has(pair.meetingId) && personTargetIdByKey.has(`${pair.targetSourceId}::${pair.targetSlug}`))
+      .map(pair => [`${pair.meetingId}::${pair.targetSourceId}::${pair.targetSlug}`, { ...pair, targetId: personTargetIdByKey.get(`${pair.targetSourceId}::${pair.targetSlug}`)! }]),
   ).values()];
   if (uniquePairs.length > 0) {
     const pairMeetingIds = uniquePairs.map(p => p.meetingId);
@@ -89,6 +90,14 @@ export async function loadLiveMeetingTimelineEligibility(
     for (const edge of edgeRows) liveAttendedPairs.add(edge.pair_key);
   }
   return { liveMeetings, liveTargetKeys, liveAttendedPairs };
+}
+
+export async function loadSourceSlugAliasesSql(
+  exec: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+): Promise<Array<{ alias_slug: string; canonical_slug: string }>> {
+  const q = renderFragment(sqlFragment`SELECT alias_slug, canonical_slug FROM slug_aliases WHERE source_id = ${sourceId}`);
+  return exec.executeRaw<{ alias_slug: string; canonical_slug: string }>(q.text, q.params);
 }
 
 /** Evaluate retired-page status in SQL without materializing the frontmatter JSONB payload. */

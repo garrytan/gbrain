@@ -70,7 +70,7 @@ export interface ExtractTimelineFromMeetingsResult {
 /** #6273: one entity page's meeting rows, published through the coordinator on a managed brain. */
 export const MEETING_TIMELINE_INTENT = 'managed_maintenance_meeting_timeline';
 const MEETING_SOURCE_PREFIX = 'extract-timeline-from-meetings:';
-interface MeetingTimelineRow { date: string; summary: string; source: string; meeting_id: number; meeting_content_hash?: string | null; via?: 'attended' }
+interface MeetingTimelineRow { date: string; summary: string; source: string; meeting_id: number; meeting_content_hash?: string | null; via?: 'attended' | 'body' }
 
 interface MeetingRow {
   id: number;
@@ -337,7 +337,7 @@ export async function extractTimelineFromMeetings(
           source: sourceKey,
           meeting_id: Number(meeting.id),
           meeting_content_hash: meeting.content_hash ?? null,
-          ...(t.attendedOnly ? { via: 'attended' as const } : {}),
+          via: t.attendedOnly ? 'attended' : 'body',
         });
         perPage.set(key, page);
       }
@@ -510,7 +510,8 @@ export async function prepareMeetingTimeline(engine: BrainEngine, row: WriteRequ
       || typeof r.summary !== 'string' || !r.summary.trim() || !Number.isInteger(r.meeting_id) || Number(r.meeting_id) <= 0
       || (r.meeting_content_hash !== undefined && r.meeting_content_hash !== null
         && (typeof r.meeting_content_hash !== 'string' || !r.meeting_content_hash.trim()))
-      || (r.via !== undefined && r.via !== 'attended')) {
+      || (r.via !== undefined && r.via !== 'attended' && r.via !== 'body')
+      || (r.via === 'body' && r.meeting_content_hash === undefined)) {
       throw meetingRowsRefused(row, 'A meeting timeline row is malformed.');
     }
   }
@@ -526,7 +527,7 @@ export async function prepareMeetingTimeline(engine: BrainEngine, row: WriteRequ
         tx,
         queued.map(r => r.meeting_id),
         [{ sourceId: row.source_id, slug: row.slug }],
-        queued.filter(r => r.via === 'attended').map(r => ({ meetingId: r.meeting_id, targetSourceId: row.source_id, targetSlug: row.slug })),
+        queued.filter(r => r.via !== 'body').map(r => ({ meetingId: r.meeting_id, targetSourceId: row.source_id, targetSlug: row.slug })),
       );
       if (!elig.liveTargetKeys.has(`${row.source_id}::${row.slug}`)) return { status: 'completed', added: 0, stale_rows: queued.length };
       const current = queued.filter(r => {
@@ -535,7 +536,7 @@ export async function prepareMeetingTimeline(engine: BrainEngine, row: WriteRequ
           && r.source === `${MEETING_SOURCE_PREFIX}${meeting.slug}`
           && r.summary === `Discussed in ${meeting.title}`
           && (r.meeting_content_hash === undefined || meeting.contentHash === r.meeting_content_hash)
-          && (r.via !== 'attended' || elig.liveAttendedPairs.has(`${r.meeting_id}::${row.source_id}::${row.slug}`));
+          && (r.via === 'body' || elig.liveAttendedPairs.has(`${r.meeting_id}::${row.source_id}::${row.slug}`));
       });
       const tiers = new Map([...elig.liveMeetings.entries()].map(([id, m]) => [id, m.trustTier]));
       const { kept, withheld } = gateMeetingRows(current.map(r => ({ ...r, slug: row.slug, source_id: row.source_id })), tiers, await derivedGateConfig(tx));
