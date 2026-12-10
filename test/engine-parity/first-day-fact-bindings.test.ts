@@ -29,13 +29,13 @@ async function fact(engine: BrainEngine, overrides: Record<string, unknown> = {}
 }
 
 describe('engine parity: first-day fact bindings', () => {
-  parityTest('lockSourceShared permits the source write in its transaction', { methods: ['lockSourceShared'] }, async engine => {
+  parityTest('lockSourceShared permits the source write in its transaction', { methods: ['lockSourceShared'] }, async (engine) => {
     await page(engine);
     const row = await engine.transaction(async tx => { await tx.lockSourceShared('default'); return fact(tx); });
     expect((await engine.readFactForForget(row.id))?.expired_at).toBeNull();
     return { count: 1 };
   });
-  parityTest('listFactsToRetireFromPage selects session and exact or pattern context only', { methods: ['listFactsToRetireFromPage'] }, async engine => {
+  parityTest('listFactsToRetireFromPage selects session and exact or pattern context only', { methods: ['listFactsToRetireFromPage'] }, async (engine) => {
     const a = await fact(engine, { source_session: 'connector:default:example' });
     const b = await fact(engine, { fact: 'Exact context.', context: PAGE });
     const c = await fact(engine, { fact: 'Pattern context.', context: `${PAGE}#chunk=3` });
@@ -47,7 +47,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.listFactsToRetireFromPage('missing-source', 'connector:default:example', PAGE, '%')).toEqual([]);
     return rows.map(({ id: _, ...row }) => row);
   });
-  parityTest('listLexicalContestCandidates respects trust, source and member-page boundaries', { methods: ['listLexicalContestCandidates'] }, async engine => {
+  parityTest('listLexicalContestCandidates respects trust, source and member-page boundaries', { methods: ['listLexicalContestCandidates'] }, async (engine) => {
     const owner = await fact(engine, { trust_tier: 'operator_curated' });
     await fact(engine, { fact: 'Lower tier.', trust_tier: 'external_untrusted' });
     await engine.putPage(OWN, { ...note, type: 'memory' });
@@ -59,7 +59,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.listLexicalContestCandidates({ ...q, sourceId: 'missing-source' })).toEqual([]);
     return { ordinary: CLAIM, member: 'Member row.' };
   });
-  parityTest('listRestatedPrivateCopies requires a stronger same-entity private row and no world copy', { methods: ['listRestatedPrivateCopies'] }, async engine => {
+  parityTest('listRestatedPrivateCopies requires a stronger same-entity private row and no world copy', { methods: ['listRestatedPrivateCopies'] }, async (engine) => {
     const privateRow = await fact(engine, { visibility: 'private', trust_tier: 'operator_curated' });
     const q = { sourceId: 'default', claim: CLAIM, entity: ENTITY, writer: 'external_untrusted' as const };
     expect((await engine.listRestatedPrivateCopies(q)).map(row => ({ ...row, id: Number(row.id) }))).toEqual([{ id: privateRow.id, visibility: 'private', trust_tier: 'operator_curated' }]);
@@ -71,7 +71,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.listRestatedPrivateCopies(q)).toEqual([]);
     return { privateMatched: true, otherEntityDoesNotWiden: true, worldSuppresses: true };
   });
-  parityTest('pruneHoldingPageVersions keeps the newest five and is idempotent', { methods: ['pruneHoldingPageVersions'] }, async engine => {
+  parityTest('pruneHoldingPageVersions keeps the newest five and is idempotent', { methods: ['pruneHoldingPageVersions', 'countPageVersionRows'] }, async (engine) => {
     await engine.putPage('memory/unattributed', note);
     const id = (await engine.readPageSnapshot('memory/unattributed', { sourceId: 'default' }))!.page.id;
     for (let i = 0; i < 8; i++) await engine.createVersion('memory/unattributed', { sourceId: 'default' });
@@ -81,7 +81,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.pruneHoldingPageVersions(id)).toBe(0);
     return { kept: 5, secondPrune: 0 };
   });
-  parityTest('readClaimWithdrawal distinguishes hidden provenance from own-page and visible ledger rows', { methods: ['readClaimWithdrawal'] }, async engine => {
+  parityTest('readClaimWithdrawal distinguishes hidden provenance from own-page and visible ledger rows', { methods: ['readClaimWithdrawal', 'readFactForForget'] }, async (engine) => {
     await engine.putPage(PAGE, { ...note, frontmatter: { visibility: 'private' } });
     const row = await fact(engine, { source_markdown_slug: PAGE });
     await engine.expireFactSuperseded(row.id, null);
@@ -96,14 +96,14 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.readClaimWithdrawal({ ...q, sourceId: 'missing-source' })).toEqual({ hidden: false, row: null });
     return { local: local.row?.subject, hidden, own: own.row?.subject };
   });
-  parityTest('readFactVisibility never returns another source fact', { methods: ['readFactVisibility'] }, async engine => {
+  parityTest('readFactVisibility never returns another source fact', { methods: ['readFactVisibility'] }, async (engine) => {
     const row = await fact(engine, { visibility: 'private' });
     expect(await engine.readFactVisibility(row.id, 'default')).toEqual({ visibility: 'private' });
     expect(await engine.readFactVisibility(row.id, 'missing-source')).toBeNull();
     expect(await engine.readFactVisibility(-1, 'default')).toBeNull();
     return { visibility: 'private', wrongSource: null };
   });
-  parityTest('readMemberPageWithdrawal applies the members own-page and readable provenance rules', { methods: ['readMemberPageWithdrawal'] }, async engine => {
+  parityTest('readMemberPageWithdrawal applies the members own-page and readable provenance rules', { methods: ['readMemberPageWithdrawal'] }, async (engine) => {
     await engine.putPage(PAGE, { ...note, frontmatter: { visibility: 'private' } });
     const row = await fact(engine, { source_markdown_slug: PAGE });
     await engine.expireFactSuperseded(row.id, null);
@@ -123,7 +123,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(await engine.readMemberPageWithdrawal({ ...q, sourceId: 'missing-source' })).toBeNull();
     return { hidden: null, ownerPrivatePage: owner, own: OWN };
   });
-  parityTest('readReplacementTarget enforces source and private provenance with explicit own-page override', { methods: ['readReplacementTarget'] }, async engine => {
+  parityTest('readReplacementTarget enforces source and private provenance with explicit own-page override', { methods: ['readReplacementTarget'] }, async (engine) => {
     await engine.putPage(PAGE, { ...note, frontmatter: { visibility: 'private' } });
     const row = await fact(engine, { source_markdown_slug: PAGE });
     const q = { sourceId: 'default', targetId: row.id, ownPage: null, lock: true };
@@ -136,7 +136,7 @@ describe('engine parity: first-day fact bindings', () => {
     expect(Number(own?.id)).toBe(row.id); expect(own?.fact).toBe(CLAIM);
     return { local: local!.fact, hidden: null, own: CLAIM };
   });
-  parityTest('readPendingWriteReceipt matches the principal and request and returns queued state', { methods: ['readPendingWriteReceipt'] }, async engine => {
+  parityTest('readPendingWriteReceipt matches the principal and request and returns queued state', { methods: ['readPendingWriteReceipt'] }, async (engine) => {
     const requestId = 'b0000000-0000-4000-8000-000000000021';
     const principalId = 'b0000000-0000-4000-8000-000000000022';
     const source = await engine.readSourceMembership('default');
@@ -151,7 +151,7 @@ describe('engine parity: first-day fact bindings', () => {
   });
   parityTest('keyless managed remember saves new, replacement and holding-page facts without refusals', {
     methods: ['listLexicalContestCandidates', 'listRestatedPrivateCopies', 'readReplacementTarget', 'pruneHoldingPageVersions'],
-  }, async engine => {
+  }, async (engine) => {
     await page(engine);
     await engine.putPage(ENTITY, { ...note, type: 'person' });
     await engine.setConfig('embedding_disabled', 'true');

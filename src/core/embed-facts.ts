@@ -96,11 +96,6 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
   const dims = getEmbeddingDimensions();
   const census = () => engine.readStaleFactEmbeddingCensus({ sourceId: opts.sourceId, model, dims, afterId: '0', lastId: '0', limit: 0 });
   const params = [opts.sourceId, [...AUDIT_ROW_SOURCES], model, dims];
-  const census = async () => {
-    const [row] = await engine.executeRaw<{ count: string; last_id: string }>(
-      `SELECT count(*)::text AS count, COALESCE(max(f.id),0)::text AS last_id FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE ${eligibleScan}`, params);
-    return { count: Number(row.count), lastId: row.last_id };
-  };
   const initial = await census();
   const maxFacts = migrationDrain ? initial.count : opts.maxFacts ?? 100;
   const maxTokens = resolveMaxChunkTokens();
@@ -159,20 +154,7 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
       afterId, lastId: initial.lastId, limit: Math.min(batchSize, maxFacts - result.attempted) });
     if (!batch.length) break;
     const lastId = batch[batch.length - 1].id;
-    const fitting = batch.filter(row => estimateTokens(row.fact) <= maxTokens);
-    const candidates = await engine.executeRaw<PendingFact & { not_withdrawn: boolean }>(
-      `WITH candidate AS MATERIALIZED (
-         SELECT f.id, f.source_id, f.fact, f.entity_slug, f.source_markdown_slug, f.visibility, f.xmin::text AS version
-           FROM facts f
-          WHERE ${eligibleCandidate} AND f.id > $5::bigint AND f.id <= $6::bigint
-          ORDER BY f.id LIMIT $7
-       )
-       SELECT f.id::text, f.fact, f.version, (${notWithdrawnBatch}) AS not_withdrawn
-         FROM candidate f ${factFingerprintsLateralSql('f', 'fp')}
-        ORDER BY f.id`, [...params, afterId, initial.lastId, Math.min(batchSize, maxFacts - result.attempted)]);
-    if (!candidates.length) break;
-    const lastId = candidates[candidates.length - 1].id;
-    const fitting = candidates.filter(row => row.not_withdrawn && estimateTokens(row.fact) <= maxTokens);
+    const fitting = batch.filter(row => row.not_withdrawn && estimateTokens(row.fact) <= maxTokens);
     if (!fitting.length) { afterId = lastId; continue; }
     result.attempted += fitting.length;
     try {

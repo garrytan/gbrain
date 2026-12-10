@@ -1,4 +1,5 @@
 import * as segmentedReads from './segmented-reads.ts';
+import * as factsTrustReads from './facts-trust-reads.ts';
 import * as repairApplies from './repair-applies.ts';
 import * as part7Facts from './part7-facts.ts';
 import * as chronicleReads from './chronicle-reads.ts';
@@ -155,6 +156,7 @@ const BASE_STORE_MEMBERS = {
   ...chronicleReads,
   ...chronicleLedger,
   ...track2Repair,
+  ...factsTrustReads,
   ...repairApplies,
 
   ...segmentedReads,
