@@ -20,31 +20,41 @@
  *
  * Strictly engine-free; zero imports from src/relay/** or external npm deps.
  */
-import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { connect as netConnect, type Socket as NetSocket } from 'node:net';
-import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { spawn, spawnSync, type ChildProcess } from '../../core/spawn.ts';
+import { spawn, type ChildProcess } from '../../core/spawn.ts';
 import { safeHexEqual } from '../../core/timing-safe.ts';
 import { VERSION } from '../../version.ts';
-import { canonicalizeJcs, computeCanonicalApprovalEnvelope } from '../approvals.ts';
+import { computeCanonicalApprovalEnvelope } from '../approvals.ts';
 import { relayDriverVersionIncompatibleError, relaySteerModeError } from '../errors.ts';
 import { relayV2Sanitize, RelayV2StreamSanitizer, type RelayV2SanitizeOpts } from '../sanitize.ts';
-import { sha256Hex } from '../store-rows.ts';
 import type { RelayV2ApprovalActionKind, RelayV2ApprovalDecision, RelayV2EventKind } from '../types.ts';
-import { RELAY_V2_MAX_UDS_PATH_BYTES, assertPrivateWorkerSocket, ensureVerifiedUdsDir } from '../worker-uds.ts';
+import { assertPrivateWorkerSocket } from '../worker-uds.ts';
 import { buildCleanHarnessEnv } from './acp-stdio.ts';
 import {
+  CODEX_APP_SERVER_BIN_ENV_VAR,
+  CODEX_APP_SERVER_DRIVER_ID,
+  CODEX_APP_SERVER_SCHEMA_HASH_ENV_VAR,
+  buildCodexApprovalResponse,
+  mapCodexApprovalRequest,
+  mapRelayApprovalPolicyToCodex,
+  probeCodexAppServerSchema,
+  resolveCodexAppServerBinary,
+  resolvePinnedCodexSchemaHashes,
+  validateCodexListenTransport,
+  type CodexApprovalPolicy,
+  type CodexSchemaProbeResult,
+} from './codex-protocol.ts';
+import {
+  RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS,
   RELAY_V2_MAX_DRIVER_STDOUT_BUF_BYTES,
   RELAY_V2_MAX_TURN_TEXT_ACCUM_BYTES,
   appendCappedUtf8Text,
   bindStdioCloseDrain,
   clampEventPayload,
   killProcessTreeSync,
-  locateExecutableBinary,
-  type LocatedBinary,
   type RelayV2ApprovalResolveInput,
   type RelayV2ApprovalResolveOutcome,
   type RelayV2DriverApprovalEvent,
@@ -68,143 +78,20 @@ import type {
   SessionDriverAdapter,
 } from './types.ts';
 
-export const CODEX_APP_SERVER_BIN_ENV_VAR = 'GBRAIN_RELAY_V2_CODEX_APP_SERVER_BIN' as const;
-export const CODEX_APP_SERVER_SCHEMA_HASH_ENV_VAR = 'GBRAIN_RELAY_V2_CODEX_SCHEMA_HASH' as const;
-export const CODEX_APP_SERVER_DRIVER_ID = 'codex-app-server' as const;
+export {
+  CODEX_APP_SERVER_BIN_ENV_VAR,
+  CODEX_APP_SERVER_DRIVER_ID,
+  CODEX_APP_SERVER_SCHEMA_HASH_ENV_VAR,
+  mapRelayApprovalPolicyToCodex,
+  probeCodexAppServerSchema,
+  resolveCodexAppServerBinary,
+  resolvePinnedCodexSchemaHashes,
+  validateCodexListenTransport,
+  type CodexApprovalPolicy,
+  type CodexSchemaProbeResult,
+};
 
-const REQUIRED_CODEX_SCHEMA_METHODS = ['thread/start', 'turn/start', 'turn/steer', 'turn/interrupt'] as const;
 const SAFE_REQ_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-
-export function resolveCodexAppServerBinary(opts: {
-  env?: Record<string, string | undefined>;
-  overrideBin?: string;
-  overrideArgs?: readonly string[];
-} = {}): LocatedBinary {
-  return locateExecutableBinary({
-    defaultBin: 'codex',
-    defaultArgs: [],
-    envBinVar: CODEX_APP_SERVER_BIN_ENV_VAR,
-    env: opts.env,
-    overrideBin: opts.overrideBin,
-    overrideArgs: opts.overrideArgs,
-  });
-}
-
-export function resolvePinnedCodexSchemaHashes(opts: {
-  pinnedSchemaHashes?: readonly string[];
-  env?: Record<string, string | undefined>;
-} = {}): string[] {
-  const out: string[] = [];
-  for (const h of opts.pinnedSchemaHashes ?? []) {
-    const trimmed = h.trim().toLowerCase();
-    if (/^[0-9a-f]{64}$/.test(trimmed)) out.push(trimmed);
-  }
-  const envRaw = (opts.env ?? process.env)[CODEX_APP_SERVER_SCHEMA_HASH_ENV_VAR];
-  if (typeof envRaw === 'string' && envRaw.trim().length > 0) {
-    for (const part of envRaw.split(',')) {
-      const trimmed = part.trim().toLowerCase();
-      if (/^[0-9a-f]{64}$/.test(trimmed)) out.push(trimmed);
-    }
-  }
-  return [...new Set(out)];
-}
-
-export function validateCodexListenTransport(
-  listenUrl: string = 'stdio://',
-): { kind: 'stdio'; listenArg: 'stdio://' } | { kind: 'unix'; listenArg: string; socketPath: string } {
-  const trimmed = listenUrl.trim();
-  if (trimmed === 'stdio://') return { kind: 'stdio', listenArg: 'stdio://' };
-  if (trimmed.startsWith('unix://')) {
-    const rawPath = trimmed.slice('unix://'.length);
-    if (!rawPath || !isAbsolute(rawPath)) {
-      throw new Error(`Codex app-server unix:// transport requires an absolute socket path: ${trimmed}`);
-    }
-    const socketPath = resolve(rawPath);
-    if (Buffer.byteLength(socketPath, 'utf8') > RELAY_V2_MAX_UDS_PATH_BYTES) {
-      throw new Error(`Codex app-server unix:// socket path exceeds ${RELAY_V2_MAX_UDS_PATH_BYTES} bytes`);
-    }
-    ensureVerifiedUdsDir(dirname(socketPath), 'codex app-server unix socket directory');
-    return { kind: 'unix', listenArg: `unix://${socketPath}`, socketPath };
-  }
-  throw new Error(`Refusing unsupported Codex app-server transport '${trimmed}'; only stdio:// and local unix:// are permitted`);
-}
-
-function collectFilesSorted(rootDir: string, curDir = rootDir): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(curDir, { withFileTypes: true })) {
-    const full = join(curDir, entry.name);
-    if (entry.isDirectory()) out.push(...collectFilesSorted(rootDir, full));
-    else if (entry.isFile()) out.push(full);
-  }
-  return out.sort((a, b) => relative(rootDir, a).localeCompare(relative(rootDir, b)));
-}
-
-export interface CodexSchemaProbeResult {
-  ok: boolean;
-  schemaHash: string | null;
-  error?: string;
-  detail?: string;
-}
-
-export function probeCodexAppServerSchema(opts: {
-  binary: LocatedBinary;
-  env?: Record<string, string | undefined>;
-  pinnedSchemaHashes?: readonly string[];
-  timeoutMs?: number;
-}): CodexSchemaProbeResult {
-  if (!opts.binary.available) return { ok: false, schemaHash: null, error: 'binary_missing' };
-  const tmpDir = mkdtempSync(join(tmpdir(), 'gbrain-codex-schema-'));
-  try {
-    if (process.platform !== 'win32') chmodSync(tmpDir, 0o700);
-    const cleanEnv = buildCleanHarnessEnv({ harnessId: 'codex', baseEnv: opts.env });
-    const res = spawnSync(
-      opts.binary.command,
-      [...opts.binary.args, 'app-server', 'generate-json-schema', '--out', tmpDir],
-      { cwd: tmpDir, env: cleanEnv, encoding: 'utf8', timeout: Math.max(1_000, opts.timeoutMs ?? 10_000), maxBuffer: 8 * 1024 * 1024 },
-    );
-    if (res.error || res.status !== 0) {
-      return {
-        ok: false,
-        schemaHash: null,
-        error: 'schema_generation_failed',
-        detail: res.error?.message ?? (typeof res.stderr === 'string' ? res.stderr.trim().slice(0, 200) : `exit_${res.status}`),
-      };
-    }
-
-    const files = collectFilesSorted(tmpDir);
-    const hash = createHash('sha256');
-    const corpusParts: string[] = [];
-    if (files.length > 0) {
-      for (const f of files) {
-        const rel = relative(tmpDir, f).replace(/\\/g, '/');
-        const text = readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
-        hash.update(rel + '\0' + text + '\0', 'utf8');
-        corpusParts.push(text);
-      }
-    } else {
-      const stdout = typeof res.stdout === 'string' ? res.stdout.replace(/\r\n/g, '\n').trim() : '';
-      if (!stdout) return { ok: false, schemaHash: null, error: 'schema_empty' };
-      hash.update(stdout, 'utf8');
-      corpusParts.push(stdout);
-    }
-
-    const schemaHash = hash.digest('hex');
-    const corpus = corpusParts.join('\n');
-    for (const reqMethod of REQUIRED_CODEX_SCHEMA_METHODS) {
-      if (!corpus.includes(reqMethod)) {
-        return { ok: false, schemaHash, error: 'schema_missing_required_methods', detail: `Generated schema missing '${reqMethod}'` };
-      }
-    }
-    const pinned = resolvePinnedCodexSchemaHashes({ pinnedSchemaHashes: opts.pinnedSchemaHashes, env: opts.env });
-    if (pinned.length > 0 && !pinned.some((p) => safeHexEqual(p, schemaHash))) {
-      return { ok: false, schemaHash, error: 'schema_hash_mismatch', detail: `Expected pinned schema hash, got ${schemaHash}` };
-    }
-    return { ok: true, schemaHash };
-  } finally {
-    try { rmSync(tmpDir, { recursive: true, force: true }); } catch { // silent-read-ok: best-effort cleanup
-    }
-  }
-}
 
 class CodexRpcError extends Error {
   readonly code: number | string;
@@ -252,7 +139,9 @@ interface TrackedCodexApproval {
   method: string;
   actionKind: RelayV2ApprovalActionKind;
   canonicalActionSha256: string;
+  requestedPermissions?: Record<string, unknown>;
   rpcIds: Set<string | number>;
+  timer: ReturnType<typeof setTimeout>;
   resolved: boolean;
   dedupeCount: number;
 }
@@ -284,129 +173,12 @@ export interface CodexAppServerStartOptions {
   mcpPassthrough?: { sessionId: string; sessionToken: string; mcpUrl: string };
   sanitizeOpts?: RelayV2SanitizeOpts;
   handshakeTimeoutMs?: number;
+  approvalTimeoutMs?: number;
   beforeEmitStdout?: () => boolean;
   onEvent: (event: RelayV2DriverEmittedEvent) => void;
   onApprovalRequest?: (req: RelayV2DriverApprovalEvent) => void;
   onApprovalConflict?: (info: { native_request_id: string; reason: string }) => void;
   onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; fenced: boolean }) => void;
-}
-
-function normalizeRelPath(rawPath: string, workspaceRoot: string): string {
-  const trimmed = rawPath.trim();
-  if (!trimmed) return '.';
-  if (!isAbsolute(trimmed)) return trimmed.replace(/\\/g, '/');
-  return (relative(resolve(workspaceRoot), resolve(trimmed)) || '.').replace(/\\/g, '/');
-}
-
-function mapCodexApprovalRequest(
-  method: string,
-  params: Record<string, unknown>,
-  workspaceRoot: string,
-  sanitizeOpts: RelayV2SanitizeOpts,
-): {
-  actionKind: RelayV2ApprovalActionKind;
-  action: Record<string, unknown>;
-  displayTitle: string;
-  displaySummary: string;
-  formSchema?: Record<string, unknown>;
-  urlTarget?: string;
-} {
-  if (method === 'item/commandExecution/requestApproval') {
-    const argv =
-      Array.isArray(params.argv) && params.argv.length > 0 && params.argv.every((x) => typeof x === 'string' && x.length > 0)
-        ? (params.argv as string[])
-        : Array.isArray(params.command) && params.command.length > 0 && params.command.every((x) => typeof x === 'string' && x.length > 0)
-          ? (params.command as string[])
-          : typeof params.command === 'string' && params.command.trim().length > 0
-            ? ['sh', '-c', params.command]
-            : null;
-    if (argv) {
-      const cwdRel = normalizeRelPath(typeof params.cwd === 'string' ? params.cwd : '.', workspaceRoot);
-      const envKeys = Array.isArray(params.env_keys) ? params.env_keys.filter((k): k is string => typeof k === 'string') : [];
-      return {
-        actionKind: 'command',
-        action: { argv, cwd_rel: cwdRel, env_keys: envKeys },
-        displayTitle: `Run command: ${argv[0]}`,
-        displaySummary: `Execute ${argv.join(' ').slice(0, 200)} in ${cwdRel}`,
-      };
-    }
-    return {
-      actionKind: 'permission',
-      action: { capability: 'command_execution', scope: sha256Hex(canonicalizeJcs(params)) },
-      displayTitle: 'Run command execution',
-      displaySummary: 'Codex command execution approval',
-    };
-  }
-
-  if (method === 'item/fileChange/requestApproval') {
-    const rawPath = typeof params.path_rel === 'string' ? params.path_rel : typeof params.path === 'string' ? params.path : typeof params.filePath === 'string' ? params.filePath : 'workspace';
-    const pathRel = normalizeRelPath(rawPath, workspaceRoot);
-    const rawOp = typeof params.op === 'string' ? params.op : 'modify';
-    const op = ['create', 'modify', 'delete', 'chmod'].includes(rawOp) ? rawOp : 'modify';
-    const diffSha =
-      typeof params.diff_sha256 === 'string' && /^[0-9a-f]{64}$/.test(params.diff_sha256)
-        ? params.diff_sha256
-        : sha256Hex(canonicalizeJcs({ path_rel: pathRel, op, diff: params.diff ?? params.changes ?? params }));
-    return {
-      actionKind: 'file_change',
-      action: { path_rel: pathRel, op, diff_sha256: diffSha },
-      displayTitle: `${op} file: ${pathRel}`,
-      displaySummary: `Codex file ${op} on ${pathRel} (sha256:${diffSha.slice(0, 12)})`,
-    };
-  }
-
-  if (method === 'mcpServer/elicitation/request') {
-    const mode = params.mode === 'url' || typeof params.url === 'string' || typeof params.url_https === 'string' ? 'url' : 'form';
-    if (mode === 'url') {
-      const urlHttps = typeof params.url_https === 'string' && params.url_https.trim() ? params.url_https.trim() : typeof params.url === 'string' ? params.url.trim() : '';
-      let domain = typeof params.registrable_domain === 'string' ? params.registrable_domain.trim() : '';
-      if (!domain && urlHttps) {
-        try { domain = new URL(urlHttps).hostname.toLowerCase(); } catch { // silent-read-ok: invalid URL fails validation
-        }
-      }
-      return {
-        actionKind: 'elicitation_url',
-        action: { url_https: urlHttps, registrable_domain: domain },
-        displayTitle: `MCP elicitation URL: ${domain || 'external'}`,
-        displaySummary: typeof params.message === 'string' ? params.message.slice(0, 240) : `Open ${domain}`,
-        urlTarget: urlHttps,
-      };
-    }
-    const rawSchema =
-      params.requestedSchema && typeof params.requestedSchema === 'object' && !Array.isArray(params.requestedSchema)
-        ? (params.requestedSchema as Record<string, unknown>)
-        : params.form_schema && typeof params.form_schema === 'object' && !Array.isArray(params.form_schema)
-          ? (params.form_schema as Record<string, unknown>)
-          : { type: 'object', properties: {} };
-    const sanSchema = relayV2Sanitize(rawSchema, sanitizeOpts);
-    if (!sanSchema.ok) throw new Error('elicitation_form_schema_secret_blocked');
-    const cleanSchema = sanSchema.value as Record<string, unknown>;
-    const schemaSha = sha256Hex(canonicalizeJcs(cleanSchema));
-    return {
-      actionKind: 'elicitation_form',
-      action: { schema_sha256: schemaSha },
-      displayTitle: 'MCP elicitation form',
-      displaySummary: typeof params.message === 'string' ? params.message.slice(0, 240) : `Form schema ${schemaSha.slice(0, 12)}`,
-      formSchema: cleanSchema,
-    };
-  }
-
-  const capability =
-    typeof params.capability === 'string' && params.capability.trim()
-      ? params.capability.trim()
-      : typeof params.permission === 'string' && params.permission.trim()
-        ? params.permission.trim()
-        : method;
-  const scope =
-    typeof params.scope === 'string' && params.scope.trim()
-      ? params.scope.trim()
-      : `params_sha256:${sha256Hex(canonicalizeJcs(params))}`;
-  return {
-    actionKind: 'permission',
-    action: { capability, scope },
-    displayTitle: `Grant permission: ${capability}`,
-    displaySummary: `Permission ${capability} on ${scope}`,
-  };
 }
 
 export class CodexAppServerSession implements RelayV2ManagedSession {
@@ -434,6 +206,8 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   private nextRpcId = 1;
   private readonly pendingRpc = new Map<string | number, PendingRpcCall>();
   private readonly approvals = new Map<string, TrackedCodexApproval>();
+  private readonly pendingItemProposals = new Map<string, Record<string, unknown>>();
+  private readonly approvalTimeoutMs: number;
   private readonly queuedPrompts: string[] = [];
   private readonly completedTurnIds = new Set<string>();
   private activeTurnId: string | null = null;
@@ -461,6 +235,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     this.workspaceHandle = opts.workspaceHandle ?? 'default';
     this.leaseEpoch = opts.leaseEpoch ?? 1;
     this.workerIncarnationId = opts.workerIncarnationId ?? 'winc_local';
+    this.approvalTimeoutMs = Math.max(50, opts.approvalTimeoutMs ?? RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS);
     this.baseSanOpts = { ...(opts.sanitizeOpts ?? {}), allowedWorkspaceRoots: opts.sanitizeOpts?.allowedWorkspaceRoots ?? [opts.cwd] };
     this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
     this.thoughtSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
@@ -529,6 +304,12 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       p.reject(new Error(`${reason} while awaiting ${p.method}`));
       this.pendingRpc.delete(id);
     }
+    for (const apr of this.approvals.values()) {
+      clearTimeout(apr.timer);
+      apr.resolved = true;
+      apr.rpcIds.clear();
+    }
+    this.pendingItemProposals.clear();
     if (this.activeTurnWaiter) {
       clearTimeout(this.activeTurnWaiter.timer);
       this.activeTurnWaiter.reject(new Error(reason));
@@ -682,10 +463,17 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
             ? params.itemId
             : `codex_rpc_${String(rpcId)}`;
 
+    const itemId = typeof params.itemId === 'string' ? params.itemId : null;
+    const reqThreadId = typeof params.threadId === 'string' ? params.threadId : this.nativeSessionId ?? '';
+    const reqTurnId = typeof params.turnId === 'string' ? params.turnId : this.activeTurnId ?? '';
+    const proposal = itemId
+      ? (this.pendingItemProposals.get(`${reqThreadId}:${reqTurnId}:${itemId}`) ?? this.pendingItemProposals.get(`item:${itemId}`) ?? null)
+      : null;
+
     let mapped: ReturnType<typeof mapCodexApprovalRequest>;
     let envelope: ReturnType<typeof computeCanonicalApprovalEnvelope>;
     try {
-      mapped = mapCodexApprovalRequest(method, params, this.opts.cwd, this.baseSanOpts);
+      mapped = mapCodexApprovalRequest(method, params, this.opts.cwd, this.baseSanOpts, proposal);
       envelope = computeCanonicalApprovalEnvelope({
         session_id: this.sessionId,
         target_id: this.targetId,
@@ -698,14 +486,11 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
         sanitizeOpts: this.baseSanOpts,
       });
     } catch (err) {
+      const reason = err instanceof Error && err.message === 'missing_file_change_proposal' ? 'missing_file_change_proposal' : 'canonicalization_failed';
       try {
-        this.writeJsonRpc({
-          jsonrpc: '2.0',
-          id: rpcId,
-          result: method === 'mcpServer/elicitation/request' ? { action: 'decline', reason: 'canonicalization_failed' } : { decision: 'decline', reason: 'canonicalization_failed' },
-        });
+        this.writeJsonRpc({ jsonrpc: '2.0', id: rpcId, result: buildCodexApprovalResponse(method, 'deny', { reason }) });
       } catch { /* closed */ }
-      this.emitSafe('error', { error_code: 'approval_canonicalization_failed', detail: err instanceof Error ? err.message : String(err) });
+      this.emitSafe('error', { error_code: reason === 'missing_file_change_proposal' ? 'approval_proposal_missing' : 'approval_canonicalization_failed', detail: err instanceof Error ? err.message : String(err) });
       return;
     }
 
@@ -725,11 +510,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       }
       if (existing.resolved) {
         try {
-          this.writeJsonRpc({
-            jsonrpc: '2.0',
-            id: rpcId,
-            result: method === 'mcpServer/elicitation/request' ? { action: 'decline', reason: 'approval_already_resolved' } : { decision: 'decline', reason: 'approval_already_resolved' },
-          });
+          this.writeJsonRpc({ jsonrpc: '2.0', id: rpcId, result: buildCodexApprovalResponse(method, 'deny', { reason: 'approval_already_resolved' }) });
         } catch { /* closed */ }
         return;
       }
@@ -738,12 +519,29 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       return;
     }
 
+    const expiresAt = new Date(Date.now() + this.approvalTimeoutMs).toISOString();
+    const timer = setTimeout(() => {
+      const cur = this.approvals.get(rawId);
+      if (!cur || cur.resolved) return;
+      cur.resolved = true;
+      const ids = [...cur.rpcIds];
+      cur.rpcIds.clear();
+      const timeoutRes = buildCodexApprovalResponse(cur.method, 'deny', { reason: 'approval_timeout' });
+      for (const id of ids) {
+        try { this.writeJsonRpc({ jsonrpc: '2.0', id, result: timeoutRes }); } catch { /* closed */ }
+      }
+      this.emitSafe('notice', { event: 'approval_expired', native_request_id: rawId, reason: 'approval_timeout' });
+    }, this.approvalTimeoutMs);
+    timer.unref?.();
+
     this.approvals.set(rawId, {
       nativeRequestId: rawId,
       method,
       actionKind: mapped.actionKind,
       canonicalActionSha256: envelope.canonical_action_sha256,
+      requestedPermissions: mapped.requestedPermissions,
       rpcIds: new Set([rpcId]),
+      timer,
       resolved: false,
       dedupeCount: 0,
     });
@@ -755,10 +553,11 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       canonical_action_sha256: envelope.canonical_action_sha256,
       display_title: mapped.displayTitle,
       display_summary: mapped.displaySummary,
+      expires_at: expiresAt,
       ...(mapped.formSchema ? { form_schema: mapped.formSchema } : {}),
       ...(mapped.urlTarget ? { url_target: mapped.urlTarget } : {}),
       turn_id: this.activeTurnId,
-      item_id: typeof params.itemId === 'string' ? params.itemId : null,
+      item_id: itemId,
     });
   }
 
@@ -796,11 +595,29 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       else if (pushed.emit) this.emitSafe('notice', { text: pushed.emit, update_type: 'reasoning_delta' }, this.activeTurnId);
       return;
     }
-    if (method === 'item/started' || method === 'item/completed') {
+    if (method === 'item/started' || method === 'item/updated' || method === 'item/completed') {
       const item = params.item && typeof params.item === 'object' ? (params.item as Record<string, unknown>) : params;
-      const itemType = typeof item.type === 'string' ? item.type : '';
-      if (itemType === 'plan') this.emitSanitizedObject('plan.update', item, this.activeTurnId);
-      else if (itemType !== 'agentMessage') this.emitSanitizedObject(method === 'item/started' ? 'tool.start' : 'tool.result', item, this.activeTurnId);
+      const itemId = typeof item.id === 'string' ? item.id : typeof params.itemId === 'string' ? params.itemId : null;
+      const thrId = typeof params.threadId === 'string' ? params.threadId : this.nativeSessionId ?? '';
+      const trnId = typeof params.turnId === 'string' ? params.turnId : this.activeTurnId ?? '';
+      if (itemId) {
+        if (method === 'item/completed') {
+          this.pendingItemProposals.delete(`${thrId}:${trnId}:${itemId}`);
+          this.pendingItemProposals.delete(`item:${itemId}`);
+        } else {
+          if (this.pendingItemProposals.size >= 256) {
+            const oldest = this.pendingItemProposals.keys().next().value;
+            if (oldest !== undefined) this.pendingItemProposals.delete(oldest);
+          }
+          this.pendingItemProposals.set(`${thrId}:${trnId}:${itemId}`, item);
+          this.pendingItemProposals.set(`item:${itemId}`, item);
+        }
+      }
+      if (method !== 'item/updated') {
+        const itemType = typeof item.type === 'string' ? item.type : '';
+        if (itemType === 'plan') this.emitSanitizedObject('plan.update', item, this.activeTurnId);
+        else if (itemType !== 'agentMessage') this.emitSanitizedObject(method === 'item/started' ? 'tool.start' : 'tool.result', item, this.activeTurnId);
+      }
       return;
     }
     if (method === 'turn/completed') {
@@ -884,9 +701,10 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     await this.sendRpc('initialize', { clientInfo: { name: 'gbrain-relay-v2', version: VERSION }, capabilities: { experimentalApi: true } }, timeoutMs);
     this.writeJsonRpc({ jsonrpc: '2.0', method: 'initialized', params: {} });
 
+    const codexPolicy = mapRelayApprovalPolicyToCodex(this.opts.approvalPolicy);
     const res = (this.opts.nativeSessionIdToLoad
       ? await this.sendRpc('thread/resume', { threadId: this.opts.nativeSessionIdToLoad, cwd: this.opts.cwd }, timeoutMs)
-      : await this.sendRpc('thread/start', { cwd: this.opts.cwd, ...(this.opts.approvalPolicy ? { approvalPolicy: this.opts.approvalPolicy } : {}) }, timeoutMs)) as Record<string, unknown> | null;
+      : await this.sendRpc('thread/start', { cwd: this.opts.cwd, ...(codexPolicy ? { approvalPolicy: codexPolicy } : {}) }, timeoutMs)) as Record<string, unknown> | null;
     const threadObj = res?.thread && typeof res.thread === 'object' ? (res.thread as Record<string, unknown>) : null;
     this.nativeSessionId =
       typeof threadObj?.id === 'string'
@@ -924,6 +742,8 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       }, turnTimeout);
       timer.unref?.();
       this.activeTurnWaiter = { turnId: opts.turnId ?? 'pending', resolve: resolveWait, reject: rejectWait, timer };
+    });
+    waitPromise.catch(() => { // silent-read-ok: rejection surfaced via await waitPromise or startTurnRpc catch
     });
     try {
       const startedTurnId = await this.startTurnRpc(text, Math.min(turnTimeout, 30_000));
@@ -1048,15 +868,15 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       }
     }
 
+    clearTimeout(tracked.timer);
     tracked.resolved = true;
     const rpcIds = [...tracked.rpcIds];
     tracked.rpcIds.clear();
-    const result =
-      tracked.method === 'mcpServer/elicitation/request'
-        ? isApprove
-          ? { action: 'accept', content: input.formValues ?? {} }
-          : { action: decision === 'cancel' ? 'cancel' : 'decline' }
-        : { decision: isApprove ? 'accept' : decision === 'cancel' ? 'cancel' : 'decline' };
+    const normDecision: 'approve' | 'deny' | 'cancel' = isApprove ? 'approve' : decision === 'cancel' ? 'cancel' : 'deny';
+    const result = buildCodexApprovalResponse(tracked.method, normDecision, {
+      formValues: input.formValues,
+      requestedPermissions: tracked.requestedPermissions,
+    });
     for (const id of rpcIds) {
       try { this.writeJsonRpc({ jsonrpc: '2.0', id, result }); } catch { /* closed */ }
     }
@@ -1207,6 +1027,7 @@ export interface CodexAppServerDriverOptions {
   overrideBin?: string;
   overrideArgs?: readonly string[];
   extraAllowedEnvKeys?: readonly string[];
+  approvalTimeoutMs?: number;
   targetId?: string;
 }
 
@@ -1280,6 +1101,7 @@ export class CodexAppServerDriver implements SessionDriverAdapter {
       overrideBin: this.opts.overrideBin,
       overrideArgs: this.opts.overrideArgs,
       extraAllowedEnvKeys: this.opts.extraAllowedEnvKeys,
+      approvalTimeoutMs: this.opts.approvalTimeoutMs,
       onEvent: (ev) => { void sink.emit(ev); },
       onApprovalRequest: (apr) => {
         void sink.requestApproval({

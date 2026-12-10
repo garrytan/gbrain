@@ -308,14 +308,22 @@ export class RelayV2WorkerServer {
         const effectiveTrustTier: RelayV2WorkerTrustTier = fenceA.grant.worker_trust_tier ?? trustTier;
         const allowedH = fenceA.grant.allowed_harnesses;
         const harnessUnrestricted = allowedH.includes('*');
-        const effectiveHarnesses = harnessUnrestricted ? harnesses : harnesses.filter((h) => allowedH.includes(h));
-        const effectiveDrivers = harnessUnrestricted
+        let effectiveDrivers = harnessUnrestricted
           ? drivers
-          : drivers.filter((d) => {
-              if (!d || typeof d !== 'object') return false;
-              const hid = (d as { harness_id?: unknown }).harness_id;
-              return typeof hid === 'string' && allowedH.includes(hid);
-            });
+          : drivers.filter((d) => Boolean(d && typeof d === 'object' && typeof (d as { harness_id?: unknown }).harness_id === 'string' && allowedH.includes((d as { harness_id: string }).harness_id)));
+        let effectiveHarnesses = harnessUnrestricted ? harnesses : harnesses.filter((h) => allowedH.includes(h));
+        if (fenceA.grant.worker_allowed_drivers !== null) {
+          const allowedD = new Set(fenceA.grant.worker_allowed_drivers);
+          const filtered = effectiveDrivers.filter((d) => {
+            const id = typeof d === 'string' ? d : d && typeof d === 'object' && typeof (d as { driver_id?: unknown }).driver_id === 'string' ? (d as { driver_id: string }).driver_id : null;
+            return id !== null && allowedD.has(id);
+          });
+          if (effectiveDrivers.length > 0 && filtered.length === 0) {
+            return { ok: false as const, status: 403 as const, code: 'worker_driver_not_allowed', message: 'None of the advertised drivers are permitted by grant worker_allowed_drivers' };
+          }
+          effectiveDrivers = filtered;
+          effectiveHarnesses = [...new Set(effectiveDrivers.map((d) => (d && typeof d === 'object' && typeof (d as { harness_id?: unknown }).harness_id === 'string' ? (d as { harness_id: string }).harness_id : null)).filter((h): h is string => h !== null))];
+        }
         if (roots.length > 64 || roots.some((r) => r.length === 0 || r.length > 1024)) {
           return { ok: false as const, status: 400 as const, code: 'invalid_workspace_roots', message: 'allowed_workspace_roots must have <= 64 non-empty entries each <= 1024 chars' };
         }

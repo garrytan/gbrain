@@ -24,9 +24,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import {
@@ -36,7 +39,8 @@ import {
   type Socket as NetSocket,
 } from 'node:net';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { safeHexEqual } from '../../core/timing-safe.ts';
 import {
   canonicalizeJcs,
@@ -51,14 +55,15 @@ import {
   assertPrivateWorkerSocket,
   ensureVerifiedUdsDir,
 } from '../worker-uds.ts';
-import type {
-  RelayV2ApprovalResolveInput,
-  RelayV2ApprovalResolveOutcome,
-  RelayV2DriverApprovalEvent,
+import {
+  RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS,
+  type RelayV2ApprovalResolveInput,
+  type RelayV2ApprovalResolveOutcome,
+  type RelayV2DriverApprovalEvent,
 } from './stream-helpers.ts';
 
 export const CLAUDE_HOOK_BRIDGE_MAX_FRAME_BYTES = 64 * 1024;
-export const CLAUDE_HOOK_BRIDGE_DEFAULT_TIMEOUT_MS = 300_000;
+export const CLAUDE_HOOK_BRIDGE_DEFAULT_TIMEOUT_MS = RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS;
 const MAX_SEEN_NONCES = 4_096;
 const SAFE_REQ_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
@@ -124,6 +129,7 @@ export interface ClaudeHookBridgeOptions {
   verifyPeerCred?: (socket: NetSocket) => boolean;
   onApprovalRequest: (event: ClaudeHookApprovalEvent) => void;
   onConflict?: (info: { native_request_id: string; reason: string }) => void;
+  onApprovalExpired?: (info: { native_request_id: string; reason: string }) => void;
 }
 
 interface PendingHookEntry {
@@ -396,7 +402,7 @@ export class ClaudeHookUdsBridge {
       ...(opts.sanitizeOpts ?? {}),
       allowedWorkspaceRoots: opts.sanitizeOpts?.allowedWorkspaceRoots ?? [opts.workspaceRoot],
     };
-    this.hookTimeoutMs = Math.max(500, opts.hookTimeoutMs ?? CLAUDE_HOOK_BRIDGE_DEFAULT_TIMEOUT_MS);
+    this.hookTimeoutMs = Math.max(50, opts.hookTimeoutMs ?? CLAUDE_HOOK_BRIDGE_DEFAULT_TIMEOUT_MS);
     this.server = server;
   }
 
@@ -616,6 +622,7 @@ export class ClaudeHookUdsBridge {
       return;
     }
 
+    const expiresAt = new Date(Date.now() + this.hookTimeoutMs).toISOString();
     const sockets = new Set<NetSocket>([socket]);
     const timer = setTimeout(() => {
       const cur = this.pendingHooks.get(candidateId);
@@ -628,6 +635,7 @@ export class ClaudeHookUdsBridge {
           : buildPreToolUseResponse('deny', 'Approval timed out', 'approval_timeout');
       for (const s of cur.sockets) writeHookResponseAndEnd(s, timeoutResp);
       cur.sockets.clear();
+      this.opts.onApprovalExpired?.({ native_request_id: candidateId, reason: 'approval_timeout' });
     }, this.hookTimeoutMs);
     timer.unref?.();
 
@@ -650,6 +658,7 @@ export class ClaudeHookUdsBridge {
       canonical_action_sha256: envelope.canonical_action_sha256,
       display_title: mapped.displayTitle,
       display_summary: mapped.displaySummary,
+      expires_at: expiresAt,
       ...(mapped.formSchema ? { form_schema: mapped.formSchema } : {}),
       ...(mapped.urlTarget ? { url_target: mapped.urlTarget } : {}),
       ...(typeof req.turn_id === 'string' ? { turn_id: req.turn_id } : {}),
@@ -833,6 +842,8 @@ export interface SupervisorClaudeConfigHandle {
 export interface PrepareSupervisorClaudeConfigOptions {
   sessionId: string;
   baseDir?: string;
+  /** Optional durable workspace-scoped projects directory symlinked at CLAUDE_CONFIG_DIR/projects so --resume finds transcripts across read-only session dirs. */
+  projectsDir?: string;
   env?: Record<string, string | undefined>;
   bare?: boolean;
   hookBridge?: {
@@ -841,6 +852,30 @@ export interface PrepareSupervisorClaudeConfigOptions {
     hookCommand?: string;
   };
   mcpServers?: Record<string, Record<string, unknown>>;
+}
+
+function shellSingleQuote(value: string): string {
+  return "'" + value.replace(/'/g, "'\\''") + "'";
+}
+
+/**
+ * Resolve an executable absolute command line for Claude Code's PreToolUse and
+ * Elicitation hook commands using the current gbrain CLI or compiled binary.
+ */
+export function resolveDefaultClaudeHookCommand(bridgeClientConfigPath: string): string {
+  const execBase = basename(process.execPath).toLowerCase();
+  const isScriptRuntime =
+    execBase === 'bun' || execBase === 'bun.exe' || execBase === 'node' || execBase === 'node.exe';
+  if (isScriptRuntime) {
+    try {
+      const cliEntry = fileURLToPath(new URL('../../cli.ts', import.meta.url));
+      if (existsSync(cliEntry)) {
+        return `${shellSingleQuote(process.execPath)} ${shellSingleQuote(cliEntry)} relay hook-bridge --config ${shellSingleQuote(bridgeClientConfigPath)}`;
+      }
+    } catch { // silent-read-ok: fallback to compiled execPath launcher
+    }
+  }
+  return `${shellSingleQuote(process.execPath)} relay hook-bridge --config ${shellSingleQuote(bridgeClientConfigPath)}`;
 }
 
 /**
@@ -897,8 +932,7 @@ export function prepareSupervisorClaudeConfig(
     );
 
     const hookCommand =
-      opts.hookBridge.hookCommand ??
-      `gbrain-relay-v2-hook-bridge --config ${bridgeClientConfigPath}`;
+      opts.hookBridge.hookCommand ?? resolveDefaultClaudeHookCommand(bridgeClientConfigPath);
 
     const hooksSettings = {
       permissions: {
@@ -926,6 +960,12 @@ export function prepareSupervisorClaudeConfig(
     writeFileSync(hooksSettingsPath, JSON.stringify(baseSettings, null, 2) + '\n', { mode: 0o600 });
   }
 
+  if (opts.projectsDir) {
+    mkdirSync(opts.projectsDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') chmodSync(opts.projectsDir, 0o700);
+    symlinkSync(opts.projectsDir, join(configDir, 'projects'));
+  }
+
   if (process.platform !== 'win32') {
     for (const f of [settingsPath, hooksSettingsPath, mcpConfigPath, bridgeClientConfigPath]) {
       if (f && existsSync(f)) chmodSync(f, 0o400);
@@ -942,8 +982,10 @@ export function prepareSupervisorClaudeConfig(
       if (process.platform !== 'win32') {
         chmodSync(configDir, 0o700);
         for (const entry of readdirSync(configDir)) {
+          const entryPath = join(configDir, entry);
           try {
-            chmodSync(join(configDir, entry), 0o600);
+            const st = lstatSync(entryPath);
+            if (!st.isSymbolicLink()) chmodSync(entryPath, 0o600);
           } catch { // silent-read-ok: best-effort restore before rmSync
           }
         }
@@ -1037,5 +1079,105 @@ export function parseClaudeChannelNotification(
     };
   } catch { // silent-read-ok: malformed channel notification returns null
     return null;
+  }
+}
+
+/**
+ * Executable hook-bridge client invoked by Claude Code's PreToolUse and
+ * Elicitation hooks (`gbrain relay hook-bridge --config <bridge-client.json>`).
+ * Always returns a valid Claude hook JSON payload and fails closed on any error.
+ */
+export async function runClaudeHookBridgeCli(opts: {
+  configPath?: string;
+  stdinText: string;
+  env?: Record<string, string | undefined>;
+  timeoutMs?: number;
+}): Promise<ClaudeHookResponseWire> {
+  const env = opts.env ?? process.env;
+  let parsed: Record<string, unknown>;
+  try {
+    const raw = JSON.parse(opts.stdinText);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return buildPreToolUseResponse('deny', 'Hook stdin must be a JSON object', 'invalid_hook_stdin');
+    }
+    parsed = raw as Record<string, unknown>;
+  } catch { // silent-read-ok: malformed hook stdin fails closed
+    return buildPreToolUseResponse('deny', 'Malformed hook stdin JSON', 'invalid_hook_stdin');
+  }
+
+  const eventName: 'PreToolUse' | 'Elicitation' =
+    parsed.hook_event_name === 'Elicitation' ? 'Elicitation' : 'PreToolUse';
+  const failClosed = (reason: string, errorCode: string): ClaudeHookResponseWire =>
+    eventName === 'Elicitation'
+      ? buildElicitationResponse('decline', { reason, errorCode })
+      : buildPreToolUseResponse('deny', reason, errorCode);
+
+  const cfgPath =
+    opts.configPath?.trim() ||
+    (env.CLAUDE_CONFIG_DIR ? join(env.CLAUDE_CONFIG_DIR, 'bridge-client.json') : '');
+  if (!cfgPath || !existsSync(cfgPath)) {
+    return failClosed('Missing bridge-client.json config', 'missing_bridge_config');
+  }
+
+  let cfg: { socket_path?: unknown; session_id?: unknown; hook_token?: unknown };
+  try {
+    cfg = JSON.parse(readFileSync(cfgPath, 'utf8')) as {
+      socket_path?: unknown;
+      session_id?: unknown;
+      hook_token?: unknown;
+    };
+  } catch { // silent-read-ok: unreadable bridge config fails closed
+    return failClosed('Unreadable bridge-client.json config', 'invalid_bridge_config');
+  }
+  if (
+    typeof cfg.socket_path !== 'string' ||
+    typeof cfg.session_id !== 'string' ||
+    typeof cfg.hook_token !== 'string'
+  ) {
+    return failClosed('Incomplete bridge-client.json config', 'invalid_bridge_config');
+  }
+
+  const wireReq: ClaudeHookRequestWire = {
+    hook_token: cfg.hook_token,
+    session_id: cfg.session_id,
+    nonce: randomBytes(16).toString('hex'),
+    hook_event_name: eventName,
+    ...(typeof parsed.native_request_id === 'string' ? { native_request_id: parsed.native_request_id } : {}),
+    ...(typeof parsed.tool_use_id === 'string' ? { tool_use_id: parsed.tool_use_id } : {}),
+    ...(typeof parsed.request_id === 'string' ? { request_id: parsed.request_id } : {}),
+    ...(typeof parsed.tool_name === 'string' ? { tool_name: parsed.tool_name } : {}),
+    ...(parsed.tool_input && typeof parsed.tool_input === 'object' && !Array.isArray(parsed.tool_input)
+      ? { tool_input: parsed.tool_input as Record<string, unknown> }
+      : {}),
+    ...(typeof parsed.cwd === 'string' ? { cwd: parsed.cwd } : {}),
+    ...(parsed.elicitation_mode === 'form' || parsed.elicitation_mode === 'url'
+      ? { elicitation_mode: parsed.elicitation_mode }
+      : {}),
+    ...(parsed.mode === 'form' || parsed.mode === 'url' ? { mode: parsed.mode } : {}),
+    ...(parsed.requested_schema && typeof parsed.requested_schema === 'object' && !Array.isArray(parsed.requested_schema)
+      ? { requested_schema: parsed.requested_schema as Record<string, unknown> }
+      : {}),
+    ...(parsed.form_schema && typeof parsed.form_schema === 'object' && !Array.isArray(parsed.form_schema)
+      ? { form_schema: parsed.form_schema as Record<string, unknown> }
+      : {}),
+    ...(typeof parsed.url === 'string' ? { url: parsed.url } : {}),
+    ...(typeof parsed.url_https === 'string' ? { url_https: parsed.url_https } : {}),
+    ...(typeof parsed.registrable_domain === 'string' ? { registrable_domain: parsed.registrable_domain } : {}),
+    ...(typeof parsed.message === 'string' ? { message: parsed.message } : {}),
+    ...(typeof parsed.turn_id === 'string' ? { turn_id: parsed.turn_id } : {}),
+    ...(typeof parsed.item_id === 'string' ? { item_id: parsed.item_id } : {}),
+  };
+
+  try {
+    return await sendClaudeHookUdsRequest(
+      cfg.socket_path,
+      wireReq,
+      { timeoutMs: opts.timeoutMs ?? CLAUDE_HOOK_BRIDGE_DEFAULT_TIMEOUT_MS + 5_000 },
+    );
+  } catch (err) {
+    return failClosed(
+      `Hook bridge transport failed: ${err instanceof Error ? err.message : String(err)}`,
+      'bridge_transport_failed',
+    );
   }
 }

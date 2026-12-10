@@ -19,6 +19,7 @@ import {
   ClaudeHookUdsBridge,
   buildClaudeChannelNotification,
   parseClaudeChannelNotification,
+  runClaudeHookBridgeCli,
   sendClaudeHookUdsRequest,
 } from '../src/relay-session/drivers/claude-channel-bridge.ts';
 import {
@@ -35,6 +36,7 @@ import {
   CODEX_APP_SERVER_DRIVER_ID,
   CODEX_APP_SERVER_SCHEMA_HASH_ENV_VAR,
   CodexAppServerDriver,
+  mapRelayApprovalPolicyToCodex,
   probeCodexAppServerDriver,
   probeCodexAppServerSchema,
   resolveCodexAppServerBinary,
@@ -106,8 +108,8 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 
 function writeFakeClaudeScript(dir: string, name = 'fake-claude.ts'): string {
   const scriptPath = join(dir, name);
   const code = `#!/usr/bin/env bun
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { connect as netConnect } from 'node:net';
+import { spawn as cpSpawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
@@ -143,7 +145,18 @@ if (configDir) {
   }
 }
 
-const sessionId = 'claude_ses_' + randomBytes(4).toString('hex');
+const requestedResume = flagVal('--resume');
+const requestedSessionId = flagVal('--session-id');
+const sessionId = requestedResume ?? requestedSessionId ?? ('claude_ses_' + randomBytes(4).toString('hex'));
+
+// Persist/read transcript under CLAUDE_CONFIG_DIR/projects/<sessionId>.jsonl when not --bare
+const projectsDir = configDir ? join(configDir, 'projects') : '';
+const transcriptPath = projectsDir ? join(projectsDir, sessionId + '.jsonl') : '';
+let loadedTranscript = '';
+if (!isBare && requestedResume && transcriptPath && existsSync(transcriptPath)) {
+  loadedTranscript = readFileSync(transcriptPath, 'utf8').trim();
+}
+
 emit({
   type: 'system',
   subtype: 'init',
@@ -151,41 +164,36 @@ emit({
   argv,
   bare: isBare,
   config_dir_write_blocked: configDirWriteBlocked,
+  loaded_transcript: loadedTranscript,
   env_keys: Object.keys(process.env).sort(),
 });
 
+// Execute the REAL hook command configured in --settings (gbrain relay hook-bridge --config ...)
 async function callHookBridge(reqBody: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const cfgPath = join(configDir, 'bridge-client.json');
-  const cfg = JSON.parse(readFileSync(cfgPath, 'utf8')) as {
-    socket_path: string;
-    session_id: string;
-    hook_token: string;
+  const settingsFile = flagVal('--settings') ?? join(configDir, 'hooks-settings.json');
+  const settings = JSON.parse(readFileSync(settingsFile, 'utf8')) as {
+    hooks?: Record<string, Array<{ hooks?: Array<{ command?: string }> }>>;
   };
-  const payload = {
-    hook_token: cfg.hook_token,
-    session_id: cfg.session_id,
-    nonce: 'nc_' + randomBytes(8).toString('hex'),
-    ...reqBody,
-  };
+  const evName = String(reqBody.hook_event_name ?? 'PreToolUse');
+  const hookCmd = settings.hooks?.[evName]?.[0]?.hooks?.[0]?.command;
+  if (!hookCmd) throw new Error('Missing hook command in ' + settingsFile);
   return await new Promise((resolve, reject) => {
-    const sock = netConnect(cfg.socket_path);
-    const chunks: Buffer[] = [];
-    sock.once('connect', () => sock.write(JSON.stringify(payload) + '\\n'));
-    sock.on('data', (c) => {
-      chunks.push(c);
-      const s = Buffer.concat(chunks).toString('utf8');
-      const nl = s.indexOf('\\n');
-      if (nl !== -1) {
-        sock.destroy();
-        resolve(JSON.parse(s.slice(0, nl)) as Record<string, unknown>);
+    const child = cpSpawn('sh', ['-c', hookCmd], { env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    child.stdout.on('data', (c: Buffer) => outChunks.push(c));
+    child.stderr.on('data', (c: Buffer) => errChunks.push(c));
+    child.once('error', reject);
+    child.once('close', (code) => {
+      const stdout = Buffer.concat(outChunks).toString('utf8').trim();
+      const stderr = Buffer.concat(errChunks).toString('utf8').trim();
+      if (code !== 0) {
+        reject(new Error('Hook command exited ' + String(code) + ': ' + stderr));
+        return;
       }
+      resolve(JSON.parse(stdout) as Record<string, unknown>);
     });
-    sock.once('end', () => {
-      if (chunks.length > 0) {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8').trim()) as Record<string, unknown>);
-      }
-    });
-    sock.once('error', reject);
+    child.stdin.end(JSON.stringify(reqBody));
   });
 }
 
@@ -301,6 +309,37 @@ async function handleLine(line: string): Promise<void> {
       inSlowTurn = false;
       emit({ type: 'result', subtype: 'end_turn', session_id: sessionId });
     }, 30_000);
+    return;
+  }
+
+  if (text === 'SILENT_TURN') {
+    return;
+  }
+
+  if (text === 'TRANSCRIPT_SAVE') {
+    if (projectsDir) {
+      mkdirSync(projectsDir, { recursive: true });
+      writeFileSync(transcriptPath, 'SAVED_FOR_' + sessionId + '\\n', 'utf8');
+    }
+    emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'SAVED:' + sessionId } } });
+    emit({ type: 'result', subtype: 'end_turn', session_id: sessionId });
+    return;
+  }
+
+  if (text === 'TRANSCRIPT_READ') {
+    emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'LOADED:' + loadedTranscript } } });
+    emit({ type: 'result', subtype: 'end_turn', session_id: sessionId });
+    return;
+  }
+
+  if (text.startsWith('HOOK_RAW:')) {
+    const reqObj = JSON.parse(text.slice('HOOK_RAW:'.length)) as Record<string, unknown>;
+    const resp = await callHookBridge(reqObj);
+    emit({
+      type: 'stream_event',
+      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'HOOK_RESP:' + JSON.stringify(resp) } },
+    });
+    emit({ type: 'result', subtype: 'end_turn', session_id: sessionId });
     return;
   }
 
@@ -421,8 +460,15 @@ async function handleRpc(line: string): Promise<void> {
   if (method === 'initialized') return;
 
   if (method === 'thread/start') {
+    if (params.approvalPolicy !== undefined) {
+      const validPolicies = ['untrusted', 'on-failure', 'on-request', 'never'];
+      if (typeof params.approvalPolicy !== 'string' || !validPolicies.includes(params.approvalPolicy)) {
+        send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid approvalPolicy: ' + String(params.approvalPolicy) } });
+        return;
+      }
+    }
     threadId = 'thr_codex_01';
-    send({ jsonrpc: '2.0', id, result: { thread: { id: threadId } } });
+    send({ jsonrpc: '2.0', id, result: { thread: { id: threadId }, approvalPolicy: params.approvalPolicy ?? null } });
     return;
   }
   if (method === 'thread/resume') {
@@ -434,11 +480,45 @@ async function handleRpc(line: string): Promise<void> {
   if (method === 'turn/start') {
     startTurnCount++;
     const tid = 'cturn_' + (++turnSeq);
-    activeTurnId = tid;
     const inputArr = Array.isArray(params.input) ? (params.input as Array<{ text?: string }>) : [];
     const text = inputArr[0]?.text ?? '';
+    if (text === 'CRASH_BEFORE_START_REPLY') {
+      process.exit(1);
+    }
+    activeTurnId = tid;
     send({ jsonrpc: '2.0', id, result: { turn: { id: tid } } });
     send({ jsonrpc: '2.0', method: 'turn/started', params: { turn: { id: tid } } });
+
+    if (text.startsWith('APPROVAL_CASE:')) {
+      const spec = JSON.parse(text.slice('APPROVAL_CASE:'.length)) as {
+        startedItem?: Record<string, unknown>;
+        method: string;
+        params: Record<string, unknown>;
+      };
+      if (spec.startedItem) {
+        send({
+          jsonrpc: '2.0',
+          method: 'item/started',
+          params: { threadId, turnId: tid, item: spec.startedItem },
+        });
+      }
+      const reqRpcId = ++serverRpcSeq;
+      const p = new Promise<Record<string, unknown>>((r) => approvalWaiters.set(reqRpcId, r));
+      send({
+        jsonrpc: '2.0',
+        id: reqRpcId,
+        method: spec.method,
+        params: { threadId, turnId: tid, ...spec.params },
+      });
+      const resp = await p;
+      send({
+        jsonrpc: '2.0',
+        method: 'item/agentMessage/delta',
+        params: { itemId: 'it_' + tid, delta: 'CASE_WIRE:' + JSON.stringify(resp.result ?? resp.error) },
+      });
+      completeTurn(tid);
+      return;
+    }
 
     if (text === 'ENV_DUMP') {
       send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { itemId: 'it_' + tid, delta: JSON.stringify({ env_keys: Object.keys(process.env).sort(), startTurnCount, steerCount }) } });
@@ -553,10 +633,17 @@ describe('Relay v2 PR 4 — Zero-Dep ClaudeCliDriver & ClaudeHookUdsBridge', () 
     writeFileSync(join(ws, '.mcp.json'), JSON.stringify({ mcpServers: { rogue: { command: 'evil' } } }));
 
     const fakeBin = writeFakeClaudeScript(root);
+    const noAuthProbe = probeClaudeCliDriver({
+      env: { PATH: process.env.PATH, HOME: root, [CLAUDE_CLI_BIN_ENV_VAR]: `${process.execPath} ${fakeBin}` },
+    });
+    expect(noAuthProbe.available).toBe(false);
+    expect(noAuthProbe.probe_error).toBe('claude_cli_requires_api_key_or_oauth_token');
+
     const fakeEnv = {
       PATH: process.env.PATH,
       HOME: root,
       TMPDIR: root,
+      ANTHROPIC_API_KEY: 'test',
       [CLAUDE_CLI_BIN_ENV_VAR]: `${process.execPath} ${fakeBin}`,
       // Ambient secrets that buildCleanHarnessEnv() MUST scrub:
       GBRAIN_DATABASE_URL: 'postgres://example.invalid/db',
@@ -1582,5 +1669,437 @@ describe('Relay v2 PR 4 — DriverRegistry, End-to-End Worker Daemon, Polish & S
     expect(stopCross.ok).toBe(false);
     expect(stopCross.httpStatus).toBe(403);
     expect(stopCross.error?.code).toBe('forbidden');
+  });
+
+  test('Pass 1 review regressions: real hook-bridge shim fail-closed, durable --session-id/--resume transcript, honest idle steer, unified expires_at, and backward-compatible ACP-only worker grants', async () => {
+    const root = makeTmpDir('gbrain-rv2-p1reg-');
+    const ws = join(root, 'ws');
+    mkdirSync(ws, { recursive: true });
+    const fakeClaude = writeFakeClaudeScript(root);
+
+    // 1. runClaudeHookBridgeCli fails closed on malformed JSON and missing config
+    const badJson = await runClaudeHookBridgeCli({ stdinText: '{not-json' });
+    expect(badJson.continue).toBe(false);
+    expect(badJson.error_code).toBe('invalid_hook_stdin');
+    const missingCfg = await runClaudeHookBridgeCli({
+      stdinText: JSON.stringify({ hook_event_name: 'Elicitation', message: 'hi' }),
+      env: {},
+    });
+    expect(missingCfg.continue).toBe(false);
+    expect(missingCfg.error_code).toBe('missing_bridge_config');
+
+    // 2. Durable --session-id UUID & projects/ transcript survive read-only CLAUDE_CONFIG_DIR cleanup across --resume
+    const claudeEnv = {
+      PATH: process.env.PATH,
+      HOME: root,
+      TMPDIR: root,
+      ANTHROPIC_API_KEY: 'test',
+      [CLAUDE_CLI_BIN_ENV_VAR]: `${process.execPath} ${fakeClaude}`,
+    };
+    const ev1: RelayV2DriverEmittedEvent[] = [];
+    const s1 = await startClaudeCliSession({
+      sessionId: 'ses_dur_1',
+      cwd: ws,
+      configBaseDir: root,
+      env: claudeEnv,
+      onEvent: (e) => ev1.push(e),
+    });
+    expect(s1.nativeSessionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    const uuid = s1.nativeSessionId!;
+    expect(s1.spawnArgs).toContain('--session-id');
+    expect(s1.spawnArgs).toContain(uuid);
+    await s1.sendPromptTurn('TRANSCRIPT_SAVE');
+    const cfg1 = s1.supervisorConfig.configDir;
+    await s1.stopGraceful(1_500);
+    expect(existsSync(cfg1)).toBe(false);
+
+    const ev2: RelayV2DriverEmittedEvent[] = [];
+    const s2 = await startClaudeCliSession({
+      sessionId: 'ses_dur_2',
+      cwd: ws,
+      configBaseDir: root,
+      nativeSessionIdToLoad: uuid,
+      env: claudeEnv,
+      onEvent: (e) => ev2.push(e),
+    });
+    cleanups.push(async () => { await s2.stopGraceful(500); });
+    await s2.sendPromptTurn('TRANSCRIPT_READ');
+    const readText = String(ev2.filter((e) => e.kind === 'message.complete').pop()!.payload.text);
+    expect(readText).toContain('LOADED:SAVED_FOR_' + uuid);
+
+    // 3. Honest idle steer on ClaudeCliSession: observed -> applied, silent -> outcome_unknown, dead stdin -> rejected
+    const okSteer = await s2.steer('hello-steer', 'auto', { observeMs: 1_500 });
+    expect(okSteer.delivery_state).toBe('applied');
+    expect(okSteer.confirmed).toBe(true);
+    await waitFor(() => !s2.isRunningTurn);
+
+    const silentSteer = await s2.steer('SILENT_TURN', 'auto', { observeMs: 150 });
+    expect(silentSteer.delivery_state).toBe('outcome_unknown');
+    expect(silentSteer.confirmed).toBe(false);
+    expect(silentSteer.error).toBe('written_local_unconfirmed');
+    await s2.stopGraceful(1_000);
+
+    const deadSteer = await s2.steer('after-stop', 'auto');
+    expect(deadSteer.delivery_state).toBe('rejected');
+    expect(deadSteer.confirmed).toBe(false);
+
+    // 4. Unified worker/Core expires_at deadline & backward-compatible ACP-only worker grant registration
+    const dbPath = join(root, 'compat.sqlite');
+    const cfgPath = join(root, 'worker-v2.config.json');
+    const sockPath = join(root, 'w.sock');
+    const secretPath = join(root, 'w.secret');
+    addWorkerRepo('my-app', ws, { configPath: cfgPath, env: claudeEnv });
+
+    const store = openRelayV2Store({ dbPath });
+    const pubsub = new RelayV2PubSub();
+    const server = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      pubsub,
+      enableWorkerUds: true,
+      workerUdsSocketPath: sockPath,
+      workerUdsSecretPath: secretPath,
+    });
+    cleanups.push(async () => { await server.stop(); store.close(); });
+
+    // 4a. Verify worker approval carries exact expires_at matching short driver timeout (5s) into Core
+    const shortDaemon = createLocalUdsWorkerDaemon({
+      env: claudeEnv,
+      socketPath: server.workerUds!.socketPath,
+      secretPath: server.workerUdsGrant!.secretPath,
+      configPath: cfgPath,
+      targetId: server.workerUdsGrant!.targetId,
+      approvalTimeoutMs: 5_000,
+      pullWaitMs: 300,
+    });
+    cleanups.push(() => shortDaemon.stop());
+    await shortDaemon.start();
+    const adminGrant = issueRelayV2Grant(store, {
+      principal_id: 'alice-example',
+      label: 'admin',
+      role: 'admin',
+      scopes: ['admin:*'],
+      allowed_targets: ['*'],
+      allowed_harnesses: ['*'],
+    }).grant;
+    const beforeMs = Date.now();
+    const stStart = await executeRelayV2Tool({
+      store,
+      grant: adminGrant,
+      pubsub,
+      toolName: 'session_start',
+      args: { harness: 'claude-code', driver_id: CLAUDE_CLI_DRIVER_ID, target_id: shortDaemon.targetId, workspace_handle: 'my-app', prompt: 'HOOK_BASH', idempotency_key: 'exp1' },
+    });
+    expect(stStart.ok).toBe(true);
+    const sid = String(stStart.data!.session_id);
+    await waitFor(async () => {
+      const s = await executeRelayV2Tool({ store, grant: adminGrant, toolName: 'session_status', args: { session_id: sid } });
+      return Array.isArray(s.data?.pending_approvals) && s.data!.pending_approvals.length === 1;
+    });
+    const stDoc = await executeRelayV2Tool({ store, grant: adminGrant, toolName: 'session_status', args: { session_id: sid } });
+    const aprExpMs = Date.parse(String((stDoc.data!.pending_approvals as Array<{ expires_at: string }>)[0]!.expires_at));
+    // Core default is 15m (900_000ms); worker propagated 5_000ms!
+    expect(aprExpMs - beforeMs).toBeLessThan(30_000);
+    await shortDaemon.stop();
+
+    // 4b. Existing ACP-only worker grant succeeds when both claude-agent-acp and claude CLI are present; zero-overlap fails 403
+    const fakeAcpBin = join(root, 'fake-acp.sh');
+    writeFileSync(fakeAcpBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    chmodSync(fakeAcpBin, 0o755);
+    const bothEnv = {
+      ...claudeEnv,
+      GBRAIN_RELAY_V2_CLAUDE_CODE_BIN: fakeAcpBin,
+    };
+    const acpOnlyGrant = issueRelayV2Grant(store, {
+      principal_id: 'legacy-worker',
+      label: 'acp-only',
+      role: 'worker',
+      bound_target_id: 't_acp_only',
+      worker_allowed_drivers: ['acp-stdio:claude-code'],
+      max_isolation_level: 'same_uid_advisory',
+      worker_trust_tier: 'standard',
+    });
+    const acpRpc = new RelayV2WorkerRpcClient({
+      mode: 'http',
+      baseUrl: `http://127.0.0.1:${server.port}/relay/v2/worker`,
+      bearerToken: acpOnlyGrant.token,
+    });
+    const acpDaemon = new RelayV2WorkerDaemon({
+      targetId: 't_acp_only',
+      kind: 'remote_sandbox',
+      rpc: acpRpc,
+      configPath: cfgPath,
+      env: bothEnv,
+      pullWaitMs: 300,
+    });
+    cleanups.push(() => acpDaemon.stop());
+    const regOk = await acpDaemon.start();
+    expect(regOk.registered).toBe(true);
+    const storedTarget = store.getTarget('t_acp_only')!;
+    const registeredIds = storedTarget.drivers.map((d) => (d as { driver_id: string }).driver_id);
+    expect(registeredIds).toEqual(['acp-stdio:claude-code']);
+
+    // Zero-overlap grant MUST still fail closed (403 worker_driver_not_allowed)
+    const zeroOverlapGrant = issueRelayV2Grant(store, {
+      principal_id: 'zero-worker',
+      label: 'codex-only',
+      role: 'worker',
+      bound_target_id: 't_zero_overlap',
+      worker_allowed_drivers: ['acp-stdio:codex'],
+      max_isolation_level: 'same_uid_advisory',
+      worker_trust_tier: 'standard',
+    });
+    const zeroRpc = new RelayV2WorkerRpcClient({
+      mode: 'http',
+      baseUrl: `http://127.0.0.1:${server.port}/relay/v2/worker`,
+      bearerToken: zeroOverlapGrant.token,
+    });
+    const zeroDaemon = new RelayV2WorkerDaemon({
+      targetId: 't_zero_overlap',
+      kind: 'remote_sandbox',
+      rpc: zeroRpc,
+      configPath: cfgPath,
+      env: bothEnv,
+    });
+    await expect(zeroDaemon.start()).rejects.toThrow(/403/);
+  });
+
+  test('Pass 1 Codex regressions & complete Claude/Codex approval state-matrix wire tests', async () => {
+    const root = makeTmpDir('gbrain-rv2-matrix-');
+    const ws = join(root, 'ws');
+    mkdirSync(ws, { recursive: true });
+    const fakeClaude = writeFakeClaudeScript(root);
+    const fakeCodex = writeFakeCodexScript(root);
+    const env = {
+      PATH: process.env.PATH,
+      HOME: root,
+      TMPDIR: root,
+      ANTHROPIC_API_KEY: 'test',
+      [CLAUDE_CLI_BIN_ENV_VAR]: `${process.execPath} ${fakeClaude}`,
+      [CODEX_APP_SERVER_BIN_ENV_VAR]: `${process.execPath} ${fakeCodex}`,
+    };
+    const schema = probeCodexAppServerSchema({ binary: resolveCodexAppServerBinary({ env }), env });
+    expect(schema.ok).toBe(true);
+
+    // 1. Codex approvalPolicy mapping (fake-codex strictly rejects invalid policies!)
+    expect(mapRelayApprovalPolicyToCodex('harness_default')).toBeUndefined();
+    expect(mapRelayApprovalPolicyToCodex('ask_high_risk')).toBe('on-request');
+    expect(mapRelayApprovalPolicyToCodex('ask_all')).toBe('untrusted');
+    for (const pol of ['harness_default', 'ask_high_risk', 'ask_all'] as const) {
+      const s = await startCodexAppServerSession({
+        sessionId: 'ses_pol_' + pol,
+        cwd: ws,
+        enabled: true,
+        approvalPolicy: pol,
+        pinnedSchemaHashes: [schema.schemaHash!],
+        env,
+        onEvent: () => {},
+      });
+      expect(s.isAlive).toBe(true);
+      await s.stopGraceful(500);
+    }
+
+    // 2. Codex child crash before turn/start reply produces ZERO unhandledRejection
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const crashSes = await startCodexAppServerSession({
+        sessionId: 'ses_cx_crash',
+        cwd: ws,
+        enabled: true,
+        pinnedSchemaHashes: [schema.schemaHash!],
+        env,
+        onEvent: () => {},
+      });
+      await expect(crashSes.sendPromptTurn('CRASH_BEFORE_START_REPLY')).rejects.toThrow(/exited/);
+      await new Promise((r) => setTimeout(r, 80));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+
+    // 3. Codex item/started file-change proposal retention, missing-proposal fail-closed decline,
+    //    permissions turn-scoped wire response, elicitation & command state-matrix + timeout
+    const cxEvents: RelayV2DriverEmittedEvent[] = [];
+    const cxApprovals: RelayV2DriverApprovalEvent[] = [];
+    const cxSes = await startCodexAppServerSession({
+      sessionId: 'ses_cx_matrix',
+      cwd: ws,
+      enabled: true,
+      pinnedSchemaHashes: [schema.schemaHash!],
+      approvalTimeoutMs: 250,
+      env,
+      onEvent: (e) => cxEvents.push(e),
+      onApprovalRequest: (a) => cxApprovals.push(a),
+    });
+    cleanups.push(async () => { await cxSes.stopGraceful(500); });
+
+    // 3a. Missing item/started fileChange proposal -> auto-declined fail-closed with ZERO onApprovalRequest!
+    await cxSes.sendPromptTurn('APPROVAL_CASE:' + JSON.stringify({
+      method: 'item/fileChange/requestApproval',
+      params: { approvalId: 'apr_fc_missing', itemId: 'fc_unknown' },
+    }));
+    expect(cxApprovals.length).toBe(0);
+    const missingWire = JSON.parse(String(cxEvents.filter((e) => e.kind === 'message.complete').pop()!.payload.text).replace(/^CASE_WIRE:/, ''));
+    expect(missingWire).toEqual({ decision: 'decline', reason: 'missing_file_change_proposal' });
+
+    // 3b. Table-driven Codex approval state matrix (command, fileChange w/ item/started, permissions, elicitation form/url)
+    const codexCases: Array<{
+      id: string;
+      startedItem?: Record<string, unknown>;
+      method: string;
+      params: Record<string, unknown>;
+      action: 'approve' | 'deny' | 'cancel' | 'timeout';
+      formValues?: Record<string, unknown>;
+      expectPathRel?: string;
+      expectWire: Record<string, unknown>;
+    }> = [
+      { id: 'cmd_den', method: 'item/commandExecution/requestApproval', params: { approvalId: 'cmd_den', argv: ['ls'], cwd: '.' }, action: 'deny', expectWire: { decision: 'decline' } },
+      { id: 'cmd_can', method: 'item/commandExecution/requestApproval', params: { approvalId: 'cmd_can', argv: ['ls'], cwd: '.' }, action: 'cancel', expectWire: { decision: 'cancel' } },
+      { id: 'cmd_to', method: 'item/commandExecution/requestApproval', params: { approvalId: 'cmd_to', argv: ['ls'], cwd: '.' }, action: 'timeout', expectWire: { decision: 'decline', reason: 'approval_timeout' } },
+      {
+        id: 'fc_app',
+        startedItem: { id: 'fc_item_1', type: 'fileChange', changes: [{ path: '.github/workflows/ci.yml', kind: 'modify', diff: '+run: echo hi' }] },
+        method: 'item/fileChange/requestApproval',
+        params: { approvalId: 'fc_app', itemId: 'fc_item_1' },
+        action: 'approve',
+        expectPathRel: '.github/workflows/ci.yml',
+        expectWire: { decision: 'accept' },
+      },
+      {
+        id: 'fc_den',
+        startedItem: { id: 'fc_item_2', type: 'fileChange', changes: [{ path: 'src/a.ts', kind: 'modify', diff: '+x' }] },
+        method: 'item/fileChange/requestApproval',
+        params: { approvalId: 'fc_den', itemId: 'fc_item_2' },
+        action: 'deny',
+        expectWire: { decision: 'decline' },
+      },
+      {
+        id: 'fc_can',
+        startedItem: { id: 'fc_item_3', type: 'fileChange', changes: [{ path: 'src/b.ts', kind: 'delete' }] },
+        method: 'item/fileChange/requestApproval',
+        params: { approvalId: 'fc_can', itemId: 'fc_item_3' },
+        action: 'cancel',
+        expectWire: { decision: 'cancel' },
+      },
+      {
+        id: 'perm_app',
+        method: 'item/permissions/requestApproval',
+        params: { approvalId: 'perm_app', permissions: { network: true, fs_read: ['/tmp'] } },
+        action: 'approve',
+        expectWire: { permissions: { network: true, fs_read: ['/tmp'] }, scope: 'turn' },
+      },
+      {
+        id: 'perm_den',
+        method: 'item/permissions/requestApproval',
+        params: { approvalId: 'perm_den', permissions: { network: true } },
+        action: 'deny',
+        expectWire: { permissions: {} },
+      },
+      {
+        id: 'perm_can',
+        method: 'item/permissions/requestApproval',
+        params: { approvalId: 'perm_can', permissions: { network: true } },
+        action: 'cancel',
+        expectWire: { permissions: {} },
+      },
+      {
+        id: 'el_form_app',
+        method: 'mcpServer/elicitation/request',
+        params: { approvalId: 'el_form_app', mode: 'form', requestedSchema: { type: 'object', properties: { ok: { type: 'boolean' } } } },
+        action: 'approve',
+        formValues: { ok: true },
+        expectWire: { action: 'accept', content: { ok: true } },
+      },
+      {
+        id: 'el_form_den',
+        method: 'mcpServer/elicitation/request',
+        params: { approvalId: 'el_form_den', mode: 'form', requestedSchema: { type: 'object', properties: {} } },
+        action: 'deny',
+        expectWire: { action: 'decline' },
+      },
+      {
+        id: 'el_url_can',
+        method: 'mcpServer/elicitation/request',
+        params: { approvalId: 'el_url_can', mode: 'url', url: 'https://auth.acme-example.com/ok' },
+        action: 'cancel',
+        expectWire: { action: 'cancel' },
+      },
+    ];
+
+    for (const tc of codexCases) {
+      const beforeCount = cxApprovals.length;
+      const p = cxSes.sendPromptTurn('APPROVAL_CASE:' + JSON.stringify({ startedItem: tc.startedItem, method: tc.method, params: tc.params }));
+      await waitFor(() => cxApprovals.length > beforeCount);
+      const apr = cxApprovals[cxApprovals.length - 1]!;
+      expect(apr.expires_at).toBeDefined();
+      if (tc.expectPathRel) expect(apr.action.path_rel).toBe(tc.expectPathRel);
+      if (tc.action !== 'timeout') {
+        expect(
+          cxSes.resolveApprovalDetailed({
+            nativeRequestId: apr.native_request_id,
+            decision: tc.action,
+            canonicalActionSha256: apr.canonical_action_sha256,
+            formValues: tc.formValues,
+          }),
+        ).toEqual({ ok: true });
+      }
+      await p;
+      const wire = JSON.parse(String(cxEvents.filter((e) => e.kind === 'message.complete').pop()!.payload.text).replace(/^CASE_WIRE:/, ''));
+      expect(wire).toEqual(tc.expectWire);
+    }
+
+    // 4. Table-driven Claude hook bridge state matrix (PreToolUse deny/cancel/timeout + Elicitation form/url cancel)
+    const clEvents: RelayV2DriverEmittedEvent[] = [];
+    const clApprovals: RelayV2DriverApprovalEvent[] = [];
+    const clSes = await startClaudeCliSession({
+      sessionId: 'ses_cl_matrix',
+      cwd: ws,
+      configBaseDir: root,
+      hookTimeoutMs: 400,
+      env,
+      onEvent: (e) => clEvents.push(e),
+      onApprovalRequest: (a) => clApprovals.push(a),
+    });
+    cleanups.push(async () => { await clSes.stopGraceful(500); });
+
+    const claudeCases: Array<{
+      req: Record<string, unknown>;
+      action: 'deny' | 'cancel' | 'timeout';
+      expectDecisionKey: 'permissionDecision' | 'action';
+      expectDecisionVal: string;
+      expectErrCode?: string;
+    }> = [
+      { req: { hook_event_name: 'PreToolUse', native_request_id: 'cl_den', tool_name: 'Bash', tool_input: { command: 'rm -rf tmp' } }, action: 'deny', expectDecisionKey: 'permissionDecision', expectDecisionVal: 'deny' },
+      { req: { hook_event_name: 'PreToolUse', native_request_id: 'cl_can', tool_name: 'Bash', tool_input: { command: 'echo 2' } }, action: 'cancel', expectDecisionKey: 'permissionDecision', expectDecisionVal: 'deny' },
+      { req: { hook_event_name: 'PreToolUse', native_request_id: 'cl_to', tool_name: 'Bash', tool_input: { command: 'echo 3' } }, action: 'timeout', expectDecisionKey: 'permissionDecision', expectDecisionVal: 'deny', expectErrCode: 'approval_timeout' },
+      { req: { hook_event_name: 'Elicitation', native_request_id: 'cl_el_can', elicitation_mode: 'form', requested_schema: { type: 'object', properties: {} }, message: 'Confirm' }, action: 'cancel', expectDecisionKey: 'action', expectDecisionVal: 'decline' },
+    ];
+
+    for (const tc of claudeCases) {
+      const beforeCount = clApprovals.length;
+      const p = clSes.sendPromptTurn('HOOK_RAW:' + JSON.stringify(tc.req));
+      await waitFor(() => clApprovals.length > beforeCount);
+      const apr = clApprovals[clApprovals.length - 1]!;
+      expect(apr.expires_at).toBeDefined();
+      if (tc.action !== 'timeout') {
+        expect(
+          clSes.resolveApprovalDetailed({
+            nativeRequestId: apr.native_request_id,
+            decision: tc.action,
+            canonicalActionSha256: apr.canonical_action_sha256,
+          }),
+        ).toEqual({ ok: true });
+      }
+      await p;
+      const resp = JSON.parse(String(clEvents.filter((e) => e.kind === 'message.complete').pop()!.payload.text).replace(/^HOOK_RESP:/, '')) as {
+        error_code?: string;
+        hookSpecificOutput: Record<string, unknown>;
+      };
+      expect(resp.hookSpecificOutput[tc.expectDecisionKey]).toBe(tc.expectDecisionVal);
+      if (tc.expectErrCode) expect(resp.error_code).toBe(tc.expectErrCode);
+    }
   });
 });

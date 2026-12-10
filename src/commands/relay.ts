@@ -46,7 +46,7 @@ import {
   runRelayV2Session,
   withRelayV1InitGuard,
 } from './relay-v2.ts';
-import { runRelayV2Worker } from './relay-v2-worker.ts';
+import { runRelayV2HookBridge, runRelayV2Worker } from './relay-v2-worker.ts';
 
 function readFlagValue(args: string[], flag: string): string | undefined {
   for (let i = 0; i < args.length; i++) {
@@ -847,6 +847,10 @@ export async function runRelayCommand(args: string[]): Promise<void> {
   }
   if (sub === 'worker') {
     await runRelayV2Worker(rest);
+    return;
+  }
+  if (sub === 'hook-bridge') {
+    await runRelayV2HookBridge(rest);
     return;
   }
   if (hasFlag(rest, '--help') || hasFlag(rest, '-h')) {

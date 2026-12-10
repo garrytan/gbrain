@@ -19,6 +19,7 @@ export const RELAY_V2_MAX_DRIVER_STDOUT_BUF_BYTES = 4 * 1024 * 1024;
 export const RELAY_V2_MAX_TURN_TEXT_ACCUM_BYTES = 384 * 1024;
 export const RELAY_V2_MAX_SINGLE_EVENT_JSON_BYTES = 640 * 1024;
 export const RELAY_V2_DEFAULT_PAYLOAD_MAX_DEPTH = 16;
+export const RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS = 300_000;
 
 export interface RelayV2DriverEmittedEvent {
   event_id: string;
@@ -39,6 +40,7 @@ export interface RelayV2DriverApprovalEvent {
   display_summary?: string;
   form_schema?: Record<string, unknown>;
   url_target?: string;
+  expires_at?: string;
   turn_id?: string | null;
   item_id?: string | null;
 }

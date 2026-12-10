@@ -9,6 +9,7 @@ import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync 
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { registerSignalOwner } from '../core/process-cleanup.ts';
 import { isRelayV2AcpHarnessId } from '../relay-session/drivers/acp-stdio.ts';
+import { runClaudeHookBridgeCli } from '../relay-session/drivers/claude-channel-bridge.ts';
 import { RelayV2DriverRegistry } from '../relay-session/drivers/registry.ts';
 import { readPrivateTokenFile } from '../relay-session/client.ts';
 import { RELAY_V2_ACP_HARNESSES } from '../relay-session/types.ts';
@@ -376,4 +377,21 @@ export async function runRelayV2Worker(args: string[]): Promise<void> {
     default:
       throw new Error(`Unknown relay worker subcommand '${sub}'. Run 'gbrain relay worker --help'.`);
   }
+}
+
+export async function runRelayV2HookBridge(args: string[]): Promise<void> {
+  setCliExitVerdict(0);
+  const configPath = readFlagValue(args, '--config');
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const maxBytes = 256 * 1024;
+  for await (const chunk of process.stdin) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    total += buf.length;
+    if (total > maxBytes) break;
+    chunks.push(buf);
+  }
+  const stdinText = Buffer.concat(chunks).toString('utf8');
+  const resp = await runClaudeHookBridgeCli({ configPath, stdinText });
+  await writeStdoutFinal(JSON.stringify(resp) + '\n');
 }

@@ -41,11 +41,16 @@ import type { SessionDriverAdapter } from './types.ts';
 export interface DriverRegistryOptions {
   env?: Record<string, string | undefined>;
   experimentalAcpV2?: boolean;
+  /** Optional explicit driver_id allowlist; when non-empty, restricts probeAll and session dispatch to matching drivers. */
+  allowedDrivers?: readonly string[];
+  /** Enable native claude-cli driver (defaults to true unless excluded by allowedDrivers). */
+  enableClaudeCli?: boolean;
   claudeBare?: boolean;
   claudeApiKeyHelper?: string;
   claudeAllowedTools?: readonly string[];
   claudeDisallowedTools?: readonly string[];
   claudeHookCommand?: string;
+  approvalTimeoutMs?: number;
   enableCodexAppServer?: boolean;
   codexListenUrl?: string;
   codexPinnedSchemaHashes?: readonly string[];
@@ -126,8 +131,12 @@ export class RelayV2DriverRegistry {
       for (const d of acpAll) out.push(acpToUnifiedDescriptor(d));
     }
 
-    if (!filter || filter === 'claude-code') {
-      out.push(probeClaudeCliDriver({ env: this.opts.env, bare: false }));
+    if (this.opts.enableClaudeCli !== false && (!filter || filter === 'claude-code')) {
+      out.push(probeClaudeCliDriver({
+        env: this.opts.env,
+        bare: false,
+        apiKeyHelper: this.opts.claudeApiKeyHelper,
+      }));
       if (this.opts.claudeBare) {
         out.push(probeClaudeCliDriver({
           env: this.opts.env,
@@ -146,6 +155,11 @@ export class RelayV2DriverRegistry {
       }));
     }
 
+    if (this.opts.allowedDrivers && this.opts.allowedDrivers.length > 0) {
+      const allow = new Set(this.opts.allowedDrivers);
+      return out.filter((d) => allow.has(d.driver_id));
+    }
+
     return out;
   }
 
@@ -154,8 +168,15 @@ export class RelayV2DriverRegistry {
     requestedDriverId: string | null | undefined,
     probed: readonly RelayV2DriverDescriptor[] = [],
   ): { ok: true; driverId: string } | { ok: false; error_code: string } {
+    const allowSet =
+      this.opts.allowedDrivers && this.opts.allowedDrivers.length > 0
+        ? new Set(this.opts.allowedDrivers)
+        : null;
     if (requestedDriverId && requestedDriverId.trim().length > 0) {
       const reqId = requestedDriverId.trim();
+      if (allowSet && !allowSet.has(reqId)) {
+        return { ok: false, error_code: 'driver_not_allowed' };
+      }
       if (reqId === CLAUDE_CLI_DRIVER_ID) {
         return harnessId === 'claude-code' ? { ok: true, driverId: reqId } : { ok: false, error_code: 'driver_harness_mismatch' };
       }
@@ -179,9 +200,11 @@ export class RelayV2DriverRegistry {
 
     // Prefer first available probed driver matching harnessId (ACP first for backward compat, then native).
     const avail = probed.find((d) => d.available && d.harness_id === harnessId);
-    if (avail) return { ok: true, driverId: avail.driver_id };
+    if (avail && (!allowSet || allowSet.has(avail.driver_id))) return { ok: true, driverId: avail.driver_id };
     if (isRelayV2AcpHarnessId(harnessId)) {
-      return { ok: true, driverId: ACP_HARNESS_SPECS[harnessId].driver_id };
+      const acpId = ACP_HARNESS_SPECS[harnessId].driver_id;
+      if (allowSet && !allowSet.has(acpId)) return { ok: false, error_code: 'driver_not_allowed' };
+      return { ok: true, driverId: acpId };
     }
     return { ok: false, error_code: 'unsupported_harness' };
   }
@@ -211,6 +234,7 @@ export class RelayV2DriverRegistry {
         allowedTools: this.opts.claudeAllowedTools,
         disallowedTools: this.opts.claudeDisallowedTools,
         hookCommand: this.opts.claudeHookCommand,
+        hookTimeoutMs: this.opts.approvalTimeoutMs,
         env: this.opts.env,
         extraAllowedEnvKeys: req.extraAllowedEnvKeys,
         mcpPassthrough: req.mcpPassthrough,
@@ -236,6 +260,7 @@ export class RelayV2DriverRegistry {
         approvalPolicy: req.approvalPolicy,
         listenUrl: this.opts.codexListenUrl,
         pinnedSchemaHashes: this.opts.codexPinnedSchemaHashes,
+        approvalTimeoutMs: this.opts.approvalTimeoutMs,
         env: this.opts.env,
         extraAllowedEnvKeys: req.extraAllowedEnvKeys,
         mcpPassthrough: req.mcpPassthrough,
@@ -275,6 +300,7 @@ export class RelayV2DriverRegistry {
         allowedTools: this.opts.claudeAllowedTools,
         disallowedTools: this.opts.claudeDisallowedTools,
         hookCommand: this.opts.claudeHookCommand,
+        hookTimeoutMs: this.opts.approvalTimeoutMs,
         env: this.opts.env,
         targetId: opts.targetId,
       });
@@ -284,6 +310,7 @@ export class RelayV2DriverRegistry {
         enabled: Boolean(this.opts.enableCodexAppServer),
         listenUrl: this.opts.codexListenUrl,
         pinnedSchemaHashes: this.opts.codexPinnedSchemaHashes,
+        approvalTimeoutMs: this.opts.approvalTimeoutMs,
         env: this.opts.env,
         targetId: opts.targetId,
       });

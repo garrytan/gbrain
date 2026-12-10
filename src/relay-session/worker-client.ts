@@ -82,6 +82,7 @@ export interface WorkerV2Config {
   trust_tier?: RelayV2WorkerTrustTier;
   can_enforce_approvals?: boolean;
   experimental_acp_v2?: boolean;
+  enabled_drivers?: string[];
   enable_codex_app_server?: boolean;
   codex_app_server_schema_hashes?: string[];
   claude_bare?: boolean;
@@ -590,6 +591,8 @@ export interface RelayV2WorkerDaemonOptions {
   trustTier?: RelayV2WorkerTrustTier;
   canEnforceApprovals?: boolean;
   experimentalAcpV2?: boolean;
+  allowedDrivers?: readonly string[];
+  enableClaudeCli?: boolean;
   enableCodexAppServer?: boolean;
   codexPinnedSchemaHashes?: readonly string[];
   codexListenUrl?: string;
@@ -597,6 +600,7 @@ export interface RelayV2WorkerDaemonOptions {
   claudeAllowedTools?: readonly string[];
   claudeDisallowedTools?: readonly string[];
   claudeHookCommand?: string;
+  approvalTimeoutMs?: number;
   rpc: RelayV2WorkerRpcClient;
   configPath?: string;
   repos?: Record<string, WorkerRepoEntry>;
@@ -636,10 +640,13 @@ export class RelayV2WorkerDaemon {
     this.registry = new RelayV2DriverRegistry({
       env: opts.env,
       experimentalAcpV2: opts.experimentalAcpV2,
+      allowedDrivers: opts.allowedDrivers,
+      enableClaudeCli: opts.enableClaudeCli,
       claudeBare: opts.claudeBare,
       claudeAllowedTools: opts.claudeAllowedTools,
       claudeDisallowedTools: opts.claudeDisallowedTools,
       claudeHookCommand: opts.claudeHookCommand,
+      approvalTimeoutMs: opts.approvalTimeoutMs,
       enableCodexAppServer: opts.enableCodexAppServer,
       codexListenUrl: opts.codexListenUrl,
       codexPinnedSchemaHashes: opts.codexPinnedSchemaHashes,
@@ -733,6 +740,11 @@ export class RelayV2WorkerDaemon {
     if (!regRes.ok) {
       this.started = false;
       throw new Error(`Worker registration failed (${regRes.status}): ${JSON.stringify(regRes.data)}`);
+    }
+    const serverDrivers = (regRes.data as { target?: { drivers?: Array<{ driver_id?: string }> } } | null)?.target?.drivers;
+    if (Array.isArray(serverDrivers)) {
+      const serverAllowed = new Set(serverDrivers.map((d) => d?.driver_id).filter((id): id is string => typeof id === 'string'));
+      this.probedDrivers = this.probedDrivers.map((d) => (d.available && !serverAllowed.has(d.driver_id) ? { ...d, available: false, probe_error: 'not_permitted_by_grant' } : d));
     }
 
     const hbMs = this.opts.heartbeatIntervalMs ?? RELAY_V2_WORKER_HEARTBEAT_INTERVAL_MS;
@@ -1390,6 +1402,7 @@ export class RelayV2WorkerDaemon {
           action: req.action,
           display_title: req.display_title,
           display_summary: req.display_summary,
+          ...(req.expires_at ? { expires_at: req.expires_at } : {}),
           ...(req.form_schema ? { form_schema: req.form_schema } : {}),
           ...(req.url_target ? { url_target: req.url_target } : {}),
           turn_id: req.turn_id,
@@ -1420,9 +1433,12 @@ export function createLocalUdsWorkerDaemon(opts: {
   targetId?: string;
   label?: string;
   experimentalAcpV2?: boolean;
+  allowedDrivers?: readonly string[];
+  enableClaudeCli?: boolean;
   enableCodexAppServer?: boolean;
   codexPinnedSchemaHashes?: readonly string[];
   claudeBare?: boolean;
+  approvalTimeoutMs?: number;
   heartbeatIntervalMs?: number;
   selfFenceMs?: number;
   pullWaitMs?: number;
@@ -1444,9 +1460,12 @@ export function createLocalUdsWorkerDaemon(opts: {
     trustTier: cfg.trust_tier ?? 'owner_only',
     canEnforceApprovals: cfg.can_enforce_approvals ?? false,
     experimentalAcpV2: opts.experimentalAcpV2 ?? cfg.experimental_acp_v2 ?? false,
+    allowedDrivers: opts.allowedDrivers ?? cfg.enabled_drivers,
+    enableClaudeCli: opts.enableClaudeCli,
     enableCodexAppServer: opts.enableCodexAppServer ?? cfg.enable_codex_app_server ?? false,
     codexPinnedSchemaHashes: opts.codexPinnedSchemaHashes ?? cfg.codex_app_server_schema_hashes,
     claudeBare: opts.claudeBare ?? cfg.claude_bare ?? false,
+    approvalTimeoutMs: opts.approvalTimeoutMs,
     rpc,
     configPath: opts.configPath,
     env: opts.env,
