@@ -272,7 +272,8 @@ impl Store {
                     return false;
                 }
             }
-            true
+            // A full batch stops here, as `LIMIT` does, instead of reading the fresh tail.
+            out.len() < limit
         })?;
         failure.map_or(Ok(out), Err)
     }
@@ -507,6 +508,79 @@ mod tests {
             ]
         );
         assert_eq!(flags(1.0), vec![(withdrawn.to_string(), json!(false))]);
+    }
+
+    /// A full batch ends its scan at its last row, as master's `LIMIT` does: a fresh tail after
+    /// that row is never read (review finding outside-voice#15).
+    #[test]
+    fn a_full_batch_reads_no_fact_past_its_last_row() {
+        let (s, kv) = crate::test_support::counting_store(&[crate::keys::FACT, super::super::ROW]);
+        s.set_config("embedding_model", "m1").unwrap();
+        s.set_config("embedding_dimensions", "2").unwrap();
+        let source = s
+            .upsert_source(&SourceInput {
+                id: "default".into(),
+                ..SourceInput::default()
+            })
+            .unwrap();
+        let insert = |fact: &str| {
+            s.insert_fact(
+                &serde_json::from_value::<InsertFactArgs>(json!({
+                    "input": { "fact": fact, "visibility": "world", "source": "chat" },
+                    "sourceId": "default",
+                }))
+                .unwrap(),
+            )
+            .unwrap()["id"]
+                .as_u64()
+                .unwrap()
+        };
+        let stale = insert("the one stale fact");
+        let tail: Vec<u64> = (0..20)
+            .map(|n| insert(&format!("fresh fact {n}")))
+            .collect();
+        let last = *tail.last().unwrap();
+        let scan = |after: u64, limit: f64| StaleFactQuery {
+            source_id: "default".into(),
+            model: "m1".into(),
+            dims: 2.0,
+            after_id: after.to_string(),
+            last_id: last.to_string(),
+            limit,
+        };
+        let rows = s
+            .list_stale_fact_embedding_batch(&scan(stale, 100.0))
+            .unwrap()
+            .iter()
+            .map(|row| InstallRow {
+                id: row["id"].as_str().unwrap().into(),
+                version: row["version"].as_str().unwrap().into(),
+                embedding: "[1,2]".into(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 20);
+        let installed = s
+            .install_fact_embeddings(&InstallQuery {
+                source_id: "default".into(),
+                incarnation: source.incarnation.clone(),
+                model: "m1".into(),
+                dims: 2.0,
+                column_type: "halfvec".into(),
+                expect: ExpectedConfig {
+                    model: "m1".into(),
+                    dims: "2".into(),
+                },
+                rows,
+            })
+            .unwrap();
+        assert_eq!(installed, json!({ "installed": 20 }));
+
+        kv.take();
+        let batch = s.list_stale_fact_embedding_batch(&scan(0, 1.0)).unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0]["id"], json!(stale.to_string()));
+        // The one row is read twice (its record, then its write token); no tail row is read.
+        assert_eq!(kv.take(), 2);
     }
 
     /// GST-2346: a fact on a member page is covered by its page's own withdrawals alone, so a `*`
