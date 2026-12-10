@@ -34,6 +34,7 @@ import {
   privacyAliasSql,
   privatePagesFilterForCaller,
   privateSnapshotFilterFragment,
+  readPolicyFragment,
   withCallerAccess,
   withoutCallerAccess,
   privateProvenanceFilterUnderPolicy,
@@ -168,6 +169,25 @@ export function storeFloorPolicy(member: string): StorePrivacyPolicy {
   const baseline = withoutCallerAccess(() => remoteProvenanceFloorSql('facts'));
   if (text === normalizeConceptInputs(baseline)) return { ...factPolicyFlags(member, baseline), entityPrivacy: false, provenanceOnly: true };
   refuseMember(member, 'the remote provenance floor for a caller whose labelled-only grant or owner read changes it');
+}
+
+/**
+ * The store page policy of a member page's member (`readPolicyFragment('p', identity, true, satisfied)`): the policy
+ * `readMemberPageWithdrawal` judges a backing row's provenance and entity pages by (GST-2346). The owner read rule the
+ * SQL renders for the enabled brain owner widens only what the member passes as `owner` (any backing row's visibility),
+ * which the store applies from the member's own flag; the pages it judges by are the reader's, so the store models the
+ * reader form with the identity carried. Served when the rendered text is the no-caller rendering of the same fragment
+ * (a reader's identity named in the text as written: the fragments drop an invalid id, which the store would not). A
+ * reader who meets a folder rule, and any other caller the rendering widens, refuse.
+ */
+export function storeMemberReadPolicy(member: string, q: { owner: boolean; identity: readonly string[]; satisfied: readonly string[] }): StorePrivacyPolicy {
+  if (q.satisfied.length > 0) refuseMember(member, 'a member page whose reader meets a folder rule');
+  const fragment = () => readPolicyFragment('p', q.identity, true, []);
+  const text = normalizeConceptInputs(fragment());
+  const reference = normalizeConceptInputs(withoutCallerAccess(fragment));
+  const named = q.identity.every(id => text.includes(`'${id}'`));
+  if (text === reference && named) return { ...pagePolicyFlags(member, reference), identity: [...q.identity] };
+  refuseMember(member, 'a member page read whose policy is not the one the store models');
 }
 
 /** The process-setting flags of a rendered fact policy. */

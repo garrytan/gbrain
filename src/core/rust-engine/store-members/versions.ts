@@ -46,3 +46,17 @@ export const stampVersionChangeReason: StoreMember<[spec: { pageId: number; afte
 export const listPurgeVersionBodies: StoreMember<[query: PurgeVersionBodyQuery], PurgeVersionBodyRow[]> = async (brain, query) =>
   storeCall({ member: 'listPurgeVersionBodies' }, () => brain.listPurgeVersionBodies({ sourceId: query.sourceId, pageIds: [...query.pageIds],
     after: query.after, needle: query.needle, escaped: query.escaped }));
+
+/** GST-2497: the holding-page version cap the fence fact append runs (engine-sql/version-prune.ts); answers how many it deleted. */
+export const pruneHoldingPageVersions: StoreMember<[pageId: number], number> = async (brain, pageId) => {
+  const member = 'pruneHoldingPageVersions';
+  requireInteger(member, 'page id', pageId);
+  return storeCall({ member }, () => brain.pruneHoldingPageVersions(pageId));
+};
+
+/** The number of saved versions of a page (engine-sql/version-prune.ts countPageVersionRows). */
+export const countPageVersionRows: StoreMember<[pageId: number], number> = async (brain, pageId) => {
+  const member = 'countPageVersionRows';
+  requireInteger(member, 'page id', pageId);
+  return Number(await storeCall({ member }, () => brain.countPageVersionRows(pageId)));
+};

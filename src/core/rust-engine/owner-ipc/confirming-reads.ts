@@ -658,6 +658,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   settleFactsReconcile: 'operator inspection required',
   lockReconcileRevision: 'nothing: the FOR SHARE lock is released when the call ends, so running it again repeats no write',
   selectFactsReconcileDrain: 'operator inspection required',
+  pruneHoldingPageVersions: 'getVersions for that slug: a rerun that committed deletes nothing more, so the kept count is the newest LARGE_PAGE_VERSIONS_KEPT either way',
 };
 
 /**

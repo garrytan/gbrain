@@ -222,6 +222,14 @@ const INTERFACE_METHODS: readonly string[] = [
   // Their exact master SQL/binds are pinned by part7-exact21-master-sql-pin; parity
   // coverage is in part7-exact21 (per cut) plus the caller byte capture tests.
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
+  // First-day fact bindings (7.2 owner-identity privacy and the reads a remember, a retire, a forget and the
+  // write gate use): contracts in engine-members/facts-statements.ts and persistence.ts, SQL in
+  // engine-sql/facts-trust.ts and version-prune.ts, Rust adapters in store-members/facts-remember.ts,
+  // facts-write-path.ts, facts-trust.ts, facts-trust-reads.ts and versions.ts.
+  'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies',
+  'readPendingWriteReceipt', 'lockSourceShared', 'listFactsToRetireFromPage',
+  'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget', 'readFactForForget',
+  'pruneHoldingPageVersions', 'countPageVersionRows',
 ];
 
 /**

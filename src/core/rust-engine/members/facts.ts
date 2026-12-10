@@ -118,6 +118,17 @@ export const FACTS_MEMBERS = {
   expireFactRows: 'facts',
   expireFactSuperseded: 'facts',
   expireFactAtDate: 'facts',
+  // First-day fact bindings (7.2 owner-identity privacy + the reads a remember, a retire and a forget use).
+  readClaimWithdrawal: 'facts',
+  listLexicalContestCandidates: 'facts',
+  listRestatedPrivateCopies: 'facts',
+  readPendingWriteReceipt: 'facts',
+  lockSourceShared: 'facts',
+  listFactsToRetireFromPage: 'facts',
+  readMemberPageWithdrawal: 'facts',
+  readFactVisibility: 'facts',
+  readReplacementTarget: 'facts',
+  readFactForForget: 'facts',
   listPurgeVersionBodies: 'facts',
   deletePurgedFeedbackRows: 'eval_capture',
   deletePurgedNameStoreRows: 'pages',
@@ -207,7 +218,7 @@ export const FACTS_MEMBERS = {
   softDeleteDerivedPages: 'pages', // held: no Rust store member yet; served later as 'facts'
   markNeedsRederive: 'pages', // held: no Rust store member yet; served later as 'facts'
   listSlotRows: 'pages', // held: no Rust store member yet; served later as 'facts'
-  insertFactWithdrawal: 'pages', // held: no Rust store member yet; served later as 'facts'
+  insertFactWithdrawal: 'facts',
   isFactPurged: 'pages', // held: no Rust store member yet; served later as 'facts'
   readSourcePurgeFlags: 'pages', // held: no Rust store member yet; served later as 'facts'
   listPurgedTakeRows: 'pages', // held: no Rust store member yet; served later as 'facts'

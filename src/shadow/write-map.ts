@@ -305,6 +305,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'rehomeEntityFacts', 'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes',
   'deriveAccessReaders', 'rewriteTimelineRow',
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
+  'pruneHoldingPageVersions',
   // Part 6 writes retain fail-closed invalidation until a complete relation plan exists.
   'advanceSourceCommit',
   'backfillSearchVectors',

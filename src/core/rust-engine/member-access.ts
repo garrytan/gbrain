@@ -283,10 +283,16 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // Own-33 served reads. The two embedding helpers are support reads for installFactEmbeddings.
   'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
   'maxConversationRowNum', 'scanUnfencedFactRows',
+  // First-day fact bindings: the reads a remember, a retire, a forget and the write gate use.
+  'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies',
+  'readPendingWriteReceipt', 'lockSourceShared', 'listFactsToRetireFromPage',
+  'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget',
+  'readFactForForget', 'readWriteRequest', 'countPageVersionRows', 'readSourceMembership',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'pruneHoldingPageVersions', 'insertFactWithdrawal', 'insertWriteRequest',
   'backfillSearchVectors',
   'ensureFactsKeywordIndex',
   'lockAllSourceRows',
