@@ -225,7 +225,7 @@ type RankedHotRow = CollapsedHotFact<FactRow> & {
 
 /** Quote ranked hot rows, preserving source-only transcript provenance from any collapsed cluster member. */
 async function quoteRankedRows<T extends { id: number; fact: string; source?: string | null; collapsed_ids?: number[]; _quotedProvenance?: boolean }>(
-  engine: Pick<BrainEngine, 'executeRaw'>,
+  engine: Pick<BrainEngine, 'executeRaw' | 'listFactQuotedPageMatches'>,
   rows: T[],
   untrusted: boolean,
 ): Promise<Array<T & { quoted?: 'transcript' }>> {

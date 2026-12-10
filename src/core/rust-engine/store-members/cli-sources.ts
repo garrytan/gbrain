@@ -5,7 +5,7 @@ import {refusing} from './constraint-errors.ts';
  * gbrain-store `cli_reads::sources` and `cli_reads::import` (rust/docs/store/sources.md).
  */
 import type { SourceRecordRow } from '../../engine.ts';
-import type { ActiveSourceConfigRow, DefaultSourceSplit, LocalPathSourceRow, SourceCheckRow, SourceRoutingRow } from '../../engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, LocalPathSourceRow, ReasonPurgeTombstone, SourceCheckRow, SourceRoutingRow } from '../../engine-sql/sources.ts';
 import { isValidSourceId } from '../../source-id.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
@@ -64,3 +64,9 @@ export const listSourceIds: StoreMember<[], string[]> = async (brain) => {
 
 export const readOpCheckpointDoc: StoreMember<[op: string, fingerprint: string], unknown> = async (brain, op, fingerprint) =>
   (await storeCall({ member: 'readOpCheckpointDoc' }, () => brain.readOpCheckpointDoc(op, fingerprint))) ?? null;
+
+export const listQuarantinedSlugs: StoreMember<[sourceId: string], string[]> = (brain, sourceId) =>
+  storeCall({ member: 'listQuarantinedSlugs', sourceId }, () => brain.listQuarantinedSlugs(sourceId));
+
+export const readReasonPurgeTombstones: StoreMember<[sourceId: string, pair?: ReasonPurgeTombstone], ReasonPurgeTombstone[]> = (brain, sourceId, pair) =>
+  storeCall({ member: 'readReasonPurgeTombstones', sourceId }, () => brain.readReasonPurgeTombstones(sourceId, pair ?? null));

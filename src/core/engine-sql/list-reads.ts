@@ -1,6 +1,7 @@
 import {privatePagesFilterFragment,withoutCallerAccess} from '../search/private-visibility.ts';
 import type { PageReadPolicy } from '../types.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
+import { chunkGenerationFilter } from '../search/safe-chunks.ts';
 import { bindParam } from '../sql-binds.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 export async function listLiveSlugSourceIds(raw: EngineRawRead, slug: string): Promise<string[]> {
@@ -17,6 +18,25 @@ export async function resolveChainAnchorRows(raw: EngineRawRead, slug: string, p
   const filter = pageReadFilter('p', policy, params, true);
   return raw<PageSourceIdRow>(
     `SELECT p.id, p.source_id FROM pages p WHERE p.slug = ${slugBind} AND ${filter} ORDER BY p.source_id COLLATE "C"`, params);
+}
+
+/** One readable live copy of a slug as `explain_target` probes it, with its served chunks and vectors. */
+export interface TargetProbeSqlRow { source_id: string; chunks: number; embedded: number; current: boolean; chunker_version: number | null }
+
+/** Every readable live copy of `slug` under the caller's policy, in database source order. */
+export async function probeTargetRows(raw: EngineRawRead, slug: string, policy: PageReadPolicy, chunkManifest = true): Promise<TargetProbeSqlRow[]> {
+  const params: unknown[] = [];
+  const slugBind = bindParam(params, slug);
+  const filter = pageReadFilter('p', policy, params, true);
+  const rows = await raw<TargetProbeSqlRow>(
+    `SELECT p.source_id,
+       (SELECT COUNT(*)::int FROM content_chunks cc WHERE cc.page_id = p.id AND ${chunkGenerationFilter('p', 'cc', chunkManifest)}) AS chunks,
+       (SELECT COUNT(*)::int FROM content_chunks cc WHERE cc.page_id = p.id AND cc.embedding IS NOT NULL AND ${chunkGenerationFilter('p', 'cc', chunkManifest)}) AS embedded,
+       ((p.text_projection_revision = p.knowledge_revision) IS TRUE) AS current,
+       p.chunker_version
+     FROM pages p WHERE p.slug = ${slugBind} AND ${filter} ORDER BY p.source_id`, params);
+  return rows.map(row => ({ ...row, chunks: Number(row.chunks), embedded: Number(row.embedded), current: row.current === true,
+    chunker_version: row.chunker_version == null ? null : Number(row.chunker_version) }));
 }
 
 export interface ChatCensusRow { source_id: string; chat_pages: number | string; channels: number | string }

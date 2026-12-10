@@ -10,6 +10,11 @@
 import { mapChunkWindowRows, type ChunkWindowOpts, type ChunkWindowPage, type ChunkWindowRequest } from '../../search/chunk-windows.ts';
 import type { Chunk, ChunklessPageRow, PageReadScope } from '../../types.ts';
 import type { SegmentRegionHit, SegmentRegionRow } from '../../engine-sql/segmented-regions.ts';
+import type { FrozenHitKey, FrozenHitRow } from '../../engine-sql/chunk-reads.ts';
+import { requiresSafeChunks } from '../../search/safe-chunks.ts';
+import { TrustFloorError } from '../../engine-errors.ts';
+import { refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
+import type { PageChunkCounts, WindowChunkRow } from '../../engine-sql/page-window-chunks.ts';
 import { toChunk } from '../store-codec.ts';
 import { namedSourceIds, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 
@@ -59,6 +64,28 @@ export const readSegmentRegions: StoreMember<[hits: readonly SegmentRegionHit[]]
   return rows.map(row => ({ chunk_id: Number(row.chunk_id), byte_start: Number(row.byte_start) }));
 };
 
+export const resolveFrozenHits: StoreMember<[hits: FrozenHitKey[], scope: PageReadScope], FrozenHitRow[]> = async (brain, hits, scope) => {
+  if (hits.length === 0) return [];
+  const options = takeOptions('resolveFrozenHits', scope,
+    ['sourceId', 'sourceIds', 'excludePrivate', 'requireSafeChunks', 'minTrust', 'suppressFlagged'], ['takesHoldersAllowList']);
+  if (options.minTrust && typeof options.minTrust !== 'string') throw new TrustFloorError(options.minTrust);
+  const ids = hits.flatMap(hit => [hit.chunk_id, hit.ord]);
+  if (ids.some(id => !Number.isInteger(id) || Math.abs(id) > 2 ** 31 - 1)) refuseMember('resolveFrozenHits', 'an id that is not a 32-bit integer');
+  const excludePrivate = storePagePolicy('resolveFrozenHits', options.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, 'resolveFrozenHits', excludePrivate as StorePrivacyPolicy | undefined);
+  const rows = await storeCall({ member: 'resolveFrozenHits' }, () => brain.resolveFrozenHits({
+    hits: hits.map(hit => ({ source_id: String(hit.source_id), slug: String(hit.slug), chunk_id: hit.chunk_id, ord: hit.ord })),
+    scope: {
+      sourceId: options.sourceId, sourceIds: options.sourceIds,
+      excludePrivate: excludePrivate ?? null,
+      minTrust: options.minTrust ?? null, suppressFlagged: options.suppressFlagged === true,
+      requireSafeChunks: requiresSafeChunks(scope),
+    },
+  })) as FrozenHitRow[];
+  return rows.map(row => ({ ...row, ord: Number(row.ord), page_id: Number(row.page_id),
+    effective_date: row.effective_date == null ? null : new Date(row.effective_date) }));
+};
+
 export const countChunklessPagesWithContent: StoreMember<[opts?: { sourceId?: string }], number> = (brain, opts) => {
   const options = takeOptions('countChunklessPagesWithContent', opts, ['sourceId']);
   return storeCall({ member: 'countChunklessPagesWithContent' }, () => brain.countChunklessPagesWithContent(options));
@@ -69,3 +96,18 @@ export const listChunklessPagesWithContent: StoreMember<[opts?: { batchSize?: nu
     const options = takeOptions('listChunklessPagesWithContent', opts, ['batchSize', 'afterPageId', 'sourceId']);
     return storeCall({ member: 'listChunklessPagesWithContent' }, () => brain.listChunklessPagesWithContent(options));
   };
+
+
+/** The text chunk a get_page window centers on, at the page's live generation. */
+export const readWindowChunk: StoreMember<[chunkId: number, pageId: number], WindowChunkRow | null> = async (brain, chunkId, pageId) => {
+  if (!Number.isSafeInteger(chunkId) || !Number.isSafeInteger(pageId)) refuseMember('readWindowChunk', 'a chunk or page id that is not an integer');
+  const row: WindowChunkRow | null = await storeCall({ member: 'readWindowChunk' }, () => brain.readWindowChunk(chunkId, pageId));
+  return row ?? null;
+};
+
+/** The page's live-generation chunk count and how many have a vector (get_page body none). */
+export const countPageChunks: StoreMember<[pageId: number], PageChunkCounts> = async (brain, pageId) => {
+  if (!Number.isSafeInteger(pageId)) refuseMember('countPageChunks', 'a page id that is not an integer');
+  const counts: { total: number | string; embedded: number | string } = await storeCall({ member: 'countPageChunks' }, () => brain.countPageChunks(pageId));
+  return { total: Number(counts.total), embedded: Number(counts.embedded) };
+};

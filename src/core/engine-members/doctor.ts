@@ -1,3 +1,4 @@
+import type * as Receipts from '../engine-sql/people-promotions.ts';
 import type * as DoctorJoinSql from '../engine-sql/doctor-join.ts';
 import type * as DoctorAccSql from '../engine-sql/doctor-acc.ts';
 import type * as DoctorCheckpointsSql from '../engine-sql/doctor-checkpoints.ts';
@@ -8,6 +9,12 @@ import type * as FenceCensusSql from '../engine-sql/fence-census.ts';
 import type { FileFinding, PageFinding, ScanRecord } from '../fence-repair/census-store.ts';
 
 export interface DoctorMembers {
+  readPeoplePromotionReceipt(q: Receipts.PeoplePromotionQuery): Promise<Receipts.PeoplePromotionReceipt | null>;
+  listPendingPeoplePromotions(sourceIds?: readonly string[]): Promise<Receipts.PeoplePromotionReceipt[] | null>;
+  insertPeoplePromotionReceipt(row: Receipts.PeoplePromotionInsert): Promise<boolean>;
+  patchPeoplePromotionReceipt(id: string, patch: Receipts.PeoplePromotionPatch): Promise<void>;
+  acquirePeoplePromotionLease(id: string, holder: string): Promise<boolean>;
+  releasePeoplePromotionLease(id: string, holder: string): Promise<void>;
   listAccessGroupMemberships(): Promise<DoctorJoinSql.AccessGroupMembershipRow[]>;
   listAccessMemberStatuses(): Promise<DoctorJoinSql.AccessMemberStatusRow[]>;
   readFeedbackStatus(): Promise<DoctorAccSql.FeedbackStatusRow>;

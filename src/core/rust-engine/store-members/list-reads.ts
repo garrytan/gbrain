@@ -2,7 +2,7 @@ import type {ChatCensusRow} from '../../engine-sql/list-reads.ts';
 import {privatePagesFilterFragment,withoutCallerAccess} from '../../search/private-visibility.ts';
 import {refuseUnmodelledLineage,storePageTextPolicy,type StorePrivacyPolicy} from './private-provenance.ts';
 import type { PageReadPolicy } from '../../types.ts';
-import type { PageSourceIdRow } from '../../engine-sql/list-reads.ts';
+import type { PageSourceIdRow, TargetProbeSqlRow } from '../../engine-sql/list-reads.ts';
 import { takeOptions } from './common.ts';
 import { storePagePolicy } from './private-provenance.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -25,6 +25,15 @@ export const resolveChainAnchorRows: StoreMember<[slug: string, policy: PageRead
   await refuseUnmodelledLineage(brain, 'resolveChainAnchorRows', scope.excludePrivate as StorePrivacyPolicy | undefined, {slug});
   const rows = (await storeCall({ member: 'resolveChainAnchorRows' }, () => brain.resolveChainAnchorRows(slug, scope))) as PageSourceIdRow[];
   return rows.map(r => ({ id: Number(r.id), source_id: r.source_id }));
+};
+
+export const probeTargetRows: StoreMember<[slug: string, policy: PageReadPolicy, chunkManifest?: boolean], TargetProbeSqlRow[]> = async (brain, slug, policy, chunkManifest = true) => {
+  // The store keeps source ids in byte order; SQL keeps its database collation, as the original probeTarget query did.
+  const scope = policyScope('probeTargetRows', policy);
+  await refuseUnmodelledLineage(brain, 'probeTargetRows', scope.excludePrivate as StorePrivacyPolicy | undefined, {slug});
+  const rows = await storeCall({ member: 'probeTargetRows' }, () => brain.probeTargetRows(slug, scope, chunkManifest !== false)) as TargetProbeSqlRow[];
+  return rows.map(row => ({ ...row, chunks: Number(row.chunks), embedded: Number(row.embedded), current: row.current === true,
+    chunker_version: row.chunker_version == null ? null : Number(row.chunker_version) }));
 };
 
 export const readRetainedSources: StoreMember<[sourceIds: readonly string[]], string[]> = async (brain, sourceIds) =>

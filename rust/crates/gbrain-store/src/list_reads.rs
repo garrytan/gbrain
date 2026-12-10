@@ -1352,7 +1352,7 @@ impl Store {
     }
 
     /// `probeTargetRows(slug, policy, chunkManifest)`: every live copy of `slug` the read policy
-    /// admits, by source id, with its live-body chunk count (`chunkGenerationFilter`; with
+    /// admits, by source id in byte order (unlike SQL's database collation), with its live-body chunk count (`chunkGenerationFilter`; with
     /// `chunk_manifest` off only the inline chunks of a page that is not segmented), how many of those
     /// have a vector, whether its text projection is current, and its chunker version.
     pub fn probe_target_rows(

@@ -6,7 +6,7 @@ const { parityTest } = parityArms(testBackends());
 const UNSUPPORTED_NATIVE_RELATIONS = [
   'conversation_parser_llm_cache', 'eval_takes_quality_runs', 'memory_proposals', 'migration_impact_log',
   'persistence_graduation', 'source_ingestion_receipts', 'think_ab_results', 'page_body_staging_parts',
-  'learning_items', 'model_batch_items', 'people_candidate_labels', 'people_promotion_receipts',
+  'learning_items', 'model_batch_items', 'people_candidate_labels',
   'core_edit_notices', 'page_view_digests', 'query_cache', 'drift_decisions',
 ] as const;
 
@@ -28,6 +28,15 @@ parityTest('relation presence recognizes page, fact, request, retrieval, and oth
   methods:['relationExists'],
 }, async engine => {
   for (const name of ['pages','facts','persistence_requests','retrieval_event_pages','retrieval_event_links','retrieval_feedback','retrieval_weights','persistence_worktree_refreshes','shared_skill_revisions','link_edge_proposals','session_context_state','sync_notifier_sources','take_grade_cache','public.pages','PAGES']) expect(await engine.relationExists(name)).toBe(true);
+  return true;
+});
+parityTest('stored receipt relation presence must succeed, never end on a typed refusal', {
+  methods: ['relationExists'],
+}, async engine => {
+  for (const name of ['people_promotion_receipts', 'public.people_promotion_receipts', 'PEOPLE_PROMOTION_RECEIPTS']) {
+    const answer = await engine.relationExists(name).then(value => ({ present: value }), error => ({ refused: String(error?.code) }));
+    expect(answer).toEqual({ present: true });
+  }
   return true;
 });
 for (const table of UNSUPPORTED_NATIVE_RELATIONS) {

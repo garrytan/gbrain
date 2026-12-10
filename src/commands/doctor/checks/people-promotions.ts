@@ -10,11 +10,10 @@ import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusa
  */
 export async function peoplePromotionsPendingCheck(engine: BrainEngine, sourceIds?: string[]): Promise<Check> {
   try {
-    const [present] = await engine.executeRaw<{ t: boolean }>("SELECT to_regclass('people_promotion_receipts') IS NOT NULL AS t");
-    if (!present?.t) return { name: 'people_promotions_pending', status: 'ok', details: { pending: 0 }, message: 'No people promote receipts.' };
-    const rows = await engine.executeRaw<{ id: string; source_id: string; candidate_id: string; digest: string; step: string; updated_at: string }>(
-      `SELECT id, source_id, candidate_id, digest, step, updated_at::text AS updated_at FROM people_promotion_receipts
-        WHERE state = 'pending' AND ($1::text[] IS NULL OR source_id = ANY($1::text[])) ORDER BY updated_at LIMIT 50`, [sourceIds ?? null]);
+    const pending = await engine.listPendingPeoplePromotions(sourceIds);
+    if (pending === null) return { name: 'people_promotions_pending', status: 'ok', details: { pending: 0 }, message: 'No people promote receipts.' };
+    const rows = pending.map(({ id, source_id, candidate_id, digest, step, updated_at }) =>
+      ({ id, source_id, candidate_id, digest, step, updated_at }));
     const details = { pending: rows.length, receipts: rows, docs: 'docs/guides/people-from-chats.md#unsettled-promotes' };
     if (!rows.length) return { name: 'people_promotions_pending', status: 'ok', details, message: 'Every people promote settled.' };
     const first = rows[0]!;

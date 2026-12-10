@@ -1,5 +1,5 @@
 
-import { SAFE_FENCE_CHUNKER_VERSION } from '../search/safe-chunks.ts';
+import { SAFE_FENCE_CHUNKER_VERSION, chunkGenerationFilter, requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from '../search/safe-chunks.ts';
 import { RETIRED_ATOMS_EXCLUDE_PREFIX } from '../search/source-boost.ts';
 import type { PageReadScope } from '../types.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
@@ -29,4 +29,28 @@ export async function hasUnsealedPages(exec: LegacyUnscopedRead, scope: Unsealed
        WHERE ${readFilter('p', policy, true)}${typed}${kept}
          AND p.chunker_version < ${trustedSql(`${SAFE_FENCE_CHUNKER_VERSION}`)} LIMIT 1`,
   )).length > 0;
+}
+
+/** One frozen hit: a page by source and slug, a chunk id (0 for its first chunk), and its input position. */
+export interface FrozenHitKey { source_id: string; slug: string; chunk_id: number; ord: number }
+export interface FrozenHitRow {
+  ord: number; page_id: number; slug: string; source_id: string; title: string | null; type: string;
+  effective_date: Date | string | null; effective_date_source: string | null;
+  chunk_id: number | null; chunk_index: number | null; chunk_text: string | null; chunk_source: string | null;
+}
+
+/** The visible, served row for each frozen evidence hit; callers restore input order from `ord`. */
+export async function resolveFrozenHits(exec: LegacyUnscopedRead, hits: FrozenHitKey[], scope: PageReadScope, manifest: boolean): Promise<FrozenHitRow[]> {
+  if (hits.length === 0) return [];
+  const safe = requiresSafeChunks(scope) ? sqlFragment`AND ${trustedSql(safeChunksFilter('p'))}` : sqlFragment``;
+  return rows<FrozenHitRow>(exec,
+    sqlFragment`SELECT h.ord, p.id AS page_id, p.slug, p.source_id, p.title, p.type,
+            p.effective_date, p.effective_date_source,
+            cc.id AS chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source
+       FROM unnest(${hits.map(h => h.source_id)}::text[], ${hits.map(h => h.slug)}::text[], ${hits.map(h => h.chunk_id)}::int[], ${hits.map(h => h.ord)}::int[]) AS h(source_id, slug, chunk_id, ord)
+       JOIN pages p ON p.source_id = h.source_id AND p.slug = h.slug
+       LEFT JOIN content_chunks cc ON cc.page_id = p.id AND ${trustedSql(chunkGenerationFilter('p', 'cc', manifest))}
+            AND CASE WHEN h.chunk_id > 0 THEN cc.id = h.chunk_id ELSE cc.chunk_index = 0 END
+      WHERE ${readFilter('p', scope, true)} AND ${trustedSql(servedTextProjectionFilter('p'))} ${safe}`,
+  );
 }

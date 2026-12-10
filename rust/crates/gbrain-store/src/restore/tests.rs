@@ -1227,6 +1227,29 @@ fn a_restore_gives_the_store_a_fresh_brain_id_that_open_accepts() {
 }
 
 #[test]
+fn a_restore_roundtrip_classifies_and_keeps_people_promotion_receipts() {
+    let (store, dir) = on_disk("people-promotion-receipt");
+    let receipt = json!({
+        "id": "promotion", "source_id": "default", "source_incarnation": "inc",
+        "candidate_id": "candidate", "digest": "digest", "mode": "create",
+        "target_slug": "people/example", "plan": {}
+    });
+    assert!(store.insert_people_promotion_receipt(&receipt).unwrap());
+    assert!(store.restore_census(&[]).unwrap().unclassified.is_empty());
+    store.restore_quarantine(&default_only()).unwrap();
+    store.close();
+
+    let reopened = Store::open_dir(&dir, Default::default()).unwrap();
+    assert_eq!(
+        reopened
+            .read_people_promotion_receipt(&json!({ "id": "promotion" }))
+            .unwrap()["candidate_id"],
+        "candidate"
+    );
+    reopened.close();
+}
+
+#[test]
 fn a_crash_between_the_record_and_format_leaves_a_pair_open_repairs() {
     let (store, dir) = on_disk("crash");
     let old_format = format_file(&dir);

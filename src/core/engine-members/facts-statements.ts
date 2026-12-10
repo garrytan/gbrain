@@ -1,3 +1,4 @@
+import type { PageFileOrigin } from '../engine-sql/facts-cycle.ts';
 import type * as AccessGrantsSql from '../engine-sql/access-grants.ts';
 import type * as OntologyRepairSql from '../engine-sql/ontology-repair.ts';
 import type * as PurgeReceiptSql from '../engine-sql/purge-receipt.ts';
@@ -63,6 +64,8 @@ export interface FactsStatementMembers {
   readAccessTokenReceiptGrant(tokenId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.ReceiptTokenGrant | undefined>;
   matchHeadStems(heads: readonly string[], terms: readonly string[]): Promise<FactsTrustSql.HeadStemRow[]>;
   listFactsForRelevance(q: FactsTrustSql.FactRelevanceQuery): Promise<FactsTrustSql.FactRelevanceRow[]>;
+  /** Each page of one of `pageTypes` a fact of `ids` was taken from, with whether the page changed after the fact was saved (search/transcript-quote.ts). */
+  listFactQuotedPageMatches(opts: Parameters<typeof FactsTrustSql.listFactQuotedPageMatches>[1]): Promise<FactsTrustSql.FactQuotedPageMatch[]>;
   deletePurgedPageTrustProposals(sourceId: string, pageId: number, factIds: number[], takeIds: number[]): Promise<number>;
   /** The page's first 1000 facts by id (outcome markers included; the caller drops them): the journal sweep's claims. Reads facts. */
   listPurgeClaimFacts(sourceId: string, slug: string): Promise<PagePurgeSql.PurgeClaimFactRow[]>;
@@ -116,6 +119,7 @@ export interface FactsStatementMembers {
   recordDerivationPurgeRow(row: PurgeReceiptSql.DerivationPurgeRecord): Promise<void>;
   listActiveFactsForEntity(sourceId: string, entitySlug: string, limit: number): Promise<FactsCycleSql.EvidenceFactRow[]>;
   readFactSubject(id: number): Promise<FactsCycleSql.FactSubjectRow | null>;
+  maxFenceRowNum(sourceId: string, slug: string): Promise<number>;
   expireFactSuperseded(factId: number, validUntil: string | null): Promise<void>;
   expireFactAtDate(factId: number, today: string): Promise<void>;
   listPurgeVersionBodies(query: SegmentedPurgeWritesSql.PurgeVersionBodyQuery): Promise<SegmentedPurgeWritesSql.PurgeVersionBodyRow[]>;
@@ -293,4 +297,6 @@ export interface FactsStatementMembers {
   declarePersistence(opts?: { durable?: DurablePersistenceSettings }): Promise<string | null>;
   /** Synchronous commit for the rest of the current transaction (engine-sql/persistence-declaration.ts); nothing outside one. */
   requireSynchronousCommit(): Promise<void>;
+  /** The recorded file origin of the live page at (source, slug), a tombstone too with `includeDeleted`; null for none. */
+  readPageFileOrigin(sourceId: string, slug: string, opts?: { includeDeleted?: boolean }): Promise<PageFileOrigin | null>;
 }
