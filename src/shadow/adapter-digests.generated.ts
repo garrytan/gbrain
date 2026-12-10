@@ -59,7 +59,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/belief-ledger.ts", "dc749f3c4976a7410fb85549038053516c05ce66bbe1afd50ef003b900cce0d3"],
 
-  ["store-members/belief-purge-ledger.ts", "5844f983f36abc54f5cfd3eb6ba5a68ae91b5bd2a8038dc23d56ad91f85add73"],
+  ["store-members/belief-purge-ledger.ts", "a7d36b2ff7242e50f40b30b689b9d5000af24abbc3488b24bb1c972d97866c79"],
 
   ["store-members/belief-purge.ts", "26b47fe130f742abb704a40b40311cd35b2f7590de89e23a42e60463287623dc"],
 
@@ -75,7 +75,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/checkpoint-validation.ts", "bf71676a0caec5ce75694e2a0656e46b932d4eaefbb44cd966d8d8551a42943e"],
 
-  ["store-members/chronicle-events.ts", "06212f3251723c24566189dcd118ee70848b1c3ae35a33dca26503e2b8d5c0b7"],
+  ["store-members/chronicle-events.ts", "86c5f4bb0cf80b8f64211491505fd6a286e44cf943fbf69ea36a5cf26168a402"],
 
   ["store-members/chronicle-ledger.ts", "a7f00af7d57e4d97a59cb0e92ec35a082212f2cd87b12fe9b13934a3688e520d"],
 
@@ -91,7 +91,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/cli-reads-import.ts", "66ee34ae4559becbf39143f13b8909d7d90ac2049ac6f60c85a8fe0908ff7c94"],
 
-  ["store-members/cli-reads-ops.ts", "8d28a9d76e49017e9f62ef2c6e9c2282baf3c1fb4860b4a48a807f0725e4168a"],
+  ["store-members/cli-reads-ops.ts", "0f9ada107538594a14c4673a2cce535792c9aa6e76cf4febfcb771da3e8ce50c"],
 
   ["store-members/cli-reads-search-pages.ts", "eb7732fae6ea3ca7d2549fa40db4d6f2658f03a798e1d4030c3c2393e9659037"],
 
@@ -533,7 +533,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/transactions.ts", "fdee60405b1f81e19f774df020febaddff95c1875e88ff740dc4d61ef82f5920"],
 
-  ["store-members/trust-fence.ts", "64510a246aed9a52b8f508fd4e4f14337f6404959df966f5e710437d5775f439"],
+  ["store-members/trust-fence.ts", "aa1b736396a3ff94b076a6e95999ef87731bf703cc8cb1b42167b3fc81814c6e"],
 
   ["store-members/trust-proposals.ts", "673136bb419facd681e01bfe1d89b5b48cf01a96a152d75cefaa611ea23b7317"],
 

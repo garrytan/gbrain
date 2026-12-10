@@ -715,7 +715,9 @@ mod tests {
                 "depthPageId": covered, "date": "2026-01-03", "source": "s", "summary": "x", "detail": "", "eventPageId": event,
             })).unwrap())
             .unwrap();
-        let rows = store.list_chronicle_coverage_gap_rows().unwrap();
+        let rows = store
+            .list_chronicle_coverage_gap_rows(&CoverageGapSpec::default())
+            .unwrap();
         let mut shape: Vec<String> = rows
             .iter()
             .map(|r| json!([r["type"], r["fm_date"], r["fm_start"]]).to_string())

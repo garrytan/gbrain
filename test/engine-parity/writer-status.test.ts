@@ -132,7 +132,8 @@ describe('writer status', () => {
       blocking: await engine.listBlockingEffectRows(null, 5, false),
       refreshes: await engine.listActiveWorktreeRefreshRows(null),
     };
-    expect(answers).toEqual({ diagnostics_sets: ['blockers', 'counters', 'effects', 'failures', 'queue', 'worktrees'],
+    // Master's #11263 (GST-5748) added the fast_import_active set to the writer diagnostics.
+    expect(answers).toEqual({ diagnostics_sets: ['blockers', 'counters', 'effects', 'failures', 'fast_import_active', 'queue', 'worktrees'],
       bad_cutoff_refused: true, onboarding: [['a-c', null]], blocking: [], refreshes: [] });
     return answers;
   }));
