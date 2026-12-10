@@ -55,7 +55,7 @@ import { inlineRegions, inlineRegionTail, segmentedRegionTail, tailCitesHidden, 
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { assertSegmentedCitationsReadable } from './page-edit.ts';
-import { remoteTargetHidden, writerCannotRead } from './page-visibility.ts';
+import { writerCannotRead } from './page-visibility.ts';
 import { remoteLinkHint } from './page-advisories.ts';
 import { applySegmentedBody, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { StreamedFileContent } from './large-file.ts';
@@ -186,8 +186,8 @@ export async function admitPageAppend(ctx: OperationContext, input: AppendPageIn
     // stored request's own write authority decides — the same predicate publication's tail guard used
     // (writerCannotRead: visibility, the effective trust floor, the filter policy and the re-derivation hold) — so the
     // admission refusal never discloses a digest the publication refusal withheld. A stored request that cannot be
-    // read falls back to the read-policy-only check.
-    const hidden = ctx.remote !== false ? await storedAppendHidden(ctx.engine, error, sourceId) : undefined;
+    // read withholds the digest of any tail that cites a page (review m1 finding 5).
+    const hidden = ctx.remote !== false ? await storedAppendHidden(ctx.engine, error) : undefined;
     const found = snapshot && !snapshot.page.deleted_at ? await regionTail(ctx.engine, snapshot, intent.region, hidden).catch(() => null) : null;
     const tail = found && !(ctx.remote !== false && found.guarded) ? found : null;
     Object.assign(error, tailChangedError(sourceId, slug, tail));
@@ -196,8 +196,10 @@ export async function admitPageAppend(ctx: OperationContext, input: AppendPageIn
 }
 
 /** The tail-digest hiding rule of the stored append request itself (see admitPageAppend): the stored write authority's
- * full cannot-read predicate, or the read-policy-only check when the row cannot be read. */
-async function storedAppendHidden(engine: BrainEngine, error: OperationError, sourceId: string): Promise<HiddenSlug> {
+ * full cannot-read predicate. Review m1 finding 5: a row that cannot be read, or holds no remote authority, hides every
+ * cited page — a read-policy-only fallback ignored the hold and the trust floor, so it could grade a digest the stored
+ * writer's own predicate withholds. */
+async function storedAppendHidden(engine: BrainEngine, error: OperationError): Promise<HiddenSlug> {
   const fields = error.receiptFields;
   const requestId = (error as { writeRequest?: { request_id?: unknown } }).writeRequest?.request_id;
   try {
@@ -206,10 +208,9 @@ async function storedAppendHidden(engine: BrainEngine, error: OperationError, so
       const authority = (row?.authority ?? null) as WriteAuthority | null;
       if (authority?.remote) return writerCannotRead(engine, authority);
     }
-  } catch { // silent-read-ok: the read-policy-only fallback still withholds a revoked citation's digest, and a failed stored-read must not break the caller's own refusal rewrite
-    return (at: string) => remoteTargetHidden(engine, true, sourceId, at);
+  } catch { // silent-read-ok: a failed stored-request read hides every cited page (below), and must not break the caller's own refusal rewrite
   }
-  return (at: string) => remoteTargetHidden(engine, true, sourceId, at);
+  return () => Promise.resolve(true);
 }
 
 /** The region an append targets: `auto` is the last non-empty region (the timeline when it holds text). */
