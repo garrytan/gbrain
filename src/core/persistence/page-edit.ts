@@ -1651,7 +1651,12 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
       const seeded = remainder.slice(from, from + SOURCE_MAX_CHARS).replace(/^[|\-–—\s]+/, '');
       const walked = delimiterAt(seeded, 0, 0);
       if (walked.at >= 0) { const source = seeded.slice(0, walked.at).trim(); if (source) sources.add(source); }
-      else if (remainder.length - from > SOURCE_MAX_CHARS && await classificationGuarded) throw tooLong();
+      else if (remainder.length - from > SOURCE_MAX_CHARS) {
+        if (await classificationGuarded) throw tooLong();
+        // Capy (PR 11321): ungated, the bytes past the window still flow to extendCut below — never dropped.
+        carry = remainder.slice(from + SOURCE_MAX_CHARS);
+        cut = { source: seeded, scanned: seeded.length, depth: walked.depth };
+      }
       else cut = { source: seeded, scanned: seeded.length, depth: walked.depth };
       return;
     }
@@ -1667,9 +1672,13 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
     if (walked.at >= 0) { const source = cut.source.slice(0, walked.at).trim(); if (source) sources.add(source); cut = null; return; }
     cut.scanned = cut.source.length;
     cut.depth = walked.depth;
-    if (remainder.length > room && await classificationGuarded) {
-      throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
-        'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+    if (remainder.length > room) {
+      if (await classificationGuarded) {
+        throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
+          'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+      }
+      // Capy (PR 11321): ungated, the bytes past the window still flow to extendCut below — never dropped.
+      carry = remainder.slice(room);
     }
   };
   /** The cut line's next piece; a piece ending without a newline extends it, the newline closes it. */
@@ -1691,7 +1700,8 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
     // Truth and timeline are separate physical regions; joining them can hide
     // a timeline citation behind truth's final unterminated line.
     if (region !== undefined && row.region !== region) {
-      scan(carry + decoder.decode());
+      if (cut !== null) await extendCut(carry + decoder.decode(), true); // the cut line ends at the region boundary: its held bytes resolve here, never dropped
+      else scan(carry + decoder.decode());
       cut = null; // the cut line ends here; its source was resolved piece by piece above
       carry = '';
       decoder = new TextDecoder('utf-8');
@@ -1714,7 +1724,8 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
         'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
     }
   }
-  scan(carry + decoder.decode());
+  if (cut !== null) await extendCut(carry + decoder.decode(), true); // the cut line ends with the page: its held bytes resolve here, never dropped (Capy, PR 11321)
+  else scan(carry + decoder.decode());
   if (sources.size > MAX_CITED_SOURCES_CHECKED && !ownerCapExempt) {
     throw editError('edit_citation_limit', `This page cites more than ${MAX_CITED_SOURCES_CHECKED} distinct pages, over the limit one edit of this connection can check.`,
       'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');

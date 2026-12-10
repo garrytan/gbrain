@@ -592,6 +592,32 @@ for (const kind of testBackends()) {
       });
     }, 300_000);
 
+    test(`the floorless owner's scan never drops cut-line bytes past the 8 KB window (Capy) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The delimiter sits past the source cap, in the bytes the ungated seed used to discard: the floorless
+        // owner's per-citation check still needs them, or a citation to a page the owner's own reads refuse goes
+        // unguarded. A member keeps the fail-closed classification refusal — nothing is loosened.
+        const owner = await memberAuth('fix-owner');
+        const member = await memberAuth('fix-member');
+        await addMember(engine, 'reader-example');
+        await engine.putPage('people/cited-owner', { type: 'person', title: 'Cited owner', compiled_truth: 'CITED owner private.', timeline: '', frontmatter: { readable_by: ['reader-example'] } }, { sourceId: 'default' });
+        const slug = 'notes/owner-drop-window';
+        const line = `- **2025-06-18** | [A](/people/cited-owner.md) ${'z'.repeat(9950)} — OWNER_DROP_CANARY`;
+        const truth = `Intro line\n${line}`;
+        const meta = { type: 'note', title: slug, frontmatter: {} };
+        const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
+          truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
+          declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+          chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+        await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+        const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+        const ownerEdit = await call(owner, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        expect([ownerEdit.isError, ownerEdit.code]).toEqual([true, 'edit_protected_span']);
+        const memberEdit = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        expect([memberEdit.isError, memberEdit.code]).toEqual([true, 'edit_protected_span']);
+      });
+    }, 300_000);
+
     test(`a post-dash indent classifies in one pass, not past the prepare budget (carbon r4) (${kind})`, async () => {
       await fixture(kind, async () => {
         // The reviewer's DoS head: a refusing head whose indent the engine used to split run by run — 19.3 s for
