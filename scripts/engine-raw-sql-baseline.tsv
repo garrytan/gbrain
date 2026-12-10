@@ -704,7 +704,7 @@ src/core/ops/links.ts	execute_raw	1
 src/core/ops/loops.ts	execute_raw	6
 src/core/ops/page-upload.ts	execute_raw	3
 src/core/ops/pages.ts	execute_raw	1
-src/core/ops/persistence.ts	execute_raw	6	redactHiddenCitationDiff reads the page row's revision writer to gate the stored diff's line mapping on the revision the receipt's edit produced, and (PR 11321 carbon r3, MUST A) the receipt's base body — the archived inline preimage in page_versions at the revision the edit applied to, SQL-excluding segmented versions — so the stale mid-block hunk gate fires only for a caller one of that body's citations is hidden from; no typed engine method reads a page version at a revision yet
+src/core/ops/persistence.ts	execute_raw	6	redactHiddenCitationDiff reads the page row's revision writer to gate the stored diff's line mapping on the revision the receipt's edit produced, and (PR 11321 carbon r3, MUST A) the receipt's base body — the archived preimage in page_versions at the revision the edit applied to (inline body, or a segmented generation reference that streams through the segment reader) — so the stale mid-block hunk gate fires only for a caller one of that body's citations is hidden from; no typed engine method reads a page version at a revision yet
 src/core/ops/put-page-revision-source.ts	execute_raw	1
 src/core/ops/qm-memory.ts	execute_raw	2
 src/core/ops/request-tools.ts	execute_raw	2
@@ -891,7 +891,7 @@ src/core/persistence/ownership.ts	execute_raw	1
 src/core/persistence/page-advisories.ts	execute_raw	1
 src/core/persistence/page-append.ts	execute_raw	3
 src/core/persistence/page-batch.ts	execute_raw	2
-src/core/persistence/page-edit.ts	execute_raw	5	PR 11321 carbon fix batches: writerCannotRead applies the writer's live read policy (one lookup per distinct citation), resolveCitationTarget resolves through extractBodyLinks' engine-backed resolver (whose matches read backs the SlugResolver's basename probe), and writerReadPolicyForReads reads the writer's identity set; typed engine methods do not exist for these reads yet
+src/core/persistence/page-edit.ts	execute_raw	5	PR 11321 carbon fix batches: writerCannotRead applies the writer's live read policy (one lookup per distinct citation), resolveCitationTarget resolves through extractBodyLinks' engine-backed resolver (whose matches read backs the SlugResolver's basename probe), and liveCredentialFloor re-reads the bound credential's min_trust floor; typed engine methods do not exist for these reads yet
 src/core/persistence/page-mutations.ts	execute_raw	6
 src/core/persistence/page-prepare.ts	execute_raw	11
 src/core/persistence/page-purge.ts	execute_raw	30

@@ -197,22 +197,32 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
     const { hiddenCitationLineTexts, segmentedHiddenCitationLineTexts } = await import('../persistence/page-edit.ts');
     const { isSegmentedPage } = await import('../page-body/page-shape.ts');
     const { serializePageToMarkdown } = await import('../markdown.ts');
-    // MUST A (carbon r3): the base body this receipt's diff counts on its old side — the preimage the edit itself
-    // archived (page_versions at the revision it applied to). A citation a later edit removed from the stored
-    // body still names its page there, so a stale hunk quoting the removed block's continuation lines is judged
-    // by the caller's own read of what the base body named. A base that cannot be read back (no expected
-    // revision, a pruned or segmented version) reads as naming something hidden: the fail-closed path stays.
+    // MUST A (carbon r3/r4): the base body this receipt's diff counts on its old side — the preimage the edit
+    // itself archived (page_versions at the revision it applied to). A citation a later edit removed from the
+    // stored body still names its page there, so a stale hunk quoting the removed block's continuation lines is
+    // judged by the caller's own read of what the base body named. A base that cannot be read back (no expected
+    // revision, no archived row, a NULL body, a pruned generation) reads as naming something hidden: the
+    // fail-closed path stays. A segmented base streams from the archived generation
+    // (page_versions.body_generation), never the live one.
     const baseNamesHidden = async (page: Parameters<typeof serializePageToMarkdown>[0]): Promise<boolean> => {
       const expected = row.intent?.expected_revision;
       if (typeof expected !== 'string' || row.page_id == null) return true;
       try {
         const [version] = await ctx.engine.executeRaw<{
-          body_storage: string | null; title: string | null; type: string | null; compiled_truth: string | null;
-          timeline: string | null; frontmatter: Record<string, unknown> | null; tags: string[] | null;
-        }>(`SELECT body_storage, title, type, compiled_truth, timeline, frontmatter, tags FROM page_versions
-            WHERE page_id=$1 AND knowledge_revision=$2::uuid AND body_storage IS DISTINCT FROM 'segmented'
-            ORDER BY id DESC LIMIT 1`, [row.page_id, expected]);
-        if (!version || version.compiled_truth == null) return true;
+          body_storage: string | null; body_generation: number | string | null; title: string | null; type: string | null;
+          compiled_truth: string | null; timeline: string | null;
+          frontmatter: Record<string, unknown> | null; tags: string[] | null;
+        }>(`SELECT body_storage, body_generation, title, type, compiled_truth, timeline, frontmatter, tags FROM page_versions
+            WHERE page_id=$1 AND knowledge_revision=$2::uuid ORDER BY id DESC LIMIT 1`, [row.page_id, expected]);
+        if (!version) return true;
+        if (version.body_storage === 'segmented') {
+          if (version.body_generation == null) return true;
+          const generation = Number(version.body_generation);
+          const manifest = await ctx.engine.readManifest(row.page_id, { generation });
+          if (manifest.length === 0) return true; // the archived generation is gone: unknown, not empty
+          return (await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: row.page_id, generation }, isHidden)).size > 0;
+        }
+        if (version.compiled_truth == null) return true;
         const body = serializePageToMarkdown({ ...page,
           ...(version.title != null ? { title: version.title } : {}), ...(version.type != null ? { type: version.type } : {}),
           compiled_truth: version.compiled_truth, ...(version.timeline != null ? { timeline: version.timeline } : {}),
@@ -231,7 +241,7 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
       if (isSegmentedPage(snapshot.page)) {
         if (snapshot.page.id == null || snapshot.bodyGeneration == null) { segmented = true; return { lines: new Set(['\u0000every-line-hidden']), baseNamesHidden: true }; }
         segmented = true;
-        return { lines: await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden), baseNamesHidden: true };
+        return { lines: await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden), baseNamesHidden: await baseNamesHidden(snapshot.page) };
       }
       return { lines: await hiddenCitationLineTexts(serializePageToMarkdown(snapshot.page, snapshot.tags), isHidden), baseNamesHidden: await baseNamesHidden(snapshot.page) };
     } catch { // silent-read-ok: the lines decide blanking, and a body that cannot be read back is all unknown

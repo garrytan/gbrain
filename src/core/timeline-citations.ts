@@ -34,7 +34,10 @@ export const TIMELINE_LINE_CUT_RE_CN = /^(?:\s*(?:-\s*)?(?:\*\*)?\d{0,4}(?:年\d
 
 /**
  * A cut line's head whose header is COMPLETE: the source begins at the remainder's start, separators and spaces
- * stripped. A trailing hyphen before the closing bold is a date hyphen, not a separator — the EN form requires the
+ * stripped. Every whitespace token here is the line grammar's own `\s*` — not `[ \t]*` — so an NBSP or an
+ * ideographic space after the pipe still completes the header (a Unicode-whitespace cut otherwise jumped to the
+ * summary's pipe and left the hidden source unnamed). A trailing hyphen before the closing bold is a date hyphen,
+ * not a separator — the EN form requires the
  * closing `**`. The CN form admits the two shapes TIMELINE_LINE_RE_CN admits (day unit optional, closing bold
  * optional) but, like the EN form, only at a point where nothing more can join the header: a `日` followed by its
  * optional closing bold, a closing bold with no `日` before it, or a separator (a head is a prefix of the line, so
@@ -42,8 +45,20 @@ export const TIMELINE_LINE_CUT_RE_CN = /^(?:\s*(?:-\s*)?(?:\*\*)?\d{0,4}(?:年\d
  * digit, between the digits and a `日` that never arrived, or inside either bold — never lands here, so a mid-date
  * cut keeps the conservative next-pipe walk instead of seeding summary bytes as the source.
  */
-export const TIMELINE_LINE_SEP_RE = /\*\*\d{1,4}(?:-\d{0,2}){0,2}\*\*\s*[|\-–—]*[ \t]*$/;
-export const TIMELINE_LINE_SEP_RE_CN = /(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}(?:日\*\*|\*\*)[ \t]*[|\-–—]*[ \t]*$|(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}(?:日(?:\*\*)?)?[ \t]*[|\-–—][|\-–— \t]*$/;
+export const TIMELINE_LINE_SEP_RE = /\*\*\d{1,4}(?:-\d{0,2}){0,2}\*\*\s*[|\-–—]*\s*$/;
+export const TIMELINE_LINE_SEP_RE_CN = /(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}(?:日\*\*|\*\*)\s*[|\-–—]*\s*$|(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}(?:日(?:\*\*)?)?\s*[|\-–—][|\-–—\s]*$/;
+
+/**
+ * The text the cut and separator oracles answer on: the head's inline whitespace runs collapsed to one space
+ * each. Every whitespace token of TIMELINE_LINE_CUT_RE / _CN and TIMELINE_LINE_SEP_RE / _CN is a `\s*`-style run
+ * or a whitespace-inclusive class, so the collapsed text answers exactly the heads the full text does — a match
+ * on one expands each collapsed space back to its run, and a match on the other collapses — while an uncollapsed
+ * REFUSING head makes the regex engine split the runs (superlinear in the indent; a 4K-char head took seconds
+ * per test). The captures come from the full-line regexes, which still run on the full line.
+ */
+export function oracleText(line: string): string {
+  return /\s/.test(line) ? line.replace(/\s+/g, ' ') : line;
+}
 
 /**
  * #6226: paired Markdown emphasis (`**x**`, `__x__`, `*x*`, `_x_`) unwraps to

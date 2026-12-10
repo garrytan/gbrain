@@ -22,12 +22,16 @@
  *   edit pages their own reads admit), and its 512-source bound applies only where it guards a caller who may be
  *   hidden from — the owner with no trust floor gets master's outcome. Carbon r3: the receipt part's edit reaches
  *   the cited tail bullet, so the stored diff really quotes the citation.
- * MUST A (carbon r3): a stale receipt over plain indented markdown serves master's real diff to a caller no
+ * MUST A (carbon r3/r4): a stale receipt over plain indented markdown serves master's real diff to a caller no
  *   citation is hidden from — the mid-block blank fires only on that caller's own hidden-citation signal,
- *   including one the receipt's base body (the edit's archived preimage) still names.
+ *   including one the receipt's base body (the edit's archived preimage) still names; a segmented base streams
+ *   from its archived generation, so the same holds on segmented pages and a revoked reader stays blanked.
  * MUST B (carbon r3): a stored on_behalf_of writer's read policy mirrors its own reads exactly — a multi-entry
  *   audience reads by intersection, a guest audience keeps no private-pages grant, and a labelled-only credential
  *   writing for another member keeps its own restriction.
+ * Carbon r4: the separator oracle's whitespace is the line grammar's own `\s*` (NBSP and ideographic-space cuts),
+ *   and the cut and separator oracles answer on the head's collapsed text — one pass on any indent, before or
+ *   after the dash, where an uncollapsed refusing head split the runs superlinearly past the prepare budget.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -217,6 +221,10 @@ for (const kind of testBackends()) {
           ['spaces-only', ' '.repeat(4096) + `- **2024-01-01** | ${CITED} — CANARY_4096_SPACES `],
           ['cn-stars', ' '.repeat(4094) + `**2024年1月2日** | ${CITED} — CANARY_CN_STARS `],
           ['cn-no-ri', ' '.repeat(4080) + `- **2024年1月2** | ${CITED} — CN_NO_RI_CANARY | notes/public — ok `],
+          // MUST 3 (carbon r4): the separator oracle's whitespace is the line grammar's `\s*` — an NBSP or an
+          // ideographic space after the pipe completes the header; an ASCII-only class jumped to the summary's pipe.
+          ['en-nbsp-4096', ' '.repeat(4077) + `- **2024-01-01** |\u00a0${CITED} — EN_NBSP_4096_CANARY | notes/public — ok `],
+          ['cn-fwsp-pipe', ' '.repeat(4079) + `- **2024年1月2** |\u3000${CITED} — CN_FWSP_PIPE_CANARY | notes/public — ok `],
         ] as const;
         for (const [name, line] of canaries) {
           const slug = `notes/cut-${name}`;
@@ -398,6 +406,100 @@ for (const kind of testBackends()) {
       });
     }, 180_000);
 
+    test(`an owner's stale receipt over plain indented SEGMENTED markdown is master's bytes (MUST A) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The reviewer's r4 repro: the same plain-indented shape on a segmented page. The archived base is a
+        // generation reference, not a body copy, and it is scanned like the inline preimage: the owner of a
+        // citation-free page keeps master's real diff after a later edit, instead of a whole-diff [hidden] blank.
+        const owner = await memberAuth('fix-owner');
+        const slug = 'notes/plain-seg-ind';
+        const truth = `# Big List\n\n## Hardware\n\n- Hammer\n  - Nails\n- Wrench\n\n${'q'.repeat(1024 * 1024)}`;
+        const meta = { type: 'note', title: 'Plain seg indented', frontmatter: {} };
+        const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
+          truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
+          declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+          chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+        await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+        const revision1 = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+        const first = await call(owner, 'edit_page', { slug, expected_revision: revision1, edits: [{ old_text: '  - Nails', new_text: '  - Screws' }], within: { byte_start: 0, byte_end: 120 }, request_id: randomUUID() });
+        expect(first.isError).toBe(false);
+        const { startPersistenceConsumer, stopPersistenceConsumer } = await import('../src/core/persistence/service.ts');
+        startPersistenceConsumer(engine, { engine: engine.kind === 'pglite' ? 'pglite' : 'postgres', embedding_disabled: true } as never);
+        try {
+          expect(await waitPublished(String(first.body.request_id))).toBe('committed');
+          const revision2 = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+          const second = await call(owner, 'edit_page', { slug, expected_revision: revision2, edits: [{ old_text: '# Big List', new_text: '# Huge List' }], within: { byte_start: 0, byte_end: 60 }, request_id: randomUUID() });
+          expect(second.isError).toBe(false);
+          expect(await waitPublished(String(second.body.request_id))).toBe('committed');
+        } finally { await stopPersistenceConsumer(engine); }
+        const receipt = await call(owner, 'get_write_request', { request_id: String(first.body.request_id) });
+        expect(receipt.isError).toBe(false);
+        const diff = String((receipt.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+        expect(diff).toBe(MASTER_SEG_PLAIN_INDENTED_DIFF);
+      });
+    }, 300_000);
+
+    test(`a revoked reader's stale segmented receipt stays blanked over its archived base (MUST A) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The regression pair's other side: the base body the member's edit applied to named the cited page, and
+        // the owner's later edit removed the whole block — the live body carries nothing, so the archived
+        // segmented generation is the only place the citation still names it for this caller.
+        const member = await memberAuth('fix-member');
+        const cited = 'notes/seg-revocable';
+        await engine.putPage(cited, { type: 'note', title: 'Seg revocable', compiled_truth: 'SEG revocable private.', timeline: '', frontmatter: { readable_by: ['fix-owner', 'fix-member'] } }, { sourceId: 'default' });
+        const slug = 'notes/seg-receipt-b';
+        const block = `- **2025-06-18** | ${cited} — SEG_MIDBLOCK_CANARY\n  c1\n  c2\n  c3\n\nFooter line`;
+        const truth = `Intro\n\n${block}\n\n${'q'.repeat(1024 * 1024)}`;
+        const meta = { type: 'note', title: 'Seg receipt b', frontmatter: {} };
+        const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
+          truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
+          declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+          chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+        await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+        const revision1 = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+        const first = await call(member, 'edit_page', { slug, expected_revision: revision1, edits: [{ old_text: 'Footer line', new_text: 'Footer v2' }], within: { byte_start: 0, byte_end: 200 }, request_id: randomUUID() });
+        expect(first.isError).toBe(false);
+        const { startPersistenceConsumer, stopPersistenceConsumer } = await import('../src/core/persistence/service.ts');
+        startPersistenceConsumer(engine, { engine: engine.kind === 'pglite' ? 'pglite' : 'postgres', embedding_disabled: true } as never);
+        try {
+          expect(await waitPublished(String(first.body.request_id))).toBe('committed');
+          const owner = await memberAuth('fix-owner');
+          const revision2 = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+          const second = await call(owner, 'edit_page', { slug, expected_revision: revision2, edits: [{ old_text: `${block.replace('Footer line', 'Footer v2')}`, new_text: 'Header\nFooter v2' }], within: { byte_start: 0, byte_end: 400 }, request_id: randomUUID() });
+          expect(second.isError).toBe(false);
+          expect(await waitPublished(String(second.body.request_id))).toBe('committed');
+        } finally { await stopPersistenceConsumer(engine); }
+        await setReaders(cited, ['fix-owner']);
+        const receipt = await call(member, 'get_write_request', { request_id: String(first.body.request_id) });
+        expect(receipt.isError).toBe(false);
+        const diff = String((receipt.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+        expect(diff).not.toContain('SEG_MIDBLOCK_CANARY');
+      });
+    }, 300_000);
+
+    test(`a post-dash indent classifies in one pass, not past the prepare budget (carbon r4) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The reviewer's DoS head: a refusing head whose indent the engine used to split run by run — 19.3 s for
+        // one head, past the synchronous prepare budget, so the guard's answer arrived as write_pending instead.
+        // The junk line is the page's final UNFINISHED line (that is what the carry head classifies), so the
+        // citation bullet sits before it; the refusal must still arrive in-call.
+        const member = await memberAuth('fix-member');
+        const slug = 'notes/cut-postdash-indent';
+        const truth = `Intro line\n- **2024-01-01** | ${CITED} — POSTDASH_INDENT_CANARY | notes/public — ok \n- ${' '.repeat(4090)}${'x'.repeat(400_000)}`;
+        const meta = { type: 'note', title: slug, frontmatter: {} };
+        const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
+          truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
+          declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
+          chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
+        await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
+        const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+        const startedAt = Date.now();
+        const edit = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
+        expect([edit.isError, edit.code]).toEqual([true, 'edit_protected_span']);
+        expect(Date.now() - startedAt, 'the scan must classify in one pass, not past the 10 s write wait').toBeLessThan(10_000);
+      });
+    }, 300_000);
+
     test(`a stored on_behalf_of writer's read policy mirrors its own reads (MUST B) (${kind})`, async () => {
       await fixture(kind, async () => {
         // The reviewer's NEW MUST B repros (carbon r3): the stored writer's read policy widened beyond what its
@@ -469,6 +571,18 @@ async function setReaders(slug: string, readers: string[]): Promise<void> {
     if (first === want && second === want) return;
   }
   throw new Error(`readers never settled on ${slug}: expected ${want}`);
+}
+
+/** Poll an ALREADY-RUNNING persistence consumer until `requestId` leaves the pending states. Stopping the owner
+ * between two publishes poisons the next dispatch (the closing window), so a test that publishes twice starts
+ * the consumer once, settles each write through this, and stops it after the last one. */
+async function waitPublished(requestId: string): Promise<string> {
+  for (let i = 0; i < 150; i++) {
+    const [row] = await engine.executeRaw<{ state: string }>(`SELECT state FROM persistence_requests WHERE request_id=$1::uuid`, [requestId]);
+    if (row && !['pending', 'preparing', 'admitted'].includes(row.state)) return row.state;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return 'timeout';
 }
 
 /** Drive the background persistence consumer until `requestId` leaves the pending states (MUST 6: the publication path). */
@@ -659,3 +773,8 @@ export const MASTER_PLAIN_DIFF = '--- a/notes/plain.md\n+++ b/notes/plain.md\n@@
 /** Master's diff for the MUST A repro, byte-exact: pinned from a run of master 74678105be (carbon r3's live repro —
  * a stale receipt over plain indented markdown, whose hunk opens on indented lines with no bullet above). */
 export const MASTER_PLAIN_INDENTED_DIFF = '--- a/notes/plain-indented.md\n+++ b/notes/plain-indented.md\n@@ -8,6 +8,6 @@\n ## Hardware\n \n - Hammer\n-  - Nails\n+  - Screws\n - Wrench\n \n';
+
+/** Master's diff for the MUST A segmented repro, byte-exact: pinned from a run of master 2ebe3d087b (carbon r4's
+ * live repro — the same stale receipt over plain indented markdown on a segmented page, whose archived base is a
+ * generation reference). */
+export const MASTER_SEG_PLAIN_INDENTED_DIFF = '--- a/notes/plain-seg-ind.md\n+++ b/notes/plain-seg-ind.md\n@@ -8,6 +8,6 @@\n ## Hardware\n \n - Hammer\n-  - Nails\n+  - Screws\n - Wrench\n \n';

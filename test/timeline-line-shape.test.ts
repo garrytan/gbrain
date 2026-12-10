@@ -10,9 +10,16 @@
  * to the source's first byte — so the cut walk seeds the source from the remainder's start there and nowhere
  * else. A fire before completion would seed summary bytes as the source (a `日` a closing bold still follows);
  * a gap inside the range would drop a real citation into the next pipe's wrong source.
+ *
+ * Carbon r4: the separator oracle's whitespace is the line grammar's own `\s*` (an NBSP or an ideographic space
+ * after the pipe still completes the header), and the cut and separator oracles answer on the head's collapsed
+ * text (`oracleText`) — every whitespace token of those oracles is a `\s*`-style run, so the collapsed text
+ * answers exactly the heads the full text does, while a refusing head indented before or after the dash can no
+ * longer make the engine split the runs (superlinear in the indent). Both pins live here: the language is
+ * unchanged on every earlier cut-offset case, and the collapsed oracles answer the pathological heads fast.
  */
 import { describe, test, expect } from 'bun:test';
-import { TIMELINE_LINE_CUT_RE, TIMELINE_LINE_CUT_RE_CN, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, TIMELINE_LINE_SEP_RE, TIMELINE_LINE_SEP_RE_CN } from '../src/core/timeline-citations.ts';
+import { oracleText, TIMELINE_LINE_CUT_RE, TIMELINE_LINE_CUT_RE_CN, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, TIMELINE_LINE_SEP_RE, TIMELINE_LINE_SEP_RE_CN } from '../src/core/timeline-citations.ts';
 
 const ADMITTED = [
   '- **2024-01-01** | notes/a — summary',
@@ -27,6 +34,10 @@ const ADMITTED = [
   '- **2024年1月2** | notes/a — summary',
   '2024年1月2 | notes/a — summary',
   '2024年1月2日** | notes/a — summary',
+  // MUST 3 (carbon r4): the line grammar's whitespace is `\s*`, so a Unicode space after the pipe completes the
+  // header as an ASCII space does — an NBSP or an ideographic space cut otherwise jumps to the summary's pipe.
+  '- **2024-01-01** |\u00a0notes/a — summary',
+  '- **2024年1月2** |\u3000notes/a — summary',
 ];
 
 const NOT_ADMITTED = [
@@ -86,6 +97,45 @@ describe('timeline cut-line prefix regexes', () => {
       for (let cut = 1; cut <= end; cut++) {
         expect([cut, fires(cut)], `prefix ${cut} of ${JSON.stringify(line)}`).toEqual([cut, cut >= complete]);
       }
+    }
+  });
+
+  test('collapsing the head changes no oracle answer (carbon r4)', () => {
+    // The oracles answer on oracleText(line) in production; every earlier cut-offset case must answer the same
+    // on the full text. Bounded corpus (the unbounded pathological indents are the timing test's, below).
+    const heads: string[] = [];
+    for (const line of ADMITTED) for (let cut = 1; cut <= sourceStart(line); cut++) heads.push(line.slice(0, cut));
+    heads.push(
+      '-  - **2024-01-01** |', '- \u00a0\u00a0 **2024年1月2** |', '- **2024-01-01** |\u00a0\u3000',
+      '- **2024-01-01** |\u00a0notes/a — summary', '-   **2024年1月2日** | notes/a', '-\t**2024-01-01** |\t',
+      '2024年1月2日\t|\t notes/a', `- ${' '.repeat(120)}x`, `${' '.repeat(120)}- **2024年1月2** |`,
+      `x **2024-01-01** | notes/a — summary`, '- **2024**', '- **2024年', '- 2024年1月2日** |', '');
+    for (const head of heads) {
+      const collapsed = oracleText(head);
+      const answers = (text: string) => [
+        TIMELINE_LINE_CUT_RE.test(text), TIMELINE_LINE_CUT_RE_CN.test(text),
+        TIMELINE_LINE_SEP_RE.test(text), TIMELINE_LINE_SEP_RE_CN.test(text),
+      ];
+      expect([head, answers(collapsed)] as const).toEqual([head, answers(head)]);
+    }
+  });
+
+  test('the collapsed oracles answer the pathological indents in one pass (carbon r4)', () => {
+    // Pre-collapse these heads made the engine split the indent runs: 19.3 s on the post-dash junk head, 9.6 s on
+    // the post-dash CN head, seconds on the leading-indent head — past the synchronous prepare budget.
+    const heads = [
+      '-' + ' '.repeat(4090) + 'x',
+      '-' + ' '.repeat(4080) + '**2024年1月2** |',
+      ' '.repeat(4080) + '- **2024年1月2** | ',
+      ' '.repeat(4077) + '- **2024-01-01** | \u00a0',
+      'x'.repeat(4096),
+    ];
+    for (const head of heads) {
+      const collapsed = oracleText(head);
+      const t0 = Date.now();
+      TIMELINE_LINE_CUT_RE.test(collapsed) || TIMELINE_LINE_CUT_RE_CN.test(collapsed);
+      TIMELINE_LINE_SEP_RE.test(collapsed) || TIMELINE_LINE_SEP_RE_CN.test(collapsed);
+      expect(Date.now() - t0, `the oracles must answer ${JSON.stringify(head.slice(0, 24))}… in one pass`).toBeLessThan(50);
     }
   });
 });
