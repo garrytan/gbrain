@@ -12,6 +12,8 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 const asDate = (iso: string | null): Date | null => (iso == null ? null : new Date(iso));
 
 export const readChronicleBackfillBatch: Member<'readChronicleBackfillBatch'> = async (brain, q) => {
+  // An empty source list scans no source, as the SQL member answers it before any text runs.
+  if (q.sourceIds && !q.sourceIds.length) return [];
   // The scope the SQL text picks: the source list when it has any, else one source, else every source.
   const query = {
     types: q.types, slugPatterns: q.slugPatterns, extractorVersion: q.extractorVersion,

@@ -91,4 +91,21 @@ describe('engine parity: the chronicle-backfill page batch', () => {
       expect({ elsewhere: (out.elsewhere as { scanned: number }).scanned, future: (out.future as { scanned: number }).scanned }).toEqual({ elsewhere: 0, future: 0 });
       return out;
     });
+
+  /** One batch read as the backfill makes it, for the meeting type and the rescue slugs. */
+  const batch = (engine: BrainEngine, extra: Record<string, unknown> = {}) => served('readChronicleBackfillBatch', () =>
+    engine.readChronicleBackfillBatch({ types: ['meeting', 'calendar-event'], slugPatterns: ['meetings/%'], extractorVersion: 1, afterId: 0, ...extra }));
+
+  parityTest('an empty source list scans no source, whatever the one source says',
+    { methods: ['readChronicleBackfillBatch', 'putPage'], timeout: 120_000 }, async (engine) => {
+      await seedPages(engine);
+      const out = {
+        empty: (await batch(engine, { sourceIds: [] })).map(r => r.slug),
+        emptyWithOne: (await batch(engine, { sourceIds: [], sourceId: 'default' })).map(r => r.slug),
+        listed: (await batch(engine, { sourceIds: ['default'] })).map(r => r.slug),
+      };
+      expect({ empty: out.empty, emptyWithOne: out.emptyWithOne }).toEqual({ empty: [], emptyWithOne: [] });
+      expect(out.listed.length).toBeGreaterThan(0);
+      return out;
+    });
 });
