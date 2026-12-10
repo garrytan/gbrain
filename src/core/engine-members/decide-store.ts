@@ -3,7 +3,7 @@ import type { BrainEngine } from '../engine.ts';
 import type * as DecideProposalsSql from '../engine-sql/decide-proposals.ts';
 import type * as DecideStoreSql from '../engine-sql/decide-store.ts';
 
-export interface DecideStoreMembers extends BrainEngine {
+export interface DecideStoreMembers {
   listDecideReviewProposals(status: string): Promise<DecideProposalsSql.ReviewProposalRecord[]>;
   /** One review proposal; `lock` takes the row lock inside a transaction (a store with no row locks reads it plain). */
   getDecideReviewProposal(id: number, lock?: boolean): Promise<DecideProposalsSql.ReviewProposalRecord | null>;

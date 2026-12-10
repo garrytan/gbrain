@@ -32,30 +32,8 @@ export const FACTS_MEMBERS = {
   settleFactsReconcile: 'implemented',
   lockReconcileRevision: 'implemented',
   selectFactsReconcileDrain: 'implemented',
-  // Exact-21 (7.1b): the purge expire, held-move reads and lock members.
-  expireFactsOfGonePages: 'implemented',
-  heldEntityPageDeleted: 'implemented',
-  heldTargetPageLive: 'implemented',
-  heldMoveDue: 'implemented',
-  lockSourceShared: 'implemented',
-  lockAgentWritebackSetting: 'implemented',
-  // Exact-21 (7.2+7.3): the supersede link, withdrawal expiry, Git-effect redaction,
-  // the repair applies and the purged-change-reasons replacement.
-  linkSupersededFact: 'implemented',
-  expireFactsByWithdrawal: 'implemented',
-  setPurgeEffectData: 'implemented',
-  lockApprovedFacts: 'implemented',
-  expireApprovedFacts: 'implemented',
-  replaceVersionChangeReasons: 'implemented',
-  // Exact-21 (7.4): the repair members the gbrain repair applies close.
-  supersedeDuplicateFacts: 'implemented',
-  linkStruckDuplicateFacts: 'implemented',
-  restoreExtractorFact: 'implemented',
-  moveFactClaimDates: 'implemented',
-  detachFenceRowFacts: 'implemented',
 
   deletePurgedPageHolds: 'facts',
-  readPageFileOrigin: 'facts',
   deleteOriginHoldRows: 'persistence_journal',
   listNearestFacts: 'facts',
   listCallOffCueFacts: 'facts',
@@ -96,7 +74,6 @@ export const FACTS_MEMBERS = {
   listArchivedSourceRows: 'sources',
   archiveSource: 'sources',
   listFactsForRelevance: 'facts',
-  listFactQuotedPageMatches: 'facts',
   deletePurgedPageTrustProposals: 'facts',
   listPurgeClaimFacts: 'facts',
   listPurgeClaimTakes: 'facts',
@@ -135,24 +112,12 @@ export const FACTS_MEMBERS = {
   recordDerivationPurgeRow: 'pages',
   listActiveFactsForEntity: 'facts',
   readFactSubject: 'facts',
-  maxFenceRowNum: 'facts',
   readFactPreimages: 'facts',
   restoreFactPreimage: 'facts',
   listFactIdsBySourcePrefix: 'facts',
   expireFactRows: 'facts',
   expireFactSuperseded: 'facts',
   expireFactAtDate: 'facts',
-  // First-day fact bindings (7.2 owner-identity privacy + the reads a remember, a retire and a forget use).
-  readClaimWithdrawal: 'facts',
-  listLexicalContestCandidates: 'facts',
-  listRestatedPrivateCopies: 'facts',
-  readPendingWriteReceipt: 'facts',
-  lockSourceShared: 'facts',
-  listFactsToRetireFromPage: 'facts',
-  readMemberPageWithdrawal: 'facts',
-  readFactVisibility: 'facts',
-  readReplacementTarget: 'facts',
-  readFactForForget: 'facts',
   listPurgeVersionBodies: 'facts',
   deletePurgedFeedbackRows: 'eval_capture',
   deletePurgedNameStoreRows: 'pages',
@@ -199,7 +164,7 @@ export const FACTS_MEMBERS = {
   listRequestsHoldingStagings: 'pages', // held: no Rust store member yet; served later as 'facts'
   countPurgeProbe: 'pages', // held: no Rust store member yet; served later as 'facts'
   listPurgeProbeItems: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listPageGitEffectsForStrip: 'implemented', // served with the Exact-21 7.3 Git-effect redaction, whose parity case reads it
+  listPageGitEffectsForStrip: 'pages', // held: no Rust store member yet; served later as 'facts'
   listPageChangeReasons: 'pages', // held: no Rust store member yet; served later as 'facts'
   listRequestsRecordingReasons: 'pages', // held: no Rust store member yet; served later as 'facts'
   listSegmentedPageBodies: 'pages', // held: no Rust store member yet; served later as 'facts'
@@ -242,7 +207,7 @@ export const FACTS_MEMBERS = {
   softDeleteDerivedPages: 'pages', // held: no Rust store member yet; served later as 'facts'
   markNeedsRederive: 'pages', // held: no Rust store member yet; served later as 'facts'
   listSlotRows: 'pages', // held: no Rust store member yet; served later as 'facts'
-  insertFactWithdrawal: 'facts',
+  insertFactWithdrawal: 'pages', // held: no Rust store member yet; served later as 'facts'
   isFactPurged: 'pages', // held: no Rust store member yet; served later as 'facts'
   readSourcePurgeFlags: 'pages', // held: no Rust store member yet; served later as 'facts'
   listPurgedTakeRows: 'pages', // held: no Rust store member yet; served later as 'facts'

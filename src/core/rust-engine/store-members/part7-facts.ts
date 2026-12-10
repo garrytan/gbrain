@@ -38,12 +38,6 @@ export const lockReconcileRevision: Member<'lockReconcileRevision'> = (brain, so
 export const selectFactsReconcileDrain: Member<'selectFactsReconcileDrain'> = (brain, sourceId, opts) => guarded(() => storeCall({ member: 'selectFactsReconcileDrain', sourceId }, () => brain.selectFactsReconcileDrain({ sourceId, marker: FACTS_FENCE_BEGIN, settleLimit: FACTLESS_SETTLE_LIMIT, pageLimit: opts.pageLimit ?? FACTS_DRAIN_PAGE_LIMIT })));
 
 // Exact-21 (7.1b): the purge expire, held-move reads and lock members.
-export const expireFactsOfGonePages: Member<'expireFactsOfGonePages'> = (brain, sourceIds, slugs) => guarded(() => storeCall({ member: 'expireFactsOfGonePages' }, () => brain.expireFactsOfGonePages({ sourceIds: [...sourceIds], slugs: [...slugs] })));
-export const heldEntityPageDeleted: Member<'heldEntityPageDeleted'> = (brain, sourceId, slug) => guarded(() => storeCall({ member: 'heldEntityPageDeleted', sourceId }, () => brain.heldEntityPageDeleted({ sourceId, slug })));
-export const heldTargetPageLive: Member<'heldTargetPageLive'> = (brain, sourceId, slug) => guarded(() => storeCall({ member: 'heldTargetPageLive', sourceId }, () => brain.heldTargetPageLive({ sourceId, slug })));
-export const heldMoveDue: Member<'heldMoveDue'> = (brain, sourceId) => guarded(() => storeCall({ member: 'heldMoveDue', sourceId }, () => brain.heldMoveDue({ sourceId })));
-export const lockSourceShared: Member<'lockSourceShared'> = (brain, sourceId) => guarded(() => storeCall({ member: 'lockSourceShared', sourceId }, () => brain.readSourceMembership(sourceId)));
-export const lockAgentWritebackSetting: Member<'lockAgentWritebackSetting'> = (brain, key) => guarded(() => storeCall({ member: 'lockAgentWritebackSetting' }, () => brain.lockAgentWritebackSetting(key)));
 
 // Exact-21 (7.2+7.3): the supersede link, withdrawal expiry, Git-effect redaction, repair applies
 // and the purged-change-reasons replacement.
@@ -63,3 +57,5 @@ export const lockApprovedFacts: Member<'lockApprovedFacts'> = (brain, sourceId, 
   // arms' `FOR UPDATE` this holds no row lock; the addon member validates the ids and answers.
   return guarded(() => storeCall({ member: 'lockApprovedFacts', sourceId }, () => brain.lockApprovedFacts({ sourceId, ids: [...factIds] })));
 };
+
+
