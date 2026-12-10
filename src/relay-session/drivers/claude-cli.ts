@@ -95,21 +95,19 @@ export function resolveClaudeCliBinary(opts: {
 
 export function hasClaudeBareApiKey(
   env: Record<string, string | undefined> = process.env,
-  apiKeyHelper?: string,
 ): boolean {
   const key = env.ANTHROPIC_API_KEY;
-  if (typeof key === 'string' && key.trim().length > 0) return true;
-  if (typeof apiKeyHelper === 'string' && apiKeyHelper.trim().length > 0) return true;
-  return false;
+  return typeof key === 'string' && key.trim().length > 0;
 }
 
 export function hasClaudeCliAuth(
   env: Record<string, string | undefined> = process.env,
   apiKeyHelper?: string,
 ): boolean {
-  if (hasClaudeBareApiKey(env, apiKeyHelper)) return true;
+  if (hasClaudeBareApiKey(env)) return true;
   const oauth = env.CLAUDE_CODE_OAUTH_TOKEN;
-  return typeof oauth === 'string' && oauth.trim().length > 0;
+  if (typeof oauth === 'string' && oauth.trim().length > 0) return true;
+  return typeof apiKeyHelper === 'string' && apiKeyHelper.trim().length > 0;
 }
 
 function resolveDurableClaudeProjectsDir(
@@ -167,6 +165,8 @@ interface ActiveTurnState {
   turnId: string;
   itemId: string;
   sawStreamDelta: boolean;
+  sawAssistantText: boolean;
+  timedOut: boolean;
   onObserved?: () => void;
   resolve: (res: { stopReason: string; turnId: string }) => void;
   reject: (err: Error) => void;
@@ -440,7 +440,8 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
     const turnId = this.activeTurn?.turnId ?? null;
     if (
       this.activeTurn &&
-      (msgType === 'system' || msgType === 'stream_event' || msgType === 'assistant' || msgType === 'user' || msgType === 'result')
+      !this.activeTurn.timedOut &&
+      (msgType === 'stream_event' || msgType === 'assistant' || msgType === 'user' || msgType === 'result')
     ) {
       this.activeTurn.onObserved?.();
     }
@@ -456,7 +457,10 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
       if (evType === 'content_block_delta') {
         const delta = ev?.delta && typeof ev.delta === 'object' ? (ev.delta as Record<string, unknown>) : null;
         if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
-          if (this.activeTurn) this.activeTurn.sawStreamDelta = true;
+          if (this.activeTurn) {
+            this.activeTurn.sawStreamDelta = true;
+            this.activeTurn.sawAssistantText = true;
+          }
           this.pushAssistantText(delta.text);
         } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
           const pushed = this.thoughtSanitizer.push(delta.thinking);
@@ -488,6 +492,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
         if (!block || typeof block !== 'object') continue;
         const b = block as Record<string, unknown>;
         if (b.type === 'text' && typeof b.text === 'string' && !this.activeTurn?.sawStreamDelta) {
+          if (this.activeTurn) this.activeTurn.sawAssistantText = true;
           this.pushAssistantText(b.text);
         } else if (b.type === 'tool_use') {
           this.emitSanitizedObject(
@@ -524,7 +529,14 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
           : msg.is_error
             ? 'error'
             : 'end_turn';
-      if (typeof msg.result === 'string' && msg.result.length > 0 && !this.activeTurn?.sawStreamDelta && this.currentTurnAccum.bytes === 0) {
+      if (
+        typeof msg.result === 'string' &&
+        msg.result.length > 0 &&
+        !this.activeTurn?.sawStreamDelta &&
+        !this.activeTurn?.sawAssistantText &&
+        !this.activeTurn?.timedOut
+      ) {
+        if (this.activeTurn) this.activeTurn.sawAssistantText = true;
         this.pushAssistantText(msg.result);
       }
       this.settleActiveTurn(stopReason);
@@ -574,7 +586,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
       this.emitSafe('session.state', { status: 'idle', stop_reason: stopReason, turn_id: turnId }, turnId);
     }
 
-    if (turn) {
+    if (turn && !turn.timedOut) {
       turn.resolve({ stopReason, turnId: turn.turnId });
     }
   }
@@ -721,8 +733,11 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
     const timeoutMs = opts.timeoutMs ?? 600_000;
     const timer = setTimeout(() => {
       if (this.activeTurn?.turnId !== turnId) return;
-      this.activeTurn = null;
+      this.activeTurn.timedOut = true;
       this.hookBridge?.cancelAllPending('turn_timeout');
+      try { this.child.kill('SIGINT'); } catch { // silent-read-ok: child may have already exited
+      }
+      this.emitSafe('error', { code: 'turn_timeout', message: `Claude CLI turn timeout after ${timeoutMs}ms` }, turnId);
       rejectTurn(new Error(`Claude CLI turn timeout after ${timeoutMs}ms`));
     }, timeoutMs);
     timer.unref?.();
@@ -731,6 +746,8 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
       turnId,
       itemId,
       sawStreamDelta: false,
+      sawAssistantText: false,
+      timedOut: false,
       onObserved: markObserved,
       resolve: (res) => {
         markObserved();
@@ -760,6 +777,20 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
     });
 
     return { turnId, writePromise, observedPromise, completionPromise };
+  }
+
+  async startInitialPrompt(
+    text: string,
+    opts: { turnId?: string; timeoutMs?: number } = {},
+  ): Promise<void> {
+    const started = this.beginPromptTurn(text, opts);
+    await started.writePromise;
+    started.completionPromise.catch((err) => {
+      if (!this.fencedKilled && !this.closed) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.emitSafe('error', { code: 'turn_failed', message: msg.slice(0, 512) }, started.turnId);
+      }
+    });
   }
 
   sendPromptTurn(
@@ -833,7 +864,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
 
     // Separate local stdin write from native acceptance: observe a native stdout frame
     // within a short window before confirming, otherwise report outcome_unknown honestly.
-    const observeMs = Math.max(50, opts.observeMs ?? 1_500);
+    const observeMs = Math.max(50, opts.observeMs ?? 3_000);
     const observed = await Promise.race<'observed' | 'exited' | 'timeout'>([
       started.observedPromise,
       this.exitPromise.then(() => 'exited' as const),
@@ -969,8 +1000,8 @@ export async function startClaudeCliSession(
 ): Promise<ClaudeCliSession> {
   const bare = Boolean(opts.bare);
   if (bare) {
-    if (!hasClaudeBareApiKey(opts.env, opts.apiKeyHelper)) {
-      throw new Error('ClaudeCliDriver --bare profile requires ANTHROPIC_API_KEY or apiKeyHelper');
+    if (!hasClaudeBareApiKey(opts.env)) {
+      throw new Error('ClaudeCliDriver --bare profile requires ANTHROPIC_API_KEY');
     }
     if (opts.nativeSessionIdToLoad) {
       throw new Error('ClaudeCliDriver --bare profile does not support --resume');
@@ -1029,6 +1060,7 @@ export async function startClaudeCliSession(
       projectsDir,
       env: opts.env,
       bare,
+      apiKeyHelper: opts.apiKeyHelper,
       ...(hookBridge
         ? {
             hookBridge: {
@@ -1116,9 +1148,7 @@ export async function startClaudeCliSession(
     );
     sessionRef = session;
     if (opts.initialPrompt && opts.initialPrompt.trim().length > 0) {
-      void session.sendPromptTurn(opts.initialPrompt).catch(() => {
-        // silent-read-ok: error/exit event emitted by ClaudeCliSession
-      });
+      await session.startInitialPrompt(opts.initialPrompt);
     } else {
       await session.waitForInit(opts.initTimeoutMs ?? 300);
     }
@@ -1142,7 +1172,7 @@ export function probeClaudeCliDriver(opts: {
     overrideBin: opts.overrideBin,
   });
   const authMissing = bare
-    ? !hasClaudeBareApiKey(opts.env, opts.apiKeyHelper)
+    ? !hasClaudeBareApiKey(opts.env)
     : !hasClaudeCliAuth(opts.env, opts.apiKeyHelper);
 
   return {

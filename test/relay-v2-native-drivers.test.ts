@@ -328,6 +328,12 @@ async function handleLine(line: string): Promise<void> {
     return;
   }
 
+  if (text === 'NON_DELTA_SHORT_DUP') {
+    emit({ type: 'assistant', message: { content: [{ type: 'text', text: 'SHORT_EXACT_ANSWER' }] }, session_id: sessionId });
+    emit({ type: 'result', subtype: 'end_turn', result: 'SHORT_EXACT_ANSWER', session_id: sessionId });
+    return;
+  }
+
   if (text === 'TRANSCRIPT_SAVE') {
     if (projectsDir) {
       mkdirSync(projectsDir, { recursive: true });
@@ -507,6 +513,10 @@ async function handleRpc(line: string): Promise<void> {
     if (text === 'CRASH_BEFORE_START_REPLY') {
       process.exit(1);
     }
+    if (text === 'REJECT_TURN_START') {
+      send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'turn_start_rejected_by_server' } });
+      return;
+    }
     activeTurnId = tid;
     send({ jsonrpc: '2.0', id, result: { turn: { id: tid } } });
     send({ jsonrpc: '2.0', method: 'turn/started', params: { turn: { id: tid } } });
@@ -553,6 +563,16 @@ async function handleRpc(line: string): Promise<void> {
     if (text === 'ENV_DUMP') {
       send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { itemId: 'it_' + tid, delta: JSON.stringify({ env_keys: Object.keys(process.env).sort(), startTurnCount, steerCount }) } });
       completeTurn(tid);
+      return;
+    }
+
+    if (text === 'STALE_COMPLETE_TEST') {
+      send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { itemId: 'it_' + tid, delta: 'part1-' } });
+      send({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId, turn: { id: 'cturn_stale_other', status: 'completed' } } });
+      activeTimer = setTimeout(() => {
+        send({ jsonrpc: '2.0', method: 'item/agentMessage/delta', params: { itemId: 'it_' + tid, delta: 'part2' } });
+        completeTurn(tid);
+      }, 60);
       return;
     }
 
@@ -2344,9 +2364,9 @@ describe('Relay v2 PR 4 — DriverRegistry, End-to-End Worker Daemon, Polish & S
       hook_timeout_ms?: number;
     };
     expect(bridgeCfg.hook_timeout_ms).toBe(420_000);
-    const sysSteer = await clActive.steer('SYSTEM_ONLY_ACK', 'auto', { observeMs: 200 });
-    expect(sysSteer.delivery_state).toBe('applied');
-    expect(sysSteer.confirmed).toBe(true);
+    const sysSteer = await clActive.steer('SYSTEM_ONLY_ACK', 'auto', { observeMs: 120 });
+    expect(sysSteer.delivery_state).toBe('outcome_unknown');
+    expect(sysSteer.confirmed).toBe(false);
     await waitFor(() => !clActive.isRunningTurn);
     const hookPrompt = clActive.sendPromptTurn('HOOK_BASH');
     await waitFor(() => seenClaudeAprs.length > 0);
@@ -2400,5 +2420,306 @@ describe('Relay v2 PR 4 — DriverRegistry, End-to-End Worker Daemon, Polish & S
     expect(seenCodexAprs[0]!.action.paths_rel).toEqual(['.env', 'src/safe.ts']);
     cxActive.resolveApprovalDetailed({ nativeRequestId: 'fc_upd_apr', decision: 'deny' });
     await updTurn;
+  });
+
+  test('Pass 3 R12 regressions: Codex queue no-in-memory-ACK + Core hold, initial prompt failure rejection, unix socket collision guard, diff_sha256 verification, approval_transport_gone, malformed schema pin rejection, FIFO bisection retry, stale turn/completed, and Claude non-delta dedupe + hook timeout + bare policy guard', async () => {
+    const root = makeTmpDir('gbrain-rv2-p3reg-');
+    const ws = join(root, 'ws');
+    mkdirSync(ws, { recursive: true });
+    const fakeClaude = writeFakeClaudeScript(root);
+    const fakeCodex = writeFakeCodexScript(root);
+    const env = {
+      PATH: process.env.PATH,
+      HOME: root,
+      TMPDIR: root,
+      ANTHROPIC_API_KEY: 'test',
+      [CLAUDE_CLI_BIN_ENV_VAR]: `${process.execPath} ${fakeClaude}`,
+      [CODEX_APP_SERVER_BIN_ENV_VAR]: `${process.execPath} ${fakeCodex}`,
+    };
+    const schema = probeCodexAppServerSchema({ binary: resolveCodexAppServerBinary({ env }), env });
+    expect(schema.ok).toBe(true);
+
+    // 1. Malformed explicit Codex schema pin fails closed (never disables pinning)
+    const badPinProbe = probeCodexAppServerDriver({ enabled: true, env, pinnedSchemaHashes: ['not-a-valid-sha'], verifySchema: false });
+    expect(badPinProbe.available).toBe(false);
+    expect(badPinProbe.probe_error).toBe('invalid_schema_hash_pin');
+    const badPinSchema = probeCodexAppServerSchema({ binary: resolveCodexAppServerBinary({ env }), env, pinnedSchemaHashes: ['not-a-valid-sha'] });
+    expect(badPinSchema.ok).toBe(false);
+    expect(badPinSchema.error).toBe('invalid_schema_hash_pin');
+
+    // 2. Concurrent / existing unix:// socket path refused before spawning
+    const occupiedSock = join(root, 'occupied.sock');
+    writeFileSync(occupiedSock, 'placeholder', { mode: 0o600 });
+    await expect(
+      startCodexAppServerSession({
+        sessionId: 'ses_unix_dup',
+        cwd: ws,
+        enabled: true,
+        listenUrl: `unix://${occupiedSock}`,
+        pinnedSchemaHashes: [schema.schemaHash!],
+        env,
+        onEvent: () => {},
+      }),
+    ).rejects.toThrow(/unix socket path already in use/i);
+
+    // 3. Initial prompt turn/start rejection fails startCodexAppServerSession cleanly (never swallowed)
+    await expect(
+      startCodexAppServerSession({
+        sessionId: 'ses_init_rej',
+        cwd: ws,
+        enabled: true,
+        initialPrompt: 'REJECT_TURN_START',
+        pinnedSchemaHashes: [schema.schemaHash!],
+        env,
+        onEvent: () => {},
+      }),
+    ).rejects.toThrow(/turn_start_rejected_by_server/);
+
+    // 4. Codex queue mode rejects while running (never ACKs in-memory), stale turn/completed ignored, mismatched diff_sha256 declined, and dead-transport approval returns approval_transport_gone
+    const cxEvents: RelayV2DriverEmittedEvent[] = [];
+    const cxAprs: RelayV2DriverApprovalEvent[] = [];
+    const cxSes = await startCodexAppServerSession({
+      sessionId: 'ses_p3_cx',
+      cwd: ws,
+      enabled: true,
+      pinnedSchemaHashes: [schema.schemaHash!],
+      env,
+      onEvent: (e) => cxEvents.push(e),
+      onApprovalRequest: (a) => cxAprs.push(a),
+    });
+    cleanups.push(async () => { await cxSes.stopGraceful(500); });
+
+    // Stale turn/completed for old turn ID does not truncate active turn
+    const staleRes = await cxSes.sendPromptTurn('STALE_COMPLETE_TEST');
+    expect(staleRes.stopReason).toBe('completed');
+    const staleText = String(cxEvents.filter((e) => e.kind === 'message.complete').pop()!.payload.text);
+    expect(staleText).toBe('part1-part2');
+
+    // Mismatched params.diff_sha256 on fileChange fails closed (declined, not deduplicated)
+    const badShaTurn = cxSes.sendPromptTurn(
+      'APPROVAL_CASE:' +
+        JSON.stringify({
+          startedItem: { id: 'fc_bad_sha', type: 'fileChange', changes: [{ path: 'src/a.ts', kind: 'modify' }] },
+          method: 'item/fileChange/requestApproval',
+          params: { approvalId: 'apr_bad_sha', itemId: 'fc_bad_sha', diff_sha256: '0'.repeat(64) },
+        }),
+    );
+    await badShaTurn;
+    const badShaWire = JSON.parse(String(cxEvents.filter((e) => e.kind === 'message.complete').pop()!.payload.text).replace(/^CASE_WIRE:/, ''));
+    expect(badShaWire).toEqual({ decision: 'decline', reason: 'diff_sha256_mismatch' });
+
+    // Queue mode while running rejects rather than fake-acking an in-memory buffer
+    const holdP = cxSes.sendPromptTurn('HOLD_OPEN');
+    await waitFor(() => cxSes.isRunningTurn);
+    const qRes = await cxSes.steer('queued-msg', 'queue');
+    expect(qRes.delivery_state).toBe('rejected');
+    expect(qRes.confirmed).toBe(false);
+    expect(qRes.error).toBe('queued_prompt_unsupported_while_running');
+    await cxSes.interruptTurn(2_000);
+    await holdP.catch(() => {});
+
+    // Dead transport approval returns approval_transport_gone
+    const goneTurn = cxSes.sendPromptTurn(
+      'APPROVAL_CASE:' +
+        JSON.stringify({
+          method: 'item/commandExecution/requestApproval',
+          params: { approvalId: 'apr_gone', argv: ['echo', '1'], cwd: '.' },
+        }),
+    );
+    await waitFor(() => cxAprs.some((a) => a.native_request_id === 'apr_gone'));
+    const goneApr = cxAprs.find((a) => a.native_request_id === 'apr_gone')!;
+    cxSes.killImmediateSync('test_drop_transport');
+    await goneTurn.catch(() => {});
+    expect(
+      cxSes.resolveApprovalDetailed({
+        nativeRequestId: 'apr_gone',
+        decision: 'approve',
+        canonicalActionSha256: goneApr.canonical_action_sha256,
+      }),
+    ).toEqual({ ok: false, error: 'approval_transport_gone' });
+
+    // 5. Claude CLI: non-delta short assistant text NOT duplicated on result; hook settings include explicit timeout; apiKeyHelper wired in non-bare settings and rejected on bare; empty hook socket returns approval_transport_gone
+    const bareHelperProbe = probeClaudeCliDriver({ env: { PATH: process.env.PATH, [CLAUDE_CLI_BIN_ENV_VAR]: `${process.execPath} ${fakeClaude}` }, bare: true, apiKeyHelper: '/bin/echo key' });
+    expect(bareHelperProbe.available).toBe(false);
+    const nonBareHelperProbe = probeClaudeCliDriver({ env: { PATH: process.env.PATH, [CLAUDE_CLI_BIN_ENV_VAR]: `${process.execPath} ${fakeClaude}` }, bare: false, apiKeyHelper: '/bin/echo key' });
+    expect(nonBareHelperProbe.available).toBe(true);
+
+    const clEvents: RelayV2DriverEmittedEvent[] = [];
+    const clSes = await startClaudeCliSession({
+      sessionId: 'ses_p3_cl',
+      cwd: ws,
+      configBaseDir: root,
+      hookTimeoutMs: 300_000,
+      apiKeyHelper: '/bin/echo key',
+      env,
+      onEvent: (e) => clEvents.push(e),
+    });
+    cleanups.push(async () => { await clSes.stopGraceful(500); });
+    const hooksSettingsDoc = JSON.parse(readFileSync(clSes.supervisorConfig.hooksSettingsPath, 'utf8')) as {
+      apiKeyHelper?: string;
+      hooks: { PreToolUse: Array<{ hooks: Array<{ timeout?: number }> }>; Elicitation: Array<{ hooks: Array<{ timeout?: number }> }> };
+    };
+    expect(hooksSettingsDoc.apiKeyHelper).toBe('/bin/echo key');
+    expect(hooksSettingsDoc.hooks.PreToolUse[0]!.hooks[0]!.timeout).toBeGreaterThanOrEqual(310);
+    expect(hooksSettingsDoc.hooks.Elicitation[0]!.hooks[0]!.timeout).toBeGreaterThanOrEqual(310);
+
+    // Non-delta short assistant text followed by identical result emits text ONCE, not twice
+    await clSes.sendPromptTurn('NON_DELTA_SHORT_DUP');
+    const nonDeltaComplete = String(clEvents.filter((e) => e.kind === 'message.complete').pop()!.payload.text);
+    expect(nonDeltaComplete).toBe('SHORT_EXACT_ANSWER');
+
+    // Hook bridge with disconnected socket returns approval_transport_gone
+    const emptyBridgeAprs: RelayV2DriverApprovalEvent[] = [];
+    const emptyBridge = await ClaudeHookUdsBridge.start({
+      sessionId: 'ses_empty_sock',
+      workspaceRoot: ws,
+      socketDir: root,
+      onApprovalRequest: (a) => emptyBridgeAprs.push(a),
+    });
+    cleanups.push(() => emptyBridge.close());
+    // Send hook request with tiny client timeout so client closes its socket while bridge entry stays pending
+    await expect(
+      sendClaudeHookUdsRequest(
+        emptyBridge.socketPath,
+        {
+          hook_token: emptyBridge.hookToken,
+          session_id: 'ses_empty_sock',
+          nonce: 'nc_empty_01',
+          hook_event_name: 'PreToolUse',
+          native_request_id: 'tu_drop_1',
+          tool_name: 'Bash',
+          tool_input: { command: 'echo hi' },
+        },
+        { timeoutMs: 80 },
+      ),
+    ).rejects.toThrow();
+    await waitFor(() => emptyBridgeAprs.length > 0);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(
+      emptyBridge.resolveApproval({
+        nativeRequestId: 'tu_drop_1',
+        decision: 'approve',
+        canonicalActionSha256: emptyBridgeAprs[0]!.canonical_action_sha256,
+      }),
+    ).toEqual({ ok: false, error: 'approval_transport_gone' });
+
+    // 6. Event-batch bisection retry preserves strict FIFO order when left half partially delivers and E arrives mid-flush
+    const deliveredIds: string[] = [];
+    let bThrewOnce = false;
+    let managedFifo: {
+      sessionId: string;
+      leaseEpoch: number;
+      harnessId: string;
+      driverId: string;
+      session: { isAlive: boolean };
+      pendingEvents: RelayV2DriverEmittedEvent[];
+      flushPromise: Promise<void> | null;
+      flushRetryTimer?: ReturnType<typeof setTimeout>;
+    };
+    const fifoRpc = {
+      register: async () => ({ ok: true, status: 200, data: {} }),
+      heartbeat: async () => ({ ok: true, status: 200, data: { sessions: [] } }),
+      pull: async () => ({ ok: true, status: 200, data: { commands: [] } }),
+      pushEvents: async (payload: { events: Array<{ event_id: string }> }) => {
+        const ids = payload.events.map((e) => e.event_id);
+        if (ids.length === 4 && ids[0] === 'A') {
+          managedFifo.pendingEvents.push({ event_id: 'E', ts: new Date().toISOString(), kind: 'notice', payload: { seq: 'E' } });
+          return { ok: false, status: 400, data: { code: 'invalid_event' } };
+        }
+        if (ids.includes('A')) return { ok: false, status: 400, data: { code: 'invalid_event' } };
+        if (ids.length === 1 && ids[0] === 'B' && !bThrewOnce) {
+          bThrewOnce = true;
+          throw new Error('transient_network_drop');
+        }
+        deliveredIds.push(...ids);
+        return { ok: true, status: 200, data: { appended: ids.length } };
+      },
+      ack: async () => ({ ok: true, status: 200, data: {} }),
+      submitApproval: async () => ({ ok: true, status: 200, data: {} }),
+    } as unknown as RelayV2WorkerRpcClient;
+    const fifoDaemon = new RelayV2WorkerDaemon({ rpc: fifoRpc, targetId: 't_fifo' });
+    fifoDaemon.selfFence.trackSession('ses_fifo', Date.now());
+    managedFifo = {
+      sessionId: 'ses_fifo',
+      leaseEpoch: 1,
+      harnessId: 'claude-code',
+      driverId: 'claude-cli',
+      session: { isAlive: true },
+      pendingEvents: ['A', 'B', 'C', 'D'].map((id) => ({ event_id: id, ts: new Date().toISOString(), kind: 'notice', payload: { seq: id } })),
+      flushPromise: null,
+    };
+    await (fifoDaemon as unknown as { flushSessionEvents(m: unknown, fromRetry?: boolean): Promise<void> }).flushSessionEvents(managedFifo);
+    if (managedFifo.flushRetryTimer) {
+      clearTimeout(managedFifo.flushRetryTimer);
+      managedFifo.flushRetryTimer = undefined;
+    }
+    await (fifoDaemon as unknown as { flushSessionEvents(m: unknown, fromRetry?: boolean): Promise<void> }).flushSessionEvents(managedFifo, true);
+    expect(deliveredIds).toEqual(['B', 'C', 'D', 'E']);
+
+    // 7. Core holds mode='queue' on a running Codex session (supports_queued_prompt=false, supports_proven_mid_turn_steer=true) AND execStartCommand rejects ask_all on claude-cli-bare
+    const qStore = openRelayV2Store({ dbPath: join(root, 'queue-hold.sqlite') });
+    cleanups.push(() => qStore.close());
+    const qWorkerGrant = issueRelayV2Grant(qStore, {
+      principal_id: 'w-q',
+      label: 'w-q',
+      role: 'worker',
+      bound_target_id: 't_q',
+      max_isolation_level: 'same_uid_advisory',
+      worker_trust_tier: 'owner_only',
+      scopes: ['worker:exec'],
+    }).grant;
+    const qCtlGrant = issueRelayV2Grant(qStore, {
+      principal_id: 'owner-q',
+      label: 'owner-q',
+      role: 'controller',
+      scopes: ['session:read', 'session:control'],
+    }).grant;
+    qStore.upsertTarget({
+      target_id: 't_q',
+      grant_id: qWorkerGrant.grant_id,
+      label: 'Codex Mid-Turn Target',
+      kind: 'local_host',
+      isolation_level: 'same_uid_advisory',
+      trust_tier: 'owner_only',
+      can_enforce_approvals: false,
+      allowed_workspace_roots: [ws],
+      worker_incarnation_id: 'winc_q',
+      drivers: [
+        {
+          driver_id: CODEX_APP_SERVER_DRIVER_ID,
+          harness_id: 'codex',
+          available: true,
+          supports_proven_mid_turn_steer: true,
+          supports_queued_prompt: false,
+          supports_approvals: true,
+          can_enforce_approvals: false,
+        },
+      ],
+      harnesses: ['codex'],
+      transport: 'worker_pull',
+      status: 'online',
+    });
+    const qSess = qStore.createSession({
+      owner_principal_id: 'owner-q',
+      grant_id: qCtlGrant.grant_id,
+      title: 'codex-q-test',
+      harness_id: 'codex',
+      driver_id: CODEX_APP_SERVER_DRIVER_ID,
+      lease_owner_target_id: 't_q',
+      lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
+      status: 'running',
+      workspace_handle: 'my-app',
+      idempotency_key: 'q_ses_1',
+      request_hash: 'q_hash_1',
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    const qSteerOut = await executeRelayV2Tool({
+      store: qStore,
+      grant: qCtlGrant,
+      toolName: 'session_steer',
+      args: { session_id: qSess.session.session_id, text: 'wait for idle', mode: 'queue', idempotency_key: 'q_hold_1' },
+    });
+    expect(qSteerOut.ok, JSON.stringify(qSteerOut.error)).toBe(true);
+    expect((qSteerOut.data as { held_until_idle?: boolean }).held_until_idle).toBe(true);
   });
 });

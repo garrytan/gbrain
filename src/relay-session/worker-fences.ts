@@ -476,6 +476,16 @@ export function driverSupportsMidTurnOrQueue(target: RelayV2TargetRecord, driver
   return false;
 }
 
+export function driverSupportsQueuedPrompt(target: RelayV2TargetRecord, driverId: string): boolean {
+  for (const entry of target.drivers) {
+    if (isPlainObject(entry)) {
+      const id = extractAdvertisedCapabilityId(entry, ['driver_id', 'id']);
+      if (id === driverId) return Boolean(entry.supports_queued_prompt);
+    }
+  }
+  return false;
+}
+
 export function applyFenceBAckInTx(
   store: RelayV2Store,
   ephemeralInjectedTokens: Map<string, string>,

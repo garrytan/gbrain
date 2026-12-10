@@ -42,23 +42,38 @@ export function resolveCodexAppServerBinary(opts: {
   });
 }
 
-export function resolvePinnedCodexSchemaHashes(opts: {
+export function resolvePinnedCodexSchemaHashesDetailed(opts: {
   pinnedSchemaHashes?: readonly string[];
   env?: Record<string, string | undefined>;
-} = {}): string[] {
-  const out: string[] = [];
-  for (const h of opts.pinnedSchemaHashes ?? []) {
-    const trimmed = h.trim().toLowerCase();
-    if (/^[0-9a-f]{64}$/.test(trimmed)) out.push(trimmed);
+} = {}): { valid: string[]; invalid: string[]; configured: boolean } {
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  let configured = false;
+  for (const raw of opts.pinnedSchemaHashes ?? []) {
+    const trimmed = String(raw ?? '').trim().toLowerCase();
+    if (!trimmed) continue;
+    configured = true;
+    if (/^[0-9a-f]{64}$/.test(trimmed)) valid.push(trimmed);
+    else invalid.push(trimmed);
   }
   const envRaw = (opts.env ?? process.env)[CODEX_APP_SERVER_SCHEMA_HASH_ENV_VAR];
   if (typeof envRaw === 'string' && envRaw.trim().length > 0) {
     for (const part of envRaw.split(',')) {
       const trimmed = part.trim().toLowerCase();
-      if (/^[0-9a-f]{64}$/.test(trimmed)) out.push(trimmed);
+      if (!trimmed) continue;
+      configured = true;
+      if (/^[0-9a-f]{64}$/.test(trimmed)) valid.push(trimmed);
+      else invalid.push(trimmed);
     }
   }
-  return [...new Set(out)];
+  return { valid: [...new Set(valid)], invalid: [...new Set(invalid)], configured };
+}
+
+export function resolvePinnedCodexSchemaHashes(opts: {
+  pinnedSchemaHashes?: readonly string[];
+  env?: Record<string, string | undefined>;
+} = {}): string[] {
+  return resolvePinnedCodexSchemaHashesDetailed(opts).valid;
 }
 
 export function validateCodexListenTransport(
@@ -147,8 +162,16 @@ export function probeCodexAppServerSchema(opts: {
         return { ok: false, schemaHash, error: 'schema_missing_required_methods', detail: `Generated schema missing '${reqMethod}'` };
       }
     }
-    const pinned = resolvePinnedCodexSchemaHashes({ pinnedSchemaHashes: opts.pinnedSchemaHashes, env: opts.env });
-    if (pinned.length > 0 && !pinned.some((p) => safeHexEqual(p, schemaHash))) {
+    const pinCheck = resolvePinnedCodexSchemaHashesDetailed({ pinnedSchemaHashes: opts.pinnedSchemaHashes, env: opts.env });
+    if (pinCheck.invalid.length > 0) {
+      return {
+        ok: false,
+        schemaHash,
+        error: 'invalid_schema_hash_pin',
+        detail: `Malformed Codex schema hash pin(s): expected 64-char hex SHA-256`,
+      };
+    }
+    if (pinCheck.configured && !pinCheck.valid.some((p) => safeHexEqual(p, schemaHash))) {
       return { ok: false, schemaHash, error: 'schema_hash_mismatch', detail: `Expected pinned schema hash, got ${schemaHash}` };
     }
     return { ok: true, schemaHash };
@@ -302,10 +325,19 @@ export function mapCodexApprovalRequest(
     const extracted = extractFileChangeProposal(params, proposal, workspaceRoot);
     if (!extracted) throw new Error('missing_file_change_proposal');
     const pathRel = extracted.pathsRel[0]!;
-    const diffSha =
-      typeof params.diff_sha256 === 'string' && /^[0-9a-f]{64}$/.test(params.diff_sha256)
-        ? params.diff_sha256
-        : sha256Hex(canonicalizeJcs({ paths_rel: extracted.pathsRel, op: extracted.op, diff: extracted.diffPayload }));
+    const computedDiffSha = sha256Hex(
+      canonicalizeJcs({ paths_rel: extracted.pathsRel, op: extracted.op, diff: extracted.diffPayload }),
+    );
+    if (params.diff_sha256 !== undefined) {
+      if (
+        typeof params.diff_sha256 !== 'string' ||
+        !/^[0-9a-f]{64}$/i.test(params.diff_sha256) ||
+        !safeHexEqual(params.diff_sha256.toLowerCase(), computedDiffSha)
+      ) {
+        throw new Error('diff_sha256_mismatch');
+      }
+    }
+    const diffSha = computedDiffSha;
     const action: Record<string, unknown> = {
       path_rel: pathRel,
       ...(extracted.pathsRel.length > 1 ? { paths_rel: extracted.pathsRel } : {}),

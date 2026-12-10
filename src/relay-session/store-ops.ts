@@ -500,9 +500,19 @@ export function steerSessionInStore(
     const cmdKind: RelayV2CommandKind = needsResume ? 'resume' : 'steer';
     const heldUntilIdle =
       (sess.status === 'running' || sess.status === 'starting') &&
-      (mode === 'queue' || mode === 'auto') &&
-      !supportsMidTurn &&
-      !supportsQueued;
+      ((mode === 'queue' && !supportsQueued) || (mode === 'auto' && !supportsMidTurn && !supportsQueued));
+    const latestTurnRow =
+      mode === 'steer_now'
+        ? (store
+            .prepareStatement(
+              "SELECT turn_id FROM relay_v2_session_events WHERE session_id = ? AND kind = 'session.state' AND turn_id IS NOT NULL ORDER BY seq DESC LIMIT 1",
+            )
+            .get(sess.session_id) as { turn_id?: string | null } | null)
+        : null;
+    const expectedTurnId =
+      typeof latestTurnRow?.turn_id === 'string' && latestTurnRow.turn_id.trim().length > 0
+        ? latestTurnRow.turn_id.trim()
+        : undefined;
 
     if (effectiveTaint.length !== sess.taint_flags.length) {
       store
@@ -520,7 +530,7 @@ export function steerSessionInStore(
         commandId, sess.session_id, input.grant.principal_id, input.grant.grant_id,
         sess.lease_owner_target_id, cmdKind, input.idempotency_key, requestHash,
         input.expected_epoch ?? sess.lease_epoch,
-        JSON.stringify({ text: cleanText, mode, held_until_idle: heldUntilIdle }),
+        JSON.stringify({ text: cleanText, mode, held_until_idle: heldUntilIdle, ...(expectedTurnId ? { expected_turn_id: expectedTurnId } : {}) }),
         nowIso, nowIso, expiresAt,
       );
     const cmdRow = store.prepareStatement('SELECT * FROM relay_v2_commands WHERE command_id = ?').get(commandId) as Record<string, unknown>;

@@ -43,10 +43,13 @@ import {
   probeCodexAppServerSchema,
   resolveCodexAppServerBinary,
   resolvePinnedCodexSchemaHashes,
+  resolvePinnedCodexSchemaHashesDetailed,
   validateCodexListenTransport,
   type CodexApprovalPolicy,
   type CodexSchemaProbeResult,
 } from './codex-protocol.ts';
+
+const activeCodexUnixSockets = new Set<string>();
 import {
   RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS,
   RELAY_V2_MAX_DRIVER_STDOUT_BUF_BYTES,
@@ -143,6 +146,7 @@ interface TrackedCodexApproval {
   rpcIds: Set<string | number>;
   timer: ReturnType<typeof setTimeout>;
   resolved: boolean;
+  transportGone?: boolean;
   dedupeCount: number;
 }
 
@@ -209,7 +213,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   private readonly pendingItemProposals = new Map<string, { itemId: string; item: Record<string, unknown> }>();
   private readonly pendingItemAliases = new Map<string, string>();
   private readonly approvalTimeoutMs: number;
-  private readonly queuedPrompts: string[] = [];
+  private readonly ownedUnixSocketPath: string | null;
   private readonly completedTurnIds = new Set<string>();
   private activeTurnId: string | null = null;
   private activeMessageItemId: string | null = null;
@@ -225,11 +229,12 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
   private exitSignal: NodeJS.Signals | null = null;
   private readonly exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
 
-  constructor(child: ChildProcess, schemaHash: string, opts: CodexAppServerStartOptions, unixSocket: NetSocket | null = null) {
+  constructor(child: ChildProcess, schemaHash: string, opts: CodexAppServerStartOptions, unixSocket: NetSocket | null = null, ownedUnixSocketPath: string | null = null) {
     this.child = child;
     this.schemaHash = schemaHash;
     this.opts = opts;
     this.unixSocket = unixSocket;
+    this.ownedUnixSocketPath = ownedUnixSocketPath;
     this.sessionId = opts.sessionId;
     this.pid = child.pid ?? null;
     this.targetId = opts.targetId ?? 'local-uds';
@@ -307,7 +312,10 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     }
     for (const apr of this.approvals.values()) {
       clearTimeout(apr.timer);
-      apr.resolved = true;
+      if (!apr.resolved) {
+        apr.resolved = true;
+        apr.transportGone = true;
+      }
       apr.rpcIds.clear();
     }
     this.pendingItemProposals.clear();
@@ -318,7 +326,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       this.activeTurnWaiter = null;
     }
     this.activeTurnId = null;
-    this.queuedPrompts.length = 0;
+    if (this.ownedUnixSocketPath) activeCodexUnixSockets.delete(this.ownedUnixSocketPath);
   }
 
   private drainSanitizersOnClose(): void {
@@ -492,7 +500,10 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
         sanitizeOpts: this.baseSanOpts,
       });
     } catch (err) {
-      const reason = err instanceof Error && err.message === 'missing_file_change_proposal' ? 'missing_file_change_proposal' : 'canonicalization_failed';
+      const reason =
+        err instanceof Error && (err.message === 'missing_file_change_proposal' || err.message === 'diff_sha256_mismatch')
+          ? err.message
+          : 'canonicalization_failed';
       try {
         this.writeJsonRpc({ jsonrpc: '2.0', id: rpcId, result: buildCodexApprovalResponse(method, 'deny', { reason }) });
       } catch { /* closed */ }
@@ -637,7 +648,14 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     }
     if (method === 'turn/completed') {
       const turnObj = params.turn && typeof params.turn === 'object' ? (params.turn as Record<string, unknown>) : null;
-      const turnId = typeof turnObj?.id === 'string' ? turnObj.id : typeof params.turnId === 'string' ? params.turnId : this.activeTurnId;
+      const msgThreadId = typeof params.threadId === 'string' ? params.threadId : null;
+      if (msgThreadId && this.nativeSessionId && msgThreadId !== this.nativeSessionId) return;
+      const rawTurnId = typeof turnObj?.id === 'string' ? turnObj.id : typeof params.turnId === 'string' ? params.turnId : null;
+      if (!this.activeTurnId || (rawTurnId && rawTurnId !== this.activeTurnId)) {
+        if (rawTurnId) this.completedTurnIds.add(rawTurnId);
+        return;
+      }
+      const turnId = rawTurnId ?? this.activeTurnId;
       const stopReason = typeof turnObj?.status === 'string' ? turnObj.status : typeof params.stopReason === 'string' ? params.stopReason : 'completed';
       this.finishActiveTurn(turnId, stopReason);
     }
@@ -684,10 +702,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       this.activeTurnWaiter = null;
       waiter.resolve({ stopReason, turnId: turnId ?? waiter.turnId });
     }
-    if (this.queuedPrompts.length > 0 && this.isAlive) {
-      const nextText = this.queuedPrompts.shift()!;
-      void this.sendPromptTurn(nextText).catch(() => { /* error/exit emitted by session */ });
-    }
+
   }
 
   private emitSanitizedObject(kind: RelayV2EventKind, payload: Record<string, unknown>, turnId: string | null): void {
@@ -747,6 +762,35 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     return turnId;
   }
 
+  async startInitialPrompt(text: string, opts: { turnId?: string; timeoutMs?: number } = {}): Promise<void> {
+    if (!this.isAlive || !this.nativeSessionId) throw new Error('Codex app-server session is not running');
+    if (this.activeTurnId !== null) throw new Error('Codex app-server turn already in flight');
+    const turnTimeout = opts.timeoutMs ?? 600_000;
+    const waitPromise = new Promise<{ stopReason: string; turnId: string }>((resolveWait, rejectWait) => {
+      const timer = setTimeout(() => {
+        if (this.activeTurnWaiter) { this.activeTurnWaiter = null; rejectWait(new Error(`Codex app-server turn timeout after ${turnTimeout}ms`)); }
+      }, turnTimeout);
+      timer.unref?.();
+      this.activeTurnWaiter = { turnId: opts.turnId ?? 'pending', resolve: resolveWait, reject: rejectWait, timer };
+    });
+    waitPromise.catch((err) => {
+      if (!this.fencedKilled && !this.closed) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.emitSafe('error', { code: 'turn_failed', message: msg.slice(0, 512) }, this.activeTurnId);
+        this.activeTurnId = null;
+        this.emitSafe('session.state', { status: 'idle', error_code: 'turn_failed' }, null);
+      }
+    });
+    try {
+      const startedTurnId = await this.startTurnRpc(text, Math.min(turnTimeout, 30_000));
+      if (this.activeTurnWaiter) this.activeTurnWaiter.turnId = startedTurnId;
+    } catch (err) {
+      if (this.activeTurnWaiter) { clearTimeout(this.activeTurnWaiter.timer); this.activeTurnWaiter = null; }
+      this.activeTurnId = null;
+      throw err;
+    }
+  }
+
   async sendPromptTurn(text: string, opts: { turnId?: string; timeoutMs?: number } = {}): Promise<{ stopReason: string; turnId: string }> {
     if (!this.isAlive || !this.nativeSessionId) throw new Error('Codex app-server session is not running');
     if (this.activeTurnId !== null) throw new Error('Codex app-server turn already in flight');
@@ -767,6 +811,10 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     } catch (err) {
       if (this.activeTurnWaiter) { clearTimeout(this.activeTurnWaiter.timer); this.activeTurnWaiter = null; }
       this.activeTurnId = null;
+      if (!this.fencedKilled && !this.closed) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.emitSafe('error', { code: 'turn_start_failed', message: msg.slice(0, 512) }, null);
+      }
       throw err;
     }
   }
@@ -784,8 +832,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       if (!(await this.interruptTurn(rpcTimeout))) return { delivery_state: 'outcome_unknown', confirmed: false, error: 'interrupt_timeout' };
     }
     if (mode === 'queue' && this.activeTurnId !== null) {
-      this.queuedPrompts.push(message);
-      return { delivery_state: 'applied', confirmed: true, outcome: 'accepted_queued' };
+      return { delivery_state: 'rejected', confirmed: false, error: 'queued_prompt_unsupported_while_running' };
     }
 
     const expectedTurnId = opts.expectedTurnId ?? this.activeTurnId;
@@ -870,6 +917,7 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
     if (decision === 'allow_session') return { ok: false, error: 'once_only_approvals_required' };
     const tracked = this.approvals.get(input.nativeRequestId);
     if (!tracked) return { ok: false, error: 'approval_request_not_pending' };
+    if (tracked.transportGone) return { ok: false, error: 'approval_transport_gone' };
     if (tracked.resolved) return { ok: false, error: 'approval_already_resolved' };
 
     const isApprove = decision === 'approve' || decision === 'allow_once';
@@ -883,18 +931,30 @@ export class CodexAppServerSession implements RelayV2ManagedSession {
       }
     }
 
-    clearTimeout(tracked.timer);
-    tracked.resolved = true;
     const rpcIds = [...tracked.rpcIds];
-    tracked.rpcIds.clear();
+    if (!this.isAlive || rpcIds.length === 0) {
+      clearTimeout(tracked.timer);
+      tracked.resolved = true;
+      tracked.rpcIds.clear();
+      return { ok: false, error: 'approval_transport_gone' };
+    }
     const normDecision: 'approve' | 'deny' | 'cancel' = isApprove ? 'approve' : decision === 'cancel' ? 'cancel' : 'deny';
     const result = buildCodexApprovalResponse(tracked.method, normDecision, {
       formValues: input.formValues,
       requestedPermissions: tracked.requestedPermissions,
     });
+    let delivered = 0;
     for (const id of rpcIds) {
-      try { this.writeJsonRpc({ jsonrpc: '2.0', id, result }); } catch { /* closed */ }
+      try {
+        this.writeJsonRpc({ jsonrpc: '2.0', id, result });
+        delivered++;
+      } catch { // silent-read-ok: track failed writes via delivered counter
+      }
     }
+    clearTimeout(tracked.timer);
+    tracked.resolved = true;
+    tracked.rpcIds.clear();
+    if (delivered === 0) return { ok: false, error: 'approval_transport_gone' };
     return { ok: true };
   }
 
@@ -962,25 +1022,44 @@ export async function startCodexAppServerSession(opts: CodexAppServerStartOption
     throw relayDriverVersionIncompatibleError(CODEX_APP_SERVER_DRIVER_ID, schemaProbe.detail ?? schemaProbe.error ?? 'schema_hash_mismatch');
   }
 
+  let ownedUnixSocketPath: string | null = null;
+  if (transport.kind === 'unix') {
+    if (activeCodexUnixSockets.has(transport.socketPath) || existsSync(transport.socketPath)) {
+      throw new Error(`Codex app-server unix socket path already in use: ${transport.socketPath}`);
+    }
+    activeCodexUnixSockets.add(transport.socketPath);
+    ownedUnixSocketPath = transport.socketPath;
+  }
+
   const cleanEnv = buildCleanHarnessEnv({ harnessId: 'codex', baseEnv: opts.env, extraAllowedKeys: opts.extraAllowedEnvKeys, mcpPassthrough: opts.mcpPassthrough });
-  const child = spawn(resolved.command, [...resolved.args, 'app-server', '--listen', transport.listenArg], {
-    cwd: opts.cwd,
-    env: cleanEnv,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    detached: process.platform !== 'win32',
-  });
+  let child: ChildProcess;
+  try {
+    child = spawn(resolved.command, [...resolved.args, 'app-server', '--listen', transport.listenArg], {
+      cwd: opts.cwd,
+      env: cleanEnv,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+  } catch (err) {
+    if (ownedUnixSocketPath) activeCodexUnixSockets.delete(ownedUnixSocketPath);
+    throw err;
+  }
 
   let unixSocket: NetSocket | null = null;
   if (transport.kind === 'unix') {
     try { unixSocket = await waitForUnixSocketConnect(transport.socketPath, opts.handshakeTimeoutMs ?? 5_000); }
-    catch (err) { killProcessTreeSync(child, 'SIGKILL'); throw err; }
+    catch (err) {
+      if (ownedUnixSocketPath) activeCodexUnixSockets.delete(ownedUnixSocketPath);
+      killProcessTreeSync(child, 'SIGKILL');
+      throw err;
+    }
   }
 
-  const session = new CodexAppServerSession(child, schemaProbe.schemaHash, opts, unixSocket);
+  const session = new CodexAppServerSession(child, schemaProbe.schemaHash, opts, unixSocket, ownedUnixSocketPath);
   try {
     await session.initializeAndOpen();
     if (opts.initialPrompt && opts.initialPrompt.trim().length > 0) {
-      void session.sendPromptTurn(opts.initialPrompt).catch(() => { /* emitted by session */ });
+      await session.startInitialPrompt(opts.initialPrompt);
     }
     return session;
   } catch (err) {
@@ -1016,6 +1095,10 @@ export function probeCodexAppServerDriver(opts: {
   };
   if (!opts.enabled) return { ...base, probe_error: 'codex_app_server_disabled' };
 
+  const pinCheck = resolvePinnedCodexSchemaHashesDetailed({ pinnedSchemaHashes: opts.pinnedSchemaHashes, env: opts.env });
+  if (pinCheck.invalid.length > 0) {
+    return { ...base, probe_error: 'invalid_schema_hash_pin' };
+  }
   const resolved = resolveCodexAppServerBinary({ env: opts.env, overrideBin: opts.overrideBin });
   if (!resolved.available) return { ...base, binary_source: resolved.source, probe_error: 'binary_missing' };
   if (opts.verifySchema === false) return { ...base, available: true, binary_path: resolved.resolvedPath, binary_source: resolved.source };

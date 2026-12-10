@@ -120,6 +120,7 @@ export interface RelayV2ManagedSession {
   readonly isRunningTurn: boolean;
   readonly negotiatedProtocolVersion?: string;
   sendPromptTurn(text: string, opts?: { turnId?: string; timeoutMs?: number }): Promise<{ stopReason: string; turnId: string }>;
+  startInitialPrompt?(text: string, opts?: { turnId?: string; timeoutMs?: number }): Promise<void>;
   steer(
     message: string,
     mode?: 'auto' | 'immediate' | 'steer_now' | 'queue' | 'interrupt_and_steer',

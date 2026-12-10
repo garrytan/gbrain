@@ -944,7 +944,12 @@ export class RelayV2WorkerDaemon {
     const driverSel = this.registry.resolveDriverId(harnessId, cmd.session.driver_id, this.probedDrivers);
     if (!driverSel.ok) { await this.ackCmd(cmd, { outcome: 'rejected', error_code: driverSel.error_code }); return; }
     const selectedDriverId = driverSel.driverId;
-    if (cmd.session.require_enforced_approvals || cmd.session.approval_policy === 'read_only') {
+    const selectedDesc = this.probedDrivers.find((d) => d.driver_id === selectedDriverId && d.harness_id === harnessId);
+    if (
+      cmd.session.require_enforced_approvals ||
+      cmd.session.approval_policy === 'read_only' ||
+      (selectedDesc && !selectedDesc.supports_approvals && cmd.session.approval_policy !== 'harness_default')
+    ) {
       await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'approval_policy_unenforceable' });
       return;
     }
@@ -1034,6 +1039,12 @@ export class RelayV2WorkerDaemon {
       managedRef.current = managed;
       this.sessions.set(cmd.session_id, managed);
 
+      let initialPromptSubmitted = false;
+      if (initialPrompt && session.isAlive && typeof session.startInitialPrompt === 'function') {
+        await session.startInitialPrompt(initialPrompt);
+        initialPromptSubmitted = true;
+      }
+
       const ackRes = await this.opts.rpc.ack({
         target_id: this.targetId,
         worker_incarnation_id: this.workerIncarnationId,
@@ -1057,17 +1068,18 @@ export class RelayV2WorkerDaemon {
         return;
       }
 
-      if (initialPrompt && session.isAlive) {
-        void session.sendPromptTurn(initialPrompt).catch(() => {
-          // silent-read-ok: error/exit event emitted by managed driver session
+      if (initialPrompt && !initialPromptSubmitted && session.isAlive) {
+        void session.sendPromptTurn(initialPrompt).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          const nowIso = new Date().toISOString();
+          this.enqueuePendingEvent(managed, { event_id: 'ev_init_err_' + randomUUID().replace(/-/g, ''), ts: nowIso, kind: 'error', payload: { code: 'initial_prompt_failed', message: msg.slice(0, 512) } });
+          if (session.isAlive && !session.isRunningTurn) {
+            this.enqueuePendingEvent(managed, { event_id: 'ev_init_idle_' + randomUUID().replace(/-/g, ''), ts: nowIso, kind: 'session.state', payload: { status: 'idle', error_code: 'initial_prompt_failed' } });
+          }
+          void this.flushSessionEvents(managed);
         });
       } else if (!session.isRunningTurn && session.isAlive) {
-        managed.pendingEvents.push({
-          event_id: 'ev_start_idle_' + randomUUID().replace(/-/g, ''),
-          ts: new Date().toISOString(),
-          kind: 'session.state',
-          payload: { status: 'idle', native_session_id: session.nativeSessionId },
-        });
+        managed.pendingEvents.push({ event_id: 'ev_start_idle_' + randomUUID().replace(/-/g, ''), ts: new Date().toISOString(), kind: 'session.state', payload: { status: 'idle', native_session_id: session.nativeSessionId } });
       }
       await this.flushSessionEvents(managed);
     } catch (err) {
@@ -1334,39 +1346,37 @@ export class RelayV2WorkerDaemon {
     managed: ManagedSession,
     batch: RelayV2DriverEmittedEvent[],
     fenceCodes: ReadonlySet<string>,
-  ): Promise<'ok' | 'fenced' | 'retry'> {
+  ): Promise<{ verdict: 'ok' | 'fenced' | 'retry'; unsent: RelayV2DriverEmittedEvent[] }> {
     let res: WorkerRpcCallResult;
     try {
       res = await this.opts.rpc.pushEvents({ target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId, session_id: managed.sessionId, lease_epoch: managed.leaseEpoch, events: batch });
     } catch { // silent-read-ok: preserve failed batch order on retry
-      managed.pendingEvents.unshift(...batch);
-      this.scheduleEventFlushRetry(managed, 500);
-      return 'retry';
+      return { verdict: 'retry', unsent: batch };
     }
-    if (res.ok) return 'ok';
+    if (res.ok) return { verdict: 'ok', unsent: [] };
     const code = typeof res.data?.code === 'string' ? res.data.code : '';
     if (res.status === 401 || res.status === 403 || (res.status === 409 && fenceCodes.has(code))) {
       this.selfFence.markFenced(managed.sessionId, `events_rejected_${res.status}_${code || 'fenced'}`);
       managed.pendingEvents.length = 0;
-      return 'fenced';
+      return { verdict: 'fenced', unsent: [] };
     }
     if (res.status === 429 || res.status >= 500 || (res.status === 409 && code === 'session_reconciling')) {
-      managed.pendingEvents.unshift(...batch);
-      this.scheduleEventFlushRetry(managed, 500);
-      return 'retry';
+      return { verdict: 'retry', unsent: batch };
     }
-    // Non-fence 4xx poison-pill batch bisection: isolate bad event(s) without dropping healthy siblings.
+    // Non-fence 4xx poison-pill batch bisection: isolate bad event(s) without reordering siblings.
     if (batch.length > 1) {
       const mid = Math.floor(batch.length / 2);
       const left = await this.sendEventChunkWithBisect(managed, batch.slice(0, mid), fenceCodes);
-      if (left !== 'ok') {
-        if (left === 'retry') managed.pendingEvents.splice(mid, 0, ...batch.slice(mid));
-        return left;
+      if (left.verdict !== 'ok') {
+        return {
+          verdict: left.verdict,
+          unsent: left.verdict === 'retry' ? [...left.unsent, ...batch.slice(mid)] : [],
+        };
       }
       return await this.sendEventChunkWithBisect(managed, batch.slice(mid), fenceCodes);
     }
     this.opts.onLog?.(`[worker] dropped poison-pill event ${batch[0]?.event_id ?? 'unknown'} (${res.status} ${code})`);
-    return 'ok';
+    return { verdict: 'ok', unsent: [] };
   }
 
   private async flushSessionEvents(managed: ManagedSession, fromRetryTimer = false): Promise<void> {
@@ -1385,8 +1395,13 @@ export class RelayV2WorkerDaemon {
           batch.push(managed.pendingEvents.shift()!);
           batchBytes += evBytes;
         }
-        const verdict = await this.sendEventChunkWithBisect(managed, batch, FENCE_CODES);
-        if (verdict !== 'ok') break;
+        const out = await this.sendEventChunkWithBisect(managed, batch, FENCE_CODES);
+        if (out.verdict === 'retry') {
+          if (out.unsent.length > 0) managed.pendingEvents.unshift(...out.unsent);
+          this.scheduleEventFlushRetry(managed, 500);
+          break;
+        }
+        if (out.verdict !== 'ok') break;
       }
     })();
     managed.flushPromise = run;

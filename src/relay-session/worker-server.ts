@@ -66,6 +66,7 @@ import {
   applyFenceDAckInTx,
   commandPriorityRank,
   driverSupportsMidTurnOrQueue,
+  driverSupportsQueuedPrompt,
   isAllowedWorkerStateTransition,
   verifyFenceAInTx,
   verifyFenceAWithIncarnationInTx,
@@ -797,7 +798,7 @@ export class RelayV2WorkerServer {
           if (getPendingApprovalRecords(store, sess.session_id, nowIso).length > 0) continue;
           if (sess.status === 'reconciling' || sess.status === 'handing_off') continue;
           const mode = typeof cmd.payload.mode === 'string' ? cmd.payload.mode : 'auto';
-          const canStreamSteer = driverSupportsMidTurnOrQueue(inc.target, sess.driver_id);
+          const canStreamSteer = mode === 'queue' ? driverSupportsQueuedPrompt(inc.target, sess.driver_id) : driverSupportsMidTurnOrQueue(inc.target, sess.driver_id);
           if (
             (sess.status === 'running' || sess.status === 'starting') &&
             mode !== 'interrupt_and_steer' &&

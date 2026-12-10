@@ -381,19 +381,35 @@ export async function runRelayV2Worker(args: string[]): Promise<void> {
   }
 }
 
+function readBoundedHookStdin(maxBytes = 256 * 1024, deadlineMs = 10_000): Promise<string> {
+  return new Promise<string>((resolve) => {
+    if (process.stdin.isTTY) { resolve(''); return; }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const done = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    };
+    const timer = setTimeout(done, deadlineMs);
+    timer.unref?.();
+    process.stdin.on('data', (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      total += buf.length;
+      if (total <= maxBytes) chunks.push(buf);
+      else done();
+    });
+    process.stdin.on('end', done);
+    process.stdin.on('error', done);
+  });
+}
+
 export async function runRelayV2HookBridge(args: string[]): Promise<void> {
   setCliExitVerdict(0);
   const configPath = readFlagValue(args, '--config');
-  const chunks: Buffer[] = [];
-  let total = 0;
-  const maxBytes = 256 * 1024;
-  for await (const chunk of process.stdin) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
-    total += buf.length;
-    if (total > maxBytes) break;
-    chunks.push(buf);
-  }
-  const stdinText = Buffer.concat(chunks).toString('utf8');
+  const stdinText = await readBoundedHookStdin();
   const resp = await runClaudeHookBridgeCli({ configPath, stdinText });
   await writeStdoutFinal(JSON.stringify(formatClaudeHookStdoutOutput(resp)) + '\n');
 }

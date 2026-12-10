@@ -188,11 +188,13 @@ export function formatClaudeHookStdoutOutput(
   return { hookSpecificOutput: resp.hookSpecificOutput };
 }
 
-function writeHookResponseAndEnd(socket: NetSocket, resp: ClaudeHookResponseWire): void {
-  if (socket.destroyed || !socket.writable) return;
+function writeHookResponseAndEnd(socket: NetSocket, resp: ClaudeHookResponseWire): boolean {
+  if (socket.destroyed || !socket.writable) return false;
   try {
     socket.end(JSON.stringify(resp) + '\n');
+    return true;
   } catch { // silent-read-ok: peer may have disconnected before response
+    return false;
   }
 }
 
@@ -736,8 +738,14 @@ export class ClaudeHookUdsBridge {
         : buildPreToolUseResponse('deny', input.note ?? 'Denied via GBrain Agent Relay v2');
     }
 
-    for (const s of pending.sockets) writeHookResponseAndEnd(s, resp);
+    let delivered = 0;
+    for (const s of pending.sockets) {
+      if (writeHookResponseAndEnd(s, resp)) delivered++;
+    }
     pending.sockets.clear();
+    if (delivered === 0) {
+      return { ok: false, error: 'approval_transport_gone' };
+    }
     return { ok: true };
   }
 
@@ -857,6 +865,7 @@ export interface PrepareSupervisorClaudeConfigOptions {
   projectsDir?: string;
   env?: Record<string, string | undefined>;
   bare?: boolean;
+  apiKeyHelper?: string;
   hookBridge?: {
     socketPath: string;
     hookToken: string;
@@ -913,12 +922,17 @@ export function prepareSupervisorClaudeConfig(
   const mcpConfigPath = join(configDir, 'mcp-config.json');
   let bridgeClientConfigPath: string | null = null;
 
+  const apiKeyHelperVal =
+    !opts.bare && typeof opts.apiKeyHelper === 'string' && opts.apiKeyHelper.trim().length > 0
+      ? opts.apiKeyHelper.trim()
+      : undefined;
   const baseSettings = {
     permissions: {
       allow: [] as string[],
       deny: [] as string[],
     },
     enableAllProjectMcpServers: false,
+    ...(apiKeyHelperVal ? { apiKeyHelper: apiKeyHelperVal } : {}),
   };
   writeFileSync(settingsPath, JSON.stringify(baseSettings, null, 2) + '\n', { mode: 0o600 });
 
@@ -928,6 +942,11 @@ export function prepareSupervisorClaudeConfig(
   writeFileSync(mcpConfigPath, JSON.stringify(mcpDoc, null, 2) + '\n', { mode: 0o600 });
 
   if (!opts.bare && opts.hookBridge) {
+    const effectiveHookTimeoutMs =
+      typeof opts.hookBridge.hookTimeoutMs === 'number' && Number.isFinite(opts.hookBridge.hookTimeoutMs)
+        ? Math.max(100, Math.floor(opts.hookBridge.hookTimeoutMs))
+        : CLAUDE_HOOK_BRIDGE_DEFAULT_TIMEOUT_MS;
+    const hookEntryTimeoutSec = Math.ceil((effectiveHookTimeoutMs + 10_000) / 1000);
     bridgeClientConfigPath = join(configDir, 'bridge-client.json');
     writeFileSync(
       bridgeClientConfigPath,
@@ -936,9 +955,7 @@ export function prepareSupervisorClaudeConfig(
           socket_path: opts.hookBridge.socketPath,
           session_id: opts.sessionId,
           hook_token: opts.hookBridge.hookToken,
-          ...(typeof opts.hookBridge.hookTimeoutMs === 'number' && Number.isFinite(opts.hookBridge.hookTimeoutMs)
-            ? { hook_timeout_ms: Math.max(100, Math.floor(opts.hookBridge.hookTimeoutMs)) }
-            : {}),
+          hook_timeout_ms: effectiveHookTimeoutMs,
         },
         null,
         2,
@@ -955,17 +972,18 @@ export function prepareSupervisorClaudeConfig(
         deny: [] as string[],
       },
       enableAllProjectMcpServers: false,
+      ...(apiKeyHelperVal ? { apiKeyHelper: apiKeyHelperVal } : {}),
       hooks: {
         PreToolUse: [
           {
             matcher: '.*',
-            hooks: [{ type: 'command', command: hookCommand }],
+            hooks: [{ type: 'command', command: hookCommand, timeout: hookEntryTimeoutSec }],
           },
         ],
         Elicitation: [
           {
             matcher: '.*',
-            hooks: [{ type: 'command', command: hookCommand }],
+            hooks: [{ type: 'command', command: hookCommand, timeout: hookEntryTimeoutSec }],
           },
         ],
       },
