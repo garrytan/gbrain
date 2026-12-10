@@ -1,0 +1,82 @@
+bun test v1.4.5 (a7733435c)
+
+test/write-authority-revocation.test.ts:
+  Setting up brain schema (v349)...
+(pass) A: a credential rebound between admission and locked publication must refuse the queued request (pglite) [249.81ms]
+(pass) A2: an oauth client rebound between admission and locked publication must refuse the queued request (pglite) [124.09ms]
+(pass) A3: a credential unbound between admission and locked publication must refuse the queued request (pglite) [106.92ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=66cc1879-9785-4b5f-812b-68ab011ff33f operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=249; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=abb5e42b-c946-447f-9789-527928ef4779 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=65; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=dabd8e92-69e8-44dc-bca2-2d31beb3839c operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=65; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) B: tail_changed detail recomputation answers under the stored request's own write authority (pglite) [554.93ms]
+(pass) C: a cited page revoked between edit preparation and publication refuses publication and hides the retained diff (pglite) [194.09ms]
+REDACTED_DIFF_pglite {"blanked":true}
+(pass) a committed receipt's diff blanks a citation revoked after the edit (pglite) [336.77ms]
+(pass) a stored receipt's diff blanks a citation hidden by a later floor raise (pglite) [332.20ms]
+[gbrain] content-sanity warn: notes/f-edit-target (1440211 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) a segmented receipt's diff blanks a hunk that opens inside a hidden citation (pglite) [2069.74ms]
+DRIFT_DIFF_pglite {"blankedB":true,"blankedB4":true}
+(pass) a receipt's diff blanks a revoked citation even when an admission-hidden block shifts its lines (pglite) [428.22ms]
+(pass) an inline receipt's diff blanks a hunk that opens below a hidden citation's bullet (pglite) [352.52ms]
+(pass) an inline receipt's diff blanks a hunk that opens inside a block after an earlier hunk shrank the body (pglite) [292.26ms]
+(pass) an earlier receipt's diff still blanks after a later edit moved the block's lines (pglite) [436.58ms]
+(pass) a receipt's diff never blanks an added line by matching a hidden citation line (pglite) [290.00ms]
+(pass) a receipt's diff is withheld whole once the edited page's snapshot cannot be read back (pglite) [304.28ms]
+(pass) get_page body:'none' withholds a tail digest the tail's hidden citation guards (pglite) [115.53ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) A: a credential rebound between admission and locked publication must refuse the queued request (postgres) [5122.96ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) A2: an oauth client rebound between admission and locked publication must refuse the queued request (postgres) [4884.81ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) A3: a credential unbound between admission and locked publication must refuse the queued request (postgres) [4931.09ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=046837dc-80ff-4543-a782-c7b10981d33e operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=40; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=8dcb3d48-274b-4092-b174-7494622e1fc2 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=26; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=dee6fbd7-9047-4a52-b4ee-0f3372c5f98a operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=26; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) B: tail_changed detail recomputation answers under the stored request's own write authority (postgres) [5042.59ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) C: a cited page revoked between edit preparation and publication refuses publication and hides the retained diff (postgres) [4953.76ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+REDACTED_DIFF_postgres {"blanked":true}
+(pass) a committed receipt's diff blanks a citation revoked after the edit (postgres) [5084.45ms]
+[access-read-log] write failed; reads are unaffected (best-effort): No database connection: instance connection pool was torn down (socket reaped or mid-process disconnect). Fix: Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a stored receipt's diff blanks a citation hidden by a later floor raise (postgres) [4996.48ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/f-edit-target (1440211 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) a segmented receipt's diff blanks a hunk that opens inside a hidden citation (postgres) [6263.99ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+DRIFT_DIFF_postgres {"blankedB":true,"blankedB4":true}
+(pass) a receipt's diff blanks a revoked citation even when an admission-hidden block shifts its lines (postgres) [5116.74ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) an inline receipt's diff blanks a hunk that opens below a hidden citation's bullet (postgres) [4946.44ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) an inline receipt's diff blanks a hunk that opens inside a block after an earlier hunk shrank the body (postgres) [5102.63ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) an earlier receipt's diff still blanks after a later edit moved the block's lines (postgres) [5114.85ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a receipt's diff never blanks an added line by matching a hidden citation line (postgres) [5052.39ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) a receipt's diff is withheld whole once the edited page's snapshot cannot be read back (postgres) [4937.88ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) get_page body:'none' withholds a tail digest the tail's hidden citation guards (postgres) [4897.92ms]
+
+ 30 pass
+ 0 fail
+ 172 expect() calls
+Ran 30 tests across 1 file. [84.77s]

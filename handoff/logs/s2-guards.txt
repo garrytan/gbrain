@@ -1,0 +1,51 @@
+$ bash scripts/check-module-size.sh
+OK: module sizes within committed ceilings (scripts/module-size-limits.tsv; new-file cap 1500).
+ms=0
+$ bun scripts/check-function-size.ts
+OK: function sizes within scripts/function-size-baseline.tsv (48 over-limit function(s) baselined, 0 raise(s), base: merge-base with origin/master, 3.8s)
+fs=0
+$ bun scripts/check-engine-raw-sql-ratchet.ts
+check-engine-raw-sql-ratchet: ok (5839 sites in 1278 files: execute_raw 5623, sql_template 195, driver_call 21)
+raw=0
+check-engine-dynamic-import: ok (591 file(s) scanned)
+dyn=0
+check-getpage-scoped-write: clean (no unscoped getPage in write-path files)
+gp=0
+OK: no JSON.stringify(x)::jsonb interpolation pattern in src/
+OK: max_stalled defaults are 5 in all schema sources
+check-jsonb-params: clean (no positional $N::jsonb + JSON.stringify double-encodes)
+jb=0
+bun test v1.4.5 (a7733435c)
+
+test/scripts/postgres-unit-arms.test.ts:
+(pass) postgres-unit-arms list > the committed list parses cleanly [2.90ms]
+warning: weights missing at /tmp/gbrain-arm-weights-mQitRD/.context/shard-weights/postgres-arm-weights.json; using uniform fallback weights
+(pass) postgres-unit-arms list > armWeights falls back cleanly on cold cache and honors GBRAIN_SHARD_WEIGHTS_DIR [0.89ms]
+(pass) postgres-unit-arms list > the two CI shards cover every listed file exactly once [37.53ms]
+(pass) postgres-unit-arms list > the workflow runs ARM_SHARDS shards of ARM_WORKERS workers, each with its own PostgreSQL service, inside the ARM_STEP_TIMEOUT_MS step timeout [0.31ms]
+warning: weights missing at /code/garrytan/gbrain/.context/shard-weights/postgres-arm-weights.json; using uniform fallback weights
+warning: weights missing at /code/garrytan/gbrain/.context/shard-weights/postgres-arm-weights.json; using uniform fallback weights
+warning: weights missing at /code/garrytan/gbrain/.context/shard-weights/postgres-arm-weights.json; using uniform fallback weights
+warning: weights missing at /code/garrytan/gbrain/.context/shard-weights/postgres-arm-weights.json; using uniform fallback weights
+(pass) postgres-unit-arms list > every CI shard's two-worker makespan fits the step twice over, with a minute to spare, in both arm modes [4.57ms]
+(pass) postgres-unit-arms list > the job runs both arms: the unit shards skip *.slow.test.ts, so it is the only GitHub lane for the PGLite side of listed slow suites [2.80ms]
+(pass) postgres-unit-arms list > a shard's makespan is the busiest worker when each takes the next heaviest file as it frees up [0.18ms]
+(pass) postgres-unit-arms list > no listed file is machine-exclusive: two files share each runner [61.20ms]
+(pass) postgres-unit-arms list > ci:ubicloud's pg-arms lane runs each file with the workflow runner's own command [0.15ms]
+(pass) postgres-unit-arms list > comments and blank lines are ignored; a new path is a one-line edit [0.04ms]
+(pass) postgres-unit-arms list > a bad shard request prints usage [10.48ms]
+(pass) postgres-unit-arms list > the miner measures each file from its group to the next group or endgroup [0.33ms]
+(pass) postgres-unit-arms list > a log with ARM_FILE lines is mined from those alone, since its groups print at flush time [0.09ms]
+(pass) postgres-unit-arms list > a file timed in several logs weighs its median, so one slow runner does not set it [0.08ms]
+(pass) postgres-unit-arms run > two workers run files at once against their own URLs, print each file whole in queue order and write a receipt per file [3031.63ms]
+(pass) postgres-unit-arms run > without --postgres-only the files keep both arms, and no URL is a usage error [1530.63ms]
+(pass) postgres-unit-arms run > GBRAIN_ARM_TIMINGS_OUT writes sorted per-file timings on green shards, omits on failure, and scrubs env vars from child tests [38.59ms]
+
+ 17 pass
+ 0 fail
+ 74 expect() calls
+Ran 17 tests across 1 file. [4.82s]
+arms=0
+$ bun scripts/regen-all.ts --check
+regen:all --check: all 26 generated artifacts fresh.
+regen=0

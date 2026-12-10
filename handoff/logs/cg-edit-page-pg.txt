@@ -1,0 +1,35 @@
+bun test v1.4.5 (a7733435c)
+
+test/edit-page.test.ts:
+  Setting up brain schema (v349)...
+(pass) edit_page schema and catalog > tools/list shows the nested, closed edit and section schemas (expect_matches hidden on starter) [74.99ms]
+(pass) edit_page receipt diff > each change block lists removed lines before added lines [42.37ms]
+(pass) edit_page matching > a unique match publishes one new revision with a caller-view diff and write-through [580.97ms]
+(pass) edit_page matching > zero and multiple matches refuse with the edit index and match count, admitting nothing [280.87ms]
+(pass) edit_page matching > edits apply in order against the previous result, and a failing third edit rolls back all three [410.51ms]
+(pass) edit_page matching > a large edit still commits; its retained diff is capped at 8 KB encoded and marked truncated [506.99ms]
+[gbrain] content-sanity warn: notes/long (1388889 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) edit_page matching > a one-line edit on a 50k-line page commits with a windowed line diff [2334.08ms]
+(pass) edit_page matching > a stale revision is a revision_conflict that carries the current revision [539.25ms]
+(pass) edit_page matching > a bound client cannot edit outside its slug prefix [232.48ms]
+(pass) edit_page protected fences and privacy > protected text never matches; canonical fences stay in place; private rows never reach diff, receipt, replay or poll [528.11ms]
+(pass) edit_page protected fences and privacy > the edit surface is byte-equal to get_page content for remote and local readers [651.37ms]
+(pass) edit_page timeline semantics > removing a materialized timeline bullet deletes its row in one version; replay changes nothing [551.39ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section replace, append, prepend preserve outside bytes, horizontal rules, and timeline [654.02ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section create_if_missing appends ## heading before timeline; miss without it lists headings [366.81ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > duplicate headings require explicit occurrence on write [348.59ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section refuses protected_fence_in_section when target contains takes/facts fence and never leaks hidden headings [408.63ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > mutual exclusivity between edits and section, and OCC conflict on section edit [363.92ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > expect_matches replaces exact non-overlapping count and aborts atomically on mismatch [476.29ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section.content strips U+0000 and section.heading refuses U+0000; explicit inline ceilings refuse cleanly [354.93ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > section edit refuses timeline delimiters (marker, dash+Timeline, cross-boundary dash, bare dated Timeline) and preserves siblings past nested code fences [472.66ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > explicit expect_matches: 1 uses non-overlapping count while omitted expect_matches keeps legacy uniqueness refusal [339.61ms]
+(pass) edit_page section edits and expect_matches guard (ossgb-1206 A1) > missing-section refusal redacts credential-like tokens in stored headings before persisting error details [222.08ms]
+  Setting up brain schema (v349)...
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) repo-less keyless PGLite parity for get_page section + edit_page section & expect_matches > full read/write section symmetry and expect_matches work with zero git checkout configured [560.26ms]
+
+ 23 pass
+ 0 fail
+ 280 expect() calls
+Ran 23 tests across 1 file. [14.85s]

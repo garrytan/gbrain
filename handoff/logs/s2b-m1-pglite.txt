@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-parent no longer has the expected sha256, so nothing was appended." request_id=5c7ef204-1470-4ce7-bff9-18cda4b0ae97 operation=append_page source=default slug=notes/cross-parent principal=legacy_token elapsed_ms=165; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-parent no longer has the expected sha256, so nothing was appended." request_id=53135e68-e7d8-4d66-b103-e49557d6be62 operation=append_page source=default slug=notes/cross-parent principal=legacy_token elapsed_ms=76; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 4: a granted reader keeps a readable citation of a page in another source (pglite) [962.48ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-held-parent no longer has the expected sha256, so nothing was appended." request_id=e6bac31f-b951-4393-8ccb-e6fe66d6a42a operation=append_page source=default slug=notes/cross-held-parent principal=legacy_token elapsed_ms=96; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 4: the owner's missing-page exception never answers for a real page in another source its reads refuse (pglite) [440.63ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=6ffe2ca7-c820-4a40-a085-02251f5a420f operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=96; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=794864cb-92a8-40f0-9820-d2d33cefb48b operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=57; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 5: an append refusal whose stored request cannot be read withholds a cited tail's digest (pglite) [271.62ms]
+
+ 3 pass
+ 0 fail
+ 28 expect() calls
+Ran 3 tests across 1 file. [4.01s]

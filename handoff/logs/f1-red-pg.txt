@@ -1,0 +1,79 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+159 |             if (readAtFirstHidden < 0) readAtFirstHidden = read;
+160 |             return true;
+161 |           });
+162 |           const total = read;
+163 |           expect(spy).toHaveBeenCalled();
+164 |           expect(total).toBeGreaterThan(10 * MiB);
+                              ^
+error: expect(received).toBeGreaterThan(expected)
+
+Expected: > 10485760
+Received: 6291584
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:164:25)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:100:11)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:140:13)
+(fail) hidden-citation review m1 (pglite) > finding 1: the segmented hidden-line scan streams, holds a bounded line head and stops at the first hidden block when asked (pglite) [485.48ms]
+[gbrain] content-sanity warn: notes/receipts-seg (1572871 bytes) — exceeds warn threshold; stored and searchable, no action needed
+205 |           expect((listed.body.requests as unknown[]).length).toBeGreaterThanOrEqual(12);
+206 |         } finally {
+207 |           spy.mockRestore();
+208 |         }
+209 |         expect(calls).toBeGreaterThanOrEqual(12);
+210 |         expect(peak).toBeLessThanOrEqual(4);
+                           ^
+error: expect(received).toBeLessThanOrEqual(expected)
+
+Expected: <= 4
+Received: 13
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:210:22)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:100:11)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:184:13)
+(fail) hidden-citation review m1 (pglite) > finding 1: list_write_requests runs a bounded number of segmented receipt scans at once (pglite) [13577.39ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+159 |             if (readAtFirstHidden < 0) readAtFirstHidden = read;
+160 |             return true;
+161 |           });
+162 |           const total = read;
+163 |           expect(spy).toHaveBeenCalled();
+164 |           expect(total).toBeGreaterThan(10 * MiB);
+                              ^
+error: expect(received).toBeGreaterThan(expected)
+
+Expected: > 10485760
+Received: 6291584
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:164:25)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:95:32)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:140:13)
+(fail) hidden-citation review m1 (postgres) > finding 1: the segmented hidden-line scan streams, holds a bounded line head and stops at the first hidden block when asked (postgres) [4956.61ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/receipts-seg (1572871 bytes) — exceeds warn threshold; stored and searchable, no action needed
+205 |           expect((listed.body.requests as unknown[]).length).toBeGreaterThanOrEqual(12);
+206 |         } finally {
+207 |           spy.mockRestore();
+208 |         }
+209 |         expect(calls).toBeGreaterThanOrEqual(12);
+210 |         expect(peak).toBeLessThanOrEqual(4);
+                           ^
+error: expect(received).toBeLessThanOrEqual(expected)
+
+Expected: <= 4
+Received: 13
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:210:22)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:95:32)
+(fail) hidden-citation review m1 (postgres) > finding 1: list_write_requests runs a bounded number of segmented receipt scans at once (postgres) [16636.51ms]
+
+ 0 pass
+ 10 filtered out
+ 4 fail
+ 36 expect() calls
+Ran 4 tests across 1 file. [37.87s]

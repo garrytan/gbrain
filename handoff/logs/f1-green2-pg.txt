@@ -1,0 +1,56 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+(pass) hidden-citation review m1 (pglite) > finding 1: the segmented hidden-line scan streams, holds a bounded line head and stops at the first hidden block when asked (pglite) [711.21ms]
+[gbrain] content-sanity warn: notes/receipts-seg (1572871 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) hidden-citation review m1 (pglite) > finding 1: list_write_requests runs a bounded number of segmented receipt scans at once (pglite) [13352.79ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/owner-audience-parent no longer has the expected sha256, so nothing was appended." request_id=81fb77ff-3cf3-431a-8738-aaae2148a51a operation=append_page source=default slug=notes/owner-audience-parent principal=legacy_token elapsed_ms=112; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/owner-audience-parent no longer has the expected sha256, so nothing was appended." request_id=e05fadca-b383-44b0-9b1f-b1b7235fec3a operation=append_page source=default slug=notes/owner-audience-parent principal=legacy_token elapsed_ms=69; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 2: an owner credential speaking for the owner alone reads its own private citations (pglite) [648.53ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/fenced-owner-parent no longer has the expected sha256, so nothing was appended." request_id=8dbb2793-ed9f-4c58-b195-b5866bedf8ee operation=append_page source=default slug=notes/fenced-owner-parent principal=oauth_client elapsed_ms=92; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 2: a slug-fenced owner credential reads its own private citations (pglite) [367.84ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-parent no longer has the expected sha256, so nothing was appended." request_id=5a2a875e-a62f-44c8-94f6-f8b772e6a03e operation=append_page source=default slug=notes/cross-parent principal=legacy_token elapsed_ms=98; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-parent no longer has the expected sha256, so nothing was appended." request_id=0a622d5e-412e-40f8-84e3-d8a607d99015 operation=append_page source=default slug=notes/cross-parent principal=legacy_token elapsed_ms=40; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 4: a granted reader keeps a readable citation of a page in another source (pglite) [478.88ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-held-parent no longer has the expected sha256, so nothing was appended." request_id=17d64966-69d6-4ee6-b2e8-633c40e0148b operation=append_page source=default slug=notes/cross-held-parent principal=legacy_token elapsed_ms=89; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 4: the owner's missing-page exception never answers for a real page in another source its reads refuse (pglite) [414.26ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=0e299f5e-8b80-4326-8708-c4718ad424fd operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=93; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=9c3cc7a3-b510-4d98-b06e-6e049a9bb727 operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=74; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 5: an append refusal whose stored request cannot be read withholds a cited tail's digest (pglite) [286.51ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) hidden-citation review m1 (postgres) > finding 1: the segmented hidden-line scan streams, holds a bounded line head and stops at the first hidden block when asked (postgres) [5287.67ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/receipts-seg (1572871 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) hidden-citation review m1 (postgres) > finding 1: list_write_requests runs a bounded number of segmented receipt scans at once (postgres) [16329.23ms]
+[access-read-log] write failed; reads are unaffected (best-effort): No database connection: instance connection pool was torn down (socket reaped or mid-process disconnect). Fix: Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/owner-audience-parent no longer has the expected sha256, so nothing was appended." request_id=d831e56a-2e7c-4ce5-96b5-1cb719121693 operation=append_page source=default slug=notes/owner-audience-parent principal=legacy_token elapsed_ms=30; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/owner-audience-parent no longer has the expected sha256, so nothing was appended." request_id=8d892a23-b6b1-4c3a-99b4-e5abdab95790 operation=append_page source=default slug=notes/owner-audience-parent principal=legacy_token elapsed_ms=25; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (postgres) > finding 2: an owner credential speaking for the owner alone reads its own private citations (postgres) [5042.60ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/fenced-owner-parent no longer has the expected sha256, so nothing was appended." request_id=584e670d-4ed9-47fe-9907-3be9953a992d operation=append_page source=default slug=notes/fenced-owner-parent principal=oauth_client elapsed_ms=40; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (postgres) > finding 2: a slug-fenced owner credential reads its own private citations (postgres) [4865.58ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-parent no longer has the expected sha256, so nothing was appended." request_id=d8dcc4b6-5f6e-4c1e-86b1-85b32ccc9bf0 operation=append_page source=default slug=notes/cross-parent principal=legacy_token elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-parent no longer has the expected sha256, so nothing was appended." request_id=10b19895-c50a-422c-bbfc-04360ba9c050 operation=append_page source=default slug=notes/cross-parent principal=legacy_token elapsed_ms=31; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (postgres) > finding 4: a granted reader keeps a readable citation of a page in another source (postgres) [4901.10ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-held-parent no longer has the expected sha256, so nothing was appended." request_id=560e2f8f-d942-4a93-b5ad-6776ebcb5ea7 operation=append_page source=default slug=notes/cross-held-parent principal=legacy_token elapsed_ms=31; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (postgres) > finding 4: the owner's missing-page exception never answers for a real page in another source its reads refuse (postgres) [5181.31ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=6dcf7e24-384e-46f9-bd16-ae4b55ce8ab7 operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=ff133e16-cc1d-4233-986b-6bd1f6fbaa5e operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=27; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (postgres) > finding 5: an append refusal whose stored request cannot be read withholds a cited tail's digest (postgres) [4814.10ms]
+
+ 14 pass
+ 0 fail
+ 134 expect() calls
+Ran 14 tests across 1 file. [64.85s]

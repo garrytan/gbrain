@@ -1,0 +1,4 @@
+warning: Cannot merge binary files: plugins/gbrain-context-engine/index.js (HEAD vs. origin/master)
+Auto-merging plugins/gbrain-context-engine/index.js
+CONFLICT (content): Merge conflict in plugins/gbrain-context-engine/index.js
+Automatic merge failed; fix conflicts and then commit the result.

@@ -1,0 +1,53 @@
+bun test v1.4.5 (a7733435c)
+
+test/held-private-replies-2900.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] embeddings are off on this brain by choice (embedding_disabled), so search is keyword-only and no query text is sent to an embedding provider. If the user wants semantic search, `gbrain doctor --json` names the enable command; turning it on needs their consent.
+(pass) GST-2900: think > think shows a held restatement only to callers who read the private copy, as gathered pages and as delivered evidence (pglite, managed) [1640.96ms]
+(pass) GST-2900: think > think shows a held restatement only to callers who read the private copy, as gathered pages and as delivered evidence (pglite, unmanaged) [990.98ms]
+(pass) GST-2900: think > think shows a held restatement only to callers who read the private copy, as gathered pages and as delivered evidence (postgres, managed) [1488.85ms]
+(pass) GST-2900: think > think shows a held restatement only to callers who read the private copy, as gathered pages and as delivered evidence (postgres, unmanaged) [1287.22ms]
+(pass) GST-2900: a credential with a private-facts grant > reads the held row in think, get_page and search, as before GST-2891; a world-only credential does not (pglite, managed) [620.69ms]
+(pass) GST-2900: a credential with a private-facts grant > reads the held row in think, get_page and search, as before GST-2891; a world-only credential does not (pglite, unmanaged) [540.29ms]
+(pass) GST-2900: a credential with a private-facts grant > reads the held row in think, get_page and search, as before GST-2891; a world-only credential does not (postgres, managed) [1238.17ms]
+(pass) GST-2900: a credential with a private-facts grant > reads the held row in think, get_page and search, as before GST-2891; a world-only credential does not (postgres, unmanaged) [1164.02ms]
+(pass) GST-2900: the reply to a held write > a held remember reads as a plain save to a world-only writer, on the reply, its copies and get_write_request; an owner-bound caller keeps the ref (pglite, managed) [543.40ms]
+(pass) GST-2900: the reply to a held write > a held remember reads as a plain save to a world-only writer, on the reply, its copies and get_write_request; an owner-bound caller keeps the ref (pglite, unmanaged) [305.33ms]
+(pass) GST-2900: the reply to a held write > a held remember reads as a plain save to a world-only writer, on the reply, its copies and get_write_request; an owner-bound caller keeps the ref (postgres, managed) [632.41ms]
+(pass) GST-2900: the reply to a held write > a held remember reads as a plain save to a world-only writer, on the reply, its copies and get_write_request; an owner-bound caller keeps the ref (postgres, unmanaged) [574.18ms]
+(pass) GST-2900: the reply to a held write > an owner-bound writer still gets the proposal ref of its held restatement (pglite, managed) [106.59ms]
+(pass) GST-2900: the reply to a held write > an owner-bound writer still gets the proposal ref of its held restatement (pglite, unmanaged) [116.89ms]
+(pass) GST-2900: the reply to a held write > an owner-bound writer still gets the proposal ref of its held restatement (postgres, managed) [339.00ms]
+(pass) GST-2900: the reply to a held write > an owner-bound writer still gets the proposal ref of its held restatement (postgres, unmanaged) [225.94ms]
+(pass) GST-2900: the reply to a held write > a writer whose credential reads private facts in the source still gets the proposal ref on the write reply (pglite, managed) [117.13ms]
+(pass) GST-2900: the reply to a held write > a writer whose credential reads private facts in the source still gets the proposal ref on the write reply (pglite, unmanaged) [124.69ms]
+(pass) GST-2900: the reply to a held write > a writer whose credential reads private facts in the source still gets the proposal ref on the write reply (postgres, managed) [321.50ms]
+(pass) GST-2900: the reply to a held write > a writer whose credential reads private facts in the source still gets the proposal ref on the write reply (postgres, unmanaged) [289.70ms]
+(pass) GST-2900: the reply to a held write > a held put_page reads as a plain save to a world-only writer (pglite, managed) [232.79ms]
+(pass) GST-2900: the reply to a held write > a held put_page reads as a plain save to a world-only writer (pglite, unmanaged) [209.50ms]
+(pass) GST-2900: the reply to a held write > a held put_page reads as a plain save to a world-only writer (postgres, managed) [505.07ms]
+(pass) GST-2900: the reply to a held write > a held put_page reads as a plain save to a world-only writer (postgres, unmanaged) [479.31ms]
+(pass) GST-2900: a restatement on another page about the same entity > a world fence row restating a private fact of its entity kept off its page is held until the owner accepts (pglite, managed) [412.78ms]
+(pass) GST-2900: a restatement on another page about the same entity > a world fence row restating a private fact of its entity kept off its page is held until the owner accepts (pglite, unmanaged) [685.34ms]
+(pass) GST-2900: a restatement on another page about the same entity > a world fence row restating a private fact of its entity kept off its page is held until the owner accepts (postgres, managed) [1083.15ms]
+(pass) GST-2900: a restatement on another page about the same entity > a world fence row restating a private fact of its entity kept off its page is held until the owner accepts (postgres, unmanaged) [983.96ms]
+(pass) GST-2900: a restatement on another page about the same entity > a world row about another entity stays unheld (pglite, managed) [141.58ms]
+(pass) GST-2900: a restatement on another page about the same entity > a world row about another entity stays unheld (pglite, unmanaged) [131.00ms]
+(pass) GST-2900: a restatement on another page about the same entity > a world row about another entity stays unheld (postgres, managed) [221.79ms]
+(pass) GST-2900: a restatement on another page about the same entity > a world row about another entity stays unheld (postgres, unmanaged) [198.69ms]
+  Setting up brain schema (v349)...
+[gbrain] content-sanity warn: notes/held-size (1456307 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/plain-size (1456231 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) GST-2900: segmented page size (pglite) > get_page and get_versions report the held page as large as the page without the row; the local CLI is told the stored size [358.74ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/held-size (1455669 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/plain-size (1455593 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) GST-2900: segmented page size (postgres) > get_page and get_versions report the held page as large as the page without the row; the local CLI is told the stored size [471.93ms]
+
+ 34 pass
+ 0 fail
+ 214 expect() calls
+Ran 34 tests across 1 file. [37.33s]

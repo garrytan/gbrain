@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-held-parent no longer has the expected sha256, so nothing was appended." request_id=e29951de-df0a-431d-82d1-bea55cde45c4 operation=append_page source=default slug=notes/cross-held-parent principal=legacy_token elapsed_ms=174; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 4: the owner's missing-page exception never answers for a real page in another source its reads refuse (pglite) [723.81ms]
+
+ 1 pass
+ 6 filtered out
+ 0 fail
+ 16 expect() calls
+Ran 1 test across 1 file. [2.99s]

@@ -1,0 +1,51 @@
+bun test v1.4.5 (a7733435c)
+
+test/ship-policy-stamp-files.test.ts:
+(pass) .gstack/ship-policy.json stamp_files coverage > every file written by release-restamp --stamp-only is covered by stamp_files [25.83ms]
+(pass) .gstack/ship-policy.json stamp_files coverage > unitScope treats a release PR touching every stampOnly output as release-only (skip) [18.57ms]
+(pass) .gstack/ship-policy.json stamp_files coverage > unitScope refuses to skip when slim or root OpenClaw manifest stamps move out of sync [0.34ms]
+
+test/openclaw-context-engine-plugin-slim.test.ts:
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > stays under 1 MB and under 20 files with zero forbidden imports or embedded VERSION [13.56ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > keeps slim openclaw.plugin.json and package.json synced with root openclaw.plugin.json [0.19ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > rebuilds deterministically and matches committed files byte-for-byte [73.88ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > loads and executes full context-engine lifecycle from an isolated temp capture dir under Node [117.73ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > loads cleanly from an isolated temp capture dir under Bun as well [51.15ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > slim Direct Postgres adapter exposes every BrainEngine method called in the compiled bundle [202.86ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > buildSlimPostgresPoolOptions configures transaction-pooler pipeline, in-flight watchdog, and session timeouts [2.82ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > runWithSlimRlsScope binds app.scopes inside a READ ONLY transaction when GBRAIN_RLS_SCOPE_BINDING is enabled [0.54ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > Direct Postgres compact() returns banked/sweep_deferred quickly even when DB is unreachable and honors DB corpus dir precedence [94.41ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > bundled schema-pack resolver honors GBRAIN_SCHEMA_PACK precedence, dotted pack names, and borrow_from [1.66ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > docs/mcp/OPENCLAW.md documents gbrain sweep --once and .gitattributes keeps index.js scannable by gitleaks [0.30ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > slim segmented body materializer reconstructs plain and withdrawn segmented core pages without tripping throwing getters [1.01ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > writeDirectoryAtomic verifies plugin ownership by content, cleans stale temp files, and refuses unrelated JS packages [0.97ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > release-restamp --stamp-only syncs slim openclaw.plugin.json version without touching index.js [2.16ms]
+
+test/scripts/postgres-unit-arms.test.ts:
+(pass) postgres-unit-arms list > the committed list parses cleanly [2.94ms]
+warning: weights missing at /tmp/gbrain-arm-weights-nzt2wV/.context/shard-weights/postgres-arm-weights.json; using uniform fallback weights
+(pass) postgres-unit-arms list > armWeights falls back cleanly on cold cache and honors GBRAIN_SHARD_WEIGHTS_DIR [0.63ms]
+(pass) postgres-unit-arms list > the two CI shards cover every listed file exactly once [36.56ms]
+(pass) postgres-unit-arms list > the workflow runs ARM_SHARDS shards of ARM_WORKERS workers, each with its own PostgreSQL service, inside the ARM_STEP_TIMEOUT_MS step timeout [0.29ms]
+warning: weights missing at /code/garrytan/gbrain/.context/shard-weights/postgres-arm-weights.json; using uniform fallback weights
+warning: weights missing at /code/garrytan/gbrain/.context/shard-weights/postgres-arm-weights.json; using uniform fallback weights
+warning: weights missing at /code/garrytan/gbrain/.context/shard-weights/postgres-arm-weights.json; using uniform fallback weights
+warning: weights missing at /code/garrytan/gbrain/.context/shard-weights/postgres-arm-weights.json; using uniform fallback weights
+(pass) postgres-unit-arms list > every CI shard's two-worker makespan fits the step twice over, with a minute to spare, in both arm modes [4.64ms]
+(pass) postgres-unit-arms list > the job runs both arms: the unit shards skip *.slow.test.ts, so it is the only GitHub lane for the PGLite side of listed slow suites [1.95ms]
+(pass) postgres-unit-arms list > a shard's makespan is the busiest worker when each takes the next heaviest file as it frees up [0.12ms]
+(pass) postgres-unit-arms list > no listed file is machine-exclusive: two files share each runner [59.89ms]
+(pass) postgres-unit-arms list > ci:ubicloud's pg-arms lane runs each file with the workflow runner's own command [0.09ms]
+(pass) postgres-unit-arms list > comments and blank lines are ignored; a new path is a one-line edit [0.04ms]
+(pass) postgres-unit-arms list > a bad shard request prints usage [10.44ms]
+(pass) postgres-unit-arms list > the miner measures each file from its group to the next group or endgroup [0.33ms]
+(pass) postgres-unit-arms list > a log with ARM_FILE lines is mined from those alone, since its groups print at flush time [0.05ms]
+(pass) postgres-unit-arms list > a file timed in several logs weighs its median, so one slow runner does not set it [0.08ms]
+(pass) postgres-unit-arms run > two workers run files at once against their own URLs, print each file whole in queue order and write a receipt per file [3029.92ms]
+(pass) postgres-unit-arms run > without --postgres-only the files keep both arms, and no URL is a usage error [1531.04ms]
+(pass) postgres-unit-arms run > GBRAIN_ARM_TIMINGS_OUT writes sorted per-file timings on green shards, omits on failure, and scrubs env vars from child tests [39.30ms]
+
+ 34 pass
+ 0 fail
+ 360 expect() calls
+Ran 34 tests across 3 files. [5.60s]

@@ -1,0 +1,34 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+(pass) hidden-citation review m1 (pglite) > finding 1: the segmented hidden-line scan streams, holds a bounded line head and stops at the first hidden block when asked (pglite) [689.89ms]
+[gbrain] content-sanity warn: notes/receipts-seg (1572871 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) hidden-citation review m1 (pglite) > finding 1: list_write_requests runs a bounded number of segmented receipt scans at once (pglite) [13237.97ms]
+(pass) hidden-citation review m1 (pglite) > finding 1, Capy cut: the streamed head judges each cut line as the whole-body grammar does (pglite) [393.42ms]
+[gbrain] content-sanity warn: notes/cut-seg (686203 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/cut-inline (686203 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/cut-inline (686203 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] WARNING: notes/cut-inline shares content_hash with notes/cut-seg (f02b3109) but not its frontmatter.id. Indexing both.
+(pass) hidden-citation review m1 (pglite) > finding 1, Capy cut: a cut dash bullet and an undelimited pipe bullet keep the real receipt diff, inline and segmented alike (pglite) [5701.42ms]
+[gbrain] content-sanity warn: notes/cut-hidden-head (686189 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/cut-hidden-past (686191 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) hidden-citation review m1 (pglite) > finding 1, Capy cut: a cut pipe bullet whose source is hidden stays hidden (pglite) [4396.18ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/owner-audience-parent no longer has the expected sha256, so nothing was appended." request_id=bfb6dba3-4ab3-4e16-8d54-809e088c7f75 operation=append_page source=default slug=notes/owner-audience-parent principal=legacy_token elapsed_ms=100; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/owner-audience-parent no longer has the expected sha256, so nothing was appended." request_id=6ed421f7-9f75-433e-ac05-a072f45def6f operation=append_page source=default slug=notes/owner-audience-parent principal=legacy_token elapsed_ms=63; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 2: an owner credential speaking for the owner alone reads its own private citations (pglite) [586.18ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/fenced-owner-parent no longer has the expected sha256, so nothing was appended." request_id=35f73a71-db13-44a6-ad3a-af2dca517c45 operation=append_page source=default slug=notes/fenced-owner-parent principal=oauth_client elapsed_ms=90; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 2: a slug-fenced owner credential reads its own private citations (pglite) [359.18ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-parent no longer has the expected sha256, so nothing was appended." request_id=014af5af-4cfd-461b-a895-95c9ba107813 operation=append_page source=default slug=notes/cross-parent principal=legacy_token elapsed_ms=107; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-parent no longer has the expected sha256, so nothing was appended." request_id=57bceff9-95a9-469e-accc-ff0761415694 operation=append_page source=default slug=notes/cross-parent principal=legacy_token elapsed_ms=39; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 4: a granted reader keeps a readable citation of a page in another source (pglite) [481.00ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/cross-held-parent no longer has the expected sha256, so nothing was appended." request_id=c0bb0a0f-6279-464f-9cb0-b6039091ee1f operation=append_page source=default slug=notes/cross-held-parent principal=legacy_token elapsed_ms=89; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 4: the owner's missing-page exception never answers for a real page in another source its reads refuse (pglite) [404.68ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=a6d8e0fd-af45-403c-a494-e073c54455e6 operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=97; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=f4b2c9b0-53cd-464a-86f0-c634a353eff6 operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=76; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) hidden-citation review m1 (pglite) > finding 5: an append refusal whose stored request cannot be read withholds a cited tail's digest (pglite) [298.13ms]
+
+ 10 pass
+ 0 fail
+ 99 expect() calls
+Ran 10 tests across 1 file. [28.77s]

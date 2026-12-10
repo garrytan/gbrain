@@ -1,0 +1,36 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+[gbrain] content-sanity warn: notes/cut-seg (686167 bytes) — exceeds warn threshold; stored and searchable, no action needed
+275 |           const edited = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: 'Intro 0', new_text: 'Intro 1' }], request_id: randomUUID() });
+276 |           expect([edited.isError, edited.code ?? null]).toEqual([false, null]);
+277 |           for (const [who, reader] of [['member', member], ['owner', owner]] as const) {
+278 |             const diff = await receiptDiff(reader, String(edited.body.request_id));
+279 |             await Bun.write(`/var/tmp/w11321/dbg-${slug.replace('/', '_')}-${who}.txt`, JSON.stringify({ diff: diff.slice(0, 600), edit: JSON.stringify(edited.body).slice(0, 600) }));
+280 |             expect([slug, who, diff.includes('-Intro 0\n+Intro 1'), diff.includes('[hidden]'), diff.slice(0, 300)]).toEqual([slug, who, true, false, diff.slice(0, 300)]);
+                                                                                                                          ^
+error: expect(received).toEqual(expected)
+
+  [
+    "notes/cut-seg",
+    "member",
+-   true,
++   false,
+    false,
+    "<REDACTED:output_limit>",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:280:117)
+      at async fixture (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:105:11)
+      at async <anonymous> (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:266:13)
+(fail) hidden-citation review m1 (pglite) > finding 1, Capy cut: a cut dash bullet and an undelimited pipe bullet keep the real receipt diff, inline and segmented alike (pglite) [3066.57ms]
+
+ 0 pass
+ 9 filtered out
+ 1 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [5.27s]

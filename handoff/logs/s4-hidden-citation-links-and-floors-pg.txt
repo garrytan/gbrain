@@ -1,0 +1,54 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-links-and-floors.test.ts:
+  Setting up brain schema (v349)...
+(pass) markdown root citation stays absent from visible-edit receipt (pglite) [699.71ms]
+(pass) markdown relative citation stays absent from visible-edit receipt (pglite) [360.56ms]
+(pass) control: readable markdown citation is still editable (pglite) [286.81ms]
+(pass) token-floor citation stays absent from visible-edit receipt (pglite) [287.57ms]
+(pass) held-rederive citation stays absent from visible-edit receipt (pglite) [274.24ms]
+(pass) global-filter citation stays absent from visible-edit receipt (pglite) [282.94ms]
+(pass) editing the separator before a leading hidden timeline citation cannot declassify it (pglite) [108.78ms]
+(pass) editing the separator before a leading hidden truth citation cannot declassify it (pglite) [87.87ms]
+(pass) missing-section refusal never lists hidden indented heading (pglite) [81.79ms]
+(pass) probing across a hidden citation is indistinguishable from a page without it (pglite) [112.97ms]
+(pass) first visible character after an opening hidden citation is editable (pglite) [251.66ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) markdown root citation stays absent from visible-edit receipt (postgres) [5147.43ms]
+[access-read-log] write failed; reads are unaffected (best-effort): No database connection: instance connection pool was torn down (socket reaped or mid-process disconnect). Fix: Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) markdown relative citation stays absent from visible-edit receipt (postgres) [4930.75ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) control: readable markdown citation is still editable (postgres) [5080.76ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) token-floor citation stays absent from visible-edit receipt (postgres) [5001.92ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) held-rederive citation stays absent from visible-edit receipt (postgres) [4897.05ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) global-filter citation stays absent from visible-edit receipt (postgres) [5092.58ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) editing the separator before a leading hidden timeline citation cannot declassify it (postgres) [4943.07ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) editing the separator before a leading hidden truth citation cannot declassify it (postgres) [4683.67ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) missing-section refusal never lists hidden indented heading (postgres) [4886.35ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) probing across a hidden citation is indistinguishable from a page without it (postgres) [4909.61ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) first visible character after an opening hidden citation is editable (postgres) [5080.93ms]
+
+ 22 pass
+ 0 fail
+ 74 expect() calls
+Ran 22 tests across 1 file. [59.66s]

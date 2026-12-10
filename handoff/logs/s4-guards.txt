@@ -1,0 +1,17 @@
+$ bash scripts/check-module-size.sh
+OK: module sizes within committed ceilings (scripts/module-size-limits.tsv; new-file cap 1500).
+ms=0
+$ bun scripts/check-function-size.ts
+OK: function sizes within scripts/function-size-baseline.tsv (48 over-limit function(s) baselined, 0 raise(s), base: merge-base with origin/master, 3.8s)
+fs=0
+$ bun scripts/check-page-body-readers.ts
+check-page-body-readers: ok (827 baseline rows)
+pbr=0
+$ bun scripts/check-engine-raw-sql-ratchet.ts
+check-engine-raw-sql-ratchet: ok (5839 sites in 1278 files: execute_raw 5623, sql_template 195, driver_call 21)
+raw=0
+check-engine-dynamic-import: ok (591 file(s) scanned)
+dyn=0
+$ bun scripts/regen-all.ts --check
+regen:all --check: all 26 generated artifacts fresh.
+regen=0

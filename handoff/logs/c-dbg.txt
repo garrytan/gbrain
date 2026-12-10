@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+[gbrain] content-sanity warn: notes/cut-hidden-seg (686193 bytes) — exceeds warn threshold; stored and searchable, no action needed
+128 |   return JSON.parse(String(append.body.detail)).current_tail_sha256;
+129 | }
+130 | 
+131 | async function receiptDiff(auth: Auth, requestId: string): Promise<string> {
+132 |   const receipt = await call(auth, 'get_write_request', { request_id: requestId });
+133 |   expect(receipt.isError).toBe(false);
+                                ^
+error: expect(received).toBe(expected)
+
+Expected: false
+Received: true
+
+      at receiptDiff (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:133:27)
+      at async <anonymous> (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:314:33)
+      at async fixture (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:105:11)
+      at async <anonymous> (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:295:13)
+(fail) hidden-citation review m1 (pglite) > finding 1, Capy cut: a cut pipe bullet whose hidden source sits past the head stays hidden (pglite) [2232.60ms]
+
+ 0 pass
+ 9 filtered out
+ 1 fail
+ 4 expect() calls
+Ran 1 test across 1 file. [4.46s]

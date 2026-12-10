@@ -1,0 +1,43 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-segmented-and-caps.test.ts:
+  Setting up brain schema (v349)...
+SEGMENTED_REVOKED_VALIDATE_pglite {"refusal":"edit_protected_span"}
+(pass) a citation revoked between segmented edit preparation and publication refuses the edit (pglite) [1652.93ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/forced-cut-tail no longer has the expected sha256, so nothing was appended." request_id=a6342b57-fdc4-48f2-a5e0-644190b3e436 operation=append_page source=default slug=notes/forced-cut-tail principal=legacy_token elapsed_ms=273; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) eof tail after a preceding forced cut never returns a hidden citation digest (pglite) [6806.97ms]
+[gbrain] content-sanity warn: notes/three-row-tail (3400119 bytes) — exceeds warn threshold; stored and searchable, no action needed
+TAIL_ROWS_DEBUG [[118,"forced","lf"],[1048576,"forced","lf"],[1048576,"forced","mid"],[1048576,"forced","mid"],[254273,"eof","mid"]]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/three-row-tail no longer has the expected sha256, so nothing was appended." request_id=a0566873-fc48-4f1a-aab4-fa2b9b234c12 operation=append_page source=default slug=notes/three-row-tail principal=legacy_token elapsed_ms=173; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/three-row-tail no longer has the expected sha256, so nothing was appended." request_id=028cc8e7-1e7c-4903-874a-2cfef231a5d4 operation=append_page source=default slug=notes/three-row-tail principal=legacy_token elapsed_ms=84; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) a final line spanning several segment rows after an edit still grades the tail for a reader who can read the citation (pglite) [2148.89ms]
+[gbrain] content-sanity warn: notes/always-load-fallback (1200073 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[persistence] phase=preparation reason=edit_no_match message="Edit 0's old_text was not found in the page." request_id=57abdc1c-ae83-4aa8-9512-f40980a74bdd operation=edit_page source=default slug=notes/always-load-fallback principal=legacy_token elapsed_ms=132; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) the always-loaded segmented fallback still masks a hidden citation (pglite) [1721.86ms]
+LONG_LINE_SAMPLE {"mib":1,"ms":64.24701199999981,"splitChars":2097151,"maxLineChars":1048576,"segmentBytes":1048619,"externalMemoryGrowth":9798750,"rssGrowth":10878976}
+LONG_LINE_SAMPLE {"mib":2,"ms":84.87328399999933,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":2097195,"externalMemoryGrowth":33618062,"rssGrowth":35323904}
+LONG_LINE_SAMPLE {"mib":4,"ms":95.5200590000004,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":3145771,"externalMemoryGrowth":43036799,"rssGrowth":53592064}
+LONG_LINE_SAMPLE {"mib":8,"ms":104.11691400000018,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":4194347,"externalMemoryGrowth":66907258,"rssGrowth":75317248}
+LONG_LINE_SAMPLE {"mib":16,"ms":124.54132299999947,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":6291499,"externalMemoryGrowth":95248791,"rssGrowth":115453952}
+LONG_LINE_SAMPLE {"mib":32,"ms":167.48148899999978,"splitChars":1056768,"maxLineChars":1048576,"segmentBytes":10485803,"externalMemoryGrowth":151931939,"rssGrowth":195411968}
+(pass) segmented citation scan keeps long-line scan work and transient line state bounded (pglite) [2118.70ms]
+CITATION_CAP_SAMPLE {"count":100,"aliases":100,"visibility":0,"maxActive":1,"refusal":"none"}
+CITATION_CAP_SAMPLE {"count":512,"aliases":512,"visibility":0,"maxActive":1,"refusal":"none"}
+CITATION_CAP_SAMPLE {"count":513,"aliases":0,"visibility":0,"maxActive":0,"refusal":"edit_citation_limit"}
+(pass) one remote edit checks at most 512 distinct citation sources, refusing beyond the cap (pglite) [318.72ms]
+REGION_JOIN_pglite {"recognized":true}
+(pass) a segmented region join separates a timeline bullet from an unterminated truth line (pglite) [102.99ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=cf6c4daa-2316-40c8-a6bf-78947ae76bdb operation=edit_page source=default slug=notes/carry-boundary principal=legacy_token elapsed_ms=105; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+CARRY_BOUNDARY_pglite {"refused":[true,"edit_protected_span"]}
+(pass) a segmented scan still classifies a citation bullet cut at the carry boundary (pglite) [6671.00ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/tail-scope no longer has the expected sha256, so nothing was appended." request_id=3f80df96-2874-4ce3-b813-cfca7be7f63d operation=append_page source=default slug=notes/tail-scope principal=legacy_token elapsed_ms=65; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) inline append tail does not resolve citations outside the final 4096 bytes (pglite) [461.27ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=6fe9e0b8-6109-468d-861f-912508bc53ea operation=edit_page source=default slug=notes/pipe-cut-boundary principal=legacy_token elapsed_ms=103; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+PIPE_CUT_pglite {"refused":[true,"edit_protected_span"]}
+(pass) a segmented scan still classifies a citation bullet cut exactly after its pipe (pglite) [6640.16ms]
+(pass) get_page body:'none' withholds a segmented tail digest its hidden citation guards (pglite) [331.32ms]
+
+ 11 pass
+ 0 fail
+ 44 expect() calls
+Ran 11 tests across 1 file. [31.11s]

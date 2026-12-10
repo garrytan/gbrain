@@ -1,0 +1,47 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=962ef2bb-b815-4c5b-bf70-b338ac15df36 operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=186; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=107ac4d4-c043-44d5-8456-2b016444f743 operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=212; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+148 |         const spy = spyOn(engine, 'readWriteRequestsByRequestIds').mockImplementation(async () => {
+149 |           failed++;
+150 |           throw new Error('synthetic stored-request read failure');
+151 |         });
+152 |         try {
+153 |           expect(await appendDigest(member, slug)).toBeNull();
+                                                         ^
+error: expect(received).toBeNull()
+
+Received: "742eb8453f78111e9a58268e0653ea95788a2409d07b2ce6fb9337671ccc836f"
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:153:52)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:97:11)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:137:13)
+(fail) hidden-citation review m1 (pglite) > finding 5: an append refusal whose stored request cannot be read withholds a cited tail's digest (pglite) [626.30ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=a2994468-48fe-4b83-a2e6-1a00e2f572ae operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=39; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=60dab583-92bd-4e8c-b42f-665dddc11d77 operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=28; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+148 |         const spy = spyOn(engine, 'readWriteRequestsByRequestIds').mockImplementation(async () => {
+149 |           failed++;
+150 |           throw new Error('synthetic stored-request read failure');
+151 |         });
+152 |         try {
+153 |           expect(await appendDigest(member, slug)).toBeNull();
+      ^
+error: expect(received).toBeNull()
+
+Received: "742eb8453f78111e9a58268e0653ea95788a2409d07b2ce6fb9337671ccc836f"
+
+      at toBeNull (unknown:1:1)
+      at /var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:153:52
+      at fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:92:32)
+      at /var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:137:13
+      at processTicksAndRejections (native:7:39)
+(fail) hidden-citation review m1 (postgres) > finding 5: an append refusal whose stored request cannot be read withholds a cited tail's digest (postgres) [5767.71ms]
+
+ 0 pass
+ 2 fail
+ 8 expect() calls
+Ran 2 tests across 1 file. [8.78s]

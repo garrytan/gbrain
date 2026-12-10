@@ -1,0 +1,57 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+139 |         await engine.putPage('notes/cross-public', { type: 'note', title: 'Cross', compiled_truth: 'Cross-source readable.', timeline: '', frontmatter: {} }, { sourceId: OTHER });
+140 |         const read = await call(member, 'get_page', { slug: 'notes/cross-public', source_id: OTHER });
+141 |         expect(read.isError).toBe(false);
+142 |         const slug = 'notes/cross-parent';
+143 |         const line = await citingPage(slug, `[[${OTHER}:notes/cross-public]]`, 'CROSS_READABLE_SUMMARY');
+144 |         expect(String(await tailSha(member, slug))).toMatch(HEX);
+                                                          ^
+error: expect(received).toMatch(expected)
+
+Expected substring or pattern: /^[0-9a-f]{64}$/
+Received: "undefined"
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:144:53)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:97:11)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:137:13)
+(fail) hidden-citation review m1 (pglite) > finding 4: a granted reader keeps a readable citation of a page in another source (pglite) [228.11ms]
+161 |         const refused = await call(owner, 'get_page', { slug: 'notes/cross-held', source_id: OTHER });
+162 |         expect([refused.isError, refused.code]).toEqual([true, 'page_not_found']);
+163 |         const slug = 'notes/cross-held-parent';
+164 |         const line = await citingPage(slug, `[[${OTHER}:notes/cross-held]]`, 'CROSS_HELD_SUMMARY');
+165 |         // Read side (get-page-body.ts tailDigestCites): the digest guard judges the target in its own source.
+166 |         expect(await tailSha(owner, slug)).toBeUndefined();
+                                                 ^
+error: expect(received).toBeUndefined()
+
+Received: "a6bef8ba50b6d7d2866946835894ca4a21b7b8b013c1753ba8625d79927c8042"
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:166:44)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:97:11)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:156:13)
+(fail) hidden-citation review m1 (pglite) > finding 4: the owner's missing-page exception never answers for a real page in another source its reads refuse (pglite) [116.22ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=56d52d33-13ee-4136-b364-3f36d1756627 operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=165; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/held-parent no longer has the expected sha256, so nothing was appended." request_id=f396aa22-e4db-49f9-b3ed-24c40763bec2 operation=append_page source=default slug=notes/held-parent principal=legacy_token elapsed_ms=189; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+196 |         const spy = spyOn(engine, 'readWriteRequestsByRequestIds').mockImplementation(async () => {
+197 |           failed++;
+198 |           throw new Error('synthetic stored-request read failure');
+199 |         });
+200 |         try {
+201 |           expect(await appendDigest(member, slug)).toBeNull();
+                                                         ^
+error: expect(received).toBeNull()
+
+Received: "742eb8453f78111e9a58268e0653ea95788a2409d07b2ce6fb9337671ccc836f"
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:201:52)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:97:11)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:185:13)
+(fail) hidden-citation review m1 (pglite) > finding 5: an append refusal whose stored request cannot be read withholds a cited tail's digest (pglite) [497.63ms]
+
+ 0 pass
+ 3 fail
+ 10 expect() calls
+Ran 3 tests across 1 file. [3.29s]

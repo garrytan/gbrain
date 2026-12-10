@@ -1,0 +1,243 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+258 |           const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+259 |           const streamed = await segmentedHiddenCitationLineTexts(engine, 'default', { id, generation: snap.bodyGeneration! }, async () => true);
+260 |           const whole = await hiddenCitationLineTexts(truth, async () => true);
+261 |           judged.push([name, whole.size > 0, streamed.size > 0]);
+262 |         }
+263 |         expect(judged).toEqual(cases.map(([name, , hidden]) => [name, hidden, hidden]));
+                             ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "dash bullet",
+      false,
+      false,
+    ],
+    [
+      "en-dash bullet naming a slug",
+      false,
+      false,
+    ],
+    [
+      "CN dash bullet",
+      false,
+      false,
+    ],
+    [
+      "pipe bullet without a delimiter",
+      false,
+      false,
+    ],
+    [
+      "pipe bullet whose tail past the head is blank",
+      false,
+      false,
+    ],
+    [
+      "dated line whose separator is closed without a pipe",
+      false,
+      false,
+    ],
+    [
+      "prose line",
+      false,
+      false,
+    ],
+    [
+      "pipe bullet with its source in the head",
+      true,
+      true,
+    ],
+    [
+      "pipe bullet with its delimiter past the head",
+      true,
+-     true,
++     false,
+    ],
+    [
+      "CN pipe bullet with its delimiter past the head",
+      true,
+-     true,
++     false,
+    ],
+    [
+      "pipe bullet behind an indent longer than the head",
+      true,
+-     true,
++     false,
+    ],
+    [
+      "separator past the head",
+      true,
+-     true,
++     false,
+    ],
+  ]
+
+- Expected  - 4
++ Received  + 4
+
+      at <anonymous> (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:263:24)
+      at async fixture (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:105:11)
+      at async <anonymous> (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:237:13)
+(fail) hidden-citation review m1 (pglite) > finding 1, Capy cut: the streamed head judges each cut line as the whole-body grammar does (pglite) [321.24ms]
+[gbrain] content-sanity warn: notes/cut-seg (686203 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/cut-inline (686203 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/cut-inline (686203 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] WARNING: notes/cut-inline shares content_hash with notes/cut-seg (f02b3109) but not its frontmatter.id. Indexing both.
+(pass) hidden-citation review m1 (pglite) > finding 1, Capy cut: a cut dash bullet and an undelimited pipe bullet keep the real receipt diff, inline and segmented alike (pglite) [6324.49ms]
+[gbrain] content-sanity warn: notes/cut-hidden-head (686189 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/cut-hidden-past (686191 bytes) — exceeds warn threshold; stored and searchable, no action needed
+318 |           await grant(['fix-owner', 'fix-member']);
+319 |           const edited = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: 'Intro 0', new_text: 'Intro 1' }], request_id: randomUUID() });
+320 |           expect([slug, edited.isError, edited.code ?? null]).toEqual([slug, false, null]);
+321 |           await grant(['fix-owner']);
+322 |           const memberDiff = await receiptDiff(member, String(edited.body.request_id));
+323 |           expect([slug, memberDiff.includes('[hidden]'), memberDiff.includes('Intro 1')]).toEqual([slug, true, false]);
+                                                                                                ^
+error: expect(received).toEqual(expected)
+
+  [
+    "notes/cut-hidden-past",
+-   true,
+    false,
++   true,
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:323:91)
+      at async fixture (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:105:11)
+      at async <anonymous> (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:298:13)
+(fail) hidden-citation review m1 (pglite) > finding 1, Capy cut: a cut pipe bullet whose source is hidden stays hidden (pglite) [3197.31ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+258 |           const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+259 |           const streamed = await segmentedHiddenCitationLineTexts(engine, 'default', { id, generation: snap.bodyGeneration! }, async () => true);
+260 |           const whole = await hiddenCitationLineTexts(truth, async () => true);
+261 |           judged.push([name, whole.size > 0, streamed.size > 0]);
+262 |         }
+263 |         expect(judged).toEqual(cases.map(([name, , hidden]) => [name, hidden, hidden]));
+                             ^
+error: expect(received).toEqual(expected)
+
+  [
+    [
+      "dash bullet",
+      false,
+      false,
+    ],
+    [
+      "en-dash bullet naming a slug",
+      false,
+      false,
+    ],
+    [
+      "CN dash bullet",
+      false,
+      false,
+    ],
+    [
+      "pipe bullet without a delimiter",
+      false,
+      false,
+    ],
+    [
+      "pipe bullet whose tail past the head is blank",
+      false,
+      false,
+    ],
+    [
+      "dated line whose separator is closed without a pipe",
+      false,
+      false,
+    ],
+    [
+      "prose line",
+      false,
+      false,
+    ],
+    [
+      "pipe bullet with its source in the head",
+      true,
+      true,
+    ],
+    [
+      "pipe bullet with its delimiter past the head",
+      true,
+-     true,
++     false,
+    ],
+    [
+      "CN pipe bullet with its delimiter past the head",
+      true,
+-     true,
++     false,
+    ],
+    [
+      "pipe bullet behind an indent longer than the head",
+      true,
+-     true,
++     false,
+    ],
+    [
+      "separator past the head",
+      true,
+-     true,
++     false,
+    ],
+  ]
+
+- Expected  - 4
++ Received  + 4
+
+      at <anonymous> (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:263:24)
+      at async fixture (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:100:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:237:13)
+(fail) hidden-citation review m1 (postgres) > finding 1, Capy cut: the streamed head judges each cut line as the whole-body grammar does (postgres) [5101.40ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/cut-seg (686203 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/cut-inline (686203 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/cut-inline (686203 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] WARNING: notes/cut-inline shares content_hash with notes/cut-seg (f02b3109) but not its frontmatter.id. Indexing both.
+(pass) hidden-citation review m1 (postgres) > finding 1, Capy cut: a cut dash bullet and an undelimited pipe bullet keep the real receipt diff, inline and segmented alike (postgres) [9987.76ms]
+[access-read-log] write failed; reads are unaffected (best-effort): No database connection: instance connection pool was torn down (socket reaped or mid-process disconnect). Fix: Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/cut-hidden-head (686189 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/cut-hidden-past (686191 bytes) — exceeds warn threshold; stored and searchable, no action needed
+318 |           await grant(['fix-owner', 'fix-member']);
+319 |           const edited = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: 'Intro 0', new_text: 'Intro 1' }], request_id: randomUUID() });
+320 |           expect([slug, edited.isError, edited.code ?? null]).toEqual([slug, false, null]);
+321 |           await grant(['fix-owner']);
+322 |           const memberDiff = await receiptDiff(member, String(edited.body.request_id));
+323 |           expect([slug, memberDiff.includes('[hidden]'), memberDiff.includes('Intro 1')]).toEqual([slug, true, false]);
+                                                                                                ^
+error: expect(received).toEqual(expected)
+
+  [
+    "notes/cut-hidden-past",
+-   true,
+    false,
++   true,
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:323:91)
+      at async fixture (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:100:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/hidden-citation-review-m1.test.ts:298:13)
+(fail) hidden-citation review m1 (postgres) > finding 1, Capy cut: a cut pipe bullet whose source is hidden stays hidden (postgres) [7418.85ms]
+
+ 2 pass
+ 14 filtered out
+ 4 fail
+ 48 expect() calls
+Ran 6 tests across 1 file. [34.51s]

@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-links-and-floors.test.ts:
+  Setting up brain schema (v349)...
+(pass) markdown root citation stays absent from visible-edit receipt (pglite) [679.08ms]
+(pass) markdown relative citation stays absent from visible-edit receipt (pglite) [364.99ms]
+(pass) control: readable markdown citation is still editable (pglite) [286.40ms]
+(pass) token-floor citation stays absent from visible-edit receipt (pglite) [292.27ms]
+(pass) held-rederive citation stays absent from visible-edit receipt (pglite) [270.14ms]
+(pass) global-filter citation stays absent from visible-edit receipt (pglite) [286.18ms]
+(pass) editing the separator before a leading hidden timeline citation cannot declassify it (pglite) [111.39ms]
+(pass) editing the separator before a leading hidden truth citation cannot declassify it (pglite) [98.65ms]
+(pass) missing-section refusal never lists hidden indented heading (pglite) [86.34ms]
+(pass) probing across a hidden citation is indistinguishable from a page without it (pglite) [117.41ms]
+(pass) first visible character after an opening hidden citation is editable (pglite) [256.15ms]
+
+ 11 pass
+ 0 fail
+ 37 expect() calls
+Ran 11 tests across 1 file. [5.07s]

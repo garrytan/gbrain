@@ -1,0 +1,82 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/owner-audience-parent no longer has the expected sha256, so nothing was appended." request_id=fb3870c4-ef24-46b8-80dc-70817aec2d40 operation=append_page source=default slug=notes/owner-audience-parent principal=legacy_token elapsed_ms=161; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+144 |         const line = await citingPage(slug, OWNER_PRIVATE, 'OWNER_AUDIENCE_SUMMARY');
+145 |         // The owner's own reads (an audience of the owner alone) open the cited page, so the guard must too.
+146 |         const read = await call(owner, 'get_page', { slug: OWNER_PRIVATE }, audience);
+147 |         expect(read.isError).toBe(false);
+148 |         expect(String(await tailSha(owner, slug, audience))).toMatch(HEX);
+149 |         expect(String(await appendDigest(owner, slug, audience))).toMatch(HEX);
+                                                                        ^
+error: expect(received).toMatch(expected)
+
+Expected substring or pattern: /^[0-9a-f]{64}$/
+Received: "null"
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:149:67)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:100:11)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:140:13)
+(fail) hidden-citation review m1 (pglite) > finding 2: an owner credential speaking for the owner alone reads its own private citations (pglite) [404.55ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/fenced-owner-parent no longer has the expected sha256, so nothing was appended." request_id=1c11dedc-5123-48cf-a75f-fcc041079bc8 operation=append_page source=default slug=notes/fenced-owner-parent principal=oauth_client elapsed_ms=112; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+162 |         const slug = 'notes/fenced-owner-parent';
+163 |         const line = await citingPage(slug, OWNER_PRIVATE, 'FENCED_OWNER_SUMMARY');
+164 |         const read = await call(fenced, 'get_page', { slug: OWNER_PRIVATE });
+165 |         expect(read.isError).toBe(false);
+166 |         expect(String(await tailSha(fenced, slug))).toMatch(HEX);
+167 |         expect(String(await appendDigest(fenced, slug))).toMatch(HEX);
+                                                               ^
+error: expect(received).toMatch(expected)
+
+Expected substring or pattern: /^[0-9a-f]{64}$/
+Received: "null"
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:167:58)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:100:11)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:160:13)
+(fail) hidden-citation review m1 (pglite) > finding 2: a slug-fenced owner credential reads its own private citations (pglite) [274.46ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/owner-audience-parent no longer has the expected sha256, so nothing was appended." request_id=70b09a53-c8fd-4634-9c05-0b5ba652807e operation=append_page source=default slug=notes/owner-audience-parent principal=legacy_token elapsed_ms=38; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+144 |         const line = await citingPage(slug, OWNER_PRIVATE, 'OWNER_AUDIENCE_SUMMARY');
+145 |         // The owner's own reads (an audience of the owner alone) open the cited page, so the guard must too.
+146 |         const read = await call(owner, 'get_page', { slug: OWNER_PRIVATE }, audience);
+147 |         expect(read.isError).toBe(false);
+148 |         expect(String(await tailSha(owner, slug, audience))).toMatch(HEX);
+149 |         expect(String(await appendDigest(owner, slug, audience))).toMatch(HEX);
+                                                                        ^
+error: expect(received).toMatch(expected)
+
+Expected substring or pattern: /^[0-9a-f]{64}$/
+Received: "null"
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:149:67)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:95:32)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:140:13)
+(fail) hidden-citation review m1 (postgres) > finding 2: an owner credential speaking for the owner alone reads its own private citations (postgres) [5012.33ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/fenced-owner-parent no longer has the expected sha256, so nothing was appended." request_id=4c5b2da1-7a24-4432-bb78-6cab33c93bd3 operation=append_page source=default slug=notes/fenced-owner-parent principal=oauth_client elapsed_ms=34; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+162 |         const slug = 'notes/fenced-owner-parent';
+163 |         const line = await citingPage(slug, OWNER_PRIVATE, 'FENCED_OWNER_SUMMARY');
+164 |         const read = await call(fenced, 'get_page', { slug: OWNER_PRIVATE });
+165 |         expect(read.isError).toBe(false);
+166 |         expect(String(await tailSha(fenced, slug))).toMatch(HEX);
+167 |         expect(String(await appendDigest(fenced, slug))).toMatch(HEX);
+                                                               ^
+error: expect(received).toMatch(expected)
+
+Expected substring or pattern: /^[0-9a-f]{64}$/
+Received: "null"
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:167:58)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:95:32)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:160:13)
+(fail) hidden-citation review m1 (postgres) > finding 2: a slug-fenced owner credential reads its own private citations (postgres) [4814.27ms]
+
+ 0 pass
+ 6 filtered out
+ 4 fail
+ 20 expect() calls
+Ran 4 tests across 1 file. [12.79s]

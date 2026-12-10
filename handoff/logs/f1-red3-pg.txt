@@ -1,0 +1,80 @@
+bun test v1.4.5 (a7733435c)
+
+test/hidden-citation-review-m1.test.ts:
+  Setting up brain schema (v349)...
+164 |           const total = read;
+165 |           expect(spy).toHaveBeenCalled();
+166 |           expect(total).toBeGreaterThan(10 * MiB);
+167 |           // Streaming: the first citation is judged after the first batch, not after the whole page.
+168 |           expect(readAtFirstHidden).toBeGreaterThan(0);
+169 |           expect(readAtFirstHidden).toBeLessThan(total);
+                                          ^
+error: expect(received).toBeLessThan(expected)
+
+Expected: < 12583040
+Received: 12583040
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:169:37)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:100:11)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:140:13)
+(fail) hidden-citation review m1 (pglite) > finding 1: the segmented hidden-line scan streams, holds a bounded line head and stops at the first hidden block when asked (pglite) [669.26ms]
+[gbrain] content-sanity warn: notes/receipts-seg (1572871 bytes) — exceeds warn threshold; stored and searchable, no action needed
+209 |           expect((listed.body.requests as unknown[]).length).toBeGreaterThanOrEqual(12);
+210 |         } finally {
+211 |           spy.mockRestore();
+212 |         }
+213 |         expect(calls).toBeGreaterThanOrEqual(12);
+214 |         expect(peak).toBeLessThanOrEqual(4);
+                           ^
+error: expect(received).toBeLessThanOrEqual(expected)
+
+Expected: <= 4
+Received: 12
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:214:22)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:100:11)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:186:13)
+(fail) hidden-citation review m1 (pglite) > finding 1: list_write_requests runs a bounded number of segmented receipt scans at once (pglite) [13293.69ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+164 |           const total = read;
+165 |           expect(spy).toHaveBeenCalled();
+166 |           expect(total).toBeGreaterThan(10 * MiB);
+167 |           // Streaming: the first citation is judged after the first batch, not after the whole page.
+168 |           expect(readAtFirstHidden).toBeGreaterThan(0);
+169 |           expect(readAtFirstHidden).toBeLessThan(total);
+                                          ^
+error: expect(received).toBeLessThan(expected)
+
+Expected: < 12583040
+Received: 12583040
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:169:37)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:95:32)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:140:13)
+(fail) hidden-citation review m1 (postgres) > finding 1: the segmented hidden-line scan streams, holds a bounded line head and stops at the first hidden block when asked (postgres) [5244.30ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[gbrain] content-sanity warn: notes/receipts-seg (1572871 bytes) — exceeds warn threshold; stored and searchable, no action needed
+209 |           expect((listed.body.requests as unknown[]).length).toBeGreaterThanOrEqual(12);
+210 |         } finally {
+211 |           spy.mockRestore();
+212 |         }
+213 |         expect(calls).toBeGreaterThanOrEqual(12);
+214 |         expect(peak).toBeLessThanOrEqual(4);
+                           ^
+error: expect(received).toBeLessThanOrEqual(expected)
+
+Expected: <= 4
+Received: 12
+
+      at <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:214:22)
+      at async fixture (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:95:32)
+      at async <anonymous> (/var/tmp/w11321/base/test/hidden-citation-review-m1.test.ts:186:13)
+(fail) hidden-citation review m1 (postgres) > finding 1: list_write_requests runs a bounded number of segmented receipt scans at once (postgres) [16120.45ms]
+
+ 0 pass
+ 10 filtered out
+ 4 fail
+ 40 expect() calls
+Ran 4 tests across 1 file. [37.50s]
