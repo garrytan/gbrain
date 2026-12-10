@@ -14,7 +14,7 @@
 //! the store's clock, read once per call. Texts compare by bytes.
 
 use super::captured::{id_set, named_rows};
-use super::{bigint, entity_rows, fact_fingerprint, read_fact, source_rows, write_fact};
+use super::{bigint, entity_rows, read_fact, source_rows, write_fact};
 use crate::Store;
 use crate::env::iso;
 use crate::error::{Result, StoreError};
@@ -24,6 +24,7 @@ use crate::persistence::all_requests;
 use crate::persistence::projection_queue::parse_timestamptz;
 use crate::sources::read_source;
 use crate::timeline_queries::jsonb_field_text;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -175,6 +176,7 @@ impl Store {
         no_nul(OP, &[("sourceId", a.source_id.as_str())])?;
         let ids = id_set(OP, &a.ids)?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let now = self.env.now_micros();
         Ok(named_rows(&*read, &a.source_id, &ids)?
             .into_iter()
@@ -183,7 +185,7 @@ impl Store {
                     && r.expired_at_us.is_none()
                     && r.valid_until_us.is_none_or(|u| u > now)
                     && r.superseded_by.is_none()
-                    && &fact_fingerprint(&r.fact) == fingerprint
+                    && &matcher.current(&r.fact) == fingerprint
             })
             .map(|r| {
                 json!({ "id": r.id, "entity_slug": r.entity_slug, "row_num": r.row_num,
@@ -212,12 +214,13 @@ impl Store {
             if !kept_live {
                 return Ok(Vec::new());
             }
+            let matcher = WithdrawalMatcher::load(&*tx)?;
             let mut changed = Vec::new();
             for old in named_rows(&*tx, &a.source_id, &ids)? {
                 if old.expired_at_us.is_some()
                     || old.superseded_by.is_some()
                     || &old.visibility != visibility
-                    || &fact_fingerprint(&old.fact) != fingerprint
+                    || &matcher.current(&old.fact) != fingerprint
                 {
                     continue;
                 }

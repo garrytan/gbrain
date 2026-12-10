@@ -6,7 +6,7 @@ use crate::Store;
 use crate::error::{INVALID_ARGUMENT, INVALID_STATE};
 use crate::pages::ReadScope;
 use crate::seed::{DigestInput, KeyInput, SeedRow, UNSUPPORTED, plan};
-use crate::test_support::store;
+use crate::test_support::store as test_store;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -19,6 +19,19 @@ mod owner_only;
 mod promotions;
 mod stream;
 mod swaps;
+
+fn configured_native_store() -> Store {
+    let store = test_store();
+    store
+        .configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
+    store
+}
+
+/// Follow imports require an explicit source fingerprint context.
+fn store() -> Store {
+    configured_native_store()
+}
 
 const SEED: &str = "seed-1";
 const REV: &str = "11111111-1111-4111-8111-111111111111";
@@ -76,7 +89,7 @@ fn config_row(key: &str, value: &str) -> SeedRow {
 
 /// A store the seed owns, holding the config keys `a` and `b` (sorts 01 and 02, generation 0).
 fn seeded_config() -> Store {
-    let s = store();
+    let s = configured_native_store();
     let r = s
         .import_relation_with_digests(
             SEED,
@@ -93,7 +106,7 @@ fn seeded_config() -> Store {
 
 #[test]
 fn an_empty_interval_digests_to_sha256_of_nothing() {
-    let s = store();
+    let s = configured_native_store();
     s.import_relation(SEED, "config", vec![]).unwrap();
     let d = s.relation_digest(SEED, "config", None, None).unwrap();
     assert_eq!(d.rows, 0);
@@ -106,7 +119,7 @@ fn an_empty_interval_digests_to_sha256_of_nothing() {
 
 #[test]
 fn the_interval_digest_matches_the_vector_the_typescript_side_pins() {
-    let s = store();
+    let s = configured_native_store();
     let r = s
         .import_relation_with_digests(
             SEED,
@@ -171,7 +184,7 @@ fn relation_digest_refuses_a_foreign_seed_an_unseeded_store_and_an_unknown_relat
     assert_eq!(err.code, INVALID_STATE);
     let err = s.relation_digest(SEED, "nope", None, None).unwrap_err();
     assert_eq!(err.code, INVALID_ARGUMENT);
-    let err = store()
+    let err = test_store()
         .relation_digest(SEED, "config", None, None)
         .unwrap_err();
     assert_eq!(err.code, INVALID_STATE);
@@ -179,7 +192,7 @@ fn relation_digest_refuses_a_foreign_seed_an_unseeded_store_and_an_unknown_relat
 
 #[test]
 fn the_stored_seed_id_is_the_seed_that_owns_the_store_and_none_for_an_unseeded_one() {
-    assert_eq!(store().stored_seed_id().unwrap(), None);
+    assert_eq!(test_store().stored_seed_id().unwrap(), None);
     assert_eq!(
         seeded_config().stored_seed_id().unwrap().as_deref(),
         Some(SEED)
@@ -188,10 +201,12 @@ fn the_stored_seed_id_is_the_seed_that_owns_the_store_and_none_for_an_unseeded_o
 
 #[test]
 fn fact_fingerprints_give_the_normalized_and_the_raw_text_hash() {
-    let both = super::fact_fingerprints(&[
-        "Hello,  World.".to_owned(),
-        "Alice Founded  Acme".to_owned(),
-    ]);
+    let both = test_store()
+        .fact_fingerprints(&[
+            "Hello,  World.".to_owned(),
+            "Alice Founded  Acme".to_owned(),
+        ])
+        .unwrap();
     assert_eq!(both.len(), 2);
     // v1 only lowercases and collapses white space: punctuation stays.
     assert_eq!(both[0].fingerprint_v1, sha256_hex("hello, world."));
@@ -199,14 +214,14 @@ fn fact_fingerprints_give_the_normalized_and_the_raw_text_hash() {
     assert_ne!(both[0].fingerprint, both[0].fingerprint_v1);
     assert_eq!(both[1].fingerprint, sha256_hex("alice founded acme"));
     assert_eq!(both[1].fingerprint, both[1].fingerprint_v1);
-    assert!(super::fact_fingerprints(&[]).is_empty());
+    assert!(test_store().fact_fingerprints(&[]).unwrap().is_empty());
 }
 
 // ---- importing with digests ------------------------------------------------------------------
 
 #[test]
 fn import_with_digests_stores_an_entry_per_row_stored_skipped_and_dropped() {
-    let s = store();
+    let s = configured_native_store();
     // owner_only_marks drops the rows of a table the store has no mark for.
     let rows = || {
         vec![
@@ -230,7 +245,7 @@ fn import_with_digests_stores_an_entry_per_row_stored_skipped_and_dropped() {
 
 #[test]
 fn import_without_digests_stores_no_entry() {
-    let s = store();
+    let s = configured_native_store();
     s.import_relation(SEED, "config", vec![config_row("a", "1")])
         .unwrap();
     assert_eq!(digest_of(&s, "config"), (0, sha256_hex("")));
@@ -238,7 +253,7 @@ fn import_without_digests_stores_no_entry() {
 
 #[test]
 fn a_digest_list_that_does_not_align_with_the_rows_stores_nothing() {
-    let s = store();
+    let s = configured_native_store();
     let err = s
         .import_relation_with_digests(
             SEED,
@@ -354,7 +369,7 @@ fn replace_refuses_a_foreign_seed_and_a_store_no_seed_owns() {
         .replace_interval("seed-2", "config", 1, None, None, &[], &[])
         .unwrap_err();
     assert_eq!(err.code, INVALID_STATE);
-    let fresh = store();
+    let fresh = test_store();
     let err = fresh
         .replace_relation_rows(SEED, "config", 1, &[], &[], &[])
         .unwrap_err();
@@ -400,7 +415,7 @@ fn replace_checks_its_arguments_before_it_writes() {
 
 #[test]
 fn deleting_a_row_of_a_relation_the_store_cannot_remove_is_unsupported() {
-    let s = store();
+    let s = configured_native_store();
     let default = row(&[
         ("id", "wiki"),
         ("name", "Wiki"),
@@ -513,7 +528,7 @@ fn link_row(id: &str, from: &str, to: &str) -> SeedRow {
 
 /// Two pages (7 and 9) with a chunk, a tag and a link each way round, every row with a digest.
 fn linked_pages() -> Store {
-    let s = store();
+    let s = configured_native_store();
     let import = |relation: &str, rows: Vec<SeedRow>, base: u8| {
         let digests: Vec<DigestInput> = (0..rows.len() as u8).map(|n| dig(base + n)).collect();
         s.import_relation_with_digests(SEED, relation, rows, &digests)
@@ -1824,7 +1839,7 @@ fn deleting_a_relations_rows_leaves_the_store_as_it_was_before_they_were_importe
     let all = fixtures();
     for (n, (relation, rows)) in all.iter().enumerate() {
         let spec = relations.iter().find(|r| r.relation == *relation).unwrap();
-        let s = store();
+        let s = configured_native_store();
         for (earlier, earlier_rows) in &all[..n] {
             import_with_digests(&s, earlier, earlier_rows);
         }
@@ -1893,7 +1908,7 @@ fn entry_sorts(entries: &[crate::seed::EntryInfo]) -> Vec<String> {
 
 #[test]
 fn entries_come_in_sort_order_within_the_half_open_interval_and_stop_at_the_limit() {
-    let s = store();
+    let s = configured_native_store();
     // Imported out of order, with sort keys of different lengths: 01, 0100, 02, 0200ff.
     let sorts = ["0200ff", "01", "02", "0100"];
     let digests: Vec<DigestInput> = sorts
@@ -1977,7 +1992,7 @@ fn entries_refuse_a_limit_outside_1_to_5000_a_bad_bound_a_foreign_seed_and_an_un
         .relation_entries("seed-2", "config", None, None, 10)
         .unwrap_err();
     assert_eq!(err.code, INVALID_STATE);
-    let err = store()
+    let err = test_store()
         .relation_entries(SEED, "config", None, None, 10)
         .unwrap_err();
     assert_eq!(err.code, INVALID_STATE);
@@ -2029,7 +2044,7 @@ fn the_relations_the_check_covers_are_exactly_the_ones_whose_import_raises_a_cou
     let all = fixtures();
     let counted = super::allocators::counted_relations();
     for (n, (relation, rows)) in all.iter().enumerate() {
-        let s = store();
+        let s = configured_native_store();
         for (earlier, earlier_rows) in &all[..n] {
             import_with_digests(&s, earlier, earlier_rows);
         }
@@ -2101,7 +2116,7 @@ fn the_check_reports_the_next_id_as_text_and_passes_an_empty_table() {
 
 #[test]
 fn a_jobs_sequence_reports_the_next_id_not_the_last_one() {
-    let s = store();
+    let s = configured_native_store();
     let all = fixtures();
     for (relation, rows) in &all {
         import_with_digests(&s, relation, rows);
@@ -2136,7 +2151,9 @@ fn the_check_refuses_an_unknown_relation_a_bad_id_a_foreign_seed_and_an_unseeded
     }
     let err = s.allocator_check("seed-2", &maxima(&[])).unwrap_err();
     assert_eq!(err.code, INVALID_STATE);
-    let err = store().allocator_check(SEED, &maxima(&[])).unwrap_err();
+    let err = test_store()
+        .allocator_check(SEED, &maxima(&[]))
+        .unwrap_err();
     assert_eq!(err.code, INVALID_STATE);
     let err = s.allocator_check("", &maxima(&[])).unwrap_err();
     assert_eq!(err.code, INVALID_ARGUMENT);
@@ -2261,7 +2278,7 @@ fn advance_refuses_what_the_check_refuses_and_changes_nothing() {
     }
     let err = s.allocator_advance("seed-2", &maxima(&[])).unwrap_err();
     assert_eq!(err.code, INVALID_STATE);
-    let err = store()
+    let err = test_store()
         .allocator_advance(SEED, &maxima(&[("pages", Some("5"))]))
         .unwrap_err();
     assert_eq!(err.code, INVALID_STATE);
@@ -2300,7 +2317,7 @@ fn a_follow_upsert_of_a_row_above_the_counter_raises_the_counter_past_it() {
         let rows = &all[n].1;
         let spec = relations.iter().find(|r| r.relation == relation).unwrap();
         let fresh_world = || {
-            let s = store();
+            let s = configured_native_store();
             for (earlier, earlier_rows) in &all[..n] {
                 import_with_digests(&s, earlier, earlier_rows);
             }

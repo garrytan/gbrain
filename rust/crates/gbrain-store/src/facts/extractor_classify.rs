@@ -30,7 +30,7 @@ use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::read_page;
-use crate::trust::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::trust::withdrawals::withdrawal_hash_under;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -89,9 +89,13 @@ fn receipts(
 }
 
 /// The fact's withdrawal: either fingerprint, at its visibility, under `*` or its entity.
-pub(super) fn withdrawn(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
+pub(super) fn withdrawn(
+    read: &dyn KvRead,
+    matcher: &WithdrawalMatcher,
+    row: &FactRecord,
+) -> Result<bool> {
     let subject = row.entity_slug.as_deref().unwrap_or("*");
-    for hash in [fact_fingerprint(&row.fact), fact_fingerprint_v1(&row.fact)] {
+    for hash in matcher.hashes(&row.fact) {
         if withdrawal_hash_under(read, &row.source_id, &row.visibility, Some(subject), &hash)? {
             return Ok(true);
         }
@@ -117,6 +121,7 @@ impl Store {
         }
         no_nul(OP, &texts)?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let sources: BTreeSet<&str> = q.source_ids.iter().map(String::as_str).collect();
         let mut by_source: BTreeMap<&str, Vec<FactRecord>> = BTreeMap::new();
         let mut cand: Vec<(FactRecord, String, i64)> = Vec::new();
@@ -155,7 +160,7 @@ impl Store {
         let mut out = Vec::with_capacity(cand.len());
         for (row, slug, expired) in cand {
             let page = read_page(&*read, &row.source_id, &slug)?;
-            let fingerprint = fact_fingerprint(&row.fact);
+            let fingerprint = matcher.current(&row.fact);
             let rows = by_source
                 .get(row.source_id.as_str())
                 .map(Vec::as_slice)
@@ -166,7 +171,7 @@ impl Store {
                 a.visibility == row.visibility
                     && a.expired_at_us.is_none()
                     && a.entity_slug == row.entity_slug
-                    && fact_fingerprint(&a.fact) == fingerprint
+                    && matcher.current(&a.fact) == fingerprint
             });
             let fence_history = rows
                 .iter()
@@ -186,7 +191,7 @@ impl Store {
                 "page_id": page.as_ref().map(|p| p.id),
                 // `p.deleted_at IS NOT NULL` over the LEFT JOIN: false when there is no page.
                 "page_deleted": page.as_ref().is_some_and(|p| p.deleted_at_us.is_some()),
-                "withdrawn": withdrawn(&*read, &row)?,
+                "withdrawn": withdrawn(&*read, &matcher, &row)?,
                 "active_duplicate": active_duplicate,
                 "fence_history": fence_history,
                 "receipt": receipt.map(|(id, _, _)| id.clone()),

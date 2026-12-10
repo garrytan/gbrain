@@ -7,7 +7,7 @@ use crate::seed::relation_digest_stream;
 
 /// A store holding `n` config rows whose sort keys are two bytes, counting up.
 fn many(n: u16) -> Store {
-    let s = store();
+    let s = configured_native_store();
     let rows: Vec<SeedRow> = (0..n)
         .map(|i| config_row(&format!("k{i:05}"), "v"))
         .collect();
@@ -69,7 +69,7 @@ fn the_stream_equals_the_collected_digest_for_empty_bounded_and_full_intervals()
 
 #[test]
 fn an_empty_relation_streams_to_the_digest_of_nothing() {
-    let s = store();
+    let s = configured_native_store();
     s.import_relation(SEED, "config", vec![]).unwrap();
     let streamed = relation_digest_stream(&*s.read().unwrap(), "config", None, None).unwrap();
     assert_eq!((streamed.rows, streamed.digest), (0, sha256_hex("")));

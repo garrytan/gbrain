@@ -25,17 +25,14 @@
 
 use crate::Store;
 use crate::error::{Result, StoreError};
-use crate::facts::{
-    FactRecord, fact_fingerprint, fact_normalize, like, pg_lower_char, source_rows,
-};
+use crate::facts::{FactRecord, like, source_rows};
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::page_body::live_facts_slot_rows;
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
-use crate::trust::fingerprint::fact_fingerprint_v1;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 const OP: &str = "readWithdrawalDiscovery";
@@ -132,20 +129,13 @@ fn take(limit: u64) -> usize {
     usize::try_from(limit).unwrap_or(usize::MAX)
 }
 
-fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// `lower(text) LIKE ALL(patterns)`: true for no patterns, whatever the text.
-fn like_all(text: Option<&str>, patterns: &[String]) -> Result<bool> {
+/// `lower(text) LIKE ALL(patterns)` in the store's fold: true for no patterns, whatever the text.
+fn like_all(m: &WithdrawalMatcher, text: Option<&str>, patterns: &[String]) -> Result<bool> {
     if patterns.is_empty() {
         return Ok(true);
     }
     let Some(text) = text else { return Ok(false) };
-    let lowered: String = text.chars().map(pg_lower_char).collect();
+    let lowered = m.lower(text);
     for pattern in patterns {
         if !like(&lowered, pattern, false)? {
             return Ok(false);
@@ -240,14 +230,22 @@ fn fact_text(
     rows: &[FactRecord],
     visibility: &str,
     hash: &str,
-    fingerprint: fn(&str) -> String,
+    matcher: &WithdrawalMatcher,
+    version: usize,
 ) -> Option<String> {
     rows.iter()
-        .find(|f| f.visibility == visibility && fingerprint(&f.fact) == hash)
+        .find(|f| {
+            f.visibility == visibility
+                && matcher
+                    .hashes(&f.fact)
+                    .get(version)
+                    .is_some_and(|candidate| candidate == hash)
+        })
         .map(|f| f.fact.clone())
 }
 
 fn claim_keys(read: &dyn KvRead, source_id: &str, claims: &[DiscoveryClaim]) -> Result<Vec<Value>> {
+    let matcher = WithdrawalMatcher::load(read)?;
     let mut rows = source_rows(read, source_id)?;
     rows.sort_by_key(|f| f.id);
     Ok(claims
@@ -256,13 +254,13 @@ fn claim_keys(read: &dyn KvRead, source_id: &str, claims: &[DiscoveryClaim]) -> 
             let text = c
                 .claim
                 .clone()
-                .or_else(|| fact_text(&rows, &c.visibility, &c.fact_hash, fact_fingerprint))
-                .or_else(|| fact_text(&rows, &c.visibility, &c.fact_hash, fact_fingerprint_v1));
+                .or_else(|| fact_text(&rows, &c.visibility, &c.fact_hash, &matcher, 0))
+                .or_else(|| fact_text(&rows, &c.visibility, &c.fact_hash, &matcher, 1));
             json!({
                 "visibility": c.visibility,
                 "fact_hash": c.fact_hash,
                 "subject": c.subject.as_deref().unwrap_or("*"),
-                "norm": text.map(|t| fact_normalize(&t)),
+                "norm": text.map(|t| matcher.normalize(&t)),
             })
         })
         .collect())
@@ -273,19 +271,25 @@ fn provenance_pages(
     source_id: &str,
     keys: &[DiscoveryKey],
 ) -> Result<Vec<Value>> {
+    let matcher = WithdrawalMatcher::load(read)?;
     let rows = source_rows(read, source_id)?;
     let mut ids = BTreeSet::new();
     for key in keys {
-        let hash = key
-            .norm
-            .as_deref()
-            .map_or_else(|| key.fact_hash.clone(), sha256_hex);
         for f in &rows {
             let subject_hit = key.subject == "*"
                 || f.entity_slug.as_deref() == Some(key.subject.as_str())
                 || (f.on_owned_memory_page()
                     && f.source_markdown_slug.as_deref() == Some(key.subject.as_str()));
-            if f.visibility != key.visibility || !subject_hit || fact_fingerprint(&f.fact) != hash {
+            let identity_hit = key.norm.as_deref().map_or_else(
+                || {
+                    matcher
+                        .hashes(&f.fact)
+                        .iter()
+                        .any(|hash| hash == &key.fact_hash)
+                },
+                |norm| matcher.normalize(&f.fact) == norm,
+            );
+            if f.visibility != key.visibility || !subject_hit || !identity_hit {
                 continue;
             }
             let Some(slug) = f
@@ -303,13 +307,17 @@ fn provenance_pages(
     Ok(ids.into_iter().map(|id| json!({ "id": id })).collect())
 }
 
-fn claim_matches(incoming: &[DiscoveryCandidate], keys: &[DiscoveryKey]) -> Vec<Value> {
+fn claim_matches(
+    matcher: &WithdrawalMatcher,
+    incoming: &[DiscoveryCandidate],
+    keys: &[DiscoveryKey],
+) -> Vec<Value> {
     let mut hits = BTreeSet::new();
     for i in incoming {
         let Some(claim) = i.claim.as_deref() else {
             continue;
         };
-        let hashes = [fact_fingerprint(claim), fact_fingerprint_v1(claim)];
+        let hashes = matcher.hashes(claim);
         let matched = keys.iter().any(|w| {
             i.visibility.as_deref().is_none_or(|v| v == w.visibility)
                 && (w.subject == "*" || w.subject == i.slug)
@@ -332,6 +340,7 @@ fn inline_fence_pages(
     limit: u64,
     subjects: Option<&Vec<String>>,
 ) -> Result<Vec<Value>> {
+    let matcher = WithdrawalMatcher::load(read)?;
     let mut out = Vec::new();
     for page in source_pages(read, source_id)? {
         if out.len() >= take(limit) {
@@ -348,7 +357,9 @@ fn inline_fence_pages(
         }
         let mut hit = false;
         for key in subject_keys(keys, &page.slug) {
-            if like_all(truth, &key.patterns)? || like_all(timeline, &key.patterns)? {
+            if like_all(&matcher, truth, &key.patterns)?
+                || like_all(&matcher, timeline, &key.patterns)?
+            {
                 hit = true;
                 break;
             }
@@ -368,6 +379,7 @@ fn segment_fence_rows(
     limit: u64,
     subjects: Option<&Vec<String>>,
 ) -> Result<Vec<Value>> {
+    let matcher = WithdrawalMatcher::load(read)?;
     let mut hits: Vec<((i64, i64), Value)> = Vec::new();
     for page in source_pages(read, source_id)? {
         if !in_subjects(subjects, &page.slug) {
@@ -392,7 +404,7 @@ fn segment_fence_rows(
             let mut hit = false;
             'keys: for key in &page_keys {
                 for fence in &fences {
-                    if like_all(fence.as_deref(), &key.patterns)? {
+                    if like_all(&matcher, fence.as_deref(), &key.patterns)? {
                         hit = true;
                         break 'keys;
                     }
@@ -477,6 +489,7 @@ impl Store {
     pub fn read_withdrawal_discovery(&self, q: &DiscoveryRead) -> Result<Vec<Value>> {
         let read = self.read()?;
         let read = &*read;
+        let matcher = WithdrawalMatcher::load(read)?;
         match q {
             DiscoveryRead::ClaimKeys { source_id, claims } => {
                 no_nul(OP, &[("sourceId", source_id)])?;
@@ -486,7 +499,7 @@ impl Store {
                 no_nul(OP, &[("sourceId", source_id)])?;
                 provenance_pages(read, source_id, keys)
             }
-            DiscoveryRead::ClaimMatches { incoming, keys } => Ok(claim_matches(incoming, keys)),
+            DiscoveryRead::ClaimMatches { incoming, keys } => Ok(claim_matches(&matcher, incoming, keys)),
             DiscoveryRead::InlineFencePages { source_id, keys, after, limit, subjects } => {
                 no_nul(OP, &[("sourceId", source_id)])?;
                 inline_fence_pages(read, source_id, keys, *after, *limit, subjects.as_ref())

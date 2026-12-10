@@ -14,7 +14,7 @@
 
 use super::purge::outcome_marker;
 use super::repair::{PAGE_EXTRACTION_SOURCES, context_head};
-use super::{FactRecord, fact_fingerprint, page_rows, source_rows};
+use super::{FactRecord, page_rows, source_rows};
 use crate::Store;
 use crate::chunks::read_chunks;
 use crate::error::{Result, StoreError};
@@ -25,6 +25,7 @@ use crate::links::{in_links, no_nul, out_links};
 use crate::page_body::read_body_state;
 use crate::pages::{read_page, read_page_by_id, versions_of};
 use crate::takes::page_takes;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -78,12 +79,13 @@ fn mirror_rows(
     source_id: &str,
     slug: &str,
 ) -> Result<BTreeSet<(String, String, String)>> {
+    let matcher = WithdrawalMatcher::load(read)?;
     Ok(page_facts(read, source_id, slug)?
         .iter()
         .filter(|f| !outcome_marker(f))
         .map(|f| {
             (
-                fact_fingerprint(&f.fact),
+                matcher.current(&f.fact),
                 f.visibility.clone(),
                 f.entity_slug.clone().unwrap_or_else(|| "*".to_string()),
             )
@@ -248,9 +250,10 @@ impl Store {
     /// `listPageMirrorTakeHashes`: the fingerprint of each distinct take claim of the page, in byte order.
     pub fn list_page_mirror_take_hashes(&self, page_id: i64) -> Result<Vec<String>> {
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let hashes: BTreeSet<String> = takes_of(&*read, page_id)?
             .iter()
-            .map(|t| fact_fingerprint(&t.claim))
+            .map(|t| matcher.current(&t.claim))
             .collect();
         Ok(distinct_sorted(hashes))
     }

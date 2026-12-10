@@ -90,7 +90,7 @@ No member is refused any more: the nine that were (wave 1) are served now, and t
   flip refuses a body its rows do not tile, so a store written through the typed members never lists a page; the read is the guard against a
   torn write.
 - `listOntologyFactCandidates`: `duplicate` is another fact with a different id sharing source, entity, dimension, value hash and valid-from
-  whose source page is this fact's `source`. `withdrawn` is the withdrawal ledger's own claim match. `expired_at` is ISO text.
+  whose source page is this fact's `source`. `withdrawn` is the withdrawal ledger's match under the validated fingerprint context. `expired_at` is ISO text.
 - `listAmbiguousExtractionInputs`: the `conversation_facts` receipts of kind `detection_ambiguous` in `page_extraction_state`
   ([page_extraction_state.md](page_extraction_state.md)) on live pages, newest `updated_at` first then page id, at most 20, each with
   the receipt's `grammars` and `total`, the count of every held page.
