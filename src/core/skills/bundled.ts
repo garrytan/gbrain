@@ -55,6 +55,25 @@ export function bundledSkillAsset(skill: BundledSkill, asset: string): string | 
   return skill.assets.includes(asset) ? BUNDLED_SKILL_FILES[asset] : undefined;
 }
 
+/** Companion hardening docs declared in the skill's frontmatter hardening_docs (own-folder assets only; fail-closed if missing). */
+export function bundledSkillHardeningDocs(skill: BundledSkill): Array<{ doc: string; asset: string; content: string }> {
+  const docs = parseSkillFrontmatter(bundledSkillText(skill))?.hardening_docs ?? [];
+  const out: Array<{ doc: string; asset: string; content: string }> = [];
+  for (const rawDoc of docs) {
+    const doc = rawDoc.trim();
+    if (!doc || doc.startsWith('/') || doc.includes('\\') || doc.includes('\0') || doc.split('/').includes('..') || !doc.endsWith('.md')) {
+      throw new Error(`Bundled skill ${skill.name} declares invalid hardening_doc path: ${JSON.stringify(rawDoc)}`);
+    }
+    const asset = `${skill.name}/${doc}`;
+    const content = bundledSkillAsset(skill, asset);
+    if (content === undefined) {
+      throw new Error(`Bundled skill ${skill.name} declares missing hardening_doc asset: ${asset}`);
+    }
+    out.push({ doc, asset, content });
+  }
+  return out;
+}
+
 /** The shared convention files the audience's skills link to as ../conventions/<file>, keyed by their path under skills/. */
 export function bundledConventionFiles(audience: SkillAudience): Array<{ path: string; content: string }> {
   const paths = [...new Set(bundledSkills(audience).flatMap(s => s.assets).filter(a => a.startsWith('conventions/')))].sort();
