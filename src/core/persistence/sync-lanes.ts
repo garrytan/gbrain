@@ -54,15 +54,23 @@ export function openLanes(worktreeId: string, run: string, lanes: number, coordi
  * is true (deadline abort or shutdown), in-flight lane order waits (`awaitLaneBegin`, `awaitLaneTurn`) abort
  * immediately so open lane transactions roll back and release their Postgres pool slots instead of stalling.
  */
-export async function closeLaneRun(run: string, maxMs = 90_000, opts?: { abort?: boolean }): Promise<LaneStats | null> {
+export async function closeLaneRun(run: string, maxMs = 90_000, opts?: { abort?: boolean; signal?: AbortSignal }): Promise<LaneStats | null> {
   const open = [...policies].filter(([, state]) => state.run === run);
-  for (const [, state] of open) {
-    state.closing = true;
-    if (opts?.abort && state.abort && !state.abort.signal.aborted) state.abort.abort(new LaneAbort('wounded'));
+  const abortOpen = () => {
+    for (const [, state] of open) {
+      if (state.abort && !state.abort.signal.aborted) state.abort.abort(new LaneAbort('wounded'));
+    }
+  };
+  for (const [, state] of open) state.closing = true;
+  if (opts?.abort || opts?.signal?.aborted) abortOpen();
+  else opts?.signal?.addEventListener('abort', abortOpen, { once: true });
+  try {
+    const started = Date.now();
+    while ((claiming > 0 || open.some(([, state]) => state.tasks > 0)) && Date.now() - started < maxMs) await sleep(20);
+  } finally {
+    opts?.signal?.removeEventListener('abort', abortOpen);
+    for (const [worktreeId, state] of open) if (policies.get(worktreeId) === state) policies.delete(worktreeId);
   }
-  const started = Date.now();
-  while ((claiming > 0 || open.some(([, state]) => state.tasks > 0)) && Date.now() - started < maxMs) await sleep(20);
-  for (const [worktreeId, state] of open) if (policies.get(worktreeId) === state) policies.delete(worktreeId);
   return open.length ? laneStats(open.map(([, state]) => state.timing)) : null;
 }
 function laneStats(timings: LaneTiming[]): LaneStats {

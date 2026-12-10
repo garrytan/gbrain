@@ -237,6 +237,7 @@ async function mayBeConnectorSource(engine: BrainEngine, opts: SyncOpts): Promis
 async function performManagedBranch(engine: BrainEngine, outer: SyncOpts): Promise<SyncResult> {
   const sourceId = outer.sourceId ?? 'default';
   const { currentDrainLease, withDrainLease } = await import('../../core/persistence/sync-lease.ts');
+  const { deadlinePassed } = await import('../../core/persistence/sync-drain.ts');
   const lockKey = syncLockId(sourceId);
   // GBRA-133: the settles an idle-clear tick leaves nothing to do (persistence/sync-idle-skips.ts), read inside the lease.
   let skips: ReadonlySet<IdleSkip> = new Set();
@@ -249,7 +250,6 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts): Promi
       : await (await import('../../core/persistence/sync-run.ts')).performManagedSync(engine, opts);
     // #6349: a delta past the cursor bound syncs in stages; a drain takes the next stage from where the last one landed
     // until it reaches HEAD (each stage freezes its own bounded manifest, and a stop resumes at the stored cursor).
-    const { deadlinePassed } = await import('../../core/persistence/sync-drain.ts');
     while (opts.drain && result.staged && result.drain?.outcome === 'synced' && !opts.dryRun && !opts.signal?.aborted) {
       // #6706: a caller deadline ends the catch-up between stages; the stage that landed is kept and the next run takes the next one.
       if (deadlinePassed(opts.deadlineAtMs)) { result = { ...result, drain: { ...result.drain, outcome: 'resumable', stop_reason: 'deadline' } }; break; }
@@ -266,7 +266,7 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts): Promi
       if (!next.staged) serr(`[sync] staged catch-up reached HEAD after ${stages} stages.`);
     }
     printInheritedOptions(result);
-    if (opts.dryRun || opts.signal?.aborted) return result;
+    if (opts.dryRun || opts.signal?.aborted || result.drain?.stop_reason === 'deadline' || deadlinePassed(opts.deadlineAtMs)) return result;
     skips = (await import('../../core/persistence/sync-idle-skips.ts')).idleSkips(sourceId);
     // GBRA-133: the ghost-page scan reads only pages and the source's config, so it runs beside the settles before it; its line still prints after theirs.
     const ghostScan = countSyncGhosts(engine, sourceId);
@@ -301,7 +301,7 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts): Promi
     // GST-2492 (B2): a rule this sync applied moves the held facts it narrows now. It runs once the lease is released only so
     // a follower sync does not wait on the move: the lease is re-entrant and the move's maintenance writes are not sync rows
     // (no claim waits on the lease), so running it inside would not deadlock either.
-    if (outer.signal?.aborted) return drained;
+    if (outer.signal?.aborted || drained.drain?.stop_reason === 'deadline' || deadlinePassed(outer.deadlineAtMs)) return drained;
     const moves = await import('../../core/facts/held-fact-move.ts');
     const held = currentDrainLease(sourceId) ? null : await moves.moveRuledSharedHeld(engine, sourceId)
       .catch((error: unknown) => { serr(`[sync] held facts under a new folder rule wait for the next maintenance cycle: ${error instanceof Error ? error.message : String(error)}`); return null; });

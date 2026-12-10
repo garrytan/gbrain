@@ -769,6 +769,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
         const budgets = wave.map(row => policy.deadlines ? preparationBudgetMs(row, policy, foregroundMs) : undefined);
         wave.forEach((_row, offset) => { clocks[start + offset] = startClaimPhase(now, cancels[offset]!.signal, budgets[offset]); });
         if (policy.deadlines) await markDispatched(engine, wave.map((row, offset) => ({ row, stamp: stampOf(start + offset)! })));
+        if (prepStopSignal?.aborted) break;
         const wavePreps = wave.map((row, offset) => {
           const i = start + offset;
           const budget = budgets[offset];
@@ -865,7 +866,19 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
       for (;;) {
         const publishRows = publishing.map(({ row }) => row);
         // #6278 lanes: a prefix publishes under the original group's order key, then drops its own begun mark.
-        const markOriginal = run.lane && publishRows.length < rows.length ? await awaitLaneBegin(run.lane, rows, undefined, run.signal) : null;
+        let markOriginal: (() => void) | null = null;
+        if (run.lane && publishRows.length < rows.length) {
+          try {
+            markOriginal = await awaitLaneBegin(run.lane, rows, undefined, run.signal);
+          } catch (err) {
+            if (err instanceof LaneAbort) {
+              run.lane.fallbacks++;
+              for (const row of publishRows) { held.delete(row.id); await releaseUnpublishedClaim(engine, row, 'group_member_waiting'); }
+              return progressed;
+            }
+            throw err;
+          }
+        }
         const hooks = markOriginal ? { ...run.hooks, began: () => { markOriginal(); run.hooks?.began?.(); } } : run.hooks;
         const result = await bounded(() => publishGroup(engine, publishRows, publishing.map(({ i }) => (prepared[i] as { ok: PreparedMutation }).ok), run.hostId, hooks, run.lane ?? null, undefined, run.signal));
         if (run.lane && publishRows.length < rows.length) run.lane.begun.delete(publishRows.at(-1)!.request_id);

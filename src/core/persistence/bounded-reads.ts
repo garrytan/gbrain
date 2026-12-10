@@ -241,10 +241,10 @@ class BoundedReadSession {
     if (this.generation === generation) {
       this.generation++;
       this.open = false;
-      if (!activeSignal?.aborted) void this.conn.executeRaw('ROLLBACK').catch(() => {});
+      if (!this.signal?.aborted) void this.conn.executeRaw('ROLLBACK').catch(() => {});
     }
     if (activeSignal?.aborted) {
-      this.closed = true;
+      if (this.signal?.aborted) this.closed = true;
       throw new DOMException('aborted', 'AbortError');
     }
     if (isConnectionEnd(failed.reason)) this.closed = true;

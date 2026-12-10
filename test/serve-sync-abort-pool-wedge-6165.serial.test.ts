@@ -28,6 +28,7 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer, startPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runDrain } from '../src/core/persistence/sync-drain.ts';
 import { executeClaimedGroup } from '../src/core/persistence/group-publish.ts';
+import { runReservedSession, type AbortableReservedHandle } from '../src/core/postgres-engine/transaction-abort.ts';
 import { awaitLaneBegin, awaitLaneTurn, closeLaneRun, LaneAbort, laneClaimed, laneFinished, laneOf, laneTask, openLanes } from '../src/core/persistence/sync-lanes.ts';
 import { poolHealthSnapshot } from '../src/core/postgres-engine/pool-stats.ts';
 import {
@@ -180,8 +181,9 @@ describe('serve-sync abort bounds (unit)', () => {
         source_id: 'src-a',
         worktree_id: worktreeId,
         operation: 'put_page',
+        slug: `notes/${id}`,
         execution_token: randomUUID(),
-        intent: ordered ? { kind: 'managed_sync_import', lane: runId, run_id: runId } : { kind: 'batch', batch_id: 'b-1' },
+        intent: ordered ? { kind: 'managed_sync_import', group: `${runId}:0`, lane: runId, run_id: runId } : { kind: 'batch', batch_id: 'b-1' },
       }) as unknown as WriteRequest;
       const rows = [mkRow('r1'), mkRow('r2')];
       const alreadyAborted = new AbortController();
@@ -211,6 +213,139 @@ describe('serve-sync abort bounds (unit)', () => {
         { id: 'r2', reason: 'group_member_waiting' },
       ]);
     }
+  });
+
+  test('runReservedSession refuses a handle without discard (releasing it once) and bounds a stalled cancel acknowledgement', async () => {
+    // Missing discard must refuse with postgres_cancellation_unavailable and release the handle cleanly even if signal is pre-aborted.
+    let releases = 0;
+    const noDiscard = {
+      unsafe: () => Object.assign(Promise.resolve([]), { cancel: async () => undefined }),
+      release: () => { releases++; },
+    } as unknown as AbortableReservedHandle;
+    const preAborted = new AbortController();
+    preAborted.abort(new Error('deadline'));
+    const err = await runReservedSession(noDiscard, async () => 'ok', { signal: preAborted.signal, cancelSettleMs: () => 50 })
+      .then(() => null, (e: unknown) => e as { reasonCode?: string });
+    expect(err?.reasonCode).toBe('postgres_cancellation_unavailable');
+    expect(releases).toBe(1);
+
+    // If SQL settles while pending.cancel() stalls, runReservedSession must bound cancellation by cancelSettleMs and discard.
+    let discarded = false;
+    let releasedAfterStall = 0;
+    let resolveQuery!: (rows: unknown[]) => void;
+    const stalledCancelHandle: AbortableReservedHandle = {
+      unsafe: () => Object.assign(
+        new Promise<unknown[]>(r => { resolveQuery = r; }),
+        { cancel: () => new Promise<void>(() => undefined) },
+      ),
+      discard: () => { discarded = true; },
+      release: () => { releasedAfterStall++; },
+    };
+    const callAc = new AbortController();
+    const started = Date.now();
+    await runReservedSession(stalledCancelHandle, async executeRaw => {
+      const p = executeRaw('SELECT 1', [], { signal: callAc.signal });
+      callAc.abort(new Error('caller_gone'));
+      resolveQuery([{ ok: 1 }]);
+      await p;
+    }, { cancelSettleMs: () => 60 });
+    // gstack-timing-ok: proves a stalled pending.cancel() settles within cancelSettleMs=60ms instead of hanging
+    expect(Date.now() - started).toBeLessThan(800);
+    expect(discarded).toBe(true);
+    expect(releasedAfterStall).toBe(0);
+  });
+
+  test('executeClaimedGroup catches LaneAbort on outer prefix awaitLaneBegin and stops if abort lands during markDispatched', async () => {
+    // Case A: member 0 prepared ok, member 1 aborted mid-prep -> outer prefix awaitLaneBegin throws LaneAbort; member 0 must be released cleanly.
+    const releasedA: Array<{ id: string; reason: string }> = [];
+    const worktreeId = randomUUID();
+    const runId = randomUUID();
+    const prevReqId = randomUUID();
+    openLanes(worktreeId, runId, 2, null);
+    const rowsA = ['p1', 'p2'].map((id, idx) => ({
+      id,
+      request_id: randomUUID(),
+      principal_kind: 'local_cli',
+      principal_id: 'cli-1',
+      source_id: 'src-a',
+      worktree_id: worktreeId,
+      operation: 'put_page',
+      slug: `notes/${id}`,
+      execution_token: randomUUID(),
+      intent: idx === 0
+        ? { kind: 'managed_sync_import', group: `${runId}:1`, lane: runId, run_id: runId, after: prevReqId }
+        : { kind: 'managed_sync_import', group: `${runId}:1`, lane: runId, run_id: runId },
+    })) as unknown as WriteRequest[];
+    const laneState = laneOf(rowsA[0]!)!;
+    laneClaimed(laneState, [{ ...rowsA[0]!, request_id: prevReqId } as WriteRequest]);
+    const fakeEngineA = {
+      kind: 'postgres',
+      releaseUnpublishedClaim: async (input: { id: string; reason: string }) => { releasedA.push({ id: input.id, reason: input.reason }); },
+      executeRaw: async (sql: string, params?: unknown[]) => {
+        if (sql.includes('claim_expires_at') && Array.isArray(params?.[0])) {
+          return (params[0] as string[]).map(id => ({ id }));
+        }
+        return [];
+      },
+    };
+    const progressedA = await executeClaimedGroup(fakeEngineA as never, rowsA, {
+      hostId: 'host-1',
+      lane: laneState,
+      policy: { deadlines: false, budgetMs: 30_000, maxAttempts: 2 } as never,
+      prepare: async (row, _reads, _tx, clock) => {
+        if (row.id === 'p1') return { kind: 'noop' } as never;
+        // Abort the lane while member 2 prepares so member 1 survives as a prefix and hits outer awaitLaneBegin.
+        void closeLaneRun(runId, 100, { abort: true });
+        const sig = clock?.signal;
+        if (sig?.aborted) throw sig.reason;
+        await new Promise<void>((_, reject) => {
+          sig?.addEventListener('abort', () => reject(sig.reason), { once: true });
+        });
+        throw new Error('unreachable');
+      },
+      settled: () => undefined,
+    });
+    expect(progressedA).toBe(false);
+    expect(releasedA).toEqual([
+      { id: 'p2', reason: 'group_member_waiting' },
+      { id: 'p1', reason: 'group_member_waiting' },
+    ]);
+
+    // Case B: stop arrives during markDispatched -> wave must not call prepare() and must release all rows.
+    const releasedB: string[] = [];
+    const acB = new AbortController();
+    let prepareCallsB = 0;
+    const fakeEngineB = {
+      kind: 'postgres',
+      releaseUnpublishedClaim: async (input: { id: string }) => { releasedB.push(input.id); },
+      renewClaimLeases: async () => ['m1'],
+      markDispatched: async () => { acB.abort(new Error('shutdown')); },
+      executeRaw: async (sql: string) => {
+        if (sql.includes('claim_phase')) acB.abort(new Error('shutdown'));
+        return [];
+      },
+    };
+    const rowB = {
+      id: 'm1',
+      request_id: randomUUID(),
+      principal_kind: 'local_cli',
+      principal_id: 'cli-1',
+      source_id: 'src-a',
+      worktree_id: randomUUID(),
+      operation: 'put_page',
+      slug: 'notes/m1',
+      execution_token: randomUUID(),
+      intent: { kind: 'batch', batch_id: 'b-2' },
+    } as unknown as WriteRequest;
+    const progressedB = await executeClaimedGroup(fakeEngineB as never, [rowB], {
+      hostId: 'host-1',
+      signal: acB.signal,
+      prepare: async () => { prepareCallsB++; return { kind: 'noop' } as never; },
+      settled: () => undefined,
+    });
+    expect(progressedB).toBe(false);
+    expect(prepareCallsB).toBe(0);
+    expect(releasedB).toEqual(['m1']);
   });
 });
 
@@ -366,16 +501,17 @@ describe.skipIf(!DATABASE_URL)('serve-sync deadline abort and pool health (Postg
 
   test('serve-sync 1s deadline abort mid-import frees Postgres pool so /admin/api/stats and /health?deep=1 answer 200 and SIGTERM disconnect settles fast', async () => {
     const home = makeTempDir('gbrain-serve-abort-home-');
-    const { engine, close } = await isolatedPersistencePostgres(DATABASE_URL!, 'instance', 3);
+    // Pool size 8 leaves long-hold capacity 8 - 3 = 5 >= 2 so resolveLanes opens real parallel sync lanes.
+    const { engine, close } = await isolatedPersistencePostgres(DATABASE_URL!, 'instance', 8);
     let server: Server | undefined;
     try {
-      await withEnv({ GBRAIN_HOME: home }, async () => {
+      await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_BULK_SIZE: '4', GBRAIN_SYNC_LANES: '2' }, async () => {
         const sourceId = `abort-src-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
         const repo = join(home, sourceId);
         mkdirSync(join(repo, 'notes'), { recursive: true });
         git(repo, 'init', '-q');
-        for (let i = 0; i < 6; i++) {
-          writeFileSync(join(repo, 'notes', `note-${i}.md`), `---\ntitle: Example Note ${i}\n---\nBody text for note ${i}.\n`);
+        for (let i = 0; i < 48; i++) {
+          writeFileSync(join(repo, 'notes', `note-${String(i).padStart(2, '0')}.md`), `---\ntitle: Example Note ${i}\n---\nBody text for note ${i}.\n`);
         }
         git(repo, 'add', '.');
         git(repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'seed');
@@ -430,29 +566,33 @@ describe.skipIf(!DATABASE_URL)('serve-sync deadline abort and pool health (Postg
         // Stall mid-import during a lane publication (holding open Postgres tx in awaitLaneTurn / before_commit)
         // so the 1s serve-sync deadline fires mid-import.
         let hitBeforeCommit = false;
+        let releaseStall!: () => void;
+        const stallReleased = new Promise<void>(resolve => { releaseStall = resolve; });
         installFaultHook(async name => {
           if (name === 'lane:applied' && !hitBeforeCommit) {
             hitBeforeCommit = true;
-            await Bun.sleep(1_400);
+            await Promise.race([stallReleased, Bun.sleep(2_500)]);
           }
         });
 
         const startedAt = Date.now();
         const start = await startDelegatedSync(
           engine,
-          { sourceId, noPull: true, noEmbed: true, noExtract: true, timeoutSeconds: 1, origin: 'background' },
+          { sourceId, noPull: true, noEmbed: true, noExtract: true, timeoutSeconds: 2, origin: 'background' },
           randomUUID(),
           { registration: { id: reg.id, credential: reg.credential, lane: 'cli' as const }, logLines: false },
         );
         expect(start.ok).toBe(true);
 
-        // Wait for the delegated sync job to reach terminal state after the 1s deadline abort.
+        // Wait for the delegated sync job to reach terminal state after the deadline abort fires mid-lane.
         let status = getDelegatedSyncStatus(start.jobId!);
-        const waitDeadline = Date.now() + 8_000;
+        const waitDeadline = Date.now() + 9_000;
         while (status.ok && status.state !== 'done' && status.state !== 'error' && Date.now() < waitDeadline) {
           await Bun.sleep(50);
           status = getDelegatedSyncStatus(start.jobId!);
         }
+        releaseStall();
+        expect(hitBeforeCommit).toBe(true);
         expect(status.ok).toBe(true);
         if (status.ok) {
           expect(status.state).toBe('done');
@@ -475,7 +615,7 @@ describe.skipIf(!DATABASE_URL)('serve-sync deadline abort and pool health (Postg
 
         const liveSnap = poolHealthSnapshot(engine);
         expect(liveSnap?.waiters).toBe(0);
-        expect(liveSnap?.checked_out ?? 0).toBeLessThan(4);
+        expect(liveSnap?.checked_out ?? 0).toBeLessThan(8);
 
         // Clean shutdown (SIGTERM sequence): shutdownDelegatedSync + consumer stop must settle quickly with 0 leaked connections.
         const shutStart = Date.now();

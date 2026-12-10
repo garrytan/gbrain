@@ -866,11 +866,11 @@ export async function drainManagedSync(engine: BrainEngine, opts: SyncOpts, anno
     if (laneRun) {
       // #6706 / GST-6165: a caller abort or deadline aborts in-flight lane waits and bounds lane teardown so open
       // lane transactions release their Postgres pool slots instead of sitting for up to 90s.
-      const aborted = opts.signal?.aborted === true;
+      const aborted = opts.signal?.aborted === true || result?.drain?.stop_reason === 'deadline' || deadlinePassed(opts.deadlineAtMs);
       const left = aborted
-        ? Math.min(opts.deadlineAtMs === undefined ? 5_000 : Math.max(0, opts.deadlineAtMs - Date.now()), 5_000)
+        ? Math.min(opts.deadlineAtMs === undefined ? 2_000 : Math.max(200, opts.deadlineAtMs - Date.now()), 2_000)
         : opts.deadlineAtMs === undefined ? null : Math.max(0, opts.deadlineAtMs - Date.now());
-      const closing = closeLaneRun(laneRun, left ?? undefined, { abort: aborted });
+      const closing = closeLaneRun(laneRun, left ?? undefined, { abort: aborted, signal: opts.signal });
       const stats = left === null ? await closing
         : await Promise.race([closing, new Promise<undefined>(resolve => { const t: ReturnType<typeof setTimeout> = setTimeout(() => resolve(undefined), left); t.unref?.(); })]);
       const lanes = result?.drain?.bulk?.lanes;

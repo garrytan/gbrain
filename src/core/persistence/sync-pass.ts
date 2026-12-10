@@ -389,8 +389,10 @@ type Exec = Pick<BrainEngine, 'executeRaw'>;
 async function withRoundSnapshot<T>(engine: BrainEngine, fn: (exec: Exec) => Promise<T>, signal?: AbortSignal): Promise<T> {
   if (engine.kind === 'pglite') return fn(engine);
   return engine.transaction(async tx => {
-    const isolation = tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const read = fn(tx);
+    const exec = tx.executeRaw.bind(tx);
+    const fencedTx: Exec = signal ? { executeRaw: (q, p, o) => exec(q, p, { ...o, signal: o?.signal ? AbortSignal.any([o.signal, signal]) : signal }) } : tx;
+    const isolation = fencedTx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const read = fn(fencedTx);
     try { await isolation; } catch (error) { read.catch(() => undefined); throw error; }
     return read;
   }, signal ? { signal } : undefined);

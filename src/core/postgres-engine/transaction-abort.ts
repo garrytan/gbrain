@@ -86,6 +86,8 @@ export async function withTransactionAbort<T>(
   }
 }
 
+import { hasPostgresCancellationCapability, postgresCancellationUnavailable } from './cancellation.ts';
+
 export interface AbortableReservedHandle extends Discardable {
   unsafe: (query: string, params?: unknown[], opts?: { prepare?: boolean; cancelFence?: boolean }) => Promise<unknown[]> & { cancel: () => Promise<void> };
   release: () => void;
@@ -111,11 +113,13 @@ export async function runReservedSession<T>(
       ? reserved.cancelAndDiscard({ timeout: opts.cancelSettleMs() }).catch(discardBestEffort)
       : (discardBestEffort(), Promise.resolve());
   };
-  sessionSignal?.addEventListener('abort', cancelSession, { once: true });
   try {
+    if (sessionSignal && !hasPostgresCancellationCapability(reserved)) throw postgresCancellationUnavailable();
+    sessionSignal?.addEventListener('abort', cancelSession, { once: true });
     if (sessionSignal?.aborted) { cancelSession(); throw new DOMException('aborted', 'AbortError'); }
     return await fn(async <R = Record<string, unknown>>(query: string, params?: unknown[], callOpts?: { signal?: AbortSignal; prepare?: boolean }): Promise<R[]> => {
       const callSignal = callOpts?.signal;
+      if (callSignal && !hasPostgresCancellationCapability(reserved)) throw postgresCancellationUnavailable();
       if (callSignal?.aborted || sessionSignal?.aborted) throw new DOMException('aborted', 'AbortError');
       const driverOpts = { prepare: callOpts?.prepare === true, ...(callSignal || sessionSignal ? { cancelFence: true } : {}) };
       const pending = reserved.unsafe(query, params, driverOpts);
@@ -136,12 +140,20 @@ export async function runReservedSession<T>(
         settled = true;
         callSignal.removeEventListener('abort', onCallAbort);
         clearTimeout(settleTimer);
-        if (cancellation) await cancellation;
+        if (cancellation) {
+          let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+          const settledCancel = await Promise.race([
+            cancellation.then(() => true),
+            new Promise<false>(resolve => { cancelTimer = setTimeout(() => resolve(false), opts.cancelSettleMs()); }),
+          ]);
+          clearTimeout(cancelTimer);
+          if (!settledCancel) retired = true;
+        }
         if (retired && !discarded) { discarded = true; discardBestEffort(); }
       }
     });
   } catch (error) {
-    if (sessionSignal?.aborted) { cancelSession(); throw new DOMException('aborted', 'AbortError'); }
+    if (sessionSignal?.aborted && hasPostgresCancellationCapability(reserved)) { cancelSession(); throw new DOMException('aborted', 'AbortError'); }
     throw error;
   } finally {
     sessionSignal?.removeEventListener('abort', cancelSession);
