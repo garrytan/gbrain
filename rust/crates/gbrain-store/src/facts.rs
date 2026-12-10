@@ -2701,6 +2701,8 @@ fn link_supersessions(
 }
 
 #[cfg(test)]
+mod contest_entity_scan_tests;
+#[cfg(test)]
 mod owner_only_once_tests;
 #[cfg(test)]
 mod replacement_target_snapshot_tests;
