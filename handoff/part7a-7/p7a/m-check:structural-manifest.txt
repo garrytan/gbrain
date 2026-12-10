@@ -1,0 +1,2 @@
+$ bash scripts/check-structural-manifest.sh
+OK: structural-suites.tsv fresh (structural suites: 583 · cases: 3141 · files: 377 · unknown: 1)

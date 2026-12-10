@@ -1,0 +1,6 @@
+PLAN: warn the PR body has no Plan: line, which reads as Plan: required (PLAN_RECORD_MISSING); fix: copy the brief's Plan line into the PR body (gstack-approvals render --plan "<line>" writes it under ## Approvals): Plan: approved: <run id or row id>, or Plan: exempt: <reason> [mode warn from Capy crew default]
+COMMIT: nothing left to commit
+BUILD: none passed (record the inspected sources, or pass --build per declared command)
+ROUTE: reviewed=8ef75f7eef08 current=7440c466e9fa behavior=0 docs=5 metadata=1 tests=0 base=128 context=0
+STOP: authored docs changed since review (docs/architecture/system-of-record.md,docs/designs/RUST_STORE_CRATE_BOUNDARIES.md,rust/docs/store/chronicle-reads.md,rust/docs/store/facts.md,rust/docs/store/keyspaces.md): recheck the plan items they touch (stage 2.2), then rerun with --docs-rechecked
+rc=3

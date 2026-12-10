@@ -1,0 +1,7 @@
+REVIEW_SCOPE_UNBOUND: pass 4 (ledger p4): no review-log row, so its fixes and dispositions cannot be counted
+REVIEW_SCOPE_UNBOUND: pass 5 (ledger p5): no review-log row, so its fixes and dispositions cannot be counted
+REVIEW_SCOPE_UNBOUND: trailer 68ec373314b8 Review-Finding: ci/rust-engine-store-boundaries reader=ci: names no finding this run's rows or ledgers hold
+REVIEW_SCOPE_UNBOUND: trailer 0b135c51d6ab Review-Finding: 01M9GKF71QCCZZH3E622TQCPXF reader=capy-automatic-review: names no finding this run's rows or ledgers hold
+REVIEW_ROWS_MISSING: readers ran (ledger p4, p5) with no review row from this run since 2026-12-10T16:50:00Z: Step 9.4's persistence never ran for them, so a stop, a fix-check grant or finish cannot bind them; log each pass and fix-check with gstack-review-log --start/--finish, and never hand-run a reader
+REVIEW_LOOP: passes=4 blocking_found=32 deferred=0 noted=2 fixed=15 scope=frozen open=32 unbound=4 ledgers_read=5
+REVIEW_LOOP: passes=4 blocking_found=32 deferred=0 noted=2 fixed=15 scope=frozen open=32 unbound=4 ledgers_read=5

@@ -1,0 +1,437 @@
+$ bun run scripts/stress/run.ts --postgres
+test:stress: 39 file(s) × 10 iteration(s) at 68ec373314b8 on Bun 1.4.5, changed versus db519b4c1876
+  helper test/helpers/postgres-engine-sql-cases.ts: 3 direct importer(s), stressing all
+  unit         test/chronicle-executor-sql-pin.test.ts
+  e2e          test/e2e/pooler-inherited-read-only-7183.test.ts
+  postgres-arm test/engine-parity/chronicle-backfill.test.ts
+  postgres-arm test/engine-parity/first-day-fact-bindings.test.ts
+  postgres-arm test/engine-parity/part7-exact21.test.ts
+  postgres-arm test/engine-parity/part7-facts21.test.ts
+  postgres-arm test/engine-parity/part7-repair33-checkpoint.test.ts
+  postgres-arm test/engine-parity/part7-repair33-replay.test.ts
+  postgres-arm test/engine-parity/part7-repair33.test.ts
+  postgres-arm test/engine-parity/part7-seeded-embedding-withdrawal.test.ts
+  unit         test/engine-sql-sql-text.test.ts
+  unit         test/engine-surface-coverage.test.ts
+  unit         test/eval-contradictions/no-valid-until-write.test.ts
+  postgres-arm test/held-move-plan-gst2497.test.ts
+  postgres-arm test/pages-prune-history-9737.test.ts
+  unit         test/part5-rule409-surface-absence.test.ts
+  unit         test/part7-exact21-caller-output-capture.test.ts
+  unit         test/part7-exact21-master-sql-pin.test.ts
+  unit         test/part7-facts-caller-output-capture.test.ts
+  unit         test/part7-facts-master-sql-pin.test.ts
+  unit         test/part7-facts-member-isolation.test.ts
+  unit         test/part7-facts-rust-adapter.test.ts
+  unit         test/part7-facts-sql-abort.test.ts
+  unit         test/part7-repair33-caller-bytes.test.ts
+  unit         test/part7-repair33-master-sql.test.ts
+  unit         test/part7-repair33-request-abort.test.ts
+  unit         test/part7-repair33-rust-adapter.test.ts
+  unit         test/part7-track2-member-registration.test.ts
+  unit         test/part7-track2-write-classification.test.ts
+  unit         test/part7-unfenced-facts-collation-report.test.ts
+  unit         test/postgres-engine-gauge-golden.test.ts
+  unit         test/postgres-rls-scope-inventory.test.ts
+  unit         test/refresh-barrier-state-audit.test.ts
+  unit         test/rust-engine-capability-classes.test.ts
+  unit         test/rust-engine-transaction-gate.test.ts
+  unit         test/rust-owner-ipc-confirming-reads.test.ts
+  unit         test/rust-owner-ipc-remote.test.ts
+  unit         test/shadow-evidence.test.ts
+  unit         test/trust-write-gate-drift.test.ts
+  postgres: GBRAIN_STRESS_ADMIN_URL, a fresh database per iteration (CREATE DATABASE … TEMPLATE)
+  setup 3.3s
+  ✓ test/chronicle-executor-sql-pin.test.ts iteration 1 (seed 142906) 0.2s, 22 executed
+  ✓ test/chronicle-executor-sql-pin.test.ts iteration 2 (seed 142907) 0.1s, 22 executed
+  ✓ test/chronicle-executor-sql-pin.test.ts iteration 3 (seed 142908) 0.1s, 22 executed
+  ✓ test/chronicle-executor-sql-pin.test.ts iteration 4 (seed 142909) 0.1s, 22 executed
+  ✓ test/chronicle-executor-sql-pin.test.ts iteration 5 (seed 142910) 0.1s, 22 executed
+  ✓ test/chronicle-executor-sql-pin.test.ts iteration 6 (seed 142911) 0.1s, 22 executed
+  ✓ test/chronicle-executor-sql-pin.test.ts iteration 7 (seed 142912) 0.1s, 22 executed
+  ✓ test/chronicle-executor-sql-pin.test.ts iteration 8 (seed 142913) 0.1s, 22 executed
+  ✓ test/chronicle-executor-sql-pin.test.ts iteration 9 (seed 142914) 0.1s, 22 executed
+  ✓ test/chronicle-executor-sql-pin.test.ts iteration 10 (seed 142915) 0.1s, 22 executed
+  ✓ test/e2e/pooler-inherited-read-only-7183.test.ts iteration 1 (seed 704829) 6.0s, 11 executed
+  ✓ test/e2e/pooler-inherited-read-only-7183.test.ts iteration 2 (seed 704830) 5.7s, 11 executed
+  ✓ test/e2e/pooler-inherited-read-only-7183.test.ts iteration 3 (seed 704831) 5.7s, 11 executed
+  ✓ test/e2e/pooler-inherited-read-only-7183.test.ts iteration 4 (seed 704832) 5.8s, 11 executed
+  ✓ test/e2e/pooler-inherited-read-only-7183.test.ts iteration 5 (seed 704833) 5.6s, 11 executed
+  ✓ test/e2e/pooler-inherited-read-only-7183.test.ts iteration 6 (seed 704834) 5.9s, 11 executed
+  ✓ test/e2e/pooler-inherited-read-only-7183.test.ts iteration 7 (seed 704835) 5.8s, 11 executed
+  ✓ test/e2e/pooler-inherited-read-only-7183.test.ts iteration 8 (seed 704836) 5.7s, 11 executed
+  ✓ test/e2e/pooler-inherited-read-only-7183.test.ts iteration 9 (seed 704837) 5.8s, 11 executed
+  ✓ test/e2e/pooler-inherited-read-only-7183.test.ts iteration 10 (seed 704838) 5.8s, 11 executed
+  ✓ test/engine-parity/chronicle-backfill.test.ts iteration 1 (seed 192020) 7.0s, 4 executed
+  ✓ test/engine-parity/chronicle-backfill.test.ts iteration 2 (seed 192021) 6.9s, 4 executed
+  ✓ test/engine-parity/chronicle-backfill.test.ts iteration 3 (seed 192022) 6.8s, 4 executed
+  ✓ test/engine-parity/chronicle-backfill.test.ts iteration 4 (seed 192023) 6.9s, 4 executed
+  ✓ test/engine-parity/chronicle-backfill.test.ts iteration 5 (seed 192024) 6.9s, 4 executed
+  ✓ test/engine-parity/chronicle-backfill.test.ts iteration 6 (seed 192025) 7.0s, 4 executed
+  ✓ test/engine-parity/chronicle-backfill.test.ts iteration 7 (seed 192026) 6.9s, 4 executed
+  ✓ test/engine-parity/chronicle-backfill.test.ts iteration 8 (seed 192027) 6.8s, 4 executed
+  ✓ test/engine-parity/chronicle-backfill.test.ts iteration 9 (seed 192028) 7.0s, 4 executed
+  ✓ test/engine-parity/chronicle-backfill.test.ts iteration 10 (seed 192029) 7.0s, 4 executed
+  ✓ test/engine-parity/first-day-fact-bindings.test.ts iteration 1 (seed 703118) 9.9s, 12 executed
+  ✓ test/engine-parity/first-day-fact-bindings.test.ts iteration 2 (seed 703119) 10.0s, 12 executed
+  ✓ test/engine-parity/first-day-fact-bindings.test.ts iteration 3 (seed 703120) 9.8s, 12 executed
+  ✓ test/engine-parity/first-day-fact-bindings.test.ts iteration 4 (seed 703121) 9.8s, 12 executed
+  ✓ test/engine-parity/first-day-fact-bindings.test.ts iteration 5 (seed 703122) 9.7s, 12 executed
+  ✓ test/engine-parity/first-day-fact-bindings.test.ts iteration 6 (seed 703123) 9.6s, 12 executed
+  ✓ test/engine-parity/first-day-fact-bindings.test.ts iteration 7 (seed 703124) 9.5s, 12 executed
+  ✓ test/engine-parity/first-day-fact-bindings.test.ts iteration 8 (seed 703125) 9.6s, 12 executed
+  ✓ test/engine-parity/first-day-fact-bindings.test.ts iteration 9 (seed 703126) 9.6s, 12 executed
+  ✓ test/engine-parity/first-day-fact-bindings.test.ts iteration 10 (seed 703127) 9.6s, 12 executed
+  ✓ test/engine-parity/part7-exact21.test.ts iteration 1 (seed 691339) 8.5s, 21 executed
+  ✓ test/engine-parity/part7-exact21.test.ts iteration 2 (seed 691340) 8.7s, 21 executed
+  ✓ test/engine-parity/part7-exact21.test.ts iteration 3 (seed 691341) 8.5s, 21 executed
+  ✓ test/engine-parity/part7-exact21.test.ts iteration 4 (seed 691342) 8.5s, 21 executed
+  ✓ test/engine-parity/part7-exact21.test.ts iteration 5 (seed 691343) 8.6s, 21 executed
+  ✓ test/engine-parity/part7-exact21.test.ts iteration 6 (seed 691344) 8.6s, 21 executed
+  ✓ test/engine-parity/part7-exact21.test.ts iteration 7 (seed 691345) 8.5s, 21 executed
+  ✓ test/engine-parity/part7-exact21.test.ts iteration 8 (seed 691346) 8.4s, 21 executed
+  ✓ test/engine-parity/part7-exact21.test.ts iteration 9 (seed 691347) 8.4s, 21 executed
+  ✓ test/engine-parity/part7-exact21.test.ts iteration 10 (seed 691348) 8.4s, 21 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 1 (seed 761683) 8.8s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 2 (seed 761684) 8.8s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 3 (seed 761685) 8.8s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 4 (seed 761686) 8.8s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 5 (seed 761687) 8.7s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 6 (seed 761688) 8.9s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 7 (seed 761689) 8.6s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 8 (seed 761690) 8.7s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 9 (seed 761691) 8.7s, 24 executed
+  ✓ test/engine-parity/part7-facts21.test.ts iteration 10 (seed 761692) 8.8s, 24 executed
+  ✓ test/engine-parity/part7-repair33-checkpoint.test.ts iteration 1 (seed 656642) 6.2s, 1 executed
+  ✓ test/engine-parity/part7-repair33-checkpoint.test.ts iteration 2 (seed 656643) 6.2s, 1 executed
+  ✓ test/engine-parity/part7-repair33-checkpoint.test.ts iteration 3 (seed 656644) 6.1s, 1 executed
+  ✓ test/engine-parity/part7-repair33-checkpoint.test.ts iteration 4 (seed 656645) 6.1s, 1 executed
+  ✓ test/engine-parity/part7-repair33-checkpoint.test.ts iteration 5 (seed 656646) 6.1s, 1 executed
+  ✓ test/engine-parity/part7-repair33-checkpoint.test.ts iteration 6 (seed 656647) 6.0s, 1 executed
+  ✓ test/engine-parity/part7-repair33-checkpoint.test.ts iteration 7 (seed 656648) 6.1s, 1 executed
+  ✓ test/engine-parity/part7-repair33-checkpoint.test.ts iteration 8 (seed 656649) 6.0s, 1 executed
+  ✓ test/engine-parity/part7-repair33-checkpoint.test.ts iteration 9 (seed 656650) 6.0s, 1 executed
+  ✓ test/engine-parity/part7-repair33-checkpoint.test.ts iteration 10 (seed 656651) 6.1s, 1 executed
+  ✓ test/engine-parity/part7-repair33-replay.test.ts iteration 1 (seed 393668) 6.0s, 1 executed
+  ✓ test/engine-parity/part7-repair33-replay.test.ts iteration 2 (seed 393669) 6.1s, 1 executed
+  ✓ test/engine-parity/part7-repair33-replay.test.ts iteration 3 (seed 393670) 6.2s, 1 executed
+  ✓ test/engine-parity/part7-repair33-replay.test.ts iteration 4 (seed 393671) 6.1s, 1 executed
+  ✓ test/engine-parity/part7-repair33-replay.test.ts iteration 5 (seed 393672) 6.1s, 1 executed
+  ✓ test/engine-parity/part7-repair33-replay.test.ts iteration 6 (seed 393673) 6.4s, 1 executed
+  ✓ test/engine-parity/part7-repair33-replay.test.ts iteration 7 (seed 393674) 6.1s, 1 executed
+  ✓ test/engine-parity/part7-repair33-replay.test.ts iteration 8 (seed 393675) 6.1s, 1 executed
+  ✓ test/engine-parity/part7-repair33-replay.test.ts iteration 9 (seed 393676) 6.2s, 1 executed
+  ✓ test/engine-parity/part7-repair33-replay.test.ts iteration 10 (seed 393677) 6.1s, 1 executed
+  ✓ test/engine-parity/part7-repair33.test.ts iteration 1 (seed 762357) 7.5s, 12 executed
+  ✓ test/engine-parity/part7-repair33.test.ts iteration 2 (seed 762358) 7.6s, 12 executed
+  ✓ test/engine-parity/part7-repair33.test.ts iteration 3 (seed 762359) 7.4s, 12 executed
+  ✓ test/engine-parity/part7-repair33.test.ts iteration 4 (seed 762360) 7.2s, 12 executed
+  ✓ test/engine-parity/part7-repair33.test.ts iteration 5 (seed 762361) 7.4s, 12 executed
+  ✓ test/engine-parity/part7-repair33.test.ts iteration 6 (seed 762362) 7.5s, 12 executed
+  ✓ test/engine-parity/part7-repair33.test.ts iteration 7 (seed 762363) 7.5s, 12 executed
+  ✓ test/engine-parity/part7-repair33.test.ts iteration 8 (seed 762364) 7.5s, 12 executed
+  ✓ test/engine-parity/part7-repair33.test.ts iteration 9 (seed 762365) 7.4s, 12 executed
+  ✓ test/engine-parity/part7-repair33.test.ts iteration 10 (seed 762366) 7.5s, 12 executed
+  ✓ test/engine-parity/part7-seeded-embedding-withdrawal.test.ts iteration 1 (seed 647995) 6.5s, 3 executed
+  ✓ test/engine-parity/part7-seeded-embedding-withdrawal.test.ts iteration 2 (seed 647996) 6.6s, 3 executed
+  ✓ test/engine-parity/part7-seeded-embedding-withdrawal.test.ts iteration 3 (seed 647997) 6.3s, 3 executed
+  ✓ test/engine-parity/part7-seeded-embedding-withdrawal.test.ts iteration 4 (seed 647998) 6.4s, 3 executed
+  ✓ test/engine-parity/part7-seeded-embedding-withdrawal.test.ts iteration 5 (seed 647999) 6.5s, 3 executed
+  ✓ test/engine-parity/part7-seeded-embedding-withdrawal.test.ts iteration 6 (seed 648000) 6.5s, 3 executed
+  ✓ test/engine-parity/part7-seeded-embedding-withdrawal.test.ts iteration 7 (seed 648001) 6.5s, 3 executed
+  ✓ test/engine-parity/part7-seeded-embedding-withdrawal.test.ts iteration 8 (seed 648002) 6.5s, 3 executed
+  ✓ test/engine-parity/part7-seeded-embedding-withdrawal.test.ts iteration 9 (seed 648003) 6.6s, 3 executed
+  ✓ test/engine-parity/part7-seeded-embedding-withdrawal.test.ts iteration 10 (seed 648004) 6.7s, 3 executed
+  ✓ test/engine-sql-sql-text.test.ts iteration 1 (seed 413004) 0.4s, 15 executed
+  ✓ test/engine-sql-sql-text.test.ts iteration 2 (seed 413005) 0.4s, 15 executed
+  ✓ test/engine-sql-sql-text.test.ts iteration 3 (seed 413006) 0.4s, 15 executed
+  ✓ test/engine-sql-sql-text.test.ts iteration 4 (seed 413007) 0.3s, 15 executed
+  ✓ test/engine-sql-sql-text.test.ts iteration 5 (seed 413008) 0.4s, 15 executed
+  ✓ test/engine-sql-sql-text.test.ts iteration 6 (seed 413009) 0.3s, 15 executed
+  ✓ test/engine-sql-sql-text.test.ts iteration 7 (seed 413010) 0.4s, 15 executed
+  ✓ test/engine-sql-sql-text.test.ts iteration 8 (seed 413011) 0.4s, 15 executed
+  ✓ test/engine-sql-sql-text.test.ts iteration 9 (seed 413012) 0.4s, 15 executed
+  ✓ test/engine-sql-sql-text.test.ts iteration 10 (seed 413013) 0.3s, 15 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 1 (seed 705282) 1.6s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 2 (seed 705283) 1.6s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 3 (seed 705284) 1.6s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 4 (seed 705285) 1.6s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 5 (seed 705286) 1.6s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 6 (seed 705287) 1.6s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 7 (seed 705288) 1.6s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 8 (seed 705289) 1.6s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 9 (seed 705290) 1.7s, 22 executed
+  ✓ test/engine-surface-coverage.test.ts iteration 10 (seed 705291) 1.6s, 22 executed
+  ✓ test/eval-contradictions/no-valid-until-write.test.ts iteration 1 (seed 373868) 0.2s, 4 executed
+  ✓ test/eval-contradictions/no-valid-until-write.test.ts iteration 2 (seed 373869) 0.2s, 4 executed
+  ✓ test/eval-contradictions/no-valid-until-write.test.ts iteration 3 (seed 373870) 0.2s, 4 executed
+  ✓ test/eval-contradictions/no-valid-until-write.test.ts iteration 4 (seed 373871) 0.2s, 4 executed
+  ✓ test/eval-contradictions/no-valid-until-write.test.ts iteration 5 (seed 373872) 0.2s, 4 executed
+  ✓ test/eval-contradictions/no-valid-until-write.test.ts iteration 6 (seed 373873) 0.2s, 4 executed
+  ✓ test/eval-contradictions/no-valid-until-write.test.ts iteration 7 (seed 373874) 0.2s, 4 executed
+  ✓ test/eval-contradictions/no-valid-until-write.test.ts iteration 8 (seed 373875) 0.2s, 4 executed
+  ✓ test/eval-contradictions/no-valid-until-write.test.ts iteration 9 (seed 373876) 0.2s, 4 executed
+  ✓ test/eval-contradictions/no-valid-until-write.test.ts iteration 10 (seed 373877) 0.2s, 4 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 1 (seed 869626) 31.0s, 4 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 2 (seed 869627) 31.2s, 4 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 3 (seed 869628) 31.0s, 4 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 4 (seed 869629) 31.2s, 4 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 5 (seed 869630) 30.9s, 4 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 6 (seed 869631) 31.4s, 4 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 7 (seed 869632) 31.1s, 4 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 8 (seed 869633) 31.2s, 4 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 9 (seed 869634) 30.9s, 4 executed
+  ✓ test/held-move-plan-gst2497.test.ts iteration 10 (seed 869635) 30.9s, 4 executed
+  ✓ test/pages-prune-history-9737.test.ts iteration 1 (seed 535332) 6.5s, 20 executed
+  ✓ test/pages-prune-history-9737.test.ts iteration 2 (seed 535333) 6.7s, 20 executed
+  ✓ test/pages-prune-history-9737.test.ts iteration 3 (seed 535334) 6.7s, 20 executed
+  ✓ test/pages-prune-history-9737.test.ts iteration 4 (seed 535335) 6.6s, 20 executed
+  ✓ test/pages-prune-history-9737.test.ts iteration 5 (seed 535336) 6.7s, 20 executed
+  ✓ test/pages-prune-history-9737.test.ts iteration 6 (seed 535337) 6.5s, 20 executed
+  ✓ test/pages-prune-history-9737.test.ts iteration 7 (seed 535338) 6.6s, 20 executed
+  ✓ test/pages-prune-history-9737.test.ts iteration 8 (seed 535339) 6.7s, 20 executed
+  ✓ test/pages-prune-history-9737.test.ts iteration 9 (seed 535340) 6.5s, 20 executed
+  ✓ test/pages-prune-history-9737.test.ts iteration 10 (seed 535341) 6.8s, 20 executed
+  ✓ test/part5-rule409-surface-absence.test.ts iteration 1 (seed 185846) 0.5s, 2 executed
+  ✓ test/part5-rule409-surface-absence.test.ts iteration 2 (seed 185847) 0.5s, 2 executed
+  ✓ test/part5-rule409-surface-absence.test.ts iteration 3 (seed 185848) 0.5s, 2 executed
+  ✓ test/part5-rule409-surface-absence.test.ts iteration 4 (seed 185849) 0.5s, 2 executed
+  ✓ test/part5-rule409-surface-absence.test.ts iteration 5 (seed 185850) 0.5s, 2 executed
+  ✓ test/part5-rule409-surface-absence.test.ts iteration 6 (seed 185851) 0.5s, 2 executed
+  ✓ test/part5-rule409-surface-absence.test.ts iteration 7 (seed 185852) 0.5s, 2 executed
+  ✓ test/part5-rule409-surface-absence.test.ts iteration 8 (seed 185853) 0.5s, 2 executed
+  ✓ test/part5-rule409-surface-absence.test.ts iteration 9 (seed 185854) 0.5s, 2 executed
+  ✓ test/part5-rule409-surface-absence.test.ts iteration 10 (seed 185855) 0.5s, 2 executed
+  ✓ test/part7-exact21-caller-output-capture.test.ts iteration 1 (seed 830161) 0.4s, 16 executed
+  ✓ test/part7-exact21-caller-output-capture.test.ts iteration 2 (seed 830162) 0.3s, 16 executed
+  ✓ test/part7-exact21-caller-output-capture.test.ts iteration 3 (seed 830163) 0.4s, 16 executed
+  ✓ test/part7-exact21-caller-output-capture.test.ts iteration 4 (seed 830164) 0.4s, 16 executed
+  ✓ test/part7-exact21-caller-output-capture.test.ts iteration 5 (seed 830165) 0.4s, 16 executed
+  ✓ test/part7-exact21-caller-output-capture.test.ts iteration 6 (seed 830166) 0.3s, 16 executed
+  ✓ test/part7-exact21-caller-output-capture.test.ts iteration 7 (seed 830167) 0.3s, 16 executed
+  ✓ test/part7-exact21-caller-output-capture.test.ts iteration 8 (seed 830168) 0.3s, 16 executed
+  ✓ test/part7-exact21-caller-output-capture.test.ts iteration 9 (seed 830169) 0.3s, 16 executed
+  ✓ test/part7-exact21-caller-output-capture.test.ts iteration 10 (seed 830170) 0.3s, 16 executed
+  ✓ test/part7-exact21-master-sql-pin.test.ts iteration 1 (seed 225942) 0.1s, 20 executed
+  ✓ test/part7-exact21-master-sql-pin.test.ts iteration 2 (seed 225943) 0.1s, 20 executed
+  ✓ test/part7-exact21-master-sql-pin.test.ts iteration 3 (seed 225944) 0.1s, 20 executed
+  ✓ test/part7-exact21-master-sql-pin.test.ts iteration 4 (seed 225945) 0.1s, 20 executed
+  ✓ test/part7-exact21-master-sql-pin.test.ts iteration 5 (seed 225946) 0.1s, 20 executed
+  ✓ test/part7-exact21-master-sql-pin.test.ts iteration 6 (seed 225947) 0.1s, 20 executed
+  ✓ test/part7-exact21-master-sql-pin.test.ts iteration 7 (seed 225948) 0.1s, 20 executed
+  ✓ test/part7-exact21-master-sql-pin.test.ts iteration 8 (seed 225949) 0.1s, 20 executed
+  ✓ test/part7-exact21-master-sql-pin.test.ts iteration 9 (seed 225950) 0.1s, 20 executed
+  ✓ test/part7-exact21-master-sql-pin.test.ts iteration 10 (seed 225951) 0.1s, 20 executed
+  ✓ test/part7-facts-caller-output-capture.test.ts iteration 1 (seed 259193) 26.6s, 17 executed
+  ✓ test/part7-facts-caller-output-capture.test.ts iteration 2 (seed 259194) 26.6s, 17 executed
+  ✓ test/part7-facts-caller-output-capture.test.ts iteration 3 (seed 259195) 26.5s, 17 executed
+  ✓ test/part7-facts-caller-output-capture.test.ts iteration 4 (seed 259196) 26.6s, 17 executed
+  ✓ test/part7-facts-caller-output-capture.test.ts iteration 5 (seed 259197) 26.7s, 17 executed
+  ✓ test/part7-facts-caller-output-capture.test.ts iteration 6 (seed 259198) 26.6s, 17 executed
+  ✓ test/part7-facts-caller-output-capture.test.ts iteration 7 (seed 259199) 26.5s, 17 executed
+  ✓ test/part7-facts-caller-output-capture.test.ts iteration 8 (seed 259200) 26.6s, 17 executed
+  ✓ test/part7-facts-caller-output-capture.test.ts iteration 9 (seed 259201) 26.8s, 17 executed
+  ✓ test/part7-facts-caller-output-capture.test.ts iteration 10 (seed 259202) 26.7s, 17 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 1 (seed 721300) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 2 (seed 721301) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 3 (seed 721302) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 4 (seed 721303) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 5 (seed 721304) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 6 (seed 721305) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 7 (seed 721306) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 8 (seed 721307) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 9 (seed 721308) 0.1s, 13 executed
+  ✓ test/part7-facts-master-sql-pin.test.ts iteration 10 (seed 721309) 0.1s, 13 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 1 (seed 470632) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 2 (seed 470633) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 3 (seed 470634) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 4 (seed 470635) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 5 (seed 470636) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 6 (seed 470637) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 7 (seed 470638) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 8 (seed 470639) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 9 (seed 470640) 0.1s, 22 executed
+  ✓ test/part7-facts-member-isolation.test.ts iteration 10 (seed 470641) 0.1s, 22 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 1 (seed 407700) 0.1s, 48 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 2 (seed 407701) 0.1s, 48 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 3 (seed 407702) 0.1s, 48 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 4 (seed 407703) 0.1s, 48 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 5 (seed 407704) 0.1s, 48 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 6 (seed 407705) 0.1s, 48 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 7 (seed 407706) 0.1s, 48 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 8 (seed 407707) 0.1s, 48 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 9 (seed 407708) 0.1s, 48 executed
+  ✓ test/part7-facts-rust-adapter.test.ts iteration 10 (seed 407709) 0.1s, 48 executed
+  ✓ test/part7-facts-sql-abort.test.ts iteration 1 (seed 31551) 0.1s, 2 executed
+  ✓ test/part7-facts-sql-abort.test.ts iteration 2 (seed 31552) 0.1s, 2 executed
+  ✓ test/part7-facts-sql-abort.test.ts iteration 3 (seed 31553) 0.1s, 2 executed
+  ✓ test/part7-facts-sql-abort.test.ts iteration 4 (seed 31554) 0.1s, 2 executed
+  ✓ test/part7-facts-sql-abort.test.ts iteration 5 (seed 31555) 0.1s, 2 executed
+  ✓ test/part7-facts-sql-abort.test.ts iteration 6 (seed 31556) 0.1s, 2 executed
+  ✓ test/part7-facts-sql-abort.test.ts iteration 7 (seed 31557) 0.1s, 2 executed
+  ✓ test/part7-facts-sql-abort.test.ts iteration 8 (seed 31558) 0.1s, 2 executed
+  ✓ test/part7-facts-sql-abort.test.ts iteration 9 (seed 31559) 0.1s, 2 executed
+  ✓ test/part7-facts-sql-abort.test.ts iteration 10 (seed 31560) 0.1s, 2 executed
+  ✓ test/part7-repair33-caller-bytes.test.ts iteration 1 (seed 62124) 0.5s, 13 executed
+  ✓ test/part7-repair33-caller-bytes.test.ts iteration 2 (seed 62125) 0.4s, 13 executed
+  ✓ test/part7-repair33-caller-bytes.test.ts iteration 3 (seed 62126) 0.4s, 13 executed
+  ✓ test/part7-repair33-caller-bytes.test.ts iteration 4 (seed 62127) 0.4s, 13 executed
+  ✓ test/part7-repair33-caller-bytes.test.ts iteration 5 (seed 62128) 0.5s, 13 executed
+  ✓ test/part7-repair33-caller-bytes.test.ts iteration 6 (seed 62129) 0.4s, 13 executed
+  ✓ test/part7-repair33-caller-bytes.test.ts iteration 7 (seed 62130) 0.5s, 13 executed
+  ✓ test/part7-repair33-caller-bytes.test.ts iteration 8 (seed 62131) 0.4s, 13 executed
+  ✓ test/part7-repair33-caller-bytes.test.ts iteration 9 (seed 62132) 0.5s, 13 executed
+  ✓ test/part7-repair33-caller-bytes.test.ts iteration 10 (seed 62133) 0.5s, 13 executed
+  ✓ test/part7-repair33-master-sql.test.ts iteration 1 (seed 828283) 0.1s, 13 executed
+  ✓ test/part7-repair33-master-sql.test.ts iteration 2 (seed 828284) 0.1s, 13 executed
+  ✓ test/part7-repair33-master-sql.test.ts iteration 3 (seed 828285) 0.1s, 13 executed
+  ✓ test/part7-repair33-master-sql.test.ts iteration 4 (seed 828286) 0.1s, 13 executed
+  ✓ test/part7-repair33-master-sql.test.ts iteration 5 (seed 828287) 0.1s, 13 executed
+  ✓ test/part7-repair33-master-sql.test.ts iteration 6 (seed 828288) 0.1s, 13 executed
+  ✓ test/part7-repair33-master-sql.test.ts iteration 7 (seed 828289) 0.1s, 13 executed
+  ✓ test/part7-repair33-master-sql.test.ts iteration 8 (seed 828290) 0.1s, 13 executed
+  ✓ test/part7-repair33-master-sql.test.ts iteration 9 (seed 828291) 0.1s, 13 executed
+  ✓ test/part7-repair33-master-sql.test.ts iteration 10 (seed 828292) 0.1s, 13 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 1 (seed 631625) 0.2s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 2 (seed 631626) 0.2s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 3 (seed 631627) 0.2s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 4 (seed 631628) 0.2s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 5 (seed 631629) 0.2s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 6 (seed 631630) 0.2s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 7 (seed 631631) 0.2s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 8 (seed 631632) 0.2s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 9 (seed 631633) 0.2s, 26 executed
+  ✓ test/part7-repair33-request-abort.test.ts iteration 10 (seed 631634) 0.2s, 26 executed
+  ✓ test/part7-repair33-rust-adapter.test.ts iteration 1 (seed 122391) 0.1s, 24 executed
+  ✓ test/part7-repair33-rust-adapter.test.ts iteration 2 (seed 122392) 0.1s, 24 executed
+  ✓ test/part7-repair33-rust-adapter.test.ts iteration 3 (seed 122393) 0.1s, 24 executed
+  ✓ test/part7-repair33-rust-adapter.test.ts iteration 4 (seed 122394) 0.1s, 24 executed
+  ✓ test/part7-repair33-rust-adapter.test.ts iteration 5 (seed 122395) 0.1s, 24 executed
+  ✓ test/part7-repair33-rust-adapter.test.ts iteration 6 (seed 122396) 0.1s, 24 executed
+  ✓ test/part7-repair33-rust-adapter.test.ts iteration 7 (seed 122397) 0.1s, 24 executed
+  ✓ test/part7-repair33-rust-adapter.test.ts iteration 8 (seed 122398) 0.1s, 24 executed
+  ✓ test/part7-repair33-rust-adapter.test.ts iteration 9 (seed 122399) 0.1s, 24 executed
+  ✓ test/part7-repair33-rust-adapter.test.ts iteration 10 (seed 122400) 0.1s, 24 executed
+  ✓ test/part7-track2-member-registration.test.ts iteration 1 (seed 825609) 0.4s, 100 executed
+  ✓ test/part7-track2-member-registration.test.ts iteration 2 (seed 825610) 0.4s, 100 executed
+  ✓ test/part7-track2-member-registration.test.ts iteration 3 (seed 825611) 0.4s, 100 executed
+  ✓ test/part7-track2-member-registration.test.ts iteration 4 (seed 825612) 0.4s, 100 executed
+  ✓ test/part7-track2-member-registration.test.ts iteration 5 (seed 825613) 0.4s, 100 executed
+  ✓ test/part7-track2-member-registration.test.ts iteration 6 (seed 825614) 0.4s, 100 executed
+  ✓ test/part7-track2-member-registration.test.ts iteration 7 (seed 825615) 0.4s, 100 executed
+  ✓ test/part7-track2-member-registration.test.ts iteration 8 (seed 825616) 0.4s, 100 executed
+  ✓ test/part7-track2-member-registration.test.ts iteration 9 (seed 825617) 0.4s, 100 executed
+  ✓ test/part7-track2-member-registration.test.ts iteration 10 (seed 825618) 0.4s, 100 executed
+  ✓ test/part7-track2-write-classification.test.ts iteration 1 (seed 644096) 0.1s, 1 executed
+  ✓ test/part7-track2-write-classification.test.ts iteration 2 (seed 644097) 0.1s, 1 executed
+  ✓ test/part7-track2-write-classification.test.ts iteration 3 (seed 644098) 0.1s, 1 executed
+  ✓ test/part7-track2-write-classification.test.ts iteration 4 (seed 644099) 0.1s, 1 executed
+  ✓ test/part7-track2-write-classification.test.ts iteration 5 (seed 644100) 0.1s, 1 executed
+  ✓ test/part7-track2-write-classification.test.ts iteration 6 (seed 644101) 0.1s, 1 executed
+  ✓ test/part7-track2-write-classification.test.ts iteration 7 (seed 644102) 0.1s, 1 executed
+  ✓ test/part7-track2-write-classification.test.ts iteration 8 (seed 644103) 0.1s, 1 executed
+  ✓ test/part7-track2-write-classification.test.ts iteration 9 (seed 644104) 0.1s, 1 executed
+  ✓ test/part7-track2-write-classification.test.ts iteration 10 (seed 644105) 0.1s, 1 executed
+  ✓ test/part7-unfenced-facts-collation-report.test.ts iteration 1 (seed 359354) 0.2s, 1 executed
+  ✓ test/part7-unfenced-facts-collation-report.test.ts iteration 2 (seed 359355) 0.2s, 1 executed
+  ✓ test/part7-unfenced-facts-collation-report.test.ts iteration 3 (seed 359356) 0.2s, 1 executed
+  ✓ test/part7-unfenced-facts-collation-report.test.ts iteration 4 (seed 359357) 0.2s, 1 executed
+  ✓ test/part7-unfenced-facts-collation-report.test.ts iteration 5 (seed 359358) 0.2s, 1 executed
+  ✓ test/part7-unfenced-facts-collation-report.test.ts iteration 6 (seed 359359) 0.2s, 1 executed
+  ✓ test/part7-unfenced-facts-collation-report.test.ts iteration 7 (seed 359360) 0.2s, 1 executed
+  ✓ test/part7-unfenced-facts-collation-report.test.ts iteration 8 (seed 359361) 0.2s, 1 executed
+  ✓ test/part7-unfenced-facts-collation-report.test.ts iteration 9 (seed 359362) 0.2s, 1 executed
+  ✓ test/part7-unfenced-facts-collation-report.test.ts iteration 10 (seed 359363) 0.2s, 1 executed
+  ✓ test/postgres-engine-gauge-golden.test.ts iteration 1 (seed 909186) 1.0s, 2 executed
+  ✓ test/postgres-engine-gauge-golden.test.ts iteration 2 (seed 909187) 1.0s, 2 executed
+  ✓ test/postgres-engine-gauge-golden.test.ts iteration 3 (seed 909188) 1.0s, 2 executed
+  ✓ test/postgres-engine-gauge-golden.test.ts iteration 4 (seed 909189) 1.0s, 2 executed
+  ✓ test/postgres-engine-gauge-golden.test.ts iteration 5 (seed 909190) 1.0s, 2 executed
+  ✓ test/postgres-engine-gauge-golden.test.ts iteration 6 (seed 909191) 1.0s, 2 executed
+  ✓ test/postgres-engine-gauge-golden.test.ts iteration 7 (seed 909192) 1.0s, 2 executed
+  ✓ test/postgres-engine-gauge-golden.test.ts iteration 8 (seed 909193) 1.0s, 2 executed
+  ✓ test/postgres-engine-gauge-golden.test.ts iteration 9 (seed 909194) 1.0s, 2 executed
+  ✓ test/postgres-engine-gauge-golden.test.ts iteration 10 (seed 909195) 1.0s, 2 executed
+  ✓ test/postgres-rls-scope-inventory.test.ts iteration 1 (seed 524156) 0.6s, 1 executed
+  ✓ test/postgres-rls-scope-inventory.test.ts iteration 2 (seed 524157) 0.6s, 1 executed
+  ✓ test/postgres-rls-scope-inventory.test.ts iteration 3 (seed 524158) 0.6s, 1 executed
+  ✓ test/postgres-rls-scope-inventory.test.ts iteration 4 (seed 524159) 0.6s, 1 executed
+  ✓ test/postgres-rls-scope-inventory.test.ts iteration 5 (seed 524160) 0.6s, 1 executed
+  ✓ test/postgres-rls-scope-inventory.test.ts iteration 6 (seed 524161) 0.6s, 1 executed
+  ✓ test/postgres-rls-scope-inventory.test.ts iteration 7 (seed 524162) 0.6s, 1 executed
+  ✓ test/postgres-rls-scope-inventory.test.ts iteration 8 (seed 524163) 0.6s, 1 executed
+  ✓ test/postgres-rls-scope-inventory.test.ts iteration 9 (seed 524164) 0.6s, 1 executed
+  ✓ test/postgres-rls-scope-inventory.test.ts iteration 10 (seed 524165) 0.6s, 1 executed
+  ✓ test/refresh-barrier-state-audit.test.ts iteration 1 (seed 886465) 0.2s, 1 executed
+  ✓ test/refresh-barrier-state-audit.test.ts iteration 2 (seed 886466) 0.2s, 1 executed
+  ✓ test/refresh-barrier-state-audit.test.ts iteration 3 (seed 886467) 0.2s, 1 executed
+  ✓ test/refresh-barrier-state-audit.test.ts iteration 4 (seed 886468) 0.2s, 1 executed
+  ✓ test/refresh-barrier-state-audit.test.ts iteration 5 (seed 886469) 0.2s, 1 executed
+  ✓ test/refresh-barrier-state-audit.test.ts iteration 6 (seed 886470) 0.2s, 1 executed
+  ✓ test/refresh-barrier-state-audit.test.ts iteration 7 (seed 886471) 0.2s, 1 executed
+  ✓ test/refresh-barrier-state-audit.test.ts iteration 8 (seed 886472) 0.2s, 1 executed
+  ✓ test/refresh-barrier-state-audit.test.ts iteration 9 (seed 886473) 0.2s, 1 executed
+  ✓ test/refresh-barrier-state-audit.test.ts iteration 10 (seed 886474) 0.2s, 1 executed
+  ✓ test/rust-engine-capability-classes.test.ts iteration 1 (seed 180252) 0.3s, 4 executed
+  ✓ test/rust-engine-capability-classes.test.ts iteration 2 (seed 180253) 0.4s, 4 executed
+  ✓ test/rust-engine-capability-classes.test.ts iteration 3 (seed 180254) 0.4s, 4 executed
+  ✓ test/rust-engine-capability-classes.test.ts iteration 4 (seed 180255) 0.3s, 4 executed
+  ✓ test/rust-engine-capability-classes.test.ts iteration 5 (seed 180256) 0.4s, 4 executed
+  ✓ test/rust-engine-capability-classes.test.ts iteration 6 (seed 180257) 0.3s, 4 executed
+  ✓ test/rust-engine-capability-classes.test.ts iteration 7 (seed 180258) 0.3s, 4 executed
+  ✓ test/rust-engine-capability-classes.test.ts iteration 8 (seed 180259) 0.3s, 4 executed
+  ✓ test/rust-engine-capability-classes.test.ts iteration 9 (seed 180260) 0.3s, 4 executed
+  ✓ test/rust-engine-capability-classes.test.ts iteration 10 (seed 180261) 0.3s, 4 executed
+  ✓ test/rust-engine-transaction-gate.test.ts iteration 1 (seed 472689) 17.1s, 27 executed
+  ✓ test/rust-engine-transaction-gate.test.ts iteration 2 (seed 472690) 17.2s, 27 executed
+  ✓ test/rust-engine-transaction-gate.test.ts iteration 3 (seed 472691) 17.2s, 27 executed
+  ✓ test/rust-engine-transaction-gate.test.ts iteration 4 (seed 472692) 17.1s, 27 executed
+  ✓ test/rust-engine-transaction-gate.test.ts iteration 5 (seed 472693) 17.1s, 27 executed
+  ✓ test/rust-engine-transaction-gate.test.ts iteration 6 (seed 472694) 17.2s, 27 executed
+  ✓ test/rust-engine-transaction-gate.test.ts iteration 7 (seed 472695) 17.2s, 27 executed
+  ✓ test/rust-engine-transaction-gate.test.ts iteration 8 (seed 472696) 17.1s, 27 executed
+  ✓ test/rust-engine-transaction-gate.test.ts iteration 9 (seed 472697) 17.1s, 27 executed
+  ✓ test/rust-engine-transaction-gate.test.ts iteration 10 (seed 472698) 17.2s, 27 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 1 (seed 215510) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 2 (seed 215511) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 3 (seed 215512) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 4 (seed 215513) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 5 (seed 215514) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 6 (seed 215515) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 7 (seed 215516) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 8 (seed 215517) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 9 (seed 215518) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-confirming-reads.test.ts iteration 10 (seed 215519) 0.1s, 16 executed
+  ✓ test/rust-owner-ipc-remote.test.ts iteration 1 (seed 124932) 1.2s, 11 executed
+  ✓ test/rust-owner-ipc-remote.test.ts iteration 2 (seed 124933) 1.2s, 11 executed
+  ✓ test/rust-owner-ipc-remote.test.ts iteration 3 (seed 124934) 1.2s, 11 executed
+  ✓ test/rust-owner-ipc-remote.test.ts iteration 4 (seed 124935) 1.1s, 11 executed
+  ✓ test/rust-owner-ipc-remote.test.ts iteration 5 (seed 124936) 1.2s, 11 executed
+  ✓ test/rust-owner-ipc-remote.test.ts iteration 6 (seed 124937) 1.2s, 11 executed
+  ✓ test/rust-owner-ipc-remote.test.ts iteration 7 (seed 124938) 1.2s, 11 executed
+  ✓ test/rust-owner-ipc-remote.test.ts iteration 8 (seed 124939) 1.2s, 11 executed
+  ✓ test/rust-owner-ipc-remote.test.ts iteration 9 (seed 124940) 1.2s, 11 executed
+  ✓ test/rust-owner-ipc-remote.test.ts iteration 10 (seed 124941) 1.2s, 11 executed
+  ✓ test/shadow-evidence.test.ts iteration 1 (seed 444515) 3.2s, 48 executed
+  ✓ test/shadow-evidence.test.ts iteration 2 (seed 444516) 3.2s, 48 executed
+  ✓ test/shadow-evidence.test.ts iteration 3 (seed 444517) 3.2s, 48 executed
+  ✓ test/shadow-evidence.test.ts iteration 4 (seed 444518) 3.2s, 48 executed
+  ✓ test/shadow-evidence.test.ts iteration 5 (seed 444519) 3.2s, 48 executed
+  ✓ test/shadow-evidence.test.ts iteration 6 (seed 444520) 3.2s, 48 executed
+  ✓ test/shadow-evidence.test.ts iteration 7 (seed 444521) 3.2s, 48 executed
+  ✓ test/shadow-evidence.test.ts iteration 8 (seed 444522) 3.2s, 48 executed
+  ✓ test/shadow-evidence.test.ts iteration 9 (seed 444523) 3.2s, 48 executed
+  ✓ test/shadow-evidence.test.ts iteration 10 (seed 444524) 3.2s, 48 executed
+  ✓ test/trust-write-gate-drift.test.ts iteration 1 (seed 232162) 0.1s, 1 executed
+  ✓ test/trust-write-gate-drift.test.ts iteration 2 (seed 232163) 0.1s, 1 executed
+  ✓ test/trust-write-gate-drift.test.ts iteration 3 (seed 232164) 0.1s, 1 executed
+  ✓ test/trust-write-gate-drift.test.ts iteration 4 (seed 232165) 0.1s, 1 executed
+  ✓ test/trust-write-gate-drift.test.ts iteration 5 (seed 232166) 0.1s, 1 executed
+  ✓ test/trust-write-gate-drift.test.ts iteration 6 (seed 232167) 0.1s, 1 executed
+  ✓ test/trust-write-gate-drift.test.ts iteration 7 (seed 232168) 0.1s, 1 executed
+  ✓ test/trust-write-gate-drift.test.ts iteration 8 (seed 232169) 0.1s, 1 executed
+  ✓ test/trust-write-gate-drift.test.ts iteration 9 (seed 232170) 0.1s, 1 executed
+  ✓ test/trust-write-gate-drift.test.ts iteration 10 (seed 232171) 0.1s, 1 executed
+
+test:stress: 39 passed, 0 failed, 0 not stressed (setup 3.3s, run 1604.0s). Manifest: .context/test-stress/stress-manifest.json
+rc=0

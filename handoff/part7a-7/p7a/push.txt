@@ -1,0 +1,6 @@
+REDACT_PREPUSH: false prompted=no deferred=unattended
+SEALED: clear
+GUARDS: pass (reused from pregate-finish-preflight.json at tree 7440c466e9fa: regen 1 entry fresh; guards 2 guard(s) passed: cli-goldens, regen-check)
+NEXT: Step 18
+PUSH: already_pushed remote=origin ref=vorflux/part7a-wip head=2643e7ee642714274ee69a94b8d19713f4d292c9
+rc=0

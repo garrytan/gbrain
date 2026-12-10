@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/write-attribution-legacy.test.ts:
+  Setting up brain schema (v349)...
+(pass) write attribution on an unmanaged brain > direct markdown, code and image imports stamp the local maintenance principal on the revision and the archived version [374.56ms]
+(pass) write attribution on an unmanaged brain > an unmanaged extract_facts cycle stamps the facts it reconciles [91.83ms]
+(pass) write attribution on an unmanaged brain > extract-takes stamps the takes it upserts [23.35ms]
+(pass) write attribution on an unmanaged brain > gbrain repair stale-atoms --apply stamps the retirement on the atom revision and its archived version [58.35ms]
+(pass) write attribution inventory > every direct writer is either attributed or listed as unattributed until Foundations 2 [243.38ms]
+
+test/trust-write-gate-drift.test.ts:
+(pass) write gate drift (ENG-21) > every inventoried writer calls the gate or is exempt with a reason; no exemption is stale [19.56ms]
+
+ 6 pass
+ 0 fail
+ 91 expect() calls
+Ran 6 tests across 2 files. [3.04s]

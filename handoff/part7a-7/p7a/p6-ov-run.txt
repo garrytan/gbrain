@@ -1,0 +1,5 @@
+NOTICE: gstack outside reviews send the review prompt and code to Codex (provider: openai) using the API key saved by codex login in /home/ubuntu/.codex/auth.json. Reviews stay on; this notice shows once per machine. To turn them off: gstack-config set codex_reviews disabled
+VERDICT: findings
+FINDINGS: P1
+OUTSIDE_STATUS: completed provider=codex-cli model=gpt-6.2-astra family=openai pass=p6
+rc=0

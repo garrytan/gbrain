@@ -1,0 +1,21 @@
+import * as fs from 'node:fs';
+import { execSync } from 'node:child_process';
+import { clearByTrailer, clearByReview } from '/code/garrytan/gstack/lib/review-trailer-clearing';
+const cwd = '/code/garrytan/gbrain';
+const rows = fs.readFileSync(process.env.HOME + '/.gstack/projects/garrytan-gbrain/vorflux-part7a-wip-reviews.jsonl', 'utf8').trim().split('\n').map(l => JSON.parse(l));
+const loop = JSON.parse(fs.readFileSync('/var/tmp/p7a/loop-now.json', 'utf8'));
+const head = execSync('git rev-parse HEAD', { cwd }).toString().trim();
+const tree = execSync('git rev-parse HEAD^{tree}', { cwd }).toString().trim();
+const now = new Date().toISOString();
+const synth = { skill: 'review', via: 'ship', completed: true, converged: true, status: 'clean', findings: [], findings_open: 0, pass: 1, range_base: null, commit_full: head, tree, timestamp: now, review_binding: { state: 'verified', start_wtree: tree, end_wtree: tree, started_at: now } };
+const all = [...rows, synth];
+const base = process.argv[2] ?? 'origin/master';
+const t = clearByTrailer(cwd, { head, baseRef: base, rows: all, open: loop.open });
+const tIds = new Set(t.map(x => x.id));
+const rest = loop.open.filter((b: any) => !tIds.has(typeof b === 'string' ? b : b.id));
+const r = clearByReview(cwd, { head, baseRef: base, rows: all, open: rest });
+const rIds = new Set(r.map(x => x.id));
+console.log('open', loop.open.length, 'trailer', t.length, 'review', r.length);
+for (const x of t) console.log('TRAILER', x.id, x.commit.slice(0, 10));
+for (const x of r) console.log('REVIEW', x.id, x.commit.slice(0, 10));
+for (const b of rest) { const id = typeof b === 'string' ? b : b.id; if (!rIds.has(id)) console.log('STILL_OPEN', JSON.stringify(b)); }

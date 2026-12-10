@@ -1,0 +1,6 @@
+changelog.d/fix-sharding-export-surface-oom.md
+scripts/sharding.ts
+test/export-surface-normalization.test.ts
+test/helpers/export-surface.ts
+test/scripts/sharding.test.ts
+test/scripts/unit-shard-budget.test.ts

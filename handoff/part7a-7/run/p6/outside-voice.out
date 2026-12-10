@@ -1,0 +1,37 @@
+REVIEWED_TREE: 7bdea6aa5538b148b0f20df58419d81d5219582b /code/garrytan/gbrain
+REVIEW_VERDICT: blocking=10 at=rust/crates/gbrain-store/src/facts/embed_backfill.rs:135,src/core/facts/embedding-stale-members.ts:38,src/core/engine-sql/part7-facts.ts:81,src/core/engine-sql/embedding-install.ts:62,src/core/chronicle/backfill.ts:137,src/core/rust-engine/store-members/trust-withdrawals.ts:14,src/core/rust-engine/owner-ipc/confirming-reads.ts:787,test/engine-parity/part7-seeded-embedding-withdrawal.test.ts:112,src/core/embed-facts.ts:200,rust/crates/gbrain-store/src/facts/part7_repair33.rs:112
+
+1. **A withdrawn scope-page claim can reach the embedding provider.** Scope writes use `page_slug='memory/scope'` and `entity_slug=null`. Forget records the withdrawal under `memory/scope`, but the new embedding scan checks only `*` for that row. The SQL batch uses the same subject rule. When a withdrawal has been recorded or replayed while its fact row is still active, the batch marks the text `not_withdrawn` and the SQL backfill can send it. Use the canonical withdrawal coverage predicate for both selection and installation. [Rust withdrawal check](/code/garrytan/gbrain/rust/crates/gbrain-store/src/facts/embed_backfill.rs:135) · [SQL batch predicate](/code/garrytan/gbrain/src/core/facts/embedding-stale-members.ts:23)
+   Severity: High. Blocks: yes
+
+2. **The SQL installer can mark an old vector current for edited text.** `xmin` identifies the writing transaction. If a transaction inserts or updates a fact, scans it, then edits its text again before installation, the version comparison still succeeds. The installer writes the old vector and stamps it with `md5` of the new text, so subsequent scans see a fresh embedding. An in-memory PGLite check confirmed that the same `xmin` matched after the second edit. Compare the scanned text or its digest at installation. [Embedding update](/code/garrytan/gbrain/src/core/facts/embedding-stale-members.ts:38)
+   Severity: High. Blocks: yes
+
+3. **An unknown relink action retires a live fact.** The SQL member sends every action other than `link` to the update that sets `expired_at`. Calling it with `action: "skip"` selected the retirement statement and returned success against a recording executor. The native member rejects unknown actions. Validate the action before issuing either update. [Relink dispatch](/code/garrytan/gbrain/src/core/engine-sql/part7-facts.ts:81)
+   Severity: High. Blocks: yes
+
+4. **Disabling embeddings can commit while a Postgres batch is installing vectors.** Enabled initialization deletes the `embedding_disabled` row. `SELECT … FOR SHARE` therefore locks only the model and dimensions in the normal enabled state. Another connection can insert `embedding_disabled=true` and commit while the installer continues writing under its earlier check. Both operations need a lock that exists when the switch row is absent. [Config lock](/code/garrytan/gbrain/src/core/engine-sql/embedding-install.ts:62) · [Enabled initialization](/code/garrytan/gbrain/src/commands/init-embedding-plane.ts:39)
+   Severity: Medium. Blocks: yes
+
+5. **Rust Chronicle previews recommend an apply command that fails on its first eligible page.** The typed batch read lets a single-source preview count candidates and emit `--yes`. Applying the preview calls `upsertChronicleRow` without a spending cap or `queueCampaignRow` with one. Both helpers still call `executeRaw`, which Rust refuses. Route both queue paths through the typed members and verify that applying a preview creates the pending row. [Backfill loop](/code/garrytan/gbrain/src/core/chronicle/backfill.ts:137) · [Uncapped write](/code/garrytan/gbrain/src/core/chronicle/ledger.ts:137) · [Capped write](/code/garrytan/gbrain/src/core/chronicle/campaign.ts:55)
+   Severity: Medium. Blocks: yes
+
+6. **A cancelled Rust request can still record a fact withdrawal.** The writer gate can hold the call until another transaction finishes. Once admitted, the adapter invokes the native write without checking the request signal. A recording native handle received the write and returned success even with an already-aborted signal. Check cancellation after admission and before writing the withdrawal ledger. [Withdrawal adapter](/code/garrytan/gbrain/src/core/rust-engine/store-members/trust-withdrawals.ts:14)
+   Severity: High. Blocks: yes
+
+7. **A promotion receipt read can overtake the write it is meant to confirm.** The branch moves receipt and lease writes into the operator-inspection set, which makes `membersWaitingFor` return an empty set. After a lost reply, `readPeoplePromotionReceipt` can now return a missing receipt or an old lease while the original write is still able to commit. The receipt reader is registered and served. Restore the ordering dependency for those writes. [Confirmation set](/code/garrytan/gbrain/src/core/rust-engine/owner-ipc/confirming-reads.ts:787) · [Owner ordering check](/code/garrytan/gbrain/src/core/rust-engine/owner-ipc/server.ts:194)
+   Severity: Medium. Blocks: yes
+
+8. **The end-to-end embedding parity test accepts a Rust run that never reaches its assertions.** Its first dimension probe calls `executeRaw`. The harness counts the resulting `raw_sql` refusal as an accepted outcome before it seeds a fact, calls the provider, or checks an installed vector. The production command also performs an unconditional raw source lookup before its new typed census. Make this test fail on a capability refusal and exercise the command through the Rust entry point. [Parity test](/code/garrytan/gbrain/test/engine-parity/part7-seeded-embedding-withdrawal.test.ts:112) · [Command entry point](/code/garrytan/gbrain/src/core/embed-facts.ts:78)
+   Severity: Medium. Blocks: yes
+
+9. **A fact backfill can keep taking row locks after its budget or migration signal expires.** The previous loop checked the caller’s signal before every update. The replacement passes the entire batch to the installer without that signal. If cancellation arrives during the first update, up to 99 more updates can run or wait on locks before the outer check rolls the transaction back. Propagate the composed signal to the install loop. [Batch handoff](/code/garrytan/gbrain/src/core/embed-facts.ts:200)
+   Severity: Medium. Blocks: yes
+
+10. **Every Rust job deletion decodes the entire migration impact log under the writer lock.** This also runs on ordinary `remove_on_complete` jobs with no impact records. Pruning *M* jobs with *N* impact rows performs *M × N* decodes, and one malformed unrelated impact row rolls back every such deletion. The branch’s own test counts 61 reads to clear a single matching row. Backfill the job index once and use it for subsequent deletions. [Impact scan](/code/garrytan/gbrain/rust/crates/gbrain-store/src/facts/part7_repair33.rs:112) · [Read-count test](/code/garrytan/gbrain/rust/crates/gbrain-store/src/facts/part7_repair33.rs:382)
+    Severity: Medium. Blocks: yes
+
+The full-project typecheck exhausted its heap. A separate typecheck completed for the changed source and test files with zero diagnostics.
+
+Recommendation: Hold the merge because the embedding batch can classify a withdrawn `memory/scope` claim as eligible and send its text to the provider.
+VERDICT: FINDINGS

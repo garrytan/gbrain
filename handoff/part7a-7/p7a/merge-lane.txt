@@ -1,0 +1,171 @@
+[test/chronicle-executor-sql-pin.test.ts]  22 pass
+[test/chronicle-executor-sql-pin.test.ts]  0 fail
+[test/cli-contract.test.ts] (fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11002.60ms]
+[test/cli-contract.test.ts] (fail) D5 json contract: one success and one failure per json-declared command > doctor --json: success shape and failure envelope [4281.52ms]
+[test/cli-contract.test.ts] (fail) D5 json contract: one success and one failure per json-declared command > value --json: success shape and failure envelope [1564.66ms]
+[test/cli-contract.test.ts] (fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11002.60ms]
+[test/cli-contract.test.ts] (fail) D5 json contract: one success and one failure per json-declared command > doctor --json: success shape and failure envelope [4281.52ms]
+[test/cli-contract.test.ts] (fail) D5 json contract: one success and one failure per json-declared command > value --json: success shape and failure envelope [1564.66ms]
+[test/cli-contract.test.ts]  32 pass
+[test/cli-contract.test.ts]  3 fail
+FILE_FAILED test/cli-contract.test.ts rc=1
+185 |   expect(r.exitCode, `${name}: failing invocation exits non-zero`).not.toBe(0);
+                                                                             ^
+error: setup: failing invocation exits non-zero
+
+Expected: not 0
+
+      at assertFailureShape (/code/garrytan/gbrain/test/cli-contract.test.ts:185:72)
+      at <anonymous> (/code/garrytan/gbrain/test/cli-contract.test.ts:232:9)
+(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11002.60ms]
+(pass) D5 json contract: one success and one failure per json-declared command > post-upgrade --json: success shape and failure envelope [698.22ms]
+(pass) D5 json contract: one success and one failure per json-declared command > apply-migrations --json: success shape and failure envelope [1716.98ms]
+180 | const JSON_DECLARED: ReadonlyArray<{ name: string; mode: 'document' | 'ndjson' }> = CLI_COMMANDS.flatMap(c => c.json
+181 |   ? [{ name: c.name, mode: c.json }]
+182 |   : Object.entries(c.jsonSubcommands ?? {}).map(([sub, mode]) => ({ name: `${c.name} ${sub}`, mode })));
+183 | 
+184 | function assertFailureShape(name: string, mode: 'document' | 'ndjson', r: CliResult): void {
+185 |   expect(r.exitCode, `${name}: failing invocation exits non-zero`).not.toBe(0);
+                                                                             ^
+error: doctor: failing invocation exits non-zero
+
+Expected: not 0
+
+      at assertFailureShape (/code/garrytan/gbrain/test/cli-contract.test.ts:185:72)
+      at <anonymous> (/code/garrytan/gbrain/test/cli-contract.test.ts:232:9)
+(fail) D5 json contract: one success and one failure per json-declared command > doctor --json: success shape and failure envelope [4281.52ms]
+(pass) D5 json contract: one success and one failure per json-declared command > dream --json: success shape and failure envelope [1375.66ms]
+(pass) D5 json contract: one success and one failure per json-declared command > import --json: success shape and failure envelope [1847.88ms]
+(pass) D5 json contract: one success and one failure per json-declared command > embed --json: success shape and failure envelope [1169.92ms]
+(pass) D5 json contract: one success and one failure per json-declared command > eval export --json: success shape and failure envelope [1135.53ms]
+(pass) D5 json contract: one success and one failure per json-declared command > eval replay --json: success shape and failure envelope [1165.47ms]
+(pass) D5 json contract: one success and one failure per json-declared command > eval gate --json: success shape and failure envelope [1872.44ms]
+(pass) D5 json contract: one success and one failure per json-declared command > sync --json: success shape and failure envelope [2531.51ms]
+(pass) D5 json contract: one success and one failure per json-declared command > diag --json: success shape and failure envelope [1493.12ms]
+180 | const JSON_DECLARED: ReadonlyArray<{ name: string; mode: 'document' | 'ndjson' }> = CLI_COMMANDS.flatMap(c => c.json
+181 |   ? [{ name: c.name, mode: c.json }]
+182 |   : Object.entries(c.jsonSubcommands ?? {}).map(([sub, mode]) => ({ name: `${c.name} ${sub}`, mode })));
+183 | 
+184 | function assertFailureShape(name: string, mode: 'document' | 'ndjson', r: CliResult): void {
+185 |   expect(r.exitCode, `${name}: failing invocation exits non-zero`).not.toBe(0);
+                                                                             ^
+error: value: failing invocation exits non-zero
+
+Expected: not 0
+
+      at assertFailureShape (/code/garrytan/gbrain/test/cli-contract.test.ts:185:72)
+      at <anonymous> (/code/garrytan/gbrain/test/cli-contract.test.ts:232:9)
+(fail) D5 json contract: one success and one failure per json-declared command > value --json: success shape and failure envelope [1564.66ms]
+(pass) D5 json contract: one success and one failure per json-declared command > profile --json: success shape and failure envelope [1481.77ms]
+(pass) D5 json contract: one success and one failure per json-declared command > beliefs --json: success shape and failure envelope [1137.18ms]
+(pass) D5 json contract: one success and one failure per json-declared command > trust --json: success shape and failure envelope [1258.06ms]
+
+3 tests failed:
+(fail) D5 json contract: one success and one failure per json-declared command > setup --json: success shape and failure envelope [11002.60ms]
+(fail) D5 json contract: one success and one failure per json-declared command > doctor --json: success shape and failure envelope [4281.52ms]
+(fail) D5 json contract: one success and one failure per json-declared command > value --json: success shape and failure envelope [1564.66ms]
+
+ 32 pass
+ 3 fail
+ 157 expect() calls
+Ran 35 tests across 1 file. [59.51s]
+[test/connect-headers-helper-gst6083.test.ts]  18 pass
+[test/connect-headers-helper-gst6083.test.ts]  0 fail
+[test/e2e/pooler-inherited-read-only-7183.test.ts]  11 pass
+[test/e2e/pooler-inherited-read-only-7183.test.ts]  0 fail
+[test/engine-parity/chronicle-backfill.test.ts]  4 pass
+[test/engine-parity/chronicle-backfill.test.ts]  0 fail
+[test/engine-parity/first-day-fact-bindings.test.ts]  12 pass
+[test/engine-parity/first-day-fact-bindings.test.ts]  0 fail
+[test/engine-parity/part7-exact21.test.ts]  21 pass
+[test/engine-parity/part7-exact21.test.ts]  0 fail
+[test/engine-parity/part7-facts21.test.ts]  24 pass
+[test/engine-parity/part7-facts21.test.ts]  0 fail
+[test/engine-parity/part7-repair33-checkpoint.test.ts]  1 pass
+[test/engine-parity/part7-repair33-checkpoint.test.ts]  0 fail
+[test/engine-parity/part7-repair33-replay.test.ts]  1 pass
+[test/engine-parity/part7-repair33-replay.test.ts]  0 fail
+[test/engine-parity/part7-repair33.test.ts]  12 pass
+[test/engine-parity/part7-repair33.test.ts]  0 fail
+[test/engine-parity/part7-seeded-embedding-withdrawal.test.ts]  3 pass
+[test/engine-parity/part7-seeded-embedding-withdrawal.test.ts]  0 fail
+[test/engine-surface-coverage.test.ts]  22 pass
+[test/engine-surface-coverage.test.ts]  0 fail
+[test/eval-contradictions/no-valid-until-write.test.ts]  4 pass
+[test/eval-contradictions/no-valid-until-write.test.ts]  0 fail
+[test/export-surface-normalization.test.ts]  22 pass
+[test/export-surface-normalization.test.ts]  0 fail
+[test/held-move-plan-gst2497.test.ts]  4 pass
+[test/held-move-plan-gst2497.test.ts]  2 skip
+[test/held-move-plan-gst2497.test.ts]  0 fail
+[test/pages-prune-history-9737.test.ts]  20 pass
+[test/pages-prune-history-9737.test.ts]  0 fail
+[test/part5-rule409-surface-absence.test.ts]  2 pass
+[test/part5-rule409-surface-absence.test.ts]  0 fail
+[test/part7-exact21-caller-output-capture.test.ts]  16 pass
+[test/part7-exact21-caller-output-capture.test.ts]  0 fail
+[test/part7-exact21-master-sql-pin.test.ts]  20 pass
+[test/part7-exact21-master-sql-pin.test.ts]  0 fail
+[test/part7-facts-caller-output-capture.test.ts]  17 pass
+[test/part7-facts-caller-output-capture.test.ts]  0 fail
+[test/part7-facts-master-sql-pin.test.ts]  13 pass
+[test/part7-facts-master-sql-pin.test.ts]  0 fail
+[test/part7-facts-member-isolation.test.ts]  22 pass
+[test/part7-facts-member-isolation.test.ts]  0 fail
+[test/part7-facts-rust-adapter.test.ts]  48 pass
+[test/part7-facts-rust-adapter.test.ts]  0 fail
+[test/part7-facts-sql-abort.test.ts]  2 pass
+[test/part7-facts-sql-abort.test.ts]  0 fail
+[test/part7-repair33-caller-bytes.test.ts]  13 pass
+[test/part7-repair33-caller-bytes.test.ts]  0 fail
+[test/part7-repair33-master-sql.test.ts]  13 pass
+[test/part7-repair33-master-sql.test.ts]  0 fail
+[test/part7-repair33-request-abort.test.ts]  26 pass
+[test/part7-repair33-request-abort.test.ts]  0 fail
+[test/part7-repair33-rust-adapter.test.ts]  24 pass
+[test/part7-repair33-rust-adapter.test.ts]  0 fail
+[test/part7-track2-member-registration.test.ts]  100 pass
+[test/part7-track2-member-registration.test.ts]  0 fail
+[test/part7-track2-write-classification.test.ts]  1 pass
+[test/part7-track2-write-classification.test.ts]  0 fail
+[test/part7-unfenced-facts-collation-report.test.ts]  1 pass
+[test/part7-unfenced-facts-collation-report.test.ts]  0 fail
+[test/postgres-driver-vendor-6930.test.ts]  1 pass
+[test/postgres-driver-vendor-6930.test.ts]  0 fail
+[test/postgres-driver-vendor.test.ts]  7 pass
+[test/postgres-driver-vendor.test.ts]  0 fail
+[test/postgres-rls-scope-inventory.test.ts]  1 pass
+[test/postgres-rls-scope-inventory.test.ts]  0 fail
+[test/postgres-transaction-cancel-order.test.ts]  12 pass
+[test/postgres-transaction-cancel-order.test.ts]  0 fail
+[test/refresh-barrier-state-audit.test.ts]  1 pass
+[test/refresh-barrier-state-audit.test.ts]  0 fail
+[test/relay-v2-worker-acp.test.ts]  12 pass
+[test/relay-v2-worker-acp.test.ts]  0 fail
+[test/rust-engine-capability-classes.test.ts]  4 pass
+[test/rust-engine-capability-classes.test.ts]  0 fail
+[test/rust-engine-transaction-gate.test.ts]  27 pass
+[test/rust-engine-transaction-gate.test.ts]  0 fail
+[test/rust-owner-ipc-confirming-reads.test.ts]  16 pass
+[test/rust-owner-ipc-confirming-reads.test.ts]  0 fail
+[test/rust-owner-ipc-remote.test.ts]  11 pass
+[test/rust-owner-ipc-remote.test.ts]  0 fail
+[test/scripts/sharding.test.ts]  37 pass
+[test/scripts/sharding.test.ts]  0 fail
+[test/scripts/unit-shard-budget.test.ts]  3 pass
+[test/scripts/unit-shard-budget.test.ts]  0 fail
+[test/serve-sync-abort-pool-wedge-6165.serial.test.ts]  21 pass
+[test/serve-sync-abort-pool-wedge-6165.serial.test.ts]  0 fail
+[test/shadow-evidence.test.ts]  48 pass
+[test/shadow-evidence.test.ts]  0 fail
+[test/trust-write-gate-drift.test.ts]  1 pass
+[test/trust-write-gate-drift.test.ts]  0 fail
+
+ 753 pass
+ 2 skip
+ 3 fail
+Ran 758 tests across 47 files.
+lane=1
+test/engine-parity/coverage.test.ts rc=0
+test/engine-surface-coverage.test.ts rc=0
+test/rust-engine-store-boundaries.test.ts rc=0

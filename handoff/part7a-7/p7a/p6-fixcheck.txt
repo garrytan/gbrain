@@ -1,0 +1,1 @@
+p6 fix verification at 508b421c5c (34 findings): 30 FIXED, 2 RULED (p2/outside-voice#8, p3/outside-voice#7: full 0x12 scan kept by owner ruling EMBER-p7-capy-0x14), 2 Low notes STILL_PRESENT (p2/outside-voice#10, p3/outside-voice#8, pages.ts:412). NEW MUST-FIX: none.

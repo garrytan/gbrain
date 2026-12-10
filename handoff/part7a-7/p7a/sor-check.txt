@@ -1,0 +1,1 @@
+OK: no direct derived-table writes outside the reconcile layer in src/ + scripts/

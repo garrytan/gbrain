@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-repair33.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) replayPagePurges preserves purged_at while replacing slug and request [56.85ms]
+(pass) restoreArchivedSource restores exactly one archived source [19.93ms]
+(pass) writeReasonPurgeTombstones deduplicates repeated input [16.25ms]
+(pass) expireCapturedFacts expires only its supplied captured fact [30.87ms]
+(pass) insertImpactLogRow accepts nullable fields and structured details at the write boundary [16.96ms]
+(pass) reattributeSessionFacts changes the supplied active user fact [21.42ms]
+(pass) rehomeEntityFacts moves only the requested source and leaves other entities alone [27.37ms]
+(pass) replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version [17.45ms]
+(pass) restoreOntologyFact reactivates an eligible expired ontology observation only [22.62ms]
+(pass) retireSessionTakes retires one eligible self fact take and preserves its control [40.94ms]
+(pass) deriveAccessReaders preserves the page revision and its restrictive frontmatter reader policy [25.56ms]
+(pass) rewriteTimelineRow changes only the target global timeline row [26.05ms]
+[postgres arm] test/engine-parity/part7-repair33.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+
+ 12 pass
+ 0 fail
+ 58 expect() calls
+Ran 12 tests across 1 file. [5.66s]

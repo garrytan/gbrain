@@ -1,0 +1,37 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part7-repair33.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) replayPagePurges preserves purged_at while replacing slug and request [59.74ms]
+(pass) restoreArchivedSource restores exactly one archived source [20.20ms]
+(pass) writeReasonPurgeTombstones deduplicates repeated input [14.53ms]
+(pass) expireCapturedFacts expires only its supplied captured fact [28.72ms]
+(pass) insertImpactLogRow accepts nullable fields and structured details at the write boundary [16.17ms]
+(pass) reattributeSessionFacts changes the supplied active user fact [20.23ms]
+(pass) rehomeEntityFacts moves only the requested source and leaves other entities alone [25.17ms]
+(pass) replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version [16.10ms]
+(pass) restoreOntologyFact reactivates an eligible expired ontology observation only [21.44ms]
+(pass) retireSessionTakes retires one eligible self fact take and preserves its control [37.08ms]
+(pass) deriveAccessReaders preserves the page revision and its restrictive frontmatter reader policy [24.47ms]
+(pass) rewriteTimelineRow changes only the target global timeline row [25.90ms]
+[postgres arm] test/engine-parity/part7-repair33.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+39 |   for (const backend of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) {
+40 |     for (const name of [
+41 |       'replayPagePurges', 'restoreArchivedSource', 'writeReasonPurgeTombstones', 'expireCapturedFacts',
+42 |       'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts', 'replaceOpCheckpointAtVersion',
+43 |       'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders', 'rewriteTimelineRow',
+44 |     ]) expect(reached.has(`${backend}:${name}`), `${backend}:${name} not reached`).toBe(true);
+                                                                                        ^
+error: pglite:replayPagePurges not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/part7-repair33.test.ts:44:84)
+(fail) (unnamed) [0.92ms]
+
+ 12 pass
+ 1 fail
+ 59 expect() calls
+Ran 13 tests across 1 file. [5.90s]
