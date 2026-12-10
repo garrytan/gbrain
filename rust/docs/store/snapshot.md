@@ -67,8 +67,10 @@ that cannot open a directory skips the step).
 The copy has `records.redb`, `FORMAT` and, written last after both are synced, `SNAPSHOT.json`. A
 directory without `SNAPSHOT.json` is incomplete.
 The format number in the copy's `FORMAT` and in its manifest is the one in the format record of the pinned records, not the one
-`FORMAT` held when the call began (a seed call that committed the seeded number, 26, just before the pin may not have renamed
-`FORMAT` yet), so the copy's `FORMAT`, records and manifest agree.
+`FORMAT` held when the call began. A seed publishes the format-28 `FORMAT` barrier before its records commit;
+the separately read sidecar can therefore be ahead of the pinned committed records. A pin can also see records
+committed after the sidecar was read. The copy uses only its pinned records for the number, so its `FORMAT`,
+records and manifest agree.
 
 ## The manifest
 
