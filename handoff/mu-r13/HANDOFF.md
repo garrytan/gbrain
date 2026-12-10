@@ -34,15 +34,20 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
      cargo 8/2; parity with addon-41ef 22/2 on embedded/served/config (the Exa case sends the family-tagged company).
    - N3/CARBON-7 a8f8cc3b9a: putPage catch reads currentRevision at exactSlug ? slug : normalizeSlug(slug), exactSlug read.
      Parity "a rejected revision check ..." green 25/0 x5; red (old pages.ts) 24/1 on the 3 Rust arms.
-4. N1 + CARBON-1: in progress (second compaction at this point; no edits yet, head a8f8cc3b9a).
-   Design (served/session-calls.ts storedSlugClaimHolds ~l.422, called ~l.246):
-   - Closed allowlist of write members whose SQL runs validateSlug: putPage (slug args[0], opts args[2] only, plain
-     record, never args[1]), upsertChunks/sealChunks (args[0], args[2]), createSegmentedPageShell (args[0], args[2]),
-     lockPageKeys (args[0] key array: each key with slug === storedSlug checked in its key.sourceId). Others fail closed.
-   - Probe runs under withMemberClaim(frame claim) + caller access; target source must be in the claim grant
-     (grantedSources(), remote-arg-scope.ts) before any read, so an ungranted source is no existence oracle.
-   - Tests in test/rust-served-stored-slug-claim.serial.test.ts: hostile args[1].sourceId, oracle-gone (claim grants
-     only 'team'), lockPageKeys claim. Then re-run the N5 served revert-red with addon-fallback.
+4. N1 + CARBON-1: DONE, bdb3fac28f. New served/stored-slug-claim.ts: closed list putPage/upsertChunks/sealChunks
+   (options args[2], plain record) + lockPageKeys (every key of the claimed slug, plain record, string source); a member
+   claim limits the check to claim.sourceId before any read; the read runs under withRemoteCaller + withMemberClaim +
+   access. Reads and unlisted members never probe.
+   Tests: test/served-stored-slug-claim-check.test.ts (unit, fake engine) 4/0; served claim test (env + config routes)
+   adds hostile args[1] and oracle-gone (remote team-only claim, getTags/getVersions/putPage, same reply for
+   Notes/Cap vs Notes/Absent, zero readPageSnapshot calls) -> 10/0. slug-normalize served/config 25/0. typecheck 0.
+   rust-owner-ipc-remote 16/0.
+   Red: old session-calls.ts -> served claim 6/4 (hostile + oracle on both routes; old probe read default with no claim).
+   Old logic in the new module -> unit 0/4.
+   N5 re-run with addon-fallback: served claim 8/2 ('locked existing key' on both routes); parity served/config lock case
+   fails (plus the 2 N3 cases, since that addon predates N3). N5 now red on every arm.
+   check:module-size: 5 FAILs, all trunk files untouched by the lane (page-prepare.ts, serve-http.ts, hybrid.ts,
+   error-registry.ts, ops/facts.ts); identical at 39bb3153b0.
 5. N6 + N7 + CARBON-8: not started (fake.storedSlug only when claimed; non-txn stored_slug honor-or-refuse;
    owner-ipc client emits stored_slug that owner-ipc server never reads).
 6. Gates, tallies, READY: not started. 7. Unit B merge/resume: not started.
