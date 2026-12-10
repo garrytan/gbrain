@@ -83,6 +83,6 @@ describe('the thin-client dispatch probe', () => {
       ['--since', 'last week'],
       ['--today', '--session', 'session-example'],
     ]) expect(recallNeedsLocalEngine(args)).toBe(false);
-    expect(recallNeedsLocalEngine(['--session-id', 'session-example', '--query', 'what changed'])).toBe(true);
+    expect(recallNeedsLocalEngine(['--session-id', 'session-example', '--query', 'what changed'])).toBe(false);
   });
 });

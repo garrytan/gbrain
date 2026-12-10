@@ -55,6 +55,7 @@ const edit_page: Operation = {
   mutating: true,
   scope: 'write',
   area: 'pages',
+  cliHints: { name: 'edit', positional: ['slug'] },
   handler: async (ctx, p) => {
     const sourceId = pageMutationSource(ctx, p, 'edit_page');
     parseEditTarget(p);
