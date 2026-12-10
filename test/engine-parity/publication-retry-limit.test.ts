@@ -98,7 +98,7 @@ describe('the publication retry limit', () => {
     const minted = backend === 'rust' ? null : await mintLegacyToken(engine, { name: `parity-${randomUUID()}`, scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
     const call = async (slug: string, transport: 'stdio' | 'http') => {
       const opts = transport === 'stdio' ? { remote: false, sourceId: 'default' } : { remote: true, transport: 'http', sourceId: 'default', admissionOrigin: 'interactive', takesHoldersAllowList: ['world'],
-        auth: { token: '', clientId: minted!.id, principal: { kind: 'legacy_token', id: minted!.id }, sourceId: 'default', allowedSources: ['default'], scopes: ['read', 'write'] } };
+        auth: { token: '', clientId: minted!.id, principal: { kind: 'legacy_token', id: minted!.id }, sourceId: 'default', allowedSources: ['default'], scopes: ['read', 'write'], member: null } };
       const result = await dispatchToolCall(engine, 'put_page', { slug, content: page(slug), request_id: randomUUID() }, opts as never);
       const body = JSON.parse(result.content[0]?.text ?? 'null') as Record<string, unknown> | null;
       return { isError: result.isError === true, error: body?.error ?? null, reason: body?.reason ?? null, state: body?.state ?? null };

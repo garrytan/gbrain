@@ -965,8 +965,8 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
     reach: ['engine.readActiveAccessTokenByHash x2'],
   },
   "served/remote-claim.ts": {
-    reason: "guard reads of the stored write grant and live member binding of a token or OAuth client, to build the caller's claim after remoteCallRefusal",
-    reach: ['engine.readAccessTokenWriteGrant', 'engine.readCredentialMemberId', 'engine.readLiveMember', 'engine.readOAuthClientWriteGrant'],
+    reason: "guard reads of the stored write grant, live member binding and may_act_for of a token or OAuth client, to build the caller's claim after remoteCallRefusal; the client's full row carries its private_pages/private_facts grant axes, and the store's may_act_for is what an attested audience resolves against",
+    reach: ['engine.readAccessTokenWriteGrant x2', 'engine.readMayActFor', 'engine.readOAuthClientWriteGrant', 'engine.readOauthClient'],
   },
   "served/remote-fact-readable.ts": {
     reason: "guard reads that decide which fact rows a remote caller may see, after remoteCallRefusal",

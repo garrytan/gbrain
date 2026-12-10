@@ -1,6 +1,6 @@
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
-import { TIMELINE_LINE_RE } from './timeline-citations.ts';
+import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from './timeline-citations.ts';
 import { findTimelineSourceDelimiter } from './link-extraction.ts';
 import { protectedRegions } from './fence-scan.ts';
 import { PROTECTED_PAIRS } from './remote-body.ts';
@@ -8,16 +8,19 @@ import { comparableFrontmatter, parseMarkdown } from './markdown.ts';
 import { inlineExportMarkdown } from './export-snapshot.ts';
 
 /** The read and save paths use the same dated-bullet and indented-detail boundaries. */
-function sourceBlocks(body: string): Array<{ source: string; text: string }> {
+export function sourceBlocks(body: string): Array<{ source: string; text: string }> {
   const blocks: Array<{ source: string; text: string }> = [];
   const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
   let offset = 0;
   for (const line of body.split('\n')) {
     const protectedLine = (truncatedAt >= 0 && offset >= truncatedAt) || regions.some(region => offset >= region.start && offset < region.end);
     offset += line.length + 1;
-    const bullet = protectedLine ? null : TIMELINE_LINE_RE.exec(line);
-    const at = bullet?.[2]?.includes('|') ? findTimelineSourceDelimiter(bullet[3]!) : -1;
-    const source = at >= 0 ? bullet![3]!.slice(0, at).trim() : '';
+    const en = protectedLine ? null : TIMELINE_LINE_RE.exec(line);
+    const cn = protectedLine || en ? null : TIMELINE_LINE_RE_CN.exec(line);
+    const bullet = en ?? cn;
+    const at = en ? (en[2]!.includes('|') ? findTimelineSourceDelimiter(en[3]!) : -1)
+      : cn ? (cn[4]!.includes('|') ? findTimelineSourceDelimiter(cn[5]!) : -1) : -1;
+    const source = at >= 0 ? (en ? en[3]! : cn![5]!).slice(0, at).trim() : '';
     const prior = blocks.at(-1);
     if (!protectedLine && !bullet && prior?.source && /^\s+\S/.test(line)) prior.text += `\n${line}`;
     else blocks.push({ source, text: line });
@@ -58,4 +61,10 @@ export async function restoreSourceBlocks(engine: BrainEngine, sourceId: string,
   return changed ? inlineExportMarkdown({ page: { ...existing, ...parsed,
     frontmatter: { ...comparableFrontmatter(parsed.frontmatter), ...(parsed.frontmatter.slug !== undefined ? { slug: parsed.frontmatter.slug } : {}) },
     type: parsed.typeExplicit ? parsed.type : existing.type }, tags: parsed.tags }) : content;
+}
+
+/** Source names whose citation blocks the current edit view must protect. */
+export async function hiddenSourceSlugs(engine: BrainEngine, sourceId: string, bodies: readonly string[], hidden: (slug: string) => Promise<boolean>): Promise<ReadonlySet<string>> {
+  const blocks = await hiddenBlocks(engine, sourceId, bodies.join('\n'), hidden);
+  return new Set(blocks.filter(block => block.hidden).map(block => block.source));
 }

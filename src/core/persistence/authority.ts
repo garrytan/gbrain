@@ -14,6 +14,7 @@ import { assertSubmittedDefaultSourceReaders, authorizePageVisibility, excludesP
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { boundMemberNotLive } from '../access/caller.ts';
+import { ACCESS_ID_RE } from '../access/principals.ts';
 import { ownerSpeaksForItself, sameAttestedActor } from '../access/member-facts.ts';
 import { perCallWriteSource, storedPerCallWriteSource } from '../access/attest-sources.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
@@ -71,6 +72,8 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   const actingFor: WriteAuthority['actingFor'] = access?.actor ? { ...access.actor } : access?.audience?.length ? [...access.audience] : undefined;
   const boundMember = principal.kind === 'legacy_token' || principal.kind === 'oauth_client'
     ? await ctx.engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id }) : null;
+  // D1(d): the snapshot identity check also runs in page admission, before reader validation answers first.
+  await assertCallerSnapshotLive(ctx);
   const a: WriteAuthority = {
     ...(ctx.agentLabel ? { agentLabel: ctx.agentLabel } : {}),
     version: 1, principal, remote: ctx.remote !== false, sourceId, sourceIncarnation,
@@ -402,4 +405,46 @@ export async function authorizeTakeHolder(engine: AuthorityEngine, authority: Wr
     current = row.takes_holders == null ? ['world'] : strings(row.takes_holders) ? row.takes_holders : [];
   }
   if (!current.includes(holder)) deny('The current holder grant excludes this write.');
+}
+
+/**
+ * D1(d): a caller snapshot's member claim must match the credential's full sorted live identity (member id and
+ * groups), or the call refuses before anything runs. A null member claim with a live binding refuses too, and page
+ * admission runs the same check so a stale snapshot never reaches reader validation with a different answer.
+ */
+export async function assertCallerSnapshotLive(ctx: OperationContext): Promise<void> {
+  const principal = ctx.auth?.principal as { kind?: unknown; id?: unknown } | undefined;
+  if (!principal || (principal.kind !== 'legacy_token' && principal.kind !== 'oauth_client') || typeof principal.id !== 'string') return;
+  const claim = ctx.auth?.member;
+  // A claim no verifier joined (contract.ts AuthInfo.member) resolves the binding live on this path, whatever the
+  // caller: the delegated subagent tools send one, and the served wire refuses an omitted claim before this
+  // (rust-engine/served/remote-claim.ts), so the in-process check keeps its early return.
+  if (claim === undefined) return;
+  const claimedIdentity = claim === null ? [] : claim && typeof claim === 'object' && !Array.isArray(claim)
+    && typeof claim.id === 'string' && ACCESS_ID_RE.test(claim.id)
+    && Array.isArray(claim.groups) && claim.groups.every(g => typeof g === 'string' && ACCESS_ID_RE.test(g))
+    ? sortedIdentityFor(claim.id, claim.groups) : null;
+  const boundMember = await ctx.engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id });
+  const live = boundMember === null ? [] : await liveIdentityFor(ctx.engine, boundMember);
+  // A credential bound to a member who is no longer live answers the same typed refusal on every arm, whatever the
+  // claim says: the served wire refuses before anything runs, so this check does not pass a disabled binding on to
+  // fail later with another shape.
+  if (boundMember !== null && live.length === 0) {
+    throw opError('permission_denied', 'The call claimed a member other than the one its credential is bound to, so nothing ran.',
+      'Inspect the current writer registration and source/operation grants.', { reason: 'member_mismatch', retryable: false });
+  }
+  if (claimedIdentity === null || claimedIdentity.join('\u0000') !== live.join('\u0000')) {
+    throw opError('permission_denied', 'The call claimed a member other than the one its credential is bound to, so nothing ran.',
+      'Inspect the current writer registration and source/operation grants.', { reason: 'member_mismatch', retryable: false });
+  }
+}
+
+/** The caller snapshot's identity strings in store order, so group drift and rebinds compare byte for byte. */
+function sortedIdentityFor(id: string, groups: readonly string[]): string[] {
+  return [`member:${id}`, ...groups.map(group => `group:${group}`)].sort();
+}
+
+async function liveIdentityFor(engine: { readLiveMember?: unknown }, id: string): Promise<string[]> {
+  const member = await (engine.readLiveMember as (kind: 'member', id: string) => Promise<{ id: string; groups: string[] } | null>)('member', id);
+  return member === null ? [] : sortedIdentityFor(member.id, member.groups);
 }

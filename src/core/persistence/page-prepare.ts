@@ -1,3 +1,5 @@
+import { hiddenSourceSlugs } from '../timeline-source-blocks.ts';
+import { storedWriterCannotRead } from './page-visibility.ts';
 import { preservePageHiddenContent } from './preserve-page-hidden-content.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
@@ -1247,7 +1249,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     if (compiled_truth !== parsed.compiled_truth || timeline !== (parsed.timeline ?? '')) content = serializePageToMarkdown({
       ...(snapshot?.page ?? { id: 0, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...parsed, compiled_truth, timeline }, parsed.tags);
   }
-  content = await preservePageHiddenContent(engine, row, snapshot, content, activePack);
+  content = await preservePageHiddenContent(engine, row, snapshot, content);
   content = remoteCoreMarkingKept(row, snapshot, content, activePack);
   const projected = !skipsGuestNote('publication_projections', guest.write) && !(options.unprojected || row.operation === 'remember' || row.operation.startsWith('takes_') || (row.operation === 'extract_facts' && p.kind === 'managed_facts_entity'));
   const writer = replacesTombstone || ((row.operation === 'put_page' || row.operation === 'edit_page') && p.kind !== 'managed_maintenance_page'
@@ -1486,10 +1488,12 @@ async function editLockedPage(engine: BrainEngine, row: WriteRequest, snapshot: 
   const remoteView = row.authority.remote || row.intent?.keep_hidden_rows === true;
   const omitRows = row.intent?.keep_hidden_rows !== true && await storedWriterReadsHeld(engine, row.authority) ? undefined
     : (await loadFenceChunkOverlay(engine, { sourceId: row.source_id, slug: row.slug, ...fenceBody(snapshot.page) }, { hideHeld: true }))?.held;
+  const hiddenSources = remoteView ? await hiddenSourceSlugs(engine, row.source_id, Object.values(fenceBody(snapshot.page)),
+    at => storedWriterCannotRead(engine, row.authority, row.source_id, at, row.authority.ownerReads ?? !!row.authority.ownerWrite)) : undefined;
   const target = parseEditTarget(row.intent);
   return target.kind === 'edits'
-    ? applyPageEdits(snapshot.page, snapshot.tags, remoteView, target.edits, target.within, omitRows)
-    : applyPageSectionEdit(snapshot.page, snapshot.tags, remoteView, target.section, omitRows);
+    ? applyPageEdits(snapshot.page, snapshot.tags, remoteView, target.edits, target.within, omitRows, undefined, hiddenSources)
+    : applyPageSectionEdit(snapshot.page, snapshot.tags, remoteView, target.section, omitRows, undefined, hiddenSources);
 }
 
 /**

@@ -367,7 +367,8 @@ export async function readViewLines(doc: SegmentedDocument, revision: string): P
  * sha256 of the raw last min(4096, region bytes) of the last non-empty region (the append precondition). A remote
  * caller gets it only when those rows hold no protected or facts region: a hash of hidden text is a guessing oracle.
  */
-export async function tailDigest(engine: BrainEngine, body: SegmentedBody, remote: boolean): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
+export async function tailDigest(engine: BrainEngine, body: SegmentedBody, remote: boolean,
+  hiddenIn?: (text: string) => Promise<boolean>): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
   segmentedReadWork.units += body.rows.length;
   const region = body.rows.some(r => r.region === 'timeline' && r.byteLen > 0) ? 'timeline' : 'truth';
   const rows = body.rows.filter(r => r.region === region);
@@ -379,6 +380,11 @@ export async function tailDigest(engine: BrainEngine, body: SegmentedBody, remot
       AND staging_id IS NULL AND gen_from<=$3 AND (gen_to IS NULL OR gen_to>$3) AND (protected_regions <> '[]'::jsonb OR facts_slots <> '[]'::jsonb)`,
     [body.pageId, tail.map(r => r.occurrenceId), body.generation]);
     if (Number(guarded?.n ?? 1) > 0) return {};
+    // D8: a tail whose segments hold a hidden citation block is a hash oracle on hidden text, so it stays withheld too.
+    if (hiddenIn) {
+      const texts = await engine.readSegmentTexts(body.sourceId, tail.map(r => r.sha256));
+      for (const text of texts.values()) if (await hiddenIn(Buffer.from(text).toString('utf8'))) return {};
+    }
   }
   const texts = await engine.readSegmentTexts(body.sourceId, tail.map(r => r.sha256));
   const raw = Buffer.concat(tail.map(r => texts.get(Buffer.from(r.sha256).toString('hex')) ?? new Uint8Array()));

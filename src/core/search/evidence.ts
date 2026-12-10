@@ -31,6 +31,9 @@
  */
 
 import type { SearchResult } from '../types.ts';
+import type { OperationContext } from '../ops/contract.ts';
+import { filterSourceBlocks } from '../timeline-source-blocks.ts';
+import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 
 export type Evidence =
   | 'alias_hit'
@@ -143,3 +146,45 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
     r.create_safety = createSafetyFor(opts.keywordMode ? classifyEvidence(r, { ...opts, keywordMode: false }) : e);
   }
 }
+
+export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown>, rows: SearchResult[]): Promise<SearchResult[]> {
+  if (ctx.remote === false || rows.length === 0) return rows;
+  const refs = new Map((await ctx.engine.listPageRefsByIds([...new Set(rows.map(r => Number(r.page_id)))]))
+    .map(r => [Number(r.id), String(r.source_id)] as const));
+  const lexemes = queryLexemes(String(p.query ?? ''));
+  const kept: SearchResult[] = [];
+  for (const row of rows) {
+    const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
+    if (!text) { kept.push(row); continue; }
+    const visible = await filterSourceBlocks(ctx.engine, refs.get(Number(row.page_id)) ?? 'default', text,
+      at => remoteTargetHidden(ctx.engine, true, refs.get(Number(row.page_id)) ?? 'default', at));
+    if (visible === text) { kept.push(row); continue; }
+    // A chunk that held only hidden citation text never surfaces; a vector/hybrid hit keeps its visible text.
+    if (!visible.trim()) continue;
+    // A keyword-only hit stays only when its query still matches the visible text and title (every required lexeme),
+    // so a query for hidden words answers the same as a query for words that are nowhere at all.
+    if (lexemes.length > 0 && row.keyword_hit === true) {
+      const haystack = `${visible}\n${row.title ?? ''}`.toLowerCase();
+      if (!lexemes.every(lexeme => haystack.includes(lexeme))) continue;
+    }
+    kept.push({ ...row, chunk_text: visible });
+  }
+  return kept;
+}
+
+/** D4: the query's lexemes with a light stem (running -> run, runs -> run), small terms included, unique and sorted. */
+function queryLexemes(query: string): string[] {
+  const out = new Set<string>();
+  for (let token of query.toLowerCase().split(/\s+/).map(t => t.trim()).filter(Boolean)) {
+    if (/^["'(]/.test(token)) token = token.replace(/^["'(]+/, '');
+    if (/[").,;:!?]$/.test(token)) token = token.replace(/["')\.,;:!?]+$/, '');
+    if (!token || token.length < 2) continue;
+    for (const suffix of ['ing', 'ed', 'es', 's']) {
+      if (token.length > suffix.length + 2 && token.endsWith(suffix)) { token = token.slice(0, -suffix.length); break; }
+    }
+    if (token.length >= 3 && token.at(-1) === token.at(-2)) token = token.slice(0, -1);
+    out.add(token);
+  }
+  return [...out];
+}
+

@@ -1129,6 +1129,12 @@ jobs:
             managed_mu=$((managed_mu + 1))
             lane "managed-mu-$(basename "$file" .test.ts)" "env $nosnap $arm GBRAIN_TEST_RUST_MU_ARM=env bun test --timeout=240000 $(printf '%q' "$file")"
           done
+          # The round-4 caller authority regressions (test/mu10-r4-claims.test.ts) live outside test/engine-parity, so
+          # no parity lane held them: they run once on the Rust arm and once on its served wire, each through a receipt
+          # so the no-test-ran check below fails the job when a case skips. The file needs the addon (a missing build
+          # fails, no test may skip).
+          lane mu-r4-claims "env $nosnap $arm $req bash scripts/run-with-receipt.sh rust-store mu-r4-claims -- $t test/mu10-r4-claims.test.ts"
+          lane mu-r4-claims-served "env $nosnap $arm GBRAIN_TEST_RUST_SERVED=1 $req bash scripts/run-with-receipt.sh rust-store mu-r4-claims-served -- $t test/mu10-r4-claims.test.ts"
           # Parity files. A new Bun process cost about 2.4 s of CPU before its first test (measured: the same 20 small
           # files alone, then in one process, 3 at a time on 3 CPUs), and 548 of the 549 files ran under 30 s on the
           # macOS runner (run 47392403858), so one process per file spent most of the pool starting Bun.

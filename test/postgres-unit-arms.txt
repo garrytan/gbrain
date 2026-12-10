@@ -397,6 +397,7 @@ test/engine-parity/hard-delete-holds.test.ts
 test/engine-parity/harness-consumer-stop.test.ts
 test/engine-parity/held-fact-folder-rule.test.ts
 test/engine-parity/held-fence-cells.test.ts
+test/engine-parity/hidden-edit-boundaries.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
 test/engine-parity/hidden-refusals-2.test.ts
 test/engine-parity/hidden-refusals.test.ts
@@ -970,6 +971,7 @@ test/keep-checkout-publish-stderr.test.ts
 test/keyword-statement-timeout-knob-6495.test.ts
 test/keyword-timeout-negative-cache-6495.test.ts
 test/keyword-timeout-rerun-7082.test.ts
+test/known-as-of-hidden-citation.test.ts
 test/known-as-of-owner-r94.test.ts
 test/known-as-of-rederive-hiding-11212.test.ts
 test/label-only-repairs.test.ts
@@ -1155,6 +1157,7 @@ test/migration-persistence-request-window-indexes.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/moved-pages-gst2584.test.ts
+test/mu10-r4-claims.test.ts
 test/multi-writer-c18-claims.test.ts
 test/multi-writer-harness.test.ts
 test/n3-sql-move-parity.test.ts

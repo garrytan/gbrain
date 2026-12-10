@@ -2,6 +2,7 @@
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
 import { boundMemberNotLive } from '../access/caller.ts';
+import { assertCallerSnapshotLive } from '../persistence/authority.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { enforceBoundClientOpAllowList, enforceClientSlugFence, enforceSubagentSlugFence, normalizeSlugPrefix, parseSourceIdParam, readPolicyOpts, resolveRequestedScope } from './context.ts';
 import { hasScope } from '../scope.ts';
@@ -290,6 +291,7 @@ export const persistenceOperations: Operation[] = [
     scope: 'write', mutating: false, area: 'pages',
     cliHints: { name: 'write-request', positional: ['request_id'] },
     handler: async (ctx, params) => {
+      await assertCallerSnapshotLive(ctx);
       const id = requiredRequestId(params.request_id);
       const access = await receiptAccess(ctx, 'get_write_request');
       const { principal } = access;
@@ -340,6 +342,7 @@ export const persistenceOperations: Operation[] = [
     scope: 'write', mutating: false, area: 'pages',
     cliHints: { name: 'write-requests' },
     handler: async (ctx, params) => {
+      await assertCallerSnapshotLive(ctx);
       const access = await receiptAccess(ctx, 'list_write_requests');
       const sourceId = parseSourceIdParam(params.source_id ?? ctx.sourceId, 'list_write_requests') ?? 'default';
       const limit = params.limit ?? 25;

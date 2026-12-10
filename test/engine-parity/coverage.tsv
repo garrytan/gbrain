@@ -175,11 +175,11 @@ scanTextColumns	lifecycle	yes	18	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	415	yes	yes	yes	serves
+getPage	pages	yes	418	yes	yes	yes	serves
 readPageSnapshot	pages	yes	174	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1763	yes	yes	yes	serves
+putPage	pages	yes	1767	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -500,7 +500,7 @@ addTag	tags	yes	48	yes	yes	yes	serves
 removeTag	tags	yes	2	no	yes	yes	serves
 pruneFrontmatterTags	tags	yes	3	no	yes	yes	serves
 addPageTagsById	tags	yes	1	no	yes	yes	serves
-getTags	tags	yes	23	yes	yes	yes	serves
+getTags	tags	yes	25	yes	yes	yes	serves
 sampleEffectiveDates	timeline	yes	1	no	yes	yes	serves
 sampleEffectiveDateSources	timeline	yes	1	no	yes	yes	serves
 readMaxTimelineEntryId	timeline	yes	1	no	yes	yes	serves
@@ -2257,7 +2257,7 @@ switchAccessMigration	write_misc	yes	4	no	yes	yes	serves
 listAccessPolicySources	write_misc	yes	1	no	yes	yes	serves
 countPeopleFolderPages	write_misc	yes	1	no	yes	yes	serves
 countOpenPages	write_misc	yes	4	no	yes	yes	serves
-readAccessMembers	write_misc	yes	27	no	yes	yes	serves
+readAccessMembers	write_misc	yes	29	no	yes	yes	serves
 readAccessCredentials	write_misc	yes	6	no	yes	yes	serves
 listOwnerCredentialRows	write_misc	yes	3	no	yes	yes	serves
 insertPinnedQuestion	write_misc	yes	4	no	yes	yes	serves
@@ -2419,7 +2419,7 @@ readPageHiddenFromWriter	remote_links	yes	1	no	yes	yes	serves
 rearmLinksEffects	remote_links	yes	1	no	yes	yes	serves
 hasPendingFactsExtraction	facts_backstop	yes	1	no	yes	yes	serves
 hasCompletedFactsExtraction	facts_backstop	yes	1	no	yes	yes	serves
-readStoredBodyBytes	large_page	yes	2	no	yes	yes	serves
+readStoredBodyBytes	large_page	yes	1	no	yes	yes	serves
 readPageBodySizes	large_page	yes	1	no	yes	yes	serves
 readAdmittedPageRefs	relational_reads	yes	4	no	yes	yes	serves
 readAdmittedPageDateFields	relational_reads	yes	3	no	yes	yes	serves
@@ -2531,14 +2531,14 @@ revokeLocalWriterRow	access_grants	yes	4	no	yes	yes	serves
 readOAuthClientReceiptGrant	access_grants	yes	2	no	yes	yes	serves
 readAccessTokenReceiptGrant	access_grants	yes	2	no	yes	yes	serves
 readOAuthClientMemberGrant	access_grants	yes	4	no	yes	yes	serves
-readAccessTokenMemberGrant	access_grants	yes	8	no	yes	yes	serves
+readAccessTokenMemberGrant	access_grants	yes	9	no	yes	yes	serves
 readLocalWriterMemberGrant	access_grants	yes	6	no	yes	yes	serves
 readSharedSkillServingEpoch	access_grants	yes	6	no	yes	yes	serves
 insertAccessMember	access_members	yes	36	no	yes	yes	serves
 setAccessMemberDisabled	access_members	yes	22	no	yes	yes	serves
 setAccessMemberEmail	access_members	yes	2	no	yes	yes	serves
 setAccessMemberKind	access_members	yes	2	no	yes	yes	serves
-setAccessMemberLabelledOnly	access_members	yes	5	no	yes	yes	serves
+setAccessMemberLabelledOnly	access_members	yes	6	no	yes	yes	serves
 tombstoneAccessMember	access_members	yes	15	no	yes	yes	serves
 addAccessGroupMembers	access_members	yes	3	no	yes	yes	serves
 removeAccessGroupMembers	access_members	yes	1	no	yes	yes	serves
@@ -2553,7 +2553,7 @@ listCredentialMemberBindings	access_members	yes	1	no	yes	yes	serves
 readAccessTokenAttest	access_members	yes	1	no	yes	yes	serves
 readOauthClientAttest	access_members	yes	1	no	yes	yes	serves
 readLinkedMember	access_members	yes	1	no	yes	yes	serves
-writeCredentialBinding	access_members	yes	15	no	yes	yes	serves
+writeCredentialBinding	access_members	yes	16	no	yes	yes	serves
 writeCredentialReadsUnscoped	access_members	yes	5	no	yes	yes	serves
 readSharedSkillCatalogIdentity	shared_skill_members	yes	4	no	yes	yes	serves
 listSharedSkillCatalogHeads	shared_skill_members	yes	6	no	yes	yes	serves

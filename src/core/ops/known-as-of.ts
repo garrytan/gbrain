@@ -19,6 +19,7 @@ import { callerIsOwner, callerReadersAllow, ownerFenceView, privatePagesFilterFo
 import { unifiedDiff } from '../skillpack/diff-text.ts';
 import { fenceTranscriptText, quotesStored } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
+import { withoutHiddenSourceBullets } from './timeline-quote.ts';
 
 export const KNOWN_AS_OF_PARAM: ParamDef = { type: 'string', fullSurfaceOnly: true,
   description: 'Recorded time: the page as this brain had recorded it at this ISO 8601 instant (2026-10-01T12:00:00Z), from the belief ledger. Not as_of, which is valid time (a date).' };
@@ -129,11 +130,18 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
     return { ...meta, body_ref: { total_bytes: bytes } };
   }
   const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { ...(i.live ?? { sourceId, slug: i.slug }), compiled_truth: i.page.compiled_truth ?? '', timeline: i.page.timeline });
-  const clean = (s: string | null) => s == null ? null : ctx.remote === false ? s : sanitizeRemoteBody(s, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: i.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined });
+  const clean = async (s: string | null) => {
+    if (s == null) return null;
+    if (ctx.remote === false) return s;
+    const safe = sanitizeRemoteBody(s, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: i.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined });
+    // The recorded interval answers through the same hidden-source filter as the live page: a citation of a page
+    // this caller cannot read never reaches a remote reader through known_as_of either.
+    return await withoutHiddenSourceBullets(ctx, sourceId, safe);
+  };
   // #8042: a third-party page as recorded reaches an untrusted reader quoted, as get_page's current body does.
   const quote = await quotesInterval(ctx, sourceId, i);
   const fence = (s: string | null) => s && quote ? fenceTranscriptText(s, i.slug) : s;
-  return { ...meta, compiled_truth: fence(clean(i.page.compiled_truth)), timeline: fence(clean(i.page.timeline)), ...(quote ? { quoted: 'transcript' } : {}) };
+  return { ...meta, compiled_truth: fence(await clean(i.page.compiled_truth)), timeline: fence(await clean(i.page.timeline)), ...(quote ? { quoted: 'transcript' } : {}) };
 }
 
 /**
@@ -187,12 +195,15 @@ export async function getVersionsKnownAsOf(ctx: OperationContext, p: Record<stri
     const view: Record<string, unknown> = await intervalView(ctx, sourceId, i, { body: wantBody, inlineMax });
     if (p.diff !== true) return view;
     const prev = intervals.slice(0, n).reverse().find(x => x.lifetime === i.lifetime);
-    const text = (x: GatedInterval | undefined) => x?.page && x.body !== 'segmented' && !x.quarantined?.body_omitted ? `${x.page.compiled_truth ?? ''}${x.page.timeline ? `\n${x.page.timeline}` : ''}` : null;
-    const [a, b] = [prev ? text(prev) : '', text(i)];
-    const held = (x: GatedInterval | undefined, t: string) => x ? heldRowsForCaller(ctx.engine, ctx.remote, { ...(x.live ?? { sourceId, slug: x.slug }), compiled_truth: t }) : undefined;
-    const fence = (x: GatedInterval | undefined) => x?.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined;
-    const diff = a == null || b == null ? null : unifiedDiff(ctx.remote === false ? a : sanitizeRemoteBody(a, { omitRows: await held(prev, a), owner: fence(prev) }),
-      ctx.remote === false ? b : sanitizeRemoteBody(b, { omitRows: await held(i, b), owner: fence(i) }),
+    const text = async (x: GatedInterval | undefined) => {
+      if (!(x?.page) || x.body === 'segmented' || x.quarantined?.body_omitted) return null;
+      const held = await heldRowsForCaller(ctx.engine, ctx.remote, { ...(x.live ?? { sourceId, slug: x.slug }), compiled_truth: x.page.compiled_truth ?? '', timeline: x.page.timeline });
+      const raw = `${x.page.compiled_truth ?? ''}${x.page.timeline ? `\n${x.page.timeline}` : ''}`;
+      return ctx.remote === false ? raw : await withoutHiddenSourceBullets(ctx, sourceId,
+        sanitizeRemoteBody(raw, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows: held, owner: x.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined }));
+    };
+    const [a, b] = [prev ? await text(prev) : '', await text(i)];
+    const diff = a == null || b == null ? null : unifiedDiff(a, b,
       { oldPath: prev ? `${slug}@${prev.event.recorded_at}` : '/dev/null', newPath: `${slug}@${i.event.recorded_at}` });
     const quote = diff !== null && (await quotesInterval(ctx, sourceId, i) || (prev !== undefined && await quotesInterval(ctx, sourceId, prev)));
     view.diff = quote ? fenceTranscriptText(diff, i.slug) : diff;

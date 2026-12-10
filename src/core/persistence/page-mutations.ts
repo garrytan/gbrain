@@ -1,4 +1,5 @@
-import { restoreSourceBlocks } from '../timeline-source-blocks.ts';
+import { fenceBody } from '../page-body/page-shape.ts';
+import { hiddenSourceSlugs, restoreSourceBlocks } from '../timeline-source-blocks.ts';
 import { remoteTargetHidden } from './page-visibility.ts';
 import { normalizeSlug } from '../utils.ts';
 import { randomUUID } from 'node:crypto';
@@ -34,7 +35,7 @@ import { contentSizeHold, frontmatterBodyOffset, parseMarkdownHead } from '../ma
 import { dataFrontmatter, dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequest, intentDigest, type WriteAdmission } from './journal.ts';
-import { submissionAuthority, authorizeStoredRequest, sharedWriterRow } from './authority.ts';
+import { assertCallerSnapshotLive, submissionAuthority, authorizeStoredRequest, sharedWriterRow } from './authority.ts';
 import { currentVerifiedLocalWriter, hostIdFor, readLocalWriter, registerLocalWriter, withVerifiedLocalRegistration } from './identity.ts';
 import type { BrainEngine } from '../engine.ts';
 import { requirePurgePathServed } from './purge-path-members.ts';
@@ -451,6 +452,8 @@ export async function preparePageAdmission(ctx: OperationContext,
     serverComposed?: true }
 ): Promise<{ prior: WriteRequest; admission?: undefined; typeWarning?: undefined; slugAdvisory?: undefined; secretsRedacted?: undefined; precheck?: undefined }
   | { prior?: undefined; admission: WriteAdmission; typeWarning: PageTypeWarning | null; slugAdvisory: string | null; secretsRedacted: SecretsRedacted | null; precheck?: { snapshot: PageSnapshot | null; binding: WorktreeBinding | null } }> {
+  // D1(d): a stale caller snapshot (a rebind or a revoked group) refuses before reader validation answers first.
+  await assertCallerSnapshotLive(ctx);
   // A body over the page ceiling can never be admitted: refuse it as a caller error before the journal
   // reserves intent bytes, so an oversized write never reads as retryable queue_capacity.
   const body = input.params.content;
@@ -626,14 +629,15 @@ export async function preparePageAdmission(ctx: OperationContext,
   // A batch child or an upload commit carries a source_id whether or not the caller named one (put_page's own source_id is the caller's); a batch asks for the guard only when its caller named none.
   if (input.unsourcedForkGuard === true) await (await import('./unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, input.batch || input.stagedBody ? { ...p, source_id: undefined } : p,
     { targetHasRow: !!snapshot, ...(input.stagedBody ? { uploadCommit: true as const } : {}) });
-  if (ctx.remote !== false && snapshot && !snapshot.page.deleted_at && typeof intent.content === 'string'
-    && ['put_page', 'edit_page'].includes(input.operation)
+  let timelineContent = intent.content;
+  if (ctx.remote !== false && snapshot && !snapshot.page.deleted_at && typeof timelineContent === 'string'
+    && input.operation === 'put_page'
     && (typeof p.expected_revision !== 'string' || p.expected_revision === snapshot.revision)) {
-    intent.content = await restoreSourceBlocks(ctx.engine, sourceId, slug, intent.content, snapshot.page, at => remoteTargetHidden(ctx.engine, true, sourceId, at));
+    timelineContent = await restoreSourceBlocks(ctx.engine, sourceId, slug, timelineContent, snapshot.page, at => remoteTargetHidden(ctx.engine, true, sourceId, at));
   }
-  if (typeof intent.content === 'string' && (typeof p.expected_revision !== 'string' || p.expected_revision === snapshot?.revision)) {
+  if (typeof timelineContent === 'string' && (typeof p.expected_revision !== 'string' || p.expected_revision === snapshot?.revision)) {
     await assertTimelineNotOmitted(ctx.engine, { intent, remote: ctx.remote !== false, writer: typeof p.expected_revision === 'string' ? 'editing' : 'preserving',
-      slug, sourceId, content: intent.content, prior: snapshot });
+      slug, sourceId, content: timelineContent, prior: snapshot });
   }
   if (guestNote) {
     if (snapshot?.page.deleted_at) throw guestPageImmutable(`put_page over the deleted guest page ${slug}`);
@@ -649,9 +653,14 @@ export async function preparePageAdmission(ctx: OperationContext,
     const target = parseEditTarget(p);
     // A segmented page is matched by its preparation, which streams the segments (spec 6.3): never read whole here.
     if (!isSegmentedPage(snapshot.page)) {
-      if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within);
-      else applyPageSectionEdit(snapshot.page, snapshot.tags, ctx.remote !== false, target.section);
+      const hiddenSources = ctx.remote !== false ? await hiddenSourceSlugs(ctx.engine, sourceId, Object.values(fenceBody(snapshot.page)),
+        at => remoteTargetHidden(ctx.engine, true, sourceId, at)) : undefined;
+      if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within, undefined, undefined, hiddenSources);
+      else applyPageSectionEdit(snapshot.page, snapshot.tags, ctx.remote !== false, target.section, undefined, undefined, hiddenSources);
     } else {
+      // D3/D7: a segmented body's citation blocks can cross segment boundaries, so a remote edit refuses (named
+      // reason) while any hidden one exists for this caller, instead of splicing raw segment bytes around it.
+      if (ctx.remote !== false) await (await import('../ops/get-page-body.ts')).assertSegmentedReadsPermitted(ctx, snapshot.page, undefined, snapshot.revision);
       await assertSegmentedEditFences(ctx.engine, snapshot.page, target.kind === 'edits' ? target.within : undefined, ctx.remote !== false);
     }
   }

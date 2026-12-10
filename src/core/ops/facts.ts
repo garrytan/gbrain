@@ -32,7 +32,7 @@ import { invalidParam, paramUse } from './op-fix.ts';
 import { parseSourceIdParam, sourceScopeOpts, stampEvidenceSafe } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { boundRecallChars, MEMORY_RECALL_MAX_CHARS, parseMaxChars } from './qm-memory.ts';
-import { markKeywordHits } from '../search/evidence.ts';
+import { markKeywordHits, withoutHiddenCitationHits } from '../search/evidence.ts';
 import { hybridSearchCached, stampContentFlags, type HybridSearchOpts } from '../search/hybrid.ts';
 import { filterExcludedRows, matchesNegativeFilter, type ParsedQueryOperators } from '../search/query-operators.ts';
 import { emitQueryOperatorNotices, parseAndValidateQueryOperators, safeOperatorsMeta } from '../search/operator-errors.ts';
@@ -571,6 +571,8 @@ const recall: Operation = {
         if (queryOps!.hasExclusions) searchResults = filterExcludedRows(searchResults, queryOps!);
       }
       searchResults = await stampPageTrust(ctx.engine, searchResults, eligibility.floor, undefined, worldOnlyFacts(ctx.remote));
+      // D3: recall's page arm answers through the same hidden-citation filter as search (search/evidence.ts).
+      searchResults = await withoutHiddenCitationHits(ctx, { query: queryText }, searchResults);
     } else if (activeFactOps) { const opMeta = safeOperatorsMeta(activeFactOps); if (opMeta) ctx.emitResponseMeta?.('retrieval', { operators: opMeta }); }
 
     // Pack what is delivered: results redacted for all; facts for remote only (localVerbatim).

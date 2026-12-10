@@ -146,3 +146,5 @@ principal-session-writes	30
 
 # Measured macOS run 48152162088, job147827593939: served-member-sessions (14s, exit0).
 served-member-sessions	14
+mu-r4-claims	20
+mu-r4-claims-served	20

@@ -61,7 +61,7 @@ type Conn = { request(kind: 'fn', member: string, args: unknown[]): Promise<unkn
 /** `ok`, or the refusal's code and reason (`permission_denied:access_mismatch`). */
 const outcomeOf = (p: Promise<unknown>) => p.then(() => 'ok', (e: { code?: string; reason?: string; message?: string }) =>
   `${e.code ?? e.message}${e.reason ? `:${e.reason}` : ''}`);
-const bobClient = (over: Partial<AuthInfo> = {}) => ({ clientId: 'bob-client', principal: { kind: 'oauth_client', id: 'bob-client' }, scopes: ['read', 'write'], sourceId: 'default', ...over });
+const bobClient = (over: Partial<AuthInfo> = {}) => ({ clientId: 'bob-client', principal: { kind: 'oauth_client', id: 'bob-client' }, scopes: ['read', 'write'], sourceId: 'default', member: { id: MEMBER, groups: [] }, ...over });
 /** The record the store gives bob's client, as an honest client's dispatch builds it. */
 const bobRecord = async () => await remoteCallerAccess(owner as unknown as BrainEngine, { token: '', clientId: 'bob-client', scopes: ['read', 'write'], principal: { kind: 'oauth_client', id: 'bob-client' } } as never,
   undefined, 'http', null, undefined, false) as CallerAccess;
@@ -146,73 +146,97 @@ describeAddon('remote writes a served client claims for a member credential', ()
       .toEqual({ diary: 'First.', alice: 'First.', planted: null });
   });
 
+  test('owner restricted reads cannot widen a claim but can narrow the stored grant', async () => {
+    const auth = { token: '', clientId: 'alice-client', scopes: ['read', 'write'], principal: { kind: 'oauth_client', id: 'alice-client' }, member: { id: OWNER, groups: [] } };
+    await owner.unsetConfig('access.owner_reads_restricted');
+    const ordinary = await remoteCallerAccess(owner as unknown as BrainEngine, auth as never, undefined, 'http', null, undefined, true);
+    expect(ordinary.ownerReadsRestricted).not.toBe(true);
+    expect(await send('list_write_requests', {}, auth, { ...ordinary, ownerReadsRestricted: true })).toBe('permission_denied:access_mismatch');
+    for (const field of ['privacyRelaxed', 'membersReadLineage', 'ownerReadsRestricted'] as const) {
+      expect(await send('list_write_requests', {}, auth, { ...ordinary, remotePolicy: { ...ordinary.remotePolicy!, [field]: true } })).toBe('permission_denied:access_mismatch');
+    }
+    await owner.setConfig('access.owner_reads_restricted', '1');
+    const narrowed = await remoteCallerAccess(owner as unknown as BrainEngine, auth as never, undefined, 'http', null, undefined, true);
+    expect(narrowed.ownerReadsRestricted).toBe(true);
+    expect(await send('list_write_requests', {}, auth, { ...narrowed, ownerReadsRestricted: false })).toBe('ok');
+    expect(await send('list_write_requests', {}, auth, narrowed)).toBe('ok');
+    await owner.unsetConfig('access.owner_reads_restricted');
+  });
+
   // Item 5 A/B: the claim-replacement branch warns exactly once (IDs only) when the claimed member differs, stays
   // silent when it matches, and the rebuilt record answers with the bound member's whole-operation data (list_skills
   // source reach; run_doctor report bytes), losing nothing the bound member owns.
-  test('a replaced member claim warns exactly once and answers as the bound member', async () => {
-    const answerOf = async (name: string, params: Record<string, unknown>, auth: Record<string, unknown>) => {
-      const conn = servedConnectionOf(client) as unknown as Conn;
-      const logs: string[] = [];
-      const value = await withRemoteCaller(true, () => conn.request('fn', OWNER_RUN_OPERATION,
-        [name, params, { transport: 'http', sourceId: 'default', surfaceCeiling: 'full' }, { auth }])
-        .then((a) => { for (const [level, message] of ((a as { logs?: Array<[string, string]> }).logs ?? [])) if (level === 'warn') logs.push(message); return a; }));
-      return { value, logs };
-    };
-    const warn = `served member claim replaced ${JSON.stringify({ claimed: { id: OWNER, groups: [] }, bound: { id: MEMBER, groups: [] } })}`;
-    const { incarnation } = await owner.readSourceIncarnation('default') ?? { incarnation: 'seed' };
-    const { seedTypedRequest } = await import('./helpers/persistence-typed-seed.ts');
-    const { submissionAuthority: bobAuthority } = await import('../src/core/persistence/authority.ts');
-    const bobAuth = { token: '', ...bobClient() };
-    const authority = await bobAuthority({ engine: owner, remote: true, transport: 'http', sourceId: 'default', auth: bobAuth } as never,
-      'put_page', 'default', incarnation, 'notes/bob-receipt');
-    await seedTypedRequest(owner as unknown as BrainEngine, { source: 'default', slug: 'notes/bob-receipt', state: 'committed', requestId: 'c0000000-0000-4000-8000-000000000002',
-      principalKind: 'legacy_token', principalId: 'bob-client', authority, intent: { kind: 'put_page', slug: 'notes/bob-receipt' } });
+  test('a replaced member claim never promotes: it answers member_mismatch and the honest claim still works', async () => {
     await owner.setConfig('mcp.publish_skills', 'true');
     const forged = bobClient({ member: { id: OWNER, groups: [] } });
     const honest = bobClient({ member: { id: MEMBER, groups: [] } });
-    // B: the shared-skill catalog names the sources the bound member may read.
-    const skillsForged = await answerOf('list_skills', { schema_version: 2 }, forged);
-    const skillsHonest = await answerOf('list_skills', { schema_version: 2 }, honest);
-    expect(skillsForged.logs).toEqual([warn]);
-    expect(skillsHonest.logs).toEqual([]);
-    const body = (a: unknown) => JSON.stringify((a as { result?: unknown }).result);
-    expect(body(skillsForged.value)).toBe(body(skillsHonest.value));
-    // A: the caller's own receipt list runs under the rebuilt record; a matching claim answers the same bytes.
-    const receiptsForged = await answerOf('list_write_requests', {}, forged);
-    const receiptsHonest = await answerOf('list_write_requests', {}, honest);
-    expect(receiptsForged.logs).toEqual([warn]);
-    expect(receiptsHonest.logs).toEqual([]);
-    expect(body(receiptsForged.value)).toBe(body(receiptsHonest.value));
+    // A stale or forged member claim answers member_mismatch for every whole operation, with no replacement and no warn.
+    const logs: string[] = [];
+    expect(await send('list_skills', { schema_version: 2 }, forged, await bobRecord(), logs)).toBe('permission_denied:member_mismatch');
+    expect(await send('get_skill', { name: 'starter-kit', schema_version: 2 }, forged, await bobRecord(), logs)).toBe('permission_denied:member_mismatch');
+    expect(await send('list_write_requests', {}, forged, await bobRecord(), logs)).toBe('permission_denied:member_mismatch');
+    expect(logs).toEqual([]);
+    expect(await send('list_write_requests', {}, honest, await bobRecord())).toBe('ok');
   });
 
-  test('a forged member receives only the bound member view and leaves a claim audit', async () => {
-    const { seedTypedRequest } = await import('./helpers/persistence-typed-seed.ts');
-    const { submissionAuthority } = await import('../src/core/persistence/authority.ts');
-    const alice = { ...bobClient(), clientId: 'alice-client', principal: { kind: 'oauth_client', id: 'alice-client' }, member: { id: OWNER, groups: [] } };
-    const { incarnation } = await owner.readSourceIncarnation('default') ?? { incarnation: 'seed' };
-    const id = 'c0000000-0000-4000-8000-000000000001';
-    const authority = await submissionAuthority({ engine: owner, remote: true, transport: 'http', sourceId: 'default', auth: { token: '', ...alice } } as never,
-      'put_page', 'default', incarnation, 'notes/alice-only');
-    await seedTypedRequest(owner as unknown as BrainEngine, { source: 'default', slug: 'notes/alice-only', state: 'committed', requestId: id,
-      principalKind: 'local_stdio', principalId: 'alice-client', authority, intent: { kind: 'put_page', slug: 'notes/alice-only' } });
+  test('a forged member claim is refused everywhere and writes nothing', async () => {
     const logs: string[] = [];
-    await owner.setConfig('mcp.publish_skills', 'true');
     const forged = bobClient({ member: { id: OWNER, groups: [] } });
-    const opts = { remote: true, transport: 'http', sourceId: 'default', auth: { token: '', ...forged }, logger: { info() {}, error() {}, warn(m: string) { logs.push(m); } } };
-    const receipt = await dispatchToolCall(client, 'get_write_request', { request_id: id }, opts as never);
-    const body = JSON.parse((receipt.content as Array<{ text: string }>)[0]!.text);
-    expect(body.code).toBe('not_found');
-    const hidden = await send('edit_page', { slug: 'notes/alice-only', find: 'First.', replace: 'Stolen.' }, forged, await remoteCallerAccess(owner as unknown as BrainEngine,
-      { token: '', ...alice } as never, undefined, 'http', null, undefined, true));
-    expect(hidden).not.toBe('ok');
-    expect(await bodyOf('notes/alice-only')).toBe('First.');
-    expect(await send('put_page', await put('notes/bound-view', 'Bound.'), forged, null, logs)).toBe('ok');
-    expect(await owner.getPage('notes/bound-view')).toMatchObject({ frontmatter: { readable_by: [MEMBER] } });
-    expect(logs.join('\n')).toContain(`served member claim replaced ${JSON.stringify({ claimed: { id: OWNER, groups: [] }, bound: { id: MEMBER, groups: [] } })}`);
+    // Reads and writes under a forged member claim answer member_mismatch before anything runs.
+    expect(await send('get_write_request', { request_id: 'c0000000-0000-4000-8000-000000000001' }, forged, await bobRecord(), logs)).toBe('permission_denied:member_mismatch');
+    expect(await send('edit_page', { slug: 'notes/alice-only', find: 'First.', replace: 'Stolen.' }, forged, await bobRecord(), logs)).toBe('permission_denied:member_mismatch');
+    expect(await send('put_page', await put('notes/bound-view', 'Bound.'), forged, await bobRecord(), logs)).toBe('permission_denied:member_mismatch');
+    expect(await bodyOf('notes/bound-view')).toBe(null);
+    expect(logs).toEqual([]);
     expect({
       scope: await send('put_page', await put('notes/claimed-scope', 'Taken.', []), { ...bobClient(), clientId: 'bob-reader', principal: { kind: 'oauth_client', id: 'bob-reader' } }, null),
       admin: await send('put_page', await put('notes/claimed-admin', 'Taken.', []), bobClient({ scopes: ['read', 'write', 'admin'] }), null),
     }).toEqual({ scope: 'permission_denied:scope_widened', admin: 'permission_denied:scope_widened' });
+  });
+
+  test('a stale or forged caller snapshot never widens a served claim', async () => {
+    const record = await bobRecord();
+    // Mismatched groups with a record claiming the owner: never promoted, never kept.
+    const bogusGroup = bobClient({ member: { id: MEMBER, groups: ['bogus-group'] } });
+    expect(await send('put_page', await put('notes/bogus-group', 'Taken.', []),
+      bogusGroup, { ...record, owner: true, ownerReads: true, identity: [...record.identity, 'group:bogus-group'] })).not.toBe('ok');
+    expect(await bodyOf('notes/bogus-group')).toBe(null);
+    // A null member claim with a claimed record: member_mismatch.
+    expect(await send('put_page', await put('notes/null-member', 'Taken.', []), bobClient({ member: null }), record)).toBe('permission_denied:member_mismatch');
+    // A revoked group on the same member: the drift narrows against the live record or refuses, never keeps the group.
+    await addMember(owner as unknown as BrainEngine, 'drift-member', { groups: ['legacy-group'] });
+    await owner.insertOauthClient({ client_id: 'drift-client', client_name: 'drift-client', scope: 'read write', source_id: 'default' } as never);
+    await bindCredential(owner as unknown as BrainEngine, { kind: 'client', id: 'drift-client' }, { member: 'drift-member' });
+    const driftAuth = { clientId: 'drift-client', principal: { kind: 'oauth_client', id: 'drift-client' }, scopes: ['read', 'write'], sourceId: 'default', member: { id: 'drift-member', groups: ['legacy-group'] } };
+    // Revoke the group from the live member; the stale snapshot still claims it.
+    await owner.removeAccessGroupMembers('legacy-group', ['drift-member']);
+    // The drifted snapshot runs under the live record, so its answers equal a fresh honest claim's byte for byte.
+    const honestAuth = { clientId: 'drift-client', principal: { kind: 'oauth_client', id: 'drift-client' }, scopes: ['read', 'write'], sourceId: 'default', member: { id: 'drift-member', groups: [] } };
+    const answerOf = async (auth: Record<string, unknown>): Promise<string> => {
+      const conn = servedConnectionOf(client) as unknown as Conn;
+      try {
+        const answer = await withRemoteCaller(true, () => conn.request('fn', OWNER_RUN_OPERATION,
+          ['list_write_requests', {}, { transport: 'http', sourceId: 'default', surfaceCeiling: 'full' }, { auth }]));
+        return JSON.stringify((answer as { result?: unknown }).result);
+      } catch (error) { return `${(error as { code?: string }).code}:${(error as { reason?: string }).reason ?? ''}`; }
+    };
+    // Group drift is a stale identity: the claim refuses member_mismatch on every operation,
+    // and an honest claim of the same credential still answers.
+    expect(await answerOf(driftAuth)).toBe('permission_denied:member_mismatch');
+    expect((await answerOf(honestAuth))).not.toContain('member_mismatch');
+    expect(await send('put_page', await put('notes/kept-group', 'Taken.', []), driftAuth, null)).toBe('permission_denied:member_mismatch');
+    // A stale record-less frame whose credential was re-bound to the owner: never promoted.
+    await owner.insertOauthClient({ client_id: 'stale-rebind-client', client_name: 'stale-rebind-client', scope: 'read write', source_id: 'default' } as never);
+    await bindCredential(owner as unknown as BrainEngine, { kind: 'client', id: 'stale-rebind-client' }, { member: MEMBER });
+    await bindCredential(owner as unknown as BrainEngine, { kind: 'client', id: 'stale-rebind-client' }, { member: OWNER });
+    const staleRebind = { clientId: 'stale-rebind-client', principal: { kind: 'oauth_client', id: 'stale-rebind-client' }, scopes: ['read', 'write'], sourceId: 'default', member: { id: MEMBER, groups: [] } };
+    expect(await send('put_page', await put('notes/promoted-owner', 'Taken.', []), staleRebind, null)).toBe('permission_denied:member_mismatch');
+    expect(await bodyOf('notes/promoted-owner')).toBe(null);
+    // The edit_page admission row is no oracle: a stale snapshot edit refuses before admission.
+    await owner.putPage('notes/oracle-parent', NOTE('Public prose.', {}));
+    expect(await send('edit_page', { slug: 'notes/oracle-parent', edits: [{ old_text: 'Public prose.', new_text: 'Changed.' }] },
+      { ...staleRebind }, null)).toBe('permission_denied:member_mismatch');
+    expect(await bodyOf('notes/oracle-parent')).toBe('Public prose.');
   });
 
   test('a claim of another OAuth client id is refused, and request_tools never sets another client\'s surface', async () => {
