@@ -66,8 +66,8 @@ const TARGET = detectAddonTarget();
 const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
   ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ARM === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ARM=1 but ${BUILT} does not exist; run bun run rust:build`);
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1') {
+  throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${BUILT} does not exist; run bun run rust:build`);
 }
 const withAddon = test.skipIf(!HAVE_ADDON);
 

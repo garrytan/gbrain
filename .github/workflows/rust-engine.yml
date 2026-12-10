@@ -845,6 +845,7 @@ jobs:
           lane write-compare "env $req bash scripts/run-with-receipt.sh rust-store write-compare -- $t test/shadow-write-compare.test.ts"
           lane cli-parity "env $req bash scripts/run-with-receipt.sh rust-cli parity -- $t test/rust-cli-parity.serial.test.ts"
           lane private-reads "env $req bash scripts/run-with-receipt.sh rust-private-reads private-reads -- $t test/rust-engine-private-reads.test.ts"
+          lane remote-mcp-access "env $req bash scripts/run-with-receipt.sh rust-store remote-mcp-access -- $t test/rust-remote-mcp-access.test.ts"
           lane transaction-gate "env $req bash scripts/run-with-receipt.sh rust-store transaction-gate -- $t test/rust-engine-transaction-gate.test.ts"
           lane transaction-lifetime "env $req bash scripts/run-with-receipt.sh rust-store transaction-lifetime -- $t test/rust-engine-transaction-lifetime.test.ts"
           lane legacy-refusals "env $req $arm bash scripts/run-with-receipt.sh rust-store legacy-refusals -- bun test --timeout=60000 test/consumer-registry-refusal.test.ts test/embedding-held-pages-refusal.test.ts"

@@ -186,7 +186,7 @@ function factPolicyFlags(member: string, sql: string): StorePrivacyPolicy {
 export async function storeIsNative(brain: StoreBrain): Promise<boolean> {
   try {
     return (await brain.storedSeedId()) === null;
-  } catch {
+  } catch { // silent-read-ok: a brain whose seed id cannot be read is treated as a seed copy, so every caller record keeps refusing (fail closed).
     return false;
   }
 }

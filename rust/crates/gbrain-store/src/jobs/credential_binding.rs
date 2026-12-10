@@ -219,7 +219,7 @@ impl Store {
             other => {
                 return Err(StoreError::invalid(format!(
                     "readLiveMember: \"{other}\" is not member, stdio_config, legacy_token or oauth_client"
-                )))
+                )));
             }
         };
         let Some(id) = member_id else {

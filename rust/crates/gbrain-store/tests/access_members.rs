@@ -359,9 +359,13 @@ fn the_labelled_only_read_counts_every_member_row_and_stays_once_set() {
     assert!(!store.has_labelled_only_member().unwrap());
     add(&store, "alice-example", None, &[]);
     assert!(!store.has_labelled_only_member().unwrap());
-    store.set_access_member_labelled_only("alice-example", true).unwrap();
+    store
+        .set_access_member_labelled_only("alice-example", true)
+        .unwrap();
     assert!(store.has_labelled_only_member().unwrap());
-    store.set_access_member_disabled("alice-example", true).unwrap();
+    store
+        .set_access_member_disabled("alice-example", true)
+        .unwrap();
     assert!(store.has_labelled_only_member().unwrap());
     store.tombstone_access_member("alice-example").unwrap();
     assert!(store.has_labelled_only_member().unwrap());
@@ -374,17 +378,22 @@ fn audience_principals_read_the_enabled_members_and_the_existing_groups() {
     add(&store, "alice-example", None, &["g-b", "g-a"]);
     add(&store, "bob-example", None, &[]);
     add(&store, "carol-example", None, &[]);
-    store.set_access_member_disabled("bob-example", true).unwrap();
+    store
+        .set_access_member_disabled("bob-example", true)
+        .unwrap();
     store.tombstone_access_member("carol-example").unwrap();
 
-    let empty = store
-        .read_audience_principals(&[], &[])
-        .unwrap();
+    let empty = store.read_audience_principals(&[], &[]).unwrap();
     assert_eq!(empty, json!({ "members": [], "groups": [] }));
 
     let out = store
         .read_audience_principals(
-            &["alice-example".into(), "bob-example".into(), "carol-example".into(), "nobody".into()],
+            &[
+                "alice-example".into(),
+                "bob-example".into(),
+                "carol-example".into(),
+                "nobody".into(),
+            ],
             &["g-a".into(), "g-b".into(), "no-such-group".into()],
         )
         .unwrap();
