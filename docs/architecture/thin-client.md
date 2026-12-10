@@ -126,7 +126,7 @@ carries the routing-seam picture):
   chunk_count, last_sync_iso}` for the thin-client identity banner. Reuses
   `engine.getStats()`; the banner's 60s client-side TTL bounds frequency to
   ≤1/60s per CLI process.
-- `src/cli/commands/waiting.ts` + `src/commands/loops.ts` — Thin-client
+- `src/cli/commands/waiting.ts` + `src/cli/commands/loops.ts` + `src/commands/loops.ts` — Thin-client
   `waiting` and `loops` (`list`, `show`, `done`, `drop`, and scoped
   `mute`/`unmute`) route over remote `open_loops`/`loops_close`/`loops_mute`/
   `loops_unmute` without opening a local engine, omitting the local
