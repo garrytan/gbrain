@@ -271,28 +271,36 @@ export function ensureLocalUdsWorkerSecretAndGrant(
   if (existsSync(secretPath)) {
     assertPrivateFile(secretPath, 'relay v2 worker secret file');
     const raw = readFileSync(secretPath, 'utf8').trim();
-    if (V2_BEARER_TOKEN_RE.test(raw)) {
-      const existingGrant = store.getGrantByTokenHash(hashRelayV2Token(raw));
-      if (
-        existingGrant &&
-        existingGrant.role === 'worker' &&
-        existingGrant.bound_target_id === targetId &&
-        existingGrant.revoked_at === null &&
-        Date.parse(existingGrant.expires_at) > nowMs + 60_000
-      ) {
-        return {
-          grant: existingGrant,
-          secretPath,
-          token: raw,
-          targetId,
-          created: false,
-        };
-      }
-    }
     if (!V2_BEARER_TOKEN_RE.test(raw)) {
       throw new RelayV2StoreSecurityError(`Refusing to overwrite unrecognized file at --secret-path: ${secretPath}`);
     }
-    // Stale/revoked Relay v2 token file for this local store: safely replace after verifying owner-only file.
+    const existingGrant = store.getGrantByTokenHash(hashRelayV2Token(raw));
+    if (
+      existingGrant &&
+      existingGrant.role === 'worker' &&
+      existingGrant.bound_target_id === targetId &&
+      existingGrant.revoked_at === null &&
+      Date.parse(existingGrant.expires_at) > nowMs + 60_000
+    ) {
+      return {
+        grant: existingGrant,
+        secretPath,
+        token: raw,
+        targetId,
+        created: false,
+      };
+    }
+    if (existingGrant && (existingGrant.role !== 'worker' || existingGrant.bound_target_id !== targetId)) {
+      throw new RelayV2StoreSecurityError(
+        `Refusing to overwrite active/mismatched Relay v2 grant token file (role=${existingGrant.role}, target=${existingGrant.bound_target_id ?? 'none'}): ${secretPath}`,
+      );
+    }
+    if (!existingGrant) {
+      throw new RelayV2StoreSecurityError(
+        `Refusing to overwrite Relay v2 token file belonging to another database or unknown grant: ${secretPath}`,
+      );
+    }
+    // Expired or revoked local UDS worker token for this exact targetId in this store: safe to rotate.
     unlinkSync(secretPath);
   }
 
@@ -390,10 +398,12 @@ export function startWorkerUdsServer(opts: WorkerUdsServerOptions): WorkerUdsSer
   const prevMask = process.platform !== 'win32' && typeof process.umask === 'function' ? process.umask(0o077) : null;
   let server: ReturnType<typeof Bun.serve>;
   try {
-    server = Bun.serve({
+    const udsServeOpts = {
       unix: resolved.socketPath,
+      // bun-types omits idleTimeout from the unix overload, but Bun 1.4.4 honors it at runtime (default 10s aborts 15s /worker/pull long-polls).
+      idleTimeout: opts.idleTimeoutSeconds ?? 35,
       maxRequestBodySize: opts.maxBodyBytes ?? 1024 * 1024,
-      fetch: (req, srv) =>
+      fetch: (req: Request, srv: { timeout: (r: Request, s: number) => void }) =>
         opts.handle(req, '127.0.0.1', undefined, {
           timeout: (r, sec) => srv.timeout(r, sec),
         }),
@@ -402,7 +412,8 @@ export function startWorkerUdsServer(opts: WorkerUdsServerOptions): WorkerUdsSer
           status: 500,
           headers: JSON_ERR_HEADERS,
         }),
-    });
+    };
+    server = Bun.serve(udsServeOpts as unknown as Parameters<typeof Bun.serve>[0]);
   } finally {
     if (prevMask !== null) process.umask(prevMask);
   }

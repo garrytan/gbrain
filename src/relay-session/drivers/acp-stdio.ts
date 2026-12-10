@@ -258,7 +258,7 @@ export function resolveAcpHarnessBinary(
     const pathVar = env.PATH ?? '';
     for (const dir of pathVar.split(delimiter)) {
       if (!dir) continue;
-      const full = join(dir, trimmed);
+      const full = resolve(dir, trimmed);
       if (isExecutableFile(full)) return full;
     }
     return null;
@@ -615,7 +615,7 @@ export class AcpStdioSession {
       } catch { // silent-read-ok: process group already fully exited
       }
     }
-    return { stopped: true, exitCode: this.exitCode, signal: this.exitSignal };
+    return { stopped: this.closed, exitCode: this.exitCode, signal: this.exitSignal };
   }
 
   async initializeAndOpen(): Promise<{
@@ -856,42 +856,45 @@ export class AcpStdioSession {
     }
 
     if (this.negotiatedProtocolVersion === '2' && this.supportsProvenMidTurnSteer) {
-      const res = (await this.sendRpc(
-        'session/steer',
-        {
-          sessionId: this.nativeSessionId,
-          prompt: [{ type: 'text', text: message }],
-          mode,
-        },
-        opts.timeoutMs ?? 15_000,
-      )) as Record<string, unknown> | null;
-      if (res?.accepted === true) {
-        return {
-          delivery_state: 'applied',
-          confirmed: true,
-          receipt_id: typeof res.receiptId === 'string' ? res.receiptId : typeof res.receipt_id === 'string' ? res.receipt_id : undefined,
-        };
+      try {
+        const res = (await this.sendRpc(
+          'session/steer',
+          { sessionId: this.nativeSessionId, prompt: [{ type: 'text', text: message }], mode },
+          opts.timeoutMs ?? 15_000,
+        )) as Record<string, unknown> | null;
+        if (res?.accepted === true) {
+          return {
+            delivery_state: 'applied',
+            confirmed: true,
+            receipt_id: typeof res.receiptId === 'string' ? res.receiptId : typeof res.receipt_id === 'string' ? res.receipt_id : undefined,
+          };
+        }
+        return { delivery_state: 'rejected', confirmed: false, error: 'acp_v2_steer_rejected' };
+      } catch (err) {
+        const isTimeout = err instanceof AcpRpcTimeoutError;
+        return { delivery_state: isTimeout ? 'outcome_unknown' : 'rejected', confirmed: false, error: err instanceof Error ? err.message : String(err) };
       }
-      return { delivery_state: 'rejected', confirmed: false, error: 'acp_v2_steer_rejected' };
     }
 
     if (this.negotiatedProtocolVersion === '2' && this.supportsQueuedPrompt && (mode === 'queue' || mode === 'auto')) {
-      const res = (await this.sendRpc(
-        'session/queue',
-        {
-          sessionId: this.nativeSessionId,
-          prompt: [{ type: 'text', text: message }],
-        },
-        opts.timeoutMs ?? 15_000,
-      )) as Record<string, unknown> | null;
-      if (res?.queued === true || res?.accepted === true) {
-        return {
-          delivery_state: 'applied',
-          confirmed: true,
-          receipt_id: typeof res.receiptId === 'string' ? res.receiptId : typeof res.receipt_id === 'string' ? res.receipt_id : undefined,
-        };
+      try {
+        const res = (await this.sendRpc(
+          'session/queue',
+          { sessionId: this.nativeSessionId, prompt: [{ type: 'text', text: message }] },
+          opts.timeoutMs ?? 15_000,
+        )) as Record<string, unknown> | null;
+        if (res?.queued === true || res?.accepted === true) {
+          return {
+            delivery_state: 'applied',
+            confirmed: true,
+            receipt_id: typeof res.receiptId === 'string' ? res.receiptId : typeof res.receipt_id === 'string' ? res.receipt_id : undefined,
+          };
+        }
+        return { delivery_state: 'rejected', confirmed: false, error: 'acp_v2_queue_rejected' };
+      } catch (err) {
+        const isTimeout = err instanceof AcpRpcTimeoutError;
+        return { delivery_state: isTimeout ? 'outcome_unknown' : 'rejected', confirmed: false, error: err instanceof Error ? err.message : String(err) };
       }
-      return { delivery_state: 'rejected', confirmed: false, error: 'acp_v2_queue_rejected' };
     }
 
     // Honest ACP v1 fallback: we can write a notification/input locally ONLY without

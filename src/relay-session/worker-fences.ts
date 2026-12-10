@@ -518,6 +518,13 @@ export function applyFenceBAckInTx(
         .prepareStatement("UPDATE relay_v2_approvals SET delivery_status = 'invalidated' WHERE delivery_command_id = ? AND delivery_status = 'queued'")
         .run(ctx.commandId);
     }
+    let rolledBackHandoff = false;
+    if (ctx.cmd.kind === 'handoff_export' && fb.handoff) {
+      store
+        .prepareStatement("UPDATE relay_v2_handoffs SET phase = 'rolled_back', error_code = ?, updated_at = ? WHERE handoff_id = ? AND phase = 'exporting'")
+        .run(ctx.errorCode ?? 'export_outcome_unknown', ctx.nowIso, fb.handoff.handoff_id);
+      rolledBackHandoff = true;
+    }
     store
       .prepareStatement(
         "UPDATE relay_v2_commands SET status = 'outcome_unknown', native_receipt_json = ?, error_code = ?, updated_at = ? WHERE command_id = ?",
@@ -551,7 +558,7 @@ export function applyFenceBAckInTx(
         new Date(ctx.nowMs + 300_000).toISOString(),
       );
     wakeTargets.push(ctx.targetId);
-    return { ok: true, sessionStatus: 'reconciling', wakeTargets };
+    return { ok: true, sessionStatus: 'reconciling', ...(rolledBackHandoff ? { handoffPhase: 'rolled_back' } : {}), wakeTargets };
   }
 
   if (ctx.cmd.kind === 'start') {

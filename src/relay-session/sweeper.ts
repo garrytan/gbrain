@@ -355,6 +355,17 @@ export function sweepRelayV2Once(
     for (const cmd of staleLeased) {
       const isDurableStop = cmd.kind === 'stop' && cmd.mode !== 'interrupt_turn';
       if (isDurableStop || cmd.kind === 'handoff_abort' || cmd.kind === 'reconcile') {
+        const sess = store.getSession(cmd.session_id);
+        const ineligible =
+          !sess ||
+          (cmd.kind === 'reconcile' && sess.status !== 'reconciling') ||
+          (isDurableStop && (sess.status === 'completed' || sess.status === 'failed' || sess.status === 'cancelled'));
+        if (ineligible) {
+          store
+            .prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'control_command_obsolete', updated_at = ? WHERE command_id = ? AND status = 'leased'")
+            .run(nowIso, cmd.command_id);
+          continue;
+        }
         store
           .prepareStatement(
             "UPDATE relay_v2_commands SET status = 'queued', attempt_token = NULL, attempt_expires_at = NULL, updated_at = ? WHERE command_id = ? AND status = 'leased'",

@@ -228,14 +228,13 @@ export class RelayV2Store {
   /** Return effective sanitizer options configured for a session (including target repo roots). */
   getSanitizeOptsForSession(sessionId?: string): RelayV2SanitizeOpts {
     if (!sessionId) return this.defaultSanitizeOpts;
-    const explicit = this.sessionSanitizeOpts.get(sessionId);
-    if (explicit) return explicit;
+    const base = this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
     const row = this.prepareCached('SELECT t.allowed_workspace_roots_json FROM relay_v2_sessions s JOIN relay_v2_targets t ON t.target_id = s.lease_owner_target_id WHERE s.session_id = ?').get(sessionId) as { allowed_workspace_roots_json?: string } | null;
-    if (!row?.allowed_workspace_roots_json) return this.defaultSanitizeOpts;
+    if (!row?.allowed_workspace_roots_json) return base;
     try {
       const parsed = JSON.parse(row.allowed_workspace_roots_json) as unknown;
       const roots = Array.isArray(parsed) ? parsed.filter((r): r is string => typeof r === 'string' && r.length > 0) : [];
-      return roots.length > 0 ? { ...this.defaultSanitizeOpts, allowedWorkspaceRoots: [...(this.defaultSanitizeOpts.allowedWorkspaceRoots ?? []), ...roots] } : this.defaultSanitizeOpts;
+      return roots.length > 0 ? { ...base, allowedWorkspaceRoots: [...(base.allowedWorkspaceRoots ?? []), ...roots] } : base;
     } catch { // silent-read-ok: malformed allowed_workspace_roots_json falls back to default sanitizer opts
       return this.defaultSanitizeOpts;
     }

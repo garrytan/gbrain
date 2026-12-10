@@ -468,6 +468,9 @@ export function steerSessionInStore(
         .prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'resolved_by_force_resume', updated_at = ? WHERE session_id = ? AND status = 'outcome_unknown'")
         .run(nowIso, sess.session_id);
       store
+        .prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'resolved_by_force_resume', updated_at = ? WHERE session_id = ? AND kind = 'reconcile' AND status IN ('queued', 'leased')")
+        .run(nowIso, sess.session_id);
+      store
         .prepareStatement("UPDATE relay_v2_sessions SET status = 'idle', updated_at = ? WHERE session_id = ?")
         .run(nowIso, sess.session_id);
       sess.status = 'idle';

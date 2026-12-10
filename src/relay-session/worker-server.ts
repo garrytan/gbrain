@@ -721,11 +721,20 @@ export class RelayV2WorkerServer {
           }
         }
 
+        if (cmd.kind === 'reconcile' && sess.status !== 'reconciling') {
+          store.prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'status_not_reconciling', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
+          continue;
+        }
+        if (cmd.kind === 'stop' && !isInterruptTurn && RELAY_V2_TERMINAL_SESSION_STATUSES.includes(sess.status)) {
+          store.prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'session_already_terminal', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
+          continue;
+        }
+
         if (FENCE_C_ACK_KINDS.has(cmd.kind)) {
           const hoId = typeof cmd.payload.handoff_id === 'string' ? cmd.payload.handoff_id : null;
           const hoRow = hoId ? (store.prepareStatement('SELECT * FROM relay_v2_handoffs WHERE handoff_id = ?').get(hoId) as Record<string, unknown> | null) : null;
           const ho = hoRow ? mapHandoffRow(hoRow) : null;
-          if (!ho || ho.to_target_id !== targetId) {
+          if (!ho || ho.to_target_id !== targetId || (cmd.kind === 'handoff_abort' && ho.phase === 'completed')) {
             store.prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'handoff_mismatch', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
             continue;
           }
@@ -993,10 +1002,7 @@ export class RelayV2WorkerServer {
           simulatedStatus = parsed.status;
         }
 
-        const appendedRes = store.appendEvents(sessionId, leaseEpoch, verified.events, {
-          now: nowDate,
-          sanitizeOpts: store.getSanitizeOptsForSession(sessionId),
-        });
+        const appendedRes = store.appendEvents(sessionId, leaseEpoch, verified.events, { now: nowDate });
 
         if (simulatedStatus !== fb.session.status) {
           store.updateSessionStatus(sessionId, simulatedStatus, nowIso);

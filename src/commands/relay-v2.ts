@@ -746,6 +746,7 @@ export async function prepareRelayV2ForCombinedServe(opts: {
       workerUds = startWorkerUdsServer({
         socketPath: readFlagValue(opts.args, '--worker-socket'),
         maxBodyBytes: RELAY_V2_WORKER_MAX_BODY_BYTES,
+        idleTimeoutSeconds: 35,
         handle: (req, peerIp, peerPort, serverRef) => {
           const pathname = new URL(req.url).pathname;
           if (!pathname.startsWith(RELAY_V2_WORKER_PREFIX)) {
@@ -862,8 +863,8 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
       pubsub,
       driverBridges,
       enableWorkerUds,
-      workerUdsSocketPath: readFlagValue(args, '--socket'),
-      workerUdsSecretPath: readFlagValue(args, '--secret-path'),
+      workerUdsSocketPath: readFlagValue(args, '--worker-socket') ?? readFlagValue(args, '--socket'),
+      workerUdsSecretPath: readFlagValue(args, '--worker-secret-path') ?? readFlagValue(args, '--secret-path'),
     });
     if (withLocalWorker && server.workerUds && server.workerUdsGrant) {
       localWorker = createLocalUdsWorkerDaemon({

@@ -2410,6 +2410,23 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
       ).run(steerSess.session_id, ctrl.grant.grant_id, 'd'.repeat(64), JSON.stringify({ text: 'nudge', mode: 'auto' }), new Date(nowMs).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs + 60_000).toISOString());
       const pullMid = await rpc.pull({ target_id: 'owner-host-1', worker_incarnation_id: 'winc_p3_2', wait_ms: 0 });
       expect((pullMid.data.commands ?? []).some((c) => c.command_id === 'cmd_mid_steer_p4')).toBe(true);
+
+      // 9. resolved_queued approval whose approval.expires_at passes is untouched by sweeper; approve ACK outcome_unknown preserves status & invalidates delivery_status
+      const resExpAt = new Date(nowMs - 5_000).toISOString();
+      store.prepareStatement(
+        "INSERT INTO relay_v2_approvals (approval_id, session_id, event_seq, lease_epoch, worker_incarnation_id, native_request_id, action_kind, risk_tier, canonical_action_json, canonical_action_sha256, display_title, display_summary, status, delivery_status, created_at, resolved_at, expires_at) VALUES ('apr_res_exp_p5', ?, 2, 1, 'winc_p3_2', 'nr_res_exp_p5', 'command', 'high', '{}', ?, 'ResExp', 'ResExp', 'approved', 'queued', ?, ?, ?)",
+      ).run(steerSess.session_id, 'f'.repeat(64), resExpAt, resExpAt, new Date(nowMs - 1_000).toISOString());
+      sweepRelayV2Once(store, { now: new Date(nowMs) });
+      const resExpRow = store.prepareStatement("SELECT status, delivery_status, resolved_at FROM relay_v2_approvals WHERE approval_id = 'apr_res_exp_p5'").get() as { status: string; delivery_status: string; resolved_at: string };
+      expect(resExpRow.status).toBe('approved');
+      expect(resExpRow.delivery_status).toBe('queued');
+      expect(resExpRow.resolved_at).toBe(resExpAt);
+
+      // 10. getSanitizeOptsForSession tracks live target allowed_workspace_roots (never pinned to stale pre-handoff target)
+      const rootB = join(dir, 'target-b-root');
+      mkdirSync(rootB, { recursive: true });
+      store.prepareStatement('UPDATE relay_v2_targets SET allowed_workspace_roots_json = ? WHERE target_id = ?').run(JSON.stringify([rootB]), 'owner-host-1');
+      expect(store.getSanitizeOptsForSession(steerSess.session_id).allowedWorkspaceRoots).toContain(rootB);
     } finally {
       await server.stop();
       store.close();

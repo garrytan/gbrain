@@ -1223,9 +1223,19 @@ export class RelayV2WorkerDaemon {
     const expectedEpoch = cmd.expected_epoch ?? cmd.session.lease_epoch;
     if (managed) {
       this.selfFence.untrackSession(cmd.session_id);
-      await managed.acp.stopGraceful(1_500);
-      this.recordLocallyTerminated(cmd.session_id, managed.leaseEpoch);
-      this.sessions.delete(cmd.session_id);
+      const stopRes = await managed.acp.stopGraceful(1_500);
+      if (stopRes.stopped) {
+        this.recordLocallyTerminated(cmd.session_id, managed.leaseEpoch);
+        this.sessions.delete(cmd.session_id);
+      } else {
+        await this.opts.rpc.ack({
+          target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,
+          session_id: cmd.session_id, lease_epoch: cmd.expected_epoch,
+          command_id: cmd.command_id, attempt_token: cmd.attempt_token,
+          outcome: 'outcome_unknown', stop_confirmed: false, error_code: 'stop_exit_unobserved',
+        });
+        return;
+      }
     } else if (
       this.locallyTerminatedSessions.get(cmd.session_id) !== expectedEpoch &&
       cmd.session.status !== 'starting' &&
@@ -1316,6 +1326,7 @@ export class RelayV2WorkerDaemon {
         outcome: 'applied',
         native_session_id: managed.acp.nativeSessionId,
       });
+      if (resumeText.trim().length > 0) await this.flushSessionEvents(managed);
       return;
     }
     await this.execStartCommand(cmd);
