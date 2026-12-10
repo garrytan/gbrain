@@ -26,6 +26,7 @@ import { factsRehomeRepair } from '../src/core/repair/facts-rehome.ts';
 import { replayPurges } from '../src/core/belief/purge-mirror.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
+// test-reads-source-ok[structural]: the repair-33 master callers' argument vectors are pinned as source text; the pin fails if a caller stops reaching its typed member with the exact vector.
 const source = (path: string) => readFileSync(resolve(import.meta.dir, '..', 'src', 'core', path), 'utf8');
 const jsonSha256 = (value: unknown) => createHash('sha256').update(Buffer.from(JSON.stringify(value))).digest('hex');
 const expectOutputBytes = (actual: unknown, expected: string, sha256: string) => {

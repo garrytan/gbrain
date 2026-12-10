@@ -214,6 +214,7 @@ test('clearBatch reaches replaceVersionChangeReasons with the master argument ve
   expect(result).toEqual({ cleared: [9], changed: [10] });
 });
 
+// test-reads-source-ok[structural]: the 7.4/7.5 master callers' argument vectors are pinned as source text; the pin fails if a caller stops reaching its typed member with the exact vector.
 const source = (path: string) => readFileSync(resolve(import.meta.dir, '..', 'src', 'core', path), 'utf8');
 
 test('the 7.4/7.5 master callers reach their typed members with the master argument vectors', () => {
