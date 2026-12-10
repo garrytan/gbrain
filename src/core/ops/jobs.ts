@@ -160,16 +160,20 @@ function noWorkerSurface(ctx: OperationContext, e: NoEmbedBackfillWorkerSurfaceE
     { fix: known ? fix : { ...fix, inputs: [{ name: 'source-id', how: 'The source to embed (`gbrain sources list` shows them).' }] } });
 }
 
+export const REMOTE_SUBMIT_QUEUE = 'default';
+/** Non-urgent priority floor for remote submit_job calls so remote admins cannot preempt host priority-0 maintenance. */
+export const REMOTE_SUBMIT_PRIORITY = 10;
+
 const submit_job: Operation = {
   name: 'submit_job',
   idempotent: false,
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
-  description: 'Submit a background job. Remote callers may submit sync, import, lint or lint-fix for their authenticated filesystem source. Other kinds require local CLI or a dedicated operation.',
+  description: 'Submit a background job. Non-idempotent — before retrying after an ambiguous error, inspect list_jobs first. Remote callers may submit sync, import, lint or lint-fix for their authenticated filesystem source (queue is clamped to "default" and priority to non-urgent 10). Other kinds require local CLI or a dedicated operation.',
   params: {
     name: { type: 'string', required: true, description: 'Remote job type: sync, import, lint, or lint-fix. Local CLI also supports other registered types.' },
     data: { type: 'object', description: 'Remote sync accepts optional pull/noPull (one boolean); other remote jobs accept no parameters. Source and paths are derived from the grant.' },
-    queue: { type: 'string', description: 'Queue name (default: "default")' },
-    priority: { type: 'number', description: 'Priority (0 = highest, default: 0)' },
+    queue: { type: 'string', description: 'Queue name (default: "default"; clamped to "default" for remote callers)' },
+    priority: { type: 'number', description: 'Priority (0 = highest, default: 0; clamped to 10 for remote callers so host priority-0 maintenance is never preempted)' },
     max_attempts: { type: 'number', description: 'Max retry attempts (default: 3)' },
     delay: { type: 'number', description: 'Delay in ms before eligible' },
     timeout_ms: { type: 'number', description: 'Per-job wall-clock timeout in ms; aborted job goes to dead' },
@@ -238,8 +242,8 @@ const submit_job: Operation = {
 
     const { APPROVED_PURGE_JOB } = await import('../minions/handlers/purge.ts');
     const enqueue = (jobName: string, data: Record<string, unknown>) => queue.add(jobName, data, {
-      queue: (p.queue as string) || 'default',
-      priority: (p.priority as number) || 0,
+      queue: ctx.remote === false ? ((p.queue as string) || 'default') : REMOTE_SUBMIT_QUEUE,
+      priority: ctx.remote === false ? ((p.priority as number) || 0) : REMOTE_SUBMIT_PRIORITY,
       max_attempts: (p.max_attempts as number) || 3,
       delay: (p.delay as number) || undefined,
       timeout_ms: (p.timeout_ms as number) || undefined,

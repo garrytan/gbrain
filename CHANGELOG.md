@@ -10,6 +10,31 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.832.0] - 2026-12-10
+
+<!-- public-surface: no-behavior-change: additive relay grant and canary --v2 help summary; existing v1 relay commands and flags unchanged -->
+- Add the physically isolated Agent Relay v2 foundation under `src/relay-session/`, including its standalone mode-0600 SQLite WAL store (`relay-v2.sqlite` with Relay v1 path and inode alias refusal), mandatory `gbrain_rs_` Bearer and `gbrain-relay-ed25519-v1` cryptographic grants and authentication, coding-safe `relayV2Sanitize()` with a 16 KiB streaming hold-back buffer, full-closure compiled `gbrain relay canary --v2`, and `gbrain relay grant` admin commands.
+
+**Stop OpenClaw context folding from breaking Anthropic prompt caches on ordinary turns.**
+
+**Rust-backed persistence now completes queued effects and remember reads through typed storage operations.**
+
+Named sync and import routing reads now work on the Rust engine.
+
+**Polish README.md hero flow, Quickstart placement, and benchmark scannability.**
+
+### Fixed
+- Stop `assembleMessagesWithFolding` from creating new tool-output folds during ordinary `assemble()` turns when `estimateMessageTokens` exceeds `tokenBudget`, preventing per-turn conversation prefix mutations that forced full Anthropic cache rewrites.
+- Run new context-folding batches strictly when staged by `compact()`, while ordinary turns deterministically replay already-folded digests via `applyFolds()` and reserve dynamic-tail token headroom via `maxRoom` during compaction folding.
+
+### Changed
+- Add typed effect recovery, embedding no-op settlement, page-tier, and fence-number operations across all engine backends.
+- Keep consumer registry operations as explicit Rust capability refusals until a later 5b slice adds native storage.
+
+- Moved Quickstart immediately below the worked wikilink example and placed the 0.x release status note below Quickstart so first-time readers see concrete value and setup before caveats or tables.
+- Condensed the README benchmark table and losses list into scannable headline summaries with key caveats while keeping full 4-model tables, build pins, and judge-panel checks in docs/proof.md.
+- Tightened above-the-fold copy, clarified keyless quickstart prerequisites, removed excess prose em-dashes, and regenerated llms-full.txt.
+
 ## [0.60.831.0] - 2026-12-10
 
 **Fixed `statement_timeout` failures in `embed --stale --facts` and `doctor --only fact_take_vectors` on large Postgres brains.**

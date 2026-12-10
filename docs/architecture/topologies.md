@@ -139,10 +139,12 @@ gbrain auth register-client neuromancer-dept \
 
 The `register-client` command prints a `client_id` and `client_secret`.
 Note both. **Scope must include `admin`** for `run_doctor` (used by
-`gbrain remote doctor`) and generic background jobs. `submit_job` accepts
-only `sync`, `import`, `lint`, and `lint-fix` with the authenticated source's
-registered root, so the host refuses the `autopilot-cycle` job that
-`gbrain remote ping` submits; run maintenance on the brain host. See the
+`gbrain remote doctor`) and generic background jobs (`gbrain jobs submit|cancel|retry`,
+`gbrain remote ping --sync`). `gbrain remote ping` itself is a read-only
+connectivity check (`whoami`, falling back to authenticated `tools/list`) that
+works on read-only grants and repo-less brains; `submit_job` accepts only
+`sync`, `import`, `lint`, and `lint-fix` with the authenticated source's
+registered root. See the
 [authorization upgrade guide](../guides/authorization-upgrade.md#generic-remote-background-jobs).
 
 **Step 2 — On the thin client (neuromancer):**
