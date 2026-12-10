@@ -22,6 +22,7 @@ import {
   headersHelperStoreRoot,
   headersHelperTokenCacheDir,
   isHeadersHelperHarness,
+  preflightRemoveHeadersHelperStore,
   removeHeadersHelperStore,
   renderHeadersHelperLauncher,
   verifyHeadersHelperLauncher,
@@ -134,11 +135,22 @@ export interface HeadersHelperTokenReceipt {
   token_warning?: string;
 }
 
-function exposedGuidance(c: HarnessCredentials, replace: string, reload: string): { steps: string[]; docs_url: string } {
-  const invalidate = (apply: string) => `gbrain mcp admin invalidate-tokens ${shellQuote(c.client_id)}${apply} --url ${shellQuote(c.mcp_url)} --admin-token-file <owner-admin-token-file> --json`;
+function exposedGuidance(
+  c: HarnessCredentials,
+  replace: string,
+  reload: string,
+  action: 'invalidate-tokens' | 'revoke' = 'invalidate-tokens',
+  extraSteps: string[] = [],
+): { steps: string[]; docs_url: string } {
+  const adminCmd = (apply: string) => `gbrain mcp admin ${action} ${shellQuote(c.client_id)}${apply} --url ${shellQuote(c.mcp_url)} --admin-token-file <owner-admin-token-file> --json`;
   return {
-    steps: [`On the brain host, preview: ${invalidate('')}`, `Apply with the previewed revision: ${invalidate(' --yes --if-version <revision>')}`,
-      replace, reload],
+    steps: [
+      `On the brain host, preview: ${adminCmd('')}`,
+      `Apply with the previewed revision: ${adminCmd(' --yes --if-version <revision>')}`,
+      replace,
+      reload,
+      ...extraSteps,
+    ],
     docs_url: 'docs/mcp/ADMIN.md#invalidate-tokens-revoke-or-delete',
   };
 }
@@ -175,9 +187,17 @@ export function headersHelperReceipt(
     '--install', '--headers-helper', ...(c.client_secret ? ['--fresh-token'] : [])].join(' ');
   const credentialsPath = headersHelperCredentialsPath(storeRoot);
   const tree = committingGitTree(credentialsPath);
+  const reinstallNewHandoff = ['gbrain connect', shellQuote(c.mcp_url), '--harness', shellQuote(harness), '--credentials-file',
+    '<new-private-handoff-file>', ...(name === 'gbrain' ? [] : ['--name', shellQuote(name)]), '--install', '--headers-helper'].join(' ');
+  // When credentials.json holds a renewable client_secret, invalidating tokens alone leaves
+  // the client able to mint new tokens — revoke the client and provision a new private handoff.
+  // Never advise operators/agents to invoke the helper directly on stdout during recovery.
   const replace = c.client_secret
-    ? `Refresh the cached token without editing ${configPath}: ${helperCommand} --refresh (or re-run: ${renew})`
-    : `This handoff cannot renew tokens automatically; get a new private handoff from the brain owner (gbrain mcp grant on the brain host), then run: ${renew}`;
+    ? `If ${credentialsPath} (client_secret) was exposed, provision a new private handoff from the brain owner (gbrain mcp grant on the brain host), then run: ${reinstallNewHandoff}`
+    : `This handoff cannot renew tokens automatically; get a new private handoff from the brain owner (gbrain mcp grant on the brain host), then run: ${reinstallNewHandoff}`;
+  const bearerOnlyNote = c.client_secret
+    ? [`If only a short-lived bearer token (not ${credentialsPath}) was exposed, invalidate-tokens plus re-running without printing the token rotates it: ${renew}`]
+    : [];
   return {
     token_storage: 'headers_helper' as const,
     config_path: configPath,
@@ -186,7 +206,7 @@ export function headersHelperReceipt(
     helper_store_root: storeRoot,
     helper_credentials_path: credentialsPath,
     renew_command: renew,
-    if_exposed: exposedGuidance(c, replace, reload),
+    if_exposed: exposedGuidance(c, replace, reload, c.client_secret ? 'revoke' : 'invalidate-tokens', bearerOnlyNote),
     ...(tree ? { token_warning: `${credentialsPath} is inside the Git working tree ${tree}, so committing there would publish stored credentials. `
       + `Move GBRAIN_HOME outside that repository; if it was already committed, follow if_exposed.` } : {}),
   };
@@ -253,9 +273,11 @@ async function prepareHeadersHelperStore(p: {
   const launcherText = renderHeadersHelperLauncher({
     storeRoot, harness: p.harness, mcpUrl: p.c.mcp_url, name: p.name, sourceCli, sourceTree,
   });
+  // For renewable OAuth handoffs, never persist a static access_token in credentials.json
+  // so a later cache miss or expiry can never resurrect a revoked handoff bearer.
   let storedCreds: HarnessCredentials = p.c;
-  if (p.opts.freshToken && p.c.client_secret && p.freshExchanged) {
-    const { access_token: _staleAccess, expires_at: _staleExpiry, ...renewable } = p.c;
+  if (p.c.client_secret) {
+    const { access_token: _handoffAccess, expires_at: _handoffExpiry, ...renewable } = p.c;
     storedCreds = renewable;
   }
   let priorStoredCreds: HarnessCredentials | undefined;
@@ -272,20 +294,27 @@ async function prepareHeadersHelperStore(p: {
         { issuer_url: priorStoredCreds.issuer_url, mcp_url: priorStoredCreds.mcp_url, oauth_client_id: priorStoredCreds.client_id },
         priorStoredCreds.client_secret,
       );
-      if (priorStoredCreds.client_secret !== storedCreds.client_secret || priorStoredCreds.access_token !== storedCreds.access_token) {
+      if (priorStoredCreds.client_secret !== storedCreds.client_secret || priorStoredCreds.client_id !== storedCreds.client_id) {
         dropCachedToken(priorKey, tokenCacheDir);
       }
     }
-    if (p.opts.freshToken && p.c.client_secret && p.freshExchanged) {
+    if (p.c.client_secret) {
       const key = tokenCacheKey(
         { issuer_url: p.c.issuer_url, mcp_url: p.c.mcp_url, oauth_client_id: p.c.client_id },
         p.c.client_secret,
       );
-      dropCachedToken(key, tokenCacheDir);
-      const ttlSec = p.freshExchanged.expires_in ?? 3600;
-      const expiresAtMs = Date.now() + Math.max(0, ttlSec * 1000 - 30_000);
-      if (expiresAtMs > Date.now()) {
-        writeCachedToken(key, { access_token: p.freshExchanged.access_token, expires_at_ms: expiresAtMs }, tokenCacheDir);
+      if (p.opts.freshToken && p.freshExchanged) {
+        dropCachedToken(key, tokenCacheDir);
+        const ttlSec = p.freshExchanged.expires_in ?? 3600;
+        const expiresAtMs = Date.now() + Math.max(0, ttlSec * 1000 - 30_000);
+        if (expiresAtMs > Date.now()) {
+          writeCachedToken(key, { access_token: p.freshExchanged.access_token, expires_at_ms: expiresAtMs }, tokenCacheDir);
+        }
+      } else if (!p.opts.freshToken && p.c.access_token && p.c.expires_at !== undefined) {
+        const expiresAtMs = p.c.expires_at * 1000 - 30_000;
+        if (expiresAtMs > Date.now()) {
+          writeCachedToken(key, { access_token: p.c.access_token, expires_at_ms: expiresAtMs }, tokenCacheDir);
+        }
       }
     }
     let verification: HeadersHelperVerification | undefined;
@@ -417,8 +446,15 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
     const priorHelperOwned = prior.helper_owned_files && typeof prior.helper_owned_files === 'object'
       ? prior.helper_owned_files as Record<string, string>
       : undefined;
-    if ((opts.remove || !opts.headersHelper) && priorHelperRoot) {
-      assertHelperStoreOwned(priorHelperRoot, prior);
+    const nextHelperRoot = !opts.remove && opts.headersHelper
+      ? headersHelperStoreRoot(adapter.id as HeadersHelperHarness, name, configPath)
+      : undefined;
+    let priorHelperRemoval: { action: 'remove' | 'already_absent' } | undefined;
+    if (priorHelperRoot && (opts.remove || !opts.headersHelper || priorHelperRoot !== nextHelperRoot)) {
+      priorHelperRemoval = preflightRemoveHeadersHelperStore(priorHelperRoot);
+      if (priorHelperRemoval.action === 'remove') {
+        assertHelperStoreOwned(priorHelperRoot, prior);
+      }
     }
     const helperStore = !opts.remove && opts.headersHelper
       ? await prepareHeadersHelperStore({
@@ -476,7 +512,7 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
       helperStore?.rollback();
       throw error;
     }
-    if (priorHelperRoot && (!helperStore || priorHelperRoot !== helperStore.storeRoot)) {
+    if (priorHelperRoot && priorHelperRemoval?.action === 'remove') {
       removeHeadersHelperStore(priorHelperRoot, priorHelperOwned);
     }
     const beside = instructionFileBeside(adapter.connection, configPath);

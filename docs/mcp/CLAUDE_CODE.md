@@ -192,7 +192,9 @@ Replace the host with your MagicDNS name (or your ngrok domain) and
 > on a hosted machine handoff, pass `--headers-helper` to
 > `gbrain connect <url> --harness claude-code --credentials-file <handoff> --install --headers-helper`,
 > which writes Claude Code's `headersHelper` backed by GBrain's mode-0600 store and
-> automatic OAuth token refresh.
+> automatic OAuth token refresh. Renew cached tokens without printing a bearer token by
+> re-running with `--fresh-token`; if the stored `credentials.json` (`client_secret`)
+> leaks, revoke the client with `gbrain mcp admin revoke`.
 
 ## Brain-first instructions
 

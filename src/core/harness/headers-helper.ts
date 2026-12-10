@@ -9,6 +9,7 @@
  * cleared ambient GBRAIN_* env) that runs `gbrain connect headers-helper`.
  */
 import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { configDir } from '../config.ts';
 import { bunSpawn } from '../spawn.ts';
@@ -44,11 +45,18 @@ export function headersHelperBaseDir(baseConfigDir: string = configDir()): strin
   return join(baseConfigDir, 'headers-helper');
 }
 
+function canonicalDefaultHarnessConfigPath(harness: HeadersHelperHarness): string {
+  return harness === 'codex'
+    ? join(homedir(), '.codex', 'config.toml')
+    : join(homedir(), '.claude.json');
+}
+
 /**
  * Deterministic private store root under `<gbrainHome>/headers-helper/`.
- * Uses `<harness>-<name>` for the harness's default config path and appends a
- * short hash of `configPath` when targeting a non-default config file so
- * multiple isolated configs never collide.
+ * Uses `<harness>-<name>` only for the un-overridden home config path and
+ * appends a short hash of the resolved `configPath` for any other path
+ * (including custom `CODEX_HOME` / `CLAUDE_CONFIG_DIR` profiles sharing a
+ * `GBRAIN_HOME`) so separate profiles never collide or cross-read tokens.
  */
 export function headersHelperStoreRoot(
   harness: HeadersHelperHarness,
@@ -57,10 +65,11 @@ export function headersHelperStoreRoot(
   baseConfigDir: string = configDir(),
 ): string {
   if (!isValidName(name)) throw new Error('Invalid connection name');
-  const defaultPath = defaultConfigPathForHeadersHelper(harness);
-  const slug = resolve(configPath) === resolve(defaultPath)
+  const resolvedConfig = resolve(configPath);
+  const canonicalDefault = resolve(canonicalDefaultHarnessConfigPath(harness));
+  const slug = resolvedConfig === canonicalDefault
     ? `${harness}-${name}`
-    : `${harness}-${name}-${sha256(resolve(configPath)).slice(0, 8)}`;
+    : `${harness}-${name}-${sha256(resolvedConfig).slice(0, 8)}`;
   return confinedPath(headersHelperBaseDir(baseConfigDir), slug);
 }
 
@@ -148,6 +157,9 @@ export async function resolveHeadersHelperToken(
     throw new Error('authentication_failed: credential expired; issue a new access token without rotating the client secret');
   }
 
+  // Renewable OAuth machine credentials: reuse mode-0600 cache or exchange fresh.
+  // Never fall back to a static handoff access_token when client_secret is present,
+  // so a forced refresh or cache expiry can never resurrect a revoked handoff bearer.
   const cacheKey = tokenCacheKey(
     { issuer_url: credentials.issuer_url, mcp_url: credentials.mcp_url, oauth_client_id: credentials.client_id },
     credentials.client_secret,
@@ -158,9 +170,6 @@ export async function resolveHeadersHelperToken(
     const cached = readCachedToken(cacheKey, tokenCacheDir);
     if (cached && cached.expires_at_ms > now) {
       return { token: cached.access_token, source: 'cached', credentials };
-    }
-    if (credentials.access_token && (credentials.expires_at === undefined || credentials.expires_at * 1000 > now + EXPIRY_BUFFER_MS)) {
-      return { token: credentials.access_token, source: 'handoff', credentials };
     }
   }
 
@@ -393,6 +402,36 @@ export async function verifyHeadersHelperLauncher(
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/**
+ * Preflight helper-store removal before mutating any harness config.
+ * - If `storeRoot` is outside the current `baseConfigDir` (e.g., `GBRAIN_HOME` moved)
+ *   and no longer exists at `storeRoot`, returns `already_absent` so removal proceeds cleanly.
+ * - If `storeRoot` still exists under another `GBRAIN_HOME`, refuses BEFORE any
+ *   config mutation so credentials are never orphaned.
+ */
+export function preflightRemoveHeadersHelperStore(
+  storeRoot: string,
+  baseConfigDir: string = configDir(),
+): { action: 'remove' | 'already_absent' } {
+  const base = resolve(headersHelperBaseDir(baseConfigDir));
+  const target = resolve(storeRoot);
+  const insideBase = target.startsWith(base.endsWith(sep) ? base : base + sep);
+  if (!insideBase) {
+    if (!existsSync(target)) return { action: 'already_absent' };
+    const owningHome = dirname(dirname(target));
+    throw new Error(
+      `configuration_conflict: headers-helper store lives under another GBRAIN_HOME (${owningHome}); `
+      + `re-run --remove with GBRAIN_HOME=${shellQuote(owningHome)} (or remove ${target} first) so credentials are not orphaned`,
+    );
+  }
+  assertNoSymlinks(target);
+  if (!existsSync(target)) return { action: 'already_absent' };
+  if (!lstatSync(target).isDirectory()) {
+    throw new Error(`configuration_conflict: refusing to remove non-directory headers-helper store (${target})`);
+  }
+  return { action: 'remove' };
 }
 
 /**

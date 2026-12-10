@@ -353,11 +353,24 @@ export function writeCodexHttpServerBlock(
     );
   }
 
+  const priorHadInlineToken = isTable(prior) && (prior.http_headers !== undefined || prior.bearer_token !== undefined);
   let backupPath: string | null = null;
   if (existed) {
     backupPath = `${configPath}.bak`;
-    copyFileSync(configPath, backupPath);
-    chmodSync(backupPath, 0o600); // on re-runs or mode upgrades the .bak may carry a previous token
+    if (helperMode && priorHadInlineToken && span.begin !== -1) {
+      // Inline-to-helper migration: preserve unrelated backup content verbatim
+      // without copying the migrated plaintext bearer token into config.toml.bak.
+      const redactedLines = [
+        ...lines.slice(0, span.begin),
+        '# gbrain managed block redacted on migration to http_headers_helper',
+        ...lines.slice(span.end + 1),
+      ];
+      atomicWriteToml(backupPath, redactedLines.join('\n'), crlf, true);
+      notes.push(`Redacted the migrated inline bearer token from ${backupPath}.`);
+    } else {
+      copyFileSync(configPath, backupPath);
+      chmodSync(backupPath, 0o600); // on re-runs or mode upgrades the .bak may carry a previous token
+    }
     if (!helperMode) {
       const mode = statSync(configPath).mode & 0o777;
       if ((mode & 0o077) !== 0) {

@@ -337,6 +337,107 @@ describe('installHarnessConnection --headers-helper lifecycle (Codex & Claude Co
     });
   }
 
+  test('red-team regressions: exposure guidance uses revoke without --refresh leak, inline->helper redacts .bak, profiles isolate under shared GBRAIN_HOME, refreshed renewable creds never resurrect handoff bearer, and cross-GBRAIN_HOME remove preflights', async () => {
+    // 1 & 2: Exposure guidance for renewable credentials uses revoke (not only invalidate-tokens) and never advises printing helper stdout via --refresh.
+    const dir = temp();
+    const codexConfig = join(dir, 'codex-a', 'config.toml');
+    const handoff = join(dir, 'handoff.json');
+    writeFileSync(join(dir, 'foreign.txt'), 'keep');
+    mkdirSync(join(dir, 'codex-a'), { recursive: true });
+    writeFileSync(codexConfig, 'model = "gpt-5"\n', { mode: 0o600 });
+
+    // Inline install first -> writes live bearer into config.toml
+    await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+      installHarnessConnection(baseCreds(), { harness: 'codex', configPath: codexConfig, credentialsFile: handoff }),
+    );
+    expect(readFileSync(codexConfig, 'utf8')).toContain(TOKEN);
+
+    // 3: Upgrade inline -> --headers-helper redacts the migrated bearer from config.toml.bak while preserving unrelated content.
+    const helperRes = await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+      installHarnessConnection(baseCreds(), { harness: 'codex', configPath: codexConfig, credentialsFile: handoff, headersHelper: true }),
+    ) as Record<string, any>;
+    const bakContent = readFileSync(`${codexConfig}.bak`, 'utf8');
+    expect(bakContent).toContain('model = "gpt-5"');
+    expect(bakContent).not.toContain(TOKEN);
+    expect(statSync(`${codexConfig}.bak`).mode & 0o777).toBe(0o600);
+
+    // Check 1 & 2 on the returned receipt
+    const exposedJoined = (helperRes.if_exposed.steps as string[]).join('\n');
+    expect(exposedJoined).toContain('gbrain mcp admin revoke');
+    expect(exposedJoined).not.toContain('connect headers-helper --refresh');
+    expect(exposedJoined).toContain('--install --headers-helper --fresh-token');
+
+    // Stored renewable credentials.json strips static access_token so a cache wipe can never resurrect a revoked handoff bearer.
+    const storedCredsRaw = JSON.parse(readFileSync(headersHelperCredentialsPath(helperRes.helper_store_root), 'utf8')) as Record<string, unknown>;
+    expect(storedCredsRaw.client_secret).toBe(SECRET);
+    expect(storedCredsRaw.access_token).toBeUndefined();
+
+    // 4: Two CODEX_HOME profiles sharing the SAME GBRAIN_HOME resolve to distinct stores and never cross-read.
+    const codexProfileA = join(dir, 'profile-a');
+    const codexProfileB = join(dir, 'profile-b');
+    mkdirSync(codexProfileA, { recursive: true });
+    mkdirSync(codexProfileB, { recursive: true });
+    const resA = await withEnv({ GBRAIN_HOME: ledgerHome, CODEX_HOME: codexProfileA }, () =>
+      installHarnessConnection(baseCreds({ client_id: 'gbrain_cl_profile_a' }), { harness: 'codex', credentialsFile: handoff, headersHelper: true }),
+    ) as Record<string, any>;
+    const resB = await withEnv({ GBRAIN_HOME: ledgerHome, CODEX_HOME: codexProfileB }, () =>
+      installHarnessConnection(baseCreds({ client_id: 'gbrain_cl_profile_b' }), { harness: 'codex', credentialsFile: handoff, headersHelper: true }),
+    ) as Record<string, any>;
+    expect(resA.helper_store_root).not.toBe(resB.helper_store_root);
+
+    // Direct CLI lookup under an unconfigured CODEX_HOME profile C fails instead of returning Profile A/B's bearer.
+    const codexProfileC = join(dir, 'profile-c');
+    mkdirSync(codexProfileC, { recursive: true });
+    const stdoutC: string[] = [];
+    const stderrC: string[] = [];
+    await withEnv({ GBRAIN_HOME: ledgerHome, CODEX_HOME: codexProfileC }, () =>
+      runHeadersHelper(['--harness', 'codex'], {
+        writeStdout: (line) => stdoutC.push(line),
+        writeStderr: (line) => stderrC.push(line),
+      }),
+    );
+    expect(currentExitCode()).toBe(1);
+    expect(stdoutC).toEqual([]);
+    expect(stderrC.join('\n')).toContain('credentials');
+    _resetCliExitVerdictForTests();
+    process.exitCode = 0;
+
+    // 5: Direct resolveHeadersHelperToken with renewable handoff + static access_token NEVER falls back to static access_token after refresh + cache wipe.
+    const credsWithBoth = join(dir, 'both-creds.json');
+    const cacheDir = join(dir, 'both-cache');
+    writeCredentials(credsWithBoth, baseCreds({ access_token: 'gbrain_at_revoked_handoff_token', expires_at: Math.floor(Date.now() / 1000) + 3600 }));
+    let mints = 0;
+    const fetchImpl = (async () => {
+      mints++;
+      return Response.json({ access_token: `gbrain_at_fresh_${mints}`, token_type: 'Bearer', expires_in: 120 });
+    }) as unknown as typeof fetch;
+    const rRefresh = await resolveHeadersHelperToken({ credentialsPath: credsWithBoth, tokenCacheDir: cacheDir, refresh: true, fetchImpl });
+    expect(rRefresh.token).toBe('gbrain_at_fresh_1');
+    // Wipe token cache completely — must exchange again, NEVER resurrect gbrain_at_revoked_handoff_token!
+    rmSync(cacheDir, { recursive: true, force: true });
+    const rAfterWipe = await resolveHeadersHelperToken({ credentialsPath: credsWithBoth, tokenCacheDir: cacheDir, fetchImpl });
+    expect(rAfterWipe.token).toBe('gbrain_at_fresh_2');
+    expect(rAfterWipe.token).not.toBe('gbrain_at_revoked_handoff_token');
+
+    // 6: Removing under a different GBRAIN_HOME while old store still exists refuses BEFORE mutating config.toml!
+    const otherGbrainHome = temp();
+    const configBeforeRemove = readFileSync(codexConfig, 'utf8');
+    await expect(withEnv({ GBRAIN_HOME: otherGbrainHome }, () =>
+      installHarnessConnection(baseCreds(), { harness: 'codex', configPath: codexConfig, remove: true }),
+    )).rejects.toThrow(/another GBRAIN_HOME/);
+    // Config and store must be 100% untouched after the preflight refusal!
+    expect(readFileSync(codexConfig, 'utf8')).toBe(configBeforeRemove);
+    expect(existsSync(helperRes.helper_store_root)).toBe(true);
+
+    // If the old store was already moved/deleted, removing under the new GBRAIN_HOME succeeds cleanly!
+    rmSync(helperRes.helper_store_root, { recursive: true, force: true });
+    const removedAfterMove = await withEnv({ GBRAIN_HOME: otherGbrainHome }, () =>
+      installHarnessConnection(baseCreds(), { harness: 'codex', configPath: codexConfig, remove: true }),
+    ) as Record<string, any>;
+    expect(removedAfterMove.status).toBe('removed');
+    expect(readFileSync(codexConfig, 'utf8')).not.toContain('http_headers_helper');
+  });
+
   test('switching from --headers-helper back to inline removes the owned helper store', async () => {
     const dir = temp();
     const configPath = join(dir, 'config.toml');
