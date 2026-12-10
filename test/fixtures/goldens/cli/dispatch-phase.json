@@ -1214,7 +1214,10 @@
           "list",
           "get",
           "wait",
-          "stats"
+          "stats",
+          "submit",
+          "cancel",
+          "retry"
         ]
       },
       "ledger": {
@@ -2587,7 +2590,10 @@
       ],
       "config": [],
       "jobs": [
-        "stats"
+        "stats",
+        "submit",
+        "cancel",
+        "retry"
       ],
       "quarantine": [
         "list"
