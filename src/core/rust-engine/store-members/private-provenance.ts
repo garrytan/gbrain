@@ -182,6 +182,24 @@ function factPolicyFlags(member: string, sql: string): StorePrivacyPolicy {
   };
 }
 
+/** Whether no seed has written to this store, so it holds its own folder rules, stamps and pages. */
+export async function storeIsNative(brain: StoreBrain): Promise<boolean> {
+  try {
+    return (await brain.storedSeedId()) === null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The caller tiers a page read under `excludePrivate` serves: the family's own tiers, plus the store's native
+ * rulebook when the read needs it (a read without `excludePrivate` never reaches the caller tiers, so it stays as
+ * cheap as before).
+ */
+export async function callerTiers(brain: StoreBrain, excludePrivate: unknown, tiers: PagePolicyOpts): Promise<PagePolicyOpts> {
+  return excludePrivate ? { ...tiers, nativeStore: await storeIsNative(brain) } : tiers;
+}
+
 /**
  * How a page family opts in to callers. `callerReaders` serves a reader identity and a private-readable grant;
  * `callerRecord` also serves a remote caller's record, and only on an unrestricted brain: the shadow seed does not copy
@@ -194,6 +212,13 @@ export interface PagePolicyOpts {
   callerReaders?: boolean;
   callerRecord?: boolean;
   pageRows?: boolean;
+  /**
+   * No seed has written to this store, so it holds its own folder rules, stamps and pages: the two shadow-safety
+   * refusals below guard only a seeded copy (the swap seed copies neither folder rules nor the pages' folder-rule
+   * stamps, so a copy would show a member a page its primary hides). A native store is its own primary, and the
+   * caller's record is read from its own rulebook, so the record tier serves it.
+   */
+  nativeStore?: boolean;
 }
 
 /** The opt-in of the shadow-compared page reads (getPage, listPages): readers, records, and page rows. */
@@ -245,12 +270,12 @@ export function storePageTextPolicy(
   if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(member, baseline);
   if (opts.callerReaders) {
     const access = currentCallerAccess();
-    if (opts.callerRecord && access.restricted !== false) {
-      // Checked before the reader-only form too: that form would drop a record's coverage snapshot, and on a restricted
-      // brain the store holds no folder rules to judge any caller by.
+    if (opts.callerRecord && access.restricted !== false && !opts.nativeStore) {
+      // Checked before the reader-only form too: that form would drop a record's coverage snapshot, and a seeded copy
+      // of a restricted brain holds no folder rules to judge any caller by.
       refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
     }
-    if (opts.pageRows && access.privateReadableSources.length > 0) {
+    if (opts.pageRows && access.privateReadableSources.length > 0 && !opts.nativeStore) {
       refuseMember(member, 'excludePrivate for a caller with a private-readable grant: the shadow reads its private pages as a leak', 'private_grant');
     }
     const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
@@ -258,24 +283,35 @@ export function storePageTextPolicy(
       withCallerAccess({ ...readers, hidePrivate: true }, () => privatePagesFilterForCaller('p')));
     if (text === normalizeConceptInputs(canonical)) return { ...pagePolicyFlags(member, canonical), ...readers };
     if (opts.callerRecord && callerStoreRecord(access)) {
-      // A remote caller's record (remoteCallerAccess) on an unrestricted brain (checked above): its reader identity, grant,
-      // folder rules and pending prefixes, in the short member-access form. The reference keeps the record's remote policy,
-      // whose schema version picks the owner-only and concept-input forms (readSchemaVersion), so a shadow child with no
-      // engine scope renders the same forms as the request did.
+      // A remote caller's record (remoteCallerAccess): its reader identity, grant, folder rules and pending prefixes,
+      // in the short member-access form of an unrestricted brain and the full form of a restricted one (the readers,
+      // folder rules, coverage and origin walk the record names), and the same two forms for an audience of several
+      // entries (the store judges every entry and the intersection of their folder rules). The reference keeps the
+      // record's remote policy, whose schema version picks the owner-only and concept-input forms (readSchemaVersion),
+      // so a shadow child with no engine scope renders the same forms as the request did.
       const folders = {
         satisfiedRuleIds: [...access.satisfiedRuleIds],
         folderCoverage: access.folderCoverage.map(c => ({ source_id: c.source_id, prefix: c.prefix })),
       };
-      const record = withoutCallerAccess(() => withCallerAccess(
-        { ...readers, ...folders, hidePrivate: true, restricted: false, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) },
-        () => privatePagesFilterForCaller('p')));
-      if (text === normalizeConceptInputs(record)) {
-        return {
-          ...pagePolicyFlags(member, record), ...readers, callerRecord: true,
-          ...(folders.satisfiedRuleIds.length ? { satisfiedRuleIds: folders.satisfiedRuleIds } : {}),
-          ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
-          open: true,
-        };
+      const remotePolicy = access.remotePolicy ? { remotePolicy: access.remotePolicy } : {};
+      const entries = [...access.audienceIdentities];
+      const audience = entries.length > 1 ? { identity: [] as string[], audienceIdentities: entries } : {};
+      for (const restricted of [false, true] as const) {
+        for (const extra of [{}, audience] as const) {
+          if ('audienceIdentities' in extra && entries.length < 2) continue;
+          const record = withoutCallerAccess(() => withCallerAccess(
+            { ...readers, ...folders, ...extra, hidePrivate: true, restricted, ...remotePolicy },
+            () => privatePagesFilterForCaller('p')));
+          if (text === normalizeConceptInputs(record)) {
+            return {
+              ...pagePolicyFlags(member, record), ...readers, callerRecord: true,
+              ...(entries.length > 1 ? { audience: entries } : {}),
+              ...(folders.satisfiedRuleIds.length ? { satisfiedRuleIds: folders.satisfiedRuleIds } : {}),
+              ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
+              ...(restricted ? {} : { open: true }),
+            };
+          }
+        }
       }
     }
   }
@@ -327,7 +363,7 @@ function reseedRequired(member: string, found: string): Error {
  */
 function callerStoreRecord(access: ReturnType<typeof currentCallerAccess>): boolean {
   return !access.owner && !access.lineage && !access.labelledOnly && !access.ownerReadsRestricted && access.hidePrivate
-    && access.audience === null && access.audienceIdentities.length === 0 && access.audienceKindMembers.length === 0 && access.actor === null;
+    && access.audienceKindMembers.length === 0 && access.actor === null;
 }
 
 /** The process-setting and owner-only flags of a rendered page policy over `p`. */

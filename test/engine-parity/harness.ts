@@ -295,8 +295,17 @@ export async function enableBeliefCoverage(engine: BrainEngine, backend: ParityB
  */
 export async function restrictFolder(engine: BrainEngine, backend: ParityBackend, sourceId: string, prefix: string, kind: 'rule' | 'pending'): Promise<void> {
   switch (backend) {
-    case 'rust':
-      throw new Error('restrictFolder: the Rust store has no folder access rules; a case reaching this fixture on the Rust arm must stop on a typed refusal first');
+    case 'rust': {
+      // The store's own writes (no BrainEngine member writes rules): the same rule row the SQL arms insert.
+      const brain = (engine as RustEngine).openStore('restrictFolder').brain;
+      await brain.putAccessPolicyState(sourceId);
+      if (kind === 'rule') {
+        await brain.putAccessRule({ source_id: sourceId, rule_id: 'parity-rule', prefix, readable_by: ['member:parity'], revision: 1 });
+      } else {
+        await brain.putAccessPendingCoverage({ source_id: sourceId, prefix, reason: 'pending' });
+      }
+      return;
+    }
     case 'pglite':
     case 'postgres':
       await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);

@@ -33,7 +33,7 @@ import { titleWholeVectorCandidates } from '../../search/title-statement.ts';
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
+import { CALLER_RECORD, PAGE_ROWS_CALLER, callerTiers, refuseUnmodelledLineage, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
 
 type FuzzyHit = { slug: string; similarity: number } | null;
 
@@ -67,12 +67,12 @@ const PAGE_FILTERS = ['type', 'types', 'where', 'exclude_slugs'] as const;
 /** Visibility options the store cannot apply (safe chunks on their own, the trust floor, flag suppression). */
 const VISIBILITY = ['requireSafeChunks', 'minTrust', 'suppressFlagged'] as const;
 /** The members that serve `excludePrivate` (as the page policy of private-provenance.ts, with the safe-chunks rule it turns on). */
-const PRIVATE_PAGES_MEMBERS: readonly Member[] = ['searchKeyword', 'searchTitles', 'countKeywordPages'];
+const PRIVATE_PAGES_MEMBERS: readonly Member[] = ['searchKeyword', 'searchTitles', 'countKeywordPages', 'searchKeywordPages'];
 
 type Member = 'searchKeyword' | 'searchKeywordChunks' | 'countKeywordPages' | 'searchKeywordPages' | 'searchTitles';
 
 /** Checks every option `member` gets, refusing one it cannot answer exactly, and returns the store options. */
-function keywordOptions(member: Member, query: string, opts: (SearchOpts & { timeoutMs?: number }) | undefined): Record<string, unknown> {
+function keywordOptions(member: Member, query: string, opts: (SearchOpts & { timeoutMs?: number }) | undefined, tiers: PagePolicyOpts = {}): Record<string, unknown> {
   if (typeof query !== 'string') refuseMember(member, 'a query that is not a string');
   if (hasCJK(query)) refuseMember(member, 'a CJK query (follow-up keyword-cjk)');
   if (getFtsLanguage() !== 'english') refuseMember(member, `the ${getFtsLanguage()} text search configuration`);
@@ -104,7 +104,7 @@ function keywordOptions(member: Member, query: string, opts: (SearchOpts & { tim
   if (PRIVATE_PAGES_MEMBERS.includes(member) && o.excludePrivate) {
     // `buildVisibilityClause`: the page policy, and the safe-chunks rule unless `requireSafeChunks` says otherwise. A caller
     // whose policy is wider than the store's refuses (private-provenance.ts).
-    out.excludePrivate = storePagePolicy(member, o.excludePrivate, member === 'countKeywordPages' ? CALLER_RECORD : {});
+    out.excludePrivate = storePagePolicy(member, o.excludePrivate, tiers);
     out.requireSafeChunks = o.requireSafeChunks ?? true;
   }
   if (o.detail === 'low') out.detailLow = true;
@@ -212,7 +212,7 @@ export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts]
 };
 
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
-  const options = keywordOptions('countKeywordPages', query, opts);
+  const options = keywordOptions('countKeywordPages', query, opts, await callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
   if (query.trim() === '') return 0;
   await refuseUnmodelledLineage(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
   options.handles = slugHandles(query, true) ?? [];
@@ -221,8 +221,9 @@ export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & 
 
 export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | undefined, page: KeywordPageWindow], SearchResult[]> =
   async (brain, query, opts, page) => {
-    const options = keywordOptions('searchKeywordPages', query, opts);
+    const options = keywordOptions('searchKeywordPages', query, opts, await callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
     if (query.trim() === '') return [];
+    await refuseUnmodelledLineage(brain, 'searchKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
     options.handles = slugHandles(query, true) ?? [];
     options.limit = wholeCount('searchKeywordPages', page?.limit, 'a page limit');
     options.offset = wholeCount('searchKeywordPages', page?.offset ?? 0, 'a page offset');

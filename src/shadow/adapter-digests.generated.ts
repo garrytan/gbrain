@@ -33,6 +33,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-errors.ts", "3606e7cfa071033eb27503e5a878be79770bd1ccffe77067a0fe1c376a65ad6c"],
 
+  ["store-members/access-identity.ts", "1bb4c196d45b61196bd338170fc471ab4420798e91ab9d5899025adf8547f333"],
+
   ["store-members/access-policy-mutations.ts", "893681c52d5f1cfb8f166c777af45b854d2312863ff0c1bad38c1f911b8efb14"],
 
   ["store-members/access-policy-reads.ts", "f5399abd51c893e4e12c81be9b89dd65e2e3edd038d10b71b6dc4b2284032f32"],
@@ -75,7 +77,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/cli-reads-ops.ts", "37e2c32752671e4a54768838c96ba4f5408d3acc0262e7eba27626a705128f16"],
 
-  ["store-members/cli-reads-search-pages.ts", "eb7732fae6ea3ca7d2549fa40db4d6f2658f03a798e1d4030c3c2393e9659037"],
+  ["store-members/cli-reads-search-pages.ts", "a63be73508a394667a8ccfbabddce0417a700672f6e8c982bc84ccd98d1f0b2c"],
 
   ["store-members/cli-sources-producers6a.ts", "357189b4c66a41f41550bd24d335c7085087ad98913b8e26adce75a32fda168a"],
 
@@ -169,7 +171,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "eece86f6a955632980c2eb32f5ad074c2f2bb698101134ce9a320c80d4734c59"],
 
-  ["store-members/index.ts", "14063f36609df062d2d7501c75ed2ba804a4afcd57a478a18f4021a93151817b"],
+  ["store-members/index.ts", "c740ddb8e5117919d11057f8737f0f2bd0a3305dcf6434f04885d5750fe8bdef"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
@@ -177,7 +179,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "de8fa45449e924319531e95cfb8e10cab766ba2ae14965edbd5feb65893c7dd3"],
 
-  ["store-members/keyword.ts", "f0963c64093a8e5dd3b5ffce7c4099cc57f3ef9eddbcb55f4579e7243cc9de59"],
+  ["store-members/keyword.ts", "4bcf7d74fa41dc69c36e44a99d08e34dcf0ec529c4250ea9fb2efa93a1c52428"],
 
   ["store-members/lexical-reads.ts", "951bf2a2b010c0807625ad745ca1daaf8b2229ff0cb53b57df03a92d8333854a"],
 
@@ -189,7 +191,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/link-temporal.ts", "0e6adea86e795034b971043b5f8e658cc91dc55747dbae5b0e974cb7d65fef16"],
 
-  ["store-members/links.ts", "6313b4a90208722c28f9ac262f028317a0287c5c46fd66b407ba0a18248ef467"],
+  ["store-members/links.ts", "cc64d744bd3c0c615f4b171b6f969e249fa4705e114dd3cca0ea9828b5be1f09"],
 
   ["store-members/list-reads.ts", "48373077ad14695954e94fb8c12a51cd5fd23993697d84b42936a245ab056060"],
 
@@ -241,7 +243,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-visibility.ts", "9c7abc8a0cc816a2616574084ca0240d2f9cbeb365acf08a1d831ee01b1daa95"],
 
-  ["store-members/pages.ts", "79c352111dc49fe72cbd86d28f5009ce3d4b0e3f98919235e8fe7ac755ef0646"],
+  ["store-members/pages.ts", "2723061bb415fa04430113a79e4c2fc30417e7fece1c0b87938b256d033a67ad"],
 
   ["store-members/part6a-cli-reads-import.ts", "be41c819bc62e6e921dde52b5ced7bc5d81e838f0589bfecdc0fd6dfee3a94c2"],
 
@@ -263,7 +265,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pool-pairs.ts", "1b053a022d9a5e91477b3d3c212b01d7eee103086e031bba88f376f39bbfe92f"],
 
-  ["store-members/private-provenance.ts", "b2c58e112a0c31f4a7df6ee53fcf39219b2222b60ef3a88cd32ac7ee2483b135"],
+  ["store-members/private-provenance.ts", "e6adb33a6627a3ab352a3f7db827a13e173312b1639618280da28c96b6a57916"],
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 
@@ -315,7 +317,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/timeline-repair-reads.ts", "aaade9d509a82434bc99b2410f4038e37a924a81c29bdff1459174babc470ce3"],
 
-  ["store-members/timeline.ts", "52583cb5e3129b2ad3737e80339d327aacb9185117984c64b0eb256a61b6a7ef"],
+  ["store-members/timeline.ts", "9016407f45615c7eb3eeec034d4c067fb00b4f7f4cc738699f682e4806e61ff7"],
 
   ["store-members/token-grant-writes.ts", "db306af092200912f265926188f9e8347f333e7555f4b4f20e0ab8f06360c16e"],
 

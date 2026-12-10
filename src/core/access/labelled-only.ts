@@ -68,12 +68,17 @@ export async function anyLabelledOnlyMember(engine: Pick<BrainEngine, 'hasLabell
  * cannot be read counts as yes (fail closed: it only narrows). Identities without a member (unbound, a group, a guest)
  * are never labelled-only, and neither is the configured owner (access.owner_member), whichever door the call came in by.
  */
-export async function labelledOnlyFor(engine: Pick<BrainEngine, 'executeRaw'>, identities: readonly (readonly string[])[]): Promise<boolean> {
+export async function labelledOnlyFor(engine: Pick<BrainEngine, 'readAccessMembers' | 'getConfig'>, identities: readonly (readonly string[])[]): Promise<boolean> {
   const members = [...new Set(identities.flat().filter(p => p.startsWith('member:')).map(p => p.slice('member:'.length)).filter(id => ACCESS_ID_RE.test(id)))];
   if (!members.length) return false;
   try {
-    return (await engine.executeRaw(`SELECT 1 FROM access_members WHERE labelled_only AND id = ANY($1::text[])
-      AND id IS DISTINCT FROM (SELECT btrim(value) FROM config WHERE key = $2) LIMIT 1`, [members, OWNER_MEMBER_KEY])).length > 0;
+    // The statement's own test, read through the typed members every engine serves: the member rows of any status
+    // (the statement filters none), and the owner's config value trimmed of spaces (`btrim`); a row the engine
+    // cannot read counts as yes (fail closed: the grant only narrows).
+    const owner = (await engine.getConfig(OWNER_MEMBER_KEY))?.trim() ?? null;
+    const wanted = new Set(members);
+    return (await engine.readAccessMembers({ includeRemoved: true }))
+      .some(row => wanted.has(row.id) && row.labelled_only === true && row.id !== owner);
   } catch {
     return true;
   }
