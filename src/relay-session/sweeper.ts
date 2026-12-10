@@ -369,8 +369,8 @@ export function sweepRelayV2Once(
         .run(nowIso, cmd.command_id);
       if (cmd.kind === 'approve') {
         store
-          .prepareStatement("UPDATE relay_v2_approvals SET delivery_status = 'invalidated', status = 'expired', resolved_at = COALESCE(resolved_at, ?) WHERE delivery_command_id = ? AND delivery_status = 'queued'")
-          .run(nowIso, cmd.command_id);
+          .prepareStatement("UPDATE relay_v2_approvals SET delivery_status = 'invalidated' WHERE delivery_command_id = ? AND delivery_status = 'queued'")
+          .run(cmd.command_id);
       }
       expiredCommands.push(cmd.command_id);
       affectedSessions.add(cmd.session_id);

@@ -403,6 +403,13 @@ interface PendingPermission {
   options: Array<{ optionId?: string; kind?: string; name?: string }>;
 }
 
+class AcpRpcTimeoutError extends Error {
+  constructor(method: string, timeoutMs: number) {
+    super(`ACP RPC timeout after ${timeoutMs}ms waiting for ${method}`);
+    this.name = 'AcpRpcTimeoutError';
+  }
+}
+
 const PINNED_ACP_V2_VERSIONS = new Set<string | number>(['2', '2.0', '2.0.0', 2]);
 const MAX_ACP_STDOUT_BUF_BYTES = 4 * 1024 * 1024;
 const MAX_TURN_TEXT_ACCUM_CHARS = 512 * 1024;
@@ -457,7 +464,26 @@ export class AcpStdioSession {
     this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
     this.stderrSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
 
+    this.child.stdin?.on('error', () => {
+      // silent-read-ok: broken pipe on stdin is handled via RPC rejection and child exit
+    });
     this.exitPromise = new Promise((resolve) => {
+      this.child.once('error', (err) => {
+        if (this.closed) return;
+        this.closed = true;
+        for (const [id, p] of this.pendingRpc) {
+          clearTimeout(p.timer);
+          p.reject(new Error(`ACP spawn/process error (${err.message}) while awaiting ${p.method}`));
+          this.pendingRpc.delete(id);
+        }
+        this.pendingPermissions.clear();
+        if (!this.fencedKilled) {
+          this.emitSafe('error', { message: err.message });
+          this.emitSafe('session.state', { status: 'failed', error: err.message });
+        }
+        this.opts.onExit?.({ code: null, signal: null, fenced: this.fencedKilled });
+        resolve({ code: null, signal: null });
+      });
       this.child.once('exit', (code, signal) => {
         this.closed = true;
         this.exitCode = code;
@@ -610,7 +636,10 @@ export class AcpStdioSession {
     this.supportsProvenMidTurnSteer = Boolean(isPinnedV2 && agentCaps.steer === true);
     this.supportsQueuedPrompt = Boolean(isPinnedV2 && agentCaps.queue === true);
 
-    if (this.opts.nativeSessionIdToLoad && this.supportsSessionLoad) {
+    if (this.opts.nativeSessionIdToLoad) {
+      if (!this.supportsSessionLoad) {
+        throw new Error('ACP harness does not support session/load for resume');
+      }
       await this.sendRpc(
         'session/load',
         {
@@ -708,7 +737,8 @@ export class AcpStdioSession {
         this.currentTurnText = '';
       }
       const errMsg = err instanceof Error ? err.message : String(err);
-      if (errMsg.includes('timed out') && this.isAlive && this.nativeSessionId) {
+      const isTimeout = err instanceof AcpRpcTimeoutError;
+      if (isTimeout && this.isAlive && this.nativeSessionId) {
         try {
           this.writeJsonRpc({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.nativeSessionId } });
         } catch { // silent-read-ok: best-effort cancel on prompt timeout
@@ -716,7 +746,10 @@ export class AcpStdioSession {
       }
       if (!this.fencedKilled && !this.closed) {
         this.emitSafe('error', { message: errMsg, turn_id: turnId }, turnId);
-        this.emitSafe('session.state', { status: this.isAlive ? 'idle' : 'failed', error: errMsg, turn_id: turnId }, turnId);
+        // On timeout we cannot confirm the native turn stopped, so avoid declaring idle prematurely.
+        if (!isTimeout) {
+          this.emitSafe('session.state', { status: this.isAlive ? 'idle' : 'failed', error: errMsg, turn_id: turnId }, turnId);
+        }
       }
       throw err;
     }
@@ -751,8 +784,20 @@ export class AcpStdioSession {
       }
       // Kick off prompt turn asynchronously; return written_local until correlated response settles
       // or applied if caller specifically tracks prompt turn settlement.
+      if (!this.child.stdin || this.child.stdin.destroyed || !this.isAlive) {
+        return { delivery_state: 'rejected', confirmed: false, error: 'stdin_closed' };
+      }
       const turnId = opts.turnId ?? 'turn_' + randomUUID().replace(/-/g, '').slice(0, 12);
-      void this.sendPromptTurn(message, { turnId, timeoutMs: opts.timeoutMs }).catch(() => {
+      const turnPromise = this.sendPromptTurn(message, { turnId, timeoutMs: opts.timeoutMs });
+      // Catch synchronous write / immediate rejection before returning applied.
+      const quickErr = await Promise.race([
+        turnPromise.then(() => null, (e) => (e instanceof Error ? e.message : String(e))),
+        new Promise<null>((r) => setTimeout(() => r(null), 0)),
+      ]);
+      if (quickErr !== null) {
+        return { delivery_state: 'rejected', confirmed: false, error: quickErr };
+      }
+      void turnPromise.catch(() => {
         // silent-read-ok: exit/error event emitted by sendPromptTurn/exit handler
       });
       return {
@@ -860,21 +905,23 @@ export class AcpStdioSession {
     this.pendingPermissions.delete(nativeRequestId);
 
     let result: Record<string, unknown>;
-    if (decision === 'deny' || decision === 'cancel') {
+    if (decision === 'cancel') {
+      result = { outcome: { outcome: 'cancelled' } };
+    } else if (decision === 'deny') {
       const rejectOpt = pending.options.find((o) => o.kind?.startsWith('reject'));
       result = rejectOpt?.optionId
         ? { outcome: { outcome: 'selected', optionId: rejectOpt.optionId } }
         : { outcome: { outcome: 'cancelled' } };
     } else if (decision === 'approve' || decision === 'allow_once' || decision === 'allow_session') {
+      const targetKind = decision === 'allow_session' ? 'allow_always' : 'allow_once';
+      // Never widen allow_once/approve to allow_always, even via explicit optionId!
       const validatedOptionId =
-        optionId && (pending.options.length === 0 || pending.options.some((o) => o.optionId === optionId))
+        optionId && (pending.options.length === 0 || pending.options.some((o) => o.optionId === optionId && o.kind === targetKind))
           ? optionId
           : undefined;
       if (optionId && !validatedOptionId) {
         result = { outcome: { outcome: 'cancelled' } };
       } else {
-        const targetKind = decision === 'allow_session' ? 'allow_always' : 'allow_once';
-        // Never widen allow_once to allow_always!
         const matched = pending.options.find((o) => o.kind === targetKind)?.optionId;
         const selected = validatedOptionId ?? matched ?? (pending.options.length === 0 ? targetKind : undefined);
         result = selected
@@ -1011,24 +1058,33 @@ export class AcpStdioSession {
       let actionKind: RelayV2ApprovalActionKind = 'permission';
       let canonicalAction: Record<string, unknown>;
       if (rawKind === 'execute' || rawKind === 'command') {
-        actionKind = 'command';
         const rawInput = toolCall.rawInput;
+        const rawObj = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput) ? (rawInput as Record<string, unknown>) : null;
         const argv =
-          Array.isArray((rawInput as { argv?: unknown } | undefined)?.argv) &&
-          ((rawInput as { argv: unknown[] }).argv).every((x) => typeof x === 'string' && x.length > 0)
-            ? ((rawInput as { argv: string[] }).argv)
-            : typeof rawInput === 'string' && rawInput.trim().length > 0
-              ? rawInput.trim().split(/\s+/)
-              : [typeof toolCall.title === 'string' && toolCall.title.trim() ? toolCall.title.trim() : 'command'];
-        canonicalAction = {
-          argv,
-          cwd_rel: typeof (rawInput as { cwd_rel?: unknown } | undefined)?.cwd_rel === 'string'
-            ? String((rawInput as { cwd_rel: string }).cwd_rel)
-            : '.',
-          env_keys: Array.isArray((rawInput as { env_keys?: unknown } | undefined)?.env_keys)
-            ? ((rawInput as { env_keys: unknown[] }).env_keys).filter((k): k is string => typeof k === 'string')
-            : [],
-        };
+          Array.isArray(rawObj?.argv) && (rawObj.argv as unknown[]).every((x) => typeof x === 'string' && x.length > 0)
+            ? (rawObj.argv as string[])
+            : typeof rawObj?.command === 'string' && rawObj.command.trim().length > 0
+              ? ['sh', '-c', rawObj.command]
+              : typeof rawInput === 'string' && rawInput.trim().length > 0
+                ? rawInput.trim().split(/\s+/)
+                : null;
+        if (argv) {
+          actionKind = 'command';
+          canonicalAction = {
+            argv,
+            cwd_rel: typeof rawObj?.cwd_rel === 'string' ? rawObj.cwd_rel : '.',
+            env_keys: Array.isArray(rawObj?.env_keys)
+              ? (rawObj.env_keys as unknown[]).filter((k): k is string => typeof k === 'string')
+              : [],
+          };
+        } else {
+          // Never fabricate a fake command argv from display text; downgrade to unparsed permission.
+          actionKind = 'permission';
+          canonicalAction = {
+            permission_kind: 'command_unparsed',
+            resource: typeof toolCall.title === 'string' ? toolCall.title : 'command',
+          };
+        }
       } else if (rawKind === 'edit' || rawKind === 'write' || rawKind === 'delete') {
         actionKind = 'file_change';
         const rawInput = (toolCall.rawInput && typeof toolCall.rawInput === 'object' ? toolCall.rawInput : {}) as Record<string, unknown>;
@@ -1167,7 +1223,7 @@ export class AcpStdioSession {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRpc.delete(id);
-        reject(new Error(`ACP RPC timeout after ${timeoutMs}ms waiting for ${method}`));
+        reject(new AcpRpcTimeoutError(method, timeoutMs));
       }, timeoutMs);
       this.pendingRpc.set(id, { resolve, reject, timer, method });
       try {

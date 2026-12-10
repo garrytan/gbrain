@@ -874,35 +874,41 @@ export function startRelayV2Server(opts: RelayV2ServerOptions): RelayV2ServerHan
   let workerUds: WorkerUdsServerHandle | undefined;
   let workerUdsGrant: LocalUdsWorkerGrantResult | undefined;
   if (opts.enableWorkerUds) {
-    workerUdsGrant = ensureLocalUdsWorkerSecretAndGrant(opts.store, {
-      env: opts.workerUdsEnv,
-      secretPath: opts.workerUdsSecretPath,
-      targetId: opts.workerUdsTargetId,
-      now: opts.now ? new Date(opts.now()) : undefined,
-    });
-    const udsWorkerServer = new RelayV2WorkerServer({
-      store: opts.store,
-      listenerRouteClass: 'loopback',
-      expectedAudience: () => 'unix://gbrain-relay-v2',
-      pubsub: handler.pubsub,
-      quarantine: handler.quarantine,
-      ephemeralInjectedTokens: handler.ephemeralInjectedTokens,
-      dataVersionPollMs: opts.dataVersionPollMs,
-      now: opts.now,
-    });
-    workerUds = startWorkerUdsServer({
-      socketPath: opts.workerUdsSocketPath,
-      env: opts.workerUdsEnv,
-      maxBodyBytes: RELAY_V2_WORKER_MAX_BODY_BYTES,
-      idleTimeoutSeconds: opts.idleTimeoutSeconds ?? 35,
-      handle: (req, peerIp, peerPort, serverRef) => {
-        const pathname = extractPathname(req.url);
-        if (!pathname || !pathname.startsWith(RELAY_V2_WORKER_PREFIX)) {
-          return Promise.resolve(jsonResp(404, { error: 'not_found', code: 'not_found' }));
-        }
-        return udsWorkerServer.handle(req, pathname, peerIp, peerPort, serverRef);
-      },
-    });
+    try {
+      workerUdsGrant = ensureLocalUdsWorkerSecretAndGrant(opts.store, {
+        env: opts.workerUdsEnv,
+        secretPath: opts.workerUdsSecretPath,
+        targetId: opts.workerUdsTargetId,
+        now: opts.now ? new Date(opts.now()) : undefined,
+      });
+      const udsWorkerServer = new RelayV2WorkerServer({
+        store: opts.store,
+        listenerRouteClass: 'loopback',
+        expectedAudience: () => 'unix://gbrain-relay-v2',
+        pubsub: handler.pubsub,
+        quarantine: handler.quarantine,
+        ephemeralInjectedTokens: handler.ephemeralInjectedTokens,
+        dataVersionPollMs: opts.dataVersionPollMs,
+        now: opts.now,
+      });
+      workerUds = startWorkerUdsServer({
+        socketPath: opts.workerUdsSocketPath,
+        env: opts.workerUdsEnv,
+        maxBodyBytes: RELAY_V2_WORKER_MAX_BODY_BYTES,
+        idleTimeoutSeconds: opts.idleTimeoutSeconds ?? 35,
+        handle: (req, peerIp, peerPort, serverRef) => {
+          const pathname = extractPathname(req.url);
+          if (!pathname || !pathname.startsWith(RELAY_V2_WORKER_PREFIX)) {
+            return Promise.resolve(jsonResp(404, { error: 'not_found', code: 'not_found' }));
+          }
+          return udsWorkerServer.handle(req, pathname, peerIp, peerPort, serverRef);
+        },
+      });
+    } catch (err) {
+      sweeper?.stop();
+      void server.stop(true);
+      throw err;
+    }
   }
 
   return {

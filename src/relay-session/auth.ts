@@ -41,18 +41,16 @@ const DEFERRED_NONCE_CACHE = new Map<string, number>();
 const DEFERRED_NONCE_MAX_ENTRIES = 8_192;
 
 function reserveDeferredNonce(grantId: string, nonce: string, requestTsSec: number, nowSec: number): boolean {
-  if (DEFERRED_NONCE_CACHE.size > DEFERRED_NONCE_MAX_ENTRIES) {
-    for (const [k, expSec] of DEFERRED_NONCE_CACHE) {
-      if (expSec <= nowSec) DEFERRED_NONCE_CACHE.delete(k);
-    }
-    if (DEFERRED_NONCE_CACHE.size > DEFERRED_NONCE_MAX_ENTRIES) {
-      const oldest = DEFERRED_NONCE_CACHE.keys().next().value;
-      if (oldest !== undefined) DEFERRED_NONCE_CACHE.delete(oldest);
-    }
-  }
   const key = `${grantId}\0${nonce}`;
   const existingExp = DEFERRED_NONCE_CACHE.get(key);
   if (existingExp !== undefined && existingExp > nowSec) return false;
+  if (DEFERRED_NONCE_CACHE.size >= DEFERRED_NONCE_MAX_ENTRIES) {
+    for (const [k, expSec] of DEFERRED_NONCE_CACHE) {
+      if (expSec <= nowSec) DEFERRED_NONCE_CACHE.delete(k);
+    }
+    // Fail closed if cache is still full of unexpired nonces (never evict live replay guard).
+    if (DEFERRED_NONCE_CACHE.size >= DEFERRED_NONCE_MAX_ENTRIES) return false;
+  }
   const expiresAtSec = Math.max(nowSec + 605, requestTsSec + 305);
   DEFERRED_NONCE_CACHE.set(key, expiresAtSec);
   return true;

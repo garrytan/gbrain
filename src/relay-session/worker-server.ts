@@ -1107,6 +1107,13 @@ export class RelayV2WorkerServer {
       return jsonResp(preFence.status, { error: preFence.code, code: preFence.code, message: preFence.message });
     }
 
+    // Step 1b: Sanitize artifact_ref metadata before quarantine/commit (zero SQLite/WAL on credential ref!).
+    const sanOpts = store.getSanitizeOptsForSession(sessionId);
+    const refSan = relayV2Sanitize(artifactRef, sanOpts);
+    if (!refSan.ok || String(refSan.value) !== artifactRef) {
+      return jsonResp(422, renderRelayV2Error(relaySecretBlockedError('artifact_ref rejected by secret/path policy'), defaultRelayV2RenderContext('http')));
+    }
+
     // Step 2: Non-persistent memory quarantine & whole-object sanitize (ZERO SQLite/WAL writes!).
     const staged = this.quarantine.stagePart({
       grant_id: grant.grant_id,
@@ -1121,7 +1128,7 @@ export class RelayV2WorkerServer {
       part_sha256: partSha,
       whole_sha256: wholeSha,
       content,
-      sanitizeOpts: store.getSanitizeOptsForSession(sessionId),
+      sanitizeOpts: sanOpts,
       deferredNonce,
       nowMs,
     });

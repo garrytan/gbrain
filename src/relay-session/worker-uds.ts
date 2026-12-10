@@ -18,6 +18,7 @@ import {
   openSync,
   readFileSync,
   unlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -355,12 +356,32 @@ const JSON_ERR_HEADERS = {
  * Start a mode-0600 Unix-domain HTTP listener inside a verified mode-0700 dir
  * for local worker <-> Core RPC.
  */
+function assertNoLiveSocketOwner(socketPath: string): void {
+  const pidFile = socketPath + '.pid';
+  const sockSt = lstatOrNull(socketPath);
+  if (!sockSt) return;
+  const pidSt = lstatOrNull(pidFile);
+  if (pidSt && !pidSt.isSymbolicLink() && pidSt.isFile()) {
+    try {
+      const pid = Number.parseInt(readFileSync(pidFile, 'utf8').trim(), 10);
+      if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+        process.kill(pid, 0);
+        throw new RelayV2StoreSecurityError(`Refusing to unlink live Relay v2 worker UDS socket owned by pid ${pid}: ${socketPath}`);
+      }
+    } catch (err) {
+      if (err instanceof RelayV2StoreSecurityError) throw err;
+      // ESRCH means prior owner exited -> stale socket safe to clear.
+    }
+  }
+}
+
 export function startWorkerUdsServer(opts: WorkerUdsServerOptions): WorkerUdsServerHandle {
   const resolved = resolveWorkerUdsPath({
     env: opts.env,
     socketPath: opts.socketPath,
     ensureDir: true,
   });
+  assertNoLiveSocketOwner(resolved.socketPath);
   clearStaleSocket(resolved.socketPath);
 
   const prevMask = process.platform !== 'win32' && typeof process.umask === 'function' ? process.umask(0o077) : null;
@@ -383,9 +404,16 @@ export function startWorkerUdsServer(opts: WorkerUdsServerOptions): WorkerUdsSer
     if (prevMask !== null) process.umask(prevMask);
   }
 
+  let boundIno: number | bigint | null = null;
+  const pidFile = resolved.socketPath + '.pid';
   try {
     chmodSync(resolved.socketPath, 0o600);
     assertPrivateWorkerSocket(resolved.socketPath);
+    boundIno = lstatOrNull(resolved.socketPath)?.ino ?? null;
+    try {
+      writeFileSync(pidFile, String(process.pid) + '\n', { mode: 0o600 });
+    } catch { // silent-read-ok: advisory pid file best-effort
+    }
   } catch (err) {
     void server.stop(true);
     try {
@@ -404,7 +432,11 @@ export function startWorkerUdsServer(opts: WorkerUdsServerOptions): WorkerUdsSer
       stopped = true;
       await server.stop(true);
       try {
-        clearStaleSocket(resolved.socketPath);
+        const curSt = lstatOrNull(resolved.socketPath);
+        if (curSt && (boundIno === null || curSt.ino === boundIno)) {
+          clearStaleSocket(resolved.socketPath);
+          if (lstatOrNull(pidFile)?.isFile()) unlinkSync(pidFile);
+        }
       } catch { // silent-read-ok: socket may already have been unlinked on shutdown
       }
     },

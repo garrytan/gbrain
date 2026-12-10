@@ -410,9 +410,10 @@ export class RelayV2ArtifactQuarantine {
     if (rawParts.length === 1) {
       cleanParts.push(cleanWhole);
     } else {
-      const partChars = Math.max(1, Math.ceil(cleanWhole.length / rawParts.length));
-      for (let idx = 0; idx < cleanWhole.length; idx += partChars) {
-        cleanParts.push(cleanWhole.slice(idx, idx + partChars));
+      const codePoints = Array.from(cleanWhole);
+      const partCps = Math.max(1, Math.ceil(codePoints.length / rawParts.length));
+      for (let idx = 0; idx < codePoints.length; idx += partCps) {
+        cleanParts.push(codePoints.slice(idx, idx + partCps).join(''));
       }
       if (cleanParts.length === 0) cleanParts.push('');
     }

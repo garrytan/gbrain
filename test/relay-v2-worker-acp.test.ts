@@ -25,6 +25,7 @@ import {
   buildCleanHarnessEnv,
   probeAcpHarness,
   startAcpStdioSession,
+  type AcpApprovalRequestEvent,
   type AcpEmittedEvent,
 } from '../src/relay-session/drivers/acp-stdio.ts';
 import { generateRelayV2Ed25519Keypair, issueRelayV2Grant } from '../src/relay-session/grants.ts';
@@ -257,6 +258,7 @@ rl.on('line', (raw) => {
           toolCall: { kind: 'execute', title: 'Run unit tests', rawInput: 'bun test' },
           options: [
             { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+            { optionId: 'allow_always', kind: 'allow_always', name: 'Allow session' },
             { optionId: 'reject_once', kind: 'reject_once', name: 'Reject' },
           ],
         },
@@ -1838,6 +1840,205 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
       expect(isCwdDotenvProtectedKey('XDG_STATE_HOME')).toBe(true);
       expect(shouldForceExitAfterMain(['relay', '--json', 'worker', 'start'])).toBe(false);
       expect(shouldForceExitAfterMain(['relay', '--json', 'worker', 'probe'])).toBe(true);
+
+      // 6. Pass-1 review regressions:
+      // 6a. Credential-bearing artifact_ref rejected with 422 + ZERO SQLite/WAL writes!
+      const badRef = 'ref_' + RELAY_V2_TOKEN_PREFIX + 'deadbeef'.repeat(8);
+      const badRefContent = 'clean body';
+      const badRefRes = await rpc.uploadArtifactPart({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147',
+        session_id: sid,
+        lease_epoch: 1,
+        artifact_ref: badRef,
+        kind: 'tool_output',
+        part: 1,
+        total_parts: 1,
+        part_sha256: sha256Hex(badRefContent),
+        whole_sha256: sha256Hex(badRefContent),
+        content: badRefContent,
+      });
+      expect(badRefRes.status).toBe(422);
+
+      // 6b. Multi-part surrogate-pair emoji artifact does not split 😀 into U+FFFD on re-split!
+      const emojiStr = 'a😀b';
+      const ePart1 = 'a';
+      const ePart2 = '😀b';
+      const e1 = await rpc.uploadArtifactPart({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147',
+        session_id: sid,
+        lease_epoch: 1,
+        artifact_ref: 'emoji_split_ref',
+        kind: 'tool_output',
+        part: 1,
+        total_parts: 2,
+        part_sha256: sha256Hex(ePart1),
+        whole_sha256: sha256Hex(emojiStr),
+        content: ePart1,
+      });
+      expect(e1.status).toBe(202);
+      const e2 = await rpc.uploadArtifactPart({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147',
+        session_id: sid,
+        lease_epoch: 1,
+        artifact_ref: 'emoji_split_ref',
+        kind: 'tool_output',
+        part: 2,
+        total_parts: 2,
+        part_sha256: sha256Hex(ePart2),
+        whole_sha256: sha256Hex(emojiStr),
+        content: ePart2,
+      });
+      expect(e2.status).toBe(200);
+      const storedParts = store
+        .prepareStatement("SELECT content FROM relay_v2_artifact_parts WHERE session_id = ? AND artifact_ref = 'emoji_split_ref' ORDER BY part ASC")
+        .all(sid) as Array<{ content: string }>;
+      expect(storedParts.map((p) => p.content).join('')).toBe(emojiStr);
+
+      // 6c. Sweeper invalidates expired leased approve command WITHOUT overwriting owner's 'approved' status!
+      //     AND rejected approve ACK invalidates delivery_status preserving status; AND incarnation replacement cancels pending approvals!
+      store.runInImmediateTx(() => {
+        store.prepareStatement("UPDATE relay_v2_sessions SET status = 'idle' WHERE session_id = ?").run(sid);
+      });
+      const apr1 = await rpc.submitApproval({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147',
+        session_id: sid,
+        lease_epoch: 1,
+        native_request_id: 'nr_exp_1',
+        action_kind: 'command',
+        action: { argv: ['echo', 'ok'], cwd_rel: '.', env_keys: [] },
+        display_title: 'Echo',
+      });
+      expect(apr1.status).toBe(200);
+      const apr1Row = store.prepareStatement("SELECT approval_id, canonical_action_sha256 FROM relay_v2_approvals WHERE native_request_id = 'nr_exp_1'").get() as { approval_id: string; canonical_action_sha256: string };
+      const res1 = await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_approve',
+        args: { session_id: sid, approval_id: apr1Row.approval_id, decision: 'approve', expected_canonical_sha256: apr1Row.canonical_action_sha256, idempotency_key: 'apr_exp_idem' },
+        pubsub: server.pubsub,
+      });
+      expect(res1.ok).toBe(true);
+      const pullApr = await rpc.pull({ target_id: 'r147-target', worker_incarnation_id: 'inc_r147', wait_ms: 0 });
+      const aprCmd1 = pullApr.data.commands!.find((c) => c.kind === 'approve')!;
+      // Expire leased approve command -> sweeper MUST preserve status='approved' and set delivery_status='invalidated'
+      store.runInImmediateTx(() => {
+        store.prepareStatement("UPDATE relay_v2_commands SET attempt_expires_at = ? WHERE command_id = ?").run(new Date(Date.now() - 10_000).toISOString(), aprCmd1.command_id);
+      });
+      sweepRelayV2Once(store, { now: new Date(), pubsub: server.pubsub });
+      const apr1After = store.prepareStatement('SELECT status, delivery_status FROM relay_v2_approvals WHERE approval_id = ?').get(apr1Row.approval_id) as { status: string; delivery_status: string };
+      expect(apr1After.status).toBe('approved');
+      expect(apr1After.delivery_status).toBe('invalidated');
+
+      // Rejected approve ACK preserves status='approved' and sets delivery_status='invalidated'
+      const apr2 = await rpc.submitApproval({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147',
+        session_id: sid,
+        lease_epoch: 1,
+        native_request_id: 'nr_rej_1',
+        action_kind: 'command',
+        action: { argv: ['echo', '2'], cwd_rel: '.', env_keys: [] },
+        display_title: 'Echo 2',
+      });
+      expect(apr2.status).toBe(200);
+      const apr2Row = store.prepareStatement("SELECT approval_id, canonical_action_sha256 FROM relay_v2_approvals WHERE native_request_id = 'nr_rej_1'").get() as { approval_id: string; canonical_action_sha256: string };
+      await executeRelayV2Tool({
+        store,
+        grant: ctrl.grant,
+        toolName: 'session_approve',
+        args: { session_id: sid, approval_id: apr2Row.approval_id, decision: 'approve', expected_canonical_sha256: apr2Row.canonical_action_sha256, idempotency_key: 'apr_rej_idem' },
+        pubsub: server.pubsub,
+      });
+      const pullApr2 = await rpc.pull({ target_id: 'r147-target', worker_incarnation_id: 'inc_r147', wait_ms: 0 });
+      const aprCmd2 = pullApr2.data.commands!.find((c) => c.kind === 'approve')!;
+      const rejAck = await rpc.ack({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147',
+        session_id: sid,
+        lease_epoch: 1,
+        command_id: aprCmd2.command_id,
+        attempt_token: aprCmd2.attempt_token,
+        outcome: 'rejected',
+        error_code: 'approval_request_not_pending',
+      });
+      expect(rejAck.status).toBe(200);
+      const apr2After = store.prepareStatement('SELECT status, delivery_status FROM relay_v2_approvals WHERE approval_id = ?').get(apr2Row.approval_id) as { status: string; delivery_status: string };
+      expect(apr2After.status).toBe('approved');
+      expect(apr2After.delivery_status).toBe('invalidated');
+
+      // Pending approval cancelled on worker incarnation replacement
+      const apr3 = await rpc.submitApproval({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147',
+        session_id: sid,
+        lease_epoch: 1,
+        native_request_id: 'nr_inc_1',
+        action_kind: 'command',
+        action: { argv: ['echo', '3'], cwd_rel: '.', env_keys: [] },
+        display_title: 'Echo 3',
+      });
+      expect(apr3.status).toBe(200);
+      await rpc.register({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147_v2',
+        label: 'R147 Worker v2',
+        kind: 'local_host',
+        isolation_level: 'same_uid_advisory',
+        trust_tier: 'owner_only',
+        can_enforce_approvals: false,
+        transport: 'worker_pull',
+        allowed_workspace_roots: [dir],
+        drivers: [{ driver_id: 'acp-stdio:codex', harness_id: 'codex', available: true }],
+        harnesses: ['codex'],
+      });
+      const apr3After = store.prepareStatement("SELECT status, delivery_status FROM relay_v2_approvals WHERE native_request_id = 'nr_inc_1'").get() as { status: string; delivery_status: string };
+      expect(apr3After.status).toBe('cancelled');
+      expect(apr3After.delivery_status).toBe('invalidated');
+
+      // 6d. AcpStdioSession.resolveApproval full decision state-matrix: allow_once (never widens to allow_always), allow_session, deny, cancel!
+      const fakeAcp = writeFakeAcpScript(dir);
+      const permEvents: AcpEmittedEvent[] = [];
+      const permRequests: AcpApprovalRequestEvent[] = [];
+      const acpSess = await startAcpStdioSession({
+        sessionId: 'sess_perm_matrix',
+        harnessId: 'codex',
+        cwd: dir,
+        overrideBin: process.execPath,
+        overrideArgs: [fakeAcp],
+        onEvent: (ev) => permEvents.push(ev),
+        onApprovalRequest: (req) => permRequests.push(req),
+      });
+      try {
+        for (const [dec, expectedSub] of [
+          ['allow_once', 'PERM_DECISION:allow_once'],
+          ['allow_session', 'PERM_DECISION:allow_always'],
+          ['deny', 'PERM_DECISION:reject_once'],
+          ['cancel', 'PERM_DECISION:cancelled'],
+        ] as const) {
+          const prevCount = permRequests.length;
+          const turnP = acpSess.sendPromptTurn('ASK_PERMISSION');
+          await waitFor(() => permRequests.length > prevCount, 4_000);
+          const req = permRequests[permRequests.length - 1]!;
+          expect(acpSess.resolveApproval(req.native_request_id, dec)).toBe(true);
+          await turnP;
+          const allMsgText = permEvents.map((e) => String(e.payload?.text ?? '')).join('');
+          expect(allMsgText).toContain(expectedSub);
+        }
+        // Attempting to widen allow_once by supplying allow_always optionId fails closed to cancelled!
+        const prevCount = permRequests.length;
+        const turnWiden = acpSess.sendPromptTurn('ASK_PERMISSION');
+        await waitFor(() => permRequests.length > prevCount, 4_000);
+        const reqWiden = permRequests[permRequests.length - 1]!;
+        expect(acpSess.resolveApproval(reqWiden.native_request_id, 'allow_once', 'allow_always')).toBe(true);
+        await turnWiden;
+        expect(permEvents.slice(-5).map((e) => String(e.payload?.text ?? '')).join('')).toContain('PERM_DECISION:cancelled');
+      } finally {
+        await acpSess.stopGraceful(500);
+      }
     } finally {
       await server.stop();
       store.close();
