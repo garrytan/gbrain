@@ -704,7 +704,7 @@ src/core/ops/links.ts	execute_raw	1
 src/core/ops/loops.ts	execute_raw	6
 src/core/ops/page-upload.ts	execute_raw	3
 src/core/ops/pages.ts	execute_raw	1
-src/core/ops/persistence.ts	execute_raw	5	redactHiddenCitationDiff reads the page row's revision writer to gate the stored diff's line mapping on the revision the receipt's edit produced
+src/core/ops/persistence.ts	execute_raw	6	redactHiddenCitationDiff reads the page row's revision writer to gate the stored diff's line mapping on the revision the receipt's edit produced, and (PR 11321 carbon r3, MUST A) the receipt's base body — the archived inline preimage in page_versions at the revision the edit applied to, SQL-excluding segmented versions — so the stale mid-block hunk gate fires only for a caller one of that body's citations is hidden from; no typed engine method reads a page version at a revision yet
 src/core/ops/put-page-revision-source.ts	execute_raw	1
 src/core/ops/qm-memory.ts	execute_raw	2
 src/core/ops/request-tools.ts	execute_raw	2

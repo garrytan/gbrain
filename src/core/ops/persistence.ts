@@ -219,7 +219,7 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
           frontmatter: version.frontmatter ?? {} }, version.tags ?? []);
         for (const block of citationBlocks(body)) if (block.source && await isHidden(block.source)) return true;
         return false;
-      } catch { // silent-read-ok: a base that cannot be read back reads as naming something hidden (fail closed)
+      } catch { // capability-refusal-ok: on every engine the fallback is the same fail-closed signal — a base that cannot be read back reads as naming something hidden, so the stale mid-block hunk gate stays rather than serving bytes
         return true;
       }
     };
