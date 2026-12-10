@@ -16,7 +16,7 @@
  * Relationships with no remaining evidence lose their state row (and then read
  * as live, the same as an unrefreshed relationship).
  */
-import { capabilityMissing } from './rust-engine/errors.ts';
+import { sqlEngineKind } from './sql-engine-kind.ts';
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { executeRawJsonb } from './sql-query.ts';
@@ -307,7 +307,7 @@ export async function staleRelationshipKeys(exec: RawExec, limit = 500): Promise
  * Returns details for the phase result; Rust throws a typed maintenance refusal before any work.
  */
 export async function sweepStaleRelationships(engine: BrainEngine, limit = 2000): Promise<Record<string, unknown>> {
-  if (engine.kind === 'rust') throw capabilityMissing('raw_sql', 'sweepStaleRelationships (periodic repair of stale relationship state is unavailable)');
+  sqlEngineKind(engine.kind, 'sweepStaleRelationships (periodic repair of stale relationship state is unavailable)');
   try {
     const { primeRelationSemantics } = await import('./link-semantics-pack.ts');
     await primeRelationSemantics(engine);
