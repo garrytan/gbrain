@@ -1,0 +1,218 @@
+[
+  {
+    "source": "/code/.plans/part7-own33-track2.md",
+    "path": "part7-r3-artifacts/.plans/part7-own33-track2.md",
+    "bytes": 4657,
+    "sha256": "6bed494a8dd14024d70cc403528d91a5187fac998c08c010a3a15748208e89d2"
+  },
+  {
+    "source": "/code/.plans/part7-own33-autoplan/run.json",
+    "path": "part7-r3-artifacts/.plans/part7-own33-autoplan/run.json",
+    "bytes": 13348,
+    "sha256": "dd185101250879a89b3d52c40568fe36a24215ef2435de5cc5048192448f7192"
+  },
+  {
+    "source": "/code/.plans/subplans/part7-realbase-evidence/original-cut-plan.json",
+    "path": "part7-r3-artifacts/.plans/subplans/part7-realbase-evidence/original-cut-plan.json",
+    "bytes": 2211800,
+    "sha256": "3ca87038fb4eb2f8dec47f4e46ec703c9fcb16c597ae19dfffaf69f1b35e1bb7"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.1.hub-extraction.json",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.1.hub-extraction.json",
+    "bytes": 56195,
+    "sha256": "47e26e68dfdf47d5b553590b11952409845e29f005195059e4fd9ba516cde8dd"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.1.hubs.json",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.1.hubs.json",
+    "bytes": 52063,
+    "sha256": "cb96db187132559c477a17715521a56e4c10608145932d4e3d775c91d650ab87"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.1.whole-files.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.1.whole-files.txt",
+    "bytes": 1777,
+    "sha256": "3cba1587c919143b252cf4ff0605837ed66c6cc2b576459a7e9cbb30402f6108"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.2.hub-extraction.json",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.2.hub-extraction.json",
+    "bytes": 38365,
+    "sha256": "ea3f925d532e7dcbae3b74f30ab78c9e4d84cb29db073bbf4438b598a4259bc6"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.2.hubs.json",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.2.hubs.json",
+    "bytes": 33973,
+    "sha256": "f3ce75200a337c52cb6fc91276cc421c922c36a9b13bf463a03a945ca418b55c"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.2.whole-files.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.2.whole-files.txt",
+    "bytes": 2756,
+    "sha256": "827ceea7153106534cc1ebc6dd6435af6d0af8fbb89d28792351003932179416"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.3.hub-extraction.json",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.3.hub-extraction.json",
+    "bytes": 19715,
+    "sha256": "dfbc55007e4fece8e62ccc080944f85e28a33f55a7f151b3b1700d66611eefbe"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.3.hubs.json",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.3.hubs.json",
+    "bytes": 16569,
+    "sha256": "4c7abd3a1ca72018903cb8163ee83d0419b064b61b10285cb48a92e71b05bfd4"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.3.whole-files.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.3.whole-files.txt",
+    "bytes": 3351,
+    "sha256": "a477fb4b60b7a1390ee1514d2d53620b148e7c96c605df965ca49fced3b65964"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.4.hub-extraction.json",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.4.hub-extraction.json",
+    "bytes": 52554,
+    "sha256": "54b839e9b96c58bcc4603343f1994838dff4db6b8d58370e9a8e0f14dacfb4cf"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.4.hubs.json",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.4.hubs.json",
+    "bytes": 47809,
+    "sha256": "e1e275e0fd4faf4131627ba028ac2a6241c17c330bb0001f83bc0a53e761957d"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.4.whole-files.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.4.whole-files.txt",
+    "bytes": 1454,
+    "sha256": "c5feaf2a004b5c840b62b9bbeabd9221ccfb8db9834a316566f1f977599e21c7"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.5.hub-extraction.json",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.5.hub-extraction.json",
+    "bytes": 21814,
+    "sha256": "40b83184afdeabc7dc781c47dfdd8abf67f9ba12d671458f1a6e2ebb47b17401"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.5.hubs.json",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.5.hubs.json",
+    "bytes": 18868,
+    "sha256": "d51ed0000def4c48e50a754f02437c6286126de47b33aa0bcc19e6715c4627ae"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.5.whole-files.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-actual-base-manifest-candidate/manifests/7.5.whole-files.txt",
+    "bytes": 3486,
+    "sha256": "e4e0cf54df253516637003226a5646dbab83c4b50ac0599b5fd5fd75c943e949"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/25-own33-seed-fixture-tests.patch",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/25-own33-seed-fixture-tests.patch",
+    "bytes": 26388,
+    "sha256": "49be251aad80328c257e5fa1f648116f2ded299ff5b831c866ac8e8a7e07a136"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/16-own33-rust-build-summary.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/16-own33-rust-build-summary.txt",
+    "bytes": 3246,
+    "sha256": "f3fd4bd0811d29f0e6fcb080604790500cf7358127dea3dc4b22866c0656ab1b"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/16-own33-rust-build.log",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/16-own33-rust-build.log",
+    "bytes": 32257,
+    "sha256": "fa176bc60edbf8d93e7ee31527c5462411583f1d7a2f07abf50d4aedd74905ca"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/17-own33-pre-rebuild-snapshot.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/17-own33-pre-rebuild-snapshot.txt",
+    "bytes": 4322,
+    "sha256": "34d69d9977a4e5923fb3d5f664665edaf352928d4677e66f9972f6145011e274"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/18-own33-rust-rebuild-summary.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/18-own33-rust-rebuild-summary.txt",
+    "bytes": 461,
+    "sha256": "a4a456d44030318af59fc29b66968b65b320c148ec82cd9aea874c5e090fa9fa"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/18-own33-rust-rebuild.log",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/18-own33-rust-rebuild.log",
+    "bytes": 454,
+    "sha256": "6f8b5e960957d59d145925a7b4426736a337ef81e92271a5d3e1f52aec2b0258"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/19-own33-strict-three-engine-and-contracts-summary.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/19-own33-strict-three-engine-and-contracts-summary.txt",
+    "bytes": 981,
+    "sha256": "0c15cc0495cd7bedb48897ef67b018cb8cfcbd9eb774a7d60a052a255cf19c36"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/19-own33-strict-three-engine-and-contracts.log",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/19-own33-strict-three-engine-and-contracts.log",
+    "bytes": 974,
+    "sha256": "aeb2af497e68ffeb7ee60af19a92c1b6ece811109815c5d3df73962bb1a318aa"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/20-own33-strict-three-engine-and-contracts-summary.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/20-own33-strict-three-engine-and-contracts-summary.txt",
+    "bytes": 15116,
+    "sha256": "c51475638bdc77141c09770a73011a608c218a95336b3b10a65b954f5a2d8df0"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/20-own33-strict-three-engine-and-contracts.log",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/20-own33-strict-three-engine-and-contracts.log",
+    "bytes": 22102,
+    "sha256": "c99967a070440ab20284ba07472ebc5803c7b877e4952c753af65fc94b0c8b24"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/21-repair33-replay-fixture-retest-summary.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/21-repair33-replay-fixture-retest-summary.txt",
+    "bytes": 2291,
+    "sha256": "ea4c18a673a7af4e66a2e1389030933447bdcedacae45d972df62803580b3b72"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/21-repair33-replay-fixture-retest.log",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/21-repair33-replay-fixture-retest.log",
+    "bytes": 2284,
+    "sha256": "35b892acb1e3a61d75b314fcaac9b7d804b279fd4e2d3227b9e4575bc91b946c"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/22-own33-strict-three-engine-and-contracts-retest-summary.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/22-own33-strict-three-engine-and-contracts-retest-summary.txt",
+    "bytes": 18092,
+    "sha256": "cf1d716e95eee43d65abec840981cb23cdd4201402a02eacf4a90a76ce633584"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/22-own33-strict-three-engine-and-contracts-retest.log",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/22-own33-strict-three-engine-and-contracts-retest.log",
+    "bytes": 20265,
+    "sha256": "b073afd90b56f96f2987db2f4bc980e2067d740022bc8be1fddd5ec97f24b945"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/23-seeded-embedding-withdrawal-regression-summary.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/23-seeded-embedding-withdrawal-regression-summary.txt",
+    "bytes": 847,
+    "sha256": "220e5a622f5e692e967b78759c4ef53d23f72deb0897a7f1c5dc1a6c15d4c21e"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/23-seeded-embedding-withdrawal-regression.log",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/23-seeded-embedding-withdrawal-regression.log",
+    "bytes": 840,
+    "sha256": "0fd90048ee559acfc58e924dcca9170fa3f54ae8581d3a55e12ad156ec18414d"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/24-seeded-embedding-withdrawal-regression-retest-summary.txt",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/24-seeded-embedding-withdrawal-regression-retest-summary.txt",
+    "bytes": 266,
+    "sha256": "dd379fab34048b78558e36abe1643f423356b2b217c8e379e4fe8fac56768c66"
+  },
+  {
+    "source": "/code/.generated_artifacts/part7-final/24-seeded-embedding-withdrawal-regression-retest.log",
+    "path": "part7-r3-artifacts/.generated_artifacts/part7-final/24-seeded-embedding-withdrawal-regression-retest.log",
+    "bytes": 259,
+    "sha256": "416152f88ffa8b03047219894c94fc0252c8811ace7876dd80e98f570ff55f8b"
+  }
+]

@@ -1,0 +1,497 @@
+{
+  "cut": "7.3",
+  "donor": "34645f20ffa1a751e3fc8faebe8668f6317a56a9",
+  "root": "4ed12f9f39e116b2d74f5f5b4e345f83c592d5b3",
+  "parent": "8419114806c64a4e62e2c05b4b30b6430990ce3d",
+  "files": [
+    {
+      "path": "src/core/engine-members/facts-statements.ts",
+      "keys": [
+        "interface:FactsStatementMembers / countPurgedPageFacts",
+        "interface:FactsStatementMembers / expireApprovedFacts",
+        "interface:FactsStatementMembers / expireFactsByWithdrawal",
+        "interface:FactsStatementMembers / listPurgeProbeItems",
+        "interface:FactsStatementMembers / listPurgedPageFactCandidates",
+        "interface:FactsStatementMembers / listWithdrawalSlugs",
+        "interface:FactsStatementMembers / lockApprovedFacts",
+        "interface:FactsStatementMembers / setPurgeEffectData"
+      ],
+      "status": "extracted",
+      "beforeBytes": 114597,
+      "afterBytes": 114561
+    },
+    {
+      "path": "src/core/engine-members/governance.ts",
+      "keys": [
+        "interface:GovernanceMembers / listExpiredArchivedSources",
+        "interface:GovernanceMembers / listSourceOAuthClients",
+        "interface:GovernanceMembers / listUnverifiedArchivedSourceIds",
+        "interface:GovernanceMembers / restoreArchivedSource"
+      ],
+      "status": "extracted",
+      "beforeBytes": 17675,
+      "afterBytes": 17675
+    },
+    {
+      "path": "src/core/engine-members/ledgers.ts",
+      "keys": [
+        "interface:LedgerMembers / readPurgeReplaySchema",
+        "interface:LedgerMembers / replayPagePurges"
+      ],
+      "status": "extracted",
+      "beforeBytes": 38346,
+      "afterBytes": 38326
+    },
+    {
+      "path": "src/core/engine.ts",
+      "keys": [
+        "interface:BrainEngine / listFileTombstones",
+        "interface:BrainEngine / listVersionsByChangeReason",
+        "interface:BrainEngine / readSourceDeleteImpact",
+        "interface:BrainEngine / replaceVersionChangeReasons",
+        "interface:BrainEngine / writeReasonPurgeTombstones"
+      ],
+      "status": "extracted",
+      "beforeBytes": 302268,
+      "afterBytes": 302291
+    },
+    {
+      "path": "src/core/pglite-engine.ts",
+      "keys": [
+        "class:PGLiteEngine / countPurgedPageFacts",
+        "class:PGLiteEngine / expireApprovedFacts",
+        "class:PGLiteEngine / expireFactsByWithdrawal",
+        "class:PGLiteEngine / listExpiredArchivedSources",
+        "class:PGLiteEngine / listFileTombstones",
+        "class:PGLiteEngine / listPurgeProbeItems",
+        "class:PGLiteEngine / listPurgedPageFactCandidates",
+        "class:PGLiteEngine / listSourceOAuthClients",
+        "class:PGLiteEngine / listUnverifiedArchivedSourceIds",
+        "class:PGLiteEngine / listVersionsByChangeReason",
+        "class:PGLiteEngine / listWithdrawalSlugs",
+        "class:PGLiteEngine / lockApprovedFacts",
+        "class:PGLiteEngine / readPurgeReplaySchema",
+        "class:PGLiteEngine / readSourceDeleteImpact",
+        "class:PGLiteEngine / replaceVersionChangeReasons",
+        "class:PGLiteEngine / replayPagePurges",
+        "class:PGLiteEngine / restoreArchivedSource",
+        "class:PGLiteEngine / setPurgeEffectData",
+        "class:PGLiteEngine / writeReasonPurgeTombstones"
+      ],
+      "status": "extracted",
+      "beforeBytes": 555637,
+      "afterBytes": 555622
+    },
+    {
+      "path": "src/core/postgres-engine.ts",
+      "keys": [
+        "class:PostgresEngine / countPurgedPageFacts",
+        "class:PostgresEngine / expireApprovedFacts",
+        "class:PostgresEngine / expireFactsByWithdrawal",
+        "class:PostgresEngine / listExpiredArchivedSources",
+        "class:PostgresEngine / listFileTombstones",
+        "class:PostgresEngine / listPurgeProbeItems",
+        "class:PostgresEngine / listPurgedPageFactCandidates",
+        "class:PostgresEngine / listSourceOAuthClients",
+        "class:PostgresEngine / listUnverifiedArchivedSourceIds",
+        "class:PostgresEngine / listVersionsByChangeReason",
+        "class:PostgresEngine / listWithdrawalSlugs",
+        "class:PostgresEngine / lockApprovedFacts",
+        "class:PostgresEngine / readPurgeReplaySchema",
+        "class:PostgresEngine / readSourceDeleteImpact",
+        "class:PostgresEngine / replaceVersionChangeReasons",
+        "class:PostgresEngine / replayPagePurges",
+        "class:PostgresEngine / restoreArchivedSource",
+        "class:PostgresEngine / setPurgeEffectData",
+        "class:PostgresEngine / writeReasonPurgeTombstones"
+      ],
+      "status": "extracted",
+      "beforeBytes": 606433,
+      "afterBytes": 606465
+    },
+    {
+      "path": "src/core/rust-engine/member-access.ts",
+      "keys": [
+        "var:READ_MEMBERS / countPurgedPageFacts",
+        "var:READ_MEMBERS / listExpiredArchivedSources",
+        "var:READ_MEMBERS / listFileTombstones",
+        "var:READ_MEMBERS / listPurgeProbeItems",
+        "var:READ_MEMBERS / listPurgedPageFactCandidates",
+        "var:READ_MEMBERS / listSourceOAuthClients",
+        "var:READ_MEMBERS / listUnverifiedArchivedSourceIds",
+        "var:READ_MEMBERS / listVersionsByChangeReason",
+        "var:READ_MEMBERS / listWithdrawalSlugs",
+        "var:READ_MEMBERS / lockApprovedFacts",
+        "var:READ_MEMBERS / readPurgeReplaySchema",
+        "var:READ_MEMBERS / readSourceDeleteImpact",
+        "var:WRITE_MEMBERS / expireApprovedFacts",
+        "var:WRITE_MEMBERS / expireFactsByWithdrawal",
+        "var:WRITE_MEMBERS / replaceVersionChangeReasons",
+        "var:WRITE_MEMBERS / replayPagePurges",
+        "var:WRITE_MEMBERS / restoreArchivedSource",
+        "var:WRITE_MEMBERS / setPurgeEffectData",
+        "var:WRITE_MEMBERS / writeReasonPurgeTombstones"
+      ],
+      "status": "extracted",
+      "beforeBytes": 67481,
+      "afterBytes": 67506
+    },
+    {
+      "path": "src/core/rust-engine/members/content.ts",
+      "keys": [
+        "var:CONTENT_MEMBERS / listVersionsByChangeReason",
+        "var:CONTENT_MEMBERS / replaceVersionChangeReasons"
+      ],
+      "status": "extracted",
+      "beforeBytes": 13353,
+      "afterBytes": 13353
+    },
+    {
+      "path": "src/core/rust-engine/members/facts.ts",
+      "keys": [
+        "var:FACTS_MEMBERS / countPurgedPageFacts",
+        "var:FACTS_MEMBERS / expireApprovedFacts",
+        "var:FACTS_MEMBERS / expireFactsByWithdrawal",
+        "var:FACTS_MEMBERS / listExpiredArchivedSources",
+        "var:FACTS_MEMBERS / listPurgeProbeItems",
+        "var:FACTS_MEMBERS / listPurgedPageFactCandidates",
+        "var:FACTS_MEMBERS / listSourceOAuthClients",
+        "var:FACTS_MEMBERS / listUnverifiedArchivedSourceIds",
+        "var:FACTS_MEMBERS / listWithdrawalSlugs",
+        "var:FACTS_MEMBERS / lockApprovedFacts",
+        "var:FACTS_MEMBERS / restoreArchivedSource",
+        "var:FACTS_MEMBERS / setPurgeEffectData"
+      ],
+      "status": "extracted",
+      "beforeBytes": 21214,
+      "afterBytes": 21214
+    },
+    {
+      "path": "src/core/rust-engine/members/ledgers.ts",
+      "keys": [
+        "var:LEDGER_MEMBERS / readPurgeReplaySchema",
+        "var:LEDGER_MEMBERS / replayPagePurges"
+      ],
+      "status": "extracted",
+      "beforeBytes": 10932,
+      "afterBytes": 10932
+    },
+    {
+      "path": "src/core/rust-engine/members/pages.ts",
+      "keys": [
+        "var:PAGES_MEMBERS / listFileTombstones",
+        "var:PAGES_MEMBERS / readSourceDeleteImpact",
+        "var:PAGES_MEMBERS / writeReasonPurgeTombstones"
+      ],
+      "status": "extracted",
+      "beforeBytes": 21693,
+      "afterBytes": 21693
+    },
+    {
+      "path": "src/core/rust-engine/owner-ipc/typed-member-classes.ts",
+      "keys": [
+        "var:OWNER_IPC_TYPED_CONFIRMING_READS / expireApprovedFacts",
+        "var:OWNER_IPC_TYPED_CONFIRMING_READS / expireFactsByWithdrawal",
+        "var:OWNER_IPC_TYPED_CONFIRMING_READS / lockApprovedFacts",
+        "var:OWNER_IPC_TYPED_CONFIRMING_READS / replaceVersionChangeReasons",
+        "var:OWNER_IPC_TYPED_CONFIRMING_READS / replayPagePurges",
+        "var:OWNER_IPC_TYPED_CONFIRMING_READS / restoreArchivedSource",
+        "var:OWNER_IPC_TYPED_CONFIRMING_READS / setPurgeEffectData",
+        "var:OWNER_IPC_TYPED_CONFIRMING_READS / writeReasonPurgeTombstones",
+        "var:OWNER_IPC_TYPED_READS / countPurgedPageFacts",
+        "var:OWNER_IPC_TYPED_READS / listExpiredArchivedSources",
+        "var:OWNER_IPC_TYPED_READS / listFileTombstones",
+        "var:OWNER_IPC_TYPED_READS / listPurgeProbeItems",
+        "var:OWNER_IPC_TYPED_READS / listPurgedPageFactCandidates",
+        "var:OWNER_IPC_TYPED_READS / listSourceOAuthClients",
+        "var:OWNER_IPC_TYPED_READS / listUnverifiedArchivedSourceIds",
+        "var:OWNER_IPC_TYPED_READS / listVersionsByChangeReason",
+        "var:OWNER_IPC_TYPED_READS / listWithdrawalSlugs",
+        "var:OWNER_IPC_TYPED_READS / readPurgeReplaySchema",
+        "var:OWNER_IPC_TYPED_READS / readSourceDeleteImpact"
+      ],
+      "status": "extracted",
+      "beforeBytes": 96095,
+      "afterBytes": 96118
+    },
+    {
+      "path": "src/core/rust-engine/store-members/belief-purge.ts",
+      "keys": [
+        "var:bumpSourcePurgeEpoch",
+        "var:countPagePurgeTombstones",
+        "var:hasBeliefEvents",
+        "var:listBeliefEventsForPurgeProbe",
+        "var:readPurgeReplaySchema",
+        "var:replayPagePurges"
+      ],
+      "status": "extracted",
+      "beforeBytes": 0,
+      "afterBytes": 1307
+    },
+    {
+      "path": "src/core/rust-engine/store-members/cli-sources.ts",
+      "keys": [
+        "var:readSourceDeleteImpact",
+        "var:writeReasonPurgeTombstones"
+      ],
+      "status": "extracted",
+      "beforeBytes": 2203,
+      "afterBytes": 2203
+    },
+    {
+      "path": "src/core/rust-engine/store-members/facts-purge.ts",
+      "keys": [
+        "var:countFactFingerprintLeftovers",
+        "var:deletePurgeDecideProposals",
+        "var:deletePurgeReviewProposals",
+        "var:deletePurgeReviewQueue",
+        "var:expireFactsByWithdrawal",
+        "var:insertFactPurge",
+        "var:insertTakePurge",
+        "var:listDerivedRows",
+        "var:listWithdrawalSlugs",
+        "var:loadPurgeTarget",
+        "var:upsertPagePurges"
+      ],
+      "status": "extracted",
+      "beforeBytes": 0,
+      "afterBytes": 3026
+    },
+    {
+      "path": "src/core/rust-engine/store-members/facts-repair.ts",
+      "keys": [
+        "var:countPurgedPageFacts",
+        "var:listPurgedPageFactCandidates"
+      ],
+      "status": "donor-missing"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/index.ts",
+      "keys": [
+        "var:STORE_MEMBERS / ...factsHoldingPurges",
+        "var:STORE_MEMBERS / ...factsPurgeJournal",
+        "var:STORE_MEMBERS / ...factsPurgeProbe",
+        "var:STORE_MEMBERS / ...factsPurgeReceipt",
+        "var:STORE_MEMBERS / ...factsPurgeTx"
+      ],
+      "status": "extracted",
+      "beforeBytes": 17953,
+      "afterBytes": 18360
+    },
+    {
+      "path": "src/core/rust-engine/store-members/page-purge-sweep.ts",
+      "keys": [
+        "var:listPageChangeReasons",
+        "var:listRequestsRecordingReasons",
+        "var:nullsFirst"
+      ],
+      "status": "extracted",
+      "beforeBytes": 0,
+      "afterBytes": 933
+    },
+    {
+      "path": "src/core/rust-engine/store-members/purge-effects.ts",
+      "keys": [
+        "var:listPageGitEffectsForStrip",
+        "var:setPurgeEffectData"
+      ],
+      "status": "extracted",
+      "beforeBytes": 0,
+      "afterBytes": 505
+    },
+    {
+      "path": "src/core/rust-engine/store-members/purge-plan.ts",
+      "keys": [
+        "function:probeRoute",
+        "function:receiptRoute",
+        "typealias:ProbeRoute",
+        "var:STORE_PROBED_TABLES / #shell",
+        "var:STORE_PROBED_TABLES / belief_events",
+        "var:STORE_PROBED_TABLES / calibration_profiles",
+        "var:STORE_PROBED_TABLES / context_volunteer_events",
+        "var:STORE_PROBED_TABLES / decision_receipts",
+        "var:STORE_PROBED_TABLES / derived_generation_items",
+        "var:STORE_PROBED_TABLES / derived_generations",
+        "var:STORE_PROBED_TABLES / dream_verdicts",
+        "var:STORE_PROBED_TABLES / eval_candidates",
+        "var:STORE_PROBED_TABLES / eval_contradictions_cache",
+        "var:STORE_PROBED_TABLES / eval_contradictions_runs",
+        "var:STORE_PROBED_TABLES / fact_relink_attempts",
+        "var:STORE_PROBED_TABLES / files",
+        "var:STORE_PROBED_TABLES / ingest_log",
+        "var:STORE_PROBED_TABLES / links",
+        "var:STORE_PROBED_TABLES / mcp_request_log",
+        "var:STORE_PROBED_TABLES / mention_gazetteer_entries",
+        "var:STORE_PROBED_TABLES / minion_attachments",
+        "var:STORE_PROBED_TABLES / minion_inbox",
+        "var:STORE_PROBED_TABLES / minion_jobs",
+        "var:STORE_PROBED_TABLES / open_loops",
+        "var:STORE_PROBED_TABLES / page_aliases",
+        "var:STORE_PROBED_TABLES / page_body_manifest",
+        "var:STORE_PROBED_TABLES / page_body_staging_texts",
+        "var:STORE_PROBED_TABLES / page_body_stagings",
+        "var:STORE_PROBED_TABLES / page_segment_derivation_purges",
+        "var:STORE_PROBED_TABLES / page_segment_derivations",
+        "var:STORE_PROBED_TABLES / page_segment_texts",
+        "var:STORE_PROBED_TABLES / persistence_effects",
+        "var:STORE_PROBED_TABLES / persistence_topology_changes",
+        "var:STORE_PROBED_TABLES / pinned_questions",
+        "var:STORE_PROBED_TABLES / raw_data",
+        "var:STORE_PROBED_TABLES / subagent_messages",
+        "var:STORE_PROBED_TABLES / subagent_tool_executions",
+        "var:STORE_PROBED_TABLES / timeline_entries",
+        "var:STORE_PROBED_TABLES / trust_proposals",
+        "var:STORE_PROBED_TABLES / wanted_links",
+        "var:STORE_PROBED_TABLES / write_gate_holds",
+        "var:countLegacyDerivedPages",
+        "var:countPurgeProbe",
+        "var:countPurgeReviewRows",
+        "var:countPurgeVersionsCarryingClaim",
+        "var:listNearestFactsForPurge",
+        "var:listPageSourcePathsForPurge",
+        "var:listPurgeProbeItems",
+        "var:listRequestsHoldingStagings",
+        "var:listSegmentedPageBodies",
+        "var:listSegmentedVersionBodies",
+        "var:probePurgeDerivations"
+      ],
+      "status": "extracted",
+      "beforeBytes": 0,
+      "afterBytes": 9664
+    },
+    {
+      "path": "src/core/rust-engine/store-members/repair-applies.ts",
+      "keys": [
+        "var:expireApprovedFacts",
+        "var:lockApprovedFacts"
+      ],
+      "status": "donor-missing"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/repair-page-scans.ts",
+      "keys": [
+        "var:listFileTombstones"
+      ],
+      "status": "donor-missing"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/source-archive.ts",
+      "keys": [
+        "var:listExpiredArchivedSources",
+        "var:listSourceOAuthClients",
+        "var:listUnverifiedArchivedSourceIds",
+        "var:restoreArchivedSource"
+      ],
+      "status": "donor-missing"
+    },
+    {
+      "path": "src/core/rust-engine/store-members/versions.ts",
+      "keys": [
+        "var:listVersionsByChangeReason",
+        "var:replaceVersionChangeReasons"
+      ],
+      "status": "extracted",
+      "beforeBytes": 1610,
+      "afterBytes": 1706
+    },
+    {
+      "path": "test/engine-parity/coverage.ts",
+      "keys": [
+        "var:FAMILIES / belief_purge / readPurgeReplaySchema",
+        "var:FAMILIES / belief_purge / replayPagePurges",
+        "var:FAMILIES / facts_purge / expireFactsByWithdrawal",
+        "var:FAMILIES / facts_purge / listWithdrawalSlugs",
+        "var:FAMILIES / facts_purge / setPurgeEffectData",
+        "var:FAMILIES / facts_repair / countPurgedPageFacts",
+        "var:FAMILIES / facts_repair / expireApprovedFacts",
+        "var:FAMILIES / facts_repair / listPurgedPageFactCandidates",
+        "var:FAMILIES / facts_repair / lockApprovedFacts",
+        "var:FAMILIES / pages / readSourceDeleteImpact",
+        "var:FAMILIES / pages / writeReasonPurgeTombstones",
+        "var:FAMILIES / repair_bookkeeping / listFileTombstones",
+        "var:FAMILIES / source_archive / listExpiredArchivedSources",
+        "var:FAMILIES / source_archive / listSourceOAuthClients",
+        "var:FAMILIES / source_archive / listUnverifiedArchivedSourceIds",
+        "var:FAMILIES / source_archive / restoreArchivedSource",
+        "var:FAMILIES / versions / listVersionsByChangeReason",
+        "var:FAMILIES / versions / replaceVersionChangeReasons"
+      ],
+      "status": "extracted",
+      "beforeBytes": 86602,
+      "afterBytes": 86602
+    },
+    {
+      "path": "test/engine-parity/fact-purge-commit.test.ts",
+      "keys": [
+        "call:describe:engine parity: a whole fact purge / #shell",
+        "call:describe:engine parity: a whole fact purge / call:parityTest:purge_fact commits on every engine: the fact is gone, its tombstone refuses the claim, the request is committed",
+        "function:brainState",
+        "function:noting",
+        "var:CLAIM",
+        "var:REQUEST",
+        "var:SRC",
+        "var:VISIBILITY",
+        "var:contextFor",
+        "var:parityTest",
+        "var:purge"
+      ],
+      "status": "extracted",
+      "beforeBytes": 0,
+      "afterBytes": 6507
+    },
+    {
+      "path": "test/engine-surface-coverage.test.ts",
+      "keys": [
+        "var:INTERFACE_METHODS / countPurgedPageFacts",
+        "var:INTERFACE_METHODS / expireApprovedFacts",
+        "var:INTERFACE_METHODS / expireFactsByWithdrawal",
+        "var:INTERFACE_METHODS / listExpiredArchivedSources",
+        "var:INTERFACE_METHODS / listFileTombstones",
+        "var:INTERFACE_METHODS / listPurgedPageFactCandidates",
+        "var:INTERFACE_METHODS / listSourceOAuthClients",
+        "var:INTERFACE_METHODS / listUnverifiedArchivedSourceIds",
+        "var:INTERFACE_METHODS / listVersionsByChangeReason",
+        "var:INTERFACE_METHODS / listWithdrawalSlugs",
+        "var:INTERFACE_METHODS / lockApprovedFacts",
+        "var:INTERFACE_METHODS / readPurgeReplaySchema",
+        "var:INTERFACE_METHODS / readSourceDeleteImpact",
+        "var:INTERFACE_METHODS / replaceVersionChangeReasons",
+        "var:INTERFACE_METHODS / replayPagePurges",
+        "var:INTERFACE_METHODS / restoreArchivedSource",
+        "var:INTERFACE_METHODS / setPurgeEffectData",
+        "var:INTERFACE_METHODS / writeReasonPurgeTombstones"
+      ],
+      "status": "extracted",
+      "beforeBytes": 98192,
+      "afterBytes": 98192
+    },
+    {
+      "path": "test/helpers/postgres-engine-sql-cases.ts",
+      "keys": [
+        "var:DOMAIN_OF / countPurgedPageFacts",
+        "var:DOMAIN_OF / expireApprovedFacts",
+        "var:DOMAIN_OF / expireFactsByWithdrawal",
+        "var:DOMAIN_OF / listExpiredArchivedSources",
+        "var:DOMAIN_OF / listFileTombstones",
+        "var:DOMAIN_OF / listPurgedPageFactCandidates",
+        "var:DOMAIN_OF / listSourceOAuthClients",
+        "var:DOMAIN_OF / listUnverifiedArchivedSourceIds",
+        "var:DOMAIN_OF / listVersionsByChangeReason",
+        "var:DOMAIN_OF / listWithdrawalSlugs",
+        "var:DOMAIN_OF / lockApprovedFacts",
+        "var:DOMAIN_OF / readPurgeReplaySchema",
+        "var:DOMAIN_OF / readSourceDeleteImpact",
+        "var:DOMAIN_OF / replaceVersionChangeReasons",
+        "var:DOMAIN_OF / replayPagePurges",
+        "var:DOMAIN_OF / restoreArchivedSource",
+        "var:DOMAIN_OF / setPurgeEffectData",
+        "var:DOMAIN_OF / writeReasonPurgeTombstones",
+        "var:SQL_CASES / ...variants('readSourceDeleteImpact', [['default', (e) => e.readSourceDeleteImpact(SRC)]])",
+        "var:SQL_CASES / ...variants('writeReasonPurgeTombstones', [['default', (e) => e.writeReasonPurgeTombstones(SRC, [{ commit_sha: 'abc', path: 'notes/a.md' }])]])"
+      ],
+      "status": "extracted",
+      "beforeBytes": 266487,
+      "afterBytes": 266487
+    }
+  ]
+}

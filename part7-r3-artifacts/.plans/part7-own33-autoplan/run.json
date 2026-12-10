@@ -1,0 +1,305 @@
+{
+  "schema_version": 1,
+  "run": "part7-own33-autoplan-iddjma-20261209224212",
+  "status": "complete",
+  "required_phases": [
+    "eng"
+  ],
+  "phases": {
+    "ceo": {
+      "skipped": "lean run: merged into the one eng reviewer (R65)",
+      "native": {
+        "status": "skipped"
+      },
+      "outside": {
+        "status": "skipped"
+      }
+    },
+    "design": {
+      "skipped": "no UI scope detected (lean)",
+      "native": {
+        "status": "skipped"
+      },
+      "outside": {
+        "status": "skipped"
+      }
+    },
+    "dx": {
+      "skipped": "no developer-facing scope detected (lean)",
+      "native": {
+        "status": "skipped"
+      },
+      "outside": {
+        "status": "skipped"
+      }
+    },
+    "eng": {
+      "draft": {
+        "base": "25db6a93d986527be4c39eacc4ca916dbe6eb8ba",
+        "root": "/code/part7-actual-candidate",
+        "merge_base": "25db6a93d986527be4c39eacc4ca916dbe6eb8ba",
+        "sha256": "b2446f00c74836fe50d40592ded993874b15481dfcab565781ecb593a9d22c6a",
+        "bytes": 121722,
+        "shown_bytes": 100000,
+        "files": [
+          "rust/crates/gbrain-store/tests/facts_quote.rs",
+          "src/commands/extract-conversation-facts.ts",
+          "src/core/apple-contacts/person-facts.ts",
+          "src/core/cycle/extract-facts.ts",
+          "src/core/eligibility/fence-overlay.ts",
+          "src/core/embed-facts.ts",
+          "src/core/engine-members/part71.ts",
+          "src/core/engine-members/part72.ts",
+          "src/core/engine-members/part73.ts",
+          "src/core/engine-members/part74.ts",
+          "src/core/engine-members/part75.ts",
+          "src/core/engine-sql/part71-postgres-facade.ts",
+          "src/core/engine-sql/part72-postgres-facade.ts",
+          "src/core/engine-sql/part73-postgres-facade.ts",
+          "src/core/engine-sql/part74-postgres-facade.ts",
+          "src/core/engine-sql/part75-postgres-facade.ts",
+          "src/core/engine.ts",
+          "src/core/facts/reconcile-watermark.ts",
+          "src/core/generations/adapters/extracted-facts.ts",
+          "src/core/pglite-engine.ts",
+          "src/core/pglite-engine/part71-facade-members.ts",
+          "src/core/pglite-engine/part72-facade-members.ts",
+          "src/core/pglite-engine/part73-facade-members.ts",
+          "src/core/pglite-engine/part74-facade-members.ts",
+          "src/core/pglite-engine/part75-facade-members.ts",
+          "src/core/postgres-engine.ts",
+          "src/core/rust-engine/store-members/index.ts",
+          "test/conversation-facts-keyset-6500.test.ts",
+          "test/conversation-facts-managed.test.ts",
+          "test/engine-parity/facts.test.ts",
+          "test/extract-facts-fence-failure-health-8758.test.ts",
+          "test/fact-fence-adoption-exits.test.ts",
+          "test/facts-block-history-gbra574.test.ts",
+          "test/facts-meta-cache.test.ts",
+          "test/fence-hold-surfaces.test.ts",
+          "test/pathological/g6-fence-only-writers.test.ts",
+          "test/persistence-mode-reader-guard.test.ts",
+          "test/sync-fenced-slices-gbra133.test.ts"
+        ]
+      },
+      "snapshot": "4b43e1841ab1b87cd607837db6a3dfea6819db0ba861fdb80382eb6adb3629fc",
+      "snapshot_dir": "/code/.plans/part7-own33-autoplan/autoplan-eng-R4O5Ef",
+      "snapshot_path": "/code/.plans/part7-own33-autoplan/autoplan-eng-R4O5Ef/eng-implementation.md",
+      "methodology": "/code/.plans/part7-own33-autoplan/autoplan-eng-methodology-p8oENp/methodology.md",
+      "opened_at": "2026-12-09T22:42:13.089Z",
+      "sections": {
+        "loaded": [
+          "review-sections"
+        ],
+        "skipped": [],
+        "checklist": true
+      },
+      "native": {
+        "status": "completed",
+        "attempts": [
+          {
+            "attempt": "part7-own33-autoplan-iddjma-20261209224212-a1",
+            "state": "submitted",
+            "prompt": "/code/.plans/part7-own33-autoplan/eng-native-prompt.md",
+            "result": "/code/.plans/part7-own33-autoplan/eng-native.a1.md",
+            "estimate_usd": 5,
+            "dispatched_at": "2026-12-09T22:42:13.091Z",
+            "terminal_at": "2026-12-09T22:45:11.923Z"
+          }
+        ],
+        "attempt": "part7-own33-autoplan-iddjma-20261209224212-a1",
+        "model": "openai/chatgpt",
+        "provider": "host-subagent",
+        "output": "eng-native.a1.bound.md",
+        "result_sha256": "555daa73874dd6319ccaafc4c13880d0daff8a6cfce1abfb96a3785d43adb2ee",
+        "findings": 4,
+        "usage": {
+          "usd": "unknown"
+        },
+        "receipt": "verified",
+        "findings_source": "fence",
+        "reviewed_sha256": "4b43e1841ab1b87cd607837db6a3dfea6819db0ba861fdb80382eb6adb3629fc"
+      },
+      "outside": {
+        "status": "disabled",
+        "outcome": "not_run",
+        "reason": "lean",
+        "detail": "lean run (R65): one native reviewer; --full adds the outside voice"
+      },
+      "prompts": {
+        "native": "/code/.plans/part7-own33-autoplan/eng-native-prompt.md",
+        "outside": "/code/.plans/part7-own33-autoplan/eng-outside-prompt.md",
+        "nativeResult": "/code/.plans/part7-own33-autoplan/eng-native.md",
+        "outsideResult": "/code/.plans/part7-own33-autoplan/eng-outside.md"
+      },
+      "consensus": {
+        "confirmed": 0,
+        "unverified": 0,
+        "disagree": 0,
+        "new": 0,
+        "native_only": 4,
+        "coverage": "native_only"
+      },
+      "closed_at": "2026-12-09T22:45:11.926Z"
+    }
+  },
+  "artifacts": {
+    "eng-native.a1.bound.md": {
+      "path": "eng-native.a1.bound.md",
+      "sha256": "555daa73874dd6319ccaafc4c13880d0daff8a6cfce1abfb96a3785d43adb2ee"
+    },
+    "plan.md": {
+      "path": "plan.md",
+      "sha256": "7625fa7d03d2ac7e20d6bdfb52a3e76ae0f282f9c4505c0df1811e58e72ccf4c"
+    },
+    "review-record.md": {
+      "path": "review-record.md",
+      "sha256": "ec38eb54c3c1e32fe175de55dcc07cb28dd5fe3f1312b1de6e2100844355d555"
+    },
+    "findings.jsonl": {
+      "path": "findings.jsonl",
+      "sha256": "e0e48ac924828c8936576159c72b0529797af117719ced5353e35da5c2c77096"
+    },
+    "tasks.jsonl": {
+      "path": "tasks.jsonl",
+      "sha256": "6ac26b415cb2bffa20613e5cca376e6d2f5d7dbe2a660a7e604ed505ddc86c9e"
+    },
+    "decisions.jsonl": {
+      "path": "decisions.jsonl",
+      "sha256": "c1f297269d654c37eeff84321673bba25f6a45f8bf8038f23a8b6890c18260d3"
+    },
+    "timing.json": {
+      "path": "timing.json",
+      "sha256": "76c69f2a297fcb62b1d1a08fd69d2394809de13ae6f83bba678336a47b874b22"
+    },
+    "gate.json": {
+      "path": "gate.json",
+      "sha256": "24ac06519dd6aaf2f735ffb71d449b134adf742bf1d8d2c0782816ee5a4b9736"
+    },
+    "eng-consensus.md": {
+      "path": "eng-consensus.md",
+      "sha256": "25a9e0f2144794cc0e2e4a21ee71db00f73e2be67703f55ad5c3774d99171124"
+    },
+    "eng-consensus.json": {
+      "path": "eng-consensus.json",
+      "sha256": "d30c33b520abc05bf7c26acff2033998066f998f8faec3002cc87b74ea4ecef0"
+    }
+  },
+  "revision": 5,
+  "out": "/code/.plans/part7-own33-autoplan",
+  "plan_source": "/code/.plans/part7-own33-track2.md",
+  "active_plan": "/code/.plans/part7-own33-autoplan/plan-active.md",
+  "restore": "/code/.plans/part7-own33-autoplan/restore.md",
+  "scope": {
+    "ui": false,
+    "dx": false,
+    "ui_matches": 0,
+    "dx_matches": 2,
+    "developer_tool": false,
+    "agent_primary": false,
+    "sources": {
+      "ui": "flag",
+      "dx": "flag"
+    },
+    "ui_evidence": {
+      "terms": [],
+      "visual": [],
+      "files": []
+    },
+    "dx_terms": [
+      {
+        "term": "CLI",
+        "count": 1
+      },
+      {
+        "term": "MCP",
+        "count": 1
+      }
+    ],
+    "cli_flags": [
+      "--no-ui",
+      "--no-dx"
+    ],
+    "marker": null,
+    "pin": {
+      "marker": "<!-- gstack-autoplan-scope: --no-ui --no-dx -->",
+      "file": "/code/.plans/part7-own33-track2.md"
+    },
+    "docs_only": false,
+    "docs_only_source": "detected"
+  },
+  "phase_order": [
+    "eng"
+  ],
+  "outside_enabled": false,
+  "attempt_counter": 1,
+  "spend_cap_usd": null,
+  "session_kind": "unattended",
+  "host": "gstack-autoplan",
+  "max_rounds": 1,
+  "history": [],
+  "created_at": "2026-12-09T22:42:12.950Z",
+  "updated_at": "2026-12-09T22:45:27.612Z",
+  "deviations": [
+    "autoplan guard: not enforced by this host; publication order is unverified (GUARD_NOT_INSTALLED)"
+  ],
+  "shadow": {
+    "enabled": false,
+    "reason": "off by default",
+    "source": "default"
+  },
+  "gstack_version": "1.109.3.0",
+  "plan_input": "/code/.plans/part7-own33-track2.md",
+  "scope_flags": {
+    "ui": false,
+    "developerTool": false,
+    "agentPrimary": false,
+    "dx": false
+  },
+  "carry_forward": false,
+  "lean": {
+    "kind": "feature",
+    "source": "flag",
+    "base": "25db6a93d986527be4c39eacc4ca916dbe6eb8ba"
+  },
+  "native_model": "openai/chatgpt",
+  "plan_reality": {
+    "plan_sha256": "4b43e1841ab1b87cd607837db6a3dfea6819db0ba861fdb80382eb6adb3629fc",
+    "checker": "plan-reality/3",
+    "verdict": "incomplete",
+    "line": "PLAN_REALITY: phase=plan rows=0/7 missing=premise-table,already-done,surface-check,binding-decisions,numbers,deferred-asks,pr-count verdict=incomplete; PLAN_REALITY: scope=plan unreceipted_numbers=0 unquoted=0 verdict=complete"
+  },
+  "gate_rev": 1,
+  "gate": {
+    "rev": 1,
+    "items": 4,
+    "written_at": "2026-12-09T22:45:11.931Z",
+    "answered_at": "2026-12-09T22:45:22.759Z",
+    "reply": "as-is",
+    "gate_rev": 1,
+    "plan": "a",
+    "overrides": [
+      "d1b",
+      "d2b",
+      "d3b"
+    ],
+    "answered_by": "agent:5ff07ffa-648f-4c3d-a318-4905ef6b6526",
+    "owner_reply": "RULING EMBER-part7-own-33 (Ember's, not Garry's). This answers your DECISION of ~2:55 PM PST (Test Report v6, artifact 199498).\n\nBasis: no real part 5 or part 6 carries a landing manifest, so no current plan assigns these 33. The plan of record (internal/docs/designs/RUST_ENGINE.md, Track 2 and D18) says raw SQL moves behind typed engine methods one subsystem at a time, on all engines, and that this is required for the Rust engine. Master serves all 33 through caller-owned executeRaw, which Rust refuses. Turning those callers into typed members is the port work, and these 33 are facts/purge/repair behaviors that part 7's 54 methods need. Parts 5 and 6 are already cut and in review.\n\n1. PART 7 OWNS ALL 33, including the 8 that both plans label 6.8. Part 6 does not grow. This replaces the hold in EMBER-part7-prereq-gaps for these 33 only. Still pull in no stand-in prerequisite module.\n2. MASTER IS THE REFERENCE, NOT THE DONOR. Take each statement from master 9fa8fa5ee3's caller SQL (your per-member table). You may read the donor code, but every byte difference goes to master. For the 4 known differences:\n - conversation copy narrowing: use master's behavior;\n - timeline rewrite: use master's bind count (5 if master binds 5);\n - replay tombstones: use master's purged_at handling;\n - unfenced scan C collation: keep master's SQL on PGLite and Postgres, so do not add COLLATE \"C\". The Rust engine keeps byte order as the Nov 22 ruling says (on a non-C source, the swap report names every list that reorders). If any of the 33 lists has an order that depends on collation, write that down as a named difference with a test.\n3. Each member becomes a typed method on all 3 engines. Move each master caller off executeRaw onto it, in the same commit as its member. Keep the caller's output byte-identical (CLI/JSON/MCP/markdown). The raw-SQL ratchet only shrinks. Check that no name is on part 5's Rule409 list (none of the 33 is today). Add no new error code, MCP operation, or config key; any of those needs Garry.\n4. Tests: each member gets a 3-engine parity test (PGLite, Postgres, Rust) that fails first. It also gets a caller-level test showing master's output bytes are unchanged. No loosened assertion and no executeRaw in the new tests' assertions where a typed reader exists.\n5. Size: report it on its own scope line, \"Track 2 conversion of 33 caller behaviors\", separate from extraction and from the +894 repair limit. The part 7 total (extraction + repair + conversion source lines, tests not counted) must stay within B1's ~15K. If it would go over, stop and propose a split by capability (for example 7a facts/conversation, 7b purge/repair) before you build more.\n6. Base: build on local 25db6a93d9. The merge-tree with d0dee45e13 conflicts (28 paths, sources.ts:312), so do not use it for loads. Re-measure after part 6 flips its base onto part 5. Plugin bundle drift: rebuild with the project command under bun 1.4.4 at measurement time. It does not block now.\n7. Unchanged: work locally, push nothing, open no PR (cap), keep A's +12/−3 local, never merge, never message Minder. The 8.7 Chronicle case stays part 8's named loss.\n\nNext message: READY or DECISION with a per-member table (member, master caller file:line, new typed method, red→green test, source lines), the 3 scope lines and the total against ~15K, the 4 differences as resolved, and the local CI-CARRY results. Report only READY, BLOCKED, DECISION or DONE.\n",
+    "owner_reply_parsed": false
+  },
+  "dispatches": {
+    "total": 1,
+    "by_phase": {
+      "eng": {
+        "native": 1
+      }
+    }
+  },
+  "est_input_tokens": 28709,
+  "counts": {
+    "decisions": 4,
+    "decisions_pending": 0,
+    "findings": 4,
+    "tasks": 3
+  }
+}

@@ -1,0 +1,430 @@
+[
+  {
+    "path": "src/core/engine-members/read-statements.ts",
+    "keys": [
+      "interface:ReadStatementMembers / listAcceptedTakeRemovals",
+      "interface:ReadStatementMembers / listTakePointers",
+      "interface:ReadStatementMembers / listTakeSupersedeReceipts",
+      "interface:ReadStatementMembers / listTakeSupersessionCandidates",
+      "interface:ReadStatementMembers / readTakeRowTier",
+      "interface:ReadStatementMembers / setTakeSupersededBy"
+    ]
+  },
+  {
+    "path": "src/core/engine.ts",
+    "keys": [
+      "interface:BrainEngine / countLiveFileBackedPages",
+      "interface:BrainEngine / countSegmentedOriginPages",
+      "interface:BrainEngine / countUnfilledAttribution",
+      "interface:BrainEngine / deriveAccessReaders",
+      "interface:BrainEngine / listAccessReaderDrift",
+      "interface:BrainEngine / listAtomFenceCandidates",
+      "interface:BrainEngine / listConnectorFencePages",
+      "interface:BrainEngine / listContactRowPages",
+      "interface:BrainEngine / listDateBulletPages",
+      "interface:BrainEngine / listFailedWriteRequests",
+      "interface:BrainEngine / listLegacyOriginPairs",
+      "interface:BrainEngine / listMaterializedMarkerPages",
+      "interface:BrainEngine / listOriginTwinGroups",
+      "interface:BrainEngine / listPageTruths",
+      "interface:BrainEngine / listProvenAttributionTargets",
+      "interface:BrainEngine / listRetainedVersionBodies",
+      "interface:BrainEngine / listSegmentedPageSlugs",
+      "interface:BrainEngine / listSplitFactsPages",
+      "interface:BrainEngine / listTimelineMarkupRows",
+      "interface:BrainEngine / readArchivedVersionBody",
+      "interface:BrainEngine / readConfigForUpdate",
+      "interface:BrainEngine / readContentReceiptBinding",
+      "interface:BrainEngine / readVersionContent",
+      "interface:BrainEngine / rewriteTimelineRow"
+    ]
+  },
+  {
+    "path": "src/core/pglite-engine.ts",
+    "keys": [
+      "class:PGLiteEngine / countLiveFileBackedPages",
+      "class:PGLiteEngine / countSegmentedOriginPages",
+      "class:PGLiteEngine / countUnfilledAttribution",
+      "class:PGLiteEngine / deriveAccessReaders",
+      "class:PGLiteEngine / listAcceptedTakeRemovals",
+      "class:PGLiteEngine / listAccessReaderDrift",
+      "class:PGLiteEngine / listAtomFenceCandidates",
+      "class:PGLiteEngine / listConnectorFencePages",
+      "class:PGLiteEngine / listContactRowPages",
+      "class:PGLiteEngine / listDateBulletPages",
+      "class:PGLiteEngine / listFailedWriteRequests",
+      "class:PGLiteEngine / listLegacyOriginPairs",
+      "class:PGLiteEngine / listMaterializedMarkerPages",
+      "class:PGLiteEngine / listOriginTwinGroups",
+      "class:PGLiteEngine / listPageTruths",
+      "class:PGLiteEngine / listProvenAttributionTargets",
+      "class:PGLiteEngine / listRetainedVersionBodies",
+      "class:PGLiteEngine / listSegmentedPageSlugs",
+      "class:PGLiteEngine / listSplitFactsPages",
+      "class:PGLiteEngine / listTakePointers",
+      "class:PGLiteEngine / listTakeSupersedeReceipts",
+      "class:PGLiteEngine / listTakeSupersessionCandidates",
+      "class:PGLiteEngine / listTimelineMarkupRows",
+      "class:PGLiteEngine / readArchivedVersionBody",
+      "class:PGLiteEngine / readConfigForUpdate",
+      "class:PGLiteEngine / readContentReceiptBinding",
+      "class:PGLiteEngine / readTakeRowTier",
+      "class:PGLiteEngine / readVersionContent",
+      "class:PGLiteEngine / rewriteTimelineRow",
+      "class:PGLiteEngine / setTakeSupersededBy"
+    ]
+  },
+  {
+    "path": "src/core/postgres-engine.ts",
+    "keys": [
+      "class:PostgresEngine / countLiveFileBackedPages",
+      "class:PostgresEngine / countSegmentedOriginPages",
+      "class:PostgresEngine / countUnfilledAttribution",
+      "class:PostgresEngine / deriveAccessReaders",
+      "class:PostgresEngine / listAcceptedTakeRemovals",
+      "class:PostgresEngine / listAccessReaderDrift",
+      "class:PostgresEngine / listAtomFenceCandidates",
+      "class:PostgresEngine / listConnectorFencePages",
+      "class:PostgresEngine / listContactRowPages",
+      "class:PostgresEngine / listDateBulletPages",
+      "class:PostgresEngine / listFailedWriteRequests",
+      "class:PostgresEngine / listLegacyOriginPairs",
+      "class:PostgresEngine / listMaterializedMarkerPages",
+      "class:PostgresEngine / listOriginTwinGroups",
+      "class:PostgresEngine / listPageTruths",
+      "class:PostgresEngine / listProvenAttributionTargets",
+      "class:PostgresEngine / listRetainedVersionBodies",
+      "class:PostgresEngine / listSegmentedPageSlugs",
+      "class:PostgresEngine / listSplitFactsPages",
+      "class:PostgresEngine / listTakePointers",
+      "class:PostgresEngine / listTakeSupersedeReceipts",
+      "class:PostgresEngine / listTakeSupersessionCandidates",
+      "class:PostgresEngine / listTimelineMarkupRows",
+      "class:PostgresEngine / readArchivedVersionBody",
+      "class:PostgresEngine / readConfigForUpdate",
+      "class:PostgresEngine / readContentReceiptBinding",
+      "class:PostgresEngine / readTakeRowTier",
+      "class:PostgresEngine / readVersionContent",
+      "class:PostgresEngine / rewriteTimelineRow",
+      "class:PostgresEngine / setTakeSupersededBy"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/member-access.ts",
+    "keys": [
+      "var:READ_MEMBERS / countLiveFileBackedPages",
+      "var:READ_MEMBERS / countSegmentedOriginPages",
+      "var:READ_MEMBERS / countUnfilledAttribution",
+      "var:READ_MEMBERS / deriveAccessReaders",
+      "var:READ_MEMBERS / listAcceptedTakeRemovals",
+      "var:READ_MEMBERS / listAccessReaderDrift",
+      "var:READ_MEMBERS / listAtomFenceCandidates",
+      "var:READ_MEMBERS / listConnectorFencePages",
+      "var:READ_MEMBERS / listContactRowPages",
+      "var:READ_MEMBERS / listDateBulletPages",
+      "var:READ_MEMBERS / listFailedWriteRequests",
+      "var:READ_MEMBERS / listLegacyOriginPairs",
+      "var:READ_MEMBERS / listMaterializedMarkerPages",
+      "var:READ_MEMBERS / listOriginTwinGroups",
+      "var:READ_MEMBERS / listPageTruths",
+      "var:READ_MEMBERS / listProvenAttributionTargets",
+      "var:READ_MEMBERS / listRetainedVersionBodies",
+      "var:READ_MEMBERS / listSegmentedPageSlugs",
+      "var:READ_MEMBERS / listSplitFactsPages",
+      "var:READ_MEMBERS / listTakePointers",
+      "var:READ_MEMBERS / listTakeSupersedeReceipts",
+      "var:READ_MEMBERS / listTakeSupersessionCandidates",
+      "var:READ_MEMBERS / listTimelineMarkupRows",
+      "var:READ_MEMBERS / readArchivedVersionBody",
+      "var:READ_MEMBERS / readConfigForUpdate",
+      "var:READ_MEMBERS / readContentReceiptBinding",
+      "var:READ_MEMBERS / readTakeRowTier",
+      "var:READ_MEMBERS / readVersionContent",
+      "var:WRITE_MEMBERS / rewriteTimelineRow",
+      "var:WRITE_MEMBERS / setTakeSupersededBy"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/members/content.ts",
+    "keys": [
+      "var:CONTENT_MEMBERS / listConnectorFencePages",
+      "var:CONTENT_MEMBERS / listDateBulletPages",
+      "var:CONTENT_MEMBERS / listMaterializedMarkerPages",
+      "var:CONTENT_MEMBERS / listRetainedVersionBodies",
+      "var:CONTENT_MEMBERS / listTimelineMarkupRows",
+      "var:CONTENT_MEMBERS / readArchivedVersionBody",
+      "var:CONTENT_MEMBERS / readVersionContent",
+      "var:CONTENT_MEMBERS / rewriteTimelineRow"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/members/ledgers.ts",
+    "keys": [
+      "var:LEDGER_MEMBERS / listAcceptedTakeRemovals",
+      "var:LEDGER_MEMBERS / listTakePointers",
+      "var:LEDGER_MEMBERS / listTakeSupersedeReceipts",
+      "var:LEDGER_MEMBERS / listTakeSupersessionCandidates",
+      "var:LEDGER_MEMBERS / readTakeRowTier",
+      "var:LEDGER_MEMBERS / setTakeSupersededBy"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/members/pages.ts",
+    "keys": [
+      "var:PAGES_MEMBERS / countLiveFileBackedPages",
+      "var:PAGES_MEMBERS / countSegmentedOriginPages",
+      "var:PAGES_MEMBERS / countUnfilledAttribution",
+      "var:PAGES_MEMBERS / deriveAccessReaders",
+      "var:PAGES_MEMBERS / listAccessReaderDrift",
+      "var:PAGES_MEMBERS / listAtomFenceCandidates",
+      "var:PAGES_MEMBERS / listContactRowPages",
+      "var:PAGES_MEMBERS / listFailedWriteRequests",
+      "var:PAGES_MEMBERS / listLegacyOriginPairs",
+      "var:PAGES_MEMBERS / listOriginTwinGroups",
+      "var:PAGES_MEMBERS / listPageTruths",
+      "var:PAGES_MEMBERS / listProvenAttributionTargets",
+      "var:PAGES_MEMBERS / listSegmentedPageSlugs",
+      "var:PAGES_MEMBERS / listSplitFactsPages",
+      "var:PAGES_MEMBERS / readConfigForUpdate",
+      "var:PAGES_MEMBERS / readContentReceiptBinding"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/owner-ipc/typed-member-classes.ts",
+    "keys": [
+      "var:OWNER_IPC_TYPED_CONFIRMING_READS / deriveAccessReaders",
+      "var:OWNER_IPC_TYPED_CONFIRMING_READS / rewriteTimelineRow",
+      "var:OWNER_IPC_TYPED_CONFIRMING_READS / setTakeSupersededBy",
+      "var:OWNER_IPC_TYPED_READS / countLiveFileBackedPages",
+      "var:OWNER_IPC_TYPED_READS / countSegmentedOriginPages",
+      "var:OWNER_IPC_TYPED_READS / countUnfilledAttribution",
+      "var:OWNER_IPC_TYPED_READS / listAcceptedTakeRemovals",
+      "var:OWNER_IPC_TYPED_READS / listAccessReaderDrift",
+      "var:OWNER_IPC_TYPED_READS / listAtomFenceCandidates",
+      "var:OWNER_IPC_TYPED_READS / listConnectorFencePages",
+      "var:OWNER_IPC_TYPED_READS / listContactRowPages",
+      "var:OWNER_IPC_TYPED_READS / listDateBulletPages",
+      "var:OWNER_IPC_TYPED_READS / listFailedWriteRequests",
+      "var:OWNER_IPC_TYPED_READS / listLegacyOriginPairs",
+      "var:OWNER_IPC_TYPED_READS / listMaterializedMarkerPages",
+      "var:OWNER_IPC_TYPED_READS / listOriginTwinGroups",
+      "var:OWNER_IPC_TYPED_READS / listPageTruths",
+      "var:OWNER_IPC_TYPED_READS / listProvenAttributionTargets",
+      "var:OWNER_IPC_TYPED_READS / listRetainedVersionBodies",
+      "var:OWNER_IPC_TYPED_READS / listSegmentedPageSlugs",
+      "var:OWNER_IPC_TYPED_READS / listSplitFactsPages",
+      "var:OWNER_IPC_TYPED_READS / listTakePointers",
+      "var:OWNER_IPC_TYPED_READS / listTakeSupersedeReceipts",
+      "var:OWNER_IPC_TYPED_READS / listTakeSupersessionCandidates",
+      "var:OWNER_IPC_TYPED_READS / listTimelineMarkupRows",
+      "var:OWNER_IPC_TYPED_READS / readArchivedVersionBody",
+      "var:OWNER_IPC_TYPED_READS / readConfigForUpdate",
+      "var:OWNER_IPC_TYPED_READS / readContentReceiptBinding",
+      "var:OWNER_IPC_TYPED_READS / readTakeRowTier",
+      "var:OWNER_IPC_TYPED_READS / readVersionContent"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/store-members/index.ts",
+    "keys": [
+      "var:STORE_MEMBERS / ...repairFenceScans"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/store-members/managed-sync-orphans.ts",
+    "keys": [
+      "var:readConfigForUpdate",
+      "var:readContentReceiptBinding"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/store-members/repair-fence-scans.ts",
+    "keys": [
+      "var:listAtomFenceCandidates",
+      "var:listContactRowPages",
+      "var:listPageTruths",
+      "var:listSplitFactsPages",
+      "var:whole"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/store-members/repair-page-reads.ts",
+    "keys": [
+      "var:deriveAccessReaders",
+      "var:listAccessReaderDrift"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/store-members/repair-page-scans.ts",
+    "keys": [
+      "var:countLiveFileBackedPages",
+      "var:listLegacyOriginPairs",
+      "var:listOriginTwinGroups"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/store-members/repair-plan-scans.ts",
+    "keys": [
+      "var:countSegmentedOriginPages",
+      "var:countUnfilledAttribution",
+      "var:listFailedWriteRequests",
+      "var:listProvenAttributionTargets",
+      "var:listSegmentedPageSlugs"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/store-members/takes-reads.ts",
+    "keys": [
+      "var:listAcceptedTakeRemovals",
+      "var:listTakePointers",
+      "var:listTakeSupersedeReceipts",
+      "var:listTakeSupersessionCandidates",
+      "var:readTakeRowTier",
+      "var:setTakeSupersededBy"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/store-members/timeline-repair-reads.ts",
+    "keys": [
+      "var:listConnectorFencePages",
+      "var:listDateBulletPages",
+      "var:listMaterializedMarkerPages",
+      "var:listTimelineMarkupRows",
+      "var:rewriteTimelineRow"
+    ]
+  },
+  {
+    "path": "src/core/rust-engine/store-members/versions.ts",
+    "keys": [
+      "var:listRetainedVersionBodies",
+      "var:readArchivedVersionBody",
+      "var:readVersionContent"
+    ]
+  },
+  {
+    "path": "test/engine-parity/collate-repair-scans.test.ts",
+    "keys": [
+      "call:describe:repair scans list their items by byte / call:parityTest:classifyPagelessEntities lists sources, then entity slugs, by byte",
+      "call:describe:repair scans list their items by byte / call:parityTest:findClosedTies lists its ties by source id by byte",
+      "call:describe:repair scans list their items by byte / call:parityTest:findDuplicateFacts lists its groups by source id by byte"
+    ]
+  },
+  {
+    "path": "test/engine-parity/coverage.ts",
+    "keys": [
+      "var:FAMILIES / repair_bookkeeping / countLiveFileBackedPages",
+      "var:FAMILIES / repair_bookkeeping / countSegmentedOriginPages",
+      "var:FAMILIES / repair_bookkeeping / countUnfilledAttribution",
+      "var:FAMILIES / repair_bookkeeping / deriveAccessReaders",
+      "var:FAMILIES / repair_bookkeeping / listAccessReaderDrift",
+      "var:FAMILIES / repair_bookkeeping / listAtomFenceCandidates",
+      "var:FAMILIES / repair_bookkeeping / listContactRowPages",
+      "var:FAMILIES / repair_bookkeeping / listFailedWriteRequests",
+      "var:FAMILIES / repair_bookkeeping / listLegacyOriginPairs",
+      "var:FAMILIES / repair_bookkeeping / listOriginTwinGroups",
+      "var:FAMILIES / repair_bookkeeping / listPageTruths",
+      "var:FAMILIES / repair_bookkeeping / listProvenAttributionTargets",
+      "var:FAMILIES / repair_bookkeeping / listSegmentedPageSlugs",
+      "var:FAMILIES / repair_bookkeeping / listSplitFactsPages",
+      "var:FAMILIES / repair_bookkeeping / readConfigForUpdate",
+      "var:FAMILIES / repair_bookkeeping / readContentReceiptBinding",
+      "var:FAMILIES / takes / listAcceptedTakeRemovals",
+      "var:FAMILIES / takes / listTakePointers",
+      "var:FAMILIES / takes / listTakeSupersedeReceipts",
+      "var:FAMILIES / takes / listTakeSupersessionCandidates",
+      "var:FAMILIES / takes / readTakeRowTier",
+      "var:FAMILIES / takes / setTakeSupersededBy",
+      "var:FAMILIES / timeline / listConnectorFencePages",
+      "var:FAMILIES / timeline / listDateBulletPages",
+      "var:FAMILIES / timeline / listMaterializedMarkerPages",
+      "var:FAMILIES / timeline / listTimelineMarkupRows",
+      "var:FAMILIES / timeline / rewriteTimelineRow",
+      "var:FAMILIES / versions / listRetainedVersionBodies",
+      "var:FAMILIES / versions / readArchivedVersionBody",
+      "var:FAMILIES / versions / readVersionContent"
+    ]
+  },
+  {
+    "path": "test/engine-parity/takes.test.ts",
+    "keys": [
+      "call:describe:engine parity: takes reads (group D) / call:parityTest:listTakeSupersessionCandidates lists the live pages of the given sources that hold an inactive or superseded-by take, by page"
+    ]
+  },
+  {
+    "path": "test/engine-sql-dynamic-pins-a.test.ts",
+    "keys": [
+      "call:describe:repair-fence-scans.ts rendered SQL / #shell",
+      "call:describe:repair-fence-scans.ts rendered SQL / call:test:listContactRowPages binds the slug list at both uses and the limit"
+    ]
+  },
+  {
+    "path": "test/engine-surface-coverage.test.ts",
+    "keys": [
+      "var:INTERFACE_METHODS / countLiveFileBackedPages",
+      "var:INTERFACE_METHODS / countSegmentedOriginPages",
+      "var:INTERFACE_METHODS / countUnfilledAttribution",
+      "var:INTERFACE_METHODS / deriveAccessReaders",
+      "var:INTERFACE_METHODS / listAcceptedTakeRemovals",
+      "var:INTERFACE_METHODS / listAccessReaderDrift",
+      "var:INTERFACE_METHODS / listAtomFenceCandidates",
+      "var:INTERFACE_METHODS / listConnectorFencePages",
+      "var:INTERFACE_METHODS / listContactRowPages",
+      "var:INTERFACE_METHODS / listDateBulletPages",
+      "var:INTERFACE_METHODS / listFailedWriteRequests",
+      "var:INTERFACE_METHODS / listLegacyOriginPairs",
+      "var:INTERFACE_METHODS / listMaterializedMarkerPages",
+      "var:INTERFACE_METHODS / listOriginTwinGroups",
+      "var:INTERFACE_METHODS / listPageTruths",
+      "var:INTERFACE_METHODS / listProvenAttributionTargets",
+      "var:INTERFACE_METHODS / listRetainedVersionBodies",
+      "var:INTERFACE_METHODS / listSegmentedPageSlugs",
+      "var:INTERFACE_METHODS / listSplitFactsPages",
+      "var:INTERFACE_METHODS / listTakePointers",
+      "var:INTERFACE_METHODS / listTakeSupersedeReceipts",
+      "var:INTERFACE_METHODS / listTakeSupersessionCandidates",
+      "var:INTERFACE_METHODS / listTimelineMarkupRows",
+      "var:INTERFACE_METHODS / readArchivedVersionBody",
+      "var:INTERFACE_METHODS / readConfigForUpdate",
+      "var:INTERFACE_METHODS / readContentReceiptBinding",
+      "var:INTERFACE_METHODS / readTakeRowTier",
+      "var:INTERFACE_METHODS / readVersionContent",
+      "var:INTERFACE_METHODS / rewriteTimelineRow",
+      "var:INTERFACE_METHODS / setTakeSupersededBy"
+    ]
+  },
+  {
+    "path": "test/helpers/postgres-engine-sql-cases.ts",
+    "keys": [
+      "var:DOMAIN_OF / countLiveFileBackedPages",
+      "var:DOMAIN_OF / countSegmentedOriginPages",
+      "var:DOMAIN_OF / countUnfilledAttribution",
+      "var:DOMAIN_OF / deriveAccessReaders",
+      "var:DOMAIN_OF / listAcceptedTakeRemovals",
+      "var:DOMAIN_OF / listAccessReaderDrift",
+      "var:DOMAIN_OF / listAtomFenceCandidates",
+      "var:DOMAIN_OF / listConnectorFencePages",
+      "var:DOMAIN_OF / listContactRowPages",
+      "var:DOMAIN_OF / listDateBulletPages",
+      "var:DOMAIN_OF / listFailedWriteRequests",
+      "var:DOMAIN_OF / listLegacyOriginPairs",
+      "var:DOMAIN_OF / listMaterializedMarkerPages",
+      "var:DOMAIN_OF / listOriginTwinGroups",
+      "var:DOMAIN_OF / listPageTruths",
+      "var:DOMAIN_OF / listProvenAttributionTargets",
+      "var:DOMAIN_OF / listRetainedVersionBodies",
+      "var:DOMAIN_OF / listSegmentedPageSlugs",
+      "var:DOMAIN_OF / listSplitFactsPages",
+      "var:DOMAIN_OF / listTakePointers",
+      "var:DOMAIN_OF / listTakeSupersedeReceipts",
+      "var:DOMAIN_OF / listTakeSupersessionCandidates",
+      "var:DOMAIN_OF / listTimelineMarkupRows",
+      "var:DOMAIN_OF / readArchivedVersionBody",
+      "var:DOMAIN_OF / readConfigForUpdate",
+      "var:DOMAIN_OF / readContentReceiptBinding",
+      "var:DOMAIN_OF / readTakeRowTier",
+      "var:DOMAIN_OF / readVersionContent",
+      "var:DOMAIN_OF / rewriteTimelineRow",
+      "var:DOMAIN_OF / setTakeSupersededBy"
+    ]
+  }
+]

@@ -1,0 +1,81 @@
+exit=1
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:50:1
+   |
+50 | //!
+   | ^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+50 - //!
+50 + //
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:51:1
+   |
+51 | //! Text: `ILIKE` and `gbrain_fact_normalize` lower-case with `pg_lower` (Postgres `lower()` on a
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: inner doc comments like this (starting with `//!` or `/*!`) can only appear before items
+help: you might have meant to write a regular comment
+   |
+51 - //! Text: `ILIKE` and `gbrain_fact_normalize` lower-case with `pg_lower` (Postgres `lower()` on a
+51 + // Text: `ILIKE` and `gbrain_fact_normalize` lower-case with `pg_lower` (Postgres `lower()` on a
+   |
+
+error[E0753]: expected outer doc comment
+  --> crates/gbrain-store/src/facts.rs:52:1
+   |
+52 | //! UTF-8 database); `ILIKE` and `LIKE` read `\` as the escape character.
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+53 |
+54 | pub mod captured;
+   | ----------------- the inner doc comment doesn't annotate this module
+   |
+help: to annotate the module, change the doc comment from inner to outer style
+   |
+52 - //! UTF-8 database); `ILIKE` and `LIKE` read `\` as the escape character.
+52 + /// UTF-8 database); `ILIKE` and `LIKE` read `\` as the escape character.
+   |
+
+   Compiling futures-executor v0.3.34
+   Compiling futures v0.3.34
+error[E0432]: unresolved import `crate::trust::fingerprint::fact_fingerprint`
+   --> crates/gbrain-store/src/facts/embed_backfill.rs:24:33
+    |
+ 24 | use crate::trust::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+    |                                 ^^^^^^^^^^^^^^^^ no `fact_fingerprint` in `trust::fingerprint`
+    |
+note: found an item that was configured out
+   --> crates/gbrain-store/src/trust/fingerprint.rs:251:4
+    |
+250 | #[cfg(test)]
+    |       ---- the item is gated here
+251 | fn fact_fingerprint(text: &str) -> String {
+    |    ^^^^^^^^^^^^^^^^
+help: a similar name exists in the module
+    |
+ 24 | use crate::trust::fingerprint::{fact_fingerprint_v1, fact_fingerprint_v1};
+    |                                                 +++
+
+error[E0603]: function `fact_fingerprint_v1` is private
+   --> crates/gbrain-store/src/facts/embed_backfill.rs:24:51
+    |
+ 24 | use crate::trust::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+    |                                                   ^^^^^^^^^^^^^^^^^^^ private function
+    |
+note: the function `fact_fingerprint_v1` is defined here
+   --> crates/gbrain-store/src/trust/fingerprint.rs:258:1
+    |
+258 | fn fact_fingerprint_v1(text: &str) -> String {
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Some errors have detailed explanations: E0432, E0603, E0753.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `gbrain-store` (lib) due to 53 previous errors
+rust:build: cargo build failed (exit 101). No addon was written.
+error: script "rust:build" exited with code 1

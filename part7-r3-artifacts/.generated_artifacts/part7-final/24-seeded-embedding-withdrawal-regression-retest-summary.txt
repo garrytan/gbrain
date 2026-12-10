@@ -1,0 +1,10 @@
+exit=0
+bun test v1.4.5 (a7733435c)
+
+test/part7-seeded-embedding-withdrawal.test.ts:
+(pass) a seeded en_US withdrawal excludes its fact from the native stale embedding census and batch [57.91ms]
+
+ 1 pass
+ 0 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [393.00ms]

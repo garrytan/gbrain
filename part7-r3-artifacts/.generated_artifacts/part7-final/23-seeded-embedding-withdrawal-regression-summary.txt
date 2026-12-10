@@ -1,0 +1,29 @@
+exit=1
+bun test v1.4.5 (a7733435c)
+
+test/part7-seeded-embedding-withdrawal.test.ts:
+54 |   }, { source_id: 'default' });
+55 |   const query = {
+56 |     sourceId: 'default', model: 'm1', dims: 2,
+57 |     afterId: '0', lastId: inserted.id.toString(), limit: 10,
+58 |   };
+59 |   expect(await engine.readStaleFactEmbeddingCensus(query)).toEqual({ count: 0, chars: 0 });
+                                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "chars": 0,
+    "count": 0,
++   "lastId": "0",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/part7-final/test/part7-seeded-embedding-withdrawal.test.ts:59:60)
+(fail) a seeded en_US withdrawal excludes its fact from the native stale embedding census and batch [64.71ms]
+
+ 0 pass
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [403.00ms]
