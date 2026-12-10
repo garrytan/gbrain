@@ -1,6 +1,7 @@
 /** Track 2's first facts/conversation slice. */
 import type { UnfencedFactRow } from '../facts/unfenced-facts.ts';
 import type { FactsReconcileOutcome, FactsReconcileDrainOpts } from '../facts/reconcile-watermark.ts';
+import type { ClaimDateMove } from '../engine-sql/repair-applies.ts';
 
 export interface ConversationSourceWindow {
   occurrence_id: number;
@@ -85,4 +86,14 @@ export interface Part7FactsMembers {
   lockReconcileRevision(sourceId: string, slug: string, revision: string | null): Promise<boolean>;
   /** extract_facts' drain: settles the fenceless due pages in bulk, then returns up to `opts.pageLimit` due retryable slugs, never-attempted first. */
   selectFactsReconcileDrain(sourceId: string, opts: FactsReconcileDrainOpts): Promise<string[]>;
+  /** duplicate-facts' retire: expires the named live same-claim copies as superseded by `keptId` while it stays active; the ids it changed. */
+  supersedeDuplicateFacts(sourceId: string, factIds: readonly number[], keptId: number, visibility: string, fingerprint: string): Promise<number[]>;
+  /** duplicate-facts' fence strike: links the already-expired unlinked copies to `keptId`; the ids it changed. */
+  linkStruckDuplicateFacts(sourceId: string, factIds: readonly number[], keptId: number): Promise<number[]>;
+  /** extractor-facts' restore: revives the fact at row `rowNum` while its expiry (UTC text with microseconds) is still `expiredAt`; true when it did. */
+  restoreExtractorFact(sourceId: string, id: number, rowNum: number, expiredAt: string): Promise<boolean>;
+  /** fact-claim-dates' database-only move: each fact still at its previewed `valid_from` moves to UTC midnight of its day; the ids it moved. */
+  moveFactClaimDates(sourceId: string, rows: readonly ClaimDateMove[]): Promise<number[]>;
+  /** url-clone-fences' keep-rows-database-only: the fact at fence row `rowNum` of `slug` becomes database-only; the ids it changed. */
+  detachFenceRowFacts(sourceId: string, slug: string, rowNum: number): Promise<number[]>;
 }

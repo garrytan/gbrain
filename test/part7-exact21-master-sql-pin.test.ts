@@ -6,6 +6,8 @@
  */
 import { expect, test } from 'bun:test';
 import * as factsPurge from '../src/core/engine-sql/facts-purge.ts';
+import * as repairApplies from '../src/core/engine-sql/repair-applies.ts';
+import * as takesReads from '../src/core/engine-sql/takes-reads.ts';
 
 type Raw = Parameters<typeof factsPurge.settleFactsReconcile>[0];
 type Call = { text: string; params: unknown[] };
@@ -66,4 +68,58 @@ test('selectFactsReconcileDrain retains its master statements, predicates and bi
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND (r.page_id IS NULL OR r.reconciled_revision IS DISTINCT FROM p.knowledge_revision) AND NOT COALESCE(r.outcome = 'invalid' AND r.attempted_revision IS NOT DISTINCT FROM p.knowledge_revision, false)
       ORDER BY r.attempted_at ASC NULLS FIRST, p.id ASC
       LIMIT $2`, params: ['src', 7] });
+});
+
+// The 7.4 repair members (engine-sql/repair-applies.ts) and the 7.5 takes member (engine-sql/takes-reads.ts):
+// the statements the master repair callers ran through `executeRaw`, pinned byte-identical.
+
+test('supersedeDuplicateFacts retains its master statement and bind vector', async () => {
+  const { raw, calls } = recorder([[{ id: 7 }]]);
+  await repairApplies.supersedeDuplicateFacts(raw, 'src', [3, 5], 9, 'private', 'fp');
+  expect(calls).toEqual([{ text: `UPDATE facts SET expired_at = now(), superseded_by = $3
+        WHERE source_id = $1 AND id = ANY($2::bigint[]) AND expired_at IS NULL AND superseded_by IS NULL
+          AND visibility = $4 AND gbrain_fact_fingerprint(fact) = $5
+          AND EXISTS (SELECT 1 FROM facts k WHERE k.source_id = $1 AND k.id = $3 AND k.expired_at IS NULL)
+        RETURNING id`, params: ['src', [3, 5], 9, 'private', 'fp'] }]);
+});
+
+test('linkStruckDuplicateFacts retains its master statement and bind vector', async () => {
+  const { raw, calls } = recorder([[{ id: 7 }]]);
+  await repairApplies.linkStruckDuplicateFacts(raw, 'src', [3, 5], 9);
+  expect(calls).toEqual([{ text: `UPDATE facts SET superseded_by = $3 WHERE source_id = $1 AND id = ANY($2::bigint[]) AND expired_at IS NOT NULL AND superseded_by IS NULL
+      RETURNING id`, params: ['src', [3, 5], 9] }]);
+});
+
+test('restoreExtractorFact retains its master statement and bind vector', async () => {
+  const { raw, calls } = recorder([[{ id: 7 }]]);
+  await repairApplies.restoreExtractorFact(raw, 'src', 3, 5, '2026-01-01T00:00:00.000000Z');
+  expect(calls).toEqual([{ text: `UPDATE facts SET expired_at=NULL, row_num=$3
+      WHERE source_id=$1 AND id=$2 AND row_num IS NULL AND superseded_by IS NULL AND to_char(expired_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')=$4 RETURNING id`,
+  params: ['src', 3, 5, '2026-01-01T00:00:00.000000Z'] }]);
+});
+
+test('moveFactClaimDates retains its master statement and binds the rows array the donor JSON.stringify produced', async () => {
+  const { raw, calls } = recorder([[{ id: 7 }]]);
+  await repairApplies.moveFactClaimDates(raw, 'src', [{ id: 3, valid_from: '2026-02-03T04:05:06.000Z', date: '2026-03-01' }]);
+  expect(calls).toEqual([{ text: `UPDATE facts f
+      SET valid_from = (r.date || 'T00:00:00Z')::timestamptz
+     FROM jsonb_to_recordset($2::text::jsonb) AS r(id bigint, valid_from text, date text)
+    WHERE f.source_id = $1 AND f.id = r.id AND f.valid_from = r.valid_from::timestamptz AND f.expired_at IS NULL AND f.row_num IS NULL
+    RETURNING f.id`, params: ['src', '[{"id":3,"valid_from":"2026-02-03T04:05:06.000Z","date":"2026-03-01"}]'] }]);
+});
+
+test('detachFenceRowFacts retains its master statement and bind vector', async () => {
+  const { raw, calls } = recorder([[{ id: 7 }]]);
+  await repairApplies.detachFenceRowFacts(raw, 'src', 'notes/a', 3);
+  expect(calls).toEqual([{ text: 'UPDATE facts SET row_num = NULL, source_markdown_slug = NULL WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num = $3 RETURNING id',
+    params: ['src', 'notes/a', 3] }]);
+});
+
+test('setTakeSupersededBy retains its master statement and bind vector', async () => {
+  const calls: Call[] = [];
+  const tx = { executeRaw: (async (text: string, params: unknown[] = []) => { calls.push({ text, params }); return []; }) as unknown as Raw };
+  await takesReads.setTakeSupersededBy(tx, 11, 3, 12);
+  expect(calls).toEqual([{ text: 'UPDATE takes SET superseded_by = $3 WHERE page_id = $1 AND row_num = $2', params: [11, 3, 12] }]);
+  await takesReads.setTakeSupersededBy(tx, 11, 3, null);
+  expect(calls[1]!.params).toEqual([11, 3, null]); // clearing passes the null through unchanged
 });

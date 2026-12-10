@@ -104,7 +104,7 @@ parityTest('selectFactsReconcileDrain bulk-settles fenceless pages, returns only
 parityTest('supersedeDuplicateFacts expires the named live same-claim copies as superseded by the kept row and leaves the kept row alone', { methods: ['supersedeDuplicateFacts', 'insertFact', 'listFactsByEntity'] }, async (e, b) => strict(b, 'supersedeDuplicateFacts', async () => {
   const kept = await e.insertFact(fact('duplicate kept claim', { entity_slug: 'people/exact21-dup-kept' }), { source_id: 'default' });
   const target = await e.insertFact(fact('DUPLICATE   KEPT CLAIM!', { entity_slug: 'people/exact21-dup-target' }), { source_id: 'default' }); // same fingerprint, different entity
-  const control = await e.insertFact(fact('duplicate control claim', { entity_slug: 'people/exact21-dup-control' }), { source_id: 'default' });
+  const control = await e.insertFact(fact('DUPLICATE KEPT CLAIM', { entity_slug: 'people/exact21-dup-control' }), { source_id: 'default' }); // same fingerprint, still live
   const claim = fingerprint('duplicate kept claim');
   const changed = await e.supersedeDuplicateFacts('default', [target.id, 999_999], kept.id, 'private', claim);
   expect(changed.map(Number)).toEqual([target.id]); // the bogus id matches nothing; the kept id is not its own duplicate
@@ -133,15 +133,22 @@ parityTest('linkStruckDuplicateFacts links already-expired unlinked copies to th
   return { struckLinked: true, linkedStaysLinked: true };
 }));
 
-parityTest('restoreExtractorFact revives an expired unpositioned fact only at the exact previewed expiry text', { methods: ['restoreExtractorFact', 'insertFact', 'listFactsByEntity'] }, async (e, b) => strict(b, 'restoreExtractorFact', async () => {
-  const seed = await e.insertFact(fact('restore target claim', { entity_slug: 'people/exact21-restore', expired_at: new Date('2026-01-01T00:00:00.000Z') }), { source_id: 'default' });
-  const control = await e.insertFact(fact('restore control claim', { entity_slug: 'people/exact21-restore', expired_at: new Date('2026-01-01T00:00:00.000Z') }), { source_id: 'default' });
-  expect(await e.restoreExtractorFact('default', control.id, 6, '2026-01-01T00:00:00.000001Z')).toBe(false); // a mismatching expiry restores nothing
-  expect(await e.restoreExtractorFact('default', seed.id, 5, '2026-01-01T00:00:00.000000Z')).toBe(true);
-  expect(await e.restoreExtractorFact('default', seed.id, 7, '2026-01-01T00:00:00.000000Z')).toBe(false); // it is positioned now, so the same preview restores nothing
+parityTest('restoreExtractorFact revives an expired unpositioned fact only at the exact previewed expiry text', { methods: ['restoreExtractorFact', 'insertFacts', 'detachFenceRowFacts', 'listFactsByEntity'] }, async (e, b) => strict(b, 'restoreExtractorFact', async () => {
+  // insertFact leaves expired_at NULL (only the fence batch stores it), so seed each fact
+  // positioned and expired, then detach it to the expired, unpositioned state the repair previews.
+  const seeded = await pageRows(e, [
+    fact('restore target claim', { entity_slug: 'people/exact21-restore', expired_at: new Date('2026-01-01T00:00:00.000Z'), row_num: 1 }),
+    fact('restore control claim', { entity_slug: 'people/exact21-restore', expired_at: new Date('2026-01-01T00:00:00.000Z'), row_num: 2 }),
+  ]);
+  const [seed, control] = seeded.ids;
+  await e.detachFenceRowFacts('default', 'notes/exact21-page', 1);
+  await e.detachFenceRowFacts('default', 'notes/exact21-page', 2);
+  expect(await e.restoreExtractorFact('default', control!, 6, '2026-01-01T00:00:00.000001Z')).toBe(false); // a mismatching expiry restores nothing
+  expect(await e.restoreExtractorFact('default', seed!, 5, '2026-01-01T00:00:00.000000Z')).toBe(true);
+  expect(await e.restoreExtractorFact('default', seed!, 7, '2026-01-01T00:00:00.000000Z')).toBe(false); // it is positioned now, so the same preview restores nothing
   const rows = await e.listFactsByEntity('default', 'people/exact21-restore', { activeOnly: false });
-  expect(rows.find(r => Number(r.id) === seed.id)?.expired_at).toBeNull();
-  expect(rows.find(r => Number(r.id) === control.id)?.expired_at).not.toBeNull();
+  expect(rows.find(r => Number(r.id) === seed)?.expired_at).toBeNull();
+  expect(rows.find(r => Number(r.id) === control)?.expired_at).not.toBeNull();
   return { restoredLive: true, staleExpiryRefused: true, positionedFactKept: true };
 }));
 

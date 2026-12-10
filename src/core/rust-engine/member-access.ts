@@ -477,6 +477,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'setFactSupersededBy', 'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence',
   'clearFenceHoldRows', 'moveKeptFactRows', 'setRowTrustTier',
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
+  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
+  'detachFenceRowFacts', 'setTakeSupersededBy',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

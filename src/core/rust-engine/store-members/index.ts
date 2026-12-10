@@ -211,6 +211,11 @@ insertVolunteerEvents: cut39,
 readVolunteerUsage: cut40,
 renameSource: renameSource6a,
 readChatUsage: readChatUsage6a,
+supersedeDuplicateFacts: exact21a0,
+linkStruckDuplicateFacts: exact21a1,
+restoreExtractorFact: exact21a2,
+moveFactClaimDates: exact21a3,
+detachFenceRowFacts: exact21a4,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;
@@ -265,3 +270,10 @@ import { readVolunteerUsage as cut40 } from './volunteer-events.ts';
 import { renameSource as renameSource6a } from './cli-sources-producers6a.ts';
 
 import { readChatUsage as readChatUsage6a } from './telemetry.ts';
+
+// Exact-21 7.4 repair members (store-members/repair-applies.ts, next to its listPageAccessKeys adapter).
+import { supersedeDuplicateFacts as exact21a0 } from './repair-applies.ts';
+import { linkStruckDuplicateFacts as exact21a1 } from './repair-applies.ts';
+import { restoreExtractorFact as exact21a2 } from './repair-applies.ts';
+import { moveFactClaimDates as exact21a3 } from './repair-applies.ts';
+import { detachFenceRowFacts as exact21a4 } from './repair-applies.ts';

@@ -32,6 +32,12 @@ export const FACTS_MEMBERS = {
   settleFactsReconcile: 'implemented',
   lockReconcileRevision: 'implemented',
   selectFactsReconcileDrain: 'implemented',
+  // Exact-21 (7.4): the repair members the gbrain repair applies close.
+  supersedeDuplicateFacts: 'implemented',
+  linkStruckDuplicateFacts: 'implemented',
+  restoreExtractorFact: 'implemented',
+  moveFactClaimDates: 'implemented',
+  detachFenceRowFacts: 'implemented',
 
   deletePurgedPageHolds: 'facts',
   deleteOriginHoldRows: 'persistence_journal',
