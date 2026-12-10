@@ -1418,13 +1418,13 @@ expireFactsByIds	part7_facts_exact21	yes	1	no	yes	yes	serves
 factsOrAliasesMayMatch	part7_facts_exact21	yes	1	no	yes	yes	serves
 readStaleFactEmbeddingCensus	part7_facts_exact21	yes	3	no	yes	yes	serves
 listStaleFactEmbeddingBatch	part7_facts_exact21	yes	3	no	yes	yes	serves
-installFactEmbeddings	part7_facts_exact21	yes	3	no	yes	yes	serves
+installFactEmbeddings	part7_facts_exact21	yes	4	no	yes	yes	serves
 linkConversationFact	part7_facts_exact21	yes	1	no	yes	yes	serves
 lockPageById	part7_facts_exact21	yes	1	no	yes	yes	serves
 maxConversationRowNum	part7_facts_exact21	yes	2	no	yes	yes	serves
 moveConversationSourceWindows	part7_facts_exact21	yes	1	no	yes	yes	serves
 narrowConversationExpiredCopies	part7_facts_exact21	yes	1	no	yes	yes	serves
-placeRelinkedFact	part7_facts_exact21	yes	1	no	yes	yes	serves
+placeRelinkedFact	part7_facts_exact21	yes	2	no	yes	yes	serves
 scanUnfencedFactRows	part7_facts_exact21	yes	3	no	yes	yes	serves
 setFactSupersededBy	part7_facts_exact21	yes	1	no	yes	yes	serves
 stampConversationSourceWindows	part7_facts_exact21	yes	1	no	yes	yes	serves
