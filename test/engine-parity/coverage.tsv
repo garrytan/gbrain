@@ -313,7 +313,7 @@ listPurgeClaimTakes	page_purge_reads_direct	yes	1	no	yes	yes	serves
 listPurgeSegmentClaims	page_purge_reads_direct	yes	1	no	yes	yes	serves
 listQueuedPagePurges	page_purge_reads_direct	yes	1	no	yes	yes	serves
 listPageLinkStreams	page_purge_reads_direct	yes	1	no	yes	yes	serves
-insertPageFactPurges	page_purge_reads_direct	yes	1	no	yes	yes	serves
+insertPageFactPurges	page_purge_reads_direct	yes	3	no	yes	yes	serves
 listPageVersionBodiesForPurge	page_purge_reads_direct	yes	1	no	yes	yes	serves
 readPurgePageBody	page_purge_reads_direct	yes	1	no	yes	yes	serves
 listPageMirrorFacts	page_purge_reads_direct	yes	1	no	yes	yes	serves
@@ -357,7 +357,7 @@ readSharedSkillCatalogIdentity	catalog_hold_triple_direct	yes	1	no	yes	yes	serve
 setAccessMemberDisabled	access_member_mutations_direct	yes	6	no	yes	yes	serves
 setAccessMemberEmail	access_member_mutations_direct	yes	1	no	yes	yes	serves
 setAccessMemberKind	access_member_mutations_direct	yes	1	no	yes	yes	serves
-tombstoneAccessMember	access_member_mutations_direct	yes	4	no	yes	yes	serves
+tombstoneAccessMember	access_member_mutations_direct	yes	5	no	yes	yes	serves
 addAccessGroupMembers	access_member_mutations_direct	yes	1	no	yes	yes	serves
 removeAccessGroupMembers	access_member_mutations_direct	yes	1	no	yes	yes	serves
 deleteAccessGroup	access_member_mutations_direct	yes	1	no	yes	yes	serves
@@ -420,14 +420,14 @@ readTokenLifetimeClampedClients	client_lifetime_direct	yes	1	no	yes	yes	refuses:
 setOauthClientTokenTtl	client_lifetime_direct	yes	2	no	yes	yes	serves
 oauthClientLive	client_lifetime_direct	yes	2	no	yes	yes	serves
 replaceAccessInvalidCoverage	access_policy_mutations_direct	yes	1	no	yes	yes	serves
-finishAccessRestamp	access_policy_mutations_direct	yes	1	no	yes	yes	serves
+finishAccessRestamp	access_policy_mutations_direct	yes	2	no	yes	yes	serves
 restampAccessWindow	access_policy_mutations_direct	yes	1	no	yes	yes	serves
-applyAccessRuleChanges	access_policy_mutations_direct	yes	2	no	yes	yes	serves
+applyAccessRuleChanges	access_policy_mutations_direct	yes	4	no	yes	yes	serves
 approveAccessPolicyRevision	access_policy_revisions_direct	yes	1	no	yes	yes	serves
 markAccessRevisionsApplied	access_policy_revisions_direct	yes	1	no	yes	yes	serves
 insertAccessPolicyRevision	access_policy_revisions_direct	yes	2	no	yes	yes	serves
 lockAccessPolicy	access_policy_state_direct	yes	1	no	yes	yes	serves
-ensureAccessPolicyState	access_policy_state_direct	yes	1	no	yes	yes	serves
+ensureAccessPolicyState	access_policy_state_direct	yes	3	no	yes	yes	serves
 writeAccessStoreConfig	access_policy_state_direct	yes	1	no	yes	yes	serves
 readAccessPolicyMarks	access_policy_reads_direct	yes	1	no	yes	yes	serves
 hasAccessPolicyState	access_policy_reads_direct	yes	2	no	yes	yes	serves
@@ -506,7 +506,7 @@ acquirePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
 releasePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
 listFactQuotedPageMatches	fact_quoted_page_matches	yes	2	no	yes	yes	serves
 deletePurgedPageTrustProposals	purge_trust_proposals_direct	yes	2	no	yes	yes	serves
-insertAccessMember	access_member_insert_direct	yes	9	no	yes	yes	serves
+insertAccessMember	access_member_insert_direct	yes	13	no	yes	yes	serves
 recordRenameAlias	rename_alias_direct	yes	2	no	yes	yes	serves
 readGraduationGateRow	graduation_gate_direct	yes	2	no	yes	yes	refuses:persistence_journal
 readAccessStoreConfig	access_store_config_direct	yes	2	no	yes	yes	serves
@@ -938,11 +938,11 @@ transaction	lifecycle	yes	35	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	79	yes	yes	yes	serves
-readPageSnapshot	pages	yes	33	no	yes	yes	serves
+getPage	pages	yes	82	yes	yes	yes	serves
+readPageSnapshot	pages	yes	35	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	294	yes	yes	yes	serves
+putPage	pages	yes	299	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -1145,7 +1145,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	42	yes	yes	yes	serves
-insertFacts	facts	yes	25	no	yes	yes	serves
+insertFacts	facts	yes	27	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves
 listFactsByEntity	facts	yes	16	yes	yes	yes	serves
@@ -1194,7 +1194,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	2	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	11	no	yes	yes	serves
-setConfig	config	yes	27	no	yes	yes	serves
+setConfig	config	yes	28	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves

@@ -73,7 +73,8 @@ export async function labelledOnlyFor(engine: Pick<BrainEngine, 'readAccessMembe
   if (!members.length) return false;
   try {
     // The statement's own test, read through the typed members every engine serves: the member rows of any status
-    // (the statement filters none), and the owner's config value trimmed of spaces (`btrim`); a row the engine
+    // (the statement filters none), and the owner's config value trimmed of spaces (JavaScript's `trim`, the twin
+    // of the `btrim` the statement ran); a row the engine
     // cannot read counts as yes (fail closed: the grant only narrows).
     const owner = (await engine.getConfig(OWNER_MEMBER_KEY))?.trim() ?? null;
     const wanted = new Set(members);

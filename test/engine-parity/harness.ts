@@ -366,6 +366,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   const selected: ParityBackend[] = [...backends, ...(rustArmRequested() ? ['rust' as const] : [])];
   const testFile = callerTestFile(new Error().stack);
   const tally: RustTally = { compared: 0, refused: 0, diverged: 0 };
+  if (rustArmRequested()) PARITY_TALLIES.set(callerTestFile(new Error().stack), tally);
   const sqlTally = {
     pglite: { served: 0, refused: 0, skipped: 0 },
     postgres: { served: 0, refused: 0, skipped: 0 },
@@ -457,6 +458,22 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
 
   return { parityTest, arms: () => arms };
 }
+
+/**
+ * The Rust arm's running tally for the parity file that called `parityArms` (`compared`, `refused`, `diverged`): a
+ * file's trailing test pins the counts so a case that silently starts refusing (or comparing) where it did not fails
+ * instead of still exiting 0.
+ */
+export function rustArmTally(file: string): RustTally {
+  const tally = PARITY_TALLIES.get(file);
+  if (!tally) throw new Error(`rustArmTally: no tally for ${file}; call it after the parity cases of that file registered`);
+  return tally;
+}
+/**
+ * The per-file tallies, keyed by the parity file's path, so a file can pin its own counts. `parityArms` records one
+ * when it registers the Rust arm.
+ */
+const PARITY_TALLIES = new Map<string, RustTally>();
 
 /** `test/engine-parity/x.test.ts`, the parity file that called `parityArms` (read off the stack), as a divergence row names it. */
 function callerTestFile(stack: string | undefined): string {

@@ -378,6 +378,8 @@ fn audience_principals_read_the_enabled_members_and_the_existing_groups() {
     add(&store, "alice-example", None, &["g-b", "g-a"]);
     add(&store, "bob-example", None, &[]);
     add(&store, "carol-example", None, &[]);
+    // A group that exists but was not requested reads as no group at all.
+    add(&store, "unrequested-holder", None, &["g-unrequested"]);
     store
         .set_access_member_disabled("bob-example", true)
         .unwrap();

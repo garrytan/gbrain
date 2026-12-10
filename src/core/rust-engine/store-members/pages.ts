@@ -28,6 +28,11 @@ export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOpt
   await refuseUnmodelledLineage(brain, 'readPageSnapshot', excludePrivate, { slug });
   if (excludePrivate) scope.excludePrivate = excludePrivate;
   const snapshot: PageSnapshot | null = await storeCall({ member: 'readPageSnapshot', slug }, () => brain.readPageSnapshot(slug, scope));
+  // The store returns the page's stored text, not the text the SQL engines overlay a withdrawn or purged claim out of,
+  // so a caller read on a page that holds either refuses, exactly as `getPage` does.
+  if (excludePrivate && snapshot !== null && (snapshot.withdrawals.length > 0 || (snapshot.globalPurges?.count ?? 0) > 0)) {
+    refuseMember('readPageSnapshot', 'excludePrivate on a page with withdrawals or purges: the store does not overlay them', 'withdrawal_overlay');
+  }
   return snapshot === null ? null : { ...snapshot, page: toGetPage(snapshot.page) };
 };
 

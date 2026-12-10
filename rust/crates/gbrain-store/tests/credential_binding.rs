@@ -434,8 +434,10 @@ fn read_live_member_answers_by_each_via_and_skips_what_is_not_live() {
     b.revoke_access_token(&revoked).unwrap();
     let unbound = token(&b, "unbound", json!({}));
     client(&b, "client-live", json!({ "member_id": "alice-example" }));
+    // The gone client is bound to the member and then soft-deleted: a hard delete would drop the record, and a
+    // read that ignores `deleted_at` would pass either way.
     client(&b, "client-gone", json!({ "member_id": "alice-example" }));
-    b.delete_oauth_client("client-gone").unwrap();
+    b.soft_delete_oauth_client("client-gone").unwrap();
     b.set_config("mcp.stdio_member", " alice-example ").unwrap();
 
     let live = json!({ "id": "alice-example", "groups": ["g-a", "g-b"] });
@@ -515,12 +517,13 @@ fn read_may_act_for_answers_the_live_list_the_config_text_and_nothing_for_the_re
         "client-live",
         json!({ "may_act_for": ["member:bob-example"] }),
     );
+    // The gone client carries its own list before the soft delete, so a read that ignores `deleted_at` answers with it.
     client(
         &b,
         "client-gone",
         json!({ "may_act_for": ["member:bob-example"] }),
     );
-    b.delete_oauth_client("client-gone").unwrap();
+    b.soft_delete_oauth_client("client-gone").unwrap();
     b.set_config("mcp.stdio_may_act_for", " member:bob-example ")
         .unwrap();
 
@@ -563,3 +566,4 @@ fn read_may_act_for_answers_the_live_list_the_config_text_and_nothing_for_the_re
     );
     assert!(b.read_may_act_for("cookie", "x").is_err());
 }
+

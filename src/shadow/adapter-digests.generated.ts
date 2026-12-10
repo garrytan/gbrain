@@ -179,7 +179,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "de8fa45449e924319531e95cfb8e10cab766ba2ae14965edbd5feb65893c7dd3"],
 
-  ["store-members/keyword.ts", "4bcf7d74fa41dc69c36e44a99d08e34dcf0ec529c4250ea9fb2efa93a1c52428"],
+  ["store-members/keyword.ts", "b55befcddadd27988cfa1adf2e2d7415eca277f3abce98b5505cfaf2a2761860"],
 
   ["store-members/lexical-reads.ts", "951bf2a2b010c0807625ad745ca1daaf8b2229ff0cb53b57df03a92d8333854a"],
 
@@ -243,7 +243,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-visibility.ts", "9c7abc8a0cc816a2616574084ca0240d2f9cbeb365acf08a1d831ee01b1daa95"],
 
-  ["store-members/pages.ts", "2723061bb415fa04430113a79e4c2fc30417e7fece1c0b87938b256d033a67ad"],
+  ["store-members/pages.ts", "8cbf8d5b8e21b26980fcf0b02d2ea6e378ffc688e855ddd53091c665683f0f5d"],
 
   ["store-members/part6a-cli-reads-import.ts", "be41c819bc62e6e921dde52b5ced7bc5d81e838f0589bfecdc0fd6dfee3a94c2"],
 
@@ -265,7 +265,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pool-pairs.ts", "1b053a022d9a5e91477b3d3c212b01d7eee103086e031bba88f376f39bbfe92f"],
 
-  ["store-members/private-provenance.ts", "1b034fc5909847312938010c1651633b5ff5b94f504a0861419e5c5450fa9a8c"],
+  ["store-members/private-provenance.ts", "ea98d1f475726ded9929d413c43d8fcb2a8c9bf818f9150016fdf462a8f9b306"],
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 

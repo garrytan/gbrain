@@ -701,6 +701,61 @@ mod tests {
     }
 
     #[test]
+    fn read_live_member_refuses_a_tombstoned_member_that_was_never_disabled() {
+        let store = store();
+        // A row only an older store or a direct write makes: tombstoned, never disabled. The tombstone API
+        // stamps `disabled_at_us` too, so this record is planted under the member key directly, and the
+        // tombstone check must refuse it on its own (jobs/credential_binding.rs `read_live_member`).
+        store
+            .write(|tx| {
+                put_json(
+                    tx,
+                    &member_key("legacy-gone"),
+                    &MemberRecord {
+                        id: "legacy-gone".into(),
+                        display_name: None,
+                        email: None,
+                        kind: "person".into(),
+                        labelled_only: false,
+                        disabled_at_us: None,
+                        tombstoned_at_us: Some(123),
+                        created_at_us: 1,
+                        updated_at_us: 1,
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            store.read_live_member("member", "legacy-gone").unwrap(),
+            None
+        );
+        // The same row without the tombstone reads as live, so the test tells the two apart.
+        store
+            .write(|tx| {
+                put_json(
+                    tx,
+                    &member_key("legacy-live"),
+                    &MemberRecord {
+                        id: "legacy-live".into(),
+                        display_name: None,
+                        email: None,
+                        kind: "person".into(),
+                        labelled_only: false,
+                        disabled_at_us: None,
+                        tombstoned_at_us: None,
+                        created_at_us: 1,
+                        updated_at_us: 1,
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            store.read_live_member("member", "legacy-live").unwrap(),
+            Some(json!({ "id": "legacy-live", "groups": [] }))
+        );
+    }
+
+    #[test]
     fn read_access_members_by_email_lists_every_member_that_declares_it() {
         let store = store();
         plant(&store, "bob", "shared@example.test");

@@ -281,16 +281,15 @@ export function storePageTextPolicy(
       refuseMember(member, 'excludePrivate for a caller with a private-readable grant: the shadow reads its private pages as a leak', 'private_grant');
     }
     const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
-    const canonical = withoutCallerAccess(() =>
-      withCallerAccess({ ...readers, hidePrivate: true }, () => privatePagesFilterForCaller('p')));
-    if (text === normalizeConceptInputs(canonical)) return { ...pagePolicyFlags(member, canonical), ...readers };
+    // A remote caller's record (remoteCallerAccess) is tried before the reader-only form: with no satisfied rule and
+    // no covered prefix the two render the same text, and the record is what the SQL judges, so the store must judge
+    // the record too (its own folders and coverage, not the live rulebook). Its reader identity, grant, folder rules
+    // and pending prefixes, in the short member-access form of an unrestricted brain and the full form of a
+    // restricted one (the readers, folder rules, coverage and origin walk the record names), and the same two forms
+    // for an audience of several entries (the store judges every entry and the intersection of their folder rules).
+    // The reference keeps the record's remote policy, whose schema version picks the owner-only and concept-input
+    // forms (readSchemaVersion), so a shadow child with no engine scope renders the same forms as the request did.
     if (opts.callerRecord && callerStoreRecord(access)) {
-      // A remote caller's record (remoteCallerAccess): its reader identity, grant, folder rules and pending prefixes,
-      // in the short member-access form of an unrestricted brain and the full form of a restricted one (the readers,
-      // folder rules, coverage and origin walk the record names), and the same two forms for an audience of several
-      // entries (the store judges every entry and the intersection of their folder rules). The reference keeps the
-      // record's remote policy, whose schema version picks the owner-only and concept-input forms (readSchemaVersion),
-      // so a shadow child with no engine scope renders the same forms as the request did.
       const folders = {
         satisfiedRuleIds: [...access.satisfiedRuleIds],
         folderCoverage: access.folderCoverage.map(c => ({ source_id: c.source_id, prefix: c.prefix })),
@@ -316,6 +315,9 @@ export function storePageTextPolicy(
         }
       }
     }
+    const canonical = withoutCallerAccess(() =>
+      withCallerAccess({ ...readers, hidePrivate: true }, () => privatePagesFilterForCaller('p')));
+    if (text === normalizeConceptInputs(canonical)) return { ...pagePolicyFlags(member, canonical), ...readers };
   }
   refuseMember(member, 'excludePrivate for a caller whose member pages, grants or lineage widen the policy');
 }

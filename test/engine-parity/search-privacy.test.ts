@@ -371,6 +371,9 @@ describe('a member refuses an option it does not handle before it reads the stor
     ['searchKeywordChunks', [Q, { excludePrivate: true }], 'excludePrivate'],
     ['countKeywordPages', [Q, { notAnOption: true }], 'notAnOption'],
     ['searchKeywordPages', [Q, { notAnOption: true }, WINDOW], 'notAnOption'],
+    // The option check refuses before the caller tiers resolve: an excludePrivate read with an unsupported option
+    // reads no store record (not even the seed id the record tier needs).
+    ['searchKeywordPages', [Q, { excludePrivate: true, notAnOption: true }, WINDOW], 'notAnOption'],
     ['searchTitles', [Q, { notAnOption: true }], 'notAnOption'],
     ['getChunkPage', ['notes/open', { fromIndex: 0, limit: 5, excludePrivate: true }], 'excludePrivate'],
     ['getChunkPage', ['notes/open', { fromIndex: 0, limit: 5, requireSafeChunks: true }], 'requireSafeChunks'],

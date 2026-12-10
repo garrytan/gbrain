@@ -35,6 +35,8 @@ import { createSource, parityArms, resetArm, type ParityBackend } from './harnes
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
+import { rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 
 const page = (title: string, frontmatter: Record<string, unknown> = {}): PageInput =>
   ({ type: 'note', title, compiled_truth: `About ${title}.`, timeline: '', frontmatter });
@@ -440,5 +442,15 @@ describe('engine parity: a hidden page at an aliased slug fails closed', () => {
       }
     });
     expectTwoSourceAnswers(got);
+  });
+
+  // The parity cases this file runs must compare on the Rust arm exactly as they do today: a case that starts
+  // refusing instead of comparing (or the reverse) changes these counts, and the change is the regression, not a
+  // pass. `rustArmTally` counts what this file's own parity cases did.
+  test('the Rust arm compares and refuses the same number of cases as it does today', () => {
+    if (!rustArmRequested()) return;
+    const tally = rustArmTally('test/engine-parity/hidden-exact-identity.test.ts');
+    expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
+      .toEqual({ compared: 6, refused: 4, diverged: 0 });
   });
 });

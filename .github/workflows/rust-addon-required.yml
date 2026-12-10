@@ -152,6 +152,7 @@ jobs:
           # Every arm (PGLite, Postgres, the real addon); the unit suite runs only the arms that need no addon.
           lane rust-engine-aborted-transaction all:38 test/rust-engine-aborted-transaction.test.ts "$pg $t"
           lane part6-owner-ipc "test:1:a remote client transports every permitted Part 6 read through a live owner store" test/rust-owner-ipc-remote.test.ts "$t"
+          lane remote-mcp-access all:9 test/rust-remote-mcp-access.test.ts "$t"
           lane part6-facade-atomic "suite:facade multi-statement atomicity (rust)" test/facade-member-atomic.test.ts "env GBRAIN_TEST_RUST_ARM=1 $pg $t"
           lane part6-source-lock-invariant all:10 test/part6-source-lock-invariant.test.ts "$pg $t"
           lane backup-rust-cli all:6 test/backup-rust-cli.serial.test.ts "$t"

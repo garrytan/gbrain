@@ -22,17 +22,17 @@
  *    for byte, and the SQL engine's remote page read narrows by the same rule.
  *
  * Product gaps found while authoring (the store refuses these with `engine_capability_missing` today; the last test
- * pins the refusals so a store that starts serving them fails loudly and gains real assertions):
- *  - page, search and list reads refuse: the get_page op reaches the store through `readPageSnapshot`, whose option
- *    allow-list does not take `excludePrivate` (src/core/rust-engine/store-members/pages.ts); the search op reaches
- *    `searchKeywordPages` and the list_pages op passes `listColumnsOnly`, which their allow-lists also refuse;
+ * pins the refusals so a store that starts serving them fails loudly and gains real assertions). readPageSnapshot and
+ * searchKeywordPages take `excludePrivate` and judge a caller's record; the operation bodies after them still refuse:
+ *  - page, search and list reads refuse: the get_page op stops at its first raw-SQL statement after the snapshot, the
+ *    search op at `readProjectionReadiness` (whose caller tier serves reader identities only), and the list_pages op
+ *    at `listColumnsOnly`, which the listPages adapter refuses;
  *  - writes refuse: put_page and remember run the persistence admission path (src/core/persistence/journal.ts
  *    admitWrite), which is raw SQL the Rust engine refuses; so no remote write runs end to end on Rust yet;
  *  - an attested read's hot-memory hop (memory_recall) refuses on the same raw-SQL path (the actor resolution itself
  *    succeeds, which the actor test pins);
- *  - a labelled-only member cannot even be created on the Rust store: no served write sets access_members
- *    labelled_only, and the labelled-only lookup (src/core/access/labelled-only.ts labelledOnlyFor) is raw SQL, so
- *    that scenario is absent from this file rather than weakened;
+ *  - a labelled-only member cannot be created on the Rust store: the write that sets access_members.labelled_only is
+ *    raw SQL, so that scenario is absent from this file rather than weakened (the read lookup itself is served);
  *  - the real HTTP transport (src/mcp/http-transport.ts) cannot front a Rust engine without product changes: its
  *    bearer verifier reads access_tokens through sqlQueryForEngine (raw SQL), so every request would be refused
  *    401 before dispatch. HTTP is therefore covered through dispatchToolCall with `transport: 'http'`, the same
@@ -66,8 +66,11 @@ const TARGET = detectAddonTarget();
 const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
   ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1') {
-  throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${BUILT} does not exist; run bun run rust:build`);
+const REQUIRED = ['GBRAIN_TEST_RUST_ARM', 'GBRAIN_TEST_RUST_ADDON_REQUIRED', 'GBRAIN_TEST_REQUIRE_RUST_ADDON']
+  .find(name => process.env[name] === '1');
+if (!HAVE_ADDON && REQUIRED) {
+  // An arm that was asked for never skips: any of the three require flags with no addon is a failed run.
+  throw new Error(`${REQUIRED}=1 but ${BUILT} does not exist; run bun run rust:build`);
 }
 const withAddon = test.skipIf(!HAVE_ADDON);
 
@@ -111,6 +114,23 @@ const accessView = (json: Json) => {
 };
 
 const errored = (result: ToolResult): boolean => result.isError === true;
+
+/** A comparable view of a tool answer: the parsed JSON payload, volatile ids (dates, ids, counts of pages seen) aside. */
+const strip = (json: Record<string, unknown>): unknown => {
+  const walk = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(walk);
+    if (value !== null && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (/^(updated_at|created_at|recorded_at|seen_at|revision|id)$/.test(k)) continue;
+        out[k] = walk(v);
+      }
+      return out;
+    }
+    return value;
+  };
+  return walk(json);
+};
 
 /** The error envelope's code: refusals carry `code` (newer) or `error` (older). */
 const codeOf = (result: ToolResult): string => {
@@ -419,10 +439,15 @@ describe('remote MCP access on a Rust engine', () => {
       const pgOut = await call(pg, 'get_timeline', { slug: OPEN.slug }, opts);
       expect({ label, code: codeOf(pgOut) }).toEqual({ label, code: 'requester_scope_required' });
     }
-    // A credential bound to a member passes the gate: its read reaches the engine (and meets the store's page-read
-    // gap below, never the scope refusal).
-    const bound = await call(rust, 'get_timeline', { slug: OPEN.slug }, { transport: 'http', auth: httpAuth('rust', 'bob') });
-    expect(codeOf(bound)).not.toBe('requester_scope_required');
+    // A credential bound to a member passes the gate and its read answers: the timeline entries the SQL engine
+    // answers with, byte for byte in the payload.
+    const opts = { transport: 'http' as const, auth: httpAuth('rust', 'bob') };
+    const pgOpts = { transport: 'http' as const, auth: httpAuth('pglite', 'bob') };
+    const bound = await call(rust, 'get_timeline', { slug: OPEN.slug }, opts);
+    expect(errored(bound)).toBe(false);
+    const pgBound = await call(pg, 'get_timeline', { slug: OPEN.slug }, pgOpts);
+    expect(errored(pgBound)).toBe(false);
+    expect(strip(body(bound))).toEqual(strip(body(pgBound)));
   }, 120_000);
 
   withAddon('folder rules narrow the store reads the same as the SQL engine, and the remote page read they gate still refuses on Rust', async () => {
@@ -456,8 +481,8 @@ describe('remote MCP access on a Rust engine', () => {
     const pgBob = await call(pg, 'get_page', { slug: RULED.slug }, { transport: 'http', auth: httpAuth('pglite', 'bob') });
     expect(errored(pgBob)).toBe(true);
     expect(text(pgBob)).not.toContain(RULED.canary);
-    // The Rust store refuses the same remote read today: the get_page op reaches the store through readPageSnapshot,
-    // whose option allow-list does not take excludePrivate (the product gap in the header comment).
+    // The Rust store refuses the same remote read today: the snapshot itself serves (the record is judged), and the
+    // get_page op then stops at its first raw-SQL statement (the product gap in the header comment).
     const rustRead = await call(rust, 'get_page', { slug: RULED.slug }, { transport: 'http', auth: httpAuth('rust', 'alice') });
     expect(errored(rustRead)).toBe(true);
     expect(codeOf(rustRead)).toBe('engine_capability_missing');
@@ -468,8 +493,9 @@ describe('remote MCP access on a Rust engine', () => {
     // Pinned so a store that starts serving these fails loudly and gains real allowed/denied read and write
     // assertions. The refusals are the product's own typed ones (see the header comment for the product-code origin
     // of each):
-    //  - reads: readPageSnapshot lacks excludePrivate, listPages lacks listColumnsOnly, searchKeywordPages lacks
-    //    excludePrivate (src/core/rust-engine/store-members/{pages,search}.ts);
+    //  - reads: get_page stops at its first raw-SQL statement after the snapshot (which serves the caller record),
+    //    search stops at readProjectionReadiness, and list_pages at the listColumnsOnly option the listPages adapter
+    //    refuses;
     //  - writes: the persistence admission path (src/core/persistence/journal.ts) is raw SQL, which the Rust engine
     //    refuses, so put_page and remember never run end to end (remember's refusal is classified `unavailable`).
     const caller = { transport: 'http', auth: httpAuth('rust', 'bob') };

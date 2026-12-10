@@ -21,6 +21,8 @@
  */
 import { expect } from 'bun:test';
 import { createSource, parityArms, restrictFolder } from './harness.ts';
+import type { AccessMemberRow } from '../../src/core/engine-sql/access-control.ts';
+import { labelledOnlyFor } from '../../src/core/access/labelled-only.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
@@ -60,8 +62,10 @@ parityTest('readLiveMember names the live member a credential, the config or an 
   const unbound = await insertToken(engine, 'fixture-unbound', null, null);
   await engine.insertOauthClient({ client_id: 'fixture-client', client_name: 'Fixture' });
   await engine.insertOauthClient({ client_id: 'fixture-gone-client', client_name: 'Gone' });
-  await engine.softDeleteOauthClient('fixture-gone-client');
+  // Both clients are bound to the member first: a deleted client that names a member must read as no client at all.
   await engine.writeCredentialBinding({ kind: 'client', id: 'fixture-client' }, { member: 'fixture-member', mayActFor: null, attestActor: null, attestOps: null, attestSources: null, attestRead: null });
+  await engine.writeCredentialBinding({ kind: 'client', id: 'fixture-gone-client' }, { member: 'fixture-member', mayActFor: null, attestActor: null, attestOps: null, attestSources: null, attestRead: null });
+  await engine.softDeleteOauthClient('fixture-gone-client');
   const live = { id: 'fixture-member', groups: ['fixture-a', 'fixture-z'] };
   const answer = {
     byId: await engine.readLiveMember('member', 'fixture-member'),
@@ -97,8 +101,10 @@ parityTest('readMayActFor answers a live credential list and the stdio config te
   await engine.revokeAccessToken(revoked);
   await engine.insertOauthClient({ client_id: 'fixture-client', client_name: 'Fixture' });
   await engine.insertOauthClient({ client_id: 'fixture-gone-client', client_name: 'Gone' });
-  await engine.softDeleteOauthClient('fixture-gone-client');
   await engine.writeCredentialBinding({ kind: 'client', id: 'fixture-client' }, { member: 'fixture-member', mayActFor: ['member:other-member'], attestActor: null, attestOps: null, attestSources: null, attestRead: null });
+  // The gone client carries its own may_act_for before the soft delete, so a read that ignores the deletion answers with it.
+  await engine.writeCredentialBinding({ kind: 'client', id: 'fixture-gone-client' }, { member: 'fixture-member', mayActFor: ['member:gone-list'], attestActor: null, attestOps: null, attestSources: null, attestRead: null });
+  await engine.softDeleteOauthClient('fixture-gone-client');
   await engine.setConfig('mcp.stdio_may_act_for', 'member:fixture-member,member:other-member');
   const answer = {
     token: await engine.readMayActFor('legacy_token', token),
@@ -111,7 +117,7 @@ parityTest('readMayActFor answers a live credential list and the stdio config te
   };
   expect(answer).toEqual({
     token: ['member:fixture-member'], tokenRevoked: null, tokenNoList: null,
-    client: ['member:other-member'], clientDeleted: null,
+    client: ['member:other-member'], clientDeleted: null, // and never member:gone-list
     config: 'member:fixture-member,member:other-member', configUnset: null,
   });
   return answer;
@@ -121,14 +127,17 @@ parityTest('readAudiencePrincipals names the enabled members and the existing gr
   await engine.insertAccessMember(SPEC);
   await engine.insertAccessMember(OTHER);
   await engine.insertAccessMember({ ...OTHER, id: 'gone-member', email: 'gone@example.test', groups: [] });
+  await engine.insertAccessMember({ ...OTHER, id: 'unrequested-group-holder', email: 'unrequested@example.test', groups: ['fixture-unrequested'] });
   await engine.setAccessMemberDisabled('other-member', true);
   await engine.tombstoneAccessMember('gone-member');
   const empty = await engine.readAudiencePrincipals([], []);
   const answer = await engine.readAudiencePrincipals(['fixture-member', 'other-member', 'gone-member', 'nobody-member'], ['fixture-a', 'fixture-z', 'no-such-group']);
-  // The SQL sets no row order for the outer lists (the caller reads both as sets); the store answers in byte order.
-  const sorted = { members: [...answer.members].sort((a, b) => (a.id < b.id ? -1 : 1)).map(m => ({ id: m.id, groups: [...m.groups].sort() })), groups: [...answer.groups].sort() };
+  // The SQL sets no row order for the outer lists (the caller reads both as sets); each member's groups are SQL-ordered.
+  const sorted = { members: [...answer.members].sort((a, b) => (a.id < b.id ? -1 : 1)).map(m => ({ id: m.id, groups: m.groups })), groups: [...answer.groups].sort() };
   expect(empty).toEqual({ members: [], groups: [] });
+  // The group that exists but was not requested reads as no group at all.
   expect(sorted).toEqual({ members: [{ id: 'fixture-member', groups: ['fixture-a', 'fixture-z'] }], groups: ['fixture-a', 'fixture-z'] });
+  expect(answer.groups).not.toContain('fixture-unrequested');
   return { empty, sorted };
 });
 
@@ -154,9 +163,16 @@ parityTest('readAccessMembers lists by id, by declared email, and all, removed o
   await engine.setAccessMemberDisabled('other-member', true);
   await engine.insertAccessMember({ ...OTHER, id: 'removed-member', email: 'removed@example.test', groups: [] });
   await engine.tombstoneAccessMember('removed-member');
-  const view = (rows: Array<{ id: string; groups: string[]; disabled_at: unknown; tombstoned_at: unknown; created_at: unknown }>) =>
-    rows.map(r => ({ id: r.id, groups: r.groups, disabled: r.disabled_at != null, removed: r.tombstoned_at != null, created: r.created_at != null }))
-      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  // The whole row, compared in the SQL's own order (`by_id` one row, the others by id): every field, and timestamps
+  // that are real Dates (the store speaks ISO text, the adapter revives them).
+  const view = (rows: ReadonlyArray<AccessMemberRow>) => rows.map((row): Record<string, unknown> => {
+    const r = row as unknown as Record<string, unknown>;
+    for (const at of ['disabled_at', 'tombstoned_at', 'created_at']) {
+      if (r[at] != null) expect(r[at]).toBeInstanceOf(Date);
+    }
+    const { disabled_at, tombstoned_at, created_at, ...rest } = r;
+    return { ...rest, disabled_at: disabled_at != null, tombstoned_at: tombstoned_at != null, created_at: created_at != null };
+  });
   const answer = {
     byId: view(await engine.readAccessMembers({ id: 'fixture-member' })),
     byEmail: view(await engine.readAccessMembers({ email: 'other@example.test' })),
@@ -164,12 +180,16 @@ parityTest('readAccessMembers lists by id, by declared email, and all, removed o
     live: view(await engine.readAccessMembers({ includeRemoved: false })),
     all: view(await engine.readAccessMembers({ includeRemoved: true })),
   };
-  expect(answer.byId).toEqual([{ id: 'fixture-member', groups: ['fixture-a', 'fixture-z'], disabled: false, removed: false, created: true }]);
-  expect(answer.byEmail).toEqual([{ id: 'other-member', groups: [], disabled: true, removed: false, created: true }]);
+  const memberRow = { id: 'fixture-member', display_name: 'Fixture', email: 'fixture@example.test', kind: 'person', labelled_only: false, groups: ['fixture-a', 'fixture-z'], disabled_at: false, tombstoned_at: false, created_at: true };
+  const otherRow = { id: 'other-member', display_name: 'Other', email: 'other@example.test', kind: 'person', labelled_only: false, groups: [], disabled_at: true, tombstoned_at: false, created_at: true };
+  // The tombstone clears the member's email and keeps its disable time (the remove transaction's own writes).
+  const removedRow = { id: 'removed-member', display_name: 'Other', email: null, kind: 'person', labelled_only: false, groups: [], disabled_at: true, tombstoned_at: true, created_at: true };
+  expect(answer.byId).toEqual([memberRow]);
+  expect(answer.byEmail).toEqual([otherRow]);
   expect(answer.byEmailNone).toEqual([]);
-  expect(answer.live.map(r => r.id)).toEqual(['fixture-member', 'other-member']);
-  expect(answer.all.map(r => r.id)).toEqual(['fixture-member', 'other-member', 'removed-member']);
-  return { byId: answer.byId, byEmail: answer.byEmail, byEmailNone: answer.byEmailNone, live: answer.live.map(r => r.id), all: answer.all.map(r => r.id) };
+  expect(answer.live).toEqual([memberRow, otherRow]);
+  expect(answer.all).toEqual([memberRow, otherRow, removedRow]);
+  return { byId: answer.byId, byEmail: answer.byEmail, byEmailNone: answer.byEmailNone, live: answer.live, all: answer.all };
 });
 
 parityTest('readLinkedMember names the enabled member a trusted system link points at', { methods: ['readLinkedMember', 'insertAccessMember', 'setAccessMemberDisabled'] }, async (engine, backend) => {
@@ -188,7 +208,24 @@ parityTest('readLinkedMember names the enabled member a trusted system link poin
     live: { id: 'fixture-member', groups: ['fixture-a', 'fixture-z'] },
     disabled: null, unknown: null, otherSystem: null,
   });
-  return { live: answer.live ? { id: answer.live.id, groups: answer.live.groups } : null, disabled: null, unknown: null, otherSystem: null };
+  return answer;
+});
+
+parityTest('the labelled-only test keeps counting a removed member, and the owner is exempt', { methods: ['insertAccessMember', 'tombstoneAccessMember', 'setConfig'] }, async (engine, backend) => {
+  await engine.insertAccessMember(SPEC);
+  await setLabelledOnly(engine, backend, 'fixture-member', true);
+  // The owner's own member never carries the grant, whatever its row says.
+  await engine.setConfig('access.owner_member', 'fixture-member');
+  expect(await labelledOnlyFor(engine, [['member:fixture-member']])).toBe(false);
+  await engine.setConfig('access.owner_member', 'other-owner');
+  expect(await labelledOnlyFor(engine, [['member:fixture-member']])).toBe(true);
+  // A removed member keeps its grant: the flag narrows forever, and the read still says yes.
+  await engine.tombstoneAccessMember('fixture-member');
+  const afterRemoval = await labelledOnlyFor(engine, [['member:fixture-member']]);
+  expect(afterRemoval).toBe(true);
+  // An identity without a member is never labelled-only.
+  expect(await labelledOnlyFor(engine, [[]])).toBe(false);
+  return { afterRemoval };
 });
 
 parityTest('readFolderAccess lists the rules the readers meet and every prefix that reads as nobody', { methods: ['readFolderAccess', 'insertAccessMember'] }, async (engine, backend) => {
@@ -221,5 +258,5 @@ parityTest('readFolderAccess lists the rules the readers meet and every prefix t
   expect(none.coverage).toEqual([{ source_id: 'default', prefix: 'pending/' }]);
   const otherReaders = await engine.readFolderAccess(['member:nobody-member']);
   expect(otherReaders.rules.map(r => `${r.source_id}:${r.rule_id}`)).toEqual(['default:other-rule']);
-  return { rules: rules.map(r => `${r.source_id}:${r.rule_id}`), coverage: read.coverage, noneCoverage: none.coverage, otherReaders: otherReaders.rules.map(r => `${r.source_id}:${r.rule_id}`) };
+  return { rules, coverage: read.coverage, noneCoverage: none.coverage, otherReaders: otherReaders.rules };
 });
