@@ -462,8 +462,16 @@ for (const backend of testBackends()) {
         postPrepareDrift: { root, path: pagePath(root, bobSlug), pageId: aliceSnap.page.id, expectedRevision: aliceSnap.revision },
       }));
       expect(companionMismatch).toBeNull();
+      // Isolate pageId & expectedRevision guards on alice's own canonical path.
+      commitExternalAppend(root, aliceSlug, 'Alice external commit for identity guard check.');
+      expect(await classifyPostPrepareDrift(engine, claimed1, Object.assign(new Error('source_changed'), {
+        postPrepareDrift: { root, path: pagePath(root, aliceSlug), pageId: aliceSnap.page.id, expectedRevision: 'stale-revision' },
+      }))).toBeNull();
+      expect(await classifyPostPrepareDrift(engine, claimed1, Object.assign(new Error('source_changed'), {
+        postPrepareDrift: { root, path: pagePath(root, aliceSlug), pageId: aliceSnap.page.id + 99999, expectedRevision: aliceSnap.revision },
+      }))).toBeNull();
 
-      // 2. red-team#2: sync hold on path blocks post-prepare classification & adoption and NEVER clears the hold.
+      // 2. red-team#2: sync hold on path blocks prepare, post-prepare classification, and adoption and NEVER clears the hold.
       const aliceBase = readFileSync(pagePath(root, aliceSlug), 'utf8');
       writeFileSync(pagePath(root, aliceSlug), `${aliceBase}\nUncommitted edit on held file.\n`);
       await writeGitHold(engine, {
@@ -471,8 +479,9 @@ for (const backend of testBackends()) {
         slug: aliceSlug, page_id: aliceSnap.page.id, code: 'invalid_frontmatter', message: 'held before publish',
         observed_at: new Date().toISOString(), upstream_version: 'v1', run_id: randomUUID(), mode: 'managed', meta: { recovery_version: 1 },
       });
-      const prepared1 = await preparePersistedMutation(engine, claimed1, { engine: engine.kind } as never).catch(() => null);
-      expect(prepared1).toBeNull();
+      await expect(preparePersistedMutation(engine, claimed1, { engine: engine.kind } as never)).rejects.toMatchObject({
+        code: 'source_changed', reason: 'sync_held',
+      });
       const heldCapture = await captureShadowLines(async () => {
         const res = await classifyPostPrepareDrift(engine, claimed1, Object.assign(new Error('source_changed'), {
           postPrepareDrift: { root, path: pagePath(root, aliceSlug), pageId: aliceSnap.page.id, expectedRevision: aliceSnap.revision },

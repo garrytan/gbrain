@@ -30,7 +30,7 @@ import { isSyncable, matchesAnyGlob, readMetafilePagesMode, resolveSlugForPath }
 import { levelMetafilePages } from '../sync-metafile-pages.ts';
 import { resolveSlugRootMode } from '../sync-anchor.ts';
 import { isReservedSkillBundlePath } from '../skill-reserved-paths.ts';
-import { isWindowsColonTarget } from './native-file-target.ts';
+import { isWindowsColonTarget, nativeFileTarget } from './native-file-target.ts';
 import { syncExcludePatterns } from './sync-discovery.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
@@ -1035,7 +1035,8 @@ export async function classifyPostPrepareDrift(
       return null;
     }
     const mode = await scannerSlugRootMode(engine, row.source_id, target.root);
-    const canonicalPath = resolveSourceLocalFilePath(target.root, snapshot.page.source_path, row.slug, mode);
+    const candidate = resolveSourceLocalFilePath(target.root, snapshot.page.source_path, row.slug, mode);
+    const canonicalPath = candidate ? nativeFileTarget(binding.local_path, candidate) : null;
     if (!canonicalPath || canonicalPath !== target.path || !isWriteTargetContained(target.path, target.root)) return null;
     // Preserve sync holds just like prepareFileTarget: never classify a held path into fast_import_head or adoptLocalEdit.
     const relPath = relative(target.root, target.path).split(sep).join('/');
