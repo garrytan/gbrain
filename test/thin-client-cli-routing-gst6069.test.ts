@@ -977,57 +977,61 @@ describe('PR 1A.6: gbrain recall --query / --budget-tokens on thin client', () =
 });
 
 describe('local recall explicit --source overrides ambient GBRAIN_SOURCE and .gbrain-source', () => {
-  test('one-shot --budget-policy and --question honor explicit --source over ambient source selectors', async () => {
+  let eng: import('../src/core/pglite-engine.ts').PGLiteEngine;
+  let dotDir: string;
+
+  beforeAll(async () => {
     const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
-    const { parseFlags, oneShotRecallResult } = await import('../src/commands/recall.ts');
-    const dotDir = mkdtempSync(join(tmpdir(), 'gbrain-recall-dotfile-'));
+    dotDir = mkdtempSync(join(tmpdir(), 'gbrain-recall-dotfile-'));
     writeFileSync(join(dotDir, '.gbrain-source'), 'source-a\n');
-    const eng = new PGLiteEngine();
+    eng = new PGLiteEngine();
     await eng.connect({});
     await eng.initSchema();
-    try {
-      for (const id of ['source-a', 'source-b']) {
-        await eng.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [id]);
-      }
-      await eng.insertFact({
-        fact: 'Alpha fact lives strictly in source-a',
-        kind: 'fact',
-        entity_slug: 'acme-example',
-        source: 'test',
-        visibility: 'world',
-      }, { source_id: 'source-a' });
-      await eng.insertFact({
-        fact: 'Beta fact lives strictly in source-b',
-        kind: 'fact',
-        entity_slug: 'acme-example',
-        source: 'test',
-        visibility: 'world',
-      }, { source_id: 'source-b' });
-
-      const policyRes = await oneShotRecallResult(
-        eng,
-        parseFlags(['--budget-policy', 'facts_first', '--source', 'source-b', '--json']),
-        { cwd: dotDir, env: 'source-a' },
-      );
-      expect(policyRes.facts.map((f) => f.fact)).toEqual(['Beta fact lives strictly in source-b']);
-
-      const questionRes = await oneShotRecallResult(
-        eng,
-        parseFlags(['--question', 'Which fact lives in source-b?', '--source', 'source-b', '--json']),
-        { cwd: dotDir, env: '' },
-      );
-      expect(questionRes.facts.map((f) => f.fact)).toEqual(['Beta fact lives strictly in source-b']);
-
-      const { recallVerbForCaller } = await import('../src/commands/recall.ts');
-      const queryRes = await recallVerbForCaller(
-        eng,
-        ['--query', 'source-b', '--source', 'source-b', '--json'],
-        { cwd: dotDir, env: 'source-a' },
-      );
-      expect(queryRes?.facts.map((f) => f.fact)).toEqual(['Beta fact lives strictly in source-b']);
-    } finally {
-      await eng.disconnect();
-      rmSync(dotDir, { recursive: true, force: true });
+    for (const id of ['source-a', 'source-b']) {
+      await eng.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [id]);
     }
+    await eng.insertFact({
+      fact: 'Alpha fact lives strictly in source-a',
+      kind: 'fact',
+      entity_slug: 'acme-example',
+      source: 'test',
+      visibility: 'world',
+    }, { source_id: 'source-a' });
+    await eng.insertFact({
+      fact: 'Beta fact lives strictly in source-b',
+      kind: 'fact',
+      entity_slug: 'acme-example',
+      source: 'test',
+      visibility: 'world',
+    }, { source_id: 'source-b' });
+  });
+
+  afterAll(async () => {
+    await eng.disconnect();
+    rmSync(dotDir, { recursive: true, force: true });
+  });
+
+  test('one-shot --budget-policy, --question, and --query honor explicit --source over ambient source selectors', async () => {
+    const { parseFlags, oneShotRecallResult, recallVerbForCaller } = await import('../src/commands/recall.ts');
+    const policyRes = await oneShotRecallResult(
+      eng,
+      parseFlags(['--budget-policy', 'facts_first', '--source', 'source-b', '--json']),
+      { cwd: dotDir, env: 'source-a' },
+    );
+    expect(policyRes.facts.map((f) => f.fact)).toEqual(['Beta fact lives strictly in source-b']);
+
+    const questionRes = await oneShotRecallResult(
+      eng,
+      parseFlags(['--question', 'Which fact lives in source-b?', '--source', 'source-b', '--json']),
+      { cwd: dotDir, env: '' },
+    );
+    expect(questionRes.facts.map((f) => f.fact)).toEqual(['Beta fact lives strictly in source-b']);
+
+    const queryRes = await recallVerbForCaller(
+      eng,
+      ['--query', 'source-b', '--source', 'source-b', '--json'],
+      { cwd: dotDir, env: 'source-a' },
+    );
+    expect(queryRes?.facts.map((f) => f.fact)).toEqual(['Beta fact lives strictly in source-b']);
   });
 });
