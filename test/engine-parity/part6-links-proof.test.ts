@@ -181,7 +181,7 @@ describe('Part 6a links capability proof', () => {
     async engine => {
       // Insert in reverse C order. The public page API folds uppercase slugs, so use distinct '-' and '_'
       // slugs to distinguish C byte order from en_US.utf8's linguistic order without collapsing page identities.
-      const slugs = ['links/status-_', 'links/status-a', 'links/status-a-b', 'links/status-a_b', 'links/status-a0', 'links/status-z', 'links/status-z_a'];
+      const slugs = ['links/status-_', 'links/status-a', 'links/status-a-b', 'links/status-a0', 'links/status-a_b', 'links/status-z', 'links/status-z_a'];
       for (const slug of [...slugs].reverse()) {
         await engine.putPage(slug, note(slug, { frontmatter: { status: slug } }));
       }
@@ -194,8 +194,8 @@ describe('Part 6a links capability proof', () => {
         { source_id: 'default', slug: 'links/status-a', status: 'links/status-a' },
         { source_id: 'default', slug: 'links/status-a', status: 'links/status-a' },
         { source_id: 'default', slug: 'links/status-a-b', status: 'links/status-a-b' },
-        { source_id: 'default', slug: 'links/status-a_b', status: 'links/status-a_b' },
         { source_id: 'default', slug: 'links/status-a0', status: 'links/status-a0' },
+        { source_id: 'default', slug: 'links/status-a_b', status: 'links/status-a_b' },
         { source_id: 'default', slug: 'links/status-z', status: 'links/status-z' },
         { source_id: 'default', slug: 'links/status-z_a', status: 'links/status-z_a' },
       ]);
