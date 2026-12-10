@@ -1360,7 +1360,6 @@ src/core/ops/sources.ts#sources_status.handler	promise_catch_empty	1
 src/core/ops/sources.ts#whoami.handler	catch_empty	1
 src/core/ops/takes.ts#countMcpResolved	capability_refusal_swallowed	1
 src/core/ops/takes.ts#countMcpResolved	catch_empty	1
-src/core/ops/usage.ts#get_usage.handler	capability_refusal_swallowed	1
 src/core/ops/valid-time-read.ts#amendmentsNotApplied	capability_refusal_swallowed	1
 src/core/ops/valid-time-read.ts#amendmentsNotApplied	promise_catch_empty	1
 src/core/ops/wakeshift.ts#openWatch	capability_refusal_swallowed	1

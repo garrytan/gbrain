@@ -12,9 +12,7 @@ use crate::{Store, keys};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// One source with the columns the doctor statements select. `last_commit`, `newest_content_at`
-/// and the `upstream_*` columns are not here: the store keeps none of them, so the TypeScript side
-/// answers them null.
+/// One source with the stored columns the doctor statements select.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DoctorSourceRow {
     pub id: String,
@@ -24,7 +22,12 @@ pub struct DoctorSourceRow {
     pub config: Map<String, Value>,
     pub incarnation: String,
     pub last_sync_at: Option<String>,
+    pub last_commit: Option<String>,
+    pub newest_content_at: Option<String>,
     pub chunker_version: Option<String>,
+    pub upstream_checked_at: Option<String>,
+    pub upstream_commit: Option<String>,
+    pub upstream_behind: Option<i64>,
 }
 
 /// Live and file-backed live pages of the `default` source: `{ live, file_backed }`.
@@ -52,7 +55,12 @@ fn doctor_row(r: SourceRecord) -> DoctorSourceRow {
         config: r.config.into_inner(),
         incarnation: r.incarnation,
         last_sync_at: r.last_sync_at_us.map(iso),
+        last_commit: r.last_commit,
+        newest_content_at: r.newest_content_at_us.map(iso),
         chunker_version: r.chunker_version,
+        upstream_checked_at: r.upstream_checked_at_us.map(iso),
+        upstream_commit: r.upstream_commit,
+        upstream_behind: r.upstream_behind,
     }
 }
 

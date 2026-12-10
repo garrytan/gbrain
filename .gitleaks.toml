@@ -55,6 +55,14 @@ regexTarget = "secret"
 regexes = ['''^[0-9a-f]{64}$''']
 
 [[allowlists]]
+description = "Generated Relay v2 closure digest table: one sha256 digest per source file, keyed by file path"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^src/relay-session/relay-session-digests\.generated\.ts$''']
+regexTarget = "secret"
+regexes = ['''^[0-9a-f]{64}$''']
+
+[[allowlists]]
 description = "Generated admin curl example reads the secret from an environment variable"
 targetRules = ["generic-api-key"]
 condition = "AND"

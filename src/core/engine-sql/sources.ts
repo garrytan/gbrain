@@ -473,6 +473,9 @@ export async function listSourceIds(exec: LegacyUnscopedRead): Promise<string[]>
   const rows = await exec.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id COLLATE "C"');
   return rows.map(r => r.id);
 }
+export * from './sources-part6a.ts';
+
+export * from './sources-producers6a.ts';
 
 /**
  * Whether a writer binding claims the source's current incarnation (classic sync refuses a claimed source while managed

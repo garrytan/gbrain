@@ -31,6 +31,7 @@ export interface SourceKindRow { id: string; local_path: string | null; kind: st
 export interface SourceConnectorKeyRow { id: string; incarnation: string; local_path: string | null; config: unknown; archived: boolean }
 export interface SourceOptOutRow { config: unknown; incarnation: string }
 export interface SourceDetachedRow { local_path: string | null; strategy: string | null; last_commit: string | null }
+export interface SourceRosterRow { id: string; local_path: string | null }
 export interface SourceClaimRow { id: string; claimed: boolean; lifted: boolean }
 /** A source the sync-freshness roster reads; the `upstream_*` columns read null on a schema that lacks them. */
 export interface SourceFreshnessRow {
@@ -88,6 +89,8 @@ export interface DoctorSourceRows {
   synopsis_ids: SourceIdRow;
   /** Live non-connector sources with whether each is claimed and whether its claim lift finished, by id. */
   claim_candidates: SourceClaimRow;
+  /** Every source's path, archived ones included, in no order (`scope.sourceIds` confines them): the multi_source_drift roster. */
+  drift_roster: SourceRosterRow;
 }
 
 export type DoctorSourceVariant = keyof DoctorSourceRows;
@@ -147,6 +150,10 @@ const PLANS: { readonly [V in DoctorSourceVariant]: Plan } = {
   synopsis_ids: () => one("SELECT id FROM sources WHERE contextual_retrieval_mode = 'per_chunk_synopsis' AND NOT archived ORDER BY id COLLATE \"C\""),
   claim_candidates: () => one(`SELECT s.id, (s.config ? 'trust_claimed_at' AND s.config->>'trust_tier' = 'operator_curated' AND COALESCE(s.config->>'kind', '') NOT IN ${CONNECTOR_KIND_LIST_SQL}) AS claimed, `
     + `(s.config ? 'trust_claim_lifted_at') AS lifted FROM sources s WHERE NOT s.archived AND COALESCE(s.config->>'kind', '') NOT IN ${CONNECTOR_KIND_LIST_SQL} ORDER BY s.id COLLATE "C"`),
+  // The unscoped text keeps the trailing space the report built it with (src/commands/doctor/report-remote.ts).
+  drift_roster: (scope) => (scope.sourceIds
+    ? one('SELECT id, local_path FROM sources WHERE id = ANY($1::text[])', [scope.sourceIds])
+    : one('SELECT id, local_path FROM sources ')),
 };
 
 /** Rows of one variant. A variant with fallbacks tries each statement in turn and throws the last one's error. */
@@ -238,4 +245,22 @@ export async function countDefaultSourceFiles(raw: EngineRawRead): Promise<Defau
          FROM pages
         WHERE source_id = 'default' AND deleted_at IS NULL`);
   return { live: Number(row?.live ?? 0), file_backed: Number(row?.file_backed ?? 0) };
+}
+
+/**
+ * Non-default sources holding an adopted skill pack (src/core/shared-skills/adopted-packs.ts): a `shared_skill_packs`
+ * row for the source's current incarnation with at least one live (`NOT deleted`) `shared_skill_heads` row, unordered.
+ * Throws the missing-table or missing-column error on a schema without the shared-skills tables or
+ * `sources.incarnation`; the caller reads that as no adopted packs.
+ */
+export async function listAdoptedSkillPackSourceIds(raw: EngineRawRead): Promise<string[]> {
+  const rows = await raw<{ id: string }>(
+    `SELECT s.id FROM sources s
+        WHERE s.id <> 'default' AND EXISTS (
+          SELECT 1 FROM shared_skill_packs p
+            JOIN shared_skill_heads h ON h.source_id = p.source_id AND h.source_incarnation = p.source_incarnation
+                                     AND h.pack_id = p.pack_id AND NOT h.deleted
+           WHERE p.source_id = s.id AND p.source_incarnation = s.incarnation)`,
+  );
+  return rows.map((r) => r.id);
 }

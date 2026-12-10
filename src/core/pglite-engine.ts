@@ -16,7 +16,6 @@ import type {ActiveTokenGrantField} from './engine-sql/access-credentials.ts';
 import * as purgeSlugStores from './engine-sql/purge-slug-stores.ts';
 import type {OauthClientGrantPersist} from './engine-sql/client-grants.ts';
 import type {OauthTokenInsert} from './engine-sql/access-credentials.ts';
-import type {RelationshipKey} from './link-relationships.ts';
 import * as linkTemporalImpl from './engine-sql/link-temporal.ts';
 import * as trustFenceImpl from './engine-sql/trust-fence.ts';
 import * as fenceProjectionImpl from './engine-sql/fence-projection.ts';
@@ -80,6 +79,18 @@ import * as persistenceAdmissionImpl from './engine-sql/persistence-admission.ts
 import * as fenceRepairRecordsImpl from './engine-sql/fence-repair-records.ts';
 import * as doctorCheckpointsImpl from './engine-sql/doctor-checkpoints.ts';
 import * as fenceCensusImpl from './engine-sql/fence-census.ts';
+import type { RelationshipKey, RelationshipStateWrite } from './link-relationships.ts';
+import * as graduationDrainImpl from './engine-sql/graduation-drain.ts';
+import * as repairAppliesImpl from './engine-sql/repair-applies.ts';
+import * as twinMergeMoves from './engine-sql/twin-merge-moves.ts';
+import * as volunteerEventsImpl from './engine-sql/volunteer-events.ts';
+import type { VolunteerEventInsert } from './engine-sql/volunteer-events.ts';
+import * as graduationCatalog from './engine-sql/graduation-catalog.ts';
+import { backfillChunkVectors, backfillPageVectors, type VectorBackfillOpts } from './search-vector-backfill.ts';
+import { ensureFactsFtsIndex } from './facts/fts-index.ts';
+import * as chatUsageImpl from './engine-sql/chat-usage.ts';
+import * as doctorFactsTrustImpl from './engine-sql/doctor-facts-trust.ts';
+import * as doctorSourcesImpl from './engine-sql/doctor-sources.ts';
 import { registerManagedFilesystemEngine } from './persistence/filesystem-guard.ts';
 import { capabilitiesForEngineKind, type EngineCapabilities } from './engine-capabilities.ts';
 import { writerStamp } from './persistence/writer-versions.ts';
@@ -358,7 +369,6 @@ import * as accessTokens from './engine-sql/access-tokens.ts';
 import type { OauthClientGrantInsert, OauthTokenRung, TokenByHashCaller } from './engine-sql/access-credentials.ts';
 import type { ScopeSourceLock } from './engine-sql/access-credentials.ts';
 import * as trustScan from './engine-sql/trust-scan.ts';
-
 /**
  * #4284 — opt-in out-of-band watchdog for a PGLite disconnect with a live
  * handle. OFF by default: a DIAGNOSTIC/INCIDENT instrument (CI lanes, heavy
@@ -428,31 +438,25 @@ function pgliteCloseWatchdogMs(): { deadlineMs: number; graceMs: number } {
   }
   return { deadlineMs, graceMs };
 }
-
 type PGLiteDB = PGlite;
-
 // Tier 3 snapshot fast-restore. Reads a tar dump produced by
 // `bun run scripts/build-pglite-snapshot.ts`. Snapshot is matched against
 // the current MIGRATIONS hash via a sidecar `.version` file; on mismatch we
 // silently fall through to a normal initSchema (snapshot is just an
 // optimization, never authoritative).
 let _snapshotWarnLogged = false;
-
 let _snapshotSchemaHashMemo: string | null = null;
 const _snapshotFileMemo = new Map<string, { versionLines: string[]; blob: Blob | null } | null>();
 let _snapshotTarReads = 0;
-
 export function __snapshotMemoStatsForTests(): { tarReads: number; memoEntries: number } {
   return { tarReads: _snapshotTarReads, memoEntries: _snapshotFileMemo.size };
 }
-
 export function __resetSnapshotMemoForTests(): void {
   _snapshotSchemaHashMemo = null;
   _snapshotFileMemo.clear();
   _snapshotTarReads = 0;
   _snapshotWarnLogged = false;
 }
-
 export function tryLoadSnapshot(snapshotPath: string): Blob | null {
   try {
     let entry = _snapshotFileMemo.get(snapshotPath);
@@ -463,7 +467,6 @@ export function tryLoadSnapshot(snapshotPath: string): Blob | null {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const fs = require('node:fs') as typeof import('node:fs'); // engine-dynamic-import-ok
       const crypto = require('node:crypto') as typeof import('node:crypto'); // engine-dynamic-import-ok
-
       if (!fs.existsSync(snapshotPath)) {
         if (!_snapshotWarnLogged) {
           // eslint-disable-next-line no-console
@@ -502,7 +505,6 @@ export function tryLoadSnapshot(snapshotPath: string): Blob | null {
       entry = { versionLines, blob: null };
       _snapshotFileMemo.set(snapshotPath, entry);
     }
-
     // W0 fix-wave: the version file's dims=/model= lines record the embedding
     // shape the snapshot was BAKED with. A snapshot whose vector(dims) columns
     // differ from what THIS process would create poisons every embedding
@@ -548,7 +550,6 @@ export function tryLoadSnapshot(snapshotPath: string): Blob | null {
     return null;
   }
 }
-
 export function computeSnapshotSchemaHash(
   crypto: typeof import('node:crypto'),
   fs: typeof import('node:fs'),
@@ -577,7 +578,6 @@ export function computeSnapshotSchemaHash(
     return null;
   }
 }
-
 /**
  * v0.41.8.0 (#1340) — classify PGLite.create() init failures so
  * the user-visible hint points at the right next step.
@@ -609,7 +609,6 @@ export function computeSnapshotSchemaHash(
  * co-occurrence.
  */
 export type PgliteInitFailure = 'bunfs' | 'wasm-abort' | 'corrupt' | 'unknown';
-
 // #2674: non-Error rejections (Emscripten aborts can throw plain objects)
 // used to stringify as "[object Object]" — prefer .message when present.
 // WAL-repair wave: Emscripten's FS layer also throws message-LESS objects
@@ -631,7 +630,6 @@ export function stringifyPgliteInitError(err: unknown): string {
   }
   return String(err);
 }
-
 export function classifyPgliteInitError(message: string): PgliteInitFailure {
   if (/\$\$bunfs|ENOENT[\s\S]*pglite\.data/i.test(message)) return 'bunfs';
   // #2348: a corrupted PGLite data dir (two OS processes opened it concurrently
@@ -653,7 +651,6 @@ export function classifyPgliteInitError(message: string): PgliteInitFailure {
   }
   return 'unknown';
 }
-
 /**
  * What the auto-repair path did (or why it didn't run) for a `wasm-abort`
  * failure — folded into the user-facing error so the message never lies about
@@ -674,7 +671,6 @@ export interface PgliteInitRepairContext {
   backupPath?: string;
   detail?: string;
 }
-
 function repairContextLine(ctx: PgliteInitRepairContext): string {
   switch (ctx.repair) {
     case 'in-memory':
@@ -705,7 +701,6 @@ function repairContextLine(ctx: PgliteInitRepairContext): string {
       return '  Auto-repair was not attempted.';
   }
 }
-
 export function buildPgliteInitErrorMessage(
   verdict: PgliteInitFailure,
   original: string,
@@ -777,7 +772,6 @@ export function buildPgliteInitErrorMessage(
   }
   return `${header}\n${hint}\n  Original error: ${original}`;
 }
-
 /**
  * The loud stderr notice printed when connect() auto-repaired the data dir in
  * place. Exported for the serial regression test.
@@ -796,7 +790,6 @@ export function buildWalRepairNotice(receipt: WalRepairReceipt): string {
     `    Disable auto-repair with GBRAIN_PGLITE_WAL_REPAIR=off.`,
   ].join('\n');
 }
-
 /**
  * #2084 — PGLite's Emscripten runtime hijacks `process.exitCode` as ITS status
  * channel: instantiation REPLACES the property with an accessor whose getter
@@ -822,7 +815,6 @@ async function preservingProcessExitCode<T>(fn: () => Promise<T>): Promise<T> {
     process.exitCode = typeof pre === 'number' || typeof pre === 'string' ? pre : 0;
   }
 }
-
 /**
  * #2674 — the scratch-store probe, the diagnostic half of the issue.
  *
@@ -860,7 +852,6 @@ export interface PgliteScratchProbeResult {
   error?: string;
   verdict?: PgliteInitFailure;
 }
-
 export async function probePgliteScratchStore(
   realStorePath?: string,
 ): Promise<PgliteScratchProbeResult> {
@@ -875,7 +866,6 @@ export async function probePgliteScratchStore(
       );
     }
   }
-
   const started = Date.now();
   let db: PGlite | null = null;
   try {
@@ -911,7 +901,6 @@ export async function probePgliteScratchStore(
     await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
   }
 }
-
 export class PGLiteEngine implements BrainEngine {
   readonly [ENGINE_ROOT]: object = this;
   private vectorIterativeScan?: Promise<boolean>;
@@ -932,13 +921,11 @@ export class PGLiteEngine implements BrainEngine {
   private _disconnectRequested = false;
   private _closePoison: Error | null = null;
   private readonly _beforeDisconnect = new Set<() => Promise<void>>();
-
   /** Mandatory resident-consumer stop barrier; runs while the datastore is usable. */
   registerBeforeDisconnect(stop: () => Promise<void>): () => void {
     this._beforeDisconnect.add(stop);
     return () => { this._beforeDisconnect.delete(stop); };
   }
-
   private _attachDatabase(database: PGLiteDB): PGLiteDB {
     this._statements = new PgliteStatementCache(database);
     this._dbWork = trackPgliteDatabase(this._statements.attach(database, false));
@@ -959,17 +946,14 @@ export class PGLiteEngine implements BrainEngine {
    * Test seam + programmatic callers can surface the receipt.
    */
   walRepairReceipt: WalRepairReceipt | null = null;
-
   /** #9227: whether this engine has its datastore open under the lock that admits one process (always true for an open in-memory store). */
   holdsDatastoreLock(): boolean {
     return this._db !== null && this._lock?.acquired === true;
   }
-
   get db(): PGLiteDB {
     if (!this._db) throw new Error('PGLite not connected. Call connect() first.');
     return this._db;
   }
-
   /**
    * Engine-sql executor over the CURRENT handle (EO1): a fresh adapter on
    * every access, never stored, so a transaction clone (whose `db` getter
@@ -978,17 +962,14 @@ export class PGLiteEngine implements BrainEngine {
   private get engineSql(): SqlExecutor {
     return pgliteExecutor(this._pageTransaction || this._dbWork === null ? this.db : guardedHandle(this.db, this._checkpointGuard ??= new PgliteCheckpointGuard(), () => this._statements?.refuseReentry()));
   }
-
   // Lifecycle
   async connect(config: EngineConfig): Promise<void> {
     return this._connectWithRootRegistration(config, true);
   }
-
   async connectForRestore(config: EngineConfig, opts?: { keepRepairEpisode?: boolean }): Promise<void> { // keepRepairEpisode: the open leaves an open repair episode and its backups alone
     if (!config.database_path || this._db || this._connectPromise) throw new Error('Restore staging requires a fresh engine and an explicit datastore path');
     return this._connectWithRootRegistration(config, false, opts?.keepRepairEpisode === true);
   }
-
   private async _connectWithRootRegistration(config: EngineConfig, registerRoots: boolean, keepRepairEpisode = false): Promise<void> {
     if (this._disconnectRequested || this._closingWork || this._closePoison) throw this._closePoison ?? new PgliteClosingError();
     if (this._db || this._connectPromise) {
@@ -1027,7 +1008,6 @@ export class PGLiteEngine implements BrainEngine {
       this._adoptedLock = null;
     }
   }
-
   /**
    * Engine graduation: open a persistent datastore under a kernel lock this
    * process already holds (the rollback move-back), so ownership never gaps.
@@ -1040,7 +1020,6 @@ export class PGLiteEngine implements BrainEngine {
     this._adoptedLock = lock;
     return this._connectWithRootRegistration(config, true);
   }
-
   /**
    * Engine graduation: drain admitted statements, checkpoint and close the
    * database, then hand the kernel lock back to the caller instead of
@@ -1067,22 +1046,18 @@ export class PGLiteEngine implements BrainEngine {
     finally { this._closingWork = null; this._disconnectRequested = false; }
     return lock;
   }
-
   private async _connectInternal(config: EngineConfig, keepRepairEpisode = false): Promise<void> {
     this._snapshotLoaded = false;
     this._savedConfig = config; // #2034: remember for reconnect()
     this.walRepairReceipt = null; // per-connect: stale receipts must not survive reconnect()
     const dataDir = config.database_path || undefined; // undefined = in-memory
-
     // Automatic repair failed earlier: never open (lock + create write the data dir); refuse with the consented repair.
     const failedRepair = dataDir ? readRepairFailedMarker(dataDir) : null;
     if (dataDir && failedRepair) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(dataDir, failedRepair); // engine-dynamic-import-ok: refusal path only, keeps the consent graph off every open
-
     // Engine graduation: a tombstone, a stray datastore or a live run stops the open before the lock.
     if (dataDir) assertPgliteGraduationOpenable(dataDir, 'pre_lock');
     // Acquire file lock to prevent concurrent PGLite access (crashes with Aborted())
     this._lock = this._adoptedLock ?? await acquireLock(dataDir);
-
     if (!this._lock.acquired) {
       throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
     }
@@ -1090,7 +1065,6 @@ export class PGLiteEngine implements BrainEngine {
       try { assertPgliteGraduationOpenable(dataDir, 'locked'); }
       catch (error) { await releaseLock(this._lock); this._lock = null; throw error; }
     }
-
     // Tier 3: optional snapshot fast-restore. Only applies to in-memory
     // engines (no persistent dataDir). The snapshot was built from a fresh
     // `initSchema()` run; if the version file matches the current MIGRATIONS
@@ -1105,7 +1079,6 @@ export class PGLiteEngine implements BrainEngine {
         this._snapshotLoaded = true;
       }
     }
-
     // NOTE (#2084): PGLite's Emscripten runtime writes the WASM backend's
     // proc_exit status into `process.exitCode` (initdb here at create-time,
     // the postmaster at close-time), and the writes land asynchronously —
@@ -1150,7 +1123,6 @@ export class PGLiteEngine implements BrainEngine {
       const verdict = classifyPgliteInitError(original);
       let ctx: PgliteInitRepairContext = { repair: 'not-attempted' };
       let retryError: string | undefined;
-
       if (!dataDir && !this._db) {
         let retried: PGLiteDB | null = null;
         try {
@@ -1165,7 +1137,6 @@ export class PGLiteEngine implements BrainEngine {
           return;
         }
       }
-
       // WAL-repair wave (#223/#1670/#2575): a wasm-abort on a PERSISTENT data
       // dir is almost always torn WAL/checkpoint state from an unclean
       // shutdown — repairable in place. The seam NEVER throws (its failure
@@ -1210,7 +1181,6 @@ export class PGLiteEngine implements BrainEngine {
           }
         }
       }
-
       const wrapped = new Error(buildPgliteInitErrorMessage(verdict, original, process.platform, ctx) +
         (retryError === undefined ? '' : `\n  Cold retry error: ${retryError}`));
       const repairFailed = dataDir ? recordFailedAutoRepair(dataDir, ctx.repair, ctx.backupPath, original) : null;
@@ -1229,7 +1199,6 @@ export class PGLiteEngine implements BrainEngine {
       throw wrapped;
     }
   }
-
   async disconnect(): Promise<void> {
     this.vectorIterativeScan = undefined;
     if (this._disconnectCall) return this._disconnectCall;
@@ -1267,7 +1236,6 @@ export class PGLiteEngine implements BrainEngine {
     this._disconnectCall = call;
     return call;
   }
-
   private async _closeInternal(opts: { retainLock?: boolean } = {}): Promise<void> {
     const db = this._db;
     const lock = this._lock;
@@ -1305,7 +1273,6 @@ export class PGLiteEngine implements BrainEngine {
       watchdog?.dispose();
     }
   }
-
   /**
    * #2034: engine-parity reconnect. PGLite is single-writer in-process so it
    * doesn't suffer the pool-drop class PostgresEngine.reconnect() handles, but
@@ -1326,7 +1293,6 @@ export class PGLiteEngine implements BrainEngine {
     if (!this._db || !this._lock?.acquired || this._disconnectCall || this._closingWork || this._connectPromise) { await this.disconnect(); await this.connect(config); return; }
     return runPgliteReconnectRetainingLock(this, { closeRetainingLock: () => this.closeRetainingLock(), connectWithHeldLock: lock => this.connectWithHeldLock(config, lock), releaseLock, isPoisoned: () => this._closePoison !== null, timeoutMs: pgliteCloseTimeoutMs(), onTimeout: () => warnOncePerProcess('pglite-close-timeout', `[pglite] close exceeded ${pgliteCloseTimeoutMs()}ms; the kernel lock remains held. Await shutdown or terminate this process before reopening the datastore.`) });
   }
-
   async initSchema(opts: { embedding?: { dimensions: number; model: string } } = {}): Promise<void> {
     // Tier 3: snapshot was loaded into PGlite — schema + migrations already
     // applied. Only record the schema version, as a cold init does.
@@ -1344,7 +1310,6 @@ export class PGLiteEngine implements BrainEngine {
       dims = gw.getEmbeddingDimensions();
       model = gw.getEmbeddingModel();
     } catch { /* gateway not configured — use defaults */ } if (opts.embedding) ({ dimensions: dims, model } = opts.embedding); // a caller's explicit identity (shadow replay copies) wins
-
     const storedIdentity = await readStoredEmbeddingIdentity(this);
     if (storedIdentity) {
       if (!storedIdentity.model) throw new Error('Stored embedding model is unknown. Run gbrain migrate embeddings --status and explicitly migrate before schema initialization.');
@@ -1365,7 +1330,6 @@ export class PGLiteEngine implements BrainEngine {
     });
     await registerManagedFilesystemEngine(this, this._savedConfig?.database_path);
   }
-
   /**
    * Forward-reference bootstrap before PGLITE_SCHEMA_SQL replay; the single
    * implementation lives in `engine-sql/bootstrap.ts` (E1).
@@ -1373,7 +1337,6 @@ export class PGLiteEngine implements BrainEngine {
   private async applyForwardReferenceBootstrap(): Promise<void> {
     await applyForwardReferenceBootstrap(pgliteBootstrapTarget(this.db));
   }
-
   /** One connection: reserving it holds it for the callback (PgliteStatementCache.reserve), admitted and checkpoint-guarded like transaction(); a call into the engine from the callback is refused; inside a transaction, it is that handle. */
   async withReservedConnection<T>(fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
     const db = this.db;
@@ -1384,7 +1347,6 @@ export class PGLiteEngine implements BrainEngine {
     const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();
     return work.admit(raw => guard.runOutermost(sql => raw.query(sql), () => statements.reserve(fn)));
   }
-
   async transaction<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T> {
     if (opts?.signal?.aborted) throw transactionAborted(opts.signal);
     const run = (db = this.db) => withHeldPageKeys(this._pageTransaction ? this._heldPageKeys : null, held => db.transaction(async handle => {
@@ -1402,31 +1364,25 @@ export class PGLiteEngine implements BrainEngine {
     const guard = this._checkpointGuard ??= new PgliteCheckpointGuard();
     return this._dbWork.admit(db => guard.runOutermost(sql => db.query(sql), () => run(db)));
   }
-
   async transactionDirect<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T> {
     return this.transaction(fn, opts);
   }
-
   // Pages CRUD
   async getPage(slug: string, opts?: PageSnapshotOptions): Promise<Page | null> {
     return (await this.readPageSnapshot(slug, opts))?.page ?? null;
   }
-
   async readPageSnapshot(slug: string, opts?: PageSnapshotOptions): Promise<PageSnapshot | null> {
     return readCanonicalPageSnapshot(this.executeRaw.bind(this), slug, opts);
   }
-
   async readPageSnapshotsBatch(refs: ReadonlyArray<{ slug: string; sourceId: string }>, opts?: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean }) {
     return readPageSnapshotsBatch(this.executeRaw.bind(this), refs, opts);
   }
-
   async lockPageKeys(keys: readonly PageKey[]): Promise<void> {
     if (!this._pageTransaction) throw new Error('lockPageKeys requires engine.transaction()');
     refuseThroughEnclosing(this.db, 'Taking a page lock');
     await lockUnheldPageKeys(this, this._heldPageKeys!, keys);
   }
   private _heldPageKeys: HeldPageKeys | null = null;
-
   /**
    * v0.41.13 (#1309) — identity-based dedup pre-check.
    * See `BrainEngine.findDuplicatePage` for the contract.
@@ -1438,9 +1394,7 @@ export class PGLiteEngine implements BrainEngine {
     return pagesImpl.findDuplicatePage(scopedRead(this.engineSql), sourceId, opts);
   }
   async findDuplicatePages(sourceId: string, inputs: Parameters<typeof pagesImpl.findDuplicatePages>[2]) { return pagesImpl.findDuplicatePages(scopedRead(this.engineSql), sourceId, inputs); }
-
   private _pageTransaction = false;
-
   async putPage(slug: string, page: PageInput, opts?: PageWriteOptions): Promise<Page> {
     slug = validateSlug(slug);
     const write = async (tx: BrainEngine) => {
@@ -1454,11 +1408,9 @@ export class PGLiteEngine implements BrainEngine {
     };
     return opts?.inline && this._pageTransaction ? write(this) : this.transaction(write);
   }
-
   async deletePage(slug: string, opts?: { sourceId?: string }): Promise<void> {
     return pagesImpl.deletePage(this.engineSql, slug, opts);
   }
-
   /**
    * v0.41.19.0 — batch delete primitive. See BrainEngine.deletePages JSDoc.
    * Parity implementation with PostgresEngine.deletePages. PGLite supports
@@ -1468,7 +1420,6 @@ export class PGLiteEngine implements BrainEngine {
   async deletePages(slugs: string[], opts: { sourceId: string }): Promise<string[]> {
     return pagesImpl.deletePages(this.engineSql, slugs, opts);
   }
-
   /**
    * v0.41.19.0 — batch path → slug resolution. See BrainEngine.resolveSlugsByPaths
    * JSDoc.
@@ -1479,11 +1430,9 @@ export class PGLiteEngine implements BrainEngine {
   ): Promise<Map<string, string>> {
     return pagesImpl.resolveSlugsByPaths(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), paths, opts);
   }
-
   async softDeletePage(slug: string, opts?: { sourceId?: string }): Promise<{ slug: string } | null> {
     return pagesImpl.softDeletePage(this.engineSql, slug, opts);
   }
-
   /**
    * #4587 — batch soft-delete primitive. See BrainEngine.softDeletePages
    * JSDoc. Parity implementation with PostgresEngine.softDeletePages:
@@ -1496,18 +1445,15 @@ export class PGLiteEngine implements BrainEngine {
   async softDeletePages(slugs: string[], opts: { sourceId: string }): Promise<string[]> {
     return pagesImpl.softDeletePages(this.engineSql, slugs, opts);
   }
-
   async restorePage(slug: string, opts?: { sourceId?: string }): Promise<boolean> {
     return this.transaction(async tx => { await assertRevivalUnclaimed(tx, slug, opts?.sourceId); return pagesImpl.restorePage((tx as PGLiteEngine).engineSql, slug, opts); });
   }
-
   async purgeDeletedPages(
     olderThanHours: number,
     opts?: { dryRun?: boolean; excludeIds?: number[]; onlyIds?: number[] },
   ): Promise<{ slugs: string[]; count: number; pages?: { slug: string; source_id: string; deleted_at: Date }[] }> {
     return pagesImpl.purgeDeletedPages(this.engineSql, olderThanHours, opts);
   }
-
   async refreshPageBody(
     slug: string,
     sourceId: string,
@@ -3545,8 +3491,60 @@ export class PGLiteEngine implements BrainEngine {
   async applyDecideReviewQueue(op: decideProposals.ReviewQueueOp) { return decideProposals.applyDecideReviewQueue(this, op); }
   async listDueDecideSweepDeferred(sourceId: string, limit: number) { return decideProposals.listDueDecideSweepDeferred(this, sourceId, limit); }
   async applyDecideSweepDeferred(sourceId: string, op: decideProposals.SweepDeferredOp) { return decideProposals.applyDecideSweepDeferred(this, sourceId, op); }
+
+probePageTypes(sets: readonly (readonly string[])[], scope: PageReadScope) { return cliReadsOpsImpl.probePageTypes(this.rawRead, sets, scope); }
+readLongPageSizes(ids: readonly number[], scope: PageReadScope, opts: { includeTimeline: boolean }) { return cliReadsOpsImpl.readLongPageSizes(this.rawRead, ids, scope, opts); }
+listMalformedReaderPages(limit: number) { return doctorAccImpl.listMalformedReaderPages(this.rawRead, limit); }
+listUnknownReaders(limit: number) { return doctorAccImpl.listUnknownReaders(this.rawRead, limit); }
+listRecentReaderNarrowings(days: number, limit: number) { return doctorAccImpl.listRecentReaderNarrowings(this.rawRead, days, limit); }
+listGuestSourceRows() { return doctorSourcesImpl.listGuestSourceRows(this.rawRead); }
+listCheckoutRoots(hostId: string | null) { return doctorSourcesImpl.listCheckoutRoots(this.rawRead, hostId); }
+listPendingRoster(sourceIds: readonly string[] | null, hostId: string | null) { return doctorSourcesImpl.listPendingRoster(this.rawRead, sourceIds, hostId); }
+countDefaultSourceFiles() { return doctorSourcesImpl.countDefaultSourceFiles(this.rawRead); }
+listAdoptedSkillPackSourceIds() { return doctorSourcesImpl.listAdoptedSkillPackSourceIds(this.rawRead); }
+listTrustClaimTargets(mode: doctorFactsTrustImpl.TrustClaimTargetMode, sourceIds?: readonly string[]) { return doctorFactsTrustImpl.listTrustClaimTargets(this.rawRead, mode, sourceIds); }
+listPageAccessKeys(pageIds: readonly number[]) { return repairAppliesImpl.listPageAccessKeys(this.rawRead, pageIds); }
+moveTwinRelationships(ids: twinMergeMoves.TwinMergeIds) { return this.transaction(tx => twinMergeMoves.moveTwinRelationships(tx, ids)); }
+
+insertVolunteerEvents(rows: readonly VolunteerEventInsert[]) { return volunteerEventsImpl.insertVolunteerEvents(this, rows); }
+readVolunteerUsage(sourceIds: readonly string[], days: number) { return volunteerEventsImpl.readVolunteerUsage(this, sourceIds, days); }
+deleteVolunteerEventsOlderThan(ttlDays: number) { return volunteerEventsImpl.deleteVolunteerEventsOlderThan(this, ttlDays); }
+listStaleSyncSourceIds() { return sourcesImpl.listStaleSyncSourceIds(unscopedExecutor(this.engineSql, 'sources: the advisor read it unscoped through executeRaw')); }
+readSoleSourceId() { return sourcesImpl.readSoleSourceId(unscopedExecutor(this.engineSql, 'sources: the corpus source check read it unscoped through executeRaw')); }
+lockAllSourceRows(mode: 'update' | 'share') { return sourcesImpl.lockAllSourceRows(this.engineSql, mode); }
+readSourceChunkerVersion(sourceId: string) { return sourcesImpl.readSourceChunkerVersion(unscopedExecutor(this.engineSql, 'sources: sync preflight read it unscoped through executeRaw'), sourceId); }
+setSourceChunkerVersion(sourceId: string, version: string) { return sourcesImpl.setSourceChunkerVersion(this.engineSql, sourceId, version); }
+writeSourceUpstreamObservation(sourceId: string, observed: sourcesImpl.SourceUpstreamObservation) { return sourcesImpl.writeSourceUpstreamObservation(this.engineSql, sourceId, observed); }
+hasOAuthBoundSourceColumn() { return graduationDrainImpl.hasOAuthBoundSourceColumn(this.rawRead); }
+listDanglingOAuthClients() { return graduationDrainImpl.listDanglingOAuthClients(this.rawRead); }
+listAttendedOriginSlugs(sourceId: string, slugs?: readonly string[]) { return cliReadsImpl.listAttendedOriginSlugs(unscopedExecutor(this.engineSql, 'cli reads: attended origins inherited unscoped executor'), sourceId, slugs); }
+linkRelationshipKeysForPages(pageIds: readonly number[]) { return linkTemporalImpl.linkRelationshipKeysForPages(unscopedExecutor(this.engineSql, 'link temporal: master engine.executeRaw, unscoped'), pageIds); }
+staleLinkRelationshipKeys(limit: number) { return linkTemporalImpl.staleLinkRelationshipKeys(unscopedExecutor(this.engineSql, 'link temporal: master engine.executeRaw, unscoped'), limit); }
+removeManualLinkTransitions(rel: { from: string; to: string; linkType?: string; sourceId: string; databaseOnly?: boolean }) { return linkTemporalImpl.removeManualLinkTransitions(unscopedExecutor(this.engineSql, 'link temporal: master engine.executeRaw, unscoped'), rel); }
+edgeValidityCounts(opts: { sourceIds?: readonly string[]; staleLimit: number }) { return linkTemporalImpl.edgeValidityCounts(unscopedExecutor(this.engineSql, 'link temporal: master engine.executeRaw, unscoped'), opts); }
+listPageStatusByRef(refs: ReadonlyArray<{ source_id: string; slug: string }>, scope: { excludePrivate: boolean; includeQuarantined?: boolean }) { return linkTemporalImpl.listPageStatusByRef(unscopedExecutor(this.engineSql, 'link temporal: master engine.executeRaw, unscoped'), refs, scope); }
+readPageReferenceDate(sourceId: string, slug: string) { return linkTemporalImpl.readPageReferenceDate(unscopedExecutor(this.engineSql, 'link temporal: master engine.executeRaw, unscoped'), sourceId, slug); }
+replaceSearchVectorTriggerFunction(target: 'pages' | 'chunks', lang: string) { return searchVectorImpl.replaceSearchVectorTriggerFunction(unscopedExecutor(this.engineSql, 'link temporal: master engine.executeRaw, unscoped'), target, lang); }
+backfillSearchVectors(target: 'pages' | 'chunks', opts: Pick<VectorBackfillOpts, 'lang' | 'checkpoint' | 'tick'>) { return target === 'pages' ? backfillPageVectors(this, opts) : backfillChunkVectors(this, opts); }
+ensureFactsKeywordIndex(lang: string, notice?: (line: string) => void) { return ensureFactsFtsIndex(this, { lang, version: 0, notice }); }
+logChatUsage(row: chatUsageImpl.ChatUsageLogRow) { return chatUsageImpl.logChatUsage(this.engineSql, row); }
+async countOffGridTakeWeights() { return takesReads.countOffGridTakeWeights(this); }
+async listTakeRowsForPage(pageId: number) { return takesReads.listTakeRowsForPage(this, pageId); }
+async listHeldFenceTakeRows(spec: takesReads.HeldFenceTakeSpec) { return takesReads.listHeldFenceTakeRows(this, spec); }
+async readTakeRowTrust(pageId: number, rowNum: number) { return takesReads.readTakeRowTrust(this, pageId, rowNum); }
+listCatalogForeignKeys() { return graduationCatalog.listCatalogForeignKeys(this); }
+async countZeroWeightWithTakes() { return takesReads.countZeroWeightWithTakes(this); }
+readDoctorSources<V extends doctorSourcesImpl.DoctorSourceVariant>(variant: V, scope?: doctorSourcesImpl.DoctorSourceScope) { return doctorSourcesImpl.readDoctorSources(this.rawRead, variant, scope); }
+recordHeldGenerationRow(key: generationsImpl.GenerationRowKey, row: generationsImpl.HeldGenerationRow) { return this.transaction(tx => generationsImpl.recordHeldGenerationRow(tx.executeRaw.bind(tx), key, row)); }
+renameSource(sourceId: string, name: string) { return sourcesImpl.renameSource(this.engineSql, sourceId, name); }
+advanceSourceCommit(sourceId: string, commit: string, newestContentAt?: string | null) { return sourcesImpl.advanceSourceCommit(this.engineSql, sourceId, commit, newestContentAt); }
+writeLinkRelationshipState(write: RelationshipStateWrite) { return this.transaction(tx => linkTemporalImpl.writeLinkRelationshipState({ executeRaw: tx.executeRaw.bind(tx) }, write)); }
+writeManualLinkTransitions(rel: linkTemporalImpl.ManualLinkRelationship, rows: ReadonlyArray<{ kind: 'start' | 'end'; occurred_on: string }>) { return linkTemporalImpl.writeManualLinkTransitions(unscopedExecutor(this.engineSql, 'link temporal: inherited executor'), rel, rows); }
 }
 
 import { PgliteFacadeMembers } from './pglite-engine/facade-members.ts';
 export interface PGLiteEngine extends Pick<PgliteFacadeMembers, keyof PgliteFacadeMembers> {}
 Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PgliteFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));
+import { PgliteChatUsageFacadeMembers } from './pglite-engine/chat-usage-facade-members.ts';
+export interface PGLiteEngine extends Pick<PgliteChatUsageFacadeMembers, keyof PgliteChatUsageFacadeMembers> {}
+Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PgliteChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));
