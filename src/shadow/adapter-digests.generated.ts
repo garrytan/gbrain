@@ -259,7 +259,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part6a-link-queries.ts", "24da7fc6cb84ef7bdf0c2d783b8eec4b8495cd054ef364bb66fca8ace2eb2a78"],
 
-  ["store-members/part7-facts.ts", "61d6bb8335bf4f8c7f3a2f1ad2ce7a19df91e9e917ab31ba85fa68bd9c050c2e"],
+  ["store-members/part7-facts.ts", "77aa08d7957c50ab8d4c63b69d58f938316497c1a781b2cd80cd93e10e58f81e"],
 
   ["store-members/people-promotions.ts", "0c4af8e2ae1778678426448068377b259edb929d28fc9411239226fd1d2ffff9"],
 
@@ -341,7 +341,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/trust-fence.ts", "1d98db71fd437a258868a4a6e85a3a3c5a2f5a7aa1b84e62af8dcdcb5be6e86e"],
 
-  ["store-members/trust-withdrawals.ts", "fdd9a36da08c64d1b2e5d9b4b26d4884499d9f4b1560b517e6fb170c5348006b"],
+  ["store-members/trust-withdrawals.ts", "ee76c1373dbb521005c8d434c206de874db19d18068cfa0d66814581d972ea35"],
 
   ["store-members/twin-merge.ts", "f2d02c159e5bd9262af86bdc7e0394c8c7caba5dab264928effb7b3274c3b211"],
 
