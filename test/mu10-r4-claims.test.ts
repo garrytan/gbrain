@@ -7,6 +7,7 @@ import { servedConnectionOf } from '../src/core/rust-engine/served/store-returni
 import { verifyRemoteClaim } from '../src/core/rust-engine/served/remote-claim.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { addMember, addGroup, bindCredential, disableMember } from '../src/core/access/members.ts';
+import { linkMember, storedActorIdentity } from '../src/core/access/actor.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { remoteCallerAccess } from '../src/core/access/caller.ts';
@@ -45,7 +46,7 @@ function claimEngine(f: Fixture): BrainEngine {
   return (servedConnectionOf(f.engine) ? servedOwnerOf(f.engine) : f.engine) as BrainEngine;
 }
 
-type Patchable = 'readOauthClient' | 'readAccessTokenWriteGrant' | 'readLiveMember';
+type Patchable = 'readOauthClient' | 'readAccessTokenWriteGrant' | 'readLiveMember' | 'readAccessMembers' | 'readOAuthClientMemberGrant' | 'readAccessTokenMemberGrant';
 
 /** Run `run` with one store member wrapped on the engine the claim check reads (the served owner's engine on a served arm). */
 async function patchAround<T>(f: Fixture, method: Patchable, wrap: (orig: (...args: never[]) => Promise<unknown>) => (...args: never[]) => Promise<unknown>, run: () => Promise<T>): Promise<T> {
@@ -305,7 +306,7 @@ for (const kind of ['token', 'client'] as const) {
         try { promoted = await check(f, auth, null); } catch (error) { promoted = error; }
       }));
       expect(rebound).toBe(true);
-      expect(liveReads).toBeGreaterThanOrEqual(2);
+      expect(liveReads).toBeGreaterThanOrEqual(1);
       expect(promoted).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
     });
   });
@@ -341,6 +342,161 @@ for (const kind of ['token', 'client'] as const) {
       }));
       expect(rebound).toBe(true);
       expect(liveReads).toBeGreaterThanOrEqual(2);
+      expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+    });
+  });
+  test(`M3-2C ${kind}: a single rebind to the owner never accepts a forged owner record`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      const credId = f.auth.principal!.id;
+      // The forged record is the owner's own record (the fixture binds the credential to the owner):
+      // a caller whose credential is bound to a plain member sends it with the owner's identity and flags.
+      const forged = await record(f);
+      await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
+      const bobAuth = { ...f.auth, member: { id: OTHER, groups: [] } } as AuthInfo;
+      // Rebind the credential to the owner while the store record re-reads it, and never rebind back.
+      let grantReads = 0;
+      let rebound = false;
+      let answered: unknown = undefined;
+      await patchAround(f, kind === 'client' ? 'readOauthClient' : 'readAccessTokenWriteGrant', orig => async (...args: never[]) => {
+        const row = await orig(...args);
+        grantReads++;
+        if (!rebound && grantReads === (kind === 'client' ? 1 : 2)) {
+          rebound = true;
+          await bindCredential(f.store, { kind, id: credId }, { member: OWNER });
+        }
+        return row;
+      }, async () => {
+        try { answered = await check(f, bobAuth, forged); answered = 'ran'; } catch (error) { answered = error; }
+      });
+      expect(rebound).toBe(true);
+      expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+    });
+  });
+  test(`M3-2D ${kind}: a double rebind never promotes a forged owner record`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      const credId = f.auth.principal!.id;
+      const via = kind === 'token' ? 'legacy_token' : 'oauth_client';
+      const forged = await record(f);
+      await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
+      const bobAuth = { ...f.auth, member: { id: OTHER, groups: [] } } as AuthInfo;
+      // Rebind to the owner while the store record re-reads the credential, and back once the binding
+      // reads fire again: the double rebind must not hand the forged owner record the call.
+      let grantReads = 0;
+      let liveReads = 0;
+      let rebound = false;
+      let answered: unknown = undefined;
+      await patchAround(f, kind === 'client' ? 'readOauthClient' : 'readAccessTokenWriteGrant', orig => async (...args: never[]) => {
+        const row = await orig(...args);
+        grantReads++;
+        if (!rebound && grantReads === (kind === 'client' ? 1 : 2)) {
+          rebound = true;
+          await bindCredential(f.store, { kind, id: credId }, { member: OWNER });
+        }
+        return row;
+      }, () => patchAround(f, 'readLiveMember', orig => async (viaKey: never, key: never) => {
+        const row = await orig(viaKey, key);
+        if (viaKey === via && key === credId) {
+          liveReads++;
+          if (liveReads === 2) await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
+        }
+        return row;
+      }, async () => {
+        try { answered = await check(f, bobAuth, forged); answered = 'ran'; } catch (error) { answered = error; }
+      }));
+      expect(rebound).toBe(true);
+      expect(liveReads).toBeGreaterThanOrEqual(1);
+      expect(answered).toMatchObject({ code: 'permission_denied' });
+    });
+  });
+  test(`M3-2E ${kind}: a single rebind to the owner never promotes a record-less frame`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      const credId = f.auth.principal!.id;
+      await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
+      const bobAuth = { ...f.auth, member: { id: OTHER, groups: [] } } as AuthInfo;
+      // Rebind to the owner while the store record re-reads the credential, and never rebind back.
+      let grantReads = 0;
+      let rebound = false;
+      let answered: unknown = undefined;
+      await patchAround(f, kind === 'client' ? 'readOauthClient' : 'readAccessTokenWriteGrant', orig => async (...args: never[]) => {
+        const row = await orig(...args);
+        grantReads++;
+        if (!rebound && grantReads === (kind === 'client' ? 1 : 2)) {
+          rebound = true;
+          await bindCredential(f.store, { kind, id: credId }, { member: OWNER });
+        }
+        return row;
+      }, async () => {
+        try { answered = await check(f, bobAuth, null); answered = 'ran'; } catch (error) { answered = error; }
+      });
+      expect(rebound).toBe(true);
+      expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+    });
+  });
+  test(`M3-2F ${kind}: a mid-call demotion from the owner never keeps the owner's record`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      const credId = f.auth.principal!.id;
+      // The forged record is the owner's own; the credential is bound to the owner and demoted after the
+      // store record read its live member row, to a plain member and to no member.
+      const forged = await record(f);
+      for (const to of [{ member: OTHER }, { member: null }]) {
+        await bindCredential(f.store, { kind, id: credId }, { member: OWNER });
+        let demoted = false;
+        let answered: unknown = undefined;
+        await patchAround(f, 'readAccessMembers', orig => async (...args: never[]) => {
+          const rows = await orig(...args);
+          const lookup = args[0] as { id?: unknown } | undefined;
+          if (!demoted && lookup && typeof lookup === 'object' && lookup.id === OWNER) {
+            demoted = true;
+            await bindCredential(f.store, { kind, id: credId }, to);
+          }
+          return rows;
+        }, async () => {
+          try { answered = await check(f, f.auth, forged); answered = 'ran'; } catch (error) { answered = error; }
+        });
+        expect(demoted).toBe(true);
+        expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+      }
+    });
+  });
+  test(`M3-2G ${kind}: a rebind that returns inside the store record build never runs the call`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      const credId = f.auth.principal!.id;
+      await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
+      const bobAuth = { ...f.auth, member: { id: OTHER, groups: [] } } as AuthInfo;
+      // Rebind to the owner while the store record re-reads the credential, and back to the claimed member
+      // while the record build checks the member grant: the binding matches again by the final read, so only
+      // the record-vs-binding check answers the window.
+      let grantReads = 0;
+      let rebound = false;
+      let answered: unknown = undefined;
+      await patchAround(f, kind === 'client' ? 'readOauthClient' : 'readAccessTokenWriteGrant', orig => async (...args: never[]) => {
+        const row = await orig(...args);
+        grantReads++;
+        if (!rebound && grantReads === (kind === 'client' ? 1 : 2)) {
+          await bindCredential(f.store, { kind, id: credId }, { member: OWNER });
+        }
+        return row;
+      }, () => patchAround(f, kind === 'client' ? 'readOAuthClientMemberGrant' : 'readAccessTokenMemberGrant', orig => async (...args: never[]) => {
+        const row = await orig(...args);
+        if (!rebound) {
+          rebound = true;
+          await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
+        }
+        return row;
+      }, async () => {
+        try { answered = await check(f, bobAuth, null); answered = 'ran'; } catch (error) { answered = error; }
+      }));
+      expect(rebound).toBe(true);
       expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
     });
   });
@@ -414,10 +570,39 @@ for (const kind of ['token', 'client'] as const) {
       const f = await fixture(arm.engine, arm.backend, kind);
       const own = await record(f);
       const claimed = { ...own, remotePolicy: null } as unknown as CallerAccess;
-      const result = await check(f, f.auth, claimed) as { access?: CallerAccess };
-      // The claimed record's absent policy never reaches the session: the store's policy rides along.
-      if (servedConnectionOf(f.engine)) expect(result && typeof result === 'object').toBe(true);
-      else expect(result.access?.remotePolicy).toEqual(own.remotePolicy);
+      // Direct claim-check on every arm (the served owner's engine there), so the resolved record is
+      // observable on the served wire's arm too, not only where check() runs in process.
+      const result = await withCallerAccess(claimed, () => withRemoteCaller(true, () =>
+        verifyRemoteClaim(claimEngine(f), 'list_skills', operationsByName['list_skills']!, f.auth, 'http'))) as unknown as { access?: CallerAccess };
+      expect(result.access?.remotePolicy).toEqual(own.remotePolicy);
+      // The wire path agrees: the same claimed record runs over the served connection.
+      await check(f, f.auth, claimed);
     });
   });
 }
+
+test('R7 token: an attested actor frame accepts only its own member as its claimed audience', async () => {
+  await onArms(async arm => {
+    await resetArm(arm);
+    const f = await fixture(arm.engine, arm.backend, 'token');
+    const credId = f.auth.principal!.id;
+    // The credential holds the attest right (an unbound token may name the people a trusted system serves)
+    // and the actor links to the plain member.
+    await bindCredential(f.store, { kind: 'token', id: credId }, { member: null, attestActor: 'qm', attestOps: ['list_skills'] });
+    await linkMember(f.store, OTHER, 'qm', 'bob-qm-id');
+    const actorAuth = { ...f.auth, member: null } as AuthInfo;
+    const actor = { system: 'qm', external_id: 'bob-qm-id', member: OTHER };
+    // The record the actor branch of the check builds for this frame, mirrored from the same helpers: its
+    // audience is the actor's own member, so it is the honest claimed record.
+    const claimAuth = { token: '', clientId: credId, scopes: [], principal: f.auth.principal, member: null } as unknown as AuthInfo;
+    const base = await remoteCallerAccess(f.store, claimAuth, undefined, 'http', null, undefined, false);
+    const identity = await storedActorIdentity(f.store, f.auth.principal!, actor, 'list_skills');
+    const own = { ...base, identity, audience: [`member:${OTHER}`], audienceIdentities: [], actor, owner: false, lineage: false,
+      hidePrivate: true, privateReadableSources: [], ownerReadsRestricted: false, audienceKindMembers: [] } as unknown as CallerAccess;
+    // A claimed audience naming the owner, and a malformed one, are records the store did not build for this actor.
+    await denied(() => check(f, actorAuth, { ...own, audience: [`member:${OWNER}`] }, 'list_skills', { schema_version: 2 }), 'access_mismatch');
+    await denied(() => check(f, actorAuth, { ...own, audience: ['bogus'] as never }, 'list_skills', { schema_version: 2 }), 'access_mismatch');
+    // The actor's own member as the audience is the record the store builds, so the frame runs.
+    await check(f, actorAuth, own, 'list_skills', { schema_version: 2 });
+  });
+});

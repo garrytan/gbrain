@@ -65,8 +65,10 @@ async function storedScopes(engine: BrainEngine, principal: Principal, auth: Aut
     if (auth.clientId !== principal.id) throw refused('client_mismatch', name);
     // The client's stored operation allowlist governs a served whole operation exactly as the legacy token's
     // does below (and as the reference engines read it, grants/model.ts): the stored column is the list, so a
-    // frame that omits its own cannot run past an operation the store does not grant.
-    return { scopes: typeof row.scope === 'string' ? row.scope.split(/\s+/).filter(Boolean) : [], operations: stringArray(row.allowed_operations) };
+    // frame that omits its own cannot run past an operation the store does not grant. A column that is NULL
+    // leaves the list unset (unrestricted, as the write path reads it); anything else that is not a string array
+    // grants nothing (fail closed, as src/core/ops/persistence.ts reads the same column).
+    return { scopes: typeof row.scope === 'string' ? row.scope.split(/\s+/).filter(Boolean) : [], operations: row.allowed_operations == null ? null : (stringArray(row.allowed_operations) ?? []) };
   }
   const row = await engine.readAccessTokenWriteGrant(principal.id);
   if (!row || row.revoked_at != null) throw refused('credential_revoked', name);
@@ -79,9 +81,18 @@ const within = (xs: readonly string[] | undefined, of: readonly string[] | undef
 const canonical = (value: unknown) => JSON.stringify(value, (_k, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v)
   ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v));
 
-/** The record the store gives `principal` for this call: its own, its claimed audience's, or its attested actor's. */
-async function storedRecord(engine: BrainEngine, principal: Principal, claimed: CallerAccess, op: Operation, transport: string, name: string): Promise<Partial<CallerAccess>> {
-  const auth = { token: '', clientId: principal.id, scopes: [], principal } as unknown as AuthInfo;
+/** The record the store gives `principal` for this call: its own, its claimed audience's, or its attested actor's. The
+ * binding `member` is the one `verifyRemoteClaim` verified against the store, so the record it builds never widens with
+ * a rebind that lands between the verification and this read: `remoteCallerAccess` resolves the caller's identity from
+ * it, not from a fresh binding read. The store's `may_act_for` is read here too, so an audience resolves exactly as it
+ * did before the member was pinned (a caller-supplied list never widens it). */
+async function storedRecord(engine: BrainEngine, principal: Principal, claimed: CallerAccess, op: Operation, transport: string, name: string,
+  member: { id: string; groups: readonly string[] } | null): Promise<Partial<CallerAccess>> {
+  let mayActFor: string[] | string | null = null;
+  try {
+    mayActFor = await engine.readMayActFor(principal.kind === 'oauth_client' ? 'oauth_client' : 'legacy_token', principal.id);
+  } catch { /* unreadable: permits nothing, as mayActForOf reads it */ }
+  const auth = { token: '', clientId: principal.id, scopes: [], principal, member, mayActFor } as unknown as AuthInfo;
   if (claimed.actor) {
     const actor = parseStoredActor(claimed.actor);
     if (!actor) throw refused('access_mismatch', name);
@@ -155,8 +166,11 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
   const claim: readonly string[] | null | undefined = auth.member && typeof auth.member === 'object'
     ? identityFor(auth.member.id, auth.member.groups) : auth.member === null ? null : undefined;
   const frameTransport = typeof transport === 'string' ? transport : 'http';
+  // The binding the caller just proved (its member and groups, or none): the store record below is built from it,
+  // never from a fresh binding read, so a rebind between the proof and the record cannot widen the record.
+  const verifiedMember = auth.member === null ? null : { id: (auth.member as { id: string }).id, groups: [...(auth.member as { groups: string[] }).groups] };
   const storedAccess = async () => storedRecord(engine, principal, claimed ?? { audience: null, actor: null } as CallerAccess, op,
-    frameTransport, name);
+    frameTransport, name, verifiedMember);
   if (claim !== undefined) {
     // (b) A rebind or a null-member claim never promotes and never keeps the raw caller snapshot: member_mismatch.
     const claimMember = claim === null ? null : claim?.find(identity => identity.startsWith('member:'))?.slice('member:'.length) ?? null;
@@ -173,13 +187,16 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
   // dispatcher's own derivation does (mcp/dispatch.ts), whatever its owner flag says. The store record itself
   // never sets the flag, so it is derived here once and used on both sides of the comparison below.
   own.ownerReads = claimed?.audience?.length || frameTransport === 'stdio' ? false : !!own.owner;
-  // (d) The binding above was read once, before the store record was built: a credential rebound, disabled, or
-  // bound to a member who is no longer live in between must not hand an already-verified claim the new binding's
-  // wider record. The member the credential is bound to is checked live again, and on a record-less frame the
-  // record the store built must still name the binding the caller claimed, so a mid-call rebind answers
-  // member_mismatch instead of promoting the call.
+  // (d) The binding above was read once, before the store record was built, and the record was built from the
+  // binding the caller proved, so a rebind in between never widens it: the checks below answer member_mismatch
+  // instead. The member the credential is bound to is checked live again; a plain frame's record (no audience,
+  // no actor) must still name the binding the caller proved — its identity is the verified binding's, so a record
+  // that names another member is a promotion; and the binding must not have moved since it was read, so a single
+  // rebind to another member fails here. A double rebind back passes these checks and still answers the record the
+  // verified binding builds, never the promotion.
   if (await boundMemberNotLive(engine, principal.kind === 'oauth_client' ? 'client' : 'token', principal.id)) throw refused('member_mismatch', name);
-  if (claimed === null && sorted(own.identity) !== sorted(bound)) throw refused('member_mismatch', name);
+  if (!claimed?.actor && !claimed?.audience?.length && sorted(own.identity) !== sorted(bound)) throw refused('member_mismatch', name);
+  if (sorted(await memberIdentityFor(engine, { principal })) !== sorted(bound)) throw refused('member_mismatch', name);
   if (claimed !== null && !narrows(claimed, own)) throw refused('access_mismatch', name);
   // The store's remote policy always governs the session (its serves axes, its privacy relaxation): the claimed record
   // keeps its own narrower visibility but never carries a policy the store did not build, so a record whose remotePolicy
