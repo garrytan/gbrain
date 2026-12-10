@@ -20,7 +20,7 @@ import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionCon
 import { httpInstructionTools } from '../mcp/initialize-context.ts';
 import { installCapabilitiesResource, mcpAdministrationGuidance } from '../mcp/capabilities.ts';
 import { createSkillResources } from '../mcp/skill-resources.ts';
-import { resolveAuthCapabilities } from '../core/harness/capabilities.ts';
+import { filterCallableOperations, resolveAuthCapabilities } from '../core/harness/capabilities.ts';
 import { ambientOptsFrom, writebackCaller, type WritebackConfig } from '../core/facts/writeback-config.ts';
 import { resolveAgentWriteback } from '../core/facts/writeback-settings.ts';
 import { OWNER_MEMBER_KEY } from '../core/search/private-visibility.ts';
@@ -29,7 +29,7 @@ import { hasScope, operationScopesAllowed } from '../core/scope.ts';
 import { summarizeMcpParams, dispatchToolCall, requestLogStatusForResult, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn, acceptedPendingReceipt, unknownToolEnvelope, errorResult, dispatchRenderContext, grantBlockedNotices, admitNotices, audienceRefusal, type ToolResult } from '../mcp/dispatch.ts';
 import { toAgentError } from '../core/agent-output.ts';
 import { STATUS_TOOL_NAME, statusModeOf, statusToolResult } from '../mcp/status-mode.ts';
-import { isCallable, publishGatesFromDisabled } from '../core/ops/callable.ts';
+import { publishGatesFromDisabled } from '../core/ops/callable.ts';
 import { scopeDeniedError } from '../core/ops/op-fix.ts';
 import { resolveStrictParamsMode } from '../mcp/validate-params.ts';
 import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, isLegacyBridgeCatalogClient, resolveResultRowsMode, resultRowsForRequest, type ResultRowsMode } from '../mcp/result-rows.ts';
@@ -53,7 +53,6 @@ import { GUEST_HEADER } from '../core/guests/admission.ts';
 import { ACTOR_HEADER, EXTERNAL_ID_RE, QM_AUDIENCE_HEADER } from '../core/access/actor-model.ts';
 import { parseAgentLabel, AGENT_LABEL_HEADER } from '../core/persistence/attribution.ts';
 import { qmMemoryToolResult } from '../core/ops/qm-memory.ts';
-import { attestableOp } from '../core/access/actor.ts';
 
 const actorResourceRefusal = () => new McpError(ErrorCode.InvalidRequest,
   `actor_not_attested: resources are never read as an attested person, so nothing was read. Read resources without ${ACTOR_HEADER}.`,
@@ -264,8 +263,9 @@ function createMcpRequestServer(
     ...await readInstructionContent(engine),
   }));
   installCapabilitiesResource(server, async () => {
+    const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
     return { transport: authTransport(authInfo), client_id: authInfo.clientId,
-      ...await resolveAuthCapabilities(authInfo, engine, config, { surfaceCeiling }), administration: mcpAdministrationGuidance(mcpResourceUrl.toString()) };
+      ...await resolveAuthCapabilities(authInfo, engine, config, { surfaceCeiling, allowedOps: surfaceAllowedOps, attest }), administration: mcpAdministrationGuidance(mcpResourceUrl.toString()) };
   }, state.actorHeader != null || state.audienceHeader !== undefined ? undefined : createSkillResources(engine, async () => {
     const sourceId = authInfo.sourceId ?? 'default';
     const { noGrantFederatedScope } = await import('../core/source-resolver.ts');
@@ -321,10 +321,16 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
   const publishGates = publishGatesFromDisabled(mcpOperations, gateDisabled);
   // GST-359 C1: under a valid x-qm-actor header from an attest credential, only the operations it may run as the person.
   const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
-  const visibleOps = mcpOperations.filter(op =>
-    isCallable(op, { transport: 'http', surface, scopes: authInfo.scopes, publishGates, allowedOps: surfaceAllowedOps, extraOps: grantedCompatOpsForAuth(authInfo, surface, state.surfaceCeiling) })
-    && opAllowedForBoundClient(authInfo, op) && (!attest || (attest.ops.includes(op.name) && attestableOp(op.name, op))),
-  );
+  const visibleOps = filterCallableOperations(mcpOperations, {
+    transport: 'http',
+    surface,
+    surfaceCeiling: state.surfaceCeiling,
+    scopes: authInfo.scopes,
+    publishGates,
+    auth: authInfo,
+    allowedOps: surfaceAllowedOps,
+    attest,
+  });
   // WP3 (amendment 14): ONE schema mapper — the inline map this handler
   // carried is unified onto buildToolDefs so the byte-pin test covers the
   // transport consumers actually use. strict_params is read dual-plane
