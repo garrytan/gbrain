@@ -310,7 +310,7 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
   const bodyContent = head.body;
   const dbRetired = isRetiredPageFrontmatter(snapshot.page.frontmatter);
   const effectiveFrontmatter = dbRetired ? snapshot.page.frontmatter : head.frontmatter;
-  const extracted = await extractPageLinks(slug, bodyContent, effectiveFrontmatter, snapshot.page.type, resolver,
+  const extracted = await extractPageLinks(slug, content, effectiveFrontmatter, snapshot.page.type, resolver,
     { ...opts, skipFrontmatter: !includeFrontmatter, targetType: (targetSlug, targetSourceId) => {
       const result = resolve(slug, { targetSlug, targetSourceId, linkType: '', context: '' });
       return result.ok ? metadata.get(`${result.toSourceId}\0${targetSlug}`)?.type : undefined;

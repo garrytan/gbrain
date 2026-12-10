@@ -1208,6 +1208,25 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
       'people/alice-stale->meetings/hr-sync',
       'people/bob-stale->meetings/hr-sync',
     ]);
+    await importFromContent(engine, 'meetings/hr-sync', hrMeetingContent, { noEmbed: true, sourceId: 'src-stale-mentions' });
+    const hrOwnership = await fileLinkOwnership(engine, 'src-stale-mentions');
+    const hrSnap = await engine.readPageSnapshot('meetings/hr-sync', { sourceId: 'src-stale-mentions' });
+    await replaceFileLinks(engine, 'meetings/hr-sync', 'src-stale-mentions', hrLinks, false, hrSnap!, hrOwnership, hrMeetingContent, {
+      pack: null,
+      globalBasename: false,
+    });
+    const hrDbLinks = await engine.executeRaw<{ from_slug: string; to_slug: string; link_type: string }>(
+      `SELECT pf.slug AS from_slug, pt.slug AS to_slug, l.link_type
+         FROM links l
+         JOIN pages pf ON pf.id = l.from_page_id
+         JOIN pages pt ON pt.id = l.to_page_id
+        WHERE pf.source_id = 'src-stale-mentions' AND pt.slug = 'meetings/hr-sync'
+        ORDER BY pf.slug, l.link_type`,
+    );
+    expect(hrDbLinks.map(l => `${l.from_slug}->${l.to_slug}:${l.link_type}`)).toEqual([
+      'people/alice-stale->meetings/hr-sync:attended',
+      'people/bob-stale->meetings/hr-sync:attended',
+    ]);
   });
 
   test('GST-5974 review p1 (Astra #3 & #4 / Opus #1): revalidates removed attended edges before publication and keeps target quarantine consistent with scan', async () => {
