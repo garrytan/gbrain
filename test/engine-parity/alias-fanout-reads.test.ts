@@ -15,10 +15,11 @@
  *    `.catch(() => [])` reads a refused member as no rows, as it read a refused raw statement before.
  *  - Why existing coverage misses it: test/search-alias-fanout.test.ts runs the fan-out on PGLite only and checks what
  *    the search finds, not the rows each read returns or their order.
- *  - The exact-title lookup (findPagesByTitles) carries the page-visibility filter and stays at its call site in this slice.
- *  - Seam: none (typed methods only). The Rust arm holds these members as raw_sql and ends each case on the typed refusal.
+ *  - Exact-title lookup follows the same page policy under `excludePrivate`; private rows require the caller's grant.
+ *  - Seam: none (typed methods only).
  */
 import { describe, expect } from 'bun:test';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -49,6 +50,47 @@ async function titled(engine: BrainEngine, backend: Parameters<typeof createSour
 }
 
 describe('engine parity: alias fan-out reads', () => {
+  parityTest(
+    'findPagesByTitles matches live pages of the listed sources and types, by source then slug',
+    { methods: ['putPage', 'softDeletePage', 'findPagesByTitles'] },
+    async (engine, backend) => {
+      await titled(engine, backend);
+      const all = await engine.findPagesByTitles(['acme example', 'widget co'], ['other', 'default'], ['person', 'company']);
+      const other = await engine.findPagesByTitles(['acme example'], ['other'], ['person']);
+      const wrongType = await engine.findPagesByTitles(['acme example'], ['default'], ['note']);
+      const empty = await engine.findPagesByTitles([], ['default'], ['person']);
+      expect(all).toEqual([
+        { source_id: 'default', slug: 'companies/widget-co', t: 'widget co' },
+        { source_id: 'default', slug: 'people/acme-a', t: 'acme example' },
+        { source_id: 'default', slug: 'people/acme-b', t: 'acme example' },
+        { source_id: 'default', slug: 'people/acme-private', t: 'acme example' },
+        { source_id: 'default', slug: 'people/acme-readers', t: 'acme example' },
+        { source_id: 'other', slug: 'people/acme-b', t: 'acme example' },
+      ]);
+      expect({ other, wrongType, empty }).toEqual({
+        other: [{ source_id: 'other', slug: 'people/acme-b', t: 'acme example' }],
+        wrongType: [{ source_id: 'default', slug: 'notes/acme', t: 'acme example' }],
+        empty: [],
+      });
+      return { all, other, wrongType, empty };
+    },
+  );
+
+  parityTest(
+    'findPagesByTitles applies the caller page policy only under excludePrivate',
+    { methods: ['putPage', 'softDeletePage', 'findPagesByTitles'] },
+    async (engine, backend) => {
+      await titled(engine, backend);
+      const open = await engine.findPagesByTitles(['acme example'], ['default'], ['person']);
+      const hidden = await engine.findPagesByTitles(['acme example'], ['default'], ['person'], { excludePrivate: true });
+      const granted = await withCallerAccess({ identity: ['member:alice-example'], privateReadableSources: ['default'], hidePrivate: true }, async () =>
+        (await engine.findPagesByTitles(['acme example'], ['default'], ['person'], { excludePrivate: true })).map(row => row.slug));
+      expect(open.map(row => row.slug)).toEqual(['people/acme-a', 'people/acme-b', 'people/acme-private', 'people/acme-readers']);
+      expect(hidden.map(row => row.slug)).toEqual(['people/acme-a', 'people/acme-b']);
+      expect(granted).toEqual(['people/acme-a', 'people/acme-b', 'people/acme-private', 'people/acme-readers']);
+      return { open, hidden, granted };
+    },
+  );
   parityTest(
     'resolveCaseSensitiveAliases finds no row for frontmatter aliases, which are never case-sensitive',
     { methods: ['putPage', 'setPageAliases', 'resolveCaseSensitiveAliases'] },

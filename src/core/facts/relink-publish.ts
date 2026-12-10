@@ -208,9 +208,8 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
     if (target.fixes.length) normalized = { fences_normalized: pageFencesNormalized({ sourceId: row.source_id, slug: row.slug, fixes: target.fixes,
       writer: row.principal_kind, path: snapshot.page.source_path ?? null, remote: row.authority.remote }) };
     const parsed = parseFactsFence(body);
-    const [max] = await engine.executeRaw<{ n: number }>(
-      'SELECT COALESCE(MAX(row_num),0)::int AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [row.source_id, row.slug]);
-    let next = Math.max(Number(max?.n ?? 0), 0, ...parsed.facts.map(f => f.rowNum)) + 1;
+    const max = await engine.maxFenceRowNum(row.source_id, row.slug);
+    let next = Math.max(max, 0, ...parsed.facts.map(f => f.rowNum)) + 1;
     for (const link of links) {
       const v = link.value;
       const rowNum = next++;

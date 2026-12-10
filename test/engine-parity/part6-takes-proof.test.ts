@@ -18,6 +18,7 @@ async function seedOffGridTake(engine: Parameters<typeof createSource>[0], backe
   if (backend === 'rust') {
     const seedId = 'part6-takes-proof-off-grid';
     const store = (engine as RustEngine).openStore('part6-takes-proof off-grid fixture');
+    await store.configureSeedFingerprintContext(seedId, 'native-v1');
     await store.importRelation(seedId, 'pages', [{
       id: '1000001', source_id: 'default', slug: 'notes/off-grid-seeded', type: 'note', title: 'Off-grid seeded',
       compiled_truth: 'Off-grid seeded body', timeline: '', frontmatter: '{}', knowledge_revision: '1',

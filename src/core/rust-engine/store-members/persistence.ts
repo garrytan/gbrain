@@ -219,3 +219,4 @@ export const insertWriteRequest: StoreMember<[row: WriteRequestInsert], WriteReq
 /** A source's incarnation and archive flag, or null. FOR SHARE changes nothing in one store write. */
 export const readSourceMembership: StoreMember<[sourceId: string, opts?: { lock?: boolean | 'update' }], SourceMembership | null> = (brain, sourceId) =>
   storeCall({ member: 'readSourceMembership' }, () => brain.readSourceMembership(sourceId));
+/** Consumer registry is intentionally absent from the native store; these public members refuse through the member table. */

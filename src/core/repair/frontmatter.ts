@@ -636,8 +636,7 @@ export const frontmatterRepair: RepairHandler = {
 
 async function rootFor(engine: BrainEngine, repair: ApprovedRepair): Promise<{ root: string; incarnation: string }> {
   if (repair.mode === 'managed') return managedRepairRoot(engine, repair.source_id);
-  const [row] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [repair.source_id]);
-  const root = row?.local_path ?? (repair.source_id === 'default' ? await engine.getConfig('sync.repo_path') : null);
+  const root = await engine.readSourceLocalPath(repair.source_id) ?? (repair.source_id === 'default' ? await engine.getConfig('sync.repo_path') : null);
   if (!root) throw opError('source_changed', `Source ${repair.source_id} has no local checkout any more, so nothing was written.`, 'Preview the repair again on the host that holds the checkout.');
   return { root, incarnation: '' };
 }

@@ -145,7 +145,7 @@ export const EFFECT_OWNER_KEY_SQL = (e: string) =>
  * the Git and mirror kinds still take the worktree's native lock first. An effect holding a recovery record keeps its own
  * path (`selectEffectRecoveries` under the native lock).
  */
-const DEAD_OWNER_EFFECT_SQL = (e: string, param: string) => `${e}.state='running' AND ${e}.recovery IS NULL
+export const DEAD_OWNER_EFFECT_SQL = (e: string, param: string) => `${e}.state='running' AND ${e}.recovery IS NULL
   AND ${e}.claim_owner->>'token'=${e}.execution_token::text AND ${EFFECT_OWNER_KEY_SQL(e)}=ANY(${param}::text[])`;
 /** The `claim_owner` stamp of the claim minting `token`: this process (`claimOwner`). */
 export const effectClaimStamp = (token: string) => JSON.stringify({ token, owner: claimOwner() });
@@ -157,21 +157,10 @@ export const effectClaimStamp = (token: string) => JSON.stringify({ token, owner
 export async function claimPersistenceEffect(engine: BrainEngine, hostId: string, deadOwners: readonly string[] = []): Promise<PersistenceEffect | null> {
   return engine.transactionDirect(async tx => {
     await declarePersistenceProtocol(tx);
-    const [candidate] = await tx.executeRaw<PersistenceEffect>(`SELECT e.* FROM persistence_effects e
-      LEFT JOIN persistence_worktrees w ON w.id=e.worktree_id
-      WHERE (e.state='queued' OR e.state='running' AND e.claim_expires_at<now() OR ${DEAD_OWNER_EFFECT_SQL('e', '$2')}) AND e.next_attempt_at<=now()
-      AND (e.worktree_id IS NULL OR w.owner_host_id=$1::uuid) AND (e.worktree_id IS NULL OR ${refreshFenceClear('e')})
-      AND e.recovery IS NULL AND NOT EXISTS (SELECT 1 FROM persistence_effects blocked
-        WHERE blocked.worktree_id=e.worktree_id AND blocked.recovery IS NOT NULL)
-      AND NOT EXISTS (SELECT 1 FROM persistence_requests blocked
-        WHERE blocked.worktree_id=e.worktree_id AND blocked.recovery IS NOT NULL)
-      AND (e.kind='withdrawal-mirror' OR NOT EXISTS (SELECT 1 FROM persistence_effects mirror
-        WHERE mirror.request_id=e.request_id AND mirror.kind='withdrawal-mirror' AND mirror.state IN ('queued','running')))
-      ORDER BY e.next_attempt_at,e.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, [hostId, [...deadOwners]]);
+    const candidate = await tx.selectClaimableEffect<PersistenceEffect>(hostId, deadOwners);
     if (!candidate) return null;
     const token = randomUUID();
-    const [claimed] = await tx.executeRaw<PersistenceEffect>(`UPDATE persistence_effects SET state='running',execution_token=$2::uuid,claim_owner=$3::text::jsonb,
-      claim_expires_at=now()+interval '2 minutes',attempts=attempts+1,updated_at=now() WHERE id=$1 RETURNING *`, [candidate.id, token, effectClaimStamp(token)]);
+    const claimed = await tx.stampEffectClaim<PersistenceEffect>({ id: candidate.id, token, ownerJson: effectClaimStamp(token) });
     return claimed;
   }, { pipelineFirst: isPersistenceDeclaration });
 }
@@ -200,11 +189,9 @@ export interface MirrorGate { state: 'pending' | 'failed' | 'committed'; publish
  * committed, and a committed one that recorded its publications. A request
  * without such a mirror is absent and its work is unrestricted.
  */
-export async function mirrorGates(engine: SqlEngine, requestIds: readonly string[]): Promise<Map<string, MirrorGate>> {
+export async function mirrorGates(engine: Pick<BrainEngine, 'readMirrorGateRows'>, requestIds: readonly string[]): Promise<Map<string, MirrorGate>> {
   if (!requestIds.length) return new Map();
-  const rows = await engine.executeRaw<{ request_id: string; state: PersistenceEffect['state']; data: PersistenceEffect['data'] }>(
-    `SELECT request_id::text AS request_id,state,data FROM persistence_effects WHERE kind='withdrawal-mirror' AND (state<>'committed' OR data ? 'published')
-      AND request_id=ANY($1::uuid[])`, [[...new Set(requestIds)]]);
+  const rows = await engine.readMirrorGateRows([...new Set(requestIds)]) as Array<{ request_id: string; state: PersistenceEffect['state']; data: PersistenceEffect['data'] }>;
   return new Map(rows.map(({ request_id, state, data }) => {
     const after = data.after_slug;
     const unfinished = new Set([...(data.parked ?? []).flatMap(entry => entry.slug ? [entry.slug] : []), ...(data.retry_slugs ?? [])]);
@@ -354,7 +341,7 @@ export async function renewPersistenceEffectClaim(engine: Pick<BrainEngine, 'ren
   return engine.renewEffectClaim({ id: effect.id, token: effect.execution_token }, opts);
 }
 
-export async function advanceEffectCursor(engine: SqlEngine, effect: PersistenceEffect, slug: string): Promise<void> {
+export async function advanceEffectCursor(engine: Pick<BrainEngine, 'advanceEffectRow' | 'requeueEffectRow'>, effect: PersistenceEffect, slug: string): Promise<void> {
   const retrying = effect.data.retry_slugs ?? [];
   if (retrying.includes(slug)) {
     // A retried parked target finishes without moving the scan cursor. Each
@@ -364,11 +351,7 @@ export async function advanceEffectCursor(engine: SqlEngine, effect: Persistence
     await requeueEffect(engine, effect, remaining.length ? { ...data, retry_slugs: remaining, target_failures: PARK_AFTER_FAILURES - 1 } : data, null, 0);
     return;
   }
-  await engine.executeRaw(`UPDATE persistence_effects SET state='queued',data=jsonb_set(
-    CASE WHEN kind='embedding' THEN jsonb_set(data,'{embedding_attempt_base}',to_jsonb(attempts)) ELSE data-'target_failures'-'failing_target' END,'{after_slug}',to_jsonb($3::text)),
-    execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,next_attempt_at=now(),error_code=NULL,
-    updated_at=now()
-    WHERE id=$1 AND execution_token=$2::uuid AND recovery IS NULL AND ${PERSISTENCE_PROTOCOL_PREDICATE}`, [effect.id, effect.execution_token, slug]);
+  await engine.advanceEffectRow({ id: effect.id, token: effect.execution_token, slug });
 }
 
 /** An effect with parked targets finishes as failed (`targets_parked`), never as committed. */
@@ -376,10 +359,8 @@ export async function completeEffect(engine: Pick<BrainEngine, 'completeEffectRo
   await faultPoint(EFFECT_FAULT_POINTS[effect.kind], { effectId: effect.id, requestId: effect.request_id, sourceId: effect.source_id });
   await engine.completeEffectRow({ id: effect.id, token: effect.execution_token, outcomeJson: JSON.stringify(outcome) });
 }
-export async function retryEffect(engine: SqlEngine, effect: PersistenceEffect, reason: string, delayMs = 1000): Promise<void> {
-  await engine.executeRaw(`UPDATE persistence_effects SET state='queued',execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,error_code=$3,
-    next_attempt_at=now()+($4::double precision*interval '1 millisecond'),updated_at=now()
-    WHERE id=$1 AND execution_token=$2::uuid AND ${PERSISTENCE_PROTOCOL_PREDICATE}`, [effect.id, effect.execution_token, reason, delayMs]);
+export async function retryEffect(engine: Pick<BrainEngine, 'retryEffectRow'>, effect: PersistenceEffect, reason: string, delayMs = 1000): Promise<void> {
+  await engine.retryEffectRow({ id: effect.id, token: effect.execution_token, reason, delayMs });
 }
 /** GBRA-133: the longest a `writer_busy` effect waits before its next claim. */
 export const BUSY_RETRY_MAX_MS = 60_000;
@@ -388,26 +369,18 @@ export const BUSY_RETRY_MAX_MS = 60_000;
  * catch-up that cannot take the worktree stops claiming its effects several times a second. A streak whose last busy
  * retry is over two caps old starts again. It never parks: contention says nothing about the target.
  */
-export async function retryBusyEffect(engine: SqlEngine, effect: PersistenceEffect, now = Date.now()): Promise<void> {
+export async function retryBusyEffect(engine: Pick<BrainEngine, 'retryBusyEffectRow'>, effect: PersistenceEffect, now = Date.now()): Promise<void> {
   const last = Date.parse(effect.data.busy_at ?? '');
   const streak = Number.isFinite(last) && now - last < 2 * BUSY_RETRY_MAX_MS ? (effect.data.busy_retries ?? 0) + 1 : 1;
   const busy = { busy_retries: streak, busy_since: streak > 1 && effect.data.busy_since ? effect.data.busy_since : new Date(now).toISOString(), busy_at: new Date(now).toISOString() };
-  await engine.executeRaw(`UPDATE persistence_effects SET state='queued',execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,error_code='writer_busy',
-    data=data||$3::text::jsonb,next_attempt_at=now()+($4::double precision*interval '1 millisecond'),updated_at=now()
-    WHERE id=$1 AND execution_token=$2::uuid AND ${PERSISTENCE_PROTOCOL_PREDICATE}`,
-  [effect.id, effect.execution_token, JSON.stringify(busy), Math.min(BUSY_RETRY_MAX_MS, 250 * 2 ** Math.min(streak - 1, 8))]);
+  await engine.retryBusyEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(busy), delayMs: Math.min(BUSY_RETRY_MAX_MS, 250 * 2 ** Math.min(streak - 1, 8)) });
 }
 /** Release a claim with replacement bookkeeping; parking never applies while recovery is recorded. */
-export async function requeueEffect(engine: SqlEngine, effect: PersistenceEffect, data: PersistenceEffect['data'], reason: string | null, delayMs: number): Promise<void> {
-  await engine.executeRaw(`UPDATE persistence_effects SET state='queued',data=$3::text::jsonb,execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,error_code=$4,
-    next_attempt_at=now()+($5::double precision*interval '1 millisecond'),updated_at=now()
-    WHERE id=$1 AND execution_token=$2::uuid AND recovery IS NULL AND ${PERSISTENCE_PROTOCOL_PREDICATE}`,
-  [effect.id, effect.execution_token, JSON.stringify(data), reason, delayMs]);
+export async function requeueEffect(engine: Pick<BrainEngine, 'requeueEffectRow'>, effect: PersistenceEffect, data: PersistenceEffect['data'], reason: string | null, delayMs: number): Promise<void> {
+  await engine.requeueEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(data), reason, delayMs });
 }
-export async function parkEffect(engine: SqlEngine, effect: PersistenceEffect, data: PersistenceEffect['data']): Promise<void> {
-  await engine.executeRaw(`UPDATE persistence_effects SET state='failed',data=$3::text::jsonb,execution_token=NULL,claim_expires_at=NULL,claim_owner=NULL,
-    error_code='targets_parked',updated_at=now() WHERE id=$1 AND execution_token=$2::uuid AND recovery IS NULL AND ${PERSISTENCE_PROTOCOL_PREDICATE}`,
-  [effect.id, effect.execution_token, JSON.stringify(data)]);
+export async function parkEffect(engine: Pick<BrainEngine, 'parkEffectRow'>, effect: PersistenceEffect, data: PersistenceEffect['data']): Promise<void> {
+  await engine.parkEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(data) });
 }
 export async function failEffect(engine: Pick<BrainEngine, 'failEffectRow'>, effect: PersistenceEffect, reason: string): Promise<void> {
   await engine.failEffectRow({ id: effect.id, token: effect.execution_token, reason });

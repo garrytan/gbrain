@@ -1,0 +1,3 @@
+# Typed lists whose established SQL order differs across engines. Columns: member, implementation file:line, PGLite/Rust order, Postgres order, comparison.
+listMentionSourceIds	src/core/engine-sql/mention-pass.ts:17	byte order: a-10,a-2,a0,a10,a2,acme-b,acme-example,acme2	locale ORDER BY id: a0,a-10,a10,a-2,a2,acme2,acme-b,acme-example	Postgres set comparison; PGLite/Rust exact byte order
+probeTargetRows	src/core/engine-sql/list-reads.ts:27	byte order: a-10,a-2,a0,a10,a2,acme-b,acme-example,acme2	locale ORDER BY source_id: a0,a-10,a10,a-2,a2,acme2,acme-b,acme-example	Postgres set comparison; PGLite/Rust exact byte order

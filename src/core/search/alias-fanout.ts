@@ -27,7 +27,6 @@
 import type { BrainEngine } from '../engine.ts';
 import type { SearchOpts, SearchResult } from '../types.ts';
 import { normalizeAlias } from './alias-normalize.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { ALIAS_ORIGIN_RANK, titleName, type AliasOrigin } from '../mentions/aliases.ts';
 import { readIdentitySiblings } from '../mentions/siblings.ts';
 import { linkableTypesFor, loadSourcePack, readMentionPolicy } from '../mentions/policy.ts';
@@ -100,19 +99,21 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
   }
   const norms = [...new Set(grams.map(g => g.norm))];
   const sources = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
-  const { privatePagesFilterForCaller } = await import('./private-visibility.ts');
   // The alias, title and case-sensitive reads depend on nothing but the n-grams (the title read also on the
   // linkable types, which the request's config snapshot answers), so they run at once: on a pooled Postgres
   // one round trip of wall time instead of three in series (#6721). A policy or pack failure still throws.
   const titleRead = (async () => {
     const policy = await readMentionPolicy(engine);
     const types = [...new Set((await Promise.all(sources.map(async s => linkableTypesFor(await loadSourcePack(engine, s), policy)))).flat())];
-    return engine.executeRaw<{ slug: string; source_id: string; t: string }>(
-      `SELECT slug, source_id, lower(title) AS t FROM pages
-        WHERE lower(title) = ANY($1::text[]) AND source_id = ANY($2::text[]) AND type = ANY($3::text[]) AND deleted_at IS NULL
-        AND ${rederiveHiddenSql('pages', 'pages')}
-        ${scope.excludePrivate ? `AND ${privatePagesFilterForCaller('pages')}` : ''}`, [norms, sources, types]).catch(() => []);
+    return engine.findPagesByTitles(norms, sources, types, { excludePrivate: scope.excludePrivate }).catch(() => []);
   })();
+  // The title read's rejection must never go unhandled: when another leg of the
+  // Promise.all below throws before the array is built (a caller without a
+  // member engine method), titleRead would be the only rejected promise nobody
+  // awaits. The no-op catch only marks it handled; Promise.all still propagates
+  // its real failures (a policy or pack failure still throws).
+  // silent-read-ok: an unhandled-rejection guard only; the Promise.all below awaits this read and propagates every real failure.
+  titleRead.catch(() => {});
   const [aliasHits, titleRows, caseRows] = await Promise.all([
     engine.resolveAliases(norms, scope).catch(() => new Map<string, Array<{ slug: string; source_id: string }>>()),
     titleRead,

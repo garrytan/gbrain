@@ -13,7 +13,7 @@ use super::effects::all_effects;
 use super::worktree_rows::read_worktree_row;
 use crate::Store;
 use crate::env::is_uuid;
-use crate::error::{Result, StoreError};
+use crate::error::{Result, StoreError, UNMODELED_INPUT};
 use crate::kv::KvRead;
 use serde_json::{Value, json};
 
@@ -150,8 +150,8 @@ pub(super) fn limit_count(limit: f64) -> Result<()> {
     Ok(())
 }
 
-/// `listEffectRecoveries(hostId, after, limit)`: no effect carries a recovery on a worktree here,
-/// so no row; a non-uuid host id, a non-bigint `after` and a fractional or negative limit refuse.
+/// `listEffectRecoveries(hostId, after, limit)`: recovery worktree records are not stored here,
+/// so a valid scan refuses rather than claiming no recovery is due.
 pub(crate) fn list_effect_recoveries(
     host_id: &str,
     after: Option<&str>,
@@ -162,7 +162,10 @@ pub(crate) fn list_effect_recoveries(
         after_bigint(after)?;
     }
     limit_count(limit)?;
-    Ok(Vec::new())
+    Err(StoreError::new(
+        UNMODELED_INPUT,
+        "listEffectRecoveries: recovery worktree storage is not modeled",
+    ))
 }
 
 impl Store {
@@ -212,13 +215,13 @@ mod tests {
     }
 
     #[test]
-    fn effect_recoveries_are_empty_and_refuse_what_the_casts_refuse() {
+    fn effect_recoveries_refuse_unmodeled_worktree_storage_and_bad_casts() {
         let host = "0f000000-0000-4000-8000-0000000000f1";
-        assert!(list_effect_recoveries(host, None, 10.0).unwrap().is_empty());
-        assert!(
-            list_effect_recoveries(host, Some(" +12 "), 0.0)
-                .unwrap()
-                .is_empty()
+        let refusal = list_effect_recoveries(host, None, 10.0).unwrap_err();
+        assert_eq!(refusal.code, UNMODELED_INPUT);
+        assert_eq!(
+            refusal.message,
+            "listEffectRecoveries: recovery worktree storage is not modeled"
         );
         let message = |after: Option<&str>, limit: f64| {
             list_effect_recoveries(host, after, limit)

@@ -53,7 +53,9 @@ Each answer below is what Postgres gives for a brain that never wrote the missin
   column became `NOT NULL`.
 - **Timeline detail.** `detail` is always a string; an entry written without one reads `''`, as the Postgres column
   default gives.
-- **Sync routing row.** The store has no combined sync routing read, and no member named `readSyncDispatchRow` exists in
-  TypeScript or Rust. A single-source CLI sync reads its routing row in `src/core/sync-dispatch-read.ts`
-  (`syncDispatchRow`), which always sends one SQL statement through `engine.executeRaw` and treats a failed read as no
-  row, so each reader then runs its own query. A Rust brain refuses `executeRaw`, so its sync always takes that fallback.
+- **Sync routing row.** `brain.readSyncDispatchRow(sourceId)` returns the source's `{ id, archived, config, incarnation,
+  local_path, claimed, company_receipt, modes }` routing row, or `null` when the source does not exist. The store composes
+  the row from its source and binding reads; `company_receipt` is always `false` because the store does not keep
+  `source_ingestion_receipts`. `claimed` is true only when the source's current incarnation has a worktree binding. A
+  single-source CLI sync reads it in `src/core/sync-dispatch-read.ts` and treats a failed read as no row, so each reader
+  then runs its own query.

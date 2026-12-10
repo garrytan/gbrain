@@ -13,6 +13,7 @@ export const LEDGER_MEMBERS = {
   reserveChronicleJudgeSlot: 'telemetry',
   pruneChronicleReservations: 'telemetry',
   chronicleStore: 'telemetry',
+  readSourceLocalPath: 'sources',
   readOpCheckpointDoc: 'takes',
   listGuardedTakeRows: 'takes',
   writeFenceTakeResolutions: 'takes',

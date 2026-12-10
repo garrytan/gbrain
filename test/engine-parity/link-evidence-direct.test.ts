@@ -1,9 +1,9 @@
 /** Contract: relationship evidence uses exact edge keys and live endpoint pages. */
 import {expect,test} from 'bun:test';
 import {refreshRelationships} from '../../src/core/link-relationships.ts';
+import {rustArmRequested} from './rust-arm.ts';
 import {withCallerAccess} from '../../src/core/search/private-visibility.ts';
 import {createSource,parityArms,resetArm} from './harness.ts';
-import {rustArmRequested} from './rust-arm.ts';
 import {testBackends} from '../helpers/test-backends.ts';
 const suite=parityArms(testBackends());
 const {parityTest}=suite;
@@ -75,8 +75,7 @@ test('owner batch and single-link writers keep identical world state and evidenc
  }
 });
 
-test.skipIf(!rustArmRequested())('rust gap: link writers skip relationship refresh (follow-up: native link relationship refresh)',async()=>{
- // Follow-up: native link relationship refresh covers addLink, addLinksBatch, removeLink, replaceDerivedLinks, replaceDerivedLinksBatch and removeLinksByPagesAndSource.
+test.skipIf(!rustArmRequested())('Rust link writers maintain strict owner-only relationship state',async()=>{
  const arm=suite.arms().find(arm=>arm.backend==='rust')!;
  await resetArm(arm);
  const {engine}=arm;
@@ -87,12 +86,15 @@ test.skipIf(!rustArmRequested())('rust gap: link writers skip relationship refre
  await withCallerAccess({owner:true,identity:['member:owner'],lineage:true},async()=>{
   await engine.addLinksBatch([{from_slug:'people/a',to_slug:'companies/b',link_type:'works_at',link_source:'fixture',from_source_id:'vault',to_source_id:'vault'}]);
   const before=await engine.readLinkRelationshipEvidence([key]);
-  expect(before.existing).toEqual([]);
+  expect(before.existing).toMatchObject([{...key,scope:'all'}]);
+  expect(before.existing).toHaveLength(1);
   expect(before.assertions).toMatchObject([{...key,origin_public:false,source_id:'vault'}]);
   expect(before.assertions).toHaveLength(1);
   await engine.addLink('people/a','companies/b','fixture','works_at','fixture',undefined,undefined,{fromSourceId:'vault',toSourceId:'vault'});
   const after=await engine.readLinkRelationshipEvidence([key]);
-  expect(after.existing).toEqual([]);
+  expect(after.existing).toMatchObject([{...key,scope:'all'}]);
+  expect(after.existing).toHaveLength(1);
+  expect(after.existing.map(row=>({scope:row.scope,hash:row.evidence_hash}))).toEqual(before.existing.map(row=>({scope:row.scope,hash:row.evidence_hash})));
   expect(after.assertions).toMatchObject([{...key,origin_public:false,source_id:'vault'}]);
   expect(after.assertions).toHaveLength(1);
  });
@@ -162,3 +164,22 @@ for (const reversed of [false, true]) {
    });
  }
 }
+
+parityTest('retired attended origin refusal leaves existing relationship state unchanged', {methods:['replaceDerivedLinks','replaceDerivedLinksBatch']},async engine=>{
+ const originSlug='meetings/retired-state';const person='people/state-person';
+ const originPage=await engine.putPage(originSlug,{type:'meeting',title:'Meeting',compiled_truth:'body',frontmatter:{canonical:false}});
+ const personPage=await engine.putPage(person,{type:'person',title:'Person',compiled_truth:'body'});
+ await engine.addLink(originSlug,person,'existing attendance','attended','frontmatter',originSlug);
+ const key={from_page_id:originPage.id,to_page_id:personPage.id,link_type:'attended'};
+ const before=await engine.readLinkRelationshipEvidence([key]);expect(before.assertions).toHaveLength(1);
+ expect(before.existing.map(row=>row.scope).sort()).toEqual(['all','world']);
+ const snapshot=await engine.readPageSnapshot(originSlug,{sourceId:'default'});
+ const origin={slug:originSlug,sourceId:'default',expectedRevision:snapshot!.revision,sourceIncarnation:snapshot!.sourceIncarnation};
+ const links=[{from_slug:originSlug,to_slug:person,link_type:'attended',link_source:'frontmatter',origin_slug:originSlug,origin_source_id:'default'}];
+ for(const batch of [false,true]){
+  const result=batch?engine.replaceDerivedLinksBatch([{origin,links}]):engine.replaceDerivedLinks(origin,links);
+  await expect(result).rejects.toThrow('Canonical attendance requires a live non-retired origin');
+  expect(await engine.readLinkRelationshipEvidence([key])).toEqual(before);
+ }
+ return {unchanged:true};
+});

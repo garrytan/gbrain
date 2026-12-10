@@ -12,6 +12,9 @@
  * Postgres twin: test/e2e/shadow-follow-producer.test.ts.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
+import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { JOURNAL_BOOKKEEPING_MEMBERS, journalItems, journalWriteItems } from '../src/shadow/follow.ts';
@@ -524,6 +527,25 @@ describe('write map coverage', () => {
     const unclassified = protoMembers().filter((name) => !isShadowReadMember(name) && !tx.has(name) && memberKind(name) === 'unmapped');
     // Typed writes the map does not cover are listed by name (UNMAPPED_WRITE_MEMBERS): the list is exact.
     expect(unclassified).toEqual([...UNMAPPED_WRITE_MEMBERS].sort());
+  });
+
+  test('C1a registers six read-only members and thirteen unmapped writers', async () => {
+    const reads = ['probeTargetRows', 'projectionRebuildProgress', 'maxFenceRowNum', 'probeNoopEmbeddingSettle', 'selectClaimableEffect', 'lockNoopEmbeddingWindow'];
+    let committedWrites = 0;
+    const primary = Object.fromEntries(reads.map(name => [name, async () => []])) as unknown as BrainEngine;
+    const wrapped = wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, {
+      sampleRate: 0, onCommittedWrite: () => { committedWrites++; },
+    });
+    for (const name of reads) await Reflect.apply(Reflect.get(wrapped, name), wrapped, []);
+    expect(committedWrites).toBe(0);
+    for (const name of reads) {
+      expect(UNMAPPED_WRITE_MEMBERS.has(name)).toBe(false);
+      expect(memberKind(name)).toBe('read_name');
+    }
+    for (const name of ['acquirePeoplePromotionLease', 'admitJob', 'advanceEffectRow', 'insertPeoplePromotionReceipt', 'parkEffectRow', 'patchPeoplePromotionReceipt', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost', 'releasePeoplePromotionLease', 'requeueEffectRow', 'retryBusyEffectRow', 'retryEffectRow', 'settleNoopEmbeddingRows']) {
+      expect(UNMAPPED_WRITE_MEMBERS.has(name)).toBe(true);
+      expect(memberKind(name)).toBe('unmapped');
+    }
   });
 
   test('the 12 members the N3 step added are classified: six writers mapped or ignored, six reads read-only', () => {

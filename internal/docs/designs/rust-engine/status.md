@@ -10,15 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-<<<<<<< HEAD
-<<<<<<< HEAD
-**815 of 1123 members (72.6%)** run on the Rust engine: 51 lifecycle members the engine class handles itself and 764 served by the store. 307 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
-=======
-**814 of 1123 members (72.5%)** run on the Rust engine: 49 lifecycle members the engine class handles itself and 765 served by the store. 308 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
->>>>>>> vorflux/part7a-c
-=======
-**818 of 1127 members (72.6%)** run on the Rust engine: 44 lifecycle members the engine class handles itself and 774 served by the store. 308 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
->>>>>>> vorflux/part7a-e
+**907 of 1212 members (74.8%)** run on the Rust engine: 61 lifecycle members the engine class handles itself and 846 served by the store. 304 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -26,44 +18,35 @@ Served is not the same as usable: one refusing member, or one refused option of 
 |---|---:|---:|---|
 | access_control | 52 | 63 | no |
 | belief_ledger | 18 | 28 | no |
-| chunks | 10 | 16 | no |
+| chunks | 13 | 19 | no |
 | code_edges | 5 | 8 | no |
 | config | 11 | 11 | yes |
 | contradictions | 5 | 5 | yes |
 | dream_verdicts | 3 | 3 | yes |
-| embeddings | 10 | 10 | yes |
+| embeddings | 14 | 14 | yes |
 | eval_capture | 42 | 42 | yes |
-| facts | 105 | 108 | no |
+| facts | 118 | 122 | no |
 | files | 3 | 3 | yes |
 | graph | 7 | 7 | yes |
-| health | 7 | 8 | no |
+| health | 11 | 12 | no |
 | ingest_log | 3 | 3 | yes |
-| keyword_search | 10 | 10 | yes |
+| keyword_search | 12 | 12 | yes |
 | links | 29 | 34 | no |
 | managed_persistence | 33 | 35 | no |
-| minion_queue | 69 | 79 | no |
+| minion_queue | 70 | 80 | no |
 | ontology | 4 | 4 | yes |
 | page_body | 32 | 36 | no |
-| page_versions | 5 | 5 | yes |
-<<<<<<< HEAD
-| pages | 87 | 210 | no |
-=======
-| pages | 89 | 213 | no |
->>>>>>> vorflux/part7a-e
-| persistence_journal | 90 | 157 | no |
+| page_versions | 6 | 6 | yes |
+| pages | 101 | 223 | no |
+| persistence_journal | 114 | 178 | no |
 | raw_data | 2 | 2 | yes |
 | raw_sql | 1 | 51 | no |
 | salience | 5 | 5 | yes |
 | schema | 1 | 1 | yes |
-| sources | 47 | 47 | yes |
+| sources | 54 | 54 | yes |
 | tags | 5 | 5 | yes |
-<<<<<<< HEAD
 | takes | 30 | 34 | no |
-| telemetry | 12 | 12 | yes |
-=======
-| takes | 29 | 33 | no |
 | telemetry | 19 | 19 | yes |
->>>>>>> vorflux/part7a-e
 | timeline | 14 | 19 | no |
 | transactions | 7 | 10 | no |
 | vector_search | 2 | 2 | yes |

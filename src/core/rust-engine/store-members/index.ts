@@ -1,8 +1,9 @@
+import * as segmentedReads from './segmented-reads.ts';
+import * as repairApplies from './repair-applies.ts';
 import * as part7Facts from './part7-facts.ts';
 import * as chronicleReads from './chronicle-reads.ts';
 import * as chronicleLedger from './chronicle-ledger.ts';
 import * as track2Repair from './track2-repair.ts';
-import * as segmentedReads from './segmented-reads.ts';
 import * as catalogHoldTriple from './catalog-hold-triple.ts';
 import * as poolPairs from './pool-pairs.ts';
 import * as originPurgeReads from './origin-purge-reads.ts';
@@ -31,7 +32,6 @@ import * as repairPlanScans from './repair-plan-scans.ts';
 import * as handoverReads from './handover-reads.ts';
 import * as sourceArchive from './source-archive.ts';
 import * as factsTrust from './facts-trust.ts';
-import * as factsTrustReads from './facts-trust-reads.ts';
 import * as pagePurgeSweep from './page-purge-sweep.ts';
 import * as pagePurge from './page-purge.ts';
 import * as retentionPurge from './retention-purge.ts';
@@ -47,7 +47,7 @@ import * as pageVisibility from './page-visibility.ts';
  */
 import * as opCheckpoint from './op-checkpoint.ts';
 import type { BrainEngine } from '../../engine.ts';
-import type { StoreMember } from './common.ts';
+import { markSchemaInitialised, type StoreMember } from './common.ts';
 import * as chunks from './chunks.ts';
 import * as config from './config.ts';
 import * as graph from './graph.ts';
@@ -63,6 +63,7 @@ import * as versions from './versions.ts';
 import * as pageOps from './page-ops.ts';
 import * as extraction from './extraction.ts';
 import * as aliases from './aliases.ts';
+import * as aliasFanoutReads from './alias-fanout-reads.ts';
 import * as pageBody from './page-body.ts';
 import * as facts from './facts.ts';
 import * as ontology from './ontology.ts';
@@ -104,6 +105,7 @@ import * as topologyStoreMembers from './topology-store.ts';
 import * as managedSyncStore from './managed-sync-store.ts';
 import * as syncHoldStore from './sync-hold-store.ts';
 import * as effectWorker from './effect-worker.ts';
+import * as noopSettle from './noop-settle.ts';
 import * as gitHolds from './git-holds.ts';
 import * as takesReads from './takes-reads.ts';
 import * as writeMisc from './write-misc.ts';
@@ -113,9 +115,14 @@ import * as listReads from './list-reads.ts';
 import * as writeContext from './write-context.ts';
 import * as factsRemember from './facts-remember.ts';
 import * as cliReadsOps from './cli-reads-ops.ts';
+import * as retrievalCoverage from './retrieval-coverage.ts';
 import * as purgeReceipt from './purge-receipt.ts';
 import * as cliReadsExport from './cli-reads-export.ts';
 import * as writeGuards from './write-guards.ts';
+import * as fileClaims from './file-claims.ts';
+import * as pageMutationReads from './page-mutation-reads.ts';
+import * as mentionPass from './mention-pass.ts';
+import * as notifier from './notifier.ts';
 import * as factsCycle from './facts-cycle.ts';
 import * as fenceHolds from './fence-holds.ts';
 import * as syncRunReads from './sync-run-reads.ts';
@@ -137,15 +144,19 @@ import * as factsPurge from './facts-purge.ts';
 import * as fenceCensus from './fence-census.ts';
 import * as fenceRepairRecords from './fence-repair-records.ts';
 import * as doctorCheckpoints from './doctor-checkpoints.ts';
+import * as embeddingCatalog from './embedding-catalog.ts';
+import * as contentSetup from './content-setup.ts';
 
-/** Schema is created when the store opens (rust/README.md, `brain.open`), so there is nothing left for initSchema to run. */
-const initSchema: StoreMember<[], void> = async () => undefined;
+/** Schema is created when the store opens (rust/README.md, `brain.open`), so initSchema only records that setup has run on this handle (readFreshContentDatabase). */
+const initSchema: StoreMember<[], void> = async (brain) => markSchemaInitialised(brain);
 
-export const STORE_MEMBERS = {
+const BASE_STORE_MEMBERS = {
   ...part7Facts,
   ...chronicleReads,
   ...chronicleLedger,
   ...track2Repair,
+  ...repairApplies,
+
   ...segmentedReads,
   ...catalogHoldTriple,
   initSchema,
@@ -153,9 +164,9 @@ export const STORE_MEMBERS = {
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
-  ...pageOps, ...extraction, ...aliases, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
+  ...pageOps, ...extraction, ...aliases, ...aliasFanoutReads, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
   ...evalCapture, ...codeEdges, ...salience, ...stats, ...c1Count, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
-  ...chunkQueries, ...vectors, ...embeddings, ...transactions, ...relations,
+  ...chunkQueries, ...vectors, ...embeddings, ...embeddingCatalog, ...contentSetup, ...transactions, ...relations,
   // The field usage sample read of schema detect --fields (rust/docs/store/field-usage.md).
   ...fieldUsage,
   // The decide proposal lanes and decide store (rust/docs/store/decide-proposals.md), and the open loops (rust/docs/store/facts.md).
@@ -165,9 +176,10 @@ export const STORE_MEMBERS = {
   // Queue health reads (rust/crates/gbrain-store/src/jobs/health.rs).
   ...jobsHealth,
   // Import-path members: source and resolver reads, persistence identity and mode, cycle locks, the seal read.
+  ...fileClaims, ...pageMutationReads, ...mentionPass, ...notifier,
   ...cliSources, ...cliReadsImport, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
   // Access reads the store answers (rust/docs/store/access-members.md).
-  ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...timelineRepairReads, ...oauthClientReads, ...oauthCodes, ...jobsAccessTokens, ...c1Privacy, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...factsTrustReads, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
+  ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...timelineRepairReads, ...oauthClientReads, ...oauthCodes, ...jobsAccessTokens, ...c1Privacy, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...noopSettle, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...retrievalCoverage, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
 advanceSourceCommit: producer0,
 recordHeldGenerationRow: producer1,
 readDoctorSources: producer2,
@@ -216,13 +228,10 @@ insertVolunteerEvents: cut39,
 readVolunteerUsage: cut40,
 renameSource: renameSource6a,
 readChatUsage: readChatUsage6a,
-supersedeDuplicateFacts: exact21a0,
-linkStruckDuplicateFacts: exact21a1,
-restoreExtractorFact: exact21a2,
-moveFactClaimDates: exact21a3,
-detachFenceRowFacts: exact21a4,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
+import * as peoplePromotions from './people-promotions.ts';
+export const STORE_MEMBERS = Object.assign(BASE_STORE_MEMBERS, peoplePromotions);
 export type ServedMember = keyof typeof STORE_MEMBERS;
 
 import { advanceSourceCommit as producer0 } from './cli-sources-producers6a.ts';
@@ -275,10 +284,3 @@ import { readVolunteerUsage as cut40 } from './volunteer-events.ts';
 import { renameSource as renameSource6a } from './cli-sources-producers6a.ts';
 
 import { readChatUsage as readChatUsage6a } from './telemetry.ts';
-
-// Exact-21 7.4 repair members (store-members/repair-applies.ts, next to its listPageAccessKeys adapter).
-import { supersedeDuplicateFacts as exact21a0 } from './repair-applies.ts';
-import { linkStruckDuplicateFacts as exact21a1 } from './repair-applies.ts';
-import { restoreExtractorFact as exact21a2 } from './repair-applies.ts';
-import { moveFactClaimDates as exact21a3 } from './repair-applies.ts';
-import { detachFenceRowFacts as exact21a4 } from './repair-applies.ts';
