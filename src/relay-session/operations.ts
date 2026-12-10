@@ -104,6 +104,7 @@ export function buildRelayV2ToolListForEra(era: '2025' | '2026-07-28'): Array<Re
 export class RelayV2PubSub {
   private readonly sessionListeners = new Map<string, Set<() => void>>();
   private readonly grantListeners = new Map<string, Set<() => void>>();
+  private readonly targetListeners = new Map<string, Set<() => void>>();
 
   subscribeSession(sessionId: string, cb: () => void): () => void {
     let set = this.sessionListeners.get(sessionId);
@@ -152,6 +153,30 @@ export class RelayV2PubSub {
       }
     }
   }
+
+  subscribeTarget(targetId: string, cb: () => void): () => void {
+    let set = this.targetListeners.get(targetId);
+    if (!set) {
+      set = new Set();
+      this.targetListeners.set(targetId, set);
+    }
+    set.add(cb);
+    return () => {
+      set?.delete(cb);
+      if (set && set.size === 0) this.targetListeners.delete(targetId);
+    };
+  }
+
+  notifyTarget(targetId: string): void {
+    const set = this.targetListeners.get(targetId);
+    if (!set) return;
+    for (const cb of [...set]) {
+      try {
+        cb();
+      } catch { // silent-read-ok: individual target wake listener error must not break fanout
+      }
+    }
+  }
 }
 
 export interface RelayV2ToolCallResult {
@@ -168,6 +193,8 @@ export interface ExecuteRelayV2ToolOpts {
   args: Record<string, unknown>;
   pubsub?: RelayV2PubSub;
   driverBridges?: ReadonlyMap<string, RelayV2DriverExecutionBridge>;
+  /** Ephemeral in-memory map (command_id -> plaintext bound_session_id observer token) delivered on /worker/pull and scrubbed on /worker/ack. Never written to SQLite. */
+  ephemeralInjectedTokens?: Map<string, string>;
   waitCapMs?: number;
   dataVersionPollMs?: number;
   signal?: AbortSignal;
@@ -706,8 +733,13 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
     throw relayTargetCannotEnforceApprovalsError(osTargets);
   }
 
+  const matchedHarnessDriver = target.drivers
+    .filter((d) => d && typeof d === 'object' && !Array.isArray(d) && (d as { harness_id?: unknown }).harness_id === harness)
+    .map((d) => extractAdvertisedCapabilityId(d, ['driver_id', 'id']))
+    .find((x): x is string => x !== null);
   const driverId =
     requestedDriverId ??
+    matchedHarnessDriver ??
     target.drivers.map((d) => extractAdvertisedCapabilityId(d, ['driver_id', 'id'])).find((x): x is string => x !== null) ??
     'mock';
   const advertisesDriver = target.drivers.some(
@@ -747,7 +779,7 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
   const bridge = opts.driverBridges?.get(created.session.lease_owner_target_id);
   let injectedGrantId: string | undefined;
   let injectedToken: string | undefined;
-  if (!created.idempotent_replay && mcpProfile && bridge) {
+  if (!created.idempotent_replay && mcpProfile && (bridge || opts.ephemeralInjectedTokens)) {
     const minted = mintBoundSessionObserverGrant(store, {
       session_id: created.session.session_id,
       owner_principal_id: grant.principal_id,
@@ -769,6 +801,9 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
     mcp_passthrough_profile: mcpProfile,
     now,
   });
+  if (!bridge && injectedToken && opts.ephemeralInjectedTokens) {
+    opts.ephemeralInjectedTokens.set(startCmd.command_id, injectedToken);
+  }
 
   if (!created.idempotent_replay && bridge && claimQueuedCommand(store, startCmd.command_id, nowMs)) {
     try {
@@ -787,6 +822,7 @@ async function handleSessionStart(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
     }
   }
   opts.pubsub?.notifySession(created.session.session_id);
+  opts.pubsub?.notifyTarget(created.session.lease_owner_target_id);
 
   const fresh = store.getSession(created.session.session_id) ?? created.session;
   const pending = getPendingApprovalRecords(store, fresh.session_id, nowIso);
@@ -1038,6 +1074,7 @@ async function handleSessionSteer(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2
     }
   }
   opts.pubsub?.notifySession(sess.session_id);
+  opts.pubsub?.notifyTarget(liveBeforeSteer.lease_owner_target_id);
   const fresh = store.getSession(sess.session_id) ?? res.session;
   const cmdAfterRow = store
     .prepareStatement('SELECT status FROM relay_v2_commands WHERE command_id = ?')
@@ -1105,6 +1142,7 @@ async function handleSessionApprove(opts: ExecuteRelayV2ToolOpts): Promise<Relay
     }
   }
   opts.pubsub?.notifySession(sess.session_id);
+  opts.pubsub?.notifyTarget(sess.lease_owner_target_id);
   const fresh = store.getSession(sess.session_id) ?? sess;
   const freshApproval = getApprovalById(store, resolved.approval.approval_id) ?? resolved.approval;
   return sanitizeToolOutput(store, {
@@ -1174,6 +1212,7 @@ async function handleSessionStop(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2T
         }
       }
       opts.pubsub?.notifySession(item.session_id);
+      opts.pubsub?.notifyTarget(targetSess.lease_owner_target_id);
     }
   } else {
     opts.pubsub?.notifySession(sess.session_id);
@@ -1253,6 +1292,8 @@ async function handleSessionHandoff(opts: ExecuteRelayV2ToolOpts): Promise<Relay
     }
   }
   opts.pubsub?.notifySession(sess.session_id);
+  opts.pubsub?.notifyTarget(sess.lease_owner_target_id);
+  if (started.forked_session) opts.pubsub?.notifyTarget(started.forked_session.lease_owner_target_id);
   const freshFork = started.forked_session
     ? store.getSession(started.forked_session.session_id) ?? started.forked_session
     : undefined;

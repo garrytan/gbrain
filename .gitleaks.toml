@@ -174,3 +174,11 @@ condition = "AND"
 paths = ['''^test/harness-connect-replace-verify.test.ts$''']
 regexTarget = "secret"
 regexes = ['''^fresh-bad-secre[t]-never-leak-777$''']
+
+[[allowlists]]
+description = "Relay v2 ACP harness binary override environment variable names (not credentials)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^src/relay-session/drivers/acp-stdio\.ts$''']
+regexTarget = "secret"
+regexes = ['''^GBRAIN_RELAY_V2_(ANTIGRAVITY|HERMES)_BIN$''']

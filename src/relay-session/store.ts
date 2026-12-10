@@ -183,6 +183,7 @@ export class RelayV2Store {
   private readonly defaultSanitizeOpts: RelayV2SanitizeOpts;
   private readonly sessionSanitizeOpts = new Map<string, RelayV2SanitizeOpts>();
   private readonly stmtCache = new Map<string, ReturnType<Database['prepare']>>();
+  private txDepth = 0;
 
   constructor(db: Database, dbPath: string, defaultSanitizeOpts: RelayV2SanitizeOpts = {}) {
     this.db = db;
@@ -224,12 +225,19 @@ export class RelayV2Store {
     return this.inReadTx(fn);
   }
 
-  /** Return effective sanitizer options configured for a session (falling back to store defaults). */
+  /** Return effective sanitizer options configured for a session (including target repo roots). */
   getSanitizeOptsForSession(sessionId?: string): RelayV2SanitizeOpts {
-    if (sessionId) {
-      return this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    if (!sessionId) return this.defaultSanitizeOpts;
+    const base = this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    const row = this.prepareCached('SELECT t.allowed_workspace_roots_json FROM relay_v2_sessions s JOIN relay_v2_targets t ON t.target_id = s.lease_owner_target_id WHERE s.session_id = ?').get(sessionId) as { allowed_workspace_roots_json?: string } | null;
+    if (!row?.allowed_workspace_roots_json) return base;
+    try {
+      const parsed = JSON.parse(row.allowed_workspace_roots_json) as unknown;
+      const roots = Array.isArray(parsed) ? parsed.filter((r): r is string => typeof r === 'string' && r.length > 0) : [];
+      return roots.length > 0 ? { ...base, allowedWorkspaceRoots: [...(base.allowedWorkspaceRoots ?? []), ...roots] } : base;
+    } catch { // silent-read-ok: malformed allowed_workspace_roots_json falls back to session sanitizer opts
+      return base;
     }
-    return this.defaultSanitizeOpts;
   }
 
   close(): void {
@@ -244,17 +252,23 @@ export class RelayV2Store {
   }
 
   private inImmediateTx<T>(fn: () => T): T {
-    this.db.run('BEGIN IMMEDIATE');
+    const nested = this.txDepth > 0;
+    const sp = nested ? `relay_v2_sp_${this.txDepth}` : '';
+    this.db.run(nested ? `SAVEPOINT ${sp}` : 'BEGIN IMMEDIATE');
+    this.txDepth += 1;
     try {
       const res = fn();
-      this.db.run('COMMIT');
+      this.db.run(nested ? `RELEASE SAVEPOINT ${sp}` : 'COMMIT');
       return res;
     } catch (err) {
       try {
-        this.db.run('ROLLBACK');
-      } catch { // silent-read-ok: best-effort ROLLBACK cleanup before rethrowing original transaction error
+        if (nested) { this.db.run(`ROLLBACK TO SAVEPOINT ${sp}`); this.db.run(`RELEASE SAVEPOINT ${sp}`); }
+        else this.db.run('ROLLBACK');
+      } catch { // silent-read-ok: best-effort transaction rollback before rethrowing
       }
       throw err;
+    } finally {
+      this.txDepth = Math.max(0, this.txDepth - 1);
     }
   }
 
@@ -1241,12 +1255,18 @@ export class RelayV2Store {
   }
 
   private inReadTx<T>(fn: () => T): T {
+    if (this.txDepth > 0) {
+      return fn();
+    }
     this.db.run('BEGIN DEFERRED');
+    this.txDepth = 1;
     try {
       const res = fn();
+      this.txDepth = 0;
       this.db.run('COMMIT');
       return res;
     } catch (err) {
+      this.txDepth = 0;
       try {
         this.db.run('ROLLBACK');
       } catch { // silent-read-ok: best-effort ROLLBACK cleanup before rethrowing read error

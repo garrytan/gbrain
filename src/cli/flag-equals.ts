@@ -119,6 +119,8 @@ export const COMMAND_VALUES: Readonly<Record<string, readonly string[]>> = {
     '--expected-epoch', '--approval-id', '--expected-sha256', '--note', '--after-seq', '--from',
     '--limit', '--kinds', '--view', '--status', '--cursor', '--to', '--destination-harness',
     '--destination-driver', '--strategy', '--artifact-ref', '--part', '--reason', '--ttl-seconds',
+    '--core-url', '--key-file', '--secret-file', '--target-id', '--config', '--description',
+    '--worker-socket', '--worker-secret-path', '--audience',
   ],
 };
 

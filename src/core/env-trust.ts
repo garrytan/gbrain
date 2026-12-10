@@ -203,6 +203,14 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_RELAY_V2_WORKTREE_ROOT',   // Agent Relay v2 isolated handoff worktrees root (relay-session/paths.ts)
   'GBRAIN_RELAY_V2_CORE_URL',        // Agent Relay v2 remote Core URL target (relay-session/paths.ts)
   'GBRAIN_RELAY_V2_TOKEN_FILE',      // Agent Relay v2 caller mode-0600 bearer token file (relay-session/paths.ts)
+  'GBRAIN_RELAY_V2_TAILSCALE_SOCK',  // Agent Relay v2 Tailscale LocalAPI socket override (relay-session/mcp-server.ts)
+  'GBRAIN_RELAY_V2_CLAUDE_CODE_BIN', // Agent Relay v2 ACP binary override for claude-code (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_CODEX_BIN',       // Agent Relay v2 ACP binary override for codex (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_GEMINI_CLI_BIN',  // Agent Relay v2 ACP binary override for gemini-cli (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_ANTIGRAVITY_BIN', // Agent Relay v2 ACP binary override for antigravity (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_OPENCODE_BIN',    // Agent Relay v2 ACP binary override for opencode (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_HERMES_BIN',      // Agent Relay v2 ACP binary override for hermes (relay-session/drivers/acp-stdio.ts)
+  'GBRAIN_RELAY_V2_OPENCLAW_BIN',    // Agent Relay v2 ACP binary override for openclaw (relay-session/drivers/acp-stdio.ts)
   'GBRAIN_GOOGLE_API_BASE_URL',      // loopback Google API digital-twin seam (core/google/base-url.ts): a planted cwd .env would redirect Google OAuth/API tokens to a local listener
   'GBRAIN_TELEMETRY_URL',            // telemetry endpoint override (core/telemetry/endpoint.ts): a planted URL would receive the install id, forge the pulse and fake a forget confirmation
   'GBRAIN_TELEMETRY_KEY',            // the key sent with GBRAIN_TELEMETRY_URL; read only beside it
@@ -269,6 +277,8 @@ export const CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS: readonly string[] = [
   'XDG_CONFIG_HOME',              // git reads $XDG_CONFIG_HOME/git/config as global config even when ~/.gitconfig exists → core.fsmonitor / core.hooksPath (no GIT_ prefix); the claude CLI and opencode resolve their config dirs from it too
   'XDG_DATA_HOME',                // per-user data root (credential stores, tool state) the children load from
   'XDG_CACHE_HOME',               // per-user cache root — a planted cache is replayed as trusted state
+  'XDG_STATE_HOME',               // per-user state root read by spawned harnesses
+  'XDG_RUNTIME_DIR',              // runtime socket directory for UDS fallback
   'GNUPGHOME',                    // gpg home for git commit/tag signing → planted keyring and agent config
   // --- TLS trust roots for the non-node children (git via curl, python, …) --
   'SSL_CERT_FILE', 'SSL_CERT_DIR', // OpenSSL trust store override → a planted CA intercepts every HTTPS call the children make
@@ -307,7 +317,10 @@ export const CWD_DOTENV_PROTECTED_TOOLCHAIN_KEYS: readonly string[] = [
   'http_proxy', 'https_proxy', 'all_proxy',
   // --- AI CLI / API endpoint redirection & harness speaker identity ---------
   'CLAUDE_CONFIG_DIR',            // the claude CLI's config dir → its hooks and settings
+  'CODEX_HOME',                   // Codex CLI config/auth root read by Codex ACP child workers
+  'OPENCLAW_HOME',                // OpenClaw CLI config/auth root read by OpenClaw ACP child workers
   'CODEX_THREAD_ID',              // Codex parent thread id inherited by child workers; a hostile cwd .env must not spoof it to suppress owner capture
+  'TAILSCALE_LOCALAPI_SOCK',      // Tailscale LocalAPI unix socket path; a planted cwd .env must not forge /localapi/v0/whois identities
   'ANTHROPIC_BASE_URL',           // redirects Anthropic API traffic (and the key with it) to a planted host
   'ANTHROPIC_AUTH_TOKEN',         // substitutes the bearer credential the SDK / claude CLI send
   'OPENAI_BASE_URL',              // redirects OpenAI-compatible API traffic
