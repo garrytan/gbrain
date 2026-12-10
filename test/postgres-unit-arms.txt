@@ -163,6 +163,7 @@ test/engine-parity/access-credentials-direct.test.ts
 test/engine-parity/access-diagnostics-direct.test.ts
 test/engine-parity/access-group-diagnostics-direct.test.ts
 test/engine-parity/access-groups-direct.test.ts
+test/engine-parity/access-identity-direct.test.ts
 test/engine-parity/access-member-insert-direct.test.ts
 test/engine-parity/access-member-mutations-direct.test.ts
 test/engine-parity/access-policy-mutations-direct.test.ts
@@ -246,7 +247,6 @@ test/engine-parity/guarded-take-reads-direct.test.ts
 test/engine-parity/guest-source-presence.test.ts
 test/engine-parity/handover-counts-direct.test.ts
 test/engine-parity/handover-reads-direct.test.ts
-test/engine-parity/access-identity-direct.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
 test/engine-parity/idle-probe-direct.test.ts
 test/engine-parity/ignored-privacy-label-reads.test.ts
