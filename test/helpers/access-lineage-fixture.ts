@@ -90,7 +90,7 @@ const READS: Array<[string, string, (slug: string) => Record<string, unknown>, '
   ['search keyword', 'search', () => ({ query: 'planning notes', match: 'keyword', autocut: false, fields: 'full', limit: 100 }), 'list'],
   ['query', 'query', () => ({ query: 'harbor ledger planning notes', expand: false, autocut: false, fields: 'full', limit: 100 }), 'list'],
   ['recall since', 'recall', () => ({ since: '2000-01-01', limit: 100 }), 'list'],
-  ['recall question', 'recall', () => ({ question: 'harbor fact planning' }), 'list'],
+  ['recall question', 'recall', () => ({ question: 'harbor planning', limit: 100 }), 'list'],
   ['recall entity', 'recall', () => ({ entity: ENTITY }), 'list'],
 ];
 
@@ -227,8 +227,8 @@ export async function buildLineageBrain(spec: LineageSpec): Promise<LineageBrain
   const expected = (pages: string[], facts: string[]): Seen => {
     const out: Seen = {};
     for (const [label, op] of READS) {
-      out[label] = op === 'recall' ? keys.filter(k => facts.includes(k))
-        : op === 'query' ? keys.filter(k => pages.includes(k) || facts.includes(k))
+      out[label] = op === 'recall' && label !== 'recall question' ? keys.filter(k => facts.includes(k))
+        : op === 'query' || label === 'recall question' ? keys.filter(k => pages.includes(k) || facts.includes(k))
         : keys.filter(k => pages.includes(k));
     }
     return out;

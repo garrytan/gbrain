@@ -138,6 +138,8 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_GOOGLE_API_BASE_URL',
   // Deterministic agent noise scrubber kill-switch (GST-5464): affects extraction/writeback/harvest only; never read-only socket queries.
   'GBRAIN_AGENT_NOISE_SCRUBBER',
+  // Exported by thin-client launchers before cd <root> so local CLI file arguments resolve from the caller's cwd; never alters a socket read.
+  'GBRAIN_CALLER_CWD', 'GBRAIN_LAUNCHER_ROOT',
 ]);
 
 describe('identity', () => {

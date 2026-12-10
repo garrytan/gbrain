@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 350906,
-    "stdoutSha256": "0b90297d451838966c866ae0030cdc7a2d57ba02c4e0c0dbd67818af275e4af3",
+    "stdoutBytes": 350918,
+    "stdoutSha256": "4c26335b8c7bb14ef90b8907212b8dcdfc3446cfb953742492498b18107d3843",
     "toolNames": [
       "remember",
       "entity",
@@ -8406,7 +8406,7 @@
               "type": "string"
             },
             "question": {
-              "description": "Rank facts by relevance.",
+              "description": "Rank facts and search pages (prose).",
               "type": "string"
             },
             "return_unit": {
