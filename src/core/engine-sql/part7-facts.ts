@@ -78,6 +78,8 @@ export async function scanUnfencedFactRows(exec: SqlExecutor, sourceId: string):
     EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NOT NULL) AS page_deleted FROM facts f
     WHERE f.source_id=$1 AND f.row_num IS NULL AND f.expired_at IS NULL ORDER BY f.entity_slug NULLS FIRST, f.id`, [sourceId]); }
 export async function placeRelinkedFact(exec: SqlExecutor, sourceId: string, placement: RelinkPlacement): Promise<boolean> {
+  // Master's relink writes only for 'link' and 'retire'; any other action is refused before a write, as the Rust arm refuses it.
+  if (placement.action !== 'link' && placement.action !== 'retire') throw new Error(`placeRelinkedFact: unknown action ${JSON.stringify((placement as { action: unknown }).action)} (link or retire)`);
   const rows = placement.action === 'link' ? await exec.executeRaw(`UPDATE facts SET entity_slug=$3, source_markdown_slug=$3, row_num=$4::integer, context=$5 WHERE source_id=$1 AND id=$2 AND entity_slug IS NULL AND row_num IS NULL AND source_markdown_slug IS NULL AND expired_at IS NULL RETURNING id`, [sourceId, placement.factId, placement.slug, placement.rowNum, placement.context]) : await exec.executeRaw(`UPDATE facts SET entity_slug=$3, expired_at=now(), context=$4 WHERE source_id=$1 AND id=$2 AND entity_slug IS NULL AND row_num IS NULL AND source_markdown_slug IS NULL AND expired_at IS NULL RETURNING id`, [sourceId, placement.factId, placement.slug, placement.context]);
   return rows.length === 1;
 }
