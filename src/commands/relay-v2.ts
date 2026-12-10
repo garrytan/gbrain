@@ -729,11 +729,13 @@ export async function prepareRelayV2ForCombinedServe(opts: {
     });
     sweeper.start();
 
+    let udsWorkerServer: RelayV2WorkerServer | undefined;
     if (enableWorkerUds) {
+      // Combined serve reserves --socket/--secret-path for Relay v1 upstream IPC; V2 uses dedicated --worker-socket/--worker-secret-path.
       const udsGrant = ensureLocalUdsWorkerSecretAndGrant(store, {
-        secretPath: readFlagValue(opts.args, '--secret-path'),
+        secretPath: readFlagValue(opts.args, '--worker-secret-path'),
       });
-      const udsWorkerServer = new RelayV2WorkerServer({
+      udsWorkerServer = new RelayV2WorkerServer({
         store,
         listenerRouteClass: 'loopback',
         expectedAudience: () => 'unix://gbrain-relay-v2',
@@ -742,20 +744,21 @@ export async function prepareRelayV2ForCombinedServe(opts: {
         ephemeralInjectedTokens: handler.ephemeralInjectedTokens,
       });
       workerUds = startWorkerUdsServer({
-        socketPath: readFlagValue(opts.args, '--socket'),
+        socketPath: readFlagValue(opts.args, '--worker-socket'),
         maxBodyBytes: RELAY_V2_WORKER_MAX_BODY_BYTES,
         handle: (req, peerIp, peerPort, serverRef) => {
           const pathname = new URL(req.url).pathname;
           if (!pathname.startsWith(RELAY_V2_WORKER_PREFIX)) {
             return Promise.resolve(new Response(JSON.stringify({ error: 'not_found', code: 'not_found' }), { status: 404 }));
           }
-          return udsWorkerServer.handle(req, pathname, peerIp, peerPort, serverRef);
+          return udsWorkerServer!.handle(req, pathname, peerIp, peerPort, serverRef);
         },
       });
       if (withLocalWorker) {
         localWorker = createLocalUdsWorkerDaemon({
           socketPath: workerUds.socketPath,
           secretPath: udsGrant.secretPath,
+          targetId: udsGrant.targetId,
           experimentalAcpV2: hasFlag(opts.args, '--experimental-acp-v2'),
         });
         await localWorker.start();
@@ -774,6 +777,7 @@ export async function prepareRelayV2ForCombinedServe(opts: {
       close: async () => {
         if (localWorker) await localWorker.stop();
         sweeper?.stop();
+        udsWorkerServer?.shutdown();
         if (workerUds) await workerUds.stop();
         for (const bridge of driverBridges.values()) await bridge.close();
         store.close();
@@ -865,6 +869,7 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
       localWorker = createLocalUdsWorkerDaemon({
         socketPath: server.workerUds.socketPath,
         secretPath: server.workerUdsGrant.secretPath,
+        targetId: server.workerUdsGrant.targetId,
         experimentalAcpV2: hasFlag(args, '--experimental-acp-v2'),
       });
       await localWorker.start();

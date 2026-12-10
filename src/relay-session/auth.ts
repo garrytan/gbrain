@@ -37,32 +37,49 @@ const DUMMY_ED25519_PUBKEY = generateKeyPairSync('ed25519').publicKey;
 // Bounded in-memory replay guard used when skipLastUsedWrite defers SQLite
 // nonce writes (e.g., non-persistent artifact quarantine) so rejected requests
 // leave zero SQLite and zero WAL bytes while still preventing replay.
-const DEFERRED_NONCE_CACHE = new Map<string, number>();
-const DEFERRED_NONCE_MAX_ENTRIES = 8_192;
+// Scoped per-grant map so noisy/compromised grants can never starve other Ed25519 workers.
+const DEFERRED_NONCE_CACHE = new Map<string, Map<string, number>>();
 const DEFERRED_NONCE_MAX_PER_GRANT = 1_024;
+const DEFERRED_NONCE_MAX_GRANTS = 4_096;
+
+export function canonicalizeRelayV2Audience(audience: string): string {
+  try {
+    const u = new URL(audience);
+    if (u.protocol === 'http:' || u.protocol === 'https:') return u.origin;
+  } catch { // silent-read-ok: non-HTTP audiences such as unix:// keep literal form
+  }
+  return audience;
+}
 
 export function evictDeferredNonces(entries: ReadonlyArray<{ grantId: string; nonce: string }>): void {
-  for (const e of entries) DEFERRED_NONCE_CACHE.delete(`${e.grantId}\0${e.nonce}`);
+  for (const e of entries) {
+    const bucket = DEFERRED_NONCE_CACHE.get(e.grantId);
+    if (!bucket) continue;
+    bucket.delete(e.nonce);
+    if (bucket.size === 0) DEFERRED_NONCE_CACHE.delete(e.grantId);
+  }
 }
 
 function reserveDeferredNonce(grantId: string, nonce: string, requestTsSec: number, nowSec: number): boolean {
-  const key = `${grantId}\0${nonce}`;
-  const existingExp = DEFERRED_NONCE_CACHE.get(key);
-  if (existingExp !== undefined && existingExp > nowSec) return false;
-  if (DEFERRED_NONCE_CACHE.size >= DEFERRED_NONCE_MAX_ENTRIES) {
-    for (const [k, expSec] of DEFERRED_NONCE_CACHE) {
-      if (expSec <= nowSec) DEFERRED_NONCE_CACHE.delete(k);
+  let bucket = DEFERRED_NONCE_CACHE.get(grantId);
+  if (!bucket) {
+    if (DEFERRED_NONCE_CACHE.size >= DEFERRED_NONCE_MAX_GRANTS) {
+      for (const [gid, b] of DEFERRED_NONCE_CACHE) {
+        for (const [n, exp] of b) if (exp <= nowSec) b.delete(n);
+        if (b.size === 0) DEFERRED_NONCE_CACHE.delete(gid);
+      }
+      if (DEFERRED_NONCE_CACHE.size >= DEFERRED_NONCE_MAX_GRANTS) return false;
     }
-    if (DEFERRED_NONCE_CACHE.size >= DEFERRED_NONCE_MAX_ENTRIES) return false;
+    bucket = new Map<string, number>();
+    DEFERRED_NONCE_CACHE.set(grantId, bucket);
   }
-  let grantCount = 0;
-  const prefix = `${grantId}\0`;
-  for (const [k, expSec] of DEFERRED_NONCE_CACHE) {
-    if (expSec <= nowSec) { DEFERRED_NONCE_CACHE.delete(k); continue; }
-    if (k.startsWith(prefix)) grantCount++;
+  const existingExp = bucket.get(nonce);
+  if (existingExp !== undefined && existingExp > nowSec) return false;
+  if (bucket.size >= DEFERRED_NONCE_MAX_PER_GRANT) {
+    for (const [n, exp] of bucket) if (exp <= nowSec) bucket.delete(n);
+    if (bucket.size >= DEFERRED_NONCE_MAX_PER_GRANT) return false;
   }
-  if (grantCount >= DEFERRED_NONCE_MAX_PER_GRANT) return false;
-  DEFERRED_NONCE_CACHE.set(key, Math.max(nowSec + 605, requestTsSec + 305));
+  bucket.set(nonce, Math.max(nowSec + 605, requestTsSec + 305));
   return true;
 }
 
@@ -503,6 +520,9 @@ export async function authenticateRelayV2Request(
     ) {
       return chargeFailedAuth();
     }
+    if (opts.requiredRole && candidate.role !== opts.requiredRole) {
+      return { ok: false, status: 403, body: { error: `${opts.requiredRole}_role_required`, code: `${opts.requiredRole}_role_required` } };
+    }
     verifiedGrant = candidate;
   } else {
     authMethod = 'ed25519';
@@ -530,8 +550,8 @@ export async function authenticateRelayV2Request(
     if (Math.abs(requestTsSec - nowSec) > RELAY_V2_NONCE_MAX_SKEW_SEC) {
       return chargeFailedAuth();
     }
-    const expectedAudHash = createHash('sha256').update(opts.expectedAudience, 'utf8').digest('hex');
-    const actualAudHash = createHash('sha256').update(audienceHeader, 'utf8').digest('hex');
+    const expectedAudHash = createHash('sha256').update(canonicalizeRelayV2Audience(opts.expectedAudience), 'utf8').digest('hex');
+    const actualAudHash = createHash('sha256').update(canonicalizeRelayV2Audience(audienceHeader), 'utf8').digest('hex');
     if (!safeHexEqual(expectedAudHash, actualAudHash)) {
       return chargeFailedAuth();
     }
@@ -603,44 +623,22 @@ export async function authenticateRelayV2Request(
     if (opts.requiredRole && candidate.role !== opts.requiredRole) {
       return { ok: false, status: 403, body: { error: `${opts.requiredRole}_role_required`, code: `${opts.requiredRole}_role_required` } };
     }
+    const edRoute = await enforceListenerRoutePolicy({ grant: candidate, listenerRouteClass: opts.listenerRouteClass, peerIp: opts.peerIp, peerPort: opts.peerPort, localInterfaceIps: opts.localInterfaceIps, resolveTailnetIdentity: opts.resolveTailnetIdentity });
+    if (!edRoute.ok) return { ok: false, status: 403, body: { error: edRoute.reason, code: edRoute.reason } };
     if (opts.skipLastUsedWrite) {
       const existingDbNonce = opts.store.getNonceRecord(candidate.grant_id, nonceHeader);
-      if (existingDbNonce && Date.parse(existingDbNonce.expires_at) > postReadNowMs) {
-        return chargeFailedAuth();
-      }
-      if (!reserveDeferredNonce(candidate.grant_id, nonceHeader, requestTsSec, postReadNowSec)) {
-        return chargeFailedAuth();
-      }
-      deferredNonce = {
-        grantId: candidate.grant_id,
-        nonce: nonceHeader,
-        requestTsSec,
-        nowSec: postReadNowSec,
-      };
-    } else {
-      const nonceOutcome = opts.store.consumeNonce(candidate.grant_id, nonceHeader, requestTsSec, postReadNowSec);
-      if (!nonceOutcome.accepted) {
-        return chargeFailedAuth();
-      }
+      if (existingDbNonce && Date.parse(existingDbNonce.expires_at) > postReadNowMs) return chargeFailedAuth();
+      if (!reserveDeferredNonce(candidate.grant_id, nonceHeader, requestTsSec, postReadNowSec)) return chargeFailedAuth();
+      deferredNonce = { grantId: candidate.grant_id, nonce: nonceHeader, requestTsSec, nowSec: postReadNowSec };
+    } else if (!opts.store.consumeNonce(candidate.grant_id, nonceHeader, requestTsSec, postReadNowSec).accepted) {
+      return chargeFailedAuth();
     }
-
     verifiedGrant = candidate;
   }
 
-  const routeOutcome = await enforceListenerRoutePolicy({
-    grant: verifiedGrant,
-    listenerRouteClass: opts.listenerRouteClass,
-    peerIp: opts.peerIp,
-    peerPort: opts.peerPort,
-    localInterfaceIps: opts.localInterfaceIps,
-    resolveTailnetIdentity: opts.resolveTailnetIdentity,
-  });
-  if (!routeOutcome.ok) {
-    return {
-      ok: false,
-      status: 403,
-      body: { error: routeOutcome.reason, code: routeOutcome.reason },
-    };
+  if (authMethod === 'bearer') {
+    const routeOutcome = await enforceListenerRoutePolicy({ grant: verifiedGrant, listenerRouteClass: opts.listenerRouteClass, peerIp: opts.peerIp, peerPort: opts.peerPort, localInterfaceIps: opts.localInterfaceIps, resolveTailnetIdentity: opts.resolveTailnetIdentity });
+    if (!routeOutcome.ok) return { ok: false, status: 403, body: { error: routeOutcome.reason, code: routeOutcome.reason } };
   }
 
   // Re-verify Ed25519 timestamp freshness and grant liveness atomically AFTER

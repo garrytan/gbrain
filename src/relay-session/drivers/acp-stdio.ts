@@ -412,7 +412,9 @@ class AcpRpcTimeoutError extends Error {
 
 const PINNED_ACP_V2_VERSIONS = new Set<string | number>(['2', '2.0', '2.0.0', 2]);
 const MAX_ACP_STDOUT_BUF_BYTES = 4 * 1024 * 1024;
-const MAX_TURN_TEXT_ACCUM_CHARS = 512 * 1024;
+// UTF-8 byte ceiling (384 KiB) so even worst-case JSON escaping stays well under Core's 1 MiB /events limit.
+const MAX_TURN_TEXT_ACCUM_BYTES = 384 * 1024;
+const MAX_SINGLE_EVENT_JSON_BYTES = 640 * 1024;
 
 export class AcpStdioSession {
   readonly sessionId: string;
@@ -440,7 +442,9 @@ export class AcpStdioSession {
   private activeTurnId: string | null = null;
   private activeMessageItemId: string | null = null;
   private currentTurnText = '';
+  private currentTurnTextBytes = 0;
   private activePromptRpcId: number | null = null;
+  private readonly turnActivityWaiters = new Set<() => void>();
   private turnUncertain = false;
   private lastStopReason: string | null = null;
   private lastConfirmedPromptTurnId: string | null = null;
@@ -728,6 +732,7 @@ export class AcpStdioSession {
       this.activeTurnId = null;
       this.activeMessageItemId = null;
       this.currentTurnText = '';
+      this.currentTurnTextBytes = 0;
       if (!this.fencedKilled && !this.closed) {
         this.emitSafe('message.complete', { text: finalText, stop_reason: stopReason, turn_id: turnId }, turnId, msgItemId);
         this.emitSafe('session.state', { status: 'idle', stop_reason: stopReason, turn_id: turnId }, turnId);
@@ -748,6 +753,7 @@ export class AcpStdioSession {
         this.activeTurnId = null;
         this.activeMessageItemId = null;
         this.currentTurnText = '';
+        this.currentTurnTextBytes = 0;
       }
       if (!this.fencedKilled && !this.closed) {
         this.emitSafe('error', { error_code: isTimeout ? 'prompt_timeout' : 'prompt_error', turn_id: turnId }, turnId);
@@ -794,24 +800,7 @@ export class AcpStdioSession {
       if (!this.child.stdin || this.child.stdin.destroyed || !this.isAlive) {
         return { delivery_state: 'rejected', confirmed: false, error: 'stdin_closed' };
       }
-      const turnId = opts.turnId ?? 'turn_' + randomUUID().replace(/-/g, '').slice(0, 12);
-      const turnPromise = this.sendPromptTurn(message, { turnId, timeoutMs: opts.timeoutMs });
-      // Catch synchronous write / immediate rejection before returning applied.
-      const quickErr = await Promise.race([
-        turnPromise.then(() => null, (e) => (e instanceof Error ? e.message : String(e))),
-        new Promise<null>((r) => setTimeout(() => r(null), 0)),
-      ]);
-      if (quickErr !== null) {
-        return { delivery_state: 'rejected', confirmed: false, error: quickErr };
-      }
-      void turnPromise.catch(() => {
-        // silent-read-ok: exit/error event emitted by sendPromptTurn/exit handler
-      });
-      return {
-        delivery_state: 'applied',
-        confirmed: true,
-        turn_id: turnId,
-      };
+      return this.startAndConfirmAsyncPromptTurn(message, opts);
     }
 
     // Active turn is in flight:
@@ -832,16 +821,7 @@ export class AcpStdioSession {
       if (!this.child.stdin || this.child.stdin.destroyed || !this.isAlive) {
         return { delivery_state: 'rejected', confirmed: false, error: 'stdin_closed' };
       }
-      const turnId = opts.turnId ?? 'turn_' + randomUUID().replace(/-/g, '').slice(0, 12);
-      const tp = this.sendPromptTurn(message, { turnId, timeoutMs: opts.timeoutMs });
-      const quickErr = await Promise.race([
-        tp.then(() => null, (e) => (e instanceof Error ? e.message : String(e))),
-        new Promise<null>((r) => setTimeout(() => r(null), 0)),
-      ]);
-      if (quickErr !== null) return { delivery_state: 'rejected', confirmed: false, error: quickErr };
-      void tp.catch(() => { // silent-read-ok: exit/error event emitted by sendPromptTurn/exit handler
-      });
-      return { delivery_state: 'applied', confirmed: true, turn_id: turnId };
+      return this.startAndConfirmAsyncPromptTurn(message, opts);
     }
 
     if (this.negotiatedProtocolVersion === '2' && this.supportsProvenMidTurnSteer) {
@@ -1052,7 +1032,25 @@ export class AcpStdioSession {
     if (hasId && !hasMethod) {
       const key = msg.id as string | number;
       const pending = this.pendingRpc.get(key);
-      if (!pending) return;
+      if (!pending) {
+        // Recover from a timed-out prompt turn once a correlated cancelled response settles.
+        if (this.turnUncertain && this.activePromptRpcId === key) {
+          const resObj = msg.result && typeof msg.result === 'object' ? (msg.result as Record<string, unknown>) : null;
+          if (resObj?.stopReason === 'cancelled') {
+            this.turnUncertain = false;
+            this.activePromptRpcId = null;
+            this.activeTurnId = null;
+            this.activeMessageItemId = null;
+            this.currentTurnText = '';
+            this.currentTurnTextBytes = 0;
+            this.lastStopReason = 'cancelled';
+            if (!this.fencedKilled && !this.closed) {
+              this.emitSafe('session.state', { status: 'idle', stop_reason: 'cancelled' }, null);
+            }
+          }
+        }
+        return;
+      }
       this.pendingRpc.delete(key);
       clearTimeout(pending.timer);
       if (msg.error && typeof msg.error === 'object') {
@@ -1142,6 +1140,7 @@ export class AcpStdioSession {
           scope: typeof toolCall.rawInput === 'string' && toolCall.rawInput.trim() ? toolCall.rawInput.trim() : 'session',
         };
       }
+      this.notifyTurnActivity();
       this.opts.onApprovalRequest?.({
         native_request_id: nativeRequestId,
         action_kind: actionKind,
@@ -1155,6 +1154,7 @@ export class AcpStdioSession {
 
     // 3. Incoming ACP Notification (session/update). Note: NEVER resolves pending steer/prompt RPCs!
     if (hasMethod && msg.method === 'session/update') {
+      this.notifyTurnActivity();
       const params =
         msg.params && typeof msg.params === 'object' ? (msg.params as Record<string, unknown>) : {};
       const update =
@@ -1168,7 +1168,7 @@ export class AcpStdioSession {
           : null;
       const text = typeof content?.text === 'string' ? content.text : typeof update.text === 'string' ? update.text : null;
 
-      if (text !== null) {
+      if (text !== null && updateType === 'agent_message_chunk') {
         const itemId = this.activeMessageItemId ?? (this.activeTurnId ? 'msg_' + this.activeTurnId : 'msg_stream');
         const pushed = this.stdoutSanitizer.push(text);
         if (pushed.redacted) {
@@ -1177,6 +1177,10 @@ export class AcpStdioSession {
           this.appendTurnText(pushed.emit);
           this.emitSafe('message.delta', { text: pushed.emit, update_type: updateType }, this.activeTurnId, itemId);
         }
+      } else if (text !== null) {
+        // Non-assistant text chunks (e.g. agent_thought_chunk) NEVER append into message.complete.
+        const san = relayV2Sanitize({ text, update_type: updateType }, this.baseSanOpts);
+        this.emitSafe('notice', san.ok ? (san.value as Record<string, unknown>) : { redacted: true, update_type: updateType }, this.activeTurnId);
       } else if (updateType === 'tool_call' || updateType === 'tool_call_update') {
         const kind: RelayV2EventKind = updateType === 'tool_call' ? 'tool.start' : 'tool.result';
         this.emitSanitizedObject(kind, update, this.activeTurnId);
@@ -1188,10 +1192,54 @@ export class AcpStdioSession {
     }
   }
 
+  private notifyTurnActivity(): void {
+    if (this.turnActivityWaiters.size === 0) return;
+    for (const fn of this.turnActivityWaiters) fn();
+    this.turnActivityWaiters.clear();
+  }
+
+  private async startAndConfirmAsyncPromptTurn(
+    message: string,
+    opts: { turnId?: string; timeoutMs?: number },
+  ): Promise<AcpSteerResult> {
+    const turnId = opts.turnId ?? 'turn_' + randomUUID().replace(/-/g, '').slice(0, 12);
+    let activityResolve: (() => void) | null = null;
+    const activityPromise = new Promise<'activity'>((resolve) => {
+      activityResolve = () => resolve('activity');
+      this.turnActivityWaiters.add(activityResolve);
+    });
+    const turnPromise = this.sendPromptTurn(message, { turnId, timeoutMs: opts.timeoutMs });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const outcome = await Promise.race([
+      turnPromise.then(() => ({ kind: 'settled' as const }), (e) => ({ kind: 'error' as const, msg: e instanceof Error ? e.message : String(e) })),
+      activityPromise.then(() => ({ kind: 'activity' as const })),
+      new Promise<{ kind: 'window' }>((r) => {
+        timer = setTimeout(() => r({ kind: 'window' }), 120);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (activityResolve) this.turnActivityWaiters.delete(activityResolve);
+    if (outcome.kind === 'error') {
+      return { delivery_state: 'rejected', confirmed: false, error: outcome.msg };
+    }
+    void turnPromise.catch(() => {
+      // silent-read-ok: exit/error event emitted by sendPromptTurn/exit handler
+    });
+    return { delivery_state: 'applied', confirmed: true, turn_id: turnId };
+  }
+
   private appendTurnText(delta: string): void {
-    if (this.currentTurnText.length >= MAX_TURN_TEXT_ACCUM_CHARS) return;
-    const room = MAX_TURN_TEXT_ACCUM_CHARS - this.currentTurnText.length;
-    this.currentTurnText += delta.length <= room ? delta : delta.slice(0, room);
+    if (this.currentTurnTextBytes >= MAX_TURN_TEXT_ACCUM_BYTES) return;
+    const room = MAX_TURN_TEXT_ACCUM_BYTES - this.currentTurnTextBytes;
+    const buf = Buffer.from(delta, 'utf8');
+    if (buf.length <= room) {
+      this.currentTurnText += delta;
+      this.currentTurnTextBytes += buf.length;
+    } else {
+      const sliced = buf.subarray(0, room).toString('utf8');
+      this.currentTurnText += sliced;
+      this.currentTurnTextBytes = MAX_TURN_TEXT_ACCUM_BYTES;
+    }
   }
 
   private emitSanitizedObject(kind: RelayV2EventKind, payload: Record<string, unknown>, turnId: string | null): void {
@@ -1217,13 +1265,22 @@ export class AcpStdioSession {
       this.killImmediateSync('wall_clock_self_fence');
       return;
     }
+    let safePayload = payload;
+    if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_SINGLE_EVENT_JSON_BYTES) {
+      if (typeof payload.text === 'string') {
+        const clipped = Buffer.from(payload.text, 'utf8').subarray(0, 256 * 1024).toString('utf8');
+        safePayload = { ...payload, text: clipped, truncated: true };
+      } else {
+        safePayload = { truncated: true, original_kind: kind };
+      }
+    }
     this.opts.onEvent({
       event_id: 'ev_' + randomUUID().replace(/-/g, ''),
       ts: new Date().toISOString(),
       kind,
       turn_id: turnId,
       ...(itemId ? { item_id: itemId } : {}),
-      payload,
+      payload: safePayload,
     });
   }
 

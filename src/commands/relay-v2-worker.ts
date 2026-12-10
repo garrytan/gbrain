@@ -5,7 +5,7 @@
  * brain DB. Manages mode-0600 worker-v2.config.json repo handles, probes the
  * 7 ACP harnesses, and runs the local UDS or remote HTTPS/Tailnet worker daemon.
  */
-import { lstatSync, readFileSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { registerSignalOwner } from '../core/process-cleanup.ts';
 import {
@@ -242,28 +242,28 @@ async function runWorkerStart(args: string[]): Promise<void> {
     const grantId = readFlagValue(args, '--grant-id');
     const keyFile = readFlagValue(args, '--key-file');
     const tokenFile = readFlagValue(args, '--token-file');
+    const audience = readFlagValue(args, '--audience');
     const cfg = loadWorkerConfig({ configPath });
     let rpc: RelayV2WorkerRpcClient;
     if (keyFile && grantId) {
-      const st = lstatSync(keyFile);
-      if (st.isSymbolicLink() || !st.isFile()) {
-        throw new Error(`Refusing symlink or non-file private key: ${keyFile}`);
+      const fd = openSync(keyFile, fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0));
+      let privateKeyPem: string;
+      try {
+        const st = fstatSync(fd);
+        if (!st.isFile()) throw new Error(`Refusing non-regular private key: ${keyFile}`);
+        if (process.platform !== 'win32') {
+          if (st.nlink > 1) throw new Error(`Refusing hardlinked private key (nlink=${st.nlink}): ${keyFile}`);
+          if ((st.mode & 0o077) !== 0) throw new Error(`Refusing loose permissions (${(st.mode & 0o777).toString(8)}) on private key ${keyFile}; expected 0600`);
+          if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error(`Refusing private key owned by uid ${st.uid}: ${keyFile}`);
+        }
+        privateKeyPem = readFileSync(fd, 'utf8');
+      } finally {
+        closeSync(fd);
       }
-      if (process.platform !== 'win32') {
-        if (st.nlink > 1) {
-          throw new Error(`Refusing hardlinked private key (nlink=${st.nlink}): ${keyFile}`);
-        }
-        if ((st.mode & 0o077) !== 0) {
-          throw new Error(`Refusing loose permissions (${(st.mode & 0o777).toString(8)}) on private key ${keyFile}; expected 0600`);
-        }
-        if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
-          throw new Error(`Refusing private key owned by uid ${st.uid}: ${keyFile}`);
-        }
-      }
-      const privateKeyPem = readFileSync(keyFile, 'utf8');
       rpc = new RelayV2WorkerRpcClient({
         mode: 'http',
         baseUrl: coreUrl,
+        ...(audience ? { audience } : {}),
         ed25519: { grantId, privateKeyPem },
       });
     } else if (tokenFile) {
@@ -271,6 +271,7 @@ async function runWorkerStart(args: string[]): Promise<void> {
       rpc = new RelayV2WorkerRpcClient({
         mode: 'http',
         baseUrl: coreUrl,
+        ...(audience ? { audience } : {}),
         bearerToken,
       });
     } else {

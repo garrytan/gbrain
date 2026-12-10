@@ -39,7 +39,7 @@ import {
   mintBoundSessionObserverGrant,
   readVerifiedArtifactPartFromStore,
 } from './store-ops.ts';
-import { sha256Hex } from './store-rows.ts';
+import { parseStrictIsoMs, sha256Hex } from './store-rows.ts';
 import {
   RELAY_V2_NONCE_FUTURE_PAD_SEC,
   RELAY_V2_NONCE_MIN_RETENTION_SEC,
@@ -303,24 +303,31 @@ export class RelayV2WorkerServer {
             ? 'same_uid_advisory'
             : 'os_isolated';
         const effectiveCanEnforce = effectiveIsolation === 'os_isolated' && canEnforce;
+        // Pin trust_tier and clamp harnesses/drivers to the operator's worker grant so an owner_only target can never self-downgrade to accept tainted workloads.
+        const effectiveTrustTier: RelayV2WorkerTrustTier = fenceA.grant.worker_trust_tier ?? trustTier;
+        const allowedH = fenceA.grant.allowed_harnesses;
+        const harnessUnrestricted = allowedH.includes('*');
+        const effectiveHarnesses = harnessUnrestricted ? harnesses : harnesses.filter((h) => allowedH.includes(h));
+        const effectiveDrivers = harnessUnrestricted
+          ? drivers
+          : drivers.filter((d) => {
+              if (!d || typeof d !== 'object') return false;
+              const hid = (d as { harness_id?: unknown }).harness_id;
+              return typeof hid === 'string' && allowedH.includes(hid);
+            });
+        const boundedRoots = roots.slice(0, 64).filter((r) => r.length > 0 && r.length <= 1024);
+        const regSan = relayV2Sanitize({ worker_incarnation_id: workerIncarnationId, roots: boundedRoots });
+        if (!regSan.ok || String((regSan.value as { worker_incarnation_id?: unknown }).worker_incarnation_id) !== workerIncarnationId) {
+          return { ok: false as const, status: 422 as const, code: 'secret_blocked', message: 'Worker registration metadata blocked by secret sanitizer' };
+        }
+        const cleanRoots = (regSan.value as { roots: string[] }).roots;
 
         const target = store.upsertTarget({
-          target_id: targetId,
-          grant_id: grant.grant_id,
-          label,
-          kind,
-          isolation_level: effectiveIsolation,
-          trust_tier: trustTier,
-          can_enforce_approvals: effectiveCanEnforce,
-          allowed_workspace_roots: roots,
-          worker_incarnation_id: workerIncarnationId,
-          drivers,
-          harnesses,
-          transport,
-          status: 'online',
-          last_seen_at: nowIso,
-          now: nowDate,
-          meta,
+          target_id: targetId, grant_id: grant.grant_id, label, kind,
+          isolation_level: effectiveIsolation, trust_tier: effectiveTrustTier,
+          can_enforce_approvals: effectiveCanEnforce, allowed_workspace_roots: cleanRoots,
+          worker_incarnation_id: workerIncarnationId, drivers: effectiveDrivers, harnesses: effectiveHarnesses,
+          transport, status: 'online', last_seen_at: nowIso, now: nowDate, meta,
         });
 
         const reconciledSessionIds: string[] = [];
@@ -328,7 +335,9 @@ export class RelayV2WorkerServer {
           store
             .prepareStatement(
               `UPDATE relay_v2_approvals
-               SET status = 'cancelled', delivery_status = 'invalidated', resolved_at = ?
+               SET status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END,
+                   delivery_status = 'invalidated',
+                   resolved_at = CASE WHEN status = 'pending' THEN ? ELSE resolved_at END
                WHERE (status = 'pending' OR delivery_status = 'queued')
                  AND worker_incarnation_id != ?
                  AND session_id IN (SELECT session_id FROM relay_v2_sessions WHERE lease_owner_target_id = ?)`,
@@ -634,32 +643,36 @@ export class RelayV2WorkerServer {
         .prepareStatement("UPDATE relay_v2_targets SET last_seen_at = ?, status = 'online' WHERE target_id = ? AND worker_incarnation_id = ?")
         .run(nowIso, targetId, workerIncarnationId);
 
+      const targetStreamsAny = inc.target.drivers.some((d) =>
+        Boolean(d && typeof d === 'object' && ((d as { supports_mid_turn_steer?: unknown }).supports_mid_turn_steer === true || (d as { supports_queued_prompt?: unknown }).supports_queued_prompt === true)),
+      );
       const rows = store
         .prepareStatement(
-          `SELECT * FROM relay_v2_commands
-           WHERE target_id = ? AND status = 'queued'
-           ORDER BY CASE kind
-             WHEN 'stop' THEN 0
-             WHEN 'handoff_abort' THEN 0
-             WHEN 'handoff_stage' THEN 1
-             WHEN 'handoff_activate' THEN 1
-             WHEN 'handoff_export' THEN 1
-             WHEN 'start' THEN 1
-             WHEN 'resume' THEN 1
-             WHEN 'reconcile' THEN 1
-             WHEN 'approve' THEN 2
-             ELSE 3
-           END ASC, created_at ASC, rowid ASC
+          `SELECT c.* FROM relay_v2_commands c
+           LEFT JOIN relay_v2_sessions s ON s.session_id = c.session_id
+           WHERE c.target_id = ? AND c.status = 'queued'
+             AND NOT (
+               c.kind = 'steer' AND c.expires_at > ? AND s.session_id IS NOT NULL AND (
+                 s.status IN ('reconciling', 'handing_off')
+                 OR EXISTS (SELECT 1 FROM relay_v2_approvals a WHERE a.session_id = c.session_id AND (a.status = 'pending' OR a.delivery_status = 'queued'))
+                 OR (s.status IN ('running', 'starting') AND COALESCE(json_extract(c.payload_json, '$.mode'), 'auto') != 'interrupt_and_steer' AND (COALESCE(json_extract(c.payload_json, '$.held_until_idle'), 0) = 1 OR ? = 0))
+               )
+             )
+           ORDER BY CASE c.kind
+             WHEN 'stop' THEN 0 WHEN 'handoff_abort' THEN 0
+             WHEN 'handoff_stage' THEN 1 WHEN 'handoff_activate' THEN 1 WHEN 'handoff_export' THEN 1
+             WHEN 'start' THEN 1 WHEN 'resume' THEN 1 WHEN 'reconcile' THEN 1
+             WHEN 'approve' THEN 2 ELSE 3
+           END ASC, c.created_at ASC, c.rowid ASC
            LIMIT 512`,
         )
-        .all(targetId) as Record<string, unknown>[];
+        .all(targetId, nowIso, targetStreamsAny ? 1 : 0) as Record<string, unknown>[];
 
       const candidates = rows.map(mapCommandRow);
       candidates.sort((a, b) => {
         const pDiff = commandPriorityRank(a.kind) - commandPriorityRank(b.kind);
         if (pDiff !== 0) return pDiff;
-        if (a.created_at < b.created_at) return -1;
-        if (a.created_at > b.created_at) return 1;
+        if (a.created_at !== b.created_at) return a.created_at < b.created_at ? -1 : 1;
         return a.command_id < b.command_id ? -1 : 1;
       });
 
@@ -671,6 +684,9 @@ export class RelayV2WorkerServer {
         if (cmd.kind !== 'stop' && cmd.kind !== 'handoff_abort' && cmd.kind !== 'reconcile' && Date.parse(cmd.expires_at) <= nowMs) {
           this.ephemeralInjectedTokens.delete(cmd.command_id);
           store.prepareStatement("UPDATE relay_v2_commands SET status = 'expired', error_code = 'command_ttl_expired', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
+          if (cmd.kind === 'approve') {
+            store.prepareStatement("UPDATE relay_v2_approvals SET delivery_status = 'invalidated' WHERE delivery_command_id = ? AND delivery_status = 'queued'").run(cmd.command_id);
+          }
           continue;
         }
 
@@ -1037,6 +1053,17 @@ export class RelayV2WorkerServer {
 
     const nowMs = this.now();
     const nowDate = new Date(nowMs);
+    let normalizedExpiresAt: string | undefined;
+    if (body.expires_at !== undefined && body.expires_at !== null) {
+      if (typeof body.expires_at !== 'string') {
+        return jsonResp(400, { error: 'invalid_params', code: 'invalid_params', message: 'expires_at must be a valid ISO-8601 timestamp' });
+      }
+      const parsedExpMs = parseStrictIsoMs(body.expires_at);
+      if (parsedExpMs === null || parsedExpMs <= nowMs) {
+        return jsonResp(400, { error: 'invalid_params', code: 'invalid_params', message: 'expires_at must be a valid future ISO-8601 timestamp' });
+      }
+      normalizedExpiresAt = new Date(Math.min(parsedExpMs, nowMs + 24 * 3_600_000)).toISOString();
+    }
     const store = this.opts.store;
     const aprSanOpts = store.getSanitizeOptsForSession(sessionId);
     for (const [fName, fVal] of [['native_request_id', nativeRequestId], ['turn_id', body.turn_id], ['item_id', body.item_id]] as const) {
@@ -1069,7 +1096,7 @@ export class RelayV2WorkerServer {
           display_title: typeof body.display_title === 'string' ? body.display_title : undefined,
           display_summary: typeof body.display_summary === 'string' ? body.display_summary : undefined,
           form_schema: isPlainObject(body.form_schema) ? body.form_schema : null,
-          expires_at: typeof body.expires_at === 'string' ? body.expires_at : undefined,
+          expires_at: normalizedExpiresAt,
           turn_id: typeof body.turn_id === 'string' ? body.turn_id : null,
           item_id: typeof body.item_id === 'string' ? body.item_id : null,
           now: nowDate,
@@ -1192,62 +1219,37 @@ export class RelayV2WorkerServer {
       const existing = store
         .prepareStatement('SELECT whole_sha256, total_parts, total_bytes FROM relay_v2_artifacts WHERE session_id = ? AND artifact_ref = ?')
         .get(sessionId, artifactRef) as { whole_sha256: string; total_parts: number; total_bytes: number } | null;
+      const committedNonces = [...staged.deferredNonces, ...(deferredNonce ? [deferredNonce] : [])];
       if (existing) {
         if (!safeHexEqual(existing.whole_sha256, staged.whole_sha256)) {
           return { ok: false as const, status: 409 as const, code: 'artifact_conflict', message: 'Artifact already committed with different hash' };
         }
-        if (deferredNonce) {
-          const nonceHash = sha256Hex(`${deferredNonce.grantId}\0${deferredNonce.nonce}`);
-          const expSec = Math.max(
-            deferredNonce.nowSec + RELAY_V2_NONCE_MIN_RETENTION_SEC,
-            deferredNonce.requestTsSec + RELAY_V2_NONCE_FUTURE_PAD_SEC,
-          );
-          store
-            .prepareStatement('INSERT OR IGNORE INTO relay_v2_nonces (nonce_hash, expires_at) VALUES (?, ?)')
-            .run(nonceHash, new Date(expSec * 1000).toISOString());
+        for (const dn of committedNonces) {
+          const expSec = Math.max(dn.nowSec + RELAY_V2_NONCE_MIN_RETENTION_SEC, dn.requestTsSec + RELAY_V2_NONCE_FUTURE_PAD_SEC);
+          store.prepareStatement('INSERT OR IGNORE INTO relay_v2_nonces (nonce_hash, expires_at) VALUES (?, ?)').run(sha256Hex(`${dn.grantId}\0${dn.nonce}`), new Date(expSec * 1000).toISOString());
         }
-        return {
-          ok: true as const,
-          deduplicated: true,
-          total_parts: existing.total_parts,
-          whole_sha256: existing.whole_sha256,
-          total_bytes: existing.total_bytes,
-        };
+        store.touchActiveGrantLastUsed(grant.grant_id, nowIso);
+        return { ok: true as const, deduplicated: true, total_parts: existing.total_parts, whole_sha256: existing.whole_sha256, total_bytes: existing.total_bytes, committedNonces };
       }
 
-      store
-        .prepareStatement(
-          'INSERT INTO relay_v2_artifacts (session_id, artifact_ref, kind, total_parts, whole_sha256, total_bytes, verified_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        )
-        .run(sessionId, artifactRef, staged.kind, staged.cleanParts.length, staged.whole_sha256, staged.total_bytes, nowIso);
+      store.prepareStatement('INSERT INTO relay_v2_artifacts (session_id, artifact_ref, kind, total_parts, whole_sha256, total_bytes, verified_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(sessionId, artifactRef, staged.kind, staged.cleanParts.length, staged.whole_sha256, staged.total_bytes, nowIso);
       for (let i = 0; i < staged.cleanParts.length; i++) {
         const partContent = staged.cleanParts[i]!;
-        store
-          .prepareStatement(
-            'INSERT INTO relay_v2_artifact_parts (session_id, artifact_ref, part, part_sha256, content) VALUES (?, ?, ?, ?, ?)',
-          )
-          .run(sessionId, artifactRef, i + 1, sha256Hex(partContent), partContent);
+        store.prepareStatement('INSERT INTO relay_v2_artifact_parts (session_id, artifact_ref, part, part_sha256, content) VALUES (?, ?, ?, ?, ?)').run(sessionId, artifactRef, i + 1, sha256Hex(partContent), partContent);
       }
-      const committedNonces = [...staged.deferredNonces, ...(deferredNonce ? [deferredNonce] : [])];
       for (const dn of committedNonces) {
-        const nonceHash = sha256Hex(`${dn.grantId}\0${dn.nonce}`);
         const expSec = Math.max(dn.nowSec + RELAY_V2_NONCE_MIN_RETENTION_SEC, dn.requestTsSec + RELAY_V2_NONCE_FUTURE_PAD_SEC);
-        store.prepareStatement('INSERT OR IGNORE INTO relay_v2_nonces (nonce_hash, expires_at) VALUES (?, ?)').run(nonceHash, new Date(expSec * 1000).toISOString());
+        store.prepareStatement('INSERT OR IGNORE INTO relay_v2_nonces (nonce_hash, expires_at) VALUES (?, ?)').run(sha256Hex(`${dn.grantId}\0${dn.nonce}`), new Date(expSec * 1000).toISOString());
       }
-      evictDeferredNonces(committedNonces);
       store.touchActiveGrantLastUsed(grant.grant_id, nowIso);
-      return {
-        ok: true as const,
-        deduplicated: false,
-        total_parts: staged.cleanParts.length,
-        whole_sha256: staged.whole_sha256,
-        total_bytes: staged.total_bytes,
-      };
+      return { ok: true as const, deduplicated: false, total_parts: staged.cleanParts.length, whole_sha256: staged.whole_sha256, total_bytes: staged.total_bytes, committedNonces };
     });
 
     if (!commitOut.ok) {
       return jsonResp(commitOut.status, { error: commitOut.code, code: commitOut.code, message: commitOut.message });
     }
+    // Evict in-memory deferred nonces strictly AFTER SQLite COMMIT succeeded so rollback never reopens replay.
+    evictDeferredNonces(commitOut.committedNonces);
     this.opts.pubsub.notifySession(sessionId);
     return jsonResp(200, {
       ok: true,

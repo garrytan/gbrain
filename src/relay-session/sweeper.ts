@@ -245,6 +245,42 @@ function sweepExpiredHandoffsInTx(
   return { rolledBack, uncertain };
 }
 
+function sweepStoppingSessionsInTx(
+  store: RelayV2Store,
+  nowMs: number,
+  nowIso: string,
+  reconciledLeaseSessions: string[],
+  affectedSessions: Set<string>,
+  affectedTargets: Set<string>,
+): void {
+  const expiredStopping = store
+    .prepareStatement(
+      "SELECT session_id, owner_principal_id, grant_id, lease_owner_target_id, lease_epoch, stop_deadline_at FROM relay_v2_sessions WHERE status = 'stopping' AND stop_deadline_at IS NOT NULL AND stop_deadline_at <= ?",
+    )
+    .all(nowIso) as Array<{
+    session_id: string;
+    owner_principal_id: string;
+    grant_id: string;
+    lease_owner_target_id: string;
+    lease_epoch: number;
+    stop_deadline_at: string;
+  }>;
+  for (const sess of expiredStopping) {
+    const upd = store
+      .prepareStatement(
+        "UPDATE relay_v2_sessions SET status = 'reconciling', updated_at = ? WHERE session_id = ? AND status = 'stopping' AND stop_deadline_at <= ?",
+      )
+      .run(nowIso, sess.session_id, nowIso);
+    if (upd.changes !== 1) continue;
+    store.prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE bound_session_id = ? AND revoked_at IS NULL').run(nowIso, sess.session_id);
+    reconciledLeaseSessions.push(sess.session_id);
+    affectedSessions.add(sess.session_id);
+    affectedTargets.add(sess.lease_owner_target_id);
+    enqueueReconcileIfMissingInTx(store, sess, 'stop_deadline_exceeded', `reconcile:stop_deadline:${sess.session_id}:${sess.lease_epoch}:${sess.stop_deadline_at}`, nowMs, nowIso);
+    appendSystemReconcilingEventInTx(store, sess.session_id, sess.lease_epoch, 'stop_deadline_exceeded', nowMs, nowIso);
+  }
+}
+
 /**
  * Execute one complete atomic sweeper pass over Relay v2 sessions, leased
  * commands, handoffs, approvals, targets, nonces, dedupe, and quarantine.
@@ -305,6 +341,9 @@ export function sweepRelayV2Once(
       );
       appendSystemReconcilingEventInTx(store, sess.session_id, sess.lease_epoch, 'lease_expired', nowMs, nowIso);
     }
+
+    // 2b. Timed-out stopping sessions (stop_deadline_at <= nowIso -> reconciling + revoke bound grants).
+    sweepStoppingSessionsInTx(store, nowMs, nowIso, reconciledLeaseSessions, affectedSessions, affectedTargets);
 
     // 3. Expired leased commands (attempt_expires_at <= nowIso).
     const staleLeased = store
@@ -376,16 +415,22 @@ export function sweepRelayV2Once(
       affectedSessions.add(cmd.session_id);
     }
 
-    // 4. Expired queued TTL commands (steer | resume | handoff_export).
+    // 4. Expired queued TTL commands (start | steer | resume | approve | handoff_export).
     const expQueued = store
       .prepareStatement(
-        "SELECT command_id, session_id FROM relay_v2_commands WHERE status = 'queued' AND kind IN ('steer', 'resume', 'handoff_export') AND expires_at <= ?",
+        "SELECT command_id, session_id, kind FROM relay_v2_commands WHERE status = 'queued' AND kind IN ('start', 'steer', 'resume', 'approve', 'handoff_export') AND expires_at <= ?",
       )
-      .all(nowIso) as Array<{ command_id: string; session_id: string }>;
+      .all(nowIso) as Array<{ command_id: string; session_id: string; kind: string }>;
     for (const cmd of expQueued) {
+      if (cmd.kind === 'start') opts.ephemeralInjectedTokens?.delete(cmd.command_id);
       store
         .prepareStatement("UPDATE relay_v2_commands SET status = 'expired', error_code = 'command_ttl_expired', updated_at = ? WHERE command_id = ? AND status = 'queued'")
         .run(nowIso, cmd.command_id);
+      if (cmd.kind === 'approve') {
+        store
+          .prepareStatement("UPDATE relay_v2_approvals SET delivery_status = 'invalidated' WHERE delivery_command_id = ? AND delivery_status = 'queued'")
+          .run(cmd.command_id);
+      }
       expiredCommands.push(cmd.command_id);
       affectedSessions.add(cmd.session_id);
     }
@@ -422,10 +467,10 @@ export function sweepRelayV2Once(
         .run(nextSeq, nowIso, apr.session_id);
     }
 
-    // 5b. Rescue stranded reconciling sessions (no queued/leased reconcile command on an online target).
+    // 5b. Rescue stranded reconciling sessions (skip incarnations that already answered native_unconfirmable).
     const strandedRec = store
       .prepareStatement(
-        `SELECT s.session_id, s.owner_principal_id, s.grant_id, s.lease_owner_target_id, s.lease_epoch
+        `SELECT s.session_id, s.owner_principal_id, s.grant_id, s.lease_owner_target_id, s.lease_epoch, t.worker_incarnation_id
          FROM relay_v2_sessions s
          JOIN relay_v2_targets t ON t.target_id = s.lease_owner_target_id AND t.status = 'online'
          WHERE s.status = 'reconciling'
@@ -440,13 +485,24 @@ export function sweepRelayV2Once(
       grant_id: string;
       lease_owner_target_id: string;
       lease_epoch: number;
+      worker_incarnation_id: string;
     }>;
     for (const s of strandedRec) {
+      const alreadyUnconfirmable = store
+        .prepareStatement(
+          `SELECT 1 FROM relay_v2_commands
+           WHERE session_id = ? AND target_id = ? AND kind = 'reconcile' AND status = 'applied' AND expected_epoch = ?
+             AND json_extract(result_json, '$.outcome') = 'native_unconfirmable'
+             AND json_extract(result_json, '$.worker_incarnation_id') = ?
+           LIMIT 1`,
+        )
+        .get(s.session_id, s.lease_owner_target_id, s.lease_epoch, s.worker_incarnation_id);
+      if (alreadyUnconfirmable) continue;
       enqueueReconcileIfMissingInTx(
         store,
         s,
         'stranded_reconciling_retry',
-        `reconcile:retry:${s.session_id}:${Math.floor(nowMs / 30_000)}`,
+        `reconcile:retry:${s.session_id}:${s.worker_incarnation_id}:${Math.floor(nowMs / 30_000)}`,
         nowMs,
         nowIso,
       );
@@ -464,7 +520,17 @@ export function sweepRelayV2Once(
       offlinedTargets.push(t.target_id);
     }
 
-    // 7. Nonce and event-dedupe housekeeping.
+    // 7. Nonce, event-dedupe, and ephemeral injected token housekeeping.
+    if (opts.ephemeralInjectedTokens && opts.ephemeralInjectedTokens.size > 0) {
+      for (const cmdId of Array.from(opts.ephemeralInjectedTokens.keys())) {
+        const row = store
+          .prepareStatement('SELECT status FROM relay_v2_commands WHERE command_id = ?')
+          .get(cmdId) as { status: string } | null;
+        if (!row || (row.status !== 'queued' && row.status !== 'leased')) {
+          opts.ephemeralInjectedTokens.delete(cmdId);
+        }
+      }
+    }
     const sweptNonces = store.sweepExpiredNonces(nowIso);
     const sweptEventDedupe = store.sweepExpiredEventDedupe(nowIso);
 

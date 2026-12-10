@@ -630,7 +630,19 @@ export function applyFenceBAckInTx(
     }
     const bundleRef = asNonEmptyString(ctx.body.bundle_artifact_ref, 256);
     const transcriptRef = asNonEmptyString(ctx.body.transcript_artifact_ref, 256);
-    const manifestSha = asNonEmptyString(ctx.body.manifest_sha256, 64);
+    let manifestSha: string | null = null;
+    if (ctx.body.manifest_sha256 !== undefined && ctx.body.manifest_sha256 !== null) {
+      const rawSha = typeof ctx.body.manifest_sha256 === 'string' ? ctx.body.manifest_sha256.trim() : '';
+      if (!/^[0-9a-f]{64}$/i.test(rawSha)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'invalid_manifest_sha256',
+          message: 'manifest_sha256 must be a 64-character hex SHA-256 digest',
+        };
+      }
+      manifestSha = rawSha.toLowerCase();
+    }
     const transport =
       ctx.body.resolved_transport === 'git_ref' ||
       ctx.body.resolved_transport === 'patch_bundle' ||
@@ -806,7 +818,7 @@ export function applyFenceCAckInTx(
     const expectedActReceipt = 'act_' + randomUUID().replace(/-/g, '');
     store
       .prepareStatement(
-        "UPDATE relay_v2_approvals SET status = 'cancelled', delivery_status = 'invalidated', resolved_at = ? WHERE session_id = ? AND lease_epoch = ? AND (status = 'pending' OR delivery_status = 'queued')",
+        "UPDATE relay_v2_approvals SET status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END, delivery_status = 'invalidated', resolved_at = CASE WHEN status = 'pending' THEN ? ELSE resolved_at END WHERE session_id = ? AND lease_epoch = ? AND (status = 'pending' OR delivery_status = 'queued')",
       )
       .run(ctx.nowIso, ctx.sessionId, fc.handoff.from_epoch);
     store
@@ -1035,6 +1047,39 @@ export function applyFenceDAckInTx(
     store
       .prepareStatement('UPDATE relay_v2_commands SET status = ?, native_receipt_json = ?, error_code = ?, updated_at = ? WHERE command_id = ?')
       .run(ctx.outcome, ctx.cleanReceipt ? JSON.stringify(ctx.cleanReceipt) : null, ctx.errorCode, ctx.nowIso, ctx.commandId);
+    if (mode === 'stop_session' && fd.session.status === 'stopping') {
+      store
+        .prepareStatement('UPDATE relay_v2_grants SET revoked_at = ? WHERE bound_session_id = ? AND revoked_at IS NULL')
+        .run(ctx.nowIso, ctx.sessionId);
+      store
+        .prepareStatement("UPDATE relay_v2_sessions SET status = 'reconciling', updated_at = ? WHERE session_id = ? AND status = 'stopping'")
+        .run(ctx.nowIso, ctx.sessionId);
+      const hasRec = store
+        .prepareStatement("SELECT command_id FROM relay_v2_commands WHERE session_id = ? AND kind = 'reconcile' AND status IN ('queued', 'leased') LIMIT 1")
+        .get(ctx.sessionId) as { command_id: string } | null;
+      if (!hasRec) {
+        const recIdem = `reconcile:stop_unconfirmed:${ctx.commandId}`;
+        store
+          .prepareStatement(
+            "INSERT OR IGNORE INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, 'reconcile', ?, ?, ?, ?, 'queued', ?, ?, ?)",
+          )
+          .run(
+            'cmd_' + randomUUID().replace(/-/g, ''),
+            ctx.sessionId,
+            fd.session.owner_principal_id,
+            fd.session.grant_id,
+            ctx.targetId,
+            recIdem,
+            sha256Hex(recIdem),
+            fd.session.lease_epoch,
+            JSON.stringify({ reason: ctx.errorCode ?? 'stop_unconfirmed' }),
+            ctx.nowIso,
+            ctx.nowIso,
+            new Date(ctx.nowMs + 300_000).toISOString(),
+          );
+      }
+      wakeTargets.push(ctx.targetId);
+    }
     return { ok: true, sessionStatus: store.getSession(ctx.sessionId)!.status, wakeTargets };
   }
 
@@ -1089,11 +1134,23 @@ export function applyFenceDAckInTx(
     return { ok: false, status: 400, code: 'invalid_reconcile_outcome', message: `Unknown reconcile outcome: ${recOutcome}` };
   }
 
-  store
-    .prepareStatement(
-      'UPDATE relay_v2_sessions SET status = ?, lease_expires_at = ?, native_session_id = COALESCE(?, native_session_id), updated_at = ? WHERE session_id = ?',
-    )
-    .run(nextStatus, renewedLeaseIso, recNativeId, ctx.nowIso, ctx.sessionId);
+  const shouldRenewLease =
+    recOutcome === 'native_running' ||
+    recOutcome === 'native_idle_applied' ||
+    recOutcome === 'native_idle_not_applied';
+  if (shouldRenewLease) {
+    store
+      .prepareStatement(
+        'UPDATE relay_v2_sessions SET status = ?, lease_expires_at = ?, native_session_id = COALESCE(?, native_session_id), updated_at = ? WHERE session_id = ?',
+      )
+      .run(nextStatus, renewedLeaseIso, recNativeId, ctx.nowIso, ctx.sessionId);
+  } else {
+    store
+      .prepareStatement(
+        'UPDATE relay_v2_sessions SET status = ?, native_session_id = COALESCE(?, native_session_id), updated_at = ? WHERE session_id = ?',
+      )
+      .run(nextStatus, recNativeId, ctx.nowIso, ctx.sessionId);
+  }
 
   if ((recOutcome === 'native_running' || recOutcome === 'native_idle_applied') && recNativeId) {
     store
@@ -1109,11 +1166,16 @@ export function applyFenceDAckInTx(
       );
   }
 
+  const annotatedResult = {
+    ...(ctx.cleanResult ?? rec),
+    outcome: recOutcome,
+    worker_incarnation_id: ctx.workerIncarnationId,
+  };
   store
     .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', native_receipt_json = ?, result_json = ?, updated_at = ? WHERE command_id = ?")
     .run(
       ctx.cleanReceipt ? JSON.stringify(ctx.cleanReceipt) : JSON.stringify(rec),
-      ctx.cleanResult ? JSON.stringify(ctx.cleanResult) : JSON.stringify(rec),
+      JSON.stringify(annotatedResult),
       ctx.nowIso,
       ctx.commandId,
     );

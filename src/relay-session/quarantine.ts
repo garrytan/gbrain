@@ -275,6 +275,9 @@ export class RelayV2ArtifactQuarantine {
           };
         }
         entry.updatedAtMs = nowMs;
+        if (input.deferredNonce && entry.deferredNonces.length < 256) {
+          entry.deferredNonces.push(input.deferredNonce);
+        }
         if (entry.parts.size < entry.total_parts) {
           return {
             ok: true,

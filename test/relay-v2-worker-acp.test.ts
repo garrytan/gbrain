@@ -210,6 +210,20 @@ rl.on('line', (raw) => {
       return;
     }
 
+    if (promptText === 'THOUGHT_THEN_ANSWER') {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'INTERNAL_THOUGHT_SECRET_CHAIN' } } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'VISIBLE_ANSWER' } } } });
+      activePromptId = null;
+      send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+
+    if (promptText === 'REJECT_PROMPT') {
+      activePromptId = null;
+      send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'prompt_rejected_by_harness' } });
+      return;
+    }
+
     if (promptText === 'SPLIT_SECRET') {
       const fakeTok = 'gbrain_rs_' + 'a1b2c3d4'.repeat(8);
       send({
@@ -1836,7 +1850,8 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
 
       // 5. Security posture guards: non-loopback http:// refused, ancestor repo dir refused, forbidden env stripped, env-trust keys protected, flag-prefixed force-exit
       expect(() => new RelayV2WorkerRpcClient({ mode: 'http', baseUrl: 'http://example.com:8788', bearerToken: workerGrant.token! })).toThrow(/HTTPS/);
-      expect(() => addWorkerRepo('parent', dir, { env: { GBRAIN_HOME: join(dir, 'nested-home') } })).toThrow(/overlapping relay state directory/);
+      expect(() => addWorkerRepo('parent', dir, { env: { GBRAIN_HOME: join(dir, 'nested-home') } })).toThrow(/overlapping relay/);
+      expect(() => addWorkerRepo('root', '/', { env: { GBRAIN_HOME: join(dir, 'nested-home') } })).toThrow(/overlapping relay/);
       const cleanEnv = buildCleanHarnessEnv({
         harnessId: 'codex',
         baseEnv: {
@@ -2090,6 +2105,219 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
       chmodSync(foreignSecret, 0o600);
       expect(() => ensureLocalUdsWorkerSecretAndGrant(store, { secretPath: foreignSecret })).toThrow(/unrecognized file/);
       expect(readFileSync(foreignSecret, 'utf8')).toBe('my-unrelated-private-note\n');
+    } finally {
+      await server.stop();
+      store.close();
+    }
+  });
+
+  test('Pass-3 security & state-machine regressions: trust_tier pinning, resolved_queued approval invalidation, self-fence/stop race & stop_deadline sweep, native_unconfirmable no-lease-loop, strict expires_at/manifest_sha256, approve TTL & thought separation', async () => {
+    const dir = makeTmpDir();
+    const store = openRelayV2Store({ dbPath: join(dir, 'relay-v2.sqlite') });
+    let nowMs = Date.parse('2026-12-10T15:00:00.000Z');
+    const server = startRelayV2Server({
+      store,
+      host: '127.0.0.1',
+      port: 0,
+      now: () => nowMs,
+    });
+    try {
+      const ctrl = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'ctrl',
+        role: 'controller',
+        require_route: 'loopback',
+        now: new Date(nowMs),
+      });
+      const ownerWorker = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        label: 'owner-host',
+        role: 'worker',
+        bound_target_id: 'owner-host-1',
+        max_isolation_level: 'os_isolated',
+        worker_trust_tier: 'owner_only',
+        allowed_harnesses: ['codex'],
+        require_route: 'loopback',
+        now: new Date(nowMs),
+      });
+      const rpc = new RelayV2WorkerRpcClient({
+        mode: 'http',
+        baseUrl: server.workerBaseUrl,
+        bearerToken: ownerWorker.token!,
+      });
+
+      // 1. owner_only worker grant trying to self-downgrade to sandboxed & advertise unauthorized harness is clamped/pinned!
+      const regRes = await rpc.register({
+        target_id: 'owner-host-1',
+        worker_incarnation_id: 'winc_p3_1',
+        label: 'Owner Host',
+        kind: 'local_host',
+        isolation_level: 'os_isolated',
+        trust_tier: 'sandboxed',
+        can_enforce_approvals: true,
+        transport: 'worker_pull',
+        allowed_workspace_roots: [dir],
+        drivers: [
+          { driver_id: 'acp-stdio:codex', harness_id: 'codex', available: true },
+          { driver_id: 'acp-stdio:claude-code', harness_id: 'claude-code', available: true },
+        ],
+        harnesses: ['codex', 'claude-code'],
+      });
+      expect(regRes.status).toBe(200);
+      const t = store.getTarget('owner-host-1')!;
+      expect(t.trust_tier).toBe('owner_only');
+      expect(t.harnesses).toEqual(['codex']);
+
+      const { session: sess } = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'P3 Regressions',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio:codex',
+        lease_owner_target_id: 'owner-host-1',
+        workspace_handle: 'repo-p3',
+        idempotency_key: 'idem_p3_main',
+        request_hash: 'a'.repeat(64),
+        lease_expires_at: new Date(nowMs + 30_000).toISOString(),
+        expires_at: new Date(nowMs + 86_400_000).toISOString(),
+        now: new Date(nowMs),
+      });
+      store.prepareStatement("UPDATE relay_v2_sessions SET status = 'idle', native_session_id = 'nat_p3_1' WHERE session_id = ?").run(sess.session_id);
+
+      // 2. handleApprovals rejects non-ISO / past expires_at with 400 and preserves approved status on incarnation replacement!
+      const badExp = await rpc.submitApproval({
+        target_id: 'owner-host-1',
+        worker_incarnation_id: 'winc_p3_1',
+        session_id: sess.session_id,
+        lease_epoch: 1,
+        native_request_id: 'nr_bad_exp',
+        action_kind: 'command',
+        action: { argv: ['echo', 'hi'], cwd_rel: '.', env_keys: [] },
+        expires_at: 'zzzz-not-a-date',
+      });
+      expect(badExp.status).toBe(400);
+
+      const goodApr = await rpc.submitApproval({
+        target_id: 'owner-host-1',
+        worker_incarnation_id: 'winc_p3_1',
+        session_id: sess.session_id,
+        lease_epoch: 1,
+        native_request_id: 'nr_resolved_queued',
+        action_kind: 'command',
+        action: { argv: ['echo', 'ok'], cwd_rel: '.', env_keys: [] },
+        expires_at: new Date(nowMs + 60_000).toISOString(),
+      });
+      expect(goodApr.status).toBe(200);
+      const aprId = (goodApr.data as { approval: { approval_id: string } }).approval.approval_id;
+      const origResolvedAt = new Date(nowMs + 1_000).toISOString();
+      store.prepareStatement("UPDATE relay_v2_approvals SET status = 'approved', delivery_status = 'queued', resolved_at = ? WHERE approval_id = ?").run(origResolvedAt, aprId);
+
+      // Replace incarnation: must invalidate delivery_status WITHOUT clobbering status='approved' or resolved_at!
+      await rpc.register({
+        target_id: 'owner-host-1',
+        worker_incarnation_id: 'winc_p3_2',
+        label: 'Owner Host v2',
+        kind: 'local_host',
+        isolation_level: 'os_isolated',
+        trust_tier: 'owner_only',
+        can_enforce_approvals: true,
+        transport: 'worker_pull',
+        allowed_workspace_roots: [dir],
+        drivers: [{ driver_id: 'acp-stdio:codex', harness_id: 'codex', available: true }],
+        harnesses: ['codex'],
+      });
+      const aprAfterInc = store.prepareStatement('SELECT status, delivery_status, resolved_at FROM relay_v2_approvals WHERE approval_id = ?').get(aprId) as { status: string; delivery_status: string; resolved_at: string };
+      expect(aprAfterInc.status).toBe('approved');
+      expect(aprAfterInc.delivery_status).toBe('invalidated');
+      expect(aprAfterInc.resolved_at).toBe(origResolvedAt);
+
+      // 3. native_unconfirmable reconcile ACK does NOT extend lease_expires_at and does NOT spam duplicate reconcile commands on repeat sweeps!
+      const sessBeforeRec = store.getSession(sess.session_id)!;
+      expect(sessBeforeRec.status).toBe('reconciling');
+      const prevLeaseExp = sessBeforeRec.lease_expires_at;
+      const pullRec = await rpc.pull({ target_id: 'owner-host-1', worker_incarnation_id: 'winc_p3_2', wait_ms: 0 });
+      const recCmd = (pullRec.data.commands as Array<Record<string, unknown>>).find((c) => c.kind === 'reconcile')!;
+      expect(recCmd).toBeDefined();
+      nowMs += 5_000;
+      const recAck = await rpc.ack({
+        target_id: 'owner-host-1',
+        worker_incarnation_id: 'winc_p3_2',
+        session_id: sess.session_id,
+        lease_epoch: 1,
+        command_id: String(recCmd.command_id),
+        attempt_token: String(recCmd.attempt_token),
+        outcome: 'applied',
+        reconcile_result: { outcome: 'native_unconfirmable', native_session_id: 'nat_p3_1' },
+      });
+      expect(recAck.status).toBe(200);
+      expect(store.getSession(sess.session_id)!.lease_expires_at).toBe(prevLeaseExp);
+
+      nowMs += 35_000;
+      await rpc.heartbeat({ target_id: 'owner-host-1', worker_incarnation_id: 'winc_p3_2', sessions: [] });
+      sweepRelayV2Once(store, { now: new Date(nowMs) });
+      const extraRecs = store.prepareStatement("SELECT COUNT(*) as c FROM relay_v2_commands WHERE session_id = ? AND kind = 'reconcile' AND status IN ('queued', 'leased')").get(sess.session_id) as { c: number };
+      expect(extraRecs.c).toBe(0);
+
+      // 4. Stopping session past stop_deadline_at is swept to reconciling + bound grants revoked!
+      const { session: stopSess } = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'Stop Deadline',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio:codex',
+        lease_owner_target_id: 'owner-host-1',
+        workspace_handle: 'repo-p3',
+        idempotency_key: 'idem_p3_stop',
+        request_hash: 'b'.repeat(64),
+        lease_expires_at: new Date(nowMs + 60_000).toISOString(),
+        expires_at: new Date(nowMs + 86_400_000).toISOString(),
+        now: new Date(nowMs),
+      });
+      store.prepareStatement("UPDATE relay_v2_sessions SET status = 'stopping', stop_requested_at = ?, stop_deadline_at = ? WHERE session_id = ?").run(
+        new Date(nowMs - 20_000).toISOString(),
+        new Date(nowMs - 1_000).toISOString(),
+        stopSess.session_id,
+      );
+      sweepRelayV2Once(store, { now: new Date(nowMs) });
+      expect(store.getSession(stopSess.session_id)!.status).toBe('reconciling');
+
+      // 4b. Queued approve command past TTL atomically invalidates its approval delivery_status!
+      const expAprCmdId = 'cmd_exp_apr_p3';
+      store.prepareStatement(
+        "INSERT INTO relay_v2_approvals (approval_id, session_id, event_seq, lease_epoch, worker_incarnation_id, native_request_id, action_kind, risk_tier, canonical_action_json, canonical_action_sha256, display_title, display_summary, status, delivery_status, delivery_command_id, created_at, resolved_at, expires_at) VALUES ('apr_ttl_p3', ?, 1, 1, 'winc_p3_2', 'nr_ttl_p3', 'command', 'high', '{}', ?, 'TTL', 'TTL test', 'approved', 'queued', ?, ?, ?, ?)",
+      ).run(stopSess.session_id, 'a'.repeat(64), expAprCmdId, new Date(nowMs - 10_000).toISOString(), new Date(nowMs - 5_000).toISOString(), new Date(nowMs + 60_000).toISOString());
+      store.prepareStatement(
+        "INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES (?, ?, 'alice-example', ?, 'owner-host-1', 'approve', 'idem_exp_apr_p3', ?, 1, '{}', 'queued', ?, ?, ?)",
+      ).run(expAprCmdId, stopSess.session_id, ctrl.grant.grant_id, 'b'.repeat(64), new Date(nowMs - 10_000).toISOString(), new Date(nowMs - 10_000).toISOString(), new Date(nowMs - 1_000).toISOString());
+      sweepRelayV2Once(store, { now: new Date(nowMs) });
+      const ttlAprAfter = store.prepareStatement("SELECT status, delivery_status FROM relay_v2_approvals WHERE approval_id = 'apr_ttl_p3'").get() as { status: string; delivery_status: string };
+      expect(ttlAprAfter.status).toBe('approved');
+      expect(ttlAprAfter.delivery_status).toBe('invalidated');
+
+      // 5. agent_thought_chunk is NOT concatenated into message.complete, and prompt JSON-RPC error returns rejected!
+      const fakeAcp = writeFakeAcpScript(dir);
+      const events: AcpEmittedEvent[] = [];
+      const acpSess = await startAcpStdioSession({
+        sessionId: 'sess_thought_p3',
+        harnessId: 'codex',
+        cwd: dir,
+        overrideBin: process.execPath,
+        overrideArgs: [fakeAcp],
+        onEvent: (ev) => events.push(ev),
+      });
+      try {
+        await acpSess.sendPromptTurn('THOUGHT_THEN_ANSWER');
+        const completeEv = events.find((e) => e.kind === 'message.complete');
+        expect(completeEv).toBeDefined();
+        expect(String(completeEv!.payload?.text)).toBe('VISIBLE_ANSWER');
+        expect(String(completeEv!.payload?.text)).not.toContain('INTERNAL_THOUGHT_SECRET_CHAIN');
+
+        const rejRes = await acpSess.steer('REJECT_PROMPT', 'auto');
+        expect(rejRes.delivery_state).toBe('rejected');
+        expect(rejRes.confirmed).toBe(false);
+      } finally {
+        await acpSess.stopGraceful(500);
+      }
     } finally {
       await server.stop();
       store.close();

@@ -873,6 +873,7 @@ export function startRelayV2Server(opts: RelayV2ServerOptions): RelayV2ServerHan
 
   let workerUds: WorkerUdsServerHandle | undefined;
   let workerUdsGrant: LocalUdsWorkerGrantResult | undefined;
+  let udsWorkerServer: RelayV2WorkerServer | undefined;
   if (opts.enableWorkerUds) {
     try {
       workerUdsGrant = ensureLocalUdsWorkerSecretAndGrant(opts.store, {
@@ -881,7 +882,7 @@ export function startRelayV2Server(opts: RelayV2ServerOptions): RelayV2ServerHan
         targetId: opts.workerUdsTargetId,
         now: opts.now ? new Date(opts.now()) : undefined,
       });
-      const udsWorkerServer = new RelayV2WorkerServer({
+      udsWorkerServer = new RelayV2WorkerServer({
         store: opts.store,
         listenerRouteClass: 'loopback',
         expectedAudience: () => 'unix://gbrain-relay-v2',
@@ -901,7 +902,7 @@ export function startRelayV2Server(opts: RelayV2ServerOptions): RelayV2ServerHan
           if (!pathname || !pathname.startsWith(RELAY_V2_WORKER_PREFIX)) {
             return Promise.resolve(jsonResp(404, { error: 'not_found', code: 'not_found' }));
           }
-          return udsWorkerServer.handle(req, pathname, peerIp, peerPort, serverRef);
+          return udsWorkerServer!.handle(req, pathname, peerIp, peerPort, serverRef);
         },
       });
     } catch (err) {
@@ -928,6 +929,7 @@ export function startRelayV2Server(opts: RelayV2ServerOptions): RelayV2ServerHan
     ...(workerUdsGrant ? { workerUdsGrant } : {}),
     stop: async () => {
       sweeper?.stop();
+      udsWorkerServer?.shutdown();
       if (workerUds) await workerUds.stop();
       handler.shutdown();
       await server.stop(true);
