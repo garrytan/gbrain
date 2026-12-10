@@ -537,11 +537,24 @@ describe('temporal-date-boost + recall headers: end-to-end PGLite retrieval regr
   });
 
   test('abstains on directional boundaries, numbering prefixes, and coarse titles contradicting exact content dates', () => {
-    // Directional boundaries must abstain rather than boosting the excluded boundary period.
+    // Directional boundaries must abstain rather than boosting the excluded boundary period
+    // (including Day Month Year where nested "May 2023" must not leak through).
     expect(parseQueryCalendarDate('Which invoices were issued before May 2023?')).toBeNull();
+    expect(parseQueryCalendarDate('Which invoices were issued before 4 May 2023?')).toBeNull();
+    expect(parseQueryCalendarDate('What happened after 12 December 2023?')).toBeNull();
     expect(parseQueryCalendarDate('What changed after December 4, 2023?')).toBeNull();
     expect(parseQueryCalendarDate('Projects started since summer 2023')).toBeNull();
     expect(parseQueryCalendarDate('Notes written until Jan 2024')).toBeNull();
+
+    // Ranges connected with until/till MUST preserve both endpoints and strip "until <end>" from residual query.
+    const fromUntil = parseQueryCalendarDate('What did Sam do from May 2023 until August 2023?');
+    expect(fromUntil).not.toBeNull();
+    expect(fromUntil!.windows).toEqual([{ start: '2023-05-01', end: '2023-08-31' }]);
+    expect(fromUntil!.residualQuery.toLowerCase()).not.toContain('august');
+    expect(fromUntil!.residualQuery.toLowerCase()).not.toContain('until');
+    const fromTill = parseQueryCalendarDate('Events from Jan 2024 till Mar 2024');
+    expect(fromTill).not.toBeNull();
+    expect(fromTill!.windows).toEqual([{ start: '2024-01-01', end: '2024-03-31' }]);
 
     // Ordinary numbering prefixes before bare Day Month Year fall through to month (not day 10/12).
     const top10 = parseQueryCalendarDate('top 10 Jan 2024 notes');

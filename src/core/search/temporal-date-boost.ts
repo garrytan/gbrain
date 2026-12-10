@@ -192,6 +192,8 @@ interface RawCalendarMention {
   length: number;
   windows: DayRange[];
   specificity: CalendarSpecificity;
+  directionalRejected?: boolean;
+  isRangeEndConnector?: boolean;
 }
 
 /** Directional/exclusion boundary qualifiers right before a date: abstain rather than boost the excluded boundary. */
@@ -286,6 +288,8 @@ const CALENDAR_RULES: CalendarRule[] = [
   },
 ];
 
+const UNTIL_BOUNDARY_PREFIX_RE = /\b(?:until|till)\s+(?:the\s+)?$/i;
+
 function extractMentions(text: string, ignoreQuotes: boolean): RawCalendarMention[] {
   if (!text || text.length > 2000) return [];
   const quotes = ignoreQuotes ? quotedSpans(text) : [];
@@ -295,14 +299,18 @@ function extractMentions(text: string, ignoreQuotes: boolean): RawCalendarMentio
     for (const m of text.matchAll(rule.re)) {
       const index = m.index ?? 0;
       if (ignoreQuotes && inSpans(index, quotes)) continue;
-      if (ignoreQuotes && DIRECTIONAL_BOUNDARY_PREFIX_RE.test(text.slice(Math.max(0, index - 32), index))) continue;
       const resolved = rule.resolve(m, text, index, ignoreQuotes);
       if (!resolved) continue;
+      const prefix = ignoreQuotes ? text.slice(Math.max(0, index - 32), index) : '';
+      const directionalRejected = ignoreQuotes && DIRECTIONAL_BOUNDARY_PREFIX_RE.test(prefix);
+      const isRangeEndConnector = ignoreQuotes && UNTIL_BOUNDARY_PREFIX_RE.test(prefix);
       raw.push({
         index,
         length: m[0].length,
         windows: resolved.windows,
         specificity: resolved.specificity,
+        ...(directionalRejected ? { directionalRejected: true } : {}),
+        ...(isRangeEndConnector ? { isRangeEndConnector: true } : {}),
       });
     }
   }
@@ -339,7 +347,7 @@ function mergeWindows(windows: DayRange[]): DayRange[] {
 function buildResidualQuery(query: string, mentions: readonly RawCalendarMention[]): { residualQuery: string; hasResidualContentTerms: boolean } {
   const spans: Array<[number, number]> = mentions.map(m => {
     const prefix = query.slice(0, m.index);
-    const prepMatch = /(?:^|\s)(?:on|in|during|at|around|by|of|for|from|between|throughout)(?:\s+the)?\s*$/i.exec(prefix);
+    const prepMatch = /(?:^|\s)(?:on|in|during|at|around|by|of|for|from|between|throughout|to|through|until|till)(?:\s+the)?\s*$/i.exec(prefix);
     const start = prepMatch ? m.index - prepMatch[0].length : m.index;
     return [Math.max(0, start), m.index + m.length];
   });
@@ -394,15 +402,19 @@ function buildTitleQueries(windows: readonly DayRange[], specificity: CalendarSp
  */
 export function parseQueryCalendarDate(query: string): ParsedCalendarQuery | null {
   if (!query || !query.trim() || asksForDuration(query)) return null;
-  const mentions = extractMentions(query, true);
-  if (mentions.length === 0) return null;
+  const rawMentions = extractMentions(query, true);
+  if (rawMentions.length === 0) return null;
 
-  // Merge adjacent mentions joined by a range connector ("between May 2023 and August 2023").
+  // Resolve range connectors BEFORE dropping directional mentions so:
+  //   - "before 4 May 2023" drops the whole Day Month Year span (never re-matching nested "May 2023")
+  //   - "from May 2023 until August 2023" preserves "August 2023" as the range endpoint
+  //   - standalone "until Jan 2024" / "before May 2023" still abstains.
+  const activeMentions: RawCalendarMention[] = [];
   const groups: Array<{ windows: DayRange[]; specificity: CalendarSpecificity }> = [];
-  for (let i = 0; i < mentions.length; i++) {
-    const cur = mentions[i]!;
-    if (i > 0) {
-      const prevMention = mentions[i - 1]!;
+  for (let i = 0; i < rawMentions.length; i++) {
+    const cur = rawMentions[i]!;
+    if (activeMentions.length > 0 && (!cur.directionalRejected || cur.isRangeEndConnector)) {
+      const prevMention = activeMentions[activeMentions.length - 1]!;
       const between = query.slice(prevMention.index + prevMention.length, cur.index).trim().toLowerCase();
       if (/^(?:to|through|until|till|-|–|—)$/.test(between) || (between === 'and' && /\bbetween\s+$/i.test(query.slice(0, prevMention.index)))) {
         const prevGroup = groups[groups.length - 1]!;
@@ -413,19 +425,22 @@ export function parseQueryCalendarDate(query: string): ParsedCalendarQuery | nul
         if (SPECIFICITY_RANK[cur.specificity] < SPECIFICITY_RANK[prevGroup.specificity]) {
           prevGroup.specificity = cur.specificity;
         }
+        activeMentions.push(cur);
         continue;
       }
     }
+    if (cur.directionalRejected) continue;
+    activeMentions.push(cur);
     groups.push({ windows: cur.windows, specificity: cur.specificity });
   }
-  if (groups.length > MAX_DISJOINT_MENTIONS) return null;
+  if (groups.length === 0 || groups.length > MAX_DISJOINT_MENTIONS) return null;
 
   const windows = mergeWindows(groups.flatMap(g => g.windows));
   let specificity = groups[0]!.specificity;
   for (const g of groups) {
     if (SPECIFICITY_RANK[g.specificity] > SPECIFICITY_RANK[specificity]) specificity = g.specificity;
   }
-  const { residualQuery, hasResidualContentTerms } = buildResidualQuery(query, mentions);
+  const { residualQuery, hasResidualContentTerms } = buildResidualQuery(query, activeMentions);
   const titleQueries = buildTitleQueries(windows, specificity);
   return { windows, specificity, residualQuery, hasResidualContentTerms, titleQueries };
 }
