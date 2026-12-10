@@ -9,10 +9,11 @@
 
 use super::{LedgerRecord, decode, page_prefix, row_key, row_prefix, supersedes_extraction};
 use crate::chronicle_state::ChronicleLedgerRow;
-use crate::cli_reads::entities::{arrow_text, is_retired};
 use crate::env::iso;
 use crate::error::{PAGE_NOT_FOUND, Result, SOURCE_NOT_FOUND, StoreError};
+use crate::jsonb::arrow_text;
 use crate::kv::{KvRead, scan_prefix};
+use crate::pages::is_retired;
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
 use crate::persistence::projection_queue::parse_timestamptz;
 use crate::sources::read_source;

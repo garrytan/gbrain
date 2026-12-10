@@ -9,10 +9,10 @@
 //! page's content hash and extractor version is extracted, or is a pending or failed backfill row with attempts left.
 
 use crate::Store;
-use crate::cli_reads::entities::is_retired;
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::kv::KvRead;
+use crate::pages::is_retired;
 use crate::pages::{PageRecord, all_pages};
 use crate::timeline::parse_date;
 use serde::Deserialize;

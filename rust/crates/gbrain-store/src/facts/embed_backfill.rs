@@ -11,7 +11,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::embedding::{md5_hex, parse_vector, to_halfvec};
-use super::{AUDIT_ROW_SOURCES, BY_SOURCE, FactRecord, fact_write_token, read_fact, text_key, with_id, write_fact};
+use super::{
+    AUDIT_ROW_SOURCES, BY_SOURCE, FactRecord, fact_write_token, read_fact, text_key, with_id,
+    write_fact,
+};
 use crate::Store;
 use crate::config::read_config;
 use crate::error::{Result, StoreError};
@@ -89,23 +92,38 @@ fn embedding_dims(op: &str, dims: f64) -> Result<i64> {
 
 /// The current base's `eligibleFactEmbedding AND staleFactEmbedding`, kept local until the
 /// shared facts doctor owns the common predicate. The CAS rechecks it under the write statement.
-fn embeddable_staleness(read: &dyn KvRead, row: &FactRecord, model: &str, dims: i64, now: i64) -> Result<Option<bool>> {
-    if row.expired_at_us.is_some() || row.superseded_by.is_some() || row.valid_until_us.is_some_and(|until| until <= now)
-        || AUDIT_ROW_SOURCES.contains(&row.source.as_str()) {
+fn embeddable_staleness(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    model: &str,
+    dims: i64,
+    now: i64,
+) -> Result<Option<bool>> {
+    if row.expired_at_us.is_some()
+        || row.superseded_by.is_some()
+        || row.valid_until_us.is_some_and(|until| until <= now)
+        || AUDIT_ROW_SOURCES.contains(&row.source.as_str())
+    {
         return Ok(None);
     }
     if let Some(slug) = row.source_markdown_slug.as_deref()
-        && read_page(read, &row.source_id, slug)?.is_some_and(|page| page.deleted_at_us.is_some()) {
+        && read_page(read, &row.source_id, slug)?.is_some_and(|page| page.deleted_at_us.is_some())
+    {
         return Ok(None);
     }
     // The master embedding predicate intentionally checks only current and v1 fingerprints.
     // `withdrawals_of` also accepts stored locale/v2 compatibility hashes for the write guard;
     // using it here would make a fact ineligible when master would embed it.
     let hashes = WithdrawalMatcher::load(read)?.hashes(&row.fact);
-    let subjects: Vec<&str> = match row.source_markdown_slug.as_deref()
-        .filter(|slug| slug.starts_with("memory/members/")) {
+    let subjects: Vec<&str> = match row
+        .source_markdown_slug
+        .as_deref()
+        .filter(|slug| slug.starts_with("memory/members/"))
+    {
         Some(slug) => vec![slug],
-        None => std::iter::once("*").chain(row.entity_slug.as_deref()).collect(),
+        None => std::iter::once("*")
+            .chain(row.entity_slug.as_deref())
+            .collect(),
     };
     for hash in &hashes {
         for subject in &subjects {
@@ -114,10 +132,12 @@ fn embeddable_staleness(read: &dyn KvRead, row: &FactRecord, model: &str, dims: 
             }
         }
     }
-    Ok(Some(row.embedding.is_none()
-        || row.embedding_model.as_deref() != Some(model)
-        || row.embedded_text_hash.as_deref() != Some(md5_hex(&row.fact).as_str())
-        || row.embedding.as_ref().map(|v| v.len() as i64) != Some(dims)))
+    Ok(Some(
+        row.embedding.is_none()
+            || row.embedding_model.as_deref() != Some(model)
+            || row.embedded_text_hash.as_deref() != Some(md5_hex(&row.fact).as_str())
+            || row.embedding.as_ref().map(|v| v.len() as i64) != Some(dims),
+    ))
 }
 
 impl Store {
@@ -272,7 +292,8 @@ impl Store {
                     "Embedding model changed during fact backfill; rerun the scoped preview",
                 ));
             }
-            let source_is_current = read_source(&*tx, &q.source_id)?.is_some_and(|source| !source.archived && source.incarnation == q.incarnation);
+            let source_is_current = read_source(&*tx, &q.source_id)?
+                .is_some_and(|source| !source.archived && source.incarnation == q.incarnation);
             if !source_is_current {
                 return Err(StoreError::invalid(
                     "Source identity changed during fact backfill; rerun the scoped preview",
@@ -315,48 +336,109 @@ mod tests {
     #[test]
     fn install_rechecks_source_and_config_and_counts_only_version_token_cas_wins() {
         let s = store();
-        let source = s.upsert_source(&SourceInput { id: "default".into(), ..SourceInput::default() }).unwrap();
+        let source = s
+            .upsert_source(&SourceInput {
+                id: "default".into(),
+                ..SourceInput::default()
+            })
+            .unwrap();
         s.set_config("embedding_model", "m1").unwrap();
         s.set_config("embedding_dimensions", "2").unwrap();
-        let id = s.insert_fact(&serde_json::from_value::<InsertFactArgs>(json!({
-            "input": { "fact": "a current fact", "visibility": "world", "source": "chat" },
-            "sourceId": "default",
-        })).unwrap()).unwrap()["id"].as_u64().unwrap();
+        let id = s
+            .insert_fact(
+                &serde_json::from_value::<InsertFactArgs>(json!({
+                    "input": { "fact": "a current fact", "visibility": "world", "source": "chat" },
+                    "sourceId": "default",
+                }))
+                .unwrap(),
+            )
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
         let scan = StaleFactQuery {
-            source_id: "default".into(), model: "m1".into(), dims: 2.0,
-            after_id: "0".into(), last_id: id.to_string(), limit: 1.0,
+            source_id: "default".into(),
+            model: "m1".into(),
+            dims: 2.0,
+            after_id: "0".into(),
+            last_id: id.to_string(),
+            limit: 1.0,
         };
-        let row = s.list_stale_fact_embedding_batch(&scan).unwrap().pop().unwrap();
+        let row = s
+            .list_stale_fact_embedding_batch(&scan)
+            .unwrap()
+            .pop()
+            .unwrap();
         let install = |version: String| InstallQuery {
-            source_id: "default".into(), incarnation: source.incarnation.clone(), model: "m1".into(), dims: 2.0,
-            column_type: "halfvec".into(), expect: ExpectedConfig { model: "m1".into(), dims: "2".into() },
-            rows: vec![InstallRow { id: id.to_string(), version, embedding: "[1,2]".into() }],
+            source_id: "default".into(),
+            incarnation: source.incarnation.clone(),
+            model: "m1".into(),
+            dims: 2.0,
+            column_type: "halfvec".into(),
+            expect: ExpectedConfig {
+                model: "m1".into(),
+                dims: "2".into(),
+            },
+            rows: vec![InstallRow {
+                id: id.to_string(),
+                version,
+                embedding: "[1,2]".into(),
+            }],
         };
-        assert_eq!(s.install_fact_embeddings(&install(row["version"].as_str().unwrap().into())).unwrap(), json!({ "installed": 1 }));
+        assert_eq!(
+            s.install_fact_embeddings(&install(row["version"].as_str().unwrap().into()))
+                .unwrap(),
+            json!({ "installed": 1 })
+        );
         // The completed row is no longer stale, so replaying its old token is a zero-winner CAS.
-        assert_eq!(s.install_fact_embeddings(&install(row["version"].as_str().unwrap().into())).unwrap(), json!({ "installed": 0 }));
+        assert_eq!(
+            s.install_fact_embeddings(&install(row["version"].as_str().unwrap().into()))
+                .unwrap(),
+            json!({ "installed": 0 })
+        );
         let mut wrong_source = install(row["version"].as_str().unwrap().into());
         wrong_source.incarnation = "different-incarnation".into();
-        assert!(s.install_fact_embeddings(&wrong_source).unwrap_err()
-            .to_string().contains("Source identity changed during fact backfill"));
+        assert!(
+            s.install_fact_embeddings(&wrong_source)
+                .unwrap_err()
+                .to_string()
+                .contains("Source identity changed during fact backfill")
+        );
         s.set_config("embedding_model", "m2").unwrap();
-        assert!(s.install_fact_embeddings(&install(row["version"].as_str().unwrap().into())).unwrap_err()
-            .to_string().contains("Embedding model changed during fact backfill"));
+        assert!(
+            s.install_fact_embeddings(&install(row["version"].as_str().unwrap().into()))
+                .unwrap_err()
+                .to_string()
+                .contains("Embedding model changed during fact backfill")
+        );
     }
 
     #[test]
     fn stale_embedding_token_rejects_an_aba_metadata_restore() {
         let s = store();
-        s.upsert_source(&SourceInput { id: "default".into(), ..SourceInput::default() }).unwrap();
+        s.upsert_source(&SourceInput {
+            id: "default".into(),
+            ..SourceInput::default()
+        })
+        .unwrap();
         s.set_config("embedding_model", "m1").unwrap();
         s.set_config("embedding_dimensions", "2").unwrap();
         let id = s.insert_fact(&serde_json::from_value::<InsertFactArgs>(json!({
             "input": { "fact": "same text", "visibility": "world", "source": "chat", "context": "before" },
             "sourceId": "default",
         })).unwrap()).unwrap()["id"].as_u64().unwrap();
-        let query = StaleFactQuery { source_id: "default".into(), model: "m1".into(), dims: 2.0,
-            after_id: "0".into(), last_id: id.to_string(), limit: 1.0 };
-        let stale = s.list_stale_fact_embedding_batch(&query).unwrap().pop().unwrap();
+        let query = StaleFactQuery {
+            source_id: "default".into(),
+            model: "m1".into(),
+            dims: 2.0,
+            after_id: "0".into(),
+            last_id: id.to_string(),
+            limit: 1.0,
+        };
+        let stale = s
+            .list_stale_fact_embedding_batch(&query)
+            .unwrap()
+            .pop()
+            .unwrap();
         let stale_version = stale["version"].as_str().unwrap().to_string();
         let trust = s.write_trust().unwrap();
         s.write(|tx| {
@@ -366,23 +448,56 @@ mod tests {
             write_fact(tx, &trust, Some(&old), &changed)?;
             let current = read_fact(&*tx, id)?.unwrap();
             write_fact(tx, &trust, Some(&current), &old)
-        }).unwrap();
-        let now = s.list_stale_fact_embedding_batch(&query).unwrap().pop().unwrap();
-        assert_ne!(now["version"], stale_version, "the ABA restore must receive a new opaque token");
-        let source = read_source(&*s.read().unwrap(), "default").unwrap().unwrap();
-        let result = s.install_fact_embeddings(&InstallQuery {
-            source_id: "default".into(), incarnation: source.incarnation, model: "m1".into(), dims: 2.0,
-            column_type: "halfvec".into(), expect: ExpectedConfig { model: "m1".into(), dims: "2".into() },
-            rows: vec![InstallRow { id: id.to_string(), version: stale_version, embedding: "[1,2]".into() }],
-        }).unwrap();
+        })
+        .unwrap();
+        let now = s
+            .list_stale_fact_embedding_batch(&query)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_ne!(
+            now["version"], stale_version,
+            "the ABA restore must receive a new opaque token"
+        );
+        let source = read_source(&*s.read().unwrap(), "default")
+            .unwrap()
+            .unwrap();
+        let result = s
+            .install_fact_embeddings(&InstallQuery {
+                source_id: "default".into(),
+                incarnation: source.incarnation,
+                model: "m1".into(),
+                dims: 2.0,
+                column_type: "halfvec".into(),
+                expect: ExpectedConfig {
+                    model: "m1".into(),
+                    dims: "2".into(),
+                },
+                rows: vec![InstallRow {
+                    id: id.to_string(),
+                    version: stale_version,
+                    embedding: "[1,2]".into(),
+                }],
+            })
+            .unwrap();
         assert_eq!(result, json!({ "installed": 0 }));
-        assert!(read_fact(&*s.read().unwrap(), id).unwrap().unwrap().embedding.is_none());
+        assert!(
+            read_fact(&*s.read().unwrap(), id)
+                .unwrap()
+                .unwrap()
+                .embedding
+                .is_none()
+        );
     }
 
     #[test]
     fn legacy_embedding_token_is_replaced_on_first_fact_write_and_cannot_win_an_aba_install() {
         let s = store();
-        s.upsert_source(&SourceInput { id: "default".into(), ..SourceInput::default() }).unwrap();
+        s.upsert_source(&SourceInput {
+            id: "default".into(),
+            ..SourceInput::default()
+        })
+        .unwrap();
         s.set_config("embedding_model", "m1").unwrap();
         s.set_config("embedding_dimensions", "2").unwrap();
         let id = s.insert_fact(&serde_json::from_value::<InsertFactArgs>(json!({
@@ -391,10 +506,21 @@ mod tests {
         })).unwrap()).unwrap()["id"].as_u64().unwrap();
         // This is the only direct fact-key write path besides facts.rs, and it is test-only
         // fixture setup. Removing the token models an old persisted row, not a production bypass.
-        s.write(|tx| tx.delete(&super::super::fact_write_token_key(id))).unwrap();
-        let query = StaleFactQuery { source_id: "default".into(), model: "m1".into(), dims: 2.0,
-            after_id: "0".into(), last_id: id.to_string(), limit: 1.0 };
-        let stale = s.list_stale_fact_embedding_batch(&query).unwrap().pop().unwrap();
+        s.write(|tx| tx.delete(&super::super::fact_write_token_key(id)))
+            .unwrap();
+        let query = StaleFactQuery {
+            source_id: "default".into(),
+            model: "m1".into(),
+            dims: 2.0,
+            after_id: "0".into(),
+            last_id: id.to_string(),
+            limit: 1.0,
+        };
+        let stale = s
+            .list_stale_fact_embedding_batch(&query)
+            .unwrap()
+            .pop()
+            .unwrap();
         let stale_version = stale["version"].as_str().unwrap().to_string();
         assert!(stale_version.starts_with("legacy:"));
         let trust = s.write_trust().unwrap();
@@ -405,14 +531,36 @@ mod tests {
             write_fact(tx, &trust, Some(&old), &changed)?;
             let current = read_fact(&*tx, id)?.unwrap();
             write_fact(tx, &trust, Some(&current), &old)
-        }).unwrap();
-        let source = read_source(&*s.read().unwrap(), "default").unwrap().unwrap();
-        let result = s.install_fact_embeddings(&InstallQuery {
-            source_id: "default".into(), incarnation: source.incarnation, model: "m1".into(), dims: 2.0,
-            column_type: "halfvec".into(), expect: ExpectedConfig { model: "m1".into(), dims: "2".into() },
-            rows: vec![InstallRow { id: id.to_string(), version: stale_version, embedding: "[1,2]".into() }],
-        }).unwrap();
+        })
+        .unwrap();
+        let source = read_source(&*s.read().unwrap(), "default")
+            .unwrap()
+            .unwrap();
+        let result = s
+            .install_fact_embeddings(&InstallQuery {
+                source_id: "default".into(),
+                incarnation: source.incarnation,
+                model: "m1".into(),
+                dims: 2.0,
+                column_type: "halfvec".into(),
+                expect: ExpectedConfig {
+                    model: "m1".into(),
+                    dims: "2".into(),
+                },
+                rows: vec![InstallRow {
+                    id: id.to_string(),
+                    version: stale_version,
+                    embedding: "[1,2]".into(),
+                }],
+            })
+            .unwrap();
         assert_eq!(result, json!({ "installed": 0 }));
-        assert!(read_fact(&*s.read().unwrap(), id).unwrap().unwrap().embedding.is_none());
+        assert!(
+            read_fact(&*s.read().unwrap(), id)
+                .unwrap()
+                .unwrap()
+                .embedding
+                .is_none()
+        );
     }
 }

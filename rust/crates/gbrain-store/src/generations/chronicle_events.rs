@@ -339,11 +339,7 @@ impl Store {
             {
                 continue;
             }
-            let field = |key: &str| {
-                page.frontmatter
-                    .get(key)
-                    .and_then(crate::cli_reads::entities::arrow_text)
-            };
+            let field = |key: &str| page.frontmatter.get(key).and_then(crate::jsonb::arrow_text);
             rows.push(json!({
                 "type": page.page_type,
                 "effective_date": page.effective_date_us.map(crate::env::iso),

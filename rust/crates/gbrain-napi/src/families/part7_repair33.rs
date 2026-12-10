@@ -3,14 +3,14 @@
 //! Shared registration belongs to the integration owner: add `mod part7_repair33;` to
 //! `families/mod.rs` only with the matching store module and descriptor/store-member wiring.
 
-use napi::bindgen_prelude::Object;
 use napi::Env;
+use napi::bindgen_prelude::Object;
 use napi_derive::napi;
 use serde_json::Value;
 
-use crate::store_binding::{required, Brain};
-use gbrain_store::facts::part7_repair33::{ImpactLogInsert, TimelineRowRewriteById};
+use crate::store_binding::{Brain, required};
 use gbrain_store::StoreError;
+use gbrain_store::facts::part7_repair33::{ImpactLogInsert, TimelineRowRewriteById};
 
 fn whole(value: f64, what: &str) -> Result<i64, StoreError> {
     if value.is_finite() && value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0 {

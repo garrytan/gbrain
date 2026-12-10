@@ -50,7 +50,6 @@
 //! Text: `ILIKE` and `gbrain_fact_normalize` lower-case with `pg_lower` (Postgres `lower()` on a
 //! UTF-8 database); `ILIKE` and `LIKE` read `\` as the escape character.
 
-pub mod part7_repair33;
 pub mod captured;
 mod collapse;
 pub mod contest;
@@ -60,8 +59,9 @@ pub mod cycle;
 pub mod cycle_fence;
 pub mod doctor;
 pub mod doctor_pages;
-mod embedding;
 pub mod embed_backfill;
+mod embedding;
+pub mod part7_repair33;
 /// Postgres `md5(text)`, for the timeline retraction check's version digests.
 pub(crate) use embedding::md5_hex;
 pub mod extractor_classify;
@@ -511,10 +511,14 @@ pub(crate) fn fact_write_token(read: &dyn KvRead, id: u64) -> Result<Option<Stri
         return Ok(None);
     };
     if let Some(token) = read.get(&fact_write_token_key(id))? {
-        let token = keys::be8(&token).ok_or_else(|| StoreError::new(CONSTRAINT_VIOLATION, "bad fact write token"))?;
+        let token = keys::be8(&token)
+            .ok_or_else(|| StoreError::new(CONSTRAINT_VIOLATION, "bad fact write token"))?;
         return Ok(Some(token.to_string()));
     }
-    Ok(Some(format!("legacy:{}", embedding::md5_hex(&String::from_utf8_lossy(&bytes)))))
+    Ok(Some(format!(
+        "legacy:{}",
+        embedding::md5_hex(&String::from_utf8_lossy(&bytes))
+    )))
 }
 
 fn text_key(tag: u8, parts: &[&str]) -> Vec<u8> {

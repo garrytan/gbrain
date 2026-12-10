@@ -15,10 +15,10 @@
 use super::belief_events::{BASELINE, EVENT, EVENTS, EventRecord, part_key};
 use super::belief_history::{COVERAGE_KEY, id_range, index_entries, load_event, subject_prefix};
 use super::belief_lifetimes::{LifetimeRecord, canonical_uuid, open_prefix, record_key};
-use crate::cli_reads::entities::arrow_text;
 use crate::env::iso;
 use crate::error::Result;
 use crate::facts::source_rows;
+use crate::jsonb::arrow_text;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::{PageRecord, read_page};

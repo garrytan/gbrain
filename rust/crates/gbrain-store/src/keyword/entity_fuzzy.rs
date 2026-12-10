@@ -17,11 +17,11 @@
 use super::title_fuzzy::{real_to_js, sql_like};
 use super::trgm::{TRGM_SIMILARITY_THRESHOLD, trgm_similarity};
 use crate::Store;
-use crate::cli_reads::entities::is_retired;
 use crate::cli_reads::pg_text::pg_lower;
 use crate::error::Result;
 use crate::generations::needs_rederive::page_marked;
 use crate::pages::all_pages;
+use crate::pages::is_retired;
 use serde::Serialize;
 
 /// The statement's `LIMIT`.

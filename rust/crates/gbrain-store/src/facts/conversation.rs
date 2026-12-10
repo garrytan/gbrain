@@ -559,13 +559,24 @@ mod tests {
     #[test]
     fn lock_page_by_id_reads_an_existing_page_in_the_callers_transaction_and_missing_is_a_noop() {
         let kv = mem_kv();
-        let store = Store::open_kv(kv.clone(), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+        let store =
+            Store::open_kv(kv.clone(), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
         let competing = Store::open_kv(kv, Arc::new(SystemEnv), OpenOptions::default()).unwrap();
-        store.put_page(PAGE, &PageInput {
-            page_type: "note".into(), title: "before".into(), compiled_truth: "body".into(),
-            ..PageInput::default()
-        }, &PutPageOptions::default()).unwrap();
-        let page = read_page(&*store.read().unwrap(), "default", PAGE).unwrap().unwrap();
+        store
+            .put_page(
+                PAGE,
+                &PageInput {
+                    page_type: "note".into(),
+                    title: "before".into(),
+                    compiled_truth: "body".into(),
+                    ..PageInput::default()
+                },
+                &PutPageOptions::default(),
+            )
+            .unwrap();
+        let page = read_page(&*store.read().unwrap(), "default", PAGE)
+            .unwrap()
+            .unwrap();
         let (ready_tx, ready_rx) = mpsc::channel();
         let (start_tx, start_rx) = mpsc::channel();
         let (entered_tx, entered_rx) = mpsc::channel();
@@ -581,18 +592,29 @@ mod tests {
         // The transaction-bound store owns the write boundary for this statement. A subsequent
         // write is visible to its own transaction but rollback proves this call did not escape it.
         tx.lock_page_by_id(page.id).unwrap();
-        tx.put_page(PAGE, &PageInput {
-            page_type: "note".into(), title: "uncommitted".into(), compiled_truth: "body".into(),
-            ..PageInput::default()
-        }, &PutPageOptions::default()).unwrap();
+        tx.put_page(
+            PAGE,
+            &PageInput {
+                page_type: "note".into(),
+                title: "uncommitted".into(),
+                compiled_truth: "body".into(),
+                ..PageInput::default()
+            },
+            &PutPageOptions::default(),
+        )
+        .unwrap();
         tx.lock_page_by_id(9_999).unwrap(); // SQL FOR UPDATE's missing-row no-op.
         start_tx.send(()).unwrap();
-        assert!(entered_rx.recv_timeout(Duration::from_millis(25)).is_err(),
-            "a competing writer must not enter before this transaction releases its serialized boundary");
+        assert!(
+            entered_rx.recv_timeout(Duration::from_millis(25)).is_err(),
+            "a competing writer must not enter before this transaction releases its serialized boundary"
+        );
         tx.rollback_transaction().unwrap();
         entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         writer.join().unwrap();
-        let after = read_page(&*store.read().unwrap(), "default", PAGE).unwrap().unwrap();
+        let after = read_page(&*store.read().unwrap(), "default", PAGE)
+            .unwrap()
+            .unwrap();
         assert_eq!(after.title, "before");
     }
 
@@ -691,15 +713,16 @@ mod tests {
         let store = store();
         // The claim fingerprint folds case and spacing. The rows cover active and expired public
         // copies, an already-private duplicate skipped by publication, and unrelated controls.
-        let row = |fact: &str, source: &str, slug: &str, expired: bool, visibility: &str| NewFactInput {
-            fact: Some(fact.into()),
-            source: Some(source.into()),
-            visibility: Some(visibility.into()),
-            valid_from: Some("2026-01-01T00:00:00.000Z".into()),
-            expired_at: expired.then(|| "2026-02-01T00:00:00.000Z".into()),
-            source_markdown_slug: Some(slug.into()),
-            ..NewFactInput::default()
-        };
+        let row =
+            |fact: &str, source: &str, slug: &str, expired: bool, visibility: &str| NewFactInput {
+                fact: Some(fact.into()),
+                source: Some(source.into()),
+                visibility: Some(visibility.into()),
+                valid_from: Some("2026-01-01T00:00:00.000Z".into()),
+                expired_at: expired.then(|| "2026-02-01T00:00:00.000Z".into()),
+                source_markdown_slug: Some(slug.into()),
+                ..NewFactInput::default()
+            };
         let out = store
             .insert_facts(&InsertFactsArgs {
                 rows: vec![
@@ -727,7 +750,10 @@ mod tests {
                 .visibility
         };
         let before: Vec<String> = ids.iter().map(|id| visibility(*id)).collect();
-        assert_eq!(&before[..5], ["world", "world", "private", "world", "world"]);
+        assert_eq!(
+            &before[..5],
+            ["world", "world", "private", "world", "world"]
+        );
         // Nothing named and an unrelated claim change nothing.
         store
             .narrow_conversation_expired_copies(&args(&[]))

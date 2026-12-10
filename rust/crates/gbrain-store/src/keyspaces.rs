@@ -102,7 +102,10 @@ pub const TELEMETRY_KINDS: &[KeyKind] = &[
     k(keys::TELEMETRY_BUDGET_RESERVATION, "budget_reservations"),
     k(keys::TELEMETRY_CHAT_USAGE, "chat_usage_log"),
     k(keys::TELEMETRY_MIGRATION_IMPACT, "migration_impact_log"),
-    k(keys::TELEMETRY_MIGRATION_IMPACT_SEQUENCE, "migration_impact_log_sequence"),
+    k(
+        keys::TELEMETRY_MIGRATION_IMPACT_SEQUENCE,
+        "migration_impact_log_sequence",
+    ),
 ];
 
 /// The `keyword` family's kind bytes (`keys::KW_*`).
