@@ -153,7 +153,7 @@ export async function writerReadPolicy(engine: FenceEngine, authority: WriteAuth
 export async function writerReadPolicyForReads(engine: BrainEngine, authority: WriteAuthority): Promise<(pageAlias: string) => string> {
   const [relaxed, remotePolicy] = await Promise.all([remotePrivacyRelaxed(engine), requestRemotePolicy(engine)]);
   const identities = await writerIdentities(engine, authority);
-  const owner = await storedOwnerSpeaksForItself(engine, authority);
+  const owner = await storedWriterReadsAsOwner(engine, authority);
   // MUST B (carbon r3): the record mirrors what the writer's own reads answer, entry for entry. An on_behalf_of
   // audience reads by the INTERSECTION of its entries (audienceIdentities, one conjunct each — never flat, which
   // would read as a union), its private-pages grant applies only to a single-member audience, its labelled-only
@@ -465,6 +465,22 @@ export async function storedOwnerSpeaksForItself(engine: FenceEngine, authority:
   if (await engine.readWriterSlugFence(principal) != null) return false;
   const bound = (await memberIdentityFor(engine, authority)).find(p => p.startsWith('member:')) ?? null;
   return (member === undefined || bound === member) && defaultSourceWriterIsOwner(engine, bound);
+}
+
+/**
+ * Review m1 finding 2: whether a stored remote writer's own reads named it the owner, as remoteCallerAccess and
+ * audienceCallerAccess decide (relaxed privacy): a credential bound to the live owner member, for itself or for an
+ * audience of the owner alone. A slug fence narrows which pages it reads, never whether its privacy is relaxed, so
+ * it does not count here; an attested actor never reads as the owner. writerReadPolicyForReads alone uses this; the
+ * write-side exemptions keep storedOwnerSpeaksForItself.
+ */
+export async function storedWriterReadsAsOwner(engine: MemberEngine, authority: WriteAuthority): Promise<boolean> {
+  if (!authority.remote || authority.restrictedNamespace) return false;
+  const audience = authority.actingFor;
+  if (audience !== undefined && !Array.isArray(audience)) return false;
+  const bound = (await memberIdentityFor(engine, authority)).find(p => p.startsWith('member:')) ?? null;
+  if (!await defaultSourceWriterIsOwner(engine, bound)) return false;
+  return audience === undefined || (singleMemberAudience(audience) && audience[0] === bound);
 }
 
 /**

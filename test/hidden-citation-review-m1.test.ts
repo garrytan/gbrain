@@ -40,6 +40,8 @@ import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/privat
 const MiB = 1024 * 1024;
 const CITED = 'notes/hidden-citation';
 const OTHER = 'other-src';
+/** A visibility: private page with no reader label: only the owner's relaxed privacy reads it. */
+const OWNER_PRIVATE = 'notes/owner-private';
 
 let engine: BrainEngine;
 let pgliteEngine: PGLiteEngine;
@@ -82,6 +84,7 @@ async function setup(): Promise<void> {
   await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [OTHER]);
   __resetPrivateVisibilityCacheForTests();
   await engine.putPage(CITED, { type: 'note', title: 'Hidden', compiled_truth: 'Private synthetic content.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default' });
+  await engine.putPage(OWNER_PRIVATE, { type: 'note', title: 'Owner private', compiled_truth: 'Owner-only synthetic content.', timeline: '', frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
 }
 
 async function fixture(kind: TestBackend, run: () => Promise<void>): Promise<void> {
@@ -132,6 +135,41 @@ async function citingPage(slug: string, source: string, canary: string): Promise
 
 for (const kind of testBackends()) {
   describe(`hidden-citation review m1 (${kind})`, () => {
+
+    test(`finding 2: an owner credential speaking for the owner alone reads its own private citations (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const owner = await memberAuth('fix-owner', { mayActFor: ['member:fix-owner'] });
+        const audience = ['member:fix-owner'];
+        const slug = 'notes/owner-audience-parent';
+        const line = await citingPage(slug, OWNER_PRIVATE, 'OWNER_AUDIENCE_SUMMARY');
+        // The owner's own reads (an audience of the owner alone) open the cited page, so the guard must too.
+        const read = await call(owner, 'get_page', { slug: OWNER_PRIVATE }, audience);
+        expect(read.isError).toBe(false);
+        expect(String(await tailSha(owner, slug, audience))).toMatch(HEX);
+        expect(String(await appendDigest(owner, slug, audience))).toMatch(HEX);
+        const edited = await call(owner, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: line, new_text: `${line} v2` }], request_id: randomUUID() }, audience);
+        expect([edited.isError, edited.code ?? null]).toEqual([false, null]);
+        // Control: an audience naming another member too reads by intersection and stays hidden from the citation.
+        await addMember(engine, 'fix-other');
+        const shared = await memberAuth('fix-owner', { mayActFor: ['member:fix-owner', 'member:fix-other'] });
+        expect(await appendDigest(shared, slug, ['member:fix-owner', 'member:fix-other'])).toBeNull();
+      });
+    }, 180_000);
+
+    test(`finding 2: a slug-fenced owner credential reads its own private citations (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const fenced = await fencedClientAuth('fix-owner', ['notes/']);
+        const slug = 'notes/fenced-owner-parent';
+        const line = await citingPage(slug, OWNER_PRIVATE, 'FENCED_OWNER_SUMMARY');
+        const read = await call(fenced, 'get_page', { slug: OWNER_PRIVATE });
+        expect(read.isError).toBe(false);
+        expect(String(await tailSha(fenced, slug))).toMatch(HEX);
+        expect(String(await appendDigest(fenced, slug))).toMatch(HEX);
+        const edited = await call(fenced, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: line, new_text: `${line} v2` }], request_id: randomUUID() });
+        expect([edited.isError, edited.code ?? null]).toEqual([false, null]);
+      });
+    }, 180_000);
+
 
     test(`finding 4: a granted reader keeps a readable citation of a page in another source (${kind})`, async () => {
       await fixture(kind, async () => {
