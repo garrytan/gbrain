@@ -144,6 +144,7 @@ export async function resolveHeadersHelperToken(
 ): Promise<ResolvedHeadersHelperToken> {
   const credentialsPath = opts.credentialsPath ?? join(configDir(), 'credentials.json');
   const credentials = readCredentials(credentialsPath);
+  const credsStatBefore = lstatSync(credentialsPath);
   const now = opts.nowMs ? opts.nowMs() : Date.now();
   const tokenCacheDir = opts.tokenCacheDir ?? join(configDir(), 'remote-tokens');
 
@@ -175,6 +176,20 @@ export async function resolveHeadersHelperToken(
 
   const signal = opts.signal ?? AbortSignal.timeout(opts.timeoutMs ?? DEFAULT_EXCHANGE_TIMEOUT_MS);
   const exchanged = await exchangeCredentialAccessToken(credentials, signal, opts.fetchImpl);
+  // Confirm the store's credentials file was not removed or replaced while /token was in flight
+  // so an in-flight refresh can never recreate a removed store directory or pollute a replacement.
+  let sameStore = false;
+  try {
+    const credsStatAfter = lstatSync(credentialsPath);
+    sameStore = credsStatAfter.isFile()
+      && !credsStatAfter.isSymbolicLink()
+      && credsStatAfter.dev === credsStatBefore.dev
+      && credsStatAfter.ino === credsStatBefore.ino;
+  } catch { // silent-read-ok: store may have been removed while token exchange was in flight
+  }
+  if (!sameStore) {
+    throw new Error('authentication_failed: headers-helper credentials were removed or replaced during token exchange');
+  }
   const ttlSec = exchanged.expires_in ?? DEFAULT_TOKEN_TTL_SEC;
   const expiresAtMs = now + Math.max(0, ttlSec * 1000 - EXPIRY_BUFFER_MS);
   if (expiresAtMs > now) {
@@ -442,7 +457,7 @@ export function preflightRemoveHeadersHelperStore(
  */
 export function removeHeadersHelperStore(
   storeRoot: string,
-  ownedFiles?: Record<string, string>,
+  ownedFiles?: Record<string, string | readonly string[]>,
   baseConfigDir: string = configDir(),
 ): boolean {
   const base = resolve(headersHelperBaseDir(baseConfigDir));
@@ -453,11 +468,12 @@ export function removeHeadersHelperStore(
   assertNoSymlinks(target);
   if (!existsSync(target)) return false;
 
-  for (const [rel, expectedDigest] of Object.entries(ownedFiles ?? {})) {
+  for (const [rel, expected] of Object.entries(ownedFiles ?? {})) {
     const abs = confinedPath(target, rel);
     if (!existsSync(abs)) continue;
     assertNoSymlinks(abs);
-    if (!lstatSync(abs).isFile() || sha256(readFileSync(abs)) !== expectedDigest) {
+    const allowed = Array.isArray(expected) ? expected : [expected];
+    if (!lstatSync(abs).isFile() || !allowed.includes(sha256(readFileSync(abs)))) {
       throw new Error(`configuration_conflict: refusing to remove edited or unowned headers-helper file (${rel})`);
     }
   }

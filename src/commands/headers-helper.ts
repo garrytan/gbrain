@@ -37,9 +37,20 @@ const HELP = [
   'token to stdout should run: gbrain connect <url> --harness <codex|claude-code> --credentials-file <file> --install --headers-helper --fresh-token',
 ].join('\n');
 
+function normalizeMcpDestinationUrl(raw: string): string {
+  const parsed = new URL(raw.trim());
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('unsupported protocol');
+  }
+  parsed.hash = '';
+  parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+  return parsed.toString();
+}
+
 export interface RunHeadersHelperDeps {
   fetchImpl?: typeof fetch;
   nowMs?: () => number;
+  env?: Readonly<Record<string, string | undefined>>;
   writeStdout?: (line: string) => void;
   writeStderr?: (line: string) => void;
 }
@@ -110,6 +121,23 @@ export async function runHeadersHelper(args: string[], deps: RunHeadersHelperDep
     try {
       loadedCreds = readCredentials(credentialsPath);
     } catch { // silent-read-ok: resolveHeadersHelperToken will report the exact read/validation failure
+    }
+
+    // Claude Code supplies CLAUDE_CODE_MCP_SERVER_URL to headersHelper; verify it matches
+    // the stored handoff's mcp_url before exchanging or emitting any bearer token.
+    const harnessDestUrl = (deps.env ?? process.env).CLAUDE_CODE_MCP_SERVER_URL?.trim();
+    if (harnessDestUrl) {
+      let normalizedDest: string;
+      try {
+        normalizedDest = normalizeMcpDestinationUrl(harnessDestUrl);
+      } catch {
+        throw new Error('authentication_failed: CLAUDE_CODE_MCP_SERVER_URL is not a valid HTTP(S) URL');
+      }
+      const creds = loadedCreds ?? readCredentials(credentialsPath);
+      loadedCreds = creds;
+      if (normalizeMcpDestinationUrl(creds.mcp_url) !== normalizedDest) {
+        throw new Error('authentication_failed: CLAUDE_CODE_MCP_SERVER_URL does not match stored credentials mcp_url');
+      }
     }
 
     const resolved = await resolveHeadersHelperToken({

@@ -14,6 +14,7 @@ import {
 import { CODEX_TOML_BLOCK_END } from '../src/core/bootstrap/host-specs.ts';
 import { writeCredentials, type HarnessCredentials } from '../src/core/harness/credentials.ts';
 import { tokenCacheKey, writeCachedToken } from '../src/core/remote-token-cache.ts';
+import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
 import {
   formatHeadersHelperOutput,
   headersHelperCredentialsPath,
@@ -457,6 +458,135 @@ describe('installHarnessConnection --headers-helper lifecycle (Codex & Claude Co
     ) as Record<string, any>;
     expect(removedAfterMove.status).toBe('removed');
     expect(readFileSync(codexConfig, 'utf8')).not.toContain('http_headers_helper');
+  });
+
+  test('pass-3 regressions: bootstrap rejects --headers-helper, copied profile preserves original store, CLAUDE_CODE_MCP_SERVER_URL verified, no unverified handoff seeding, interrupted prepared receipt recovers, and in-flight refresh never recreates removed store', async () => {
+    // 1. CLI flag registry: bootstrap must NOT accept --headers-helper; connect MUST accept it.
+    expect(CLI_FLAG_REGISTRY.bootstrap).not.toContain('--headers-helper');
+    expect(CLI_FLAG_REGISTRY.connect).toContain('--headers-helper');
+
+    // 2. Copied Codex profile: reconnecting or removing the copy NEVER deletes the original profile's helper store.
+    const dir = temp();
+    const origDir = join(dir, 'orig-codex');
+    const copyDir = join(dir, 'copy-codex');
+    mkdirSync(origDir, { recursive: true });
+    mkdirSync(copyDir, { recursive: true });
+    const origConfig = join(origDir, 'config.toml');
+    const copyConfig = join(copyDir, 'config.toml');
+    const origRes = await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+      installHarnessConnection(baseCreds(), { harness: 'codex', configPath: origConfig, headersHelper: true }),
+    ) as Record<string, any>;
+    const origStore = origRes.helper_store_root as string;
+    expect(existsSync(headersHelperCredentialsPath(origStore))).toBe(true);
+
+    // Simulate user copying the entire CODEX_HOME folder (including config.toml and .gbrain-connection-codex-gbrain.json).
+    writeFileSync(copyConfig, readFileSync(origConfig, 'utf8'), { mode: 0o600 });
+    writeFileSync(
+      join(copyDir, '.gbrain-connection-codex-gbrain.json'),
+      readFileSync(join(origDir, '.gbrain-connection-codex-gbrain.json'), 'utf8'),
+      { mode: 0o600 },
+    );
+
+    const copyRes = await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+      installHarnessConnection(baseCreds(), { harness: 'codex', configPath: copyConfig, headersHelper: true }),
+    ) as Record<string, any>;
+    expect(copyRes.helper_store_root).not.toBe(origStore);
+    // Original profile's store MUST still be intact!
+    expect(existsSync(headersHelperCredentialsPath(origStore))).toBe(true);
+    expect(existsSync(headersHelperLauncherPath(origStore))).toBe(true);
+
+    // 3. CLAUDE_CODE_MCP_SERVER_URL destination validation: mismatch refuses with 0 stdout & 0 fetches; match (even with trailing slash) succeeds.
+    const claudeCredsPath = join(dir, 'claude-dest-creds.json');
+    const claudeCacheDir = join(dir, 'claude-dest-cache');
+    writeCredentials(claudeCredsPath, baseCreds({ access_token: undefined, expires_at: undefined }));
+    let destFetches = 0;
+    const destFetch = (async () => {
+      destFetches++;
+      return Response.json({ access_token: 'gbrain_at_dest_ok', token_type: 'Bearer', expires_in: 120 });
+    }) as unknown as typeof fetch;
+
+    const mismatchOut: string[] = [];
+    const mismatchErr: string[] = [];
+    await runHeadersHelper(['--credentials-file', claudeCredsPath], {
+      fetchImpl: destFetch,
+      env: { CLAUDE_CODE_MCP_SERVER_URL: 'https://evil.example.com/mcp' },
+      writeStdout: (line) => mismatchOut.push(line),
+      writeStderr: (line) => mismatchErr.push(line),
+    });
+    expect(currentExitCode()).toBe(1);
+    expect(destFetches).toBe(0);
+    expect(mismatchOut).toEqual([]);
+    expect(mismatchErr.join('\n')).toContain('CLAUDE_CODE_MCP_SERVER_URL');
+    _resetCliExitVerdictForTests();
+    process.exitCode = 0;
+
+    const matchOut: string[] = [];
+    const matchErr: string[] = [];
+    await runHeadersHelper(['--credentials-file', claudeCredsPath], {
+      fetchImpl: destFetch,
+      env: { CLAUDE_CODE_MCP_SERVER_URL: 'https://brain.example.com/mcp/' },
+      writeStdout: (line) => matchOut.push(line),
+      writeStderr: (line) => matchErr.push(line),
+    });
+    expect(currentExitCode()).toBe(0);
+    expect(destFetches).toBe(1);
+    expect(matchErr).toEqual([]);
+    expect(JSON.parse(matchOut[0]!)).toEqual({ Authorization: ['Bearer', 'gbrain_at_dest_ok'].join(' ') });
+    rmSync(claudeCacheDir, { recursive: true, force: true });
+
+    // 4. First install with renewable client_secret + handoff access_token does NOT seed an unverified handoff token into cache.
+    const noSeedConfig = join(dir, 'noseed', 'config.toml');
+    const noSeedRes = await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+      installHarnessConnection(
+        baseCreds({ access_token: 'gbrain_at_unverified_handoff', expires_at: Math.floor(Date.now() / 1000) + 3600 }),
+        { harness: 'codex', configPath: noSeedConfig, headersHelper: true },
+      ),
+    ) as Record<string, any>;
+    const noSeedCacheDir = headersHelperTokenCacheDir(noSeedRes.helper_store_root);
+    expect(existsSync(noSeedCacheDir)).toBe(false);
+
+    // 5. Crash recovery: an interrupted prepared receipt (simulating SIGKILL mid-verification on first install) recovers on retry and --remove.
+    const crashDir = join(dir, 'crash-codex');
+    mkdirSync(crashDir, { recursive: true });
+    const crashConfig = join(crashDir, 'config.toml');
+    const crashReceiptPath = join(crashDir, '.gbrain-connection-codex-gbrain.json');
+    const crashFirst = await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+      installHarnessConnection(baseCreds(), { harness: 'codex', configPath: crashConfig, headersHelper: true }),
+    ) as Record<string, any>;
+    // Simulate SIGKILL right after prepared receipt + store write, before config.toml was written:
+    rmSync(crashConfig, { force: true });
+    const installedReceipt = JSON.parse(readFileSync(crashReceiptPath, 'utf8')) as Record<string, any>;
+    writeFileSync(crashReceiptPath, JSON.stringify({ ...installedReceipt, status: 'prepared', entry_hash: null }) + '\n', { mode: 0o600 });
+    // Retry must succeed without refusing as unowned!
+    const crashRecovered = await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+      installHarnessConnection(baseCreds(), { harness: 'codex', configPath: crashConfig, headersHelper: true }),
+    ) as Record<string, any>;
+    expect(crashRecovered.status).toBe('installed');
+    expect(crashRecovered.helper_store_root).toBe(crashFirst.helper_store_root);
+    // And --remove after an interrupted prepared state cleans up the store cleanly.
+    rmSync(crashConfig, { force: true });
+    writeFileSync(crashReceiptPath, JSON.stringify({ ...installedReceipt, status: 'prepared', entry_hash: null }) + '\n', { mode: 0o600 });
+    const crashRemoved = await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+      installHarnessConnection(baseCreds(), { harness: 'codex', configPath: crashConfig, remove: true }),
+    ) as Record<string, any>;
+    expect(crashRemoved.status).toBe('removed');
+    expect(existsSync(crashFirst.helper_store_root)).toBe(false);
+
+    // 6. In-flight /token exchange racing --remove NEVER recreates the deleted store directory.
+    const raceStore = join(dir, 'race-store');
+    const raceCreds = join(raceStore, '.gbrain', 'credentials.json');
+    const raceCache = join(raceStore, '.gbrain', 'remote-tokens');
+    writeCredentials(raceCreds, baseCreds({ access_token: undefined, expires_at: undefined }));
+    const racingFetch = (async () => {
+      // Simulate --remove deleting the entire store while /token exchange is in flight.
+      rmSync(raceStore, { recursive: true, force: true });
+      return Response.json({ access_token: 'gbrain_at_after_remove', token_type: 'Bearer', expires_in: 120 });
+    }) as unknown as typeof fetch;
+    await expect(
+      resolveHeadersHelperToken({ credentialsPath: raceCreds, tokenCacheDir: raceCache, fetchImpl: racingFetch }),
+    ).rejects.toThrow(/removed or replaced/);
+    expect(existsSync(raceStore)).toBe(false);
+    expect(existsSync(raceCache)).toBe(false);
   });
 
   test('switching from --headers-helper back to inline removes the owned helper store', async () => {
