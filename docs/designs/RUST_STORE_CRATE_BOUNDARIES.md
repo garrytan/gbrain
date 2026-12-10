@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **685 module pairs** with
-**8,601 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,602 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -108,7 +108,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 | Against the order, the importer is in `core` | 50 | 324 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 106 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 191 | 1,843 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, other functions imported | 191 | 1,844 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
@@ -663,9 +663,9 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `identity_reviews` | `alias_fanout_reads` | 9 | `alias_fanout_reads::reject_nul` | dep links → pages |
 | `identity_reviews` | `pages` | 14 | `pages::PageRecord`, `pages::all_pages`, `pages::read_page` | dep links → pages |
 | `identity_reviews` | `sources` | 3 | `sources::read_source` | dep links → pages |
-| `link_queries` | `generations` | 22 | `generations::atom_reads::held_atom_inputs`, `generations::needs_rederive::page_marked` | dep links → pages |
+| `link_queries` | `generations` | 21 | `generations::atom_reads::held_atom_inputs`, `generations::needs_rederive::page_marked` | dep links → pages |
 | `link_queries` | `page_body` | 2 | `page_body::segmented_body_flags`, `page_body::truth_lead` | dep links → pages |
-| `link_queries` | `pages` | 130 | `pages::PageRecord`, `pages::all_pages`, `pages::clean`, `pages::find_in_scope`, +4 | dep links → pages |
+| `link_queries` | `pages` | 131 | `pages::PageRecord`, `pages::all_pages`, `pages::clean`, `pages::find_in_scope`, +4 | dep links → pages |
 | `link_queries` | `sources` | 18 | `sources::DEFAULT_SOURCE`, `sources::SourceRecord`, `sources::all_sources`, `sources::read_source` | dep links → pages |
 | `link_slug_reads` | `aliases` | 2 | `aliases::read_slug_alias` | dep links → pages |
 | `link_slug_reads` | `pages` | 5 | `pages::PageRecord`, `pages::read_page` | dep links → pages |
@@ -693,7 +693,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 |---|---|---:|---|---|
 | `code_edges` | `chunks` | 7 (test) | `chunks::ChunkInput`, `chunks::UpsertChunksOptions` | facade tests |
 | `link_queries` | `chunk_queries` | 2 | `chunk_queries::safe_chunks` | facade (call moves up) |
-| `link_queries` | `chunks` | 17 | `chunks::SAFE_FENCE_CHUNKER_VERSION`, `chunks::in_live_body`, `chunks::read_chunks`, `chunks::read_segment_view`, +2 | facade (call moves up) |
+| `link_queries` | `chunks` | 18 | `chunks::SAFE_FENCE_CHUNKER_VERSION`, `chunks::in_live_body`, `chunks::read_chunks`, `chunks::read_segment_view`, +2 | facade (call moves up) |
 | `link_queries` | `keyword` | 7 | `keyword::FtsConfig::parse`, `keyword::parser::is_alnum_char`, `keyword::pg_lower`, `keyword::to_tsvector_in` | facade (call moves up) |
 | `link_queries` | `search` | 1 | `search::slug_matches_hard_exclude` | facade (call moves up) |
 
