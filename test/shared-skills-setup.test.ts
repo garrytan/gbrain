@@ -28,13 +28,15 @@ function fixture(root: string | null = null) {
     readSourceState: async (id: string) => (id === source.id ? { incarnation: source.incarnation, archived: false, local_path: source.local_path, config: {} } : null),
     getConfig: async (key: string) => config.get(key) ?? null,
     setConfig: async (key: string, value: string) => { config.set(key, value); },
+    // The content-setup read (engine-sql/content-setup.ts) answers the fixture's one source, as the raw read did.
+    readContentSetupSource: async (id: string) => (id === source.id ? { id: source.id, incarnation: source.incarnation, local_path: source.local_path } : null),
     // A rootless source's emptiness probe (rootlessSourceContent) lists at most one of its pages.
     listPages: async () => (hasPages ? [{ slug: 'notes/example' }] : []),
     executeRaw: async (sql: string) => {
       calls.push(sql);
       if (sql.includes('FROM persistence_brain')) return [{ brain_id: brainId, enabled: false, skill_bundles_enabled: false }];
-      if (sql.includes('FROM sources')) return [source];
       if (sql.includes('EXISTS(SELECT 1 FROM pages')) return [{ present: hasPages }];
+      if (sql.includes('FROM sources')) return [source];
       if (sql.includes('FROM shared_skill_packs')) return [];
       if (sql.includes('FROM source_ingestion_receipts')) return [];
       throw new Error(`Unexpected SQL: ${sql}`);

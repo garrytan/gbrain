@@ -91,6 +91,44 @@ fn unverified(r: &SourceRecord) -> bool {
     r.archived && !(real_time(r.archived_at_us) && real_time(r.archive_expires_at_us))
 }
 
+/// The promotion-receipt foreign-key cascade. The receipt key is local to this source lifecycle
+/// boundary so this module does not depend on the receipt implementation.
+fn remove_people_promotion_receipts(
+    tx: &mut dyn crate::kv::KvWrite,
+    source_id: &str,
+) -> Result<()> {
+    let mut doomed = Vec::new();
+    let mut failure = None;
+    scan_prefix(
+        tx,
+        &[keys::PEOPLE_PROMOTION_RECEIPT],
+        false,
+        &mut |key, value| match serde_json::from_slice::<Value>(value) {
+            Ok(row) => {
+                if row
+                    .get("row")
+                    .and_then(|receipt| receipt.get("source_id"))
+                    .is_some_and(|source| source == source_id)
+                {
+                    doomed.push(key.to_vec());
+                }
+                true
+            }
+            Err(error) => {
+                failure = Some(StoreError::from(error));
+                false
+            }
+        },
+    )?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    for key in doomed {
+        tx.delete(&key)?;
+    }
+    Ok(())
+}
+
 /// Every page record of one source, soft-deleted pages included.
 pub(crate) fn source_pages(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageRecord>> {
     let mut out = Vec::new();
@@ -286,6 +324,7 @@ impl Store {
             crate::eval_capture::remove_source_retrieved_slugs(tx, id)?;
             crate::retrieval_feedback::remove_source_rows(tx, id)?;
             crate::volunteer_events::remove_source_rows(tx, id)?;
+            remove_people_promotion_receipts(tx, id)?;
             tx.delete(&source_key(id))?;
             Ok(true)
         })
@@ -317,6 +356,7 @@ pub(crate) fn delete_source_incarnation_in(
     }
     crate::cascade::remove_source_rows(tx, id)?;
     rescrub_removed_source_in(tx, id)?;
+    remove_people_promotion_receipts(tx, id)?;
     tx.delete(&source_key(id))?;
     Ok(true)
 }

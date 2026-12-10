@@ -83,20 +83,12 @@ export interface PromoteReport {
   plan?: PromotePlan;
 }
 
-const RECEIPT_COLUMNS = `id, source_id, candidate_id, digest, mode, target_slug, state, step, plan, page_request_id, move_request_id, page_revision,
-  outcome, invalidated_reason, created_at::text AS created_at, updated_at::text AS updated_at`;
-
 export async function readReceipt(engine: BrainEngine, id: string, sourceId?: string): Promise<PromotionReceipt | null> {
-  const [row] = await engine.executeRaw<PromotionReceipt>(`SELECT ${RECEIPT_COLUMNS} FROM people_promotion_receipts WHERE id = $1 AND ($2::text IS NULL OR source_id = $2)`,
-    [id, sourceId ?? null]);
-  return row ?? null;
+  return engine.readPeoplePromotionReceipt({ id, sourceId }) as Promise<PromotionReceipt | null>;
 }
-
-/** The newest receipt of one previewed digest that is still in play (pending or committed). */
+/** The newest pending or committed receipt of a previewed digest. */
 async function receiptForDigest(engine: BrainEngine, sourceId: string, digest: string): Promise<PromotionReceipt | null> {
-  const [row] = await engine.executeRaw<PromotionReceipt>(`SELECT ${RECEIPT_COLUMNS} FROM people_promotion_receipts
-    WHERE source_id = $1 AND digest = $2 AND state IN ('pending', 'committed') ORDER BY created_at DESC LIMIT 1`, [sourceId, digest]);
-  return row ?? null;
+  return engine.readPeoplePromotionReceipt({ sourceId, digest, activeOnly: true }) as Promise<PromotionReceipt | null>;
 }
 
 const refused = (reason: string, message: string, suggestion: string) =>
@@ -165,7 +157,7 @@ async function publishPage(ctx: OperationContext, r: PromotionReceipt, plan: Sto
   const { engine } = ctx;
   const snapshot = await engine.readPageSnapshot(plan.target, { sourceId: r.source_id });
   const requestId = stableRequestId(['people-promote-page-v1', r.id]);
-  await engine.executeRaw(`UPDATE people_promotion_receipts SET page_request_id = $2, updated_at = now() WHERE id = $1`, [r.id, requestId]);
+  await engine.patchPeoplePromotionReceipt(r.id, { page_request_id: requestId });
   if (plan.mode === 'create') {
     const [row] = await engine.executeRaw<{ live: boolean; ours: boolean; tombstone: boolean }>(`SELECT p.deleted_at IS NULL AS live,
         COALESCE(p.frontmatter->>'${PROMOTED_FROM}', '') = $3 AS ours, (${UNDONE_TOMBSTONE_SQL}) AS tombstone
@@ -212,7 +204,7 @@ async function runMoves(ctx: OperationContext, sourceId: string, batch: MoveBatc
     const prior = await getWriteRequest(engine, authority.writer.principal, requestId);
     if (prior && isTerminal(prior) && prior.state !== 'committed') continue;
     if (batch.direction === 'promote') {
-      await engine.executeRaw(`UPDATE people_promotion_receipts SET move_request_id = $2, updated_at = now() WHERE id = $1`, [batch.receipt_id, requestId]);
+      await engine.patchPeoplePromotionReceipt(batch.receipt_id, { move_request_id: requestId });
     }
     let receipt: Record<string, unknown>;
     if (prior) {
@@ -227,25 +219,21 @@ async function runMoves(ctx: OperationContext, sourceId: string, batch: MoveBatc
 }
 
 async function settle(engine: BrainEngine, id: string, patch: { state?: PromotionReceipt['state']; step?: PromotionReceipt['step']; outcome?: Record<string, unknown>; page_revision?: string | null }): Promise<void> {
-  await engine.executeRaw(`UPDATE people_promotion_receipts SET state = COALESCE($2, state), step = COALESCE($3, step),
-      outcome = COALESCE($4::text::jsonb, outcome), page_revision = CASE WHEN $5::boolean THEN $6 ELSE page_revision END, updated_at = now()
-    WHERE id = $1 AND state <> 'invalidated'`,
-    [id, patch.state ?? null, patch.step ?? null, patch.outcome ? JSON.stringify(patch.outcome) : null, 'page_revision' in patch, patch.page_revision ?? null]);
+  await engine.patchPeoplePromotionReceipt(id, { ...patch, onlyValid: true });
 }
 
 /** Runs `fn` holding the receipt's lease, on the receipt as it is once the lease is held; a held lease refuses. */
 async function leased<T>(engine: BrainEngine, id: string, fn: (r: PromotionReceipt) => Promise<T>): Promise<T> {
   const holder = randomBytes(8).toString('hex');
-  const held = await engine.executeRaw(`UPDATE people_promotion_receipts SET lease_until = now() + interval '15 minutes', lease_holder = $2
-    WHERE id = $1 AND (lease_until IS NULL OR lease_until < now()) RETURNING id`, [id, holder]);
-  if (!held.length) {
+  const held = await engine.acquirePeoplePromotionLease(id, holder);
+  if (!held) {
     throw opError('people_promote_busy', `Another gbrain people command is applying receipt ${id} right now; nothing was changed.`,
       'Wait for it to finish, then run the command again. A lease a crashed run left expires after 15 minutes.', { docs: `${PEOPLE_DOCS}#promote` });
   }
   try {
     return await fn((await readReceipt(engine, id))!);
   } finally {
-    await engine.executeRaw('UPDATE people_promotion_receipts SET lease_until = NULL, lease_holder = NULL WHERE id = $1 AND lease_holder = $2', [id, holder]);
+    await engine.releasePeoplePromotionLease(id, holder);
   }
 }
 
@@ -311,12 +299,10 @@ export async function promote(ctx: OperationContext, opts: PromoteOptions & { ex
   const id = randomBytes(8).toString('hex');
   const keep: StoredPlan = { candidate_id: plan.candidate_id, key: plan.key, held: plan.held, mode: plan.mode, target: plan.target, target_revision: plan.target_revision,
     target_private: plan.target_private, title: plan.title, type: plan.type, aliases: plan.aliases, moves: plan.moves, ineligible: plan.ineligible };
-  const claimed = await engine.executeRaw<{ id: string }>(`INSERT INTO people_promotion_receipts (id, source_id, source_incarnation, candidate_id, digest, mode, target_slug, state, step, plan)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', 'page', $8::text::jsonb) ON CONFLICT DO NOTHING RETURNING id`,
-    [id, plan.source_id, plan.source_incarnation, plan.candidate_id, plan.digest, plan.mode, plan.target, JSON.stringify(keep)]);
-  if (!claimed.length) {
-    const [busy] = await engine.executeRaw<{ id: string; digest: string }>(`SELECT id, digest FROM people_promotion_receipts WHERE source_id = $1 AND candidate_id = $2 AND state = 'pending'`,
-      [plan.source_id, plan.candidate_id]);
+  const claimed = await engine.insertPeoplePromotionReceipt({ id, source_id: plan.source_id, source_incarnation: plan.source_incarnation,
+    candidate_id: plan.candidate_id, digest: plan.digest, mode: plan.mode, target_slug: plan.target, plan: keep as unknown as Record<string, unknown> });
+  if (!claimed) {
+    const busy = await engine.readPeoplePromotionReceipt({ sourceId: plan.source_id, candidateId: plan.candidate_id, pendingOnly: true });
     if (busy?.digest === plan.digest) return resume(ctx, (await readReceipt(engine, busy.id))!, true);
     throw opError('people_promote_busy', `Another promote of candidate ${plan.candidate_id} is unsettled (receipt ${busy?.id ?? 'unknown'}); nothing was written.`,
       busy ? `Finish it with gbrain people promote ${plan.candidate_id} --expect ${busy.digest}, or release it with gbrain people undo ${busy.id}.` : 'Run the command again.',
@@ -399,8 +385,7 @@ async function undoLeased(ctx: OperationContext, r: PromotionReceipt): Promise<U
 
 /** Receipts not settled: pending promotes (doctor people_promotions_pending). */
 export async function pendingReceipts(engine: BrainEngine): Promise<Array<Pick<PromotionReceipt, 'id' | 'source_id' | 'candidate_id' | 'digest' | 'step' | 'updated_at'>>> {
-  return engine.executeRaw(`SELECT id, source_id, candidate_id, digest, step, updated_at::text AS updated_at FROM people_promotion_receipts
-    WHERE state = 'pending' ORDER BY updated_at LIMIT 50`);
+  return (await engine.listPendingPeoplePromotions()) ?? [];
 }
 
 export const isWritePending = (e: unknown) => e instanceof OperationError && e.code === 'write_pending';

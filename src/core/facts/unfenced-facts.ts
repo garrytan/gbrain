@@ -273,8 +273,7 @@ export function fenceableRowCount(plan: UnfencedFactsPlan): number {
  */
 async function databaseOnlyPlacement(engine: BrainEngine, sourceId: string, slug: string):
   Promise<{ kind: 'fence'; reason: NonNullable<WriteAuthority['databaseOnlyReason']> } | { kind: 'refused' } | { kind: 'missing' }> {
-  const [page] = await engine.executeRaw<{ source_path: string | null; source_uri: string | null }>(
-    'SELECT source_path, source_uri FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
+  const page = await engine.readPageFileOrigin(sourceId, slug);
   if (!page || page.source_path?.trim() || page.source_uri?.trim()) return { kind: 'missing' };
   const [source] = await engine.executeRaw<{ local_path: string | null; kind: string | null }>(
     "SELECT local_path, config->>'kind' AS kind FROM sources WHERE id=$1", [sourceId]);
