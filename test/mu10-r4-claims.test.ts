@@ -6,7 +6,7 @@ import { servedOwnerOf } from './engine-parity/rust-arm.ts';
 import { servedConnectionOf } from '../src/core/rust-engine/served/store-returning.ts';
 import { verifyRemoteClaim } from '../src/core/rust-engine/served/remote-claim.ts';
 import { operationsByName } from '../src/core/operations.ts';
-import { addMember, addGroup, bindCredential } from '../src/core/access/members.ts';
+import { addMember, addGroup, bindCredential, disableMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { remoteCallerAccess } from '../src/core/access/caller.ts';
@@ -25,7 +25,7 @@ const OWNER = 'alice-example';
 const OTHER = 'bob-example';
 
 type Fixture = { engine: BrainEngine; store: BrainEngine; auth: AuthInfo };
-async function fixture(engine: BrainEngine, backend: 'pglite' | 'postgres' | 'rust', kind: 'token' | 'client' = 'token', bound = true, privateGranted = false): Promise<Fixture> {
+async function fixture(engine: BrainEngine, backend: 'pglite' | 'postgres' | 'rust', kind: 'token' | 'client' = 'token', bound = true, privateGranted = false, allowedOperations?: string[]): Promise<Fixture> {
   const store = (servedOwnerOf(engine) as BrainEngine | undefined) ?? engine;
   await createSource(store, backend, SRC);
   await addMember(store, OWNER);
@@ -151,12 +151,13 @@ for (const kind of ['token', 'client'] as const) {
       const f = await fixture(arm.engine, arm.backend, kind);
       const omitted = { ...f.auth }; delete omitted.member;
       await bindCredential(f.store, { kind, id: f.auth.principal!.id }, { member: OTHER });
-      // A remote frame with no member claim is refused on every arm; a trusted-local call without one keeps its early return.
+      // A frame with no member claim is refused on the served wire on every arm; the in-process authority
+      // path resolves an omitted claim live (ops/contract.ts AuthInfo.member), so it keeps its early return
+      // there whatever the caller, and an omitted claim never runs as a replacement owner.
       await denied(() => check(f, omitted, null));
-      const local = { engine: f.engine, auth: omitted, remote: false } as unknown as OperationContext;
-      await assertCallerSnapshotLive(local);
-      const remote = { engine: f.engine, auth: omitted, remote: true } as unknown as OperationContext;
-      await denied(() => assertCallerSnapshotLive(remote));
+      for (const remote of [false, true]) {
+        await assertCallerSnapshotLive({ engine: f.engine, auth: omitted, remote } as unknown as OperationContext);
+      }
     });
   });
   test(`R1 ${kind}: a falsy non-boolean hidePrivate flag cannot disable private-page filtering`, async () => {
@@ -232,6 +233,186 @@ for (const kind of ['token', 'client'] as const) {
         else await denied(() => withCallerAccess(access, () => operationsByName[name]!.handler({ engine: f.engine, auth: f.auth, remote: true, sourceId: SRC,
           config: {}, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext, params)));
       }
+    });
+  });
+  test(`N3-5 ${kind}: a disabled member's credential answers member_mismatch with any claim on every arm`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      const auth = { ...f.auth, member: null } as AuthInfo;
+      await bindCredential(f.store, { kind, id: f.auth.principal!.id }, { member: OTHER });
+      await disableMember(f.store, OTHER);
+      // One refusal shape on every arm, before any receipt lookup or parameter validation: an empty
+      // request id answers member_mismatch, not invalid_params.
+      const ctx = () => ({ engine: f.engine, auth, remote: true, sourceId: SRC,
+        config: {}, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext);
+      if (servedConnectionOf(f.engine)) {
+        await denied(() => check(f, auth, null, 'get_write_request', { request_id: '' }));
+        await denied(() => check(f, auth, null, 'list_write_requests', {}));
+      } else {
+        await denied(() => withoutCallerAccess(() => withRemoteCaller(true, () => operationsByName.get_write_request!.handler(ctx(), { request_id: '' }))));
+        await denied(() => withoutCallerAccess(() => withRemoteCaller(true, () => operationsByName.list_write_requests!.handler(ctx(), {}))));
+      }
+    });
+  });
+  test(`M2 ${kind}: the credential's stored operation list governs served whole operations`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const restricted = await fixture(arm.engine, arm.backend, kind, true, false, ['get_page']);
+      for (const [name, params] of [['run_doctor', { tier: 'ops' }], ['list_jobs', {}], ['get_job_stats', {}], ['request_tools', { surface: 'full' }]] as const) {
+        // The frame omits allowedOperations; the stored list decides, on every arm. The same credential's
+        // unrestricted twin (an unset list) is the honest record-less call the earlier cases run.
+        await denied(() => check(restricted, restricted.auth, null, name, params), 'operation_not_granted');
+      }
+    });
+  });
+  test(`M3-2A ${kind}: a double rebind around the store record never promotes a record-less frame to the owner`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      const credId = f.auth.principal!.id;
+      await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
+      const auth = { ...f.auth, member: { id: OTHER, groups: [] } } as AuthInfo;
+      const via = kind === 'token' ? 'legacy_token' : 'oauth_client';
+      // The credential is bound to a plain member; the frame claims that member with no access record.
+      // Rebind it to the owner when the store record re-reads the credential, and back once the store
+      // record has read the owner's live row: the double rebind is the window the claim check must close.
+      let grantReads = 0;
+      let liveReads = 0;
+      let rebound = false;
+      let promoted: unknown = undefined;
+      await patchAround(f, kind === 'client' ? 'readOauthClient' : 'readAccessTokenWriteGrant', orig => async (...args: never[]) => {
+        const row = await orig(...args);
+        grantReads++;
+        if (!rebound && grantReads === (kind === 'client' ? 1 : 2)) {
+          rebound = true;
+          await bindCredential(f.store, { kind, id: credId }, { member: OWNER });
+        }
+        return row;
+      }, () => patchAround(f, 'readLiveMember', orig => async (viaKey: never, key: never) => {
+        const row = await orig(viaKey, key);
+        if (viaKey === via && key === credId) {
+          liveReads++;
+          if (liveReads === 2) await bindCredential(f.store, { kind, id: credId }, { member: OTHER });
+        }
+        return row;
+      }, async () => {
+        try { promoted = await check(f, auth, null); } catch (error) { promoted = error; }
+      }));
+      expect(rebound).toBe(true);
+      expect(liveReads).toBeGreaterThanOrEqual(2);
+      expect(promoted).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+    });
+  });
+  test(`M3-2B ${kind}: a rebind to the owner followed by a disable never answers owner access`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind, false);
+      const credId = f.auth.principal!.id;
+      const via = kind === 'token' ? 'legacy_token' : 'oauth_client';
+      // An unbound frame (member: null) is bound to the owner while the store record re-reads the
+      // credential, and the owner is disabled once the store record has read its live row.
+      let grantReads = 0;
+      let liveReads = 0;
+      let rebound = false;
+      let answered: unknown = undefined;
+      await patchAround(f, kind === 'client' ? 'readOauthClient' : 'readAccessTokenWriteGrant', orig => async (...args: never[]) => {
+        const row = await orig(...args);
+        grantReads++;
+        if (!rebound && grantReads === (kind === 'client' ? 1 : 2)) {
+          rebound = true;
+          await bindCredential(f.store, { kind, id: credId }, { member: OWNER });
+        }
+        return row;
+      }, () => patchAround(f, 'readLiveMember', orig => async (viaKey: never, key: never) => {
+        const row = await orig(viaKey, key);
+        if (viaKey === via && key === credId) {
+          liveReads++;
+          if (liveReads === 2) await disableMember(f.store, OWNER);
+        }
+        return row;
+      }, async () => {
+        try { answered = await check(f, f.auth, null); } catch (error) { answered = error; }
+      }));
+      expect(rebound).toBe(true);
+      expect(liveReads).toBeGreaterThanOrEqual(2);
+      expect(answered).toMatchObject({ code: 'permission_denied', reason: 'member_mismatch' });
+    });
+  });
+  test(`R2 ${kind}: a credential revoked between the claim check's two grant reads fails closed`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      const credId = f.auth.principal!.id;
+      let reads = 0;
+      let revoked = false;
+      let answered: unknown = undefined;
+      await patchAround(f, kind === 'client' ? 'readOauthClient' : 'readAccessTokenWriteGrant', orig => async (...args: never[]) => {
+        reads++;
+        if (!revoked && reads === (kind === 'client' ? 1 : 2)) {
+          revoked = true;
+          if (kind === 'client') await f.store.softDeleteOauthClient(credId);
+          else await f.store.revokeAccessToken(credId);
+        }
+        return orig(...args);
+      }, async () => {
+        try { await check(f, f.auth, null); answered = 'ran'; } catch (error) { answered = error; }
+      });
+      expect(revoked).toBe(true);
+      expect(answered).toMatchObject({ code: 'permission_denied', reason: 'credential_revoked' });
+    });
+  });
+  test(`R3 ${kind}: a claimed ownerReads or hidePrivate wider than the store record refuses`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      await bindCredential(f.store, { kind, id: f.auth.principal!.id }, { member: OTHER });
+      const memberAuth = { ...f.auth, member: { id: OTHER, groups: [] } } as AuthInfo;
+      const own = await record({ ...f, auth: memberAuth });
+      // A plain member's stored record has ownerReads false and private pages hidden; a claimed
+      // record that widens either flag is not the record the store built.
+      await denied(() => check(f, memberAuth, { ...own, ownerReads: true } as CallerAccess), 'access_mismatch');
+      await denied(() => check(f, memberAuth, { ...own, hidePrivate: false } as CallerAccess), 'access_mismatch');
+      await check(f, memberAuth, own);
+    });
+  });
+  test(`R4 ${kind}: a self-audience owner frame never carries owner reads`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      // The credential may act for its own member, so an audience of that member is an honest frame.
+      await bindCredential(f.store, { kind, id: f.auth.principal!.id }, { member: OWNER, mayActFor: [`member:${OWNER}`] });
+      const own = await record(f);
+      const audience = [`member:${OWNER}`] as [`member:${string}`];
+      // An audience frame of only the owner is still an audience frame: its record never carries
+      // owner reads, so a claimed ownerReads flag wider than that is refused.
+      await denied(() => check(f, f.auth, { ...own, audience, ownerReads: true } as unknown as CallerAccess), 'access_mismatch');
+      await check(f, f.auth, { ...own, audience } as unknown as CallerAccess);
+    });
+  });
+  test(`R5 ${kind}: a stdio frame never yields owner reads`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      const resolved = await withoutCallerAccess(() => withRemoteCaller(true, () =>
+        verifyRemoteClaim(f.engine, 'list_skills', operationsByName['list_skills']!, f.auth, 'stdio'))) as { access?: { owner?: boolean; ownerReads?: boolean } };
+      expect(resolved?.access?.owner).toBe(true);
+      expect(resolved?.access?.ownerReads).toBe(false);
+      const http = await withoutCallerAccess(() => withRemoteCaller(true, () =>
+        verifyRemoteClaim(f.engine, 'list_skills', operationsByName['list_skills']!, f.auth, 'http'))) as { access?: { ownerReads?: boolean } };
+      expect(http?.access?.ownerReads).toBe(true);
+    });
+  });
+  test(`R6 ${kind}: the store's remote policy governs the session when the claimed record omits it`, async () => {
+    await onArms(async arm => {
+      await resetArm(arm);
+      const f = await fixture(arm.engine, arm.backend, kind);
+      const own = await record(f);
+      const claimed = { ...own, remotePolicy: null } as unknown as CallerAccess;
+      const result = await check(f, f.auth, claimed) as { access?: CallerAccess };
+      // The claimed record's absent policy never reaches the session: the store's policy rides along.
+      if (servedConnectionOf(f.engine)) expect(result && typeof result === 'object').toBe(true);
+      else expect(result.access?.remotePolicy).toEqual(own.remotePolicy);
     });
   });
 }

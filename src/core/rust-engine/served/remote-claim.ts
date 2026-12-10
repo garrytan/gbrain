@@ -21,13 +21,13 @@
 import type { BrainEngine } from '../../engine.ts';
 import { opError, type AuthInfo, type Operation } from '../../ops/contract.ts';
 import { hasScope } from '../../scope.ts';
-import { grantFromTokenRow, grantFromClient, grantFromRow, privatePagesSources, privateFactsSources } from '../../grants/model.ts';
+import { grantFromTokenRow, grantFromClient, grantFromRow, privatePagesSources, privateFactsSources, stringArray } from '../../grants/model.ts';
 import { boundMemberNotLive, folderAccessFor, memberIdentityFor, remoteCallerAccess } from '../../access/caller.ts';
 import { identityFor, ACCESS_ID_RE } from '../../access/principals.ts';
 import { labelledOnlyFor } from '../../access/labelled-only.ts';
 import { storedActorIdentity } from '../../access/actor.ts';
 import { parseStoredActor } from '../../access/actor-model.ts';
-import type { AudiencePrincipal } from '../../access/audience.ts';
+import { normalizePrincipals, type AudiencePrincipal } from '../../access/audience.ts';
 import { callerAccessRecord, type CallerAccess } from '../../search/private-visibility.ts';
 import type { Principal } from '../../persistence/model.ts';
 
@@ -63,7 +63,10 @@ async function storedScopes(engine: BrainEngine, principal: Principal, auth: Aut
     const row = await engine.readOAuthClientWriteGrant(principal.id);
     if (!row || row.deleted_at != null) throw refused('credential_revoked', name);
     if (auth.clientId !== principal.id) throw refused('client_mismatch', name);
-    return { scopes: typeof row.scope === 'string' ? row.scope.split(/\s+/).filter(Boolean) : [], operations: null };
+    // The client's stored operation allowlist governs a served whole operation exactly as the legacy token's
+    // does below (and as the reference engines read it, grants/model.ts): the stored column is the list, so a
+    // frame that omits its own cannot run past an operation the store does not grant.
+    return { scopes: typeof row.scope === 'string' ? row.scope.split(/\s+/).filter(Boolean) : [], operations: stringArray(row.allowed_operations) };
   }
   const row = await engine.readAccessTokenWriteGrant(principal.id);
   if (!row || row.revoked_at != null) throw refused('credential_revoked', name);
@@ -83,8 +86,15 @@ async function storedRecord(engine: BrainEngine, principal: Principal, claimed: 
     const actor = parseStoredActor(claimed.actor);
     if (!actor) throw refused('access_mismatch', name);
     const identity = await storedActorIdentity(engine, principal, actor, name);
+    // An attested record's audience is the actor's own member (access/actor.ts attestedCallerAccess), so a claimed
+    // audience is copied only when it names exactly that member and nothing else: a malformed entry, or one naming
+    // any other principal, is a record the store did not build for this actor.
+    const audience = normalizePrincipals(claimed.audience ?? [], 'served attested actor frame');
+    if ('invalid' in audience || (audience.length !== 0 && (audience.length !== 1 || audience[0] !== `member:${actor.member}`))) {
+      throw refused('access_mismatch', name);
+    }
     const base = await remoteCallerAccess(engine, auth, undefined, transport, null, undefined, false);
-    return { ...base, identity, audience: claimed.audience, audienceIdentities: [], actor: claimed.actor, owner: false, lineage: false,
+    return { ...base, identity, audience: claimed.audience?.length ? audience : claimed.audience, audienceIdentities: [], actor: claimed.actor, owner: false, lineage: false,
       hidePrivate: true, privateReadableSources: [], ownerReadsRestricted: false, audienceKindMembers: [],
       ...(base.restricted ? await folderAccessFor(engine, identity) : {}),
       labelledOnly: !!base.restricted && await labelledOnlyFor(engine, [identity]) };
@@ -111,9 +121,9 @@ function narrows(c: CallerAccess, r: Partial<CallerAccess>): boolean {
     && canonical(c.audience ?? null) === canonical(r.audience ?? null)
     && canonical(c.audienceIdentities ?? []) === canonical(r.audienceIdentities ?? [])
     && canonical(c.actor ?? null) === canonical(r.actor ?? null)
-    && (c.ownerReads === undefined || !c.ownerReads || (!!c.ownerReads && !!r.ownerReads))
+    && (!c.ownerReads || !!r.ownerReads)
     && (!c.owner || !!r.owner) && (!c.lineage || !!r.lineage)
-    && (c.hidePrivate === undefined || !!c.hidePrivate || !r.hidePrivate)
+    && (!!c.hidePrivate || !r.hidePrivate)
     && within(c.privateReadableSources, r.privateReadableSources) && within(c.privateFactSources, r.privateFactSources)
     && within(c.satisfiedRuleIds, r.satisfiedRuleIds) && within(c.audienceKindMembers, r.audienceKindMembers)
     && (r.folderCoverage ?? []).every(f => (c.folderCoverage ?? []).some(g => canonical(g) === canonical(f)))
@@ -144,8 +154,9 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
   const claimed = callerAccessRecord();
   const claim: readonly string[] | null | undefined = auth.member && typeof auth.member === 'object'
     ? identityFor(auth.member.id, auth.member.groups) : auth.member === null ? null : undefined;
+  const frameTransport = typeof transport === 'string' ? transport : 'http';
   const storedAccess = async () => storedRecord(engine, principal, claimed ?? { audience: null, actor: null } as CallerAccess, op,
-    typeof transport === 'string' ? transport : 'http', name);
+    frameTransport, name);
   if (claim !== undefined) {
     // (b) A rebind or a null-member claim never promotes and never keeps the raw caller snapshot: member_mismatch.
     const claimMember = claim === null ? null : claim?.find(identity => identity.startsWith('member:'))?.slice('member:'.length) ?? null;
@@ -158,13 +169,17 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
   // session.ts), so a record-less frame is never a member-key session.
   const own = { ...(await storedAccess()) };
   // Direct-owner reads belong to a direct call with no audience: an audience frame (even one of only the
-  // owner) never carries them, whatever its owner flag says. The store record itself never sets the flag,
-  // so it is derived here once and used on both sides of the comparison below.
-  own.ownerReads = claimed?.audience?.length ? false : !!own.owner;
-  // (d) The binding above was read before the store record was built: a credential rebound to a wider member in
-  // between must not hand an already-verified claim the new binding's wider record. Re-check the claim against a
-  // fresh read, so a mid-call rebind answers member_mismatch instead of promoting the call.
-  if (sorted(claim ?? undefined) !== sorted(await memberIdentityFor(engine, { principal }))) throw refused('member_mismatch', name);
+  // owner) never carries them, whatever its owner flag says, and a stdio frame yields them exactly as the
+  // dispatcher's own derivation does (mcp/dispatch.ts), whatever its owner flag says. The store record itself
+  // never sets the flag, so it is derived here once and used on both sides of the comparison below.
+  own.ownerReads = claimed?.audience?.length || frameTransport === 'stdio' ? false : !!own.owner;
+  // (d) The binding above was read once, before the store record was built: a credential rebound, disabled, or
+  // bound to a member who is no longer live in between must not hand an already-verified claim the new binding's
+  // wider record. The member the credential is bound to is checked live again, and on a record-less frame the
+  // record the store built must still name the binding the caller claimed, so a mid-call rebind answers
+  // member_mismatch instead of promoting the call.
+  if (await boundMemberNotLive(engine, principal.kind === 'oauth_client' ? 'client' : 'token', principal.id)) throw refused('member_mismatch', name);
+  if (claimed === null && sorted(own.identity) !== sorted(bound)) throw refused('member_mismatch', name);
   if (claimed !== null && !narrows(claimed, own)) throw refused('access_mismatch', name);
   // The store's remote policy always governs the session (its serves axes, its privacy relaxation): the claimed record
   // keeps its own narrower visibility but never carries a policy the store did not build, so a record whose remotePolicy
