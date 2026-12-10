@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
+export { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { EMBED_MAX_CHARS } from '../ai/embed-batch-plan.ts';
 import { estimateTokens } from '../chunkers/token-estimate.ts';
 import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';

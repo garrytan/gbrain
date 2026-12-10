@@ -47,6 +47,7 @@ import type { WithdrawalDiscoveryKind, WithdrawalDiscoveryRead, WithdrawalDiscov
 import type { CaseSensitiveAliasRow, EntityAliasRow, PageAliasRow } from './engine-sql/alias-fanout-reads.ts';
 import type { FieldUsageQuery, FieldUsageTypeSample } from './engine-sql/field-usage.ts';
 export type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions, PageMutationPrecondition, PageWithdrawal } from './page-state/types.ts';
+export type { PageInput } from './types.ts';
 import type {
   Page, PageInput, PageFilters, GetPageOpts, PageReadScope, PageReadPolicy,
   Chunk, ChunkInput, ChunkReuseRow, StaleChunkRow, StalePageRow, ChunklessPageRow,
@@ -471,12 +472,14 @@ import type { SegmentDerivationInput, SegmentDerivationKind, SegmentDerivationRo
 import type { SegmentRegionHit, SegmentRegionRow } from './engine-sql/segmented-regions.ts';
 import type { ListReadMembers } from './engine-members/list-reads.ts';
 import type { SetupIdentityMembers } from './engine-members/setup-identity.ts';
+import type { FactsStatementMembers } from './engine-members/facts-statements.ts';
 import type { Part5FacadeMembers } from './engine-members/part5-facade-members.ts';
 import type { C1PrivacyMembers } from './engine-members/c1-privacy.ts';
 import type { C1CountMembers } from './engine-members/c1-count.ts';
 import type { ReadStatementMembers } from './engine-members/read-statements.ts';
 import type { FactsRepairMembers } from './engine-members/facts-repair-composition.ts';
 import type { PersistenceMembers } from './engine-members/persistence.ts';
+import type { DecideStoreMembers } from './engine-members/decide-store.ts';
 import type { LedgerMembers } from './engine-members/ledgers.ts';
 import type { GovernanceMembers } from './engine-members/governance.ts';
 import type { DecideMembers } from './engine-members/decide.ts';

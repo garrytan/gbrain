@@ -1,5 +1,5 @@
 import type { PurgeVersionBodyQuery, PurgeVersionBodyRow } from '../../engine-sql/segmented-purge-writes.ts';
-import { LARGE_PAGE_VERSIONS_KEPT } from '../../engine-sql/version-prune.ts';
+import { LARGE_PAGE_VERSIONS_KEPT } from '../../page-body/limits.ts';
 
 /** Page version members (BrainEngine createVersion, getVersions). `revertToVersion` is not served: it reads pages through raw SQL. */
 import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-state/version-types.ts';

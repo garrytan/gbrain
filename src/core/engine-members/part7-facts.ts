@@ -64,7 +64,7 @@ export interface Part7FactsMembers {
   expireFactsByIds(sourceId: string, ids: readonly number[]): Promise<Array<{ id: number }>>;
   factsOrAliasesMayMatch(sourceId: string, slugTokens: readonly string[], aliasNorms: readonly string[]): Promise<boolean>;
   readStaleFactEmbeddingCensus(query: EmbeddingBatchQuery): Promise<{ count: number; lastId: string }>;
-  listStaleFactEmbeddingBatch(query: EmbeddingBatchQuery): Promise<Array<{ id: string; fact: string; version: string }>>;
+  listStaleFactEmbeddingBatch(query: EmbeddingBatchQuery): Promise<Array<{ id: string; fact: string; version: string; not_withdrawn: boolean }>>;
   installFactEmbeddings(query: FactEmbeddingInstall): Promise<{ installed: number }>;
   linkConversationFact(sourceId: string, link: ConversationFactLink): Promise<boolean>;
   lockPageById(pageId: number): Promise<void>;

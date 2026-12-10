@@ -1,3 +1,4 @@
+import * as decideProposals from '../engine-sql/decide-proposals.ts';
 import * as chronicleReadsImpl from '../engine-sql/chronicle-reads.ts';
 import * as segmentedWritesImpl from '../engine-sql/segmented-writes.ts';
 import * as jobsAdmission from '../engine-sql/jobs.ts';
@@ -968,11 +969,12 @@ Object.assign(PgliteFacadeMembers.prototype, {
   releasePeoplePromotionLease(this: BrainEngine, id: string, holder: string) { return peoplePromotions.releasePeoplePromotionLease(this.executeRaw.bind(this), id, holder); },
 
   readChronicleBackfillBatch(this: BrainEngine, q: chronicleReadsImpl.ChronicleBackfillBatchQuery) { return chronicleReadsImpl.readChronicleBackfillBatch(this, q); },
-  async setTakeSupersededBy(this: BrainEngine, pageId: number, rowNum: number, supersededBy: number | null) { return import('../engine-sql/takes-reads.ts').setTakeSupersededBy(this, pageId, rowNum, supersededBy); },
+  async setTakeSupersededBy(this: BrainEngine, pageId: number, rowNum: number, supersededBy: number | null) { return takesReads.setTakeSupersededBy(this, pageId, rowNum, supersededBy); },
 
-async countOffGridTakeWeights() { return takesReads.countOffGridTakeWeights(this); },
-async listTakeRowsForPage(pageId: number) { return takesReads.listTakeRowsForPage(this, pageId); },
-async listHeldFenceTakeRows(spec: takesReads.HeldFenceTakeSpec) { return takesReads.listHeldFenceTakeRows(this, spec); },
-async readTakeRowTrust(pageId: number, rowNum: number) { return takesReads.readTakeRowTrust(this, pageId, rowNum); },
-async countZeroWeightWithTakes() { return takesReads.countZeroWeightWithTakes(this); },
+  listDecideReviewProposals(this: BrainEngine, status: string) { return decideProposals.listDecideReviewProposals(this, status); },
+  getDecideReviewProposal(this: BrainEngine, id: number, lock?: boolean) { return decideProposals.getDecideReviewProposal(this, id, lock); },
+  transitionDecideReviewProposal(this: BrainEngine, id: number, from: string, to: string) { return decideProposals.transitionDecideReviewProposal(this, id, from, to); },
+  listDecideReviewProposalIds(this: BrainEngine, sweepId: string, includeWithdrawals: boolean) { return decideProposals.listDecideReviewProposalIds(this, sweepId, includeWithdrawals); },
+  readProposalReviewRates(this: BrainEngine) { return decideProposals.readProposalReviewRates(this); },
+  listDueDecideReviewQueue(this: BrainEngine, kind: string, sourceId: string, limit: number) { return decideProposals.listDueDecideReviewQueue(this, kind, sourceId, limit); },
 });
