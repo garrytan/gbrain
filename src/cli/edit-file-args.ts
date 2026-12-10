@@ -9,7 +9,7 @@
  * `edits`/`section` XOR and malformed JSON fail fast without relying on raw
  * `cliHints.stdin`.
  */
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { resolveCallerPath } from '../core/caller-path.ts';
 import type { OperationMeta } from '../core/ops/contract.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -18,6 +18,19 @@ import { PAGE_MAX_BYTES } from '../core/page-size-policy.ts';
 import { parseEditTarget } from '../core/persistence/page-edit.ts';
 import { readStdinPayload } from '../core/stdin-read.ts';
 import { exitCliError, usageError } from './cli-error.ts';
+
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
+
+function decodeUtf8Strict(flag: '--edits-file' | '--section-file', label: string, raw: Buffer): string {
+  try {
+    return utf8FatalDecoder.decode(raw);
+  } catch {
+    throw usageError(
+      `${flag} ${label} contains invalid UTF-8 bytes.`,
+      'Save the JSON payload as valid UTF-8 and retry; nothing was written.',
+    );
+  }
+}
 
 async function readJsonPayload(flag: '--edits-file' | '--section-file', rawPath: string): Promise<string> {
   if (rawPath === '-') {
@@ -33,44 +46,65 @@ async function readJsonPayload(flag: '--edits-file' | '--section-file', rawPath:
       }
       throw usageError(res.message, `Pipe valid JSON into stdin (e.g. ${example}).`);
     }
-    if (res.text.trim().length === 0) {
+    const text = decodeUtf8Strict(flag, 'stdin', res.raw);
+    if (text.trim().length === 0) {
       throw usageError(
         `${flag} - received empty stdin.`,
         `Pipe valid JSON into stdin for ${flag} -.`,
       );
     }
-    return res.text;
+    return text;
   }
 
   const resolvedPath = resolveCallerPath(rawPath, process.env, process.cwd());
-  let size: number;
+  let fd: number;
   try {
-    const st = statSync(resolvedPath);
-    if (!st.isFile()) {
-      throw usageError(`${flag} path '${rawPath}' is not a regular file.`, `Pass a JSON file path or '-' for stdin.`);
-    }
-    size = st.size;
+    fd = openSync(resolvedPath, 'r');
   } catch (err) {
-    if (err instanceof Error && err.name === 'OperationError') throw err;
     throw usageError(
       `${flag} could not read '${rawPath}': ${err instanceof Error ? err.message : String(err)}`,
       `Pass an existing readable JSON file path or '-' for stdin.`,
     );
   }
-  if (size > PAGE_MAX_BYTES) {
-    throw opError(
-      'payload_too_large',
-      `${flag} file '${rawPath}' exceeds ${PAGE_MAX_BYTES} bytes (the 24 MiB ceiling).`,
-      'Nothing was written. Split the edit into smaller calls.',
-    );
-  }
   try {
-    return readFileSync(resolvedPath, 'utf8');
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw usageError(`${flag} path '${rawPath}' is not a regular file.`, `Pass a JSON file path or '-' for stdin.`);
+    }
+    if (st.size > PAGE_MAX_BYTES) {
+      throw opError(
+        'payload_too_large',
+        `${flag} file '${rawPath}' exceeds ${PAGE_MAX_BYTES} bytes (the 24 MiB ceiling).`,
+        'Nothing was written. Split the edit into smaller calls.',
+      );
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = 64 * 1024;
+    while (true) {
+      const remaining = PAGE_MAX_BYTES + 1 - total;
+      const buf = Buffer.allocUnsafe(Math.min(chunkSize, remaining));
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > PAGE_MAX_BYTES) {
+        throw opError(
+          'payload_too_large',
+          `${flag} file '${rawPath}' exceeds ${PAGE_MAX_BYTES} bytes (the 24 MiB ceiling).`,
+          'Nothing was written. Split the edit into smaller calls.',
+        );
+      }
+      chunks.push(n === buf.length ? buf : buf.subarray(0, n));
+    }
+    return decodeUtf8Strict(flag, `file '${rawPath}'`, Buffer.concat(chunks, total));
   } catch (err) {
+    if (err instanceof Error && err.name === 'OperationError') throw err;
     throw usageError(
       `${flag} could not read '${rawPath}': ${err instanceof Error ? err.message : String(err)}`,
       `Pass a readable UTF-8 JSON file path or '-' for stdin.`,
     );
+  } finally {
+    closeSync(fd);
   }
 }
 

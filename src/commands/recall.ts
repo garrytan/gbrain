@@ -333,12 +333,13 @@ Options: --limit N, --include-expired, --json, --as-context, --source <id>,
 Withdraw a fact with gbrain forget <fact-id>.
 `;
 
-export async function runRecall(engine: BrainEngine, args: string[]): Promise<void> {
+export async function runRecall(engine: BrainEngine, args: string[], opts?: { timeoutMs?: number }): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) { process.stdout.write(RECALL_HELP); return; }
   const flags = parseFlags(args);
+  const routing = callerRouting(opts?.timeoutMs);
   if (isOneShotRecall(flags)) {
     try {
-      await renderRecallVerbResult(flags, await oneShotRecallResult(engine, flags));
+      await renderRecallVerbResult(flags, await oneShotRecallResult(engine, flags, routing));
     } catch (error) {
       await reportOneShotRecallError(error, flags);
     }
@@ -361,7 +362,11 @@ export async function runRecall(engine: BrainEngine, args: string[]): Promise<vo
   // MEMORY_VERBS v1 [c4]: the verb params route through the recall OP so the
   // CLI and MCP exercise the same arm (query/budget packing/superset envelope).
   if (flags.query !== null || flags.budgetTokens !== null || flags.question !== null) {
-    await renderRecallVerbResult(flags, await recallVerbResult(engine, flags, sourceId, callerRouting()));
+    try {
+      await renderRecallVerbResult(flags, await recallVerbResult(engine, flags, sourceId, routing));
+    } catch (error) {
+      await reportOneShotRecallError(error, flags);
+    }
     return;
   }
 
@@ -374,10 +379,10 @@ export async function runRecall(engine: BrainEngine, args: string[]): Promise<vo
 }
 
 /** The caller's GBRAIN_SOURCE and cwd for source resolution; the warm CLI socket passes the CLI's, never the serve's. */
-export interface RecallRouting { cwd: string; env: string | undefined }
+export interface RecallRouting { cwd: string; env: string | undefined; timeoutMs?: number }
 
-function callerRouting(): RecallRouting {
-  return { cwd: process.cwd(), env: process.env.GBRAIN_SOURCE };
+function callerRouting(timeoutMs?: number): RecallRouting {
+  return { cwd: process.cwd(), env: process.env.GBRAIN_SOURCE, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
 }
 
 /** MEMORY_VERBS v1 one-shot recall (`--budget-policy` or `--question`). */
@@ -474,8 +479,20 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
   const notices: Notice[] = [];
   const cfg = loadConfig() || { engine: 'pglite' as const };
   const thinClient = isThinClient(cfg);
-  const pinnedSource = resolveSourceIdEngineFree(flags.sourceExplicit ? flags.source : null, routing.cwd, { env: routing.env });
-  const pinnedByCaller = pinnedSource !== null;
+  if (thinClient && flags.sourceExplicit) {
+    const selector = flags.source ?? '';
+    if (!SOURCE_ID_RE.test(selector)) {
+      const { verbError } = await import('../core/operations.ts');
+      throw verbError(
+        'invalid_params',
+        'recall requires a concrete source id matching [a-z0-9-]{1,32}.',
+        'Choose a registered source id, or omit the source selector to use your existing scope.',
+        'source_id',
+      );
+    }
+  }
+  const pinnedSource = resolveSourceIdEngineFree(thinClient && flags.sourceExplicit ? flags.source : null, routing.cwd, { env: routing.env });
+  const pinnedByCaller = flags.sourceExplicit || pinnedSource !== null;
   const effectiveSourceId = pinnedSource ?? sourceId;
   const localFederated = pinnedByCaller || thinClient
     ? undefined
@@ -533,7 +550,15 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     return stamped(result, degradedStampFor('recall', result, { retrieval }, notices));
   }
   const { callRemoteTool, extractResponseMeta, unpackToolResult } = await import('../core/mcp-client.ts');
-  const raw = await askWithoutUndatedOnRefusal(params, p => callRemoteTool(ctx.config, 'recall', p, { timeoutMs: 30_000 }));
+  const { ignoredRemoteParams } = await import('../core/remote-mcp-error.ts');
+  const raw = await askWithoutUndatedOnRefusal(params, p => callRemoteTool(ctx.config, 'recall', p, { timeoutMs: routing.timeoutMs ?? 30_000 }));
+  const ignored = ignoredRemoteParams(raw);
+  if (ignored.includes('source_id') && (params as Record<string, unknown>).source_id !== undefined) {
+    throw new Error('the brain host does not support source_id on recall; upgrade the host (gbrain upgrade on the brain host)');
+  }
+  for (const name of ignored) {
+    if (name in op.params) process.stderr.write(`[gbrain] warning: the brain host ignored parameter "${name}" on recall; upgrade the host to use it.\n`);
+  }
   const result = unpackToolResult(raw) as RecallVerbResult;
   const meta = extractResponseMeta(raw);
   return stamped(result, (meta?.degraded as RecallVerbResult['degraded'] | undefined) ?? degradedStampFor('recall', result, meta, []));

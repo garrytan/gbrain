@@ -36,7 +36,7 @@ type ToolResponder = (
   name: string,
   args: Record<string, unknown>,
   callIndex: number,
-) => { isError?: boolean; payload: unknown };
+) => { isError?: boolean; payload: unknown; meta?: Record<string, unknown>; hang?: boolean };
 
 let server: ReturnType<typeof Bun.serve>;
 let home: string;
@@ -128,11 +128,19 @@ beforeAll(() => {
         const idx = calls.length;
         calls.push({ name, arguments: args });
         const reply = responder(name, args, idx);
+        if (reply.hang) {
+          await new Promise<void>((resolve) => {
+            if (request.signal.aborted) { resolve(); return; }
+            request.signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          return new Response(null, { status: 499 });
+        }
         return Response.json({
           jsonrpc: '2.0',
           id: body.id,
           result: {
             ...(reply.isError ? { isError: true } : {}),
+            ...(reply.meta ? { _meta: reply.meta } : {}),
             content: [
               {
                 type: 'text',
@@ -884,6 +892,76 @@ describe('PR 1A.6: gbrain recall --query / --budget-tokens on thin client', () =
     const noPos = await runThin(['loops', 'done', '--note', '999']);
     expect(noPos.exitCode).toBe(2);
     expect(calls.length).toBe(callsBeforeNoPos);
+  });
+
+  test('pass-3 outside-voice & recall fixes: strict loops flags, host ignored-param/show-id checks, fatal UTF-8 edit decode, recall timeout/malformed --source, takes dash queries', async () => {
+    // 1) loops drop --top 3 and drop 3 --source fail with exit 2 and zero RPCs
+    const callsBeforeLoops = calls.length;
+    const dropTop = await runThin(['loops', 'drop', '--top', '3', '--json']);
+    expect(dropTop.exitCode).toBe(2);
+    const dropMissingSrc = await runThin(['loops', 'drop', '3', '--source', '--json']);
+    expect(dropMissingSrc.exitCode).toBe(2);
+    expect(calls.length).toBe(callsBeforeLoops);
+
+    // 2) mixed-version host ignoring source_id fails closed on waiting/loops/recall; loops show matches exact id
+    responder = () => ({
+      payload: { groups: [], count: 0, stale: false, sources: [], loops: [], facts: [] },
+      meta: { warnings: [{ code: 'unknown_param', param: 'source_id' }] },
+    });
+    const waitIgnored = await runThin(['waiting', '--source', 'gmail-example']);
+    expect(waitIgnored.exitCode).not.toBe(0);
+    expect(waitIgnored.stdout + waitIgnored.stderr).toContain('source_id');
+
+    const loopsIgnored = await runThin(['loops', 'list', '--source', 'gmail-example']);
+    expect(loopsIgnored.exitCode).not.toBe(0);
+    expect(loopsIgnored.stdout + loopsIgnored.stderr).toContain('source_id');
+
+    const recallIgnored = await runThin(['recall', '--query', 'pricing', '--source', 'gmail-example']);
+    expect(recallIgnored.exitCode).not.toBe(0);
+    expect(recallIgnored.stdout + recallIgnored.stderr).toContain('source_id');
+
+    responder = () => ({
+      payload: { loops: [{ id: 99, loop_type: 'unanswered_inbound', status: 'open', summary: 'Wrong loop' }] },
+    });
+    const showMismatch = await runThin(['loops', 'show', '42', '--json']);
+    expect(showMismatch.exitCode).toBe(1);
+    expect(showMismatch.stdout + showMismatch.stderr).toContain('not_found');
+
+    // 3) invalid UTF-8 bytes in --edits-file file and stdin fail before RPC (no U+FFFD replacement)
+    const badUtf8Path = join(callerDir, 'bad-utf8.json');
+    writeFileSync(badUtf8Path, Buffer.from([0x5b, 0x7b, 0x22, 0x6f, 0x6c, 0x64, 0x5f, 0x74, 0x65, 0x78, 0x74, 0x22, 0x3a, 0x22, 0xff, 0xfe, 0x22, 0x7d, 0x5d]));
+    const callsBeforeUtf8 = calls.length;
+    const badFileRes = await runThin(['edit', 'people/alice-example', '--expected-revision', 'rev-1', '--edits-file', badUtf8Path, '--json']);
+    expect(badFileRes.exitCode).toBe(2);
+    expect(badFileRes.stdout + badFileRes.stderr).toMatch(/invalid UTF-8/i);
+    expect(calls.length).toBe(callsBeforeUtf8);
+
+    // 5) recall --query honors --timeout (aborts hanging RPC under --timeout=1s)
+    responder = () => ({ payload: { facts: [] }, hang: true });
+    const timedOut = await runThin(['--timeout=1s', 'recall', '--query', 'slow-query', '--json']);
+    expect(timedOut.exitCode).not.toBe(0);
+
+    // 6) takes search supports dash-prefixed queries and --, rejects unknown -- flags
+    responder = () => ({ payload: [] });
+    const dashQuery = await runThin(['takes', 'search', '-5%', '--json']);
+    expect(dashQuery.exitCode).toBe(0);
+    expect(calls[calls.length - 1]!.arguments).toEqual({ query: '-5%' });
+
+    const sepQuery = await runThin(['takes', 'search', '--', '--semantic', '--json']);
+    expect(sepQuery.exitCode).toBe(0);
+    expect(calls[calls.length - 1]!.arguments).toEqual({ query: '--semantic' });
+
+    const callsBeforeBadTakes = calls.length;
+    const badTakesFlag = await runThin(['takes', 'search', '--source', 'foo', 'bar', '--json']);
+    expect(badTakesFlag.exitCode).toBe(2);
+    expect(calls.length).toBe(callsBeforeBadTakes);
+
+    // 7) recall --query with malformed explicit --source exits 2 cleanly with zero RPCs (no uncaught stack trace)
+    const callsBeforeBadSrc = calls.length;
+    const badSrc = await runThin(['recall', '--query', 'pricing', '--source', 'Foo_Bar', '--json']);
+    expect(badSrc.exitCode).toBe(2);
+    expect(badSrc.stderr).toContain('[a-z0-9-]{1,32}');
+    expect(calls.length).toBe(callsBeforeBadSrc);
   });
 
   test('loops and waiting still reject unrelated cli-options flags in flag validation', async () => {

@@ -19,7 +19,10 @@ export async function run(engine: BrainEngine, args: string[]): Promise<void> {
       remoteMcpUrl: cfg!.remote_mcp!.mcp_url,
       call: async (tool, params) => {
         const { callRemoteTool, unpackToolResult } = await import('../../core/mcp-client.ts');
-        return unpackToolResult(await callRemoteTool(cfg!, tool, params, { timeoutMs }));
+        const raw = await callRemoteTool(cfg!, tool, params, { timeoutMs });
+        const { checkHostHonoredParams } = await import('../source-scope.ts');
+        checkHostHonoredParams({ name: tool, params: Object.fromEntries(Object.keys(params).map(k => [k, {}])) } as never, params, raw);
+        return unpackToolResult(raw);
       },
     });
     return;

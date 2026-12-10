@@ -52,32 +52,60 @@ export function printUsage(): void {
   );
 }
 
-function flagValue(args: string[], flag: string): string | undefined {
-  const prefix = `${flag}=`;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === flag) return args[i + 1];
-    if (a.startsWith(prefix)) return a.slice(prefix.length);
-  }
-  return undefined;
-}
-
 function sourceFlag(args: string[]): string | undefined {
-  return flagValue(args, '--source');
+  const i = args.indexOf('--source');
+  return i !== -1 ? args[i + 1] : undefined;
 }
 
-function extractPositionalArgs(rest: string[], valuedFlags: ReadonlySet<string>): string[] {
+function parseStrictLoopFlags(
+  sub: string,
+  rest: string[],
+  valuedFlags: ReadonlySet<string>,
+  boolFlags: ReadonlySet<string>,
+  json: boolean,
+): { positionals: string[]; values: Map<string, string>; bools: Set<string> } {
   const positionals: string[] = [];
+  const values = new Map<string, string>();
+  const bools = new Set<string>();
+  let endOfOptions = false;
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
-    if (valuedFlags.has(a)) {
-      i++;
+    if (!endOfOptions && a === '--') {
+      endOfOptions = true;
       continue;
     }
-    if (a.startsWith('--')) continue;
+    if (!endOfOptions) {
+      if (boolFlags.has(a)) {
+        bools.add(a);
+        continue;
+      }
+      if (valuedFlags.has(a)) {
+        const next = rest[++i];
+        if (next === undefined || next.startsWith('--')) {
+          exitCliError(
+            usageError(`'${a}' requires a value for \`gbrain loops ${sub}\`.`, `Pass a value immediately after ${a}.`),
+            'loops',
+            { json },
+          );
+        }
+        values.set(a, next);
+        continue;
+      }
+      if (a.startsWith('--')) {
+        const allowed = [...valuedFlags, ...boolFlags].join(', ');
+        exitCliError(
+          usageError(
+            `Unsupported flag '${a.split('=')[0]}' for \`gbrain loops ${sub}\`.`,
+            `Allowed flags for \`gbrain loops ${sub}\`: ${allowed}.`,
+          ),
+          'loops',
+          { json },
+        );
+      }
+    }
     positionals.push(a);
   }
-  return positionals;
+  return { positionals, values, bools };
 }
 
 /** Non-archived sources whose config says kind=google (mute's default scope). */
@@ -415,7 +443,13 @@ async function showLoop(
   thinClient: boolean,
   json: boolean,
 ): Promise<void> {
-  const positionals = extractPositionalArgs(rest, new Set(['--status', '--type', '--source']));
+  const { positionals } = parseStrictLoopFlags(
+    'show',
+    rest,
+    new Set(['--status', '--type', '--source']),
+    new Set(['--json']),
+    json,
+  );
   const token = positionals.length === 1 && /^\d+$/.test(positionals[0]!) ? positionals[0] : undefined;
   const loopId = token === undefined ? NaN : Number(token);
   if (!Number.isSafeInteger(loopId) || loopId < 1) {
@@ -432,7 +466,7 @@ async function showLoop(
     },
     thinClient ? undefined : (explicitSource ?? ALL_SOURCES),
   )) as { loops: Array<Record<string, unknown>> };
-  const loop = loops[0];
+  const loop = Array.isArray(loops) ? loops.find((l) => Number(l.id) === loopId) : undefined;
   if (loop === undefined) {
     setCliExitVerdict(writeCliError(opError('not_found', `No loop ${loopId} in the sources this command reads.`,
       'Run `gbrain loops list` to see loop ids.', {
@@ -599,14 +633,20 @@ export async function runLoops(
   }
 
   if (sub === 'done' || sub === 'drop') {
-    const positionals = extractPositionalArgs(rest, new Set(['--note', '--source']));
+    const { positionals, values, bools } = parseStrictLoopFlags(
+      sub,
+      rest,
+      new Set(['--note', '--source']),
+      new Set(['--json', '--dry-run']),
+      json,
+    );
     const rawId = positionals.length === 1 && /^\d+$/.test(positionals[0]!) ? positionals[0] : undefined;
     const id = rawId === undefined ? NaN : Number(rawId);
     if (!Number.isSafeInteger(id) || id <= 0) {
       console.error(`Usage: gbrain loops ${sub} <id>`);
       process.exit(2);
     }
-    if (rest.includes('--dry-run')) {
+    if (bools.has('--dry-run')) {
       exitCliError(
         usageError(
           `\`gbrain loops ${sub} <id>\` does not support --dry-run.`,
@@ -616,8 +656,8 @@ export async function runLoops(
         { json },
       );
     }
-    const note = flagValue(rest, '--note');
-    const explicitSource = sourceFlag(rest);
+    const note = values.get('--note');
+    const explicitSource = values.get('--source');
     const result = (await call(
       'loops_close',
       {

@@ -129,42 +129,66 @@ export async function routeThinClientCommand(
       }
       case 'search': {
         const json = rest.includes('--json');
-        const hasWho = rest.some(a => a === '--who' || a.startsWith('--who=') || a === '--holder' || a.startsWith('--holder='));
-        if (hasWho) {
-          const { exitCliError, usageError } = await import('../cli/cli-error.ts');
-          exitCliError(
-            usageError(
-              '`gbrain takes search` does not support --who/--holder on a thin client (the remote `takes_search` op has no holder filter).',
-              'Remove --who/--holder from `gbrain takes search`, or use `gbrain takes list --who <holder>` to filter by holder.',
-            ),
-            'takes',
-            { json },
-          );
-        }
-        const hasSemantic = rest.some(a => a === '--semantic' || a.startsWith('--semantic='));
-        if (hasSemantic) {
-          const { exitCliError, usageError } = await import('../cli/cli-error.ts');
-          exitCliError(
-            usageError(
-              '`gbrain takes search --semantic` is not supported on a thin client (the remote `takes_search` op runs keyword trigram search only).',
-              'Drop --semantic for remote keyword search (`gbrain takes search "<query>"`), or run `gbrain takes search --semantic` on the brain host.',
-            ),
-            'takes',
-            { json },
-          );
-        }
         let query: string | undefined;
         let limitRaw: string | undefined;
+        let endOfOptions = false;
         for (let i = 0; i < rest.length; i++) {
           const a = rest[i]!;
-          if (a === '--json') continue;
-          if (a === '--limit') { limitRaw = rest[++i]; continue; }
-          if (a.startsWith('--limit=')) { limitRaw = a.slice('--limit='.length); continue; }
-          if (a.startsWith('-')) continue;
+          if (!endOfOptions && a === '--') { endOfOptions = true; continue; }
+          if (!endOfOptions) {
+            if (a === '--who' || a.startsWith('--who=') || a === '--holder' || a.startsWith('--holder=')) {
+              const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+              exitCliError(
+                usageError(
+                  '`gbrain takes search` does not support --who/--holder on a thin client (the remote `takes_search` op has no holder filter).',
+                  'Remove --who/--holder from `gbrain takes search`, or use `gbrain takes list --who <holder>` to filter by holder.',
+                ),
+                'takes',
+                { json },
+              );
+            }
+            if (a === '--semantic' || a.startsWith('--semantic=')) {
+              const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+              exitCliError(
+                usageError(
+                  '`gbrain takes search --semantic` is not supported on a thin client (the remote `takes_search` op runs keyword trigram search only).',
+                  'Drop --semantic for remote keyword search (`gbrain takes search "<query>"`), or run `gbrain takes search --semantic` on the brain host.',
+                ),
+                'takes',
+                { json },
+              );
+            }
+            if (a === '--json') continue;
+            if (a === '--limit') {
+              const next = rest[++i];
+              if (next === undefined || next.startsWith('--')) {
+                const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+                exitCliError(usageError('`gbrain takes search --limit` requires a positive integer.', 'Pass e.g. `--limit 20`.'), 'takes', { json });
+              }
+              limitRaw = next;
+              continue;
+            }
+            if (a.startsWith('--limit=')) { limitRaw = a.slice('--limit='.length); continue; }
+            if (a.startsWith('--')) {
+              const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+              exitCliError(
+                usageError(
+                  `\`gbrain takes search\` does not support ${a.split('=')[0]} on a thin client.`,
+                  'Use `gbrain takes search "<query>" [--limit N] [--json]`.',
+                ),
+                'takes',
+                { json },
+              );
+            }
+          }
           if (query === undefined) query = a;
         }
         if (!query) {
           usageExit('Usage: gbrain takes search "<query>" [--limit N] [--json]');
+        }
+        if (limitRaw !== undefined && (!/^\d+$/.test(limitRaw) || Number(limitRaw) <= 0)) {
+          const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+          exitCliError(usageError(`Invalid --limit value ${JSON.stringify(limitRaw)}: expected a positive integer.`, 'Pass e.g. `--limit 20`.'), 'takes', { json });
         }
         const limit = num(limitRaw);
         const result = await call(cfg, 'takes_search', { query, ...(limit !== undefined ? { limit } : {}) });

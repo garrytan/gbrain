@@ -39,6 +39,8 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
           const raw = await callRemoteTool(cfg!, 'open_loops', wireParams, {
             timeoutMs: cli.timeoutMs ?? DEFAULT_READ_WALLCLOCK_MS,
           });
+          const { checkHostHonoredParams } = await import('../source-scope.ts');
+          checkHostHonoredParams({ name: 'open_loops', params: Object.fromEntries(Object.keys(wireParams).map(k => [k, {}])) } as never, wireParams, raw);
           return unpackToolResult(raw);
         }
         const { maybeDelegateLocalOperation } = await import('../../core/persistence/local-client.ts');

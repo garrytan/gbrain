@@ -2491,7 +2491,7 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   if (command === 'recall' && isThinClient(loadConfig())) {
     const { runRecall } = await import('../commands/recall.ts');
     if (getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), command);
-    await runRecall(null as never, args);
+    await runRecall(null as never, args, { timeoutMs: getCliOptions().timeoutMs ?? undefined });
     return null;
   }
   return { args, syncWatchdog };
