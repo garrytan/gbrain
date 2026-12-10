@@ -213,6 +213,14 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listSourceCheckpointRecords',
   'listFenceCandidateRecords', 'listDerivedOriginParks', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
   'readOpCheckpointRecord', 'readOpCheckpointRecords',
+  // Part 6 diagnostics and maintenance reads are SELECT-only, but are deliberately not remote: the owner socket
+  // cannot carry the diagnostic caller's authority or scope.
+  'countDefaultSourceFiles', 'countOffGridTakeWeights', 'countZeroWeightWithTakes', 'edgeValidityCounts',
+  'hasOAuthBoundSourceColumn', 'linkRelationshipKeysForPages', 'listAdoptedSkillPackSourceIds', 'listAttendedOriginSlugs',
+  'listCatalogForeignKeys', 'listCheckoutRoots', 'listDanglingOAuthClients', 'listGuestSourceRows', 'listHeldFenceTakeRows',
+  'listMalformedReaderPages', 'listPageAccessKeys', 'listPendingRoster', 'listRecentReaderNarrowings', 'listStaleSyncSourceIds',
+  'listTakeRowsForPage', 'listTrustClaimTargets', 'listUnknownReaders', 'readDoctorSources', 'readSoleSourceId',
+  'readSourceChunkerVersion', 'readTakeRowTrust', 'staleLinkRelationshipKeys',
   // The import path's source, resolver, guest, privacy-label and writer-state reads: SELECTs only.
   'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listSourceRecords', 'listActiveSourceConfigs', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow', 'ownsSchemaTables', 'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'readWriterAdminState', 'readSourceRow',
   // Typed reads that land ahead of their callers (Rust engine landing parts), as main classes them.
@@ -450,6 +458,24 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   appendOpCheckpointPaths: 'readOpCheckpointKeys for that operation',
   deleteOpCheckpointPaths: 'readOpCheckpointKeys for that operation',
   writeOpCheckpointRecords: 'readOpCheckpointRecords for those fingerprints',
+  // Part 6 producers, locks and index maintenance. The named reads are intentionally local-only where they expose
+  // diagnostics; the socket waits for them exactly as it does any other confirmation read.
+  renameSource: 'getSource for that source id',
+  advanceSourceCommit: 'readDoctorSources freshness for that source',
+  recordHeldGenerationRow: 'a read of the held generation for that source, kind and owner key',
+  writeLinkRelationshipState: 'linkRelationshipKeysForPages for every changed endpoint',
+  writeManualLinkTransitions: 'linkRelationshipKeysForPages for the relationship endpoints',
+  backfillSearchVectors: 'countSearchVectorRows for that target',
+  deleteVolunteerEventsOlderThan: 'readVolunteerUsage for the affected sources and window',
+  ensureFactsKeywordIndex: 'a keyword search with a known fact term',
+  insertVolunteerEvents: 'readVolunteerUsage for the inserted sources and window',
+  lockAllSourceRows: 'nothing: the lock is released when the call ends, so running it again repeats no write',
+  logChatUsage: 'readChatUsage for the ledger window',
+  moveTwinRelationships: 'linkRelationshipKeysForPages for the twin and survivor',
+  removeManualLinkTransitions: 'linkRelationshipKeysForPages for the relationship endpoints',
+  replaceSearchVectorTriggerFunction: 'a keyword search with a known page term',
+  setSourceChunkerVersion: 'readSourceChunkerVersion for that source',
+  writeSourceUpstreamObservation: 'readDoctorSources freshness for that source',
   markSourceSynced: 'getSource for that source id',
   beginSnapshotRead: 'nothing: the setting lasts only for the call, so running it again repeats no write',
   declarePersistence: 'nothing: the setting lasts only for the call, so running it again repeats no write',

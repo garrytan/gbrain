@@ -531,14 +531,21 @@ fn refusals_name_the_problem_and_write_nothing() {
         .put_raw_data("notes/twin", Some("only-twin"), Some("{}"), Some("default"))
         .unwrap();
     store.add_tag("notes/twin", "t", Some("default")).unwrap();
-    // One page is not its own twin.
+    // SQL updates external relationships even when the old and new ids are the same.
+    let self_move = store.move_twin_relationships(&ids(twin, twin)).unwrap();
     assert_eq!(
-        store
-            .move_twin_relationships(&ids(twin, twin))
-            .unwrap_err()
-            .code,
-        INVALID_ARGUMENT
+        self_move.before,
+        vec![RelationshipKey {
+            from_page_id: twin,
+            to_page_id: 3,
+            link_type: "mentions".to_string(),
+        }]
     );
+    assert_eq!(self_move.after, self_move.before);
+    assert_eq!(self_move.links_moved.len(), 1);
+    assert_eq!(self_move.transitions_moved, 0);
+    assert_eq!(self_move.deduplicated, 0);
+    // Page-child moves retain their explicit same-page refusal.
     assert_eq!(
         store
             .move_twin_page_children(&children(twin, twin, "notes/twin", "notes/twin"))
