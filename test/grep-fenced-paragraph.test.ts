@@ -4,7 +4,8 @@ import { readGrep } from '../src/core/ops/get-page-slice.ts';
 test('table-like lines inside a longer code fence remain a single paragraph', async () => {
   const census = async (lines: string[]) => {
     const chunks = (async function* () { yield Buffer.from(lines.join('\n')); })();
-    return (await readGrep(chunks, 'ochre', 0, 256, text => text)).grep;
+    const out = await readGrep(chunks, 'ochre', 0, 256, text => text);
+    return out.grep as { total_matches: number; blocks: { match_starts: number[] }[] };
   };
   const rows = ['| ochre clay', '| ochre stone'];
   expect((await census(rows)).total_matches).toBe(2);
