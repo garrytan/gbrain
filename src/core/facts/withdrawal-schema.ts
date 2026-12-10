@@ -100,6 +100,23 @@ export function withdrawalCoversRowSql(w: string, f: string, unbacked = unbacked
 }
 
 /**
+ * withdrawalCoversRowSql in two parts that each keep a fact_withdrawals_pkey probe: the rule holds exactly when `keyed`
+ * holds, or `rowUnbacked` holds for `f` and `subjectReachesUnbacked` for `w` and `f`. `keyed` is every arm but the
+ * unbacked-entity one, behind a subject list the primary key can probe. The unbacked-entity test reads `pages`, so it
+ * gates the second probe from outside: inside the withdrawal subquery it would cost the probe its (visibility, fact_hash)
+ * Index Cond. `subjectReachesUnbacked` leaves out what `keyed` covers, which also keeps Postgres from hashing that probe
+ * over every withdrawal of the source.
+ */
+export function withdrawalCoversRowSplitSql(w: string, f: string): { keyed: string; rowUnbacked: string; subjectReachesUnbacked: string } {
+  const keyedArms = withdrawalCoversRowSql(w, f, 'false');
+  return {
+    keyed: `(${w}.subject = ANY(ARRAY['*', COALESCE(${f}.entity_slug, '*'), ${f}.source_markdown_slug]) AND ${keyedArms})`,
+    rowUnbacked: `(NOT starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') AND ${unbackedEntitySql(f)})`,
+    subjectReachesUnbacked: `(NOT ${ownedMemorySubjectSql(`${w}.subject`)} AND NOT ${keyedArms})`,
+  };
+}
+
+/**
  * The insert and update guard that stamps a row matching a withdrawal as withdrawn. GST-2346: a row on a member page
  * (memory/members/<id>) matches only that page's own withdrawals: it is its member's own, a withdrawal made later still expires it, and the member's
  * save checks the withdrawals of claims that member reads (facts/single-prepare.ts), so a claim it never read cannot

@@ -3,11 +3,12 @@ import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { EMBED_MAX_CHARS } from '../ai/embed-batch-plan.ts';
 import { estimateTokens } from '../chunkers/token-estimate.ts';
 import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
-import { withdrawalCoversRowSql } from './withdrawal-schema.ts';
+import { withdrawalCoversRowSplitSql } from './withdrawal-schema.ts';
 
 // The canonical rule for whether a withdrawal covers a fact (access/member-facts.ts withdrawalCoversFactSql), so a claim
-// forgotten on the scope page or on an unbacked name key is never sent to the embedding provider again.
-const WITHDRAWAL_SUBJECT_PREDICATE = withdrawalCoversRowSql('w', 'f');
+// forgotten on the scope page or on an unbacked name key is never sent to the embedding provider again. It is split so
+// each anti-join keeps its fact_withdrawals_pkey probe (withdrawalCoversRowSplitSql).
+const WITHDRAWAL_COVERS = withdrawalCoversRowSplitSql('w', 'f');
 
 export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_by IS NULL
   AND (f.valid_until IS NULL OR f.valid_until>now())
@@ -23,13 +24,14 @@ export function notWithdrawnEmbeddingFactSql(
   fpAlias?: string,
   opts: { sourceIdExpr?: string; keyMatch?: 'distinct' | 'equal' } = {},
 ): string {
-  return notWithdrawnFactSql({
-    subjectSql: WITHDRAWAL_SUBJECT_PREDICATE,
+  const match = {
     ...(opts.sourceIdExpr ? { sourceIdExpr: opts.sourceIdExpr } : {}),
     ...(fpAlias
       ? { fpExpr: `${fpAlias}.fp`, fpV1Expr: `${fpAlias}.fp_v1`, keyMatch: opts.keyMatch ?? 'distinct' }
       : { keyMatch: opts.keyMatch ?? 'equal' }),
-  });
+  };
+  return `(${notWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.keyed, ...match })}
+    AND (NOT ${WITHDRAWAL_COVERS.rowUnbacked} OR ${notWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.subjectReachesUnbacked, ...match })}))`;
 }
 
 export const retainedFactEmbedding = `${retainedFactEmbeddingBase}
