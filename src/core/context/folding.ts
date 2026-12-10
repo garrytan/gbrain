@@ -1014,12 +1014,18 @@ export class ContextFoldStore {
     messages: T[],
     budget: PendingFoldBudget,
     config: ResolvedContextFoldingConfig,
-    opts: { fromCompact?: boolean } = {},
+    opts: { fromCompact?: boolean; maxRoom?: number } = {},
   ): FoldRunResult<T> {
+    const computeRoom = (tokens: number): number => {
+      const overhead = Math.max(0, budget.currentTokenCount - tokens);
+      const compactRoom = Math.max(0, budget.tokenBudget - overhead);
+      return typeof opts.maxRoom === 'number' && Number.isFinite(opts.maxRoom) && opts.maxRoom > 0
+        ? Math.min(compactRoom, opts.maxRoom)
+        : compactRoom;
+    };
     const failResult = (baseMsgs: T[], total = 0): FoldRunResult<T> => {
       const tokens = estimateMessageTokens(baseMsgs);
-      const overhead = Math.max(0, budget.currentTokenCount - tokens);
-      const room = Math.max(0, budget.tokenBudget - overhead);
+      const room = computeRoom(tokens);
       return {
         messages: baseMsgs,
         foldedNow: 0,
@@ -1070,8 +1076,7 @@ export class ContextFoldStore {
 
       const appliedUnderLock = this.applyFolds(sessionId, sessionKey, messages);
       const tokensBefore = estimateMessageTokens(appliedUnderLock);
-      const overhead = Math.max(0, budget.currentTokenCount - tokensBefore);
-      const room = Math.max(0, budget.tokenBudget - overhead);
+      const room = computeRoom(tokensBefore);
       const targetTokens = Math.floor(config.targetRatio * room);
       const need = Math.max(1, tokensBefore - targetTokens);
 
@@ -1281,8 +1286,9 @@ export function unfoldWithConfig(params: { store?: ContextFoldStore | null; conf
 }
 
 /**
- * Context-engine helper for `assemble()`: executes a pending compaction fold,
- * applies active folds, or folds when messages directly exceed `tokenBudget`.
+ * Context-engine helper for `assemble()`: executes a pending compaction fold
+ * staged by `compact()`, or replays already-persisted folds byte-identically
+ * without creating new prefix-mutating folds on ordinary turns.
  * Skips folding when `availableTools` explicitly excludes `unfold`, and always
  * fails open (#2880) on store/filesystem errors.
  */
@@ -1304,17 +1310,12 @@ export function assembleMessagesWithFolding<T extends FoldableMessage>(params: {
       return messages;
     }
     const pending = store.consumePendingFold(sessionId, sessionKey);
-    let out: T[];
-    if (pending) {
-      out = store.foldMessages(sessionId, sessionKey, messages, pending, config, { fromCompact: true }).messages;
-    } else {
-      const applied = store.applyFolds(sessionId, sessionKey, messages);
-      if (typeof tokenBudget === 'number' && Number.isFinite(tokenBudget) && tokenBudget > 0 && estimateMessageTokens(applied) > tokenBudget) {
-        out = store.foldMessages(sessionId, sessionKey, messages, { currentTokenCount: estimateMessageTokens(applied), tokenBudget }, config, { fromCompact: false }).messages;
-      } else {
-        out = applied;
-      }
-    }
+    const out = pending
+      ? store.foldMessages(sessionId, sessionKey, messages, pending, config, {
+          fromCompact: true,
+          maxRoom: tokenBudget,
+        }).messages
+      : store.applyFolds(sessionId, sessionKey, messages);
     store.observeMessages(sessionId, sessionKey, out, config);
     return out;
   } catch { // silent-read-ok: assemble() must fail open (#2880) if the fold store cannot read or write

@@ -69,6 +69,37 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
     rmSync(workspaceDir, { recursive: true, force: true });
   });
 
+  const foldViaCompact = async (
+    engine: ReturnType<typeof createGBrainContextEngine>,
+    params: {
+      sessionId: string;
+      sessionKey?: string;
+      messages: Array<{ role: string; content: unknown; [k: string]: unknown }>;
+      tokenBudget: number;
+    },
+  ) => {
+    const obs = await engine.assemble({
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      messages: params.messages,
+      tokenBudget: params.tokenBudget,
+    });
+    const cmp = await engine.compact({
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      currentTokenCount: Math.max(obs.estimatedTokens, params.tokenBudget + 1),
+      tokenBudget: params.tokenBudget,
+    });
+    expect(cmp.ok).toBe(true);
+    expect(cmp.compacted).toBe(true);
+    return engine.assemble({
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      messages: params.messages,
+      tokenBudget: params.tokenBudget,
+    });
+  };
+
   const inIsolatedHome = <T>(fn: () => T | Promise<T>) =>
     withEnv(
       {
@@ -238,7 +269,7 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
         ...makeToolTurn('e_3', 'bash', bigOutput('third', 25)),
       ];
 
-      await engine.assemble({ sessionId: 'sess-evict', messages, tokenBudget: 200 });
+      await foldViaCompact(engine, { sessionId: 'sess-evict', messages, tokenBudget: 500 });
 
       const evicted = await engine.unfold({ sessionId: 'sess-evict', id: 'f1' });
       expect(evicted.ok).toBe(false);
@@ -333,7 +364,7 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
         ...makeToolTurn('p_2', 'bash', bigOutput('p_recent1', 20)),
         ...makeToolTurn('p_3', 'bash', bigOutput('p_recent2', 20)),
       ];
-      await engine.assemble({ sessionId: 'plugin-sess', sessionKey: 'agent:main:plugin', messages, tokenBudget: 1200 });
+      await foldViaCompact(engine, { sessionId: 'plugin-sess', sessionKey: 'agent:main:plugin', messages, tokenBudget: 1200 });
 
       const tool = registeredTools[0]!.factory({ sessionId: 'plugin-sess', sessionKey: 'agent:main:plugin' });
       expect(tool.name).toBe('unfold');
@@ -394,7 +425,7 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
         { role: 'toolResult', toolCallId: 'm_huge', toolName: 'read', content: [{ type: 'text', text: huge }] },
       ];
 
-      const res = await engine.assemble({ sessionId: 'sess-edge', messages, tokenBudget: 200 });
+      const res = await foldViaCompact(engine, { sessionId: 'sess-edge', messages, tokenBudget: 400 });
       const trs = res.messages.filter((m) => m.role === 'toolResult');
 
       expect((trs[0]!.content as Array<{ text: string }>)[0]!.text).toBe(short);
@@ -432,7 +463,7 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
         ...makeToolTurn('b_2', 'bash', '2'.repeat(1000)),
         ...makeToolTurn('b_3', 'bash', '3'.repeat(1000)),
       ];
-      await engine.assemble({ sessionId: 's-bytes', messages: msgs, tokenBudget: 200 });
+      await foldViaCompact(engine, { sessionId: 's-bytes', messages: msgs, tokenBudget: 400 });
 
       const r1 = await engine.unfold({ sessionId: 's-bytes', id: 'f1' });
       expect(r1.ok).toBe(false);
@@ -441,17 +472,17 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
       expect((await engine.unfold({ sessionId: 's-bytes', id: 'f3' })).ok).toBe(true);
 
       for (const sid of ['s-two', 's-three']) {
-        await engine.assemble({
+        await foldViaCompact(engine, {
           sessionId: sid,
           messages: [{ role: 'user', content: sid }, ...makeToolTurn(`${sid}_1`, 'read', 'z'.repeat(1000))],
-          tokenBudget: 100,
+          tokenBudget: 200,
         });
       }
       expect(readdirSync(storeDir).length).toBeLessThanOrEqual(2);
     });
   });
 
-  it('supports OpenAI role=tool format, parallel recent tool calls, direct over-budget assemble, sessionKey-only unfold alias, and customInstructions delegation', async () => {
+  it('supports OpenAI role=tool format, parallel recent tool calls, compact-only over-budget folding, sessionKey-only unfold alias, and customInstructions delegation', async () => {
     await inIsolatedHome(async () => {
       const engine = createGBrainContextEngine({ workspaceDir });
       const oldOut = bigOutput('openai-old', 80);
@@ -479,7 +510,16 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
       const under = await engine.assemble({ sessionId: 'oa-sess', sessionKey: 'agent:main:oa', messages, tokenBudget: 200_000 });
       expect(under.messages).toBe(messages);
 
-      const over = await engine.assemble({ sessionId: 'oa-sess', sessionKey: 'agent:main:oa', messages, tokenBudget: 2000 });
+      // Direct over-budget assemble without compact() preserves prefix invariance (zero unscheduled mutation).
+      const overUncompacted = await engine.assemble({ sessionId: 'oa-sess', sessionKey: 'agent:main:oa', messages, tokenBudget: 2000 });
+      expect(overUncompacted.messages).toBe(messages);
+
+      const over = await foldViaCompact(engine, {
+        sessionId: 'oa-sess',
+        sessionKey: 'agent:main:oa',
+        messages,
+        tokenBudget: Math.max(1, under.estimatedTokens - 1000),
+      });
       const toolMsgs = over.messages.filter((m) => m.role === 'tool');
       expect(typeof toolMsgs[0]!.content).toBe('string');
       expect(toolMsgs[0]!.content as string).toContain('[folded f1: output of exec');
@@ -523,16 +563,16 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
           contextFolding: { keepRecentSteps: 0, minChars: 200, targetRatio: 0.1 },
         });
 
-        await engine.assemble({
+        await foldViaCompact(engine, {
           sessionId: 'sess-owned-1',
           messages: [{ role: 'user', content: 'fold' }, ...makeToolTurn('o_1', 'bash', bigOutput('owned1', 30))],
-          tokenBudget: 100,
+          tokenBudget: 200,
         });
 
-        await engine.assemble({
+        await foldViaCompact(engine, {
           sessionId: 'sess-owned-2',
           messages: [{ role: 'user', content: 'fold2' }, ...makeToolTurn('o_2', 'bash', bigOutput('owned2', 30))],
-          tokenBudget: 100,
+          tokenBudget: 200,
         });
 
         expect(existsSync(join(foreignDir, 'notes.md'))).toBe(true);
@@ -692,12 +732,12 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
 
       // Fold s-active first, then s-idle.
       const activeMsgs = [{ role: 'user', content: 'active' }, ...makeToolTurn('act_1', 'bash', bigOutput('active', 25))];
-      const activeAssembled = await engine1.assemble({ sessionId: 's-active', messages: activeMsgs, tokenBudget: 100 });
+      const activeAssembled = await foldViaCompact(engine1, { sessionId: 's-active', messages: activeMsgs, tokenBudget: 200 });
 
-      await engine1.assemble({
+      await foldViaCompact(engine1, {
         sessionId: 's-idle',
         messages: [{ role: 'user', content: 'idle' }, ...makeToolTurn('idle_1', 'bash', bigOutput('idle', 25))],
-        tokenBudget: 100,
+        tokenBudget: 200,
       });
 
       // Backdate both on disk, then touch s-active via unfold/assemble so s-active ranks newer than s-idle.
@@ -727,10 +767,10 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
         foldStore: store3,
         contextFolding: { keepRecentSteps: 0, minChars: 200, targetRatio: 0.1 },
       });
-      await engine3.assemble({
+      await foldViaCompact(engine3, {
         sessionId: 's-new',
         messages: [{ role: 'user', content: 'new' }, ...makeToolTurn('new_1', 'bash', bigOutput('new', 25))],
-        tokenBudget: 100,
+        tokenBudget: 200,
       });
 
       expect(existsSync(join(activeDir, 'f1.txt'))).toBe(true);
@@ -749,7 +789,7 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
         ...activeAssembled.messages,
         ...makeToolTurn('act_2', 'read', bigOutput('active-second', 25)),
       ];
-      const resumed = await engine4.assemble({ sessionId: 's-active', messages: continuedMsgs, tokenBudget: 100 });
+      const resumed = await foldViaCompact(engine4, { sessionId: 's-active', messages: continuedMsgs, tokenBudget: 250 });
       const trs = resumed.messages.filter((m) => m.role === 'toolResult');
       expect((trs[1]!.content as Array<{ text: string }>)[0]!.text).toContain('[folded f2:');
     });
@@ -830,7 +870,7 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
 
       const oldBody = bigOutput('original-body', 30);
       const msgs1 = [{ role: 'user', content: 'step' }, ...makeToolTurn('reuse_id', 'bash', oldBody)];
-      const folded = await engine.assemble({ sessionId: 'sess-replay', messages: msgs1, tokenBudget: 200 });
+      const folded = await foldViaCompact(engine, { sessionId: 'sess-replay', messages: msgs1, tokenBudget: 200 });
       expect((folded.messages[2]!.content as Array<{ text: string }>)[0]!.text).toContain('[folded f1:');
 
       // Reused toolCallId with DIFFERENT text content must NOT be replaced by old digest.
@@ -946,7 +986,7 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
       const payloadOne = bigOutput('session-one-payload', 25);
       const payloadTwo = bigOutput('session-two-payload', 25);
       const chatChannel = 'agent:main:chat-freeze';
-      await engine.assemble({
+      await foldViaCompact(engine, {
         sessionId: 'sess-1',
         sessionKey: chatChannel,
         messages: [{ role: 'user', content: 's1' }, ...makeToolTurn('k_1', 'bash', payloadOne)],
@@ -956,7 +996,7 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
       const oldTool = createUnfoldTool({ store, sessionKey: chatChannel, unfoldCap: 12000 });
 
       // Session reset reuses the channel label with a new sessionId.
-      await engine.assemble({
+      await foldViaCompact(engine, {
         sessionId: 'sess-2',
         sessionKey: chatChannel,
         messages: [{ role: 'user', content: 's2' }, ...makeToolTurn('k_2', 'bash', payloadTwo)],
@@ -1028,6 +1068,108 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
       pA.foldMessages('a3', null, [{ role: 'user', content: 'a3' }, ...makeToolTurn('a3_1', 'bash', bigOutput('a3', 25))], { currentTokenCount: 20000, tokenBudget: 200 }, pCfg);
 
       expect(pB.unfold({ sessionId: 'b1', id: 'f1' }).ok).toBe(true);
+    });
+  });
+
+  it('never initiates prefix-mutating folds on ordinary over-budget assemble() turns and only folds in batches staged by compact() (GST-6158)', async () => {
+    await inIsolatedHome(async () => {
+      const storeDir = join(tmpHome, 'cache-invariance-folds');
+      const store = new ContextFoldStore({ storeDir });
+      const engine = createGBrainContextEngine({
+        workspaceDir,
+        foldStore: store,
+        contextFolding: { enabled: true, keepRecentSteps: 2, minChars: 600, targetRatio: 0.5 },
+      });
+
+      const sid = 'sess-prefix-cache';
+      const skey = 'agent:main:main';
+      // Start with a session whose messages already exceed a tight tokenBudget
+      // (e.g. long conversation + assistant prose/thinking blocks + large tool outputs).
+      const history: Array<{ role: string; content: unknown; [k: string]: unknown }> = [
+        { role: 'user', content: 'Review the repository modules carefully.' },
+        { role: 'assistant', content: [{ type: 'thinking', thinking: 'T'.repeat(8000), signature: 'S'.repeat(4000) }, { type: 'text', text: 'Starting module pass.' }] },
+        ...makeToolTurn('inv_1', 'read', bigOutput('module-1', 60)),
+        ...makeToolTurn('inv_2', 'read', bigOutput('module-2', 60)),
+        ...makeToolTurn('inv_3', 'read', bigOutput('module-3', 60)),
+      ];
+
+      // Tight budget far below estimateMessageTokens(history) — simulates an over-budget session
+      // before OpenClaw triggers compact().
+      const tightBudget = 1500;
+      const turn1 = await engine.assemble({ sessionId: sid, sessionKey: skey, messages: history, tokenBudget: tightBudget });
+      expect(turn1.messages).toEqual(history);
+      expect(existsSync(storeDir)).toBe(false);
+
+      // Append 3 more tool steps so inv_1, inv_2, inv_3, inv_4 age past keepRecentSteps=2.
+      // Every ordinary assemble() MUST keep the prior prefix 100% byte-identical (0 new folds).
+      let prevRendered = JSON.stringify(turn1.messages);
+      for (let step = 4; step <= 6; step++) {
+        const nextHistory = [
+          ...history,
+          ...Array.from({ length: step - 3 }, (_, idx) =>
+            makeToolTurn(`inv_${4 + idx}`, 'bash', bigOutput(`module-${4 + idx}`, 60)),
+          ).flat(),
+        ];
+        const assembled = await engine.assemble({
+          sessionId: sid,
+          sessionKey: skey,
+          messages: nextHistory,
+          tokenBudget: tightBudget,
+        });
+        expect(JSON.stringify(assembled.messages.slice(0, turn1.messages.length))).toBe(prevRendered);
+        expect(assembled.messages).toEqual(nextHistory);
+        expect(existsSync(storeDir)).toBe(false);
+        prevRendered = JSON.stringify(turn1.messages);
+      }
+
+      // Now explicitly run compact() -> next assemble() folds older eligible outputs in ONE batch.
+      const fullHistory = [
+        ...history,
+        ...makeToolTurn('inv_4', 'bash', bigOutput('module-4', 60)),
+        ...makeToolTurn('inv_5', 'bash', bigOutput('module-5', 60)),
+        ...makeToolTurn('inv_6', 'bash', bigOutput('module-6', 60)),
+      ];
+      const obs = await engine.assemble({ sessionId: sid, sessionKey: skey, messages: fullHistory, tokenBudget: tightBudget });
+      const cmp = await engine.compact({
+        sessionId: sid,
+        sessionKey: skey,
+        currentTokenCount: obs.estimatedTokens + 500,
+        tokenBudget: obs.estimatedTokens - 2000,
+      });
+      expect(cmp.ok).toBe(true);
+      expect(cmp.compacted).toBe(true);
+
+      const postCompact = await engine.assemble({
+        sessionId: sid,
+        sessionKey: skey,
+        messages: fullHistory,
+        tokenBudget: tightBudget,
+      });
+      const postToolResults = postCompact.messages.filter((m) => m.role === 'toolResult');
+      expect((postToolResults[0]!.content as Array<{ text: string }>)[0]!.text).toContain('[folded f1:');
+      expect((postToolResults[4]!.content as Array<{ text: string }>)[0]!.text).not.toContain('[folded ');
+      expect((postToolResults[5]!.content as Array<{ text: string }>)[0]!.text).not.toContain('[folded ');
+
+      const sessDir = join(storeDir, canonicalSessionDirKey(sid));
+      const foldFilesAfterCompact = readdirSync(sessDir).filter((f) => /^f\d+\.txt$/.test(f)).sort();
+      expect(foldFilesAfterCompact.length).toBeGreaterThanOrEqual(1);
+
+      // Subsequent over-budget turns after compaction MUST replay the exact same digests
+      // and NEVER fold newly-aged tool outputs (inv_5, inv_6) until the next compact().
+      const postCompactPrefixJson = JSON.stringify(postCompact.messages);
+      const afterCompactTurns = [
+        ...fullHistory,
+        ...makeToolTurn('inv_7', 'read', bigOutput('module-7', 60)),
+        ...makeToolTurn('inv_8', 'read', bigOutput('module-8', 60)),
+      ];
+      const nextTurn = await engine.assemble({
+        sessionId: sid,
+        sessionKey: skey,
+        messages: afterCompactTurns,
+        tokenBudget: tightBudget,
+      });
+      expect(JSON.stringify(nextTurn.messages.slice(0, postCompact.messages.length))).toBe(postCompactPrefixJson);
+      expect(readdirSync(sessDir).filter((f) => /^f\d+\.txt$/.test(f)).sort()).toEqual(foldFilesAfterCompact);
     });
   });
 });

@@ -627,19 +627,34 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
         },
       });
 
-      // 1. Seed a folded output in the OWNER session first to prove zero cross-session bleed
+      // 1. Seed a folded output in the OWNER session first (via compact -> assemble) to prove zero cross-session bleed
       const ownerPayload = 'OWNER_FOLD_SECRET_LINE\n'.repeat(80);
+      const ownerMsgs = [
+        { role: 'user', content: 'Read owner doc' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'owner-c1', name: 'read_file' }] },
+        { role: 'toolResult', toolCallId: 'owner-c1', toolName: 'read_file', content: ownerPayload },
+        { role: 'user', content: 'Latest step' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'owner-c2', name: 'read_file' }] },
+        { role: 'toolResult', toolCallId: 'owner-c2', toolName: 'read_file', content: 'tiny' },
+      ];
+      const ownerObserved = await engine.assemble({
+        sessionId: 'owner-sid',
+        sessionKey: 'agent:main:main',
+        messages: ownerMsgs,
+        tokenBudget: 350,
+        prompt: 'Tell me about Alice Example',
+      });
+      const ownerCompact = await engine.compact({
+        sessionId: 'owner-sid',
+        sessionKey: 'agent:main:main',
+        currentTokenCount: Math.max(ownerObserved.estimatedTokens, 450),
+        tokenBudget: 350,
+      });
+      expect(ownerCompact.compacted).toBe(true);
       const ownerFolded = await engine.assemble({
         sessionId: 'owner-sid',
         sessionKey: 'agent:main:main',
-        messages: [
-          { role: 'user', content: 'Read owner doc' },
-          { role: 'assistant', content: [{ type: 'toolCall', id: 'owner-c1', name: 'read_file' }] },
-          { role: 'toolResult', toolCallId: 'owner-c1', toolName: 'read_file', content: ownerPayload },
-          { role: 'user', content: 'Latest step' },
-          { role: 'assistant', content: [{ type: 'toolCall', id: 'owner-c2', name: 'read_file' }] },
-          { role: 'toolResult', toolCallId: 'owner-c2', toolName: 'read_file', content: 'tiny' },
-        ],
+        messages: ownerMsgs,
         tokenBudget: 350,
         prompt: 'Tell me about Alice Example',
       });
@@ -649,7 +664,8 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
       expect(ownerFolded.systemPromptAddition).toContain('OWNER_CORE_MEMORY_SECRET');
       expect(reflexCalls).toBeGreaterThanOrEqual(1);
       const ownerReflexCalls = reflexCalls;
-      expect(coreFetchCalls).toBe(1);
+      expect(coreFetchCalls).toBeGreaterThanOrEqual(1);
+      const ownerCoreFetchCalls = coreFetchCalls;
 
       // 2. Now run shared-group, channel, and relay sessions — ZERO owner brain calls or leaks!
       for (const nonOwnerKey of [
@@ -667,6 +683,20 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
           { role: 'toolResult', toolCallId: 'grp-c2', toolName: 'search_docs', content: 'ok' },
         ];
 
+        const groupObs = await engine.assemble({
+          sessionId: `sid-${nonOwnerKey}`,
+          sessionKey: nonOwnerKey,
+          messages: groupMsgs,
+          tokenBudget: 350,
+          prompt: 'Tell me about Alice Example',
+        });
+        const groupSeedCompact = await engine.compact({
+          sessionId: `sid-${nonOwnerKey}`,
+          sessionKey: nonOwnerKey,
+          currentTokenCount: Math.max(groupObs.estimatedTokens, 450),
+          tokenBudget: 350,
+        });
+        expect(groupSeedCompact.compacted).toBe(true);
         const res = await engine.assemble({
           sessionId: `sid-${nonOwnerKey}`,
           sessionKey: nonOwnerKey,
@@ -687,7 +717,7 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
         expect(sys).not.toContain('Live Context');
         expect(coord.resolveForModelRequest({ sessionId: `sid-${nonOwnerKey}`, sessionKey: nonOwnerKey, turnId: 'r1' })).toBeNull();
         expect(reflexCalls).toBe(ownerReflexCalls); // Never incremented!
-        expect(coreFetchCalls).toBe(1); // Never incremented!
+        expect(coreFetchCalls).toBe(ownerCoreFetchCalls); // Never incremented!
 
         // Per-session Context Folding + unfold(id) STILL ACTIVE and strictly isolated!
         const foldedText = extractMsgText(res.messages[2].content);
