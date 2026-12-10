@@ -391,6 +391,67 @@ export function getApprovalById(store: RelayV2Store, approvalId: string): RelayV
 }
 
 
+export interface CanonicalApprovalEnvelopeInput {
+  session_id: string;
+  target_id: string;
+  workspace_handle: string;
+  lease_epoch: number;
+  worker_incarnation_id: string;
+  native_request_id: string;
+  action_kind: RelayV2ApprovalActionKind;
+  action: Record<string, unknown>;
+  sanitizeOpts?: import('./sanitize.ts').RelayV2SanitizeOpts;
+  allowlistedReadOnlyMcpTools?: ReadonlySet<string>;
+}
+
+export interface CanonicalApprovalEnvelopeResult {
+  action: Record<string, unknown>;
+  risk_tier: RelayV2RiskTier;
+  default_title: string;
+  default_summary: string;
+  url_target: string | null;
+  canonical_action_json: string;
+  canonical_action_sha256: string;
+}
+
+/**
+ * Single source of truth for RFC 8785 JCS domain-separated approval envelopes
+ * shared by Core (`createSessionApproval`) and southbound drivers so
+ * `canonical_action_sha256` matches bit-for-bit on both sides.
+ */
+export function computeCanonicalApprovalEnvelope(
+  input: CanonicalApprovalEnvelopeInput,
+): CanonicalApprovalEnvelopeResult {
+  const validated = validateAndClassifyApprovalAction(input.action_kind, input.action, {
+    allowlistedReadOnlyMcpTools: input.allowlistedReadOnlyMcpTools,
+  });
+  const actionSan = relayV2Sanitize(validated.action, input.sanitizeOpts ?? {});
+  if (!actionSan.ok) throw relaySecretBlockedError('approval action blocked: ' + actionSan.reason);
+  const cleanAction = actionSan.value as Record<string, unknown>;
+  const canonicalObj = {
+    domain: 'gbrain-relay-v2-approval',
+    v: 1,
+    session_id: input.session_id,
+    target_id: input.target_id,
+    workspace_handle: input.workspace_handle,
+    lease_epoch: input.lease_epoch,
+    worker_incarnation_id: input.worker_incarnation_id,
+    native_request_id: input.native_request_id,
+    action_kind: input.action_kind,
+    action: cleanAction,
+  };
+  const canonicalJson = canonicalizeJcs(canonicalObj);
+  return {
+    action: cleanAction,
+    risk_tier: validated.risk_tier,
+    default_title: validated.default_title,
+    default_summary: validated.default_summary,
+    url_target: validated.url_target,
+    canonical_action_json: canonicalJson,
+    canonical_action_sha256: sha256Hex(canonicalJson),
+  };
+}
+
 export interface CreateApprovalInput {
   session_id: string;
   lease_epoch: number;

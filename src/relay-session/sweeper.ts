@@ -304,6 +304,17 @@ export function sweepRelayV2Once(
     const expiredCommands: string[] = [];
     const offlinedTargets: string[] = [];
 
+    // 0. Stale targets past offline threshold (run before handoff rollback so liveness is current).
+    const staleTargets = store
+      .prepareStatement("SELECT target_id FROM relay_v2_targets WHERE status = 'online' AND last_seen_at <= ?")
+      .all(targetCutoffIso) as Array<{ target_id: string }>;
+    for (const t of staleTargets) {
+      store
+        .prepareStatement("UPDATE relay_v2_targets SET status = 'offline' WHERE target_id = ? AND status = 'online' AND last_seen_at <= ?")
+        .run(t.target_id, targetCutoffIso);
+      offlinedTargets.push(t.target_id);
+    }
+
     // 1. Handoff phase deadlines (run BEFORE lease sweep; handing_off is exempt from 30s lease TTL).
     const hoRes = sweepExpiredHandoffsInTx(store, nowMs, nowIso, affectedSessions, affectedTargets);
 
@@ -521,17 +532,6 @@ export function sweepRelayV2Once(
         nowIso,
       );
       affectedTargets.add(s.lease_owner_target_id);
-    }
-
-    // 6. Stale targets past offline threshold.
-    const staleTargets = store
-      .prepareStatement("SELECT target_id FROM relay_v2_targets WHERE status = 'online' AND last_seen_at <= ?")
-      .all(targetCutoffIso) as Array<{ target_id: string }>;
-    for (const t of staleTargets) {
-      store
-        .prepareStatement("UPDATE relay_v2_targets SET status = 'offline' WHERE target_id = ? AND status = 'online' AND last_seen_at <= ?")
-        .run(t.target_id, targetCutoffIso);
-      offlinedTargets.push(t.target_id);
     }
 
     // 7. Nonce, event-dedupe, and ephemeral injected token housekeeping.

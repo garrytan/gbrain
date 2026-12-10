@@ -8,11 +8,8 @@
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { registerSignalOwner } from '../core/process-cleanup.ts';
-import {
-  isRelayV2AcpHarnessId,
-  probeAcpHarness,
-  probeAllAcpHarnesses,
-} from '../relay-session/drivers/acp-stdio.ts';
+import { isRelayV2AcpHarnessId } from '../relay-session/drivers/acp-stdio.ts';
+import { RelayV2DriverRegistry } from '../relay-session/drivers/registry.ts';
 import { readPrivateTokenFile } from '../relay-session/client.ts';
 import { RELAY_V2_ACP_HARNESSES } from '../relay-session/types.ts';
 import {
@@ -25,7 +22,6 @@ import {
   removeWorkerRepo,
   resolveWorkerConfigPath,
 } from '../relay-session/worker-client.ts';
-import { RELAY_V2_LOCAL_UDS_TARGET_ID } from '../relay-session/worker-uds.ts';
 
 function readFlagValue(args: string[], flag: string): string | undefined {
   for (let i = 0; i < args.length; i++) {
@@ -101,13 +97,19 @@ async function printWorkerHelp(): Promise<void> {
       '  --label <text>             Human-readable target label',
       '  --config <path>            Path to worker-v2.config.json',
       '  --experimental-acp-v2      Opt in to pinned ACP v2 capability negotiation (default: stable ACP v1)',
+      '  --claude-bare              Enable opt-in Claude CLI --bare headless profile (API key only, no approvals)',
+      '  --enable-codex-app-server  Opt in to experimental Codex app-server native driver (stdio:// or unix://)',
+      '  --codex-schema-hash <sha>  Pinned SHA-256 hash for codex app-server generate-json-schema verification',
       '  --live-probe               Run live ACP initialize handshakes during startup probe',
       '  --json                     Emit machine-readable JSON',
       '',
       'Probe options:',
       '  --live                     Run live ACP initialize handshakes when probing',
-      '  --harness <id>             Probe only one ACP harness id',
+      '  --harness <id>             Probe only one harness id',
       '  --experimental-acp-v2      Probe pinned ACP v2 capability negotiation',
+      '  --claude-bare              Include opt-in Claude CLI --bare profile in probe output',
+      '  --enable-codex-app-server  Include opt-in Codex app-server driver in probe output',
+      '  --codex-schema-hash <sha>  Pinned SHA-256 hash for codex app-server schema verification',
       '  --config <path>            Path to worker-v2.config.json',
     ].join('\n') + '\n',
   );
@@ -116,42 +118,50 @@ async function printWorkerHelp(): Promise<void> {
 async function runWorkerProbe(args: string[]): Promise<void> {
   const jsonMode = hasFlag(args, '--json');
   const live = hasFlag(args, '--live');
-  const experimentalAcpV2 = hasFlag(args, '--experimental-acp-v2');
+  const configPath = readFlagValue(args, '--config');
+  const cfg = loadWorkerConfig({ configPath });
+  const experimentalAcpV2 = hasFlag(args, '--experimental-acp-v2') || Boolean(cfg.experimental_acp_v2);
+  const claudeBare = hasFlag(args, '--claude-bare') || Boolean(cfg.claude_bare);
+  const enableCodexAppServer = hasFlag(args, '--enable-codex-app-server') || Boolean(cfg.enable_codex_app_server);
+  const codexSchemaHashFlag = readFlagValue(args, '--codex-schema-hash');
+  const codexPinnedSchemaHashes = codexSchemaHashFlag
+    ? [codexSchemaHashFlag, ...(cfg.codex_app_server_schema_hashes ?? [])]
+    : cfg.codex_app_server_schema_hashes;
   const harnessFilter = readFlagValue(args, '--harness');
 
   if (harnessFilter !== undefined && !isRelayV2AcpHarnessId(harnessFilter)) {
     throw new Error(
-      `Unknown ACP harness '${harnessFilter}'. Supported: ${RELAY_V2_ACP_HARNESSES.join(', ')}`,
+      `Unknown harness '${harnessFilter}'. Supported: ${RELAY_V2_ACP_HARNESSES.join(', ')}`,
     );
   }
-  const typedHarness = harnessFilter !== undefined && isRelayV2AcpHarnessId(harnessFilter) ? harnessFilter : undefined;
 
-  const drivers = typedHarness
-    ? [
-        await probeAcpHarness(typedHarness, {
-          experimentalAcpV2,
-          liveHandshake: live,
-        }),
-      ]
-    : await probeAllAcpHarnesses({
-        experimentalAcpV2,
-        liveHandshake: live,
-      });
+  const registry = new RelayV2DriverRegistry({
+    experimentalAcpV2,
+    claudeBare,
+    enableCodexAppServer,
+    codexPinnedSchemaHashes,
+  });
+  const drivers = await registry.probeAll({
+    liveHandshake: live,
+    harnessFilter,
+  });
 
-  const repos = listWorkerRepos({ configPath: readFlagValue(args, '--config') });
+  const repos = listWorkerRepos({ configPath });
   const payload = {
     protocol: 'acp-stdio',
     experimental_acp_v2: experimentalAcpV2,
+    claude_bare: claudeBare,
+    enable_codex_app_server: enableCodexAppServer,
     live_handshake: live,
-    config_path: readFlagValue(args, '--config') ?? resolveWorkerConfigPath(),
+    config_path: configPath ?? resolveWorkerConfigPath(),
     repos_count: repos.length,
     drivers,
   };
   const lines = [
-    `Relay v2 ACP worker probe (${drivers.filter((d) => d.available).length}/${drivers.length} available, repos=${repos.length}):`,
+    `Relay v2 worker probe (${drivers.filter((d) => d.available).length}/${drivers.length} available, repos=${repos.length}):`,
     ...drivers.map(
       (d) =>
-        `  [${d.available ? 'OK' : 'MISSING'}] ${d.harness_id} (${d.driver_id}, acp=v${d.acp_protocol_version}) ${d.binary_path ?? 'not found'}${d.probe_error ? ' — ' + d.probe_error : ''}`,
+        `  [${d.available ? 'OK' : 'MISSING'}] ${d.harness_id} (${d.driver_id}, ${d.protocol_version ?? d.protocol}) ${d.binary_path ?? 'not found'}${d.probe_error ? ' — ' + d.probe_error : ''}`,
     ),
   ].join('\n');
   await emitOutput(jsonMode, payload, lines);
@@ -241,7 +251,10 @@ async function runWorkerStart(args: string[]): Promise<void> {
   const configPath = readFlagValue(args, '--config');
   const targetId = readFlagValue(args, '--target-id') ?? readFlagValue(args, '--target');
   const label = readFlagValue(args, '--label');
-  const experimentalAcpV2 = hasFlag(args, '--experimental-acp-v2');
+  const experimentalAcpV2Flag = hasFlag(args, '--experimental-acp-v2');
+  const claudeBareFlag = hasFlag(args, '--claude-bare');
+  const enableCodexFlag = hasFlag(args, '--enable-codex-app-server');
+  const codexSchemaHashFlag = readFlagValue(args, '--codex-schema-hash');
   const liveProbe = hasFlag(args, '--live-probe');
 
   let daemon: RelayV2WorkerDaemon;
@@ -291,19 +304,28 @@ async function runWorkerStart(args: string[]): Promise<void> {
       isolationLevel: cfg.isolation_level ?? 'same_uid_advisory',
       trustTier: cfg.trust_tier ?? 'standard',
       canEnforceApprovals: cfg.can_enforce_approvals ?? false,
-      experimentalAcpV2: experimentalAcpV2 || Boolean(cfg.experimental_acp_v2),
+      experimentalAcpV2: experimentalAcpV2Flag || Boolean(cfg.experimental_acp_v2),
+      claudeBare: claudeBareFlag || Boolean(cfg.claude_bare),
+      enableCodexAppServer: enableCodexFlag || Boolean(cfg.enable_codex_app_server),
+      codexPinnedSchemaHashes: codexSchemaHashFlag
+        ? [codexSchemaHashFlag, ...(cfg.codex_app_server_schema_hashes ?? [])]
+        : cfg.codex_app_server_schema_hashes,
       liveProbe,
       configPath,
       rpc,
     });
   } else {
+    // Pass undefined when flags are omitted so worker-v2.config.json defaults apply cleanly.
     daemon = createLocalUdsWorkerDaemon({
       socketPath,
       secretPath,
       configPath,
-      targetId: targetId ?? RELAY_V2_LOCAL_UDS_TARGET_ID,
+      targetId,
       label,
-      experimentalAcpV2,
+      experimentalAcpV2: experimentalAcpV2Flag ? true : undefined,
+      claudeBare: claudeBareFlag ? true : undefined,
+      enableCodexAppServer: enableCodexFlag ? true : undefined,
+      codexPinnedSchemaHashes: codexSchemaHashFlag ? [codexSchemaHashFlag] : undefined,
       liveProbe,
     });
   }
@@ -314,8 +336,9 @@ async function runWorkerStart(args: string[]): Promise<void> {
     target_id: daemon.targetId,
     worker_incarnation_id: daemon.workerIncarnationId,
     transport: coreUrl ? 'http' : 'uds',
-    available_harnesses: started.drivers.filter((d) => d.available).map((d) => d.harness_id),
-    experimental_acp_v2: experimentalAcpV2,
+    available_harnesses: [...new Set(started.drivers.filter((d) => d.available).map((d) => d.harness_id))],
+    available_drivers: started.drivers.filter((d) => d.available).map((d) => d.driver_id),
+    experimental_acp_v2: experimentalAcpV2Flag,
   };
   await emitOutput(
     jsonMode,

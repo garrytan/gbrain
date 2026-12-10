@@ -890,9 +890,12 @@ export async function runRelayCommand(args: string[]): Promise<void> {
       '--worker-socket',
       '--worker-secret-path',
       '--experimental-acp-v2',
+      '--claude-bare',
+      '--enable-codex-app-server',
+      '--codex-schema-hash',
     ]);
     const V2_SERVE_ALLOWED_FLAGS = new Set([
-      '--v2', '--surface', '--behind-serve', '--funnel', '--require-canary', '--v2-db-path', '--mock-driver', '--seed-operator-token', '--with-local-worker', '--worker-uds', '--worker-socket', '--worker-secret-path', '--experimental-acp-v2',
+      '--v2', '--surface', '--behind-serve', '--funnel', '--require-canary', '--v2-db-path', '--mock-driver', '--seed-operator-token', '--with-local-worker', '--worker-uds', '--worker-socket', '--worker-secret-path', '--experimental-acp-v2', '--claude-bare', '--enable-codex-app-server', '--codex-schema-hash',
     ]);
     for (const arg of rest) {
       if (arg === '--') break;
