@@ -566,4 +566,3 @@ fn read_may_act_for_answers_the_live_list_the_config_text_and_nothing_for_the_re
     );
     assert!(b.read_may_act_for("cookie", "x").is_err());
 }
-
