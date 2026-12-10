@@ -195,14 +195,11 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
         if (await tx.getConfig('embedding_model') !== dbModel || await tx.getConfig('embedding_dimensions') !== dbDims) {
           throw new Error('Embedding model changed during fact backfill; rerun the scoped preview');
         }
-        let installed = 0;
-        for (let i = 0; i < fitting.length; i++) {
-          signal.throwIfAborted();
-          const row = await tx.installFactEmbeddings({ sourceId: opts.sourceId, incarnation: source.incarnation,
-            model, dims, columnType, expect: { model: dbModel ?? '', dims: dbDims ?? '' },
-            rows: [{ id: fitting[i].id, version: fitting[i].version, embedding: `[${Array.from(vectors[i]).join(',')}]` }] });
-          installed += row.installed;
-        }
+        signal.throwIfAborted();
+        // One install call per batch: its config and source re-checks run once, and the rows install whole.
+        const { installed } = await tx.installFactEmbeddings({ sourceId: opts.sourceId, incarnation: source.incarnation,
+          model, dims, columnType, expect: { model: dbModel ?? '', dims: dbDims ?? '' },
+          rows: fitting.map((row, i) => ({ id: row.id, version: row.version, embedding: `[${Array.from(vectors[i]).join(',')}]` })) });
         signal.throwIfAborted();
         return installed;
       });

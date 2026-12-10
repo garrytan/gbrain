@@ -18,6 +18,9 @@
  * withdrawal write guard expiring the fact on insertion; each case asserts both facts stay active.
  */
 import { expect } from 'bun:test';
+import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
+import { embedStaleFacts } from '../../src/core/embed-facts.ts';
+import { readFactsEmbeddingDim } from '../../src/core/embedding-dim-check.ts';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parityArms } from './harness.ts';
@@ -39,6 +42,7 @@ const { parityTest } = parityArms(testBackends());
 const ENTITY = 'people/seeded-withdrawal';
 const WITHDRAWN = 'Alpha\u0085Beta.';
 const CONTROL = 'Unwithdrawn control fact';
+const E2E_MODEL = 'openai:text-embedding-3-small';
 // `Alpha\u0085Beta.` under the en_US current fingerprint. This is a Unicode collision witness:
 // the native fold must not substitute its own fingerprint for the seeded one.
 const EN_US_WITHDRAWN_HASH = 'aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec';
@@ -96,4 +100,51 @@ parityTest('a seeded en_US withdrawal keeps an already-active fact out of the st
   const ids = await seedFacts(e);
   expect(await e.insertFactWithdrawal('default', 'private', WITHDRAWN, '*', WITHDRAWN_AT)).toBe(true);
   return scan(e, ids);
+});
+
+/**
+ * The real caller, end to end (gbrain embed --stale --facts): embedStaleFacts on each arm with a stubbed provider, a
+ * withdrawn fact and two eligible stale controls. The eligible facts embed, the withdrawn one is skipped (never sent to
+ * the provider, still stale), and the batch installs through ONE installFactEmbeddings call, so the install's config
+ * and source checks run once per batch, not once per fact (p3 outside-voice #6).
+ */
+parityTest('embedStaleFacts embeds the eligible stale facts in one install call and skips a withdrawn one', { methods: ['readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch', 'installFactEmbeddings', 'insertFactWithdrawal'] }, async (e) => {
+  const dims = (await readFactsEmbeddingDim(e)).dims!;
+  configureGateway({ embedding_model: E2E_MODEL, embedding_dimensions: dims, env: { OPENAI_API_KEY: 'test-key' } });
+  const sent: string[] = [];
+  __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+    sent.push(...values);
+    return { values, usage: { tokens: values.length }, warnings: [], embeddings: values.map(() => Array(dims).fill(0.25)) };
+  }) as never);
+  const installs: number[] = [];
+  // The caller's engine, with each transaction's installFactEmbeddings counted (every other member passes through).
+  const counted = (target: BrainEngine, inTx: boolean): BrainEngine => new Proxy(target, { get: (t, k) => {
+    const v = Reflect.get(t, k, t);
+    if (inTx && k === 'installFactEmbeddings') return (q: { rows: unknown[] }) => { installs.push(q.rows.length); return (v as (q: unknown) => Promise<unknown>).call(t, q); };
+    if (k === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>, o?: unknown) => (v as (f: unknown, o?: unknown) => Promise<unknown>).call(t, (tx: BrainEngine) => fn(counted(tx, true)), o);
+    return typeof v === 'function' ? v.bind(t) : v;
+  } });
+  try {
+    await e.setConfig('embedding_model', E2E_MODEL);
+    await e.setConfig('embedding_dimensions', String(dims));
+    await e.insertFact({ fact: WITHDRAWN, entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'default' });
+    await e.insertFact({ fact: CONTROL, entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'default' });
+    await e.insertFact({ fact: `${CONTROL} two`, entity_slug: ENTITY, visibility: 'private', source: 'chat' }, { source_id: 'default' });
+    expect(await e.insertFactWithdrawal('default', 'private', WITHDRAWN, '*', WITHDRAWN_AT)).toBe(true);
+    const result = await embedStaleFacts(counted(e, false), { sourceId: 'default', yes: true, maxCostUsd: 1 });
+    expect(result.attempted).toBeGreaterThan(0);
+    expect(result.embedded).toBeGreaterThan(0);
+    expect(installs).toEqual([2]);
+    expect(sent).not.toContain(WITHDRAWN); // the withdrawn fact never reaches the provider
+    expect(sent).toHaveLength(2);
+    const again = await embedStaleFacts(e, { sourceId: 'default', yes: true, maxCostUsd: 1 });
+    return {
+      first: { attempted: result.attempted, embedded: result.embedded, failures: result.failures, remaining: result.remaining, stopped: result.stopped },
+      sent: [...sent].sort(), installCalls: installs,
+      again: { attempted: again.attempted, embedded: again.embedded, total_stale: again.total_stale },
+    };
+  } finally {
+    __setEmbedTransportForTests(null);
+    resetGateway();
+  }
 });
