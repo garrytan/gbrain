@@ -21,6 +21,7 @@ import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { clearRecallCursorsAt, preflightRecallCursorsAt } from '../recall-cursor-state.ts';
 import { tokenCacheKey } from '../remote-token-cache.ts';
 import { evaluateRemoteWhoami } from '../doctor-remote.ts';
+import { splitDotenvLines } from '../env-trust.ts';
 import { harnessSharedSkillsRoot } from './status.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { installerTurnHook, turnHookFix } from '../setup/turn-hook-check.ts';
@@ -160,8 +161,8 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
   }
   const common = { ...credentialReceipt(c), harness: adapter.id, native_harness_verified: false, next_action: adapter.reload };
   let deactivated: Awaited<ReturnType<typeof installSharedSkillsConnection>> | undefined;
-  const deferThinReplaceCleanup = Boolean(opts.replace && !opts.remove && adapter.connection === 'thin-cli');
-  if (!deferThinReplaceCleanup && (opts.remove || (opts.sharedSkills ?? c.shared_skills)?.follow === false)) {
+  const deferThinClientDeactivation = Boolean(!opts.remove && adapter.connection === 'thin-cli');
+  if (!deferThinClientDeactivation && (opts.remove || (opts.sharedSkills ?? c.shared_skills)?.follow === false)) {
     const root = harnessSharedSkillsRoot(opts);
     if (root) {
       const prior = readJson(adapter.connection === 'thin-cli' ? join(root, 'harness-connection.json')
@@ -484,22 +485,47 @@ async function preflightPriorSharedSkillsLocked(stateDir: string): Promise<boole
   return Boolean(plan?.exists);
 }
 
-async function cleanPriorSharedSkillsLocked(stateDir: string): Promise<boolean> {
-  const cleaned = await withSharedSkillsLock(stateDir, (ssDir) => {
-    const plan = collectVerifiedSharedSkills(ssDir);
-    if (!plan.exists) return false;
-    for (const file of plan.files) {
-      if (existsSync(file)) unlinkSync(file);
+function removeVerifiedSharedSkillsUnderLock(ssDir: string): boolean {
+  const plan = collectVerifiedSharedSkills(ssDir);
+  if (!plan.exists) return false;
+  for (const file of plan.files) {
+    if (existsSync(file)) unlinkSync(file);
+  }
+  if (existsSync(plan.receiptPath)) unlinkSync(plan.receiptPath);
+  for (const dir of [...plan.dirs].reverse()) {
+    try { rmdirSync(dir); } catch {
+      // silent-read-ok: directory may be non-empty or already removed
     }
-    if (existsSync(plan.receiptPath)) unlinkSync(plan.receiptPath);
-    for (const dir of [...plan.dirs].reverse()) {
-      try { rmdirSync(dir); } catch {
-        // silent-read-ok: directory may be non-empty or already removed
-      }
-    }
-    return true;
-  });
-  return cleaned === true;
+  }
+  return true;
+}
+
+const REMOTE_DOTENV_OVERRIDE_KEYS = new Set([
+  'GBRAIN_REMOTE_CLIENT_SECRET',
+  'GBRAIN_REMOTE_CLIENT_ID',
+  'GBRAIN_REMOTE_MCP_URL',
+  'GBRAIN_REMOTE_ISSUER_URL',
+  'GBRAIN_REMOTE_TOKEN',
+]);
+
+function assertNoConflictingLiveDotenv(stateDir: string): void {
+  const envPath = join(stateDir, '.env');
+  assertNoSymlinks(envPath);
+  if (!existsSync(envPath)) return;
+  const st = lstatSync(envPath);
+  if (!st.isFile()) return;
+  const content = readFileSync(envPath, 'utf8');
+  const conflicts: string[] = [];
+  for (const rawLine of splitDotenvLines(content)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+    if (match && REMOTE_DOTENV_OVERRIDE_KEYS.has(match[1]!)) conflicts.push(match[1]!);
+  }
+  if (conflicts.length > 0) {
+    const unique = [...new Set(conflicts)].sort().join(', ');
+    throw new Error(`configuration_conflict: ${envPath} overrides remote credentials (${unique}), which would shadow .gbrain/config.json in the live launcher; remove those keys before installing or replacing`);
+  }
 }
 
 function computeRemoteTokenCacheKey(priorRemote: Record<string, unknown> | undefined): string | null {
@@ -511,10 +537,15 @@ function computeRemoteTokenCacheKey(priorRemote: Record<string, unknown> | undef
   );
 }
 
+const TOKEN_CACHE_KEY_HEX = /^[0-9a-f]{64}$/;
+
 function dropCachedTokenByKey(stateDir: string, key: string | null | undefined): void {
-  if (!key) return;
-  const path = join(stateDir, 'remote-tokens', `${key}.json`);
+  if (typeof key !== 'string' || !TOKEN_CACHE_KEY_HEX.test(key)) return;
+  const tokensDir = join(stateDir, 'remote-tokens');
+  if (!existsSync(tokensDir)) return;
   try {
+    assertNoSymlinks(tokensDir);
+    const path = confinedPath(tokensDir, `${key}.json`);
     assertNoSymlinks(path);
     if (existsSync(path) && lstatSync(path).isFile()) unlinkSync(path);
   } catch { // silent-read-ok: best-effort cleanup of replaced principal's cached token file
@@ -550,6 +581,20 @@ function restoreSnapshot(snapshots: FileSnapshot[]): void {
   }
 }
 
+function assertOwnedFilesUnmodified(
+  root: string,
+  files: ReadonlyArray<{ path: string }>,
+  owned: Record<string, string>,
+  pending: Record<string, { before: string | null; after: string }>,
+): void {
+  for (const file of files) {
+    const target = confinedPath(root, file.path);
+    if (existsSync(target) && ![owned[file.path], pending[file.path]?.before, pending[file.path]?.after].includes(sha256(readFileSync(target)))) {
+      throw new Error('configuration_conflict: refusing to replace or remove an unowned or edited thin-client file');
+    }
+  }
+}
+
 function assertThinClientIdentity(
   c: HarnessCredentials,
   opts: InstallOptions,
@@ -564,13 +609,32 @@ function assertThinClientIdentity(
   if (prior.client_id && prior.root !== root) {
     throw new Error('configuration_conflict: receipt belongs to another connection or root');
   }
+  const hasLocalDb = existsSync(join(state, 'brain.pglite')) || Boolean(existing.database_path) || Boolean(existing.database_url);
+  if (hasLocalDb) {
+    throw new Error('configuration_conflict: choose a fresh root; this command never converts an existing brain');
+  }
+  // Recover a journaled interrupted replacement where status === 'prepared' recorded
+  // pending_principal_cleanup while config.json still held the prior or target principal.
+  const pendingCleanup = prior.pending_principal_cleanup as PendingPrincipalCleanup | undefined;
+  const existingMatchesPrior = !Object.keys(existing).length
+    || (Boolean(existing.remote_mcp) && existing.remote_mcp.oauth_client_id === prior.client_id && existing.remote_mcp.mcp_url === prior.mcp_url);
+  const existingMatchesPendingPrior = Boolean(
+    prior.status === 'prepared'
+    && pendingCleanup
+    && existing.remote_mcp
+    && existing.remote_mcp.oauth_client_id === pendingCleanup.prior_client_id
+    && existing.remote_mcp.mcp_url === pendingCleanup.prior_mcp_url,
+  );
+  const existingMatchesCandidate = Boolean(
+    prior.status === 'prepared'
+    && existing.remote_mcp
+    && existing.remote_mcp.oauth_client_id === c.client_id
+    && existing.remote_mcp.mcp_url === c.mcp_url,
+  );
   const isPrincipalChange = Boolean(prior.client_id && (prior.client_id !== c.client_id || prior.mcp_url !== c.mcp_url));
   const allowReplace = Boolean(opts.replace && !opts.remove && prior.client_id);
   if (allowReplace) {
-    if (existsSync(join(state, 'brain.pglite')) || existing.database_path || existing.database_url) {
-      throw new Error('configuration_conflict: choose a fresh root; this command never converts an existing brain');
-    }
-    if (Object.keys(existing).length && (!existing.remote_mcp || existing.remote_mcp.oauth_client_id !== prior.client_id || existing.remote_mcp.mcp_url !== prior.mcp_url)) {
+    if (!existingMatchesPrior && !existingMatchesPendingPrior && !existingMatchesCandidate) {
       throw new Error('configuration_conflict: choose a fresh root; this command never converts an existing brain');
     }
     return { isPrincipalChange };
@@ -578,7 +642,7 @@ function assertThinClientIdentity(
   if (prior.client_id && (prior.client_id !== c.client_id || prior.mcp_url !== c.mcp_url)) {
     throw new Error('configuration_conflict: receipt belongs to another connection or root');
   }
-  if (Object.keys(existing).length && (!prior.client_id || prior.client_id !== c.client_id || existing.remote_mcp?.oauth_client_id !== c.client_id || existing.remote_mcp?.mcp_url !== c.mcp_url)) {
+  if (Object.keys(existing).length && (!prior.client_id || (!existingMatchesCandidate && !existingMatchesPendingPrior && (existing.remote_mcp?.oauth_client_id !== c.client_id || existing.remote_mcp?.mcp_url !== c.mcp_url)))) {
     throw new Error('configuration_conflict: choose a fresh root; this command never converts an existing brain');
   }
   return { isPrincipalChange: false };
@@ -675,12 +739,10 @@ async function installThinClient(c: HarnessCredentials, opts: InstallOptions, co
     const files = renderThinClientFiles({ root, config, c, opts, sourceCli, sourceTree, brainFirst, skillLoading });
     const owned: Record<string, string> = { ...(prior.owned_files ?? {}) };
     const pending: Record<string, { before: string | null; after: string }> = { ...(prior.pending_files ?? {}) };
-    // Preflight EVERY owned file before any network call or file mutation.
-    for (const file of files) {
-      const target = confinedPath(root, file.path);
-      if (existsSync(target) && ![owned[file.path], pending[file.path]?.before, pending[file.path]?.after].includes(sha256(readFileSync(target)))) {
-        throw new Error('configuration_conflict: refusing to replace or remove an unowned or edited thin-client file');
-      }
+    // Preflight EVERY owned file and live .env overrides before any network call or file mutation.
+    assertOwnedFilesUnmodified(root, files, owned, pending);
+    if (!opts.remove) {
+      assertNoConflictingLiveDotenv(state);
     }
     if (needsPrincipalCleanup) {
       preflightRecallCursorsAt(state);
@@ -703,7 +765,7 @@ async function installThinClient(c: HarnessCredentials, opts: InstallOptions, co
         state, config, c, opts, sourceCli, sourceTree, brainFirst, skillLoading, timeoutMs,
       });
       if (verification.status !== 'passed') {
-        throw new Error(`verification_failed: candidate launcher verification failed (${verification.message ?? verification.reason ?? 'unknown'}); previous installation preserved`);
+        throw new Error(`verification_failed: candidate launcher verification failed (${verification.message ?? verification.reason ?? 'unknown'}); previous installation preserved (pass --no-verify to skip live host verification during offline repair)`);
       }
     } else if (!shouldVerify) {
       verification = { status: 'skipped', reason: 'no_verify' };
@@ -711,76 +773,124 @@ async function installThinClient(c: HarnessCredentials, opts: InstallOptions, co
       verification = { status: 'skipped', reason: 'pending_fresh_verify' };
     }
 
+    // Re-validate owned files and .env overrides after network verification so any
+    // operator edit made while staged verification ran is never silently overwritten.
+    assertOwnedFilesUnmodified(root, files, owned, pending);
+    assertNoConflictingLiveDotenv(state);
+
+    // On a fresh principal switch (even if a prior cleanup never finished), always
+    // record the CURRENT prior client as the replaced client and stamp a fresh
+    // replaced_at so revoke guidance never names the newly active client.
+    const stalePriorTokenKey = isPrincipalChange && priorPendingCleanup
+      ? priorPendingCleanup.prior_token_cache_key
+      : null;
     const pendingCleanupRecord: PendingPrincipalCleanup | undefined = needsPrincipalCleanup
-      ? (priorPendingCleanup ?? {
-          prior_client_id: String(prior.client_id),
-          prior_mcp_url: String(prior.mcp_url),
-          prior_token_cache_key: computeRemoteTokenCacheKey(existing.remote_mcp),
-          started_at: new Date().toISOString(),
-        })
+      ? (isPrincipalChange
+          ? {
+              prior_client_id: String(prior.client_id),
+              prior_mcp_url: String(prior.mcp_url),
+              prior_token_cache_key: computeRemoteTokenCacheKey(existing.remote_mcp),
+              started_at: new Date().toISOString(),
+            }
+          : priorPendingCleanup)
       : undefined;
 
-    const snapshots = snapshotFiles([
-      ...files.map(file => ({ target: confinedPath(root, file.path), defaultMode: file.mode })),
-      { target: receiptPath, defaultMode: 0o600 },
-    ]);
-    const receipt: {
-      [key: string]: unknown;
-      root: string;
-      launcher: string;
-      config_path: string;
-      status: string;
-      native_instructions: string;
-      brain_first_instructions: string;
-      skill_loading: SkillLoading;
-      owned_files: Record<string, string>;
-      pending_files: Record<string, { before: string | null; after: string }>;
-      pending_principal_cleanup?: PendingPrincipalCleanup;
-      replaced_at?: string;
-    } = {
-      ...common, root, launcher, config_path: configPath, status: 'prepared',
-      native_instructions: 'pending', brain_first_instructions: brainFirst, skill_loading: skillLoading,
-      owned_files: owned, pending_files: pending,
-      ...(pendingCleanupRecord ? { pending_principal_cleanup: pendingCleanupRecord, replaced_at: pendingCleanupRecord.started_at } : {}),
-      ...(!pendingCleanupRecord && typeof prior.replaced_at === 'string' ? { replaced_at: prior.replaced_at } : {}),
-    };
-    const save = () => privateWrite(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
-    try {
-      save();
-      for (const file of files) {
-        const target = confinedPath(root, file.path);
-        pending[file.path] = { before: existsSync(target) ? sha256(readFileSync(target)) : null, after: sha256(file.text) }; save();
-        privateWrite(target, file.text, file.mode);
-        owned[file.path] = pending[file.path].after; delete pending[file.path]; save();
+    // When cleaning up prior-principal shared-skills, acquire adapter.lock BEFORE
+    // committing the live file swap so lock contention or concurrent user edits fail
+    // cleanly before live config switches.
+    const ssDir = join(state, 'shared-skills');
+    let ssLock: Awaited<ReturnType<typeof acquireNativeLock>> = null;
+    if (pendingCleanupRecord) {
+      preflightRecallCursorsAt(state);
+      assertNoSymlinks(ssDir);
+      if (existsSync(ssDir)) {
+        const st = lstatSync(ssDir);
+        if (!st.isDirectory() || st.isSymbolicLink()) {
+          throw new Error('configuration_conflict: shared-skills path is not a regular directory');
+        }
+        ssLock = await acquireNativeLock(join(ssDir, 'adapter.lock'), { timeoutMs: 5000 });
+        if (!ssLock) {
+          throw new Error('configuration_conflict: another shared-skills update is in progress; retry after it finishes');
+        }
+        collectVerifiedSharedSkills(ssDir);
       }
-      receipt.status = 'installed'; save();
-    } catch (error) {
-      restoreSnapshot(snapshots);
-      throw error;
     }
 
-    // Fresh installs verify through the newly installed live launcher so enrollment
-    // (status: 'installed') and connectivity (verification.status) stay distinct.
-    if (shouldVerify && !hasExistingInstall) {
-      verification = await verifyInstalledLauncher(launcher, c, timeoutMs, join(state, 'remote-tokens'));
-    }
-
-    let replaced: ThinClientReplaceReceipt | undefined;
-    if (pendingCleanupRecord && verification.status !== 'failed') {
-      const recallCursorsCleared = clearRecallCursorsAt(state);
-      const sharedSkillsCleaned = await cleanPriorSharedSkillsLocked(state);
-      dropCachedTokenByKey(state, pendingCleanupRecord.prior_token_cache_key);
-      delete receipt.pending_principal_cleanup;
-      save();
-      const revokePrior = `gbrain mcp admin revoke ${shellQuote(pendingCleanupRecord.prior_client_id)} --url ${shellQuote(pendingCleanupRecord.prior_mcp_url)} --admin-token-file <owner-admin-token-file>`;
-      replaced = {
-        prior_client_id: pendingCleanupRecord.prior_client_id,
-        prior_mcp_url: pendingCleanupRecord.prior_mcp_url,
-        recall_cursors_cleared: recallCursorsCleared,
-        shared_skills_cleaned: sharedSkillsCleaned,
-        revoke_prior_client: revokePrior,
+    try {
+      const snapshots = snapshotFiles([
+        ...files.map(file => ({ target: confinedPath(root, file.path), defaultMode: file.mode })),
+        { target: receiptPath, defaultMode: 0o600 },
+      ]);
+      // Keep the committed prior identity in the 'prepared' journal until
+      // .gbrain/config.json is atomically on disk, so an interruption before
+      // the config write never leaves receipt=B paired with config=A.
+      const receipt: {
+        [key: string]: unknown;
+        root: string;
+        launcher: string;
+        config_path: string;
+        status: string;
+        native_instructions: string;
+        brain_first_instructions: string;
+        skill_loading: SkillLoading;
+        owned_files: Record<string, string>;
+        pending_files: Record<string, { before: string | null; after: string }>;
+        pending_principal_cleanup?: PendingPrincipalCleanup;
+        replaced_at?: string;
+      } = {
+        ...common,
+        ...(hasExistingInstall && isPrincipalChange ? { client_id: prior.client_id, mcp_url: prior.mcp_url } : {}),
+        root, launcher, config_path: configPath, status: 'prepared',
+        native_instructions: 'pending', brain_first_instructions: brainFirst, skill_loading: skillLoading,
+        owned_files: owned, pending_files: pending,
+        ...(pendingCleanupRecord ? { pending_principal_cleanup: pendingCleanupRecord, replaced_at: pendingCleanupRecord.started_at } : {}),
+        ...(!pendingCleanupRecord && typeof prior.replaced_at === 'string' ? { replaced_at: prior.replaced_at } : {}),
       };
+      const save = () => privateWrite(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
+      try {
+        save();
+        for (const file of files) {
+          const target = confinedPath(root, file.path);
+          pending[file.path] = { before: existsSync(target) ? sha256(readFileSync(target)) : null, after: sha256(file.text) }; save();
+          privateWrite(target, file.text, file.mode);
+          if (file.path === '.gbrain/config.json') {
+            receipt.client_id = c.client_id;
+            receipt.mcp_url = c.mcp_url;
+          }
+          owned[file.path] = pending[file.path].after; delete pending[file.path]; save();
+        }
+        receipt.status = 'installed'; save();
+      } catch (error) {
+        restoreSnapshot(snapshots);
+        throw error;
+      }
+
+      // Fresh installs verify through the newly installed live launcher so enrollment
+      // (status: 'installed') and connectivity (verification.status) stay distinct.
+      if (shouldVerify && !hasExistingInstall) {
+        verification = await verifyInstalledLauncher(launcher, c, timeoutMs, join(state, 'remote-tokens'));
+      }
+
+      let replaced: ThinClientReplaceReceipt | undefined;
+      if (pendingCleanupRecord && verification.status !== 'failed') {
+        const recallCursorsCleared = clearRecallCursorsAt(state);
+        const sharedSkillsCleaned = ssLock ? removeVerifiedSharedSkillsUnderLock(ssDir) : false;
+        dropCachedTokenByKey(state, stalePriorTokenKey);
+        dropCachedTokenByKey(state, pendingCleanupRecord.prior_token_cache_key);
+        delete receipt.pending_principal_cleanup;
+        save();
+        const revokePrior = `gbrain mcp admin revoke ${shellQuote(pendingCleanupRecord.prior_client_id)} --url ${shellQuote(pendingCleanupRecord.prior_mcp_url)} --admin-token-file <owner-admin-token-file>`;
+        replaced = {
+          prior_client_id: pendingCleanupRecord.prior_client_id,
+          prior_mcp_url: pendingCleanupRecord.prior_mcp_url,
+          recall_cursors_cleared: recallCursorsCleared,
+          shared_skills_cleaned: sharedSkillsCleaned,
+          revoke_prior_client: revokePrior,
+        };
+      }
+      return { ...receipt, verification, ...(replaced ? { replaced } : {}) };
+    } finally {
+      if (ssLock) await ssLock.release();
     }
-    return { ...receipt, verification, ...(replaced ? { replaced } : {}) };
   } finally { lock.release(); }
 }

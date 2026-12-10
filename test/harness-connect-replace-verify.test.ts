@@ -447,7 +447,7 @@ describe('gbrain connect --harness grok-bot --install bounded verification & ide
     const dir = makeTemp('gbrain-connect-fresh-fail-');
     const root = join(dir, 'workspace-gbrain');
     const handoff = join(dir, 'handoff.json');
-    const badSecret = 'fresh-bad-secret-never-leak-777';
+    const badSecret = fixtureCredential('fresh-bad-777');
     writeCredentials(handoff, credsFor(srvA, 'client_alpha', badSecret));
 
     const res = await runCli([
@@ -726,6 +726,104 @@ describe('safe --replace across grok-bot, openclaw, and muse', () => {
       const tB = new Date(Date.now() + 500);
       writeCursor('default', tB, 'briefing');
       expect(readRecallCursor('default', 'briefing')?.since.toISOString()).toBe(tB.toISOString());
+    });
+  });
+
+  test('interrupted prepared replacement (receipt=B, config=A) recovers cleanly, and replacing back from B to A revokes B (not A)', async () => {
+    const dir = makeTemp('gbrain-replace-prepared-');
+    const root = join(dir, 'root');
+    const c1 = credsFor(srvA, 'client_alpha', ALPHA_CRED);
+    const c2 = credsFor(srvB, 'client_beta', BETA_CRED);
+
+    await installHarnessConnection(c1, { harness: 'grok-bot', root, verify: false });
+    const receiptPath = join(root, '.gbrain', 'harness-connection.json');
+    const priorReceipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    // Simulate a journaled crash where status=prepared already wrote client_beta in receipt while config.json still holds client_alpha.
+    writeFileSync(receiptPath, JSON.stringify({
+      ...priorReceipt,
+      status: 'prepared',
+      client_id: 'client_beta',
+      mcp_url: srvB.url,
+      pending_principal_cleanup: {
+        prior_client_id: 'client_alpha',
+        prior_mcp_url: srvA.url,
+        prior_token_cache_key: null,
+        started_at: new Date().toISOString(),
+      },
+    }, null, 2) + '\n');
+
+    const recovered = await installHarnessConnection(c2, { harness: 'grok-bot', root, replace: true, verify: true }) as Record<string, any>;
+    expect(recovered.status).toBe('installed');
+    expect(recovered.client_id).toBe('client_beta');
+    expect(recovered.replaced?.prior_client_id).toBe('client_alpha');
+
+    // Now simulate stale pending_principal_cleanup naming A while live is B, then replace back to A: revoke must name B, never A.
+    const liveReceipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    liveReceipt.pending_principal_cleanup = {
+      prior_client_id: 'client_alpha',
+      prior_mcp_url: srvA.url,
+      prior_token_cache_key: '../../escape',
+      started_at: '2026-12-01T00:00:00.000Z',
+    };
+    writeFileSync(receiptPath, JSON.stringify(liveReceipt, null, 2) + '\n');
+    const outsideSentinel = join(dir, 'escape.json');
+    writeFileSync(outsideSentinel, '{"keep":true}');
+
+    const switchedBack = await installHarnessConnection(c1, { harness: 'grok-bot', root, replace: true, verify: true }) as Record<string, any>;
+    expect(switchedBack.status).toBe('installed');
+    expect(switchedBack.client_id).toBe('client_alpha');
+    expect(switchedBack.replaced?.prior_client_id).toBe('client_beta');
+    expect(switchedBack.replaced?.revoke_prior_client).toContain('client_beta');
+    expect(switchedBack.replaced?.revoke_prior_client).not.toContain('client_alpha');
+    // Traversal prior_token_cache_key must never unlink files outside remote-tokens.
+    expect(existsSync(outsideSentinel)).toBe(true);
+  });
+
+  test('--replace rejects conflicting live .gbrain/.env credential override, preserves edits made during verification, and defers shared-skills deactivation on failed same-client rotation', async () => {
+    const dir = makeTemp('gbrain-replace-env-conflict-');
+    const root = join(dir, 'root');
+    const c1 = credsFor(srvA, 'client_alpha', ALPHA_CRED, { shared_skills: { follow: true } });
+    const c2 = credsFor(srvB, 'client_beta', BETA_CRED);
+
+    await installHarnessConnection(c1, { harness: 'grok-bot', root, verify: true });
+    const ssBeforeFailedRotate = readFileSync(join(root, '.gbrain', 'shared-skills', 'receipt.json'), 'utf8');
+
+    // 1. Failed same-client rotation with follow:false must NOT deactivate existing shared-skills.
+    const cBadFollowOff = credsFor(srvA, 'client_alpha', 'bad-secret-keep-skills', { shared_skills: { follow: false } });
+    await expect(installHarnessConnection(cBadFollowOff, { harness: 'grok-bot', root, verify: true })).rejects.toThrow('verification_failed');
+    expect(readFileSync(join(root, '.gbrain', 'shared-skills', 'receipt.json'), 'utf8')).toBe(ssBeforeFailedRotate);
+
+    // 2. Live .gbrain/.env setting GBRAIN_REMOTE_CLIENT_SECRET refuses cleanly before switching.
+    writeFileSync(join(root, '.gbrain', '.env'), 'GBRAIN_REMOTE_CLIENT_SECRET=stale-override\n');
+    await expect(installHarnessConnection(c2, { harness: 'grok-bot', root, replace: true, verify: false })).rejects.toThrow('overrides remote credentials');
+    rmSync(join(root, '.gbrain', '.env'));
+
+    // 3. Operator edit to GBRAIN-INSTRUCTIONS.md during staged verification is detected and preserved.
+    const editedNote = '# operator edit made during verification\n';
+    stateB.onWhoamiRequest = (clientId) => {
+      if (clientId === 'client_beta') {
+        writeFileSync(join(root, 'GBRAIN-INSTRUCTIONS.md'), editedNote);
+      }
+    };
+    await expect(installHarnessConnection(c2, { harness: 'grok-bot', root, replace: true, verify: true })).rejects.toThrow('configuration_conflict');
+    expect(readFileSync(join(root, 'GBRAIN-INSTRUCTIONS.md'), 'utf8')).toBe(editedNote);
+  });
+
+  test('pre-upgrade legacy recall cursor is preserved for unchanged thin-client installs and isolated after --replace', async () => {
+    const dir = makeTemp('gbrain-cursor-upgrade-');
+    const root = join(dir, 'root');
+    await installHarnessConnection(credsFor(srvA, 'client_alpha', ALPHA_CRED), { harness: 'grok-bot', root, verify: false });
+    const cursorsDir = join(root, '.gbrain', 'recall-cursors');
+    mkdirSync(cursorsDir, { recursive: true });
+    const legacyTime = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    writeFileSync(join(cursorsDir, 'default.json'), JSON.stringify({ schema_version: 1, last_run_iso: legacyTime.toISOString() }) + '\n');
+
+    await withEnv({ GBRAIN_HOME: root, GBRAIN_CONFIG: undefined }, async () => {
+      // Unchanged remote install reads pre-upgrade default.json (no 24h data loss).
+      expect(readRecallCursor('default', 'briefing')?.since.toISOString()).toBe(legacyTime.toISOString());
+      // After --replace, legacy cursor is cleared and replaced_at disables legacy fallback.
+      await installHarnessConnection(credsFor(srvB, 'client_beta', BETA_CRED), { harness: 'grok-bot', root, replace: true, verify: false });
+      expect(readRecallCursor('default', 'briefing')).toBeNull();
     });
   });
 

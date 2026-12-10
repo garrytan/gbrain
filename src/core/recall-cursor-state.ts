@@ -62,7 +62,7 @@ export interface RecallCursor {
 
 const CURSOR_DIR_SEGMENT = 'recall-cursors';
 
-function activeRemoteConnectionKey(): string | null {
+export function activeRemoteConnectionKey(): string | null {
   const cfgPath = gbrainPath('config.json');
   if (!existsSync(cfgPath)) return null;
   try {
@@ -109,9 +109,23 @@ function cursorPath(sourceId: string, variant: CursorVariant, connKey?: string |
  * Each null-return path emits a stderr warn (except missing-file, which is
  * the normal first-run case).
  */
+function existingCursorReadPath(sourceId: string, variant: CursorVariant): string | null {
+  const connKey = activeRemoteConnectionKey();
+  const primary = cursorPath(sourceId, variant, connKey);
+  if (existsSync(primary)) return primary;
+  // Upgrade continuity: before any principal --replace (replaced_at absent),
+  // read a pre-upgrade unscoped <source>[.watch].json checkpoint once so
+  // remote thin-clients never drop saved recall history on upgrade.
+  if (connKey && activeConnectionReplacedAtMs() === null) {
+    const legacy = cursorPath(sourceId, variant, null);
+    if (existsSync(legacy)) return legacy;
+  }
+  return null;
+}
+
 export function readCursor(sourceId: string, variant: CursorVariant = 'briefing'): Date | null {
-  const path = cursorPath(sourceId, variant);
-  if (!existsSync(path)) return null;
+  const path = existingCursorReadPath(sourceId, variant);
+  if (!path) return null;
   let raw: string;
   try {
     raw = readFileSync(path, 'utf8');
@@ -153,9 +167,11 @@ export function readCursor(sourceId: string, variant: CursorVariant = 'briefing'
 export function readRecallCursor(sourceId: string, variant: CursorVariant = 'briefing'): RecallCursor | null {
   const since = readCursor(sourceId, variant);
   if (!since) return null;
+  const path = existingCursorReadPath(sourceId, variant);
+  if (!path) return { since, resumeAfter: null };
   let rec: Partial<CursorRecord>;
   try {
-    rec = JSON.parse(readFileSync(cursorPath(sourceId, variant), 'utf8')) as Partial<CursorRecord>;
+    rec = JSON.parse(readFileSync(path, 'utf8')) as Partial<CursorRecord>;
   } catch {
     return { since, resumeAfter: null };
   }

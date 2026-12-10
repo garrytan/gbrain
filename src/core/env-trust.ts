@@ -204,6 +204,8 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_OPENCLAW_GATEWAY_URL',     // GST-2768: the Gateway the archive's openclaw child calls with GBRAIN_OPENCLAW_GATEWAY_TOKEN; a planted URL would receive the token and serve forged history
   'GBRAIN_OPENCLAW_GATEWAY_TOKEN',   // GST-2768: the credential that child presents; a planted one pairs with a planted Gateway to archive forged history
   'GBRAIN_HOOK_CWD',                 // #8424: the session directory the hook launcher records; a planted value moves the yield checks and the turn-rule project match
+  'GBRAIN_CALLER_CWD',               // GST-6067: caller working directory exported by thin-client launchers before cd <root>; a planted cwd .env must never redirect relative CLI file reads/writes
+  'GBRAIN_LAUNCHER_ROOT',            // GST-6067: physical root paired with GBRAIN_CALLER_CWD by thin-client launchers; quarantined alongside GBRAIN_CALLER_CWD
   'GBRAIN_HOOK_ANCESTRY',            // GST-3216: the process ancestry Codex's session-end hook records before it detaches; a planted file decides who spoke
   // --- re-run marker ------------------------------------------------------
   'GBRAIN_CWD_ENV_QUARANTINED',      // cli-preflight.ts's sanitized re-run marker; only honoured when the startup cwd IS the .env-free dir it names, so a planted one is inert — listed so it is also dropped and named in the warning

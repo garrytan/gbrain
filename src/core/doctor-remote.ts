@@ -549,7 +549,7 @@ export async function runWhoamiCapabilitiesCheck(config: GBrainConfig, extraSecr
       detail: { reason: 'parse' },
     };
   }
-  return buildWhoamiCapabilitiesCheck(payload);
+  return buildWhoamiCapabilitiesCheck(payload, { expectedClientId: config.remote_mcp?.oauth_client_id || undefined });
 }
 
 /**

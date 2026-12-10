@@ -248,6 +248,27 @@ describe('runWhoamiCapabilitiesCheck & collectRemoteDoctorReport live HTTP probe
     mcpAuthFail = false;
   });
 
+  test('live runWhoamiCapabilitiesCheck fails when OAuth whoami reports a mismatched client_id', async () => {
+    tokenStatus = 200;
+    mcpAuthFail = false;
+    whoamiResult = {
+      payload: {
+        transport: 'oauth',
+        client_id: 'other_unexpected_client',
+        scopes: ['read'],
+        write_source: null,
+        read_sources: ['default'],
+        read_shared: false,
+        available_operations: ['whoami', 'query'],
+      },
+    };
+    const check = await runWhoamiCapabilitiesCheck(makeConfig());
+    expect(check.name).toBe('whoami_capabilities');
+    expect(check.status).toBe('fail');
+    expect(check.message).toContain('client_id=other_unexpected_client');
+    expect(check.detail?.expected_client_id).toBe('gbrain_cl_doctor_fixture');
+  });
+
   test('unreachable host fails whoami_capabilities cleanly with zero secret leakage', async () => {
     const check = await runWhoamiCapabilitiesCheck(makeConfig({
       issuer_url: 'http://127.0.0.1:1',

@@ -22,14 +22,16 @@ function validCallerCwd(
   const raw = env[CALLER_CWD_ENV];
   if (typeof raw !== 'string' || raw.length === 0 || raw.includes('\0') || !isAbsolute(raw)) return null;
   const launcherRoot = env[LAUNCHER_ROOT_ENV];
-  if (
-    typeof launcherRoot === 'string'
-    && launcherRoot.length > 0
-    && currentCwd
-    && isAbsolute(currentCwd)
-    && stripTrailingSlashes(currentCwd) !== stripTrailingSlashes(launcherRoot)
-  ) {
-    return null;
+  if (currentCwd && isAbsolute(currentCwd)) {
+    if (
+      typeof launcherRoot !== 'string'
+      || launcherRoot.length === 0
+      || launcherRoot.includes('\0')
+      || !isAbsolute(launcherRoot)
+      || stripTrailingSlashes(currentCwd) !== stripTrailingSlashes(launcherRoot)
+    ) {
+      return null;
+    }
   }
   return raw;
 }

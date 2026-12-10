@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { renderAgentLauncher } from '../src/core/agent-install/launcher.ts';
 import { installHarnessConnection } from '../src/core/harness/install.ts';
 import { callerCwd, resolveCallerPath } from '../src/core/caller-path.ts';
+import { CWD_DOTENV_PROTECTED_KEYS } from '../src/core/env-trust.ts';
 
 interface ToolCallRecord {
   name: string;
@@ -142,7 +143,8 @@ describe('caller-path helper', () => {
     expect(resolveCallerPath('-', { GBRAIN_CALLER_CWD: '/work/project' })).toBe('-');
     expect(resolveCallerPath('./note.md', {})).toBe('./note.md');
     expect(resolveCallerPath('./note.md', { GBRAIN_CALLER_CWD: 'not-absolute' })).toBe('./note.md');
-    expect(callerCwd({ GBRAIN_CALLER_CWD: '/work/project' }, '/root')).toBe('/work/project');
+    expect(callerCwd({ GBRAIN_CALLER_CWD: '/work/project', GBRAIN_LAUNCHER_ROOT: '/root' }, '/root')).toBe('/work/project');
+    expect(callerCwd({ GBRAIN_CALLER_CWD: '/work/project' }, '/root')).toBe('/root');
     expect(callerCwd({}, '/root')).toBe('/root');
   });
 
@@ -166,11 +168,15 @@ describe('caller-path helper', () => {
     const throughSymlink = resolveCallerPath('link/../target.txt', { GBRAIN_CALLER_CWD: spacedDir });
     expect(readFileSync(throughSymlink, 'utf8')).toBe('symlink-parent-right');
 
-    // Inherited GBRAIN_CALLER_CWD is ignored when child process chdir'd away from GBRAIN_LAUNCHER_ROOT.
+    // Inherited GBRAIN_CALLER_CWD is ignored when child process chdir'd away from GBRAIN_LAUNCHER_ROOT
+    // or when GBRAIN_LAUNCHER_ROOT is absent on a direct non-launcher CLI call.
     const envWithRoot = { GBRAIN_CALLER_CWD: spacedDir, GBRAIN_LAUNCHER_ROOT: '/managed/root' };
     expect(resolveCallerPath('note.md', envWithRoot, '/managed/root')).toBe(join(spacedDir, 'note.md'));
     expect(resolveCallerPath('note.md', envWithRoot, '/other/child/cwd')).toBe('note.md');
+    expect(resolveCallerPath('note.md', { GBRAIN_CALLER_CWD: spacedDir }, '/other/child/cwd')).toBe('note.md');
     expect(callerCwd(envWithRoot, '.', '/other/child/cwd')).toBe('.');
+    expect(CWD_DOTENV_PROTECTED_KEYS).toContain('GBRAIN_CALLER_CWD');
+    expect(CWD_DOTENV_PROTECTED_KEYS).toContain('GBRAIN_LAUNCHER_ROOT');
   });
 });
 
