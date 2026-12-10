@@ -144,6 +144,17 @@ describe('#11396 shadow status next command after interrupted retirement', () =>
         expect(await runEngineShadow(['status'], { config: () => cfg2, out: (l) => out2.push(l), err: () => {} })).toBe(0);
         expect(out2.join('\n')).toContain('next: gbrain engine shadow seed');
         expect(out2.join('\n')).not.toContain('--reseed');
+
+        // Stale seed-progress.json left beside an interrupted retirement must still advise --reseed --yes.
+        writeSeedIncomplete(dir2, {
+          version: 1,
+          seed_id: 'seed-retiring-2',
+          started_at: '2026-12-01T00:05:00.000Z',
+          retiring: 'retired-seed-2',
+        });
+        const out3: string[] = [];
+        expect(await runEngineShadow(['status'], { config: () => cfg2, out: (l) => out3.push(l), err: () => {} })).toBe(0);
+        expect(out3.join('\n')).toContain('next: gbrain engine shadow seed --reseed --yes');
       });
     } finally {
       rmSync(root, { recursive: true, force: true });

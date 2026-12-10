@@ -424,12 +424,13 @@ const counts = (record: Record<string, number>) => Object.entries(record).filter
 
 export function describeGitGap(census: GitGapCensus): string {
   const hidden = census.rederive_hidden;
-  const completeSummary = hidden > 0
-    ? `${census.live_pages} live page(s) (${census.pages} compared, ${hidden} waiting for re-derivation)`
-    : census.newest !== undefined && census.pages < census.live_pages
-      ? `${census.pages} of ${census.live_pages} live page(s)`
+  const hiddenSuffix = hidden > 0 ? ` (${hidden} waiting for re-derivation)` : '';
+  const completeSummary = census.newest !== undefined && census.pages < census.live_pages - hidden
+    ? `${census.pages} of ${census.live_pages} live page(s)${hiddenSuffix}`
+    : hidden > 0
+      ? `${census.live_pages} live page(s) (${census.pages} compared, ${hidden} waiting for re-derivation)`
       : `${census.live_pages} live page(s)`;
-  const partialSummary = `PARTIAL, ${census.pages} of ${census.live_pages} live page(s) read${hidden > 0 ? ` (${hidden} waiting for re-derivation)` : ''}`;
+  const partialSummary = `PARTIAL, ${census.pages} of ${census.live_pages} live page(s) read${hiddenSuffix}`;
   const lines = [`Git gap of source ${census.source_id} (read-only): ${census.complete ? completeSummary : partialSummary}${census.head ? `, compared with HEAD ${census.head.slice(0, 12)}` : ''}.`];
   if (!census.checkout) lines.push(`The source has no checkout: a database-only source, so its page(s) are declared database_only_source and none were compared.`);
   else if (!census.head) lines.push('The checkout has no commit yet, so no page has a committed file.');
@@ -447,7 +448,7 @@ export function describeGitGap(census: GitGapCensus): string {
   for (const item of census.sample) {
     lines.push(`  ${item.state}${item.declared ? ` (${item.declared})` : ''}${item.evidence ? ` (${item.evidence})` : ''}: ${item.slug} (${item.path})${item.fields ? ` fields ${item.fields.join(', ')}` : ''}${item.worktree ? ` worktree ${item.worktree}` : ''}`);
   }
-  if (!census.complete) lines.push(`PARTIAL: the scan stopped at its time budget after ${census.pages} of ${census.live_pages} live page(s), so the counts cover only the pages read.`);
+  if (!census.complete) lines.push(`PARTIAL: the scan stopped at its time budget after ${census.pages} of ${census.live_pages} live page(s)${hiddenSuffix}, so the counts cover only the pages read.`);
   lines.push(census.next);
   return lines.join('\n');
 }

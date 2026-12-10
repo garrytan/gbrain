@@ -1449,7 +1449,7 @@ export async function graduationStatus(opts: Pick<GraduationInternals, 'manifest
     targetDisplayUrl: m.routes.main, retainedPath: graduatedPath(m.source.dataDir, m.runId),
   } : null;
   const to = m.invokedAs ?? 'postgres';
-  const missingTombstone = m.state === 'graduated' && path?.state === 'interrupted' && !path.tombstone && Boolean(path.movedTo);
+  const missingTombstone = m.state === 'graduated' && path?.state === 'interrupted' && !path.tombstone && Boolean(path.movedTo) && ours?.state === 'authoritative';
   const nextArgv = (TERMINAL_STATES.has(m.state) && !missingTombstone) ? null
     : path?.state === 'split_brain' ? resumeArgv(['--yes'])
       : liveRun ? STATUS_ARGV

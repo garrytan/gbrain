@@ -215,8 +215,12 @@ describe('#11387 migrate --resume repairs missing tombstone on graduated manifes
     expect(existsSync(fx.dataDir)).toBe(false);
   }, 60_000);
 
-  test('refuses to write tombstone when target database is not authoritative for the run', async () => {
+  test('refuses to write tombstone and omits --resume from status when target is not authoritative for the run', async () => {
     const fx = await makeGraduatedFixture({ targetState: 'copying' });
+
+    const status = await graduationStatus({ manifestPath: fx.manifestPath, deps: fx.deps });
+    expect(status.target?.row).toBe('copying');
+    expect(status.nextArgv).toBeNull();
 
     await expect(
       resumeGraduation({ manifestPath: fx.manifestPath, deps: fx.deps }),

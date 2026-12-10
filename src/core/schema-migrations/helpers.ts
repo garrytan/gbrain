@@ -105,6 +105,10 @@ export async function runMigrationStatement(engine: BrainEngine, version: number
 
 export type OnlineIndexOutcome = 'present' | 'created' | 'rebuilt' | 'building';
 
+export function indexBuildingError(name: string): Error {
+  return new Error(`${name} is being built by another session; rerun the migration once it finishes`);
+}
+
 /**
  * #5762: build one index without blocking writers. PGLite runs the plain
  * `CREATE INDEX IF NOT EXISTS`. Postgres leaves a valid index alone, reports
@@ -139,7 +143,7 @@ export async function buildIndexOnline(
   if (row?.valid) return 'present';
   if (row?.building) {
     if (opts.reportBuilding) return 'building';
-    throw new Error(`${index.name} is being built by another session; rerun the migration once it finishes`);
+    throw indexBuildingError(index.name);
   }
   if (row) await dropInvalidConcurrentIndex(engine, version, index.name);
   opts.notice?.(`  building ${index.name} on ~${await tableRows(engine, index.table)} rows, then analyzing ${index.table}; `
@@ -162,7 +166,7 @@ export async function buildIndexOnline(
 export async function buildIndexesOnlineOrStop(engine: BrainEngine, version: number, indexes: readonly { name: string; table: string; sql: string }[]): Promise<void> {
   for (const index of indexes) {
     if (await buildIndexOnline(engine, version, index, { notice: migrationNotice, reportBuilding: true }) === 'building') {
-      throw new Error(`${index.name} is being built by another session; rerun the migration once it finishes`);
+      throw indexBuildingError(index.name);
     }
   }
 }

@@ -374,6 +374,10 @@ class SeedRun {
     }
     // The disk check runs before anything is opened or deleted.
     if (this.a.skipDiskCheck) {
+      if (this.a.acceptedEstimate) {
+        const rows = this.a.acceptedEstimate.relations.reduce((a, r) => a + r.remaining_rows, 0);
+        if (rows > PGLITE_WARN_ROWS && !hasCapability(primary, 'postgres_admin')) this.warn(PGLITE_NO_CAP_WARNING);
+      }
       this.warn(`${SKIP_DISK_CHECK_FLAG}: the disk check was skipped on request; the 1 GiB floor between pieces still applies`);
     } else {
       const accepted = this.a.acceptedEstimate;

@@ -7,7 +7,7 @@
  * refused by the writer guard and reported by doctor and the repair.
  */
 import type { BrainEngine } from '../engine.ts';
-import { buildIndexOnline, type OnlineIndexOutcome } from '../schema-migrations/helpers.ts';
+import { buildIndexOnline, indexBuildingError, type OnlineIndexOutcome } from '../schema-migrations/helpers.ts';
 
 export const ORIGIN_INDEX = {
   name: 'pages_live_origin_key',
@@ -52,8 +52,9 @@ export async function buildOriginIndexIfClean(
   if (await originIndexState(engine) === 'present') return { state: 'present' };
   const sources = await originTwinCounts(engine);
   if (sources.length) return { state: 'pending', sources };
+  let state: OnlineIndexOutcome;
   try {
-    return { state: await buildIndexOnline(engine, version, ORIGIN_INDEX, { notice, reportBuilding: opts.reportBuilding, rebuild: 'gbrain repair origin-twins --source <id> --apply' }) };
+    state = await buildIndexOnline(engine, version, ORIGIN_INDEX, { notice, reportBuilding: true, rebuild: 'gbrain repair origin-twins --source <id> --apply' });
   } catch (error) {
     const again = await originTwinCounts(engine);
     if (!again.length) throw error;
@@ -61,4 +62,6 @@ export async function buildOriginIndexIfClean(
     else await engine.executeRaw(`DROP INDEX IF EXISTS ${ORIGIN_INDEX.name}`);
     return { state: 'pending', sources: again };
   }
+  if (state === 'building' && !opts.reportBuilding) throw indexBuildingError(ORIGIN_INDEX.name);
+  return { state };
 }

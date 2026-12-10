@@ -108,6 +108,8 @@ describe('#11390 git-gap census counts rederive-hidden live pages in live_pages'
     const combined = await censusGitGap(engine, 'default', { sample: 5 });
     expect(combined.live_pages).toBe(2);
     expect(combined.pages).toBe(1);
+    const partialText = describeGitGap({ ...combined, complete: false });
+    expect(partialText).toContain('PARTIAL: the scan stopped at its time budget after 1 of 2 live page(s) (1 waiting for re-derivation)');
     expect(combined.rederive_hidden).toBe(1);
     expect(combined.states.equal).toBe(1);
     expect(describeGitGap(combined)).toContain('2 live page(s)');

@@ -63,7 +63,7 @@ UPDATE write_gate_holds w SET page_id = d.bound, page_candidates = CASE WHEN d.b
   FROM decided d WHERE w.id = d.id AND (d.bound IS NOT NULL OR cardinality(d.cands) > 0);
 WITH grouped AS (
   SELECT id, seen_count, last_seen_at,
-    min(id) OVER (PARTITION BY source_id, page_id, fingerprint, detector_version, kind, payload, status, tier, reason_families, reasons, detector_error) AS keep_id
+    min(id) OVER (PARTITION BY source_id, page_id, fingerprint, detector_version, kind, payload, status, tier, reason_families, reasons, detector_error, decided_by, decided_at, write_origin) AS keep_id
     FROM write_gate_holds WHERE page_id IS NOT NULL
 ), twin AS (
   SELECT keep_id, id AS twin_id, seen_count, last_seen_at FROM grouped WHERE id <> keep_id

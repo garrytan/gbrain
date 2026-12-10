@@ -152,6 +152,35 @@ describe('#11394 conversation-memo binds completion to terminal fact version has
     expect(await isPaid(slug)).toBe(false);
   });
 
+  test('effective_date-only change (post-memo and concurrent) invalidates paid eligibility', async () => {
+    const slug = 'wave7/date-only-memo';
+    await engine.putPage(slug, {
+      type: 'note',
+      title: 'Date Only Memo',
+      compiled_truth: 'Same body across date backfill.',
+      timeline: '',
+      effective_date: new Date('2026-10-01T00:00:00.000Z'),
+    });
+    const original = await engine.getPage(slug);
+    await engine.insertFacts([terminalAuditFact(slug, 1, regularPageVersionToken(original!))], {
+      source_id: 'default',
+    });
+
+    await recordReextractMemo(engine, 'default', slug);
+    expect(await isPaid(slug)).toBe(true);
+
+    // Date-only backfill changes effective_date without changing content_hash.
+    await engine.executeRaw(
+      "UPDATE pages SET effective_date = '2026-11-20T00:00:00.000Z' WHERE source_id='default' AND slug=$1",
+      [slug],
+    );
+    expect(await isPaid(slug)).toBe(false);
+
+    // Re-running recordReextractMemo against the stale date token must not re-mark the page paid.
+    await recordReextractMemo(engine, 'default', slug);
+    expect(await isPaid(slug)).toBe(false);
+  });
+
   test('non-inline sidecar terminal fact still records current page hash', async () => {
     const slug = 'wave7/sidecar-memo';
     await engine.putPage(slug, {
