@@ -7,6 +7,9 @@ import type { SqlExecutor } from './executor.ts';
 import { refuseAborted } from './abort-aware.ts';
 import * as facts from './part7-facts.ts';
 import * as factsPurge from './facts-purge.ts';
+import * as factsTrust from './facts-trust.ts';
+import * as repairApplies from './repair-applies.ts';
+import * as versionReasons from './version-reasons.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type { ClearConversationWindows, ConversationFactLink, ConversationSourceWindow, EmbeddingBatchQuery, FactEmbeddingInstall, FenceFactCells, RelinkPlacement, RowTrustTable } from '../engine-members/part7-facts.ts';
 import { FACTS_DRAIN_PAGE_LIMIT } from '../facts/reconcile-watermark.ts';
@@ -47,4 +50,24 @@ export class Part7FactsSqlMembers {
   settleFactsReconcile(sourceId: string, slug: string, outcome: FactsReconcileOutcome, revision?: string | null) { return factsPurge.settleFactsReconcile(this.factsPurgeRaw, sourceId, slug, outcome, revision); }
   lockReconcileRevision(sourceId: string, slug: string, revision: string | null) { return factsPurge.lockReconcileRevision(this.factsPurgeRaw, sourceId, slug, revision); }
   selectFactsReconcileDrain(sourceId: string, opts: FactsReconcileDrainOpts) { return factsPurge.selectFactsReconcileDrain(this.factsPurgeRaw, sourceId, opts.pageLimit ?? FACTS_DRAIN_PAGE_LIMIT); }
+  // Exact-21 (7.1b): the purge expire, held-move reads and lock members.
+  expireFactsOfGonePages(sourceIds: string[], slugs: string[]) { return factsPurge.expireFactsOfGonePages(this.factsPurgeRaw, sourceIds, slugs); }
+  heldEntityPageDeleted(sourceId: string, slug: string) { return factsPurge.heldEntityPageDeleted(this.factsPurgeRaw, sourceId, slug); }
+  heldTargetPageLive(sourceId: string, slug: string) { return factsPurge.heldTargetPageLive(this.factsPurgeRaw, sourceId, slug); }
+  heldMoveDue(sourceId: string) { return factsPurge.heldMoveDue(this.factsPurgeRaw, sourceId); }
+  lockSourceShared(sourceId: string) { return factsTrust.lockSourceShared(this.factsPurgeRaw, sourceId); }
+  lockAgentWritebackSetting(key: string) { return factsTrust.lockAgentWritebackSetting(this.factsPurgeRaw, key); }
+  // Exact-21 (7.2+7.3): the supersede link, withdrawal expiry, Git-effect redaction, repair applies and the purged-change-reasons replacement.
+  linkSupersededFact(oldId: number, newId: number) { return factsTrust.linkSupersededFact(this.factsPurgeRaw, oldId, newId); }
+  expireFactsByWithdrawal(sourceId: string, visibility: string, fact: string, subject: string) { return factsPurge.expireFactsByWithdrawal(this.factsPurgeRaw, sourceId, visibility, fact, subject); }
+  setPurgeEffectData(effectId: string, data: Record<string, unknown>) { return factsPurge.setPurgeEffectData(this.factsPurgeRaw, effectId, data); }
+  lockApprovedFacts(sourceId: string, factIds: readonly number[]) { return repairApplies.lockApprovedFacts(this.factsPurgeRaw, sourceId, factIds); }
+  expireApprovedFacts(sourceId: string, factIds: readonly number[]) { return repairApplies.expireApprovedFacts(this.factsPurgeRaw, sourceId, factIds); }
+  replaceVersionChangeReasons(sourceId: string, rows: ReadonlyArray<{ id: number; reason: string }>, replacement: string) { return versionReasons.replaceVersionChangeReasons(this.factsPurgeRaw, sourceId, rows, replacement); }
+  // Exact-21 (7.4): the repair members the gbrain repair applies close.
+  supersedeDuplicateFacts(sourceId: string, factIds: readonly number[], keptId: number, visibility: string, fingerprint: string) { return repairApplies.supersedeDuplicateFacts(this.factsPurgeRaw, sourceId, factIds, keptId, visibility, fingerprint); }
+  linkStruckDuplicateFacts(sourceId: string, factIds: readonly number[], keptId: number) { return repairApplies.linkStruckDuplicateFacts(this.factsPurgeRaw, sourceId, factIds, keptId); }
+  restoreExtractorFact(sourceId: string, id: number, rowNum: number, expiredAt: string) { return repairApplies.restoreExtractorFact(this.factsPurgeRaw, sourceId, id, rowNum, expiredAt); }
+  moveFactClaimDates(sourceId: string, rows: readonly repairApplies.ClaimDateMove[]) { return repairApplies.moveFactClaimDates(this.factsPurgeRaw, sourceId, rows); }
+  detachFenceRowFacts(sourceId: string, slug: string, rowNum: number) { return repairApplies.detachFenceRowFacts(this.factsPurgeRaw, sourceId, slug, rowNum); }
 }

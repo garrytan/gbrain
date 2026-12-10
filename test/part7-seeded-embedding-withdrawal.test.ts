@@ -19,8 +19,8 @@ const addonPath = process.env.GBRAIN_RUST_ENGINE_ADDON
   ?? process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
   ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${target ?? 'unsupported'}.node`);
 const haveAddon = target !== null && existsSync(addonPath);
-if (!haveAddon && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${addonPath} does not exist; run bun run rust:build`);
+if (!haveAddon && (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' || process.env.GBRAIN_TEST_RUST_ARM === '1')) {
+  throw new Error(`GBRAIN_TEST_RUST_ARM=1 needs the Rust addon, and ${addonPath} does not exist; run bun run rust:build`);
 }
 const testWithAddon = test.skipIf(!haveAddon);
 const dirs: string[] = [];

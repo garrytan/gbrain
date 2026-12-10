@@ -751,6 +751,10 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
  * their advice away from the generic "run a read" wording. These are intentionally conservative: listFactsByEntity
  * cannot represent deleted/null-entity rows or all embedding fields, and the needed checkpoint, timeline, impact and
  * held-row readers are not served Rust members.
+ *
+ * The Exact-21 lock members (lockPageById, lockReconcileRevision, lockSourceShared, lockAgentWritebackSetting,
+ * lockApprovedFacts) stay OUT of this set: their reruns repeat nothing, so their `nothing:` advice rows are the truth
+ * and no operator inspection is required.
  */
 export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new Set([
   'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts',
@@ -765,17 +769,12 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'expireApprovedFacts', 'replaceVersionChangeReasons',
 
 
-  'detachFenceRowFacts', 
-  'linkStruckDuplicateFacts', 
-  'lockAgentWritebackSetting', 
-  'lockApprovedFacts', 
-  'lockPageById', 
-  'lockReconcileRevision', 
-  'lockSourceShared', 
-  'moveFactClaimDates', 
-  'restoreExtractorFact', 
-  'setTakeSupersededBy', 
-  'supersedeDuplicateFacts', 
+  'detachFenceRowFacts',
+  'linkStruckDuplicateFacts',
+  'moveFactClaimDates',
+  'restoreExtractorFact',
+  'setTakeSupersededBy',
+  'supersedeDuplicateFacts',
 ]);
 
 /**
