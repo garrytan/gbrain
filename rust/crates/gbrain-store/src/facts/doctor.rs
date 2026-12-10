@@ -609,24 +609,14 @@ impl Store {
     }
 }
 /// `eligibleFactEmbedding`'s withdrawal anti-join: a withdrawal of the row's claim (either fingerprint) in its source and
-/// visibility whose subject is `*` or the row's entity, or, on a member page (`memory/members/..`), the page's own slug.
-/// It is narrower than the write-time guard: an unbacked name key gets no extra subjects here.
+/// visibility whose subject covers the row by forget's one rule, the one the insert guard reads
+/// ([`super::purge::earliest_covering`], `withdrawalCoversRowSql`).
 fn withdrawn_for_embedding(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    let member = row
-        .source_markdown_slug
-        .as_deref()
-        .filter(|s| s.starts_with("memory/members/"));
-    Ok(
-        crate::trust::withdrawals::withdrawals_of(
-            read,
-            &row.source_id,
-            &row.visibility,
-            &row.fact,
-        )?
-        .iter()
-        .any(|(subject, _)| match member {
-            Some(slug) => subject == slug,
-            None => subject == "*" || row.entity_slug.as_deref() == Some(subject.as_str()),
-        }),
-    )
+    let ledger = crate::trust::withdrawals::withdrawals_of(
+        read,
+        &row.source_id,
+        &row.visibility,
+        &row.fact,
+    )?;
+    Ok(super::purge::earliest_covering(read, row, &ledger)?.is_some())
 }

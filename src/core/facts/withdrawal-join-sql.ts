@@ -46,6 +46,12 @@ export interface FactWithdrawalMatchOpts {
    * its leading (source_id, visibility) Index Cond.
    */
   keyMatch?: 'distinct' | 'equal';
+  /**
+   * Ends each probe with OFFSET 0, so Postgres keeps it a correlated SubPlan
+   * (no hashed whole-table SubPlan, no join) probing fact_withdrawals_pkey once
+   * per outer row it reaches: for a probe behind a per-row gate.
+   */
+  correlated?: boolean;
 }
 
 function withdrawalExistsPair(opts: FactWithdrawalMatchOpts, defaultKeyMatch: 'distinct' | 'equal'): [string, string] {
@@ -57,7 +63,7 @@ function withdrawalExistsPair(opts: FactWithdrawalMatchOpts, defaultKeyMatch: 'd
   const sourceCond = opts.sourceIdExpr ? `${w}.source_id = ${opts.sourceIdExpr}` : `${w}.source_id ${op} ${f}.source_id`;
   const vis = opts.matchVisibility === false ? '' : ` AND ${w}.visibility ${op} ${f}.visibility`;
   const one = (hashExpr: string) =>
-    `EXISTS (SELECT 1 FROM fact_withdrawals ${w} WHERE ${sourceCond}${vis} AND ${opts.subjectSql} AND ${w}.fact_hash = ${hashExpr})`;
+    `EXISTS (SELECT 1 FROM fact_withdrawals ${w} WHERE ${sourceCond}${vis} AND ${opts.subjectSql} AND ${w}.fact_hash = ${hashExpr}${opts.correlated ? ' OFFSET 0' : ''})`;
   return [one(fp), one(fpV1)];
 }
 

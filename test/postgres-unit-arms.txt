@@ -344,6 +344,7 @@ test/engine-parity/retrieval-coverage.test.ts
 test/engine-parity/retrieval-feedback-direct.test.ts
 test/engine-parity/revival-guards-direct.test.ts
 test/engine-parity/saved-match-direct.test.ts
+test/engine-parity/scope-page-withdrawal-embedding-direct.test.ts
 test/engine-parity/search-deep-query.test.ts
 test/engine-parity/search-delivery-direct.test.ts
 test/engine-parity/search-privacy-retention.test.ts

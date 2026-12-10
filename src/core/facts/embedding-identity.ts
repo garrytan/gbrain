@@ -2,12 +2,18 @@ import type { BrainEngine } from '../engine.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { EMBED_MAX_CHARS } from '../ai/embed-batch-plan.ts';
 import { estimateTokens } from '../chunkers/token-estimate.ts';
-import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
-import { withdrawalCoversRowSql } from './withdrawal-schema.ts';
+import { factFingerprintsLateralSql, isWithdrawnFactSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
+import { ownedMemorySubjectSql, unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
 
 // The canonical rule for whether a withdrawal covers a fact (access/member-facts.ts withdrawalCoversFactSql), so a claim
-// forgotten on the scope page or on an unbacked name key is never sent to the embedding provider again.
-const WITHDRAWAL_SUBJECT_PREDICATE = withdrawalCoversRowSql('w', 'f');
+// forgotten on the scope page or on an unbacked name key is never sent to the embedding provider again. The unbacked-name
+// arm needs a pages lookup; a sub-select inside the withdrawal probe stops the planner from keeping fact_hash (and, on a
+// point UPDATE, visibility) in the fact_withdrawals_pkey Index Cond (#6960 / #11350). So the probe takes the rule with
+// that arm off, and a second probe pair, reached only for a fact off a member page whose name key no live page backs,
+// takes the arm alone: a withdrawal of the claim under any subject but an owned memory page.
+const WITHDRAWAL_SUBJECT_PREDICATE = withdrawalCoversRowSql('w', 'f', 'false');
+const UNBACKED_SUBJECT_PREDICATE = `NOT ${ownedMemorySubjectSql('w.subject')}`;
+const UNBACKED_NAME_KEY = `(NOT starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') AND ${unbackedEntitySql('f')})`;
 
 export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_by IS NULL
   AND (f.valid_until IS NULL OR f.valid_until>now())
@@ -23,13 +29,14 @@ export function notWithdrawnEmbeddingFactSql(
   fpAlias?: string,
   opts: { sourceIdExpr?: string; keyMatch?: 'distinct' | 'equal' } = {},
 ): string {
-  return notWithdrawnFactSql({
-    subjectSql: WITHDRAWAL_SUBJECT_PREDICATE,
+  const match = {
     ...(opts.sourceIdExpr ? { sourceIdExpr: opts.sourceIdExpr } : {}),
     ...(fpAlias
       ? { fpExpr: `${fpAlias}.fp`, fpV1Expr: `${fpAlias}.fp_v1`, keyMatch: opts.keyMatch ?? 'distinct' }
       : { keyMatch: opts.keyMatch ?? 'equal' }),
-  });
+  };
+  return `${notWithdrawnFactSql({ subjectSql: WITHDRAWAL_SUBJECT_PREDICATE, ...match })}
+  AND NOT (${UNBACKED_NAME_KEY} AND ${isWithdrawnFactSql({ subjectSql: UNBACKED_SUBJECT_PREDICATE, ...match, keyMatch: 'equal', correlated: true })})`;
 }
 
 export const retainedFactEmbedding = `${retainedFactEmbeddingBase}

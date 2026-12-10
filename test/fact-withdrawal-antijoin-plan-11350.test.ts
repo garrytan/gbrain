@@ -386,7 +386,8 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
     const withdrawalScans = collectNodes(plan).filter(n =>
       (n['Node Type'] === 'Index Scan' || n['Node Type'] === 'Index Only Scan') && n['Relation Name'] === 'fact_withdrawals',
     );
-    expect(withdrawalScans.length).toBe(2);
+    // Two probes for the covering rule and two for the unbacked-name-key arm (embedding-identity.ts), each keyed on the pkey.
+    expect(withdrawalScans.length).toBe(4);
     for (const scan of withdrawalScans) {
       const cond = String(scan['Index Cond'] ?? '');
       expect(cond).toContain('source_id');
@@ -461,7 +462,8 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
     const withdrawalScans = collectNodes(plan).filter(n =>
       (n['Node Type'] === 'Index Scan' || n['Node Type'] === 'Index Only Scan') && n['Relation Name'] === 'fact_withdrawals',
     );
-    expect(withdrawalScans.length).toBe(2);
+    // Two probes for the covering rule and two for the unbacked-name-key arm (embedding-identity.ts), each keyed on the pkey.
+    expect(withdrawalScans.length).toBe(4);
     for (const scan of withdrawalScans) {
       const cond = String(scan['Index Cond'] ?? '');
       expect(cond).toContain('source_id');
