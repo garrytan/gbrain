@@ -321,7 +321,7 @@ for (const kind of testBackends()) {
       // that line and the hidden block is never recognized.
       const slug = 'notes/region-join';
       await createSegmentedPage(engine, { slug, truth: 'Trailing truth with no newline', timeline: `${CITATION}\n` });
-      const { segmentedHiddenCitationLineTexts } = await import('../src/core/persistence/page-edit.ts');
+      const { segmentedHiddenCitationLineTexts } = await import('../src/core/persistence/segmented-citation-lines.ts');
       const lines = await segmentedHiddenCitationLineTexts(engine, 'default',
         { id: (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.id!, generation: 1 }, async () => true);
       console.log(`REGION_JOIN_${kind}`, JSON.stringify({ recognized: lines.size > 0 }));

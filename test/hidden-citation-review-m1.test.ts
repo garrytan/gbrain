@@ -29,7 +29,7 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { segmentedHiddenCitationLineTexts } from '../src/core/persistence/page-edit.ts';
+import { segmentedHiddenCitationLineTexts } from '../src/core/persistence/segmented-citation-lines.ts';
 import { tailDigestCites } from '../src/core/ops/get-page-body.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -135,6 +135,86 @@ async function citingPage(slug: string, source: string, canary: string): Promise
 
 for (const kind of testBackends()) {
   describe(`hidden-citation review m1 (${kind})`, () => {
+
+    test(`finding 1: the segmented hidden-line scan streams, holds a bounded line head and stops at the first hidden block when asked (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // A hidden citation opens the page; ~10 MiB of filler lines follow (three read batches). The old scan read
+        // every segment into one joined string before it judged the first citation.
+        // Each filler line is numbered: segments with equal bytes share one stored text (one hash), and a batch
+        // returns it once, so identical filler would read as a fraction of its length.
+        const filler = Array.from({ length: 10 * 1024 }, (_, i) => `${String(i).padStart(8, '0')}${'f'.repeat(1015)}\n`).join('');
+        const huge = `- **2026-12-10** | ${CITED} — HUGE_LINE_CANARY ${'h'.repeat(2 * MiB)}`;
+        const slug = 'notes/stream-scan';
+        await createSegmentedPage(engine, { slug, truth: `Intro\n- **2026-12-10** | ${CITED} — early-summary\n${filler}${huge}\n` });
+        const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+        const page = { id: snap.page.id!, generation: snap.bodyGeneration! };
+        let read = 0;
+        const original = engine.readSegmentTexts.bind(engine);
+        const spy = spyOn(engine, 'readSegmentTexts').mockImplementation(async (sourceId, hashes) => {
+          const texts = await original(sourceId, hashes);
+          for (const text of texts.values()) read += text.length;
+          return texts;
+        });
+        try {
+          let readAtFirstHidden = -1;
+          const lines = await segmentedHiddenCitationLineTexts(engine, 'default', page, async () => {
+            if (readAtFirstHidden < 0) readAtFirstHidden = read;
+            return true;
+          });
+          const total = read;
+          expect(spy).toHaveBeenCalled();
+          expect(total).toBeGreaterThan(10 * MiB);
+          // Streaming: the first citation is judged after the first batch, not after the whole page.
+          expect(readAtFirstHidden).toBeGreaterThan(0);
+          expect(readAtFirstHidden).toBeLessThan(total);
+          // Both hidden blocks are reported; the 2 MiB line is held as a bounded head, never whole.
+          expect([...lines].some(line => line.includes('early-summary'))).toBe(true);
+          expect([...lines].some(line => line.includes('HUGE_LINE_CANARY'))).toBe(true);
+          expect(Math.max(...[...lines].map(line => line.length))).toBeLessThan(128 * 1024);
+          // `any` stops at the first hidden block: the rest of the page is never read.
+          read = 0;
+          const first = await segmentedHiddenCitationLineTexts(engine, 'default', page, async () => true, { any: true });
+          expect(first.size).toBeGreaterThan(0);
+          expect(read).toBeLessThan(total);
+        } finally {
+          spy.mockRestore();
+        }
+      });
+    }, 300_000);
+
+    test(`finding 1: list_write_requests runs a bounded number of segmented receipt scans at once (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const member = await memberAuth('fix-member');
+        const slug = 'notes/receipts-seg';
+        // 1.5 MiB: above the 512 KiB demotion floor, so every edit keeps the page segmented and each receipt scans it.
+        await createSegmentedPage(engine, { slug, truth: `Intro 0\n${`${'r'.repeat(1023)}\n`.repeat(1536)}` });
+        for (let i = 0; i < 12; i++) {
+          const edited = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: `Intro ${i}`, new_text: `Intro ${i + 1}` }], request_id: randomUUID() });
+          expect([edited.isError, edited.code ?? null]).toEqual([false, null]);
+        }
+        // The edits' background projections read the same segments; stop the consumer so only the receipt scans count.
+        await disposePersistenceConsumer(engine);
+        let active = 0, peak = 0, calls = 0;
+        const original = engine.readSegmentTexts.bind(engine);
+        const spy = spyOn(engine, 'readSegmentTexts').mockImplementation(async (sourceId, hashes) => {
+          calls++; active++; peak = Math.max(peak, active);
+          try {
+            await new Promise(resolve => setTimeout(resolve, 25));
+            return await original(sourceId, hashes);
+          } finally { active--; }
+        });
+        try {
+          const listed = await call(member, 'list_write_requests', { limit: 50 });
+          expect(listed.isError).toBe(false);
+          expect((listed.body.requests as unknown[]).length).toBeGreaterThanOrEqual(12);
+        } finally {
+          spy.mockRestore();
+        }
+        expect(calls).toBeGreaterThanOrEqual(12);
+        expect(peak).toBeLessThanOrEqual(4);
+      });
+    }, 300_000);
+
 
     test(`finding 2: an owner credential speaking for the owner alone reads its own private citations (${kind})`, async () => {
       await fixture(kind, async () => {

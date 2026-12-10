@@ -35,6 +35,7 @@ import { hiddenBefore, openSegmentedBody, projectedLayout, trustedSegments, type
 import { storedOwnerSpeaksForItself, storedWriterReadsHeld, writerCannotRead, writerEffectiveReadFloor } from './page-visibility.ts';
 import { cutOracle, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
 import { extractBodyLinks, findTimelineSourceDelimiter, unwrapWikilink, type SlugResolver } from '../link-extraction.ts';
+import { citationLineSource, continuesCitationBlock } from './segmented-citation-lines.ts';
 import { normalizeSlug } from '../utils.ts';
 import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
@@ -314,12 +315,10 @@ async function assertSegmentedWithinVisible(engine: BrainEngine, page: { pageId:
 export function citationBlocks(body: string): Array<{ source: string; text: string }> {
   const blocks: Array<{ source: string; text: string }> = [];
   for (const line of body.split('\n')) {
-    const en = TIMELINE_LINE_RE.exec(line), cn = en ? null : TIMELINE_LINE_RE_CN.exec(line);
-    const rest = en ? (en[2]!.includes('|') ? en[3]! : '') : cn ? (cn[4]!.includes('|') ? cn[5]! : '') : '';
-    const at = findTimelineSourceDelimiter(rest);
+    const source = citationLineSource(line);
     const prior = blocks.at(-1);
-    if (!en && !cn && prior?.source && /^\s+\S/.test(line)) prior.text += `\n${line}`;
-    else blocks.push({ source: at > 0 ? rest.slice(0, at).trim() : '', text: line });
+    if (source === null && prior?.source && continuesCitationBlock(line)) prior.text += `\n${line}`;
+    else blocks.push({ source: source ?? '', text: line });
   }
   return blocks;
 }
@@ -1751,23 +1750,6 @@ export async function hiddenCitationLineTexts(body: string, hidden: (source: str
     if (block.source && await hidden(block.source)) for (const line of block.text.split('\n')) out.add(line);
   }
   return out;
-}
-
-/**
- * The same line texts for a segmented page, whose segments are streamed. Truth and timeline are separate physical
- * regions: a region whose bytes do not end on a newline is separated with one, or its last line would merge with
- * the next region's first bullet and the block would never be recognized.
- */
-export async function segmentedHiddenCitationLineTexts(engine: BrainEngine, sourceId: string,
-  page: Pick<SplicePage, 'id' | 'generation'>, hidden: (source: string) => Promise<boolean>): Promise<ReadonlySet<string>> {
-  const parts: string[] = [];
-  let region: 'truth' | 'timeline' | undefined;
-  for await (const [row, bytes] of rowTexts(engine, sourceId, await engine.readManifest(page.id, { generation: page.generation }))) {
-    if (region !== undefined && row.region !== region && !(parts.length && parts[parts.length - 1]!.endsWith('\n'))) parts.push('\n');
-    region = row.region;
-    parts.push(Buffer.from(bytes).toString('utf8'));
-  }
-  return hiddenCitationLineTexts(parts.join(''), hidden);
 }
 
 export async function prepareSegmentedEditMutation(engine: BrainEngine, row: WriteRequest, stored: PageSnapshot): Promise<PreparedMutation | null> {

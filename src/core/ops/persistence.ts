@@ -197,7 +197,8 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   if (diffHidden && stale) return blankContent(diff);
   let segmented = false;
   const hiddenScan = await (async (): Promise<{ lines: ReadonlySet<string>; baseNamesHidden: boolean }> => {
-    const { hiddenCitationLineTexts, segmentedHiddenCitationLineTexts } = await import('../persistence/page-edit.ts');
+    const { hiddenCitationLineTexts } = await import('../persistence/page-edit.ts');
+    const { segmentedHiddenCitationLineTexts } = await import('../persistence/segmented-citation-lines.ts');
     const { isSegmentedPage } = await import('../page-body/page-shape.ts');
     const { serializePageToMarkdown } = await import('../markdown.ts');
     // MUST A (carbon r3/r4): the base body this receipt's diff counts on its old side — the preimage the edit
@@ -223,7 +224,7 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
           const generation = Number(version.body_generation);
           const manifest = await ctx.engine.readManifest(row.page_id, { generation });
           if (manifest.length === 0) return true; // the archived generation is gone: unknown, not empty
-          return (await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: row.page_id, generation }, isHidden)).size > 0;
+          return (await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: row.page_id, generation }, isHidden, { any: true })).size > 0;
         }
         if (version.compiled_truth == null) return true;
         const body = serializePageToMarkdown({ ...page,
@@ -244,7 +245,8 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
       if (isSegmentedPage(snapshot.page)) {
         if (snapshot.page.id == null || snapshot.bodyGeneration == null) { segmented = true; return { lines: new Set(['\u0000every-line-hidden']), baseNamesHidden: true }; }
         segmented = true;
-        return { lines: await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden), baseNamesHidden: await baseNamesHidden(snapshot.page) };
+        // Review m1 finding 1: a segmented diff's content is withheld whole on any hidden line, so the scan stops at the first.
+        return { lines: await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden, { any: true }), baseNamesHidden: await baseNamesHidden(snapshot.page) };
       }
       return { lines: await hiddenCitationLineTexts(serializePageToMarkdown(snapshot.page, snapshot.tags), isHidden), baseNamesHidden: await baseNamesHidden(snapshot.page) };
     } catch { // silent-read-ok: the lines decide blanking, and a body that cannot be read back is all unknown
