@@ -54,6 +54,7 @@ import {
   RELAY_V2_LOCAL_UDS_TARGET_ID,
   RELAY_V2_MAX_UDS_PATH_BYTES,
   assertPrivateWorkerSocket,
+  ensureLocalUdsWorkerSecretAndGrant,
   ensureVerifiedUdsDir,
   readPrivateWorkerSecretFile,
   resolveWorkerUdsPath,
@@ -939,6 +940,19 @@ describe('Relay v2 PR 3: 4 Transactional Fences (A/B/C/D), Non-Persistent Quaran
       expect(expAck.status).toBe(200);
       expect((expAck.data as any).handoff_phase).toBe('staging');
 
+      // Seed a pending approval on epoch 1 before handoff_stage flips lease 1->2 (state-matrix cell: approval x handoff_stage_flip)
+      const preFlipApr = createSessionApproval(store, {
+        session_id: sid,
+        lease_epoch: 1,
+        worker_incarnation_id: 'inc_a_1',
+        native_request_id: 'nr_preflip_1',
+        action_kind: 'command',
+        action: { argv: ['ls'], cwd_rel: '.', env_keys: [] },
+        display_title: 'Pre-flip command',
+        now: new Date(fakeNow),
+      });
+      expect(preFlipApr.approval.status).toBe('pending');
+
       // Target B pulls handoff_stage (Fence C) and reads bound artifact via /artifacts/read
       const pullStage = await rpcB.pull({ target_id: 'target-b', worker_incarnation_id: 'inc_b_1', wait_ms: 0 });
       const stageCmd = pullStage.data.commands!.find((c) => c.kind === 'handoff_stage')!;
@@ -982,6 +996,10 @@ describe('Relay v2 PR 3: 4 Transactional Fences (A/B/C/D), Non-Persistent Quaran
       expect((stageAck.data as any).handoff_phase).toBe('activating');
       expect(store.getSession(sid)!.lease_epoch).toBe(2);
       expect(store.getSession(sid)!.lease_owner_target_id).toBe('target-b');
+      const postFlipApr = store.prepareStatement('SELECT status, delivery_status, resolved_at FROM relay_v2_approvals WHERE approval_id = ?').get(preFlipApr.approval.approval_id) as { status: string; delivery_status: string; resolved_at: string | null };
+      expect(postFlipApr.status).toBe('cancelled');
+      expect(postFlipApr.delivery_status).toBe('invalidated');
+      expect(postFlipApr.resolved_at).not.toBeNull();
 
       // Target A (old epoch 1) is immediately fenced on Fence B!
       const staleEvA = await rpcA.pushEvents({
@@ -2039,6 +2057,39 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
       } finally {
         await acpSess.stopGraceful(500);
       }
+
+      // 6e. handleApprovals rejects credential-bearing native_request_id with 422; handleAck rejects credential-bearing remote_ref_name with 422!
+      const badAprId = 'nr_' + RELAY_V2_TOKEN_PREFIX + 'cafebabe'.repeat(8);
+      const badAprRes = await rpc.submitApproval({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147_v2',
+        session_id: sid,
+        lease_epoch: 1,
+        native_request_id: badAprId,
+        action_kind: 'command',
+        action: { argv: ['echo', 'x'], cwd_rel: '.', env_keys: [] },
+        display_title: 'Bad',
+      });
+      expect(badAprRes.status).toBe(422);
+
+      const badAckRes = await rpc.ack({
+        target_id: 'r147-target',
+        worker_incarnation_id: 'inc_r147_v2',
+        session_id: sid,
+        lease_epoch: 1,
+        command_id: 'cmd_nonexistent',
+        attempt_token: 'att_x',
+        outcome: 'applied',
+        remote_ref_name: 'refs/heads/' + RELAY_V2_TOKEN_PREFIX + '11223344'.repeat(8),
+      });
+      expect(badAckRes.status).toBe(422);
+
+      // 6f. ensureLocalUdsWorkerSecretAndGrant refuses unrecognized non-token private file WITHOUT deleting it!
+      const foreignSecret = join(dir, 'foreign-private.txt');
+      writeFileSync(foreignSecret, 'my-unrelated-private-note\n', { mode: 0o600 });
+      chmodSync(foreignSecret, 0o600);
+      expect(() => ensureLocalUdsWorkerSecretAndGrant(store, { secretPath: foreignSecret })).toThrow(/unrecognized file/);
+      expect(readFileSync(foreignSecret, 'utf8')).toBe('my-unrelated-private-note\n');
     } finally {
       await server.stop();
       store.close();

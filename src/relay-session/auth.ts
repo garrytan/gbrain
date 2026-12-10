@@ -39,6 +39,11 @@ const DUMMY_ED25519_PUBKEY = generateKeyPairSync('ed25519').publicKey;
 // leave zero SQLite and zero WAL bytes while still preventing replay.
 const DEFERRED_NONCE_CACHE = new Map<string, number>();
 const DEFERRED_NONCE_MAX_ENTRIES = 8_192;
+const DEFERRED_NONCE_MAX_PER_GRANT = 1_024;
+
+export function evictDeferredNonces(entries: ReadonlyArray<{ grantId: string; nonce: string }>): void {
+  for (const e of entries) DEFERRED_NONCE_CACHE.delete(`${e.grantId}\0${e.nonce}`);
+}
 
 function reserveDeferredNonce(grantId: string, nonce: string, requestTsSec: number, nowSec: number): boolean {
   const key = `${grantId}\0${nonce}`;
@@ -48,11 +53,16 @@ function reserveDeferredNonce(grantId: string, nonce: string, requestTsSec: numb
     for (const [k, expSec] of DEFERRED_NONCE_CACHE) {
       if (expSec <= nowSec) DEFERRED_NONCE_CACHE.delete(k);
     }
-    // Fail closed if cache is still full of unexpired nonces (never evict live replay guard).
     if (DEFERRED_NONCE_CACHE.size >= DEFERRED_NONCE_MAX_ENTRIES) return false;
   }
-  const expiresAtSec = Math.max(nowSec + 605, requestTsSec + 305);
-  DEFERRED_NONCE_CACHE.set(key, expiresAtSec);
+  let grantCount = 0;
+  const prefix = `${grantId}\0`;
+  for (const [k, expSec] of DEFERRED_NONCE_CACHE) {
+    if (expSec <= nowSec) { DEFERRED_NONCE_CACHE.delete(k); continue; }
+    if (k.startsWith(prefix)) grantCount++;
+  }
+  if (grantCount >= DEFERRED_NONCE_MAX_PER_GRANT) return false;
+  DEFERRED_NONCE_CACHE.set(key, Math.max(nowSec + 605, requestTsSec + 305));
   return true;
 }
 
@@ -328,6 +338,7 @@ export interface AuthenticateRelayV2RequestOpts {
   failedAuthLimiter?: RateLimiter;
   /** Skip the non-security last_used_at SQLite UPDATE while still enforcing a read-only post-body grant liveness check (used by non-persistent quarantine routes to guarantee zero SQLite/WAL bytes on rejected payloads). */
   skipLastUsedWrite?: boolean;
+  requiredRole?: RelayV2GrantRecord['role'];
   now?: () => number;
 }
 
@@ -589,6 +600,9 @@ export async function authenticateRelayV2Request(
       return chargeFailedAuth();
     }
 
+    if (opts.requiredRole && candidate.role !== opts.requiredRole) {
+      return { ok: false, status: 403, body: { error: `${opts.requiredRole}_role_required`, code: `${opts.requiredRole}_role_required` } };
+    }
     if (opts.skipLastUsedWrite) {
       const existingDbNonce = opts.store.getNonceRecord(candidate.grant_id, nonceHeader);
       if (existingDbNonce && Date.parse(existingDbNonce.expires_at) > postReadNowMs) {

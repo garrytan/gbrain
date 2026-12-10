@@ -124,6 +124,7 @@ interface StagedUploadEntry {
   whole_sha256: string;
   parts: Map<number, { content: string; sha256: string; bytes: number }>;
   deferredNonces: Array<{ grantId: string; nonce: string; requestTsSec: number; nowSec: number }>;
+  payloadBytes: number;
   totalBytes: number;
   createdAtMs: number;
   updatedAtMs: number;
@@ -299,11 +300,11 @@ export class RelayV2ArtifactQuarantine {
       }
     }
 
-    const existingObjBytes = entry?.totalBytes ?? 0;
+    const existingPayloadBytes = entry?.payloadBytes ?? 0;
     const isNewPart = !entry?.parts.has(input.part);
     const entryOverhead = entry ? 0 : QUARANTINE_ENTRY_OVERHEAD_BYTES;
     const addedBytes = (isNewPart ? Math.max(partBytes, 1) : 0) + entryOverhead;
-    const nextObjBytes = existingObjBytes + (isNewPart ? partBytes : 0);
+    const nextObjBytes = existingPayloadBytes + (isNewPart ? partBytes : 0);
     const nextGrantBytes = (this.grantBytes.get(input.grant_id) ?? 0) + addedBytes;
     const nextGlobalBytes = this.globalBytes + addedBytes;
 
@@ -331,6 +332,7 @@ export class RelayV2ArtifactQuarantine {
         whole_sha256: input.whole_sha256,
         parts: new Map(),
         deferredNonces: [],
+        payloadBytes: 0,
         totalBytes: 0,
         createdAtMs: nowMs,
         updatedAtMs: nowMs,
@@ -344,6 +346,7 @@ export class RelayV2ArtifactQuarantine {
     if (isNewPart || entryOverhead > 0) {
       if (isNewPart) {
         entry.parts.set(input.part, { content: input.content, sha256: actualPartSha, bytes: partBytes });
+        entry.payloadBytes += partBytes;
       }
       entry.totalBytes += addedBytes;
       this.globalBytes += addedBytes;

@@ -289,7 +289,10 @@ export function ensureLocalUdsWorkerSecretAndGrant(
         };
       }
     }
-    // Stale/revoked/corrupt secret file for this local store: safely replace after verifying owner-only file.
+    if (!V2_BEARER_TOKEN_RE.test(raw)) {
+      throw new RelayV2StoreSecurityError(`Refusing to overwrite unrecognized file at --secret-path: ${secretPath}`);
+    }
+    // Stale/revoked Relay v2 token file for this local store: safely replace after verifying owner-only file.
     unlinkSync(secretPath);
   }
 

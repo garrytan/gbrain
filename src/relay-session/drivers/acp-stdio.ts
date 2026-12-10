@@ -441,6 +441,7 @@ export class AcpStdioSession {
   private activeMessageItemId: string | null = null;
   private currentTurnText = '';
   private activePromptRpcId: number | null = null;
+  private turnUncertain = false;
   private lastStopReason: string | null = null;
   private lastConfirmedPromptTurnId: string | null = null;
   private fencedKilled = false;
@@ -478,8 +479,8 @@ export class AcpStdioSession {
         }
         this.pendingPermissions.clear();
         if (!this.fencedKilled) {
-          this.emitSafe('error', { message: err.message });
-          this.emitSafe('session.state', { status: 'failed', error: err.message });
+          this.emitSafe('error', { error_code: 'spawn_error' });
+          this.emitSafe('session.state', { status: 'failed', error_code: 'spawn_error' });
         }
         this.opts.onExit?.({ code: null, signal: null, fenced: this.fencedKilled });
         resolve({ code: null, signal: null });
@@ -685,6 +686,9 @@ export class AcpStdioSession {
     opts: { turnId?: string; timeoutMs?: number } = {},
   ): Promise<{ stopReason: string; turnId: string }> {
     if (!this.nativeSessionId) throw new Error('ACP session is not initialized');
+    if (this.turnUncertain) {
+      throw new Error('ACP previous turn timed out without confirmed cancel');
+    }
     if (this.activePromptRpcId !== null) {
       throw new Error('ACP prompt turn already in flight');
     }
@@ -730,25 +734,25 @@ export class AcpStdioSession {
       }
       return { stopReason, turnId };
     } catch (err) {
-      if (this.activePromptRpcId === rpcId) {
+      const isTimeout = err instanceof AcpRpcTimeoutError;
+      if (isTimeout) {
+        this.turnUncertain = true;
+        if (this.isAlive && this.nativeSessionId) {
+          try {
+            this.writeJsonRpc({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.nativeSessionId } });
+          } catch { // silent-read-ok: best-effort cancel on prompt timeout
+          }
+        }
+      } else if (this.activePromptRpcId === rpcId) {
         this.activePromptRpcId = null;
         this.activeTurnId = null;
         this.activeMessageItemId = null;
         this.currentTurnText = '';
       }
-      const errMsg = err instanceof Error ? err.message : String(err);
-      const isTimeout = err instanceof AcpRpcTimeoutError;
-      if (isTimeout && this.isAlive && this.nativeSessionId) {
-        try {
-          this.writeJsonRpc({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.nativeSessionId } });
-        } catch { // silent-read-ok: best-effort cancel on prompt timeout
-        }
-      }
       if (!this.fencedKilled && !this.closed) {
-        this.emitSafe('error', { message: errMsg, turn_id: turnId }, turnId);
-        // On timeout we cannot confirm the native turn stopped, so avoid declaring idle prematurely.
+        this.emitSafe('error', { error_code: isTimeout ? 'prompt_timeout' : 'prompt_error', turn_id: turnId }, turnId);
         if (!isTimeout) {
-          this.emitSafe('session.state', { status: this.isAlive ? 'idle' : 'failed', error: errMsg, turn_id: turnId }, turnId);
+          this.emitSafe('session.state', { status: this.isAlive ? 'idle' : 'failed', error_code: 'prompt_error', turn_id: turnId }, turnId);
         }
       }
       throw err;
@@ -770,6 +774,9 @@ export class AcpStdioSession {
   ): Promise<AcpSteerResult> {
     if (!this.nativeSessionId || !this.isAlive) {
       return { delivery_state: 'rejected', confirmed: false, error: 'session_not_running' };
+    }
+    if (this.turnUncertain) {
+      return { delivery_state: 'rejected', confirmed: false, error: 'turn_timeout_unconfirmed' };
     }
 
     if (this.activePromptRpcId === null) {
@@ -822,9 +829,17 @@ export class AcpStdioSession {
           turn_id: out.turnId,
         };
       }
+      if (!this.child.stdin || this.child.stdin.destroyed || !this.isAlive) {
+        return { delivery_state: 'rejected', confirmed: false, error: 'stdin_closed' };
+      }
       const turnId = opts.turnId ?? 'turn_' + randomUUID().replace(/-/g, '').slice(0, 12);
-      void this.sendPromptTurn(message, { turnId, timeoutMs: opts.timeoutMs }).catch(() => {
-        // silent-read-ok: exit/error event emitted by sendPromptTurn/exit handler
+      const tp = this.sendPromptTurn(message, { turnId, timeoutMs: opts.timeoutMs });
+      const quickErr = await Promise.race([
+        tp.then(() => null, (e) => (e instanceof Error ? e.message : String(e))),
+        new Promise<null>((r) => setTimeout(() => r(null), 0)),
+      ]);
+      if (quickErr !== null) return { delivery_state: 'rejected', confirmed: false, error: quickErr };
+      void tp.catch(() => { // silent-read-ok: exit/error event emitted by sendPromptTurn/exit handler
       });
       return { delivery_state: 'applied', confirmed: true, turn_id: turnId };
     }
@@ -892,7 +907,7 @@ export class AcpStdioSession {
     while (this.activePromptRpcId !== null && this.isAlive && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 20));
     }
-    return this.activePromptRpcId === null;
+    return this.isAlive && this.activePromptRpcId === null && !this.turnUncertain;
   }
 
   resolveApproval(
@@ -947,6 +962,15 @@ export class AcpStdioSession {
         native_session_id: this.nativeSessionId,
         pid: this.pid,
         active_turn_id: null,
+        last_stop_reason: this.lastStopReason,
+      };
+    }
+    if (this.turnUncertain) {
+      return {
+        outcome: 'native_unconfirmable',
+        native_session_id: this.nativeSessionId,
+        pid: this.pid,
+        active_turn_id: this.activeTurnId,
         last_stop_reason: this.lastStopReason,
       };
     }
@@ -1078,11 +1102,11 @@ export class AcpStdioSession {
               : [],
           };
         } else {
-          // Never fabricate a fake command argv from display text; downgrade to unparsed permission.
+          // Never fabricate a fake command argv from display text; downgrade to Core { capability, scope } permission schema.
           actionKind = 'permission';
           canonicalAction = {
-            permission_kind: 'command_unparsed',
-            resource: typeof toolCall.title === 'string' ? toolCall.title : 'command',
+            capability: 'command_unparsed',
+            scope: typeof toolCall.title === 'string' && toolCall.title.trim() ? toolCall.title.trim() : 'command',
           };
         }
       } else if (rawKind === 'edit' || rawKind === 'write' || rawKind === 'delete') {

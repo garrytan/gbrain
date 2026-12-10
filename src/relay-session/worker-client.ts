@@ -93,7 +93,8 @@ export function resolveWorkerConfigPath(env: Record<string, string | undefined> 
 }
 
 function ensurePrivateConfigDir(dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const existed = existsSync(dir);
+  if (!existed) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lst = lstatSync(dir);
   if (lst.isSymbolicLink() || !lst.isDirectory()) {
     throw new Error(`Refusing non-directory or symlink config directory: ${dir}`);
@@ -104,6 +105,9 @@ function ensurePrivateConfigDir(dir: string): void {
     }
     const mode = lst.mode & 0o777;
     if ((mode & 0o077) !== 0) {
+      if (existed) {
+        throw new Error(`Refusing existing loose-mode (${mode.toString(8)}) config directory ${dir}; expected 0700`);
+      }
       chmodSync(dir, 0o700);
     }
   }
@@ -633,6 +637,7 @@ export class RelayV2WorkerDaemon {
         const managed = this.sessions.get(sessionId);
         if (managed) {
           if (managed.flushRetryTimer) { clearTimeout(managed.flushRetryTimer); managed.flushRetryTimer = null; }
+          managed.pendingEvents.length = 0;
           managed.acp.killImmediateSync(reason);
           this.sessions.delete(sessionId);
         }
@@ -1021,11 +1026,14 @@ export class RelayV2WorkerDaemon {
         onApprovalRequest: (req) => {
           void this.forwardApprovalRequest(cmd.session_id, cmd.expected_epoch, req);
         },
-        onExit: () => {
-          this.selfFence.untrackSession(cmd.session_id);
-          if (managedRef.current) {
-            void this.flushSessionEvents(managedRef.current);
+        onExit: (info) => {
+          if (info.fenced) {
+            if (managedRef.current) managedRef.current.pendingEvents.length = 0;
+            this.sessions.delete(cmd.session_id);
+            return;
           }
+          this.selfFence.untrackSession(cmd.session_id);
+          if (managedRef.current) void this.flushSessionEvents(managedRef.current);
           this.sessions.delete(cmd.session_id);
         },
       });
@@ -1101,7 +1109,7 @@ export class RelayV2WorkerDaemon {
           attempt_token: cmd.attempt_token,
           outcome: 'rejected',
           error_code: 'start_failed',
-          result: { message: err instanceof Error ? err.message : String(err) },
+          result: { error_code: 'start_failed' },
         });
       } catch { // silent-read-ok: best-effort failure ack
       }
@@ -1221,6 +1229,19 @@ export class RelayV2WorkerDaemon {
       this.selfFence.untrackSession(cmd.session_id);
       await managed.acp.stopGraceful(1_500);
       this.sessions.delete(cmd.session_id);
+    } else if (cmd.session.status !== 'starting' && cmd.session.native_session_id) {
+      await this.opts.rpc.ack({
+        target_id: this.targetId,
+        worker_incarnation_id: this.workerIncarnationId,
+        session_id: cmd.session_id,
+        lease_epoch: cmd.expected_epoch,
+        command_id: cmd.command_id,
+        attempt_token: cmd.attempt_token,
+        outcome: 'outcome_unknown',
+        stop_confirmed: false,
+        error_code: 'process_handle_lost',
+      });
+      return;
     }
     await this.opts.rpc.ack({
       target_id: this.targetId,
@@ -1241,8 +1262,8 @@ export class RelayV2WorkerDaemon {
     const report = managed
       ? managed.acp.reconcile()
       : {
-          // After a worker restart, a recorded native_session_id on a loadSession-capable harness is unconfirmable rather than proven dead.
-          outcome: (cmd.session.native_session_id && driverInfo?.supports_session_load ? 'native_unconfirmable' : 'native_not_found') as 'native_unconfirmable' | 'native_not_found',
+          // After a worker restart, a recorded native_session_id on an unprobed or loadSession-capable harness is unconfirmable rather than proven dead.
+          outcome: (cmd.session.native_session_id && (!this.opts.liveProbe || driverInfo?.supports_session_load) ? 'native_unconfirmable' : 'native_not_found') as 'native_unconfirmable' | 'native_not_found',
           native_session_id: cmd.session.native_session_id,
           pid: null,
           active_turn_id: null,
@@ -1334,7 +1355,15 @@ export class RelayV2WorkerDaemon {
           managed.pendingEvents.length = 0;
           break;
         }
-        const batch = managed.pendingEvents.splice(0, 64);
+        // Byte-bound batch <= 768 KiB (under Core's 1 MiB /events cap) so large messages never 413-drop.
+        const batch: AcpEmittedEvent[] = [];
+        let batchBytes = 512;
+        while (managed.pendingEvents.length > 0 && batch.length < 64) {
+          const evBytes = Buffer.byteLength(JSON.stringify(managed.pendingEvents[0]), 'utf8') + 2;
+          if (batch.length > 0 && batchBytes + evBytes > 768 * 1024) break;
+          batch.push(managed.pendingEvents.shift()!);
+          batchBytes += evBytes;
+        }
         let res: WorkerRpcCallResult;
         try {
           res = await this.opts.rpc.pushEvents({

@@ -1056,14 +1056,14 @@ export function applyFenceDAckInTx(
       : null;
   let nextStatus: RelayV2SessionStatus = 'reconciling';
   if (recOutcome === 'native_running') {
-    nextStatus = 'running';
+    nextStatus = fd.session.stop_requested_at ? 'stopping' : 'running';
     if (confirmedCmdId) {
       store
         .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'outcome_unknown'")
         .run(ctx.nowIso, ctx.sessionId, confirmedCmdId);
     }
   } else if (recOutcome === 'native_idle_applied') {
-    nextStatus = 'idle';
+    nextStatus = fd.session.stop_requested_at ? 'stopping' : 'idle';
     if (confirmedCmdId) {
       store
         .prepareStatement("UPDATE relay_v2_commands SET status = 'applied', updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'outcome_unknown'")
@@ -1071,7 +1071,7 @@ export function applyFenceDAckInTx(
     }
     wakeTargets.push(ctx.targetId);
   } else if (recOutcome === 'native_idle_not_applied') {
-    nextStatus = 'idle';
+    nextStatus = fd.session.stop_requested_at ? 'stopping' : 'idle';
     if (confirmedCmdId) {
       store
         .prepareStatement("UPDATE relay_v2_commands SET status = 'rejected', error_code = 'not_applied_after_reconcile', updated_at = ? WHERE session_id = ? AND command_id = ? AND status = 'outcome_unknown'")
