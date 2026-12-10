@@ -125,7 +125,7 @@ export interface InlineTokenReceipt {
 export interface HeadersHelperTokenReceipt {
   token_storage: 'headers_helper';
   config_path: string;
-  helper_key: 'http_headers_helper' | 'headersHelper';
+  helper_field: 'http_headers_helper' | 'headersHelper';
   helper_command: string;
   helper_store_root: string;
   helper_credentials_path: string;
@@ -181,7 +181,7 @@ export function headersHelperReceipt(
   return {
     token_storage: 'headers_helper' as const,
     config_path: configPath,
-    helper_key: headersHelperKeyForHarness(harness),
+    helper_field: headersHelperKeyForHarness(harness),
     helper_command: helperCommand,
     helper_store_root: storeRoot,
     helper_credentials_path: credentialsPath,

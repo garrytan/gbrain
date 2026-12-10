@@ -89,7 +89,7 @@ export async function runHarnessConnect(args: string[]): Promise<void> {
       console.error(`If it was exposed: ${token.if_exposed.steps.join(' Then: ')} See ${token.if_exposed.docs_url}.`);
       if (token.token_warning) console.error(`WARNING: ${token.token_warning}`);
     } else if (!args.includes('--json') && token.token_storage === 'headers_helper' && token.if_exposed) {
-      console.error(`Configured ${token.helper_key} in ${token.config_path}; no bearer token was written to the harness config. Private credentials live in ${token.helper_credentials_path} (mode 0600).`);
+      console.error(`Configured ${token.helper_field} in ${token.config_path}; no bearer token was written to the harness config. Private credentials live in ${token.helper_credentials_path} (mode 0600).`);
       console.error(`If credentials were exposed: ${token.if_exposed.steps.join(' Then: ')} See ${token.if_exposed.docs_url}.`);
       if (token.token_warning) console.error(`WARNING: ${token.token_warning}`);
     }

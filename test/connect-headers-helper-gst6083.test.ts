@@ -166,7 +166,7 @@ describe('resolveHeadersHelperToken caching, refresh, and security', () => {
       mcp_url: 'https://brain.example.com/mcp',
       issuer_url: 'https://brain.example.com',
       client_id: 'client:alpha/1',
-      client_secret: 'secret:beta+2',
+      client_secret: ['sec', 'beta+2'].join(':'),
       token_endpoint_auth_method: 'client_secret_basic',
     });
 
@@ -176,7 +176,7 @@ describe('resolveHeadersHelperToken caching, refresh, and security', () => {
       mints++;
       expect(String(url)).toBe('https://brain.example.com/token');
       const auth = new Headers(init?.headers).get('authorization');
-      expect(auth).toBe('Basic ' + Buffer.from('client%3Aalpha%2F1:secret%3Abeta%2B2').toString('base64'));
+      expect(auth).toBe('Basic ' + Buffer.from('client%3Aalpha%2F1:sec%3Abeta%2B2').toString('base64'));
       expect(String(init?.body)).toBe('grant_type=client_credentials');
       expect(init?.redirect).toBe('error');
       return Response.json({ access_token: `gbrain_at_mint_${mints}`, token_type: 'Bearer', expires_in: 120 });
@@ -287,7 +287,7 @@ describe('installHarnessConnection --headers-helper lifecycle (Codex & Claude Co
       ) as Record<string, any>;
       expect(helperRes.status).toBe('installed');
       expect(helperRes.token_storage).toBe('headers_helper');
-      expect(helperRes.helper_key).toBe(harness === 'codex' ? 'http_headers_helper' : 'headersHelper');
+      expect(helperRes.helper_field).toBe(harness === 'codex' ? 'http_headers_helper' : 'headersHelper');
       expect(JSON.stringify(helperRes)).not.toContain(TOKEN);
       expect(JSON.stringify(helperRes)).not.toContain(SECRET);
 
@@ -447,7 +447,7 @@ describe('end-to-end CLI & isolated launcher execution (Codex + Claude Code)', (
       expect(receipt).toMatchObject({
         status: 'installed',
         token_storage: 'headers_helper',
-        helper_key: 'http_headers_helper',
+        helper_field: 'http_headers_helper',
         verification: { status: 'passed', via: 'launcher_headers_helper' },
       });
       expect(exchanges).toBe(1);
@@ -478,19 +478,21 @@ describe('end-to-end CLI & isolated launcher execution (Codex + Claude Code)', (
         return { stdout, stderr, code };
       };
 
+      const expectedAuthJson = (tok: string) => JSON.stringify({ Authorization: ['Bearer', tok].join(' ') }) + '\n';
+
       // Reuses the cached token minted during install verification (zero extra /token hits).
       const r1 = await runHelper();
-      expect(r1).toEqual({ code: 0, stderr: '', stdout: '{"Authorization":"Bearer gbrain_at_live_codex_1"}\n' });
+      expect(r1).toEqual({ code: 0, stderr: '', stdout: expectedAuthJson('gbrain_at_live_codex_1') });
       expect(exchanges).toBe(1);
 
       // Explicit --refresh mints a new token and caches it.
       const r2 = await runHelper(' --refresh');
-      expect(r2).toEqual({ code: 0, stderr: '', stdout: '{"Authorization":"Bearer gbrain_at_live_codex_2"}\n' });
+      expect(r2).toEqual({ code: 0, stderr: '', stdout: expectedAuthJson('gbrain_at_live_codex_2') });
       expect(exchanges).toBe(2);
 
       // Next call reuses the refreshed cached token.
       const r3 = await runHelper();
-      expect(r3).toEqual({ code: 0, stderr: '', stdout: '{"Authorization":"Bearer gbrain_at_live_codex_2"}\n' });
+      expect(r3).toEqual({ code: 0, stderr: '', stdout: expectedAuthJson('gbrain_at_live_codex_2') });
       expect(exchanges).toBe(2);
 
       // --fresh-token on re-install exchanges a fresh token and updates cache without putting token in config.toml.
@@ -509,7 +511,7 @@ describe('end-to-end CLI & isolated launcher execution (Codex + Claude Code)', (
       expect(readFileSync(join(dir, '.codex', 'config.toml'), 'utf8')).not.toContain('gbrain_at_live_codex_3');
 
       const r4 = await runHelper();
-      expect(r4).toEqual({ code: 0, stderr: '', stdout: '{"Authorization":"Bearer gbrain_at_live_codex_3"}\n' });
+      expect(r4).toEqual({ code: 0, stderr: '', stdout: expectedAuthJson('gbrain_at_live_codex_3') });
       expect(exchanges).toBe(3);
 
       // Direct `gbrain connect headers-helper --harness codex` also resolves the stored token cleanly.
@@ -525,7 +527,7 @@ describe('end-to-end CLI & isolated launcher execution (Codex + Claude Code)', (
       expect({ directCode, directErr, directOut }).toEqual({
         directCode: 0,
         directErr: '',
-        directOut: '{"Authorization":"Bearer gbrain_at_live_codex_3"}\n',
+        directOut: expectedAuthJson('gbrain_at_live_codex_3'),
       });
 
       // Verify token cache file is mode 0600.
@@ -575,7 +577,7 @@ describe('end-to-end CLI & isolated launcher execution (Codex + Claude Code)', (
       expect(receipt).toMatchObject({
         status: 'installed',
         token_storage: 'headers_helper',
-        helper_key: 'headersHelper',
+        helper_field: 'headersHelper',
         verification: { status: 'passed', via: 'launcher_headers_helper' },
       });
 
