@@ -3572,10 +3572,9 @@ export class PostgresEngine implements BrainEngine {
         const driverOpts = { cancelFence: !!signal, prepare: opts?.prepare ?? true, ...(opts?.simple === undefined ? {} : { simple: opts.simple }) };
         pending = conn.unsafe(sql, params as Parameters<typeof conn.unsafe>[1], driverOpts);
         try {
-          return await pending.then(undefined, (err: unknown) => {
-            if (cancellation) markCallerCancelled(err);
-            throw err;
-          }) as unknown as T[];
+          return await (signal
+            ? pending.then(undefined, (err: unknown) => { if (cancellation) markCallerCancelled(err); throw err; })
+            : pending) as unknown as T[];
         } finally { settled = true; }
       } finally {
         signal?.removeEventListener('abort', onAbort);
