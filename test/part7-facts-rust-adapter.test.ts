@@ -115,3 +115,15 @@ test('fact id members refuse a string id that is not plain decimal digits, befor
   await (adapters.expireAndDetachFact as Adapter)(brain, 'src', '100');
   expect(calls).toEqual([['expireAndDetachFact', [{ sourceId: 'src', id: 100 }]]]);
 });
+
+test('updateFenceFactCells sends only the permitted cells; extra properties cannot redirect the explicit fact or source', async () => {
+  const calls: unknown[] = [];
+  const brain = new Proxy({}, { get: (_target, member) => (...nativeArgs: unknown[]) => {
+    calls.push([member, nativeArgs]);
+    return Promise.resolve(null);
+  } }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  // A full fact row passed as the patch: structurally a FenceFactCells, but it carries other columns.
+  const row = { ...cells, id: 999, sourceId: 'other-src', source_id: 'other-src', rowNum: 4, slug: 'people/b' };
+  await (adapters.updateFenceFactCells as Adapter)(brain, 'src', 1, row);
+  expect(calls).toEqual([['updateFenceFactCells', [{ sourceId: 'src', id: 1, ...cells }]]]);
+});

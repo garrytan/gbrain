@@ -1,5 +1,5 @@
 /** Track 2 facts adapters. Integration adds these exports to STORE_MEMBERS. */
-import type { Part7FactsMembers, UnfencedFactScanRow } from '../../engine-members/part7-facts.ts';
+import type { FenceFactCells, Part7FactsMembers, UnfencedFactScanRow } from '../../engine-members/part7-facts.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { withDates } from '../store-codec.ts';
@@ -38,7 +38,13 @@ const SCAN_UNFENCED_FACT_DATES = ['valid_from', 'valid_until', 'expired_at'] as 
 export const scanUnfencedFactRows: Member<'scanUnfencedFactRows'> = (brain, sourceId) => guarded(() => storeCall({ member: 'scanUnfencedFactRows', sourceId }, async () => (await brain.scanUnfencedFactRows({ sourceId })).map((row: UnfencedFactScanRow) => withDates(row, SCAN_UNFENCED_FACT_DATES))));
 export const setFactSupersededBy: Member<'setFactSupersededBy'> = (brain, sourceId, id, supersededBy) => { const factRow = factId('setFactSupersededBy', id); return guarded(() => storeCall({ member: 'setFactSupersededBy', sourceId }, () => brain.setFactSupersededBy({ sourceId, id: factRow, supersededBy }))); };
 export const stampConversationSourceWindows: Member<'stampConversationSourceWindows'> = (brain, pairs) => { pairs.forEach(pair => integer('stampConversationSourceWindows', pair.id)); return guarded(() => storeCall({ member: 'stampConversationSourceWindows' }, () => brain.stampConversationSourceWindows({ pairs: pairs.map(pair => ({ id: pair.id, w: pair.w ?? null })) }))); };
-export const updateFenceFactCells: Member<'updateFenceFactCells'> = (brain, sourceId, id, cells) => { const factRow = factId('updateFenceFactCells', id); return guarded(() => storeCall({ member: 'updateFenceFactCells', sourceId }, () => brain.updateFenceFactCells({ sourceId, id: factRow, ...cells }))); };
+/** Only the FenceFactCells fields cross, after the explicit target: a caller's patch object can carry other columns (a full row), and those must never reach the store. */
+const fenceCells = (c: FenceFactCells): FenceFactCells => ({
+  kind: c.kind, visibility: c.visibility, notability: c.notability, context: c.context, validFrom: c.validFrom,
+  setValidUntil: c.setValidUntil, validUntil: c.validUntil, expiredAt: c.expiredAt, source: c.source, confidence: c.confidence,
+  claimMetric: c.claimMetric, claimValue: c.claimValue, claimUnit: c.claimUnit, claimPeriod: c.claimPeriod,
+});
+export const updateFenceFactCells: Member<'updateFenceFactCells'> = (brain, sourceId, id, cells) => { const factRow = factId('updateFenceFactCells', id); return guarded(() => storeCall({ member: 'updateFenceFactCells', sourceId }, () => brain.updateFenceFactCells({ sourceId, id: factRow, ...fenceCells(cells) }))); };
 export const adoptFactIntoFence: Member<'adoptFactIntoFence'> = (brain, sourceId, id, rowNum, slug, fact) => guarded(() => storeCall({ member: 'adoptFactIntoFence', sourceId }, () => brain.adoptFactIntoFence({ sourceId, id, rowNum, slug, fact })));
 export const clearFenceHoldRows: Member<'clearFenceHoldRows'> = (brain, key) => guarded(() => storeCall({ member: 'clearFenceHoldRows', sourceId: key.sourceId }, () => brain.clearFenceHoldRows(key)));
 export const moveKeptFactRows: Member<'moveKeptFactRows'> = (brain, sourceId, slug, ids, claimed) => guarded(() => storeCall({ member: 'moveKeptFactRows', sourceId }, () => brain.moveKeptFactRows(sourceId, slug, [...ids], [...claimed])));
