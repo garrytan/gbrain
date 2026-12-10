@@ -133,9 +133,21 @@ parityTest('g6 served card and link-origin text use the remote fence projection'
       && origins[0]?.compiled_truth === expected
       && origins[0]?.timeline === expected,
   });
+  // Per-arm id check (a test-contract fix, Ember's g6 ruling): ids stay within one arm. Each origin
+  // row still carries a live id, and that id reads back to the page this arm knows by slug, so a
+  // missing or wrong id fails its own arm.
+  for (const row of origins) {
+    expect(typeof row.id).toBe('number');
+    const [back] = await invoke<Array<{ id: number; slug: string }>>(engine, 'listPageRefsByIds', [[row.id]], f.alice);
+    expect(back?.slug).toBe('notes/text');
+    expect(back?.id).toBe(row.id);
+  }
   return {
     card: card.map(row => ({ slug: row.slug, compiled_truth: row.compiled_truth })),
-    origins: origins.map(row => ({ id: row.id, compiled_truth: row.compiled_truth, timeline: row.timeline })),
+    // No row ids here: the Postgres arm's sequences keep counting across cases (the reset
+    // truncates without a restart, harness.ts resetPostgres), so a compared id is per-arm
+    // state, not parity; the read's byte identity is the compiled text below.
+    origins: origins.map(row => ({ compiled_truth: row.compiled_truth, timeline: row.timeline })),
   };
 });
 
