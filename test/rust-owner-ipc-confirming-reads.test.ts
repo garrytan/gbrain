@@ -14,6 +14,8 @@ import {
 import { cliRenderContext, toAgentError } from '../src/core/agent-output.ts';
 import { CODES } from '../src/core/error-registry.ts';
 import { WRITE_MEMBERS } from '../src/core/rust-engine/member-access.ts';
+import { HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE } from '../src/core/engine-sql/version-prune.ts';
+import { LARGE_PAGE_VERSIONS_KEPT } from '../src/core/page-body/limits.ts';
 
 const forwarded = Object.entries(OWNER_IPC_ROUTES).filter(([, route]) => route === 'forward').map(([member]) => member);
 const writes = forwarded.filter(member => !ownerMemberOnlyReads(member));
@@ -117,6 +119,17 @@ describe('the confirming read for each forwarded write', () => {
       expect(named.length, `${member}'s advice names no read member: ${advice}`).toBeGreaterThan(0);
       for (const read of named) expect(OWNER_IPC_LOCAL_ONLY_READS.has(read) || read in RUST_ENGINE_MEMBERS, `${member}'s advice names ${read}, which is not a member`).toBe(true);
     }
+  });
+
+  // A prune deletes at most HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE versions a call, so a rerun of one that committed can
+  // delete more (first-day-fact-bindings parity: a second prune deletes 1 after the first deleted the cap). The advice
+  // must not promise a rerun deletes nothing more, and must say why no rerun is needed.
+  test('the holding-page prune advice states the per-call cap instead of promising a rerun deletes nothing more', () => {
+    const advice = confirmingReadAdvice('pruneHoldingPageVersions');
+    expect(advice).not.toContain('deletes nothing more');
+    expect(advice).toContain('there is nothing:');
+    expect(advice).toContain(`at most ${HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE} versions a call`);
+    expect(advice).toContain(`never one of the newest ${LARGE_PAGE_VERSIONS_KEPT}`);
   });
 
   test('Own-33 idempotent and served-read advice names only recoverable output limits', () => {

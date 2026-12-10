@@ -718,7 +718,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
 
   insertConfigIfAbsent: 'readStoredConfigValue for that key',
   setTakeSupersededBy: 'operator inspection required',
-  pruneHoldingPageVersions: 'getVersions for that slug: a rerun that committed deletes nothing more, so the kept count is the newest LARGE_PAGE_VERSIONS_KEPT either way',
+  pruneHoldingPageVersions: 'nothing: no rerun is needed. A prune deletes only the oldest excess versions, at most 100 versions a call and never one of the newest 5, and the next save of the holding page prunes again, so a lost prune is drained there',
   supersedeDuplicateFacts: 'operator inspection required',
   linkStruckDuplicateFacts: 'operator inspection required',
   restoreExtractorFact: 'operator inspection required',
