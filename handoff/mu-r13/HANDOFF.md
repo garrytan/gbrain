@@ -34,4 +34,19 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
      cargo 8/2; parity with addon-41ef 22/2 on embedded/served/config (the Exa case sends the family-tagged company).
    - N3/CARBON-7 a8f8cc3b9a: putPage catch reads currentRevision at exactSlug ? slug : normalizeSlug(slug), exactSlug read.
      Parity "a rejected revision check ..." green 25/0 x5; red (old pages.ts) 24/1 on the 3 Rust arms.
-4. N1 + CARBON-1: in progress.
+4. N1 + CARBON-1: in progress (second compaction at this point; no edits yet, head a8f8cc3b9a).
+   Design (served/session-calls.ts storedSlugClaimHolds ~l.422, called ~l.246):
+   - Closed allowlist of write members whose SQL runs validateSlug: putPage (slug args[0], opts args[2] only, plain
+     record, never args[1]), upsertChunks/sealChunks (args[0], args[2]), createSegmentedPageShell (args[0], args[2]),
+     lockPageKeys (args[0] key array: each key with slug === storedSlug checked in its key.sourceId). Others fail closed.
+   - Probe runs under withMemberClaim(frame claim) + caller access; target source must be in the claim grant
+     (grantedSources(), remote-arg-scope.ts) before any read, so an ungranted source is no existence oracle.
+   - Tests in test/rust-served-stored-slug-claim.serial.test.ts: hostile args[1].sourceId, oracle-gone (claim grants
+     only 'team'), lockPageKeys claim. Then re-run the N5 served revert-red with addon-fallback.
+5. N6 + N7 + CARBON-8: not started (fake.storedSlug only when claimed; non-txn stored_slug honor-or-refuse;
+   owner-ipc client emits stored_slug that owner-ipc server never reads).
+6. Gates, tallies, READY: not started. 7. Unit B merge/resume: not started.
+
+## Resume
+1. cd /var/tmp/wt-mu17 (detached at the mu-slug-exact head); rebuild addon with `bun run rust:build` if Rust changed.
+2. Continue step 4 from the design above; commit one finding per commit; `git push origin HEAD:vorflux/mu-slug-exact` (ff).
