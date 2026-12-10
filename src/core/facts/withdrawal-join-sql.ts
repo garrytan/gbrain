@@ -28,18 +28,20 @@ export interface FactWithdrawalMatchOpts {
   fpV1Expr?: string;
   matchVisibility?: boolean;
   /**
-   * 'distinct' (default for WHERE anti-joins): compares source_id/visibility with
-   * IS NOT DISTINCT FROM so w.fact_hash is the sole hash-/merge-joinable key.
-   * 'equal' (for SELECT-list / CASE correlated SubPlans): compares with = so the
-   * correlated SubPlan uses fact_withdrawals_pkey(source_id, visibility, ...).
+   * 'equal' (default): compares source_id/visibility with = so point lookups
+   * and correlated SubPlans keep the leading (source_id, visibility) B-tree
+   * Index Cond on fact_withdrawals_pkey.
+   * 'distinct' (for bulk multi-row WHERE anti-joins): compares source_id and
+   * visibility with IS NOT DISTINCT FROM so w.fact_hash is the sole
+   * hash-/merge-joinable equality, preventing visibility-only Merge Anti Joins.
    */
   keyMatch?: 'distinct' | 'equal';
 }
 
-function withdrawalExistsPair(opts: FactWithdrawalMatchOpts, defaultKeyMatch: 'distinct' | 'equal'): [string, string] {
+function withdrawalExistsPair(opts: FactWithdrawalMatchOpts): [string, string] {
   const f = opts.factAlias ?? 'f';
   const w = opts.withdrawalAlias ?? 'w';
-  const op = (opts.keyMatch ?? defaultKeyMatch) === 'distinct' ? 'IS NOT DISTINCT FROM' : '=';
+  const op = opts.keyMatch === 'distinct' ? 'IS NOT DISTINCT FROM' : '=';
   const fp = opts.fpExpr ?? `gbrain_fact_fingerprint(${f}.fact)`;
   const fpV1 = opts.fpV1Expr ?? `gbrain_fact_fingerprint_v1(${f}.fact)`;
   const vis = opts.matchVisibility === false ? '' : ` AND ${w}.visibility ${op} ${f}.visibility`;
@@ -49,11 +51,11 @@ function withdrawalExistsPair(opts: FactWithdrawalMatchOpts, defaultKeyMatch: 'd
 }
 
 export function notWithdrawnFactSql(opts: FactWithdrawalMatchOpts): string {
-  const [v2, v1] = withdrawalExistsPair(opts, 'distinct');
+  const [v2, v1] = withdrawalExistsPair(opts);
   return `NOT ${v2} AND NOT ${v1}`;
 }
 
 export function isWithdrawnFactSql(opts: FactWithdrawalMatchOpts): string {
-  const [v2, v1] = withdrawalExistsPair(opts, 'equal');
+  const [v2, v1] = withdrawalExistsPair(opts);
   return `(${v2} OR ${v1})`;
 }

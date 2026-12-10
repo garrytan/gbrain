@@ -200,7 +200,7 @@ async function wordStems(engine: BrainEngine, words: string[]): Promise<WordStem
  * ontology observation's page is provenance; a conversation fact's slot (GBRA-574 B2) is filed on its page.
  */
 export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS NULL AND f.valid_until <= now()))
-  AND ${notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f') })}
+  AND ${notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), keyMatch: 'distinct' })}
   AND (f.source_markdown_slug IS NULL OR (f.dimension IS NOT NULL AND NOT ${CONVERSATION_SLOT_SQL})
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug))
   AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})

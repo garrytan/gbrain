@@ -17,13 +17,15 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { AUDIT_ROW_SOURCES } from '../src/core/facts/audit-sources.ts';
 import {
   countStaleFactEmbeddings,
+  eligibleFactEmbedding,
   eligibleFactEmbeddingBase,
   notWithdrawnEmbeddingFactSql,
   partiallyEmbeddedFact,
   readOversizedStaleFacts,
-  retainedFactEmbedding,
+  retainedFactEmbeddingBase,
   staleFactEmbedding,
 } from '../src/core/facts/embedding-identity.ts';
+import { openFactClassSql, openFactsReasonSql } from '../src/core/repair/open-facts.ts';
 import { factFingerprintsLateralSql, isWithdrawnFactSql, notWithdrawnFactSql } from '../src/core/facts/withdrawal-join-sql.ts';
 import { withdrawalCoversFactSql } from '../src/core/access/member-facts.ts';
 import { embedStaleFacts } from '../src/core/embed-facts.ts';
@@ -292,10 +294,11 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
         lateral: true,
       },
       {
-        name: 'retainedFactEmbedding standalone',
-        sql: `SELECT count(*)::int AS n FROM facts f WHERE f.source_id = $1 AND ${retainedFactEmbedding}`,
+        name: 'retainedFactEmbedding bulk lateral',
+        sql: `SELECT count(*)::int AS n FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
+               WHERE f.source_id = $1 AND ${retainedFactEmbeddingBase} AND ${notWithdrawnEmbeddingFactSql('fp')}`,
         params: [SOURCE_A, [...AUDIT_ROW_SOURCES]],
-        lateral: false,
+        lateral: true,
       },
       {
         name: 'people candidates SELECT+WHERE',
@@ -315,6 +318,26 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
                 FROM (SELECT ${isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })} AS wd
                         FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
                        WHERE f.source_id = $1) x`,
+        params: [SOURCE_A],
+        lateral: true,
+      },
+      {
+        name: 'open-facts countReasons',
+        sql: `SELECT cls, reason, count(*)::int AS n
+                FROM (SELECT ${openFactClassSql('f')} AS cls, COALESCE(${openFactsReasonSql('f', 'fp')}, 'eligible') AS reason
+                        FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
+                       WHERE f.source_id = $1 AND f.visibility = 'private' AND f.created_at < now()) x
+               GROUP BY cls, reason ORDER BY cls, reason`,
+        params: [SOURCE_A],
+        lateral: true,
+      },
+      {
+        name: 'open-facts planWindow',
+        sql: `SELECT f.id, f.row_num, f.fact, f.source_markdown_slug, ${openFactClassSql('f')} AS cls
+                FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
+               WHERE f.source_id = $1 AND f.visibility = 'private' AND f.created_at < now()
+                 AND f.id > 0 AND ${openFactsReasonSql('f', 'fp')} IS NULL
+               ORDER BY f.id LIMIT 100`,
         params: [SOURCE_A],
         lateral: true,
       },
@@ -342,6 +365,30 @@ for (const backend of testBackends()) describe(`fact_withdrawals anti-join plan 
           }
         }
       }
+    }
+  });
+
+  test('single-row embed UPDATE keeps leading (source_id, visibility) and fact_hash in fact_withdrawals_pkey Index Cond', async () => {
+    await engine.executeRaw('ANALYZE fact_withdrawals');
+    const [{ id }] = await engine.executeRaw<{ id: string }>('SELECT id::text FROM facts WHERE source_id = $1 ORDER BY id LIMIT 1', [SOURCE_A]);
+    const plan = await engine.transaction(async tx => {
+      await tx.executeRaw('SET LOCAL enable_seqscan = off');
+      const rows = await tx.executeRaw<{ 'QUERY PLAN': unknown }>(
+        `EXPLAIN (FORMAT JSON) UPDATE facts f SET embedding_model = $3
+          WHERE f.source_id = $1 AND ${eligibleFactEmbedding} AND ${staleFactEmbedding} AND f.id = $5::bigint`,
+        [SOURCE_A, [...AUDIT_ROW_SOURCES], MODEL, dims, id],
+      );
+      return parseExplainJson(rows);
+    });
+    const withdrawalScans = collectNodes(plan).filter(n =>
+      (n['Node Type'] === 'Index Scan' || n['Node Type'] === 'Index Only Scan') && n['Relation Name'] === 'fact_withdrawals',
+    );
+    expect(withdrawalScans.length).toBe(2);
+    for (const scan of withdrawalScans) {
+      const cond = String(scan['Index Cond'] ?? '');
+      expect(cond).toContain('source_id');
+      expect(cond).toContain('visibility');
+      expect(cond).toContain('fact_hash');
     }
   });
 

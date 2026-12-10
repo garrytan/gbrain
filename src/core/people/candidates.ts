@@ -99,7 +99,7 @@ export interface CandidatesReport {
 }
 
 const LIVE = 'f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
-const NOT_WITHDRAWN = notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' });
+const NOT_WITHDRAWN = notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' });
 
 /** The stable, name-free id of a candidate: 16 hex of sha256 over the source and its key. */
 export function candidateId(sourceId: string, key: string): string {

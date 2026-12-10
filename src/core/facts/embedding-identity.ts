@@ -22,7 +22,9 @@ export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_
 export function notWithdrawnEmbeddingFactSql(fpAlias?: string): string {
   return notWithdrawnFactSql({
     subjectSql: WITHDRAWAL_SUBJECT_PREDICATE,
-    ...(fpAlias ? { fpExpr: `${fpAlias}.fp`, fpV1Expr: `${fpAlias}.fp_v1` } : {}),
+    ...(fpAlias
+      ? { fpExpr: `${fpAlias}.fp`, fpV1Expr: `${fpAlias}.fp_v1`, keyMatch: 'distinct' as const }
+      : { keyMatch: 'equal' as const }),
   });
 }
 
