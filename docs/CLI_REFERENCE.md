@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **277 commands**, **789 flags**, **4 `--json` fields**, **580 config keys**, and **1003 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **279 commands**, **798 flags**, **4 `--json` fields**, **580 config keys**, and **1003 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -60,6 +60,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain calibration` | — | Run `gbrain calibration --help`. |
 | `gbrain call` | — | Raw tool invocation |
 | `gbrain cancel-write-request` | `--request-id` | Cancel your accepted write before it publishes; returns the receipt. |
+| `gbrain capabilities` | `--ops` | Which gbrain ops this installation serves and this connection can call now, listed or not, with the fix for each one that is not callable. |
 | `gbrain capture` | — | Single entrypoint for getting content into the brain (a page; a fact to recall later is `remember`) |
 | `gbrain check-backlinks` | — | Find/fix missing back-links across brain |
 | `gbrain check-resolvable` | — | Validate skill tree (reachability/MECE/DRY) |
@@ -103,6 +104,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | --- | --- | --- |
 | `gbrain edge-proposals` | — | Run `gbrain edge-proposals --help`. |
 | `gbrain edges-backfill` | — | Run `gbrain edges-backfill --help`. |
+| `gbrain edit` | `--edits`, `--expected-revision`, `--reason`, `--request-id`, `--section`, `--slug`, `--source-id`, `--within` | Partial edit: prefer this over put_page for small changes. |
 | `gbrain embed` | — | Generate/refresh embeddings |
 | `gbrain embeddings` | — | Subcommands: enable, prewarm. |
 | `gbrain engine` | — | Subcommands: status, swap. |

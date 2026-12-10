@@ -786,13 +786,23 @@
     },
     {
       "argv": "loops",
-      "exitCode": 1,
-      "stderr": [
-        "Error [requires_local_engine]: `gbrain loops` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
-        "Fix: gbrain loops",
-        "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
-      ],
-      "stdout": []
+      "exitCode": 0,
+      "stderr": [],
+      "stdout": [
+        "gbrain loops — inspect and manage open loops",
+        "  list  [--status open|done|dropped|stale] [--type <loop_type>] [--source <id>] [--json]",
+        "  show  <id> [--json]",
+        "  done  <id> [--note <text>]   mark handled",
+        "  drop  <id> [--note <text>]   not going to do it",
+        "  drop  sender <email> [--source <id>] [--note <text>] [--dry-run]",
+        "        close every open reply-owed loop from one sender (preview with --dry-run; cannot be undone)",
+        "  mute  sender <email> | thread <thread-id>   [--source <id>] [--dry-run]",
+        "        stop new loops and close its open reply-owed loops",
+        "  unmute sender <email> | thread <thread-id>  [--source <id>] [--dry-run]",
+        "        undo a mute; loops it closed are re-checked on the next sync",
+        "",
+        "The ranked digest lives at: gbrain waiting"
+      ]
     },
     {
       "argv": "claims",

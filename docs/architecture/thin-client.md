@@ -101,15 +101,14 @@ carries the routing-seam picture):
   `RemoteMcpErrorReason` union the dispatcher's `never` switch keys off.
   Full symbol-level detail: the `src/core/mcp-client.ts` entry in
   [`KEY_FILES.md`](./KEY_FILES.md).
-- `src/commands/recall.ts` — explicit `--budget-policy` calls bypass the local
-  engine in the CLI dispatcher and use the remote recall operation, as do the
-  fact-list forms (no `--query`/`--budget-tokens`). An in-process `--query` or
-  `--budget-tokens` call without a policy is refused with a hint naming the
-  policy flag. The dispatcher reuses the command's parser, so a query value that
-  resembles a policy flag does not activate this route. An explicit `--brain` is
-  rejected as on the shared thin route. `--source`/`--source-id`, environment and dotfile scope use the
-  engine-free resolver; an explicit `default` is forwarded, not dropped.
-  The host's declared `recall.source_id` narrows both arms through the existing
+- `src/commands/recall.ts` — every `recall` form (fact-list reads, `--question`,
+  `--query`, `--budget-tokens`, and explicit `--budget-policy`) bypasses the
+  local engine in the CLI dispatcher and calls remote `recall`, forwarding
+  `query` and `budget_tokens` unchanged without manufacturing `budget_policy`.
+  An explicit `--brain` is rejected as on the shared thin route.
+  `--source`/`--source-id`, environment and dotfile scope use the engine-free
+  resolver; an explicit `default` is forwarded, not dropped. The host's
+  declared `recall.source_id` narrows both arms through the existing
   authorization resolver. On a local install, a call without a policy runs locally.
 - `src/core/cli-options.ts` — `parseGlobalFlags` supports `--timeout=Ns`
   (accepts `30s`, `2m`, `500ms`, plain ms). Default `null` = per-command
@@ -127,6 +126,23 @@ carries the routing-seam picture):
   chunk_count, last_sync_iso}` for the thin-client identity banner. Reuses
   `engine.getStats()`; the banner's 60s client-side TTL bounds frequency to
   ≤1/60s per CLI process.
+- `src/cli/commands/waiting.ts` + `src/cli/commands/loops.ts` + `src/commands/loops.ts` — Thin-client
+  `waiting` and `loops` (`list`, `show`, `done`, `drop`, and scoped
+  `mute`/`unmute`) route over remote `open_loops`/`loops_close`/`loops_mute`/
+  `loops_unmute` without opening a local engine, omitting the local
+  `ALL_SOURCES` sentinel and rendering redacted `waiting` payloads client-side
+  with host-operator stale sync hints. Host-only `loops drop sender` and
+  sourceless `loops mute`/`unmute` refuse with Agent Operator v1
+  `requires_local_engine` (`fix.actor = "host_admin"`, `fix.next = "tell_user_to_run"`).
+- `src/cli/edit-file-args.ts` + `src/commands/takes-format.ts` — `gbrain edit`
+  (`edit_page`) and `gbrain capabilities` route through `runThinClientRouted`;
+  `edit` explicitly JSON-decodes `--edits-file`/`--section-file` (accepting
+  `-` for stdin and resolving relative paths via `resolveCallerPath`, as
+  `query --image` also does), enforces `edits`/`section` XOR before RPC, and
+  preserves `request_id` minting, write-wait replay, and exit-10 pending
+  receipts. Thin-client `takes search` renders human output through pure
+  `takes-format.ts` and rejects unsupported `--who`/`--holder`/`--semantic`
+  flags before RPC.
 - `src/commands/{salience,anomalies,graph-query,think}.ts` — Per-command
   thin-client routing branches. These commands bypass the operation-layer
   dispatch in cli.ts (call `engine.foo()` directly), so each gets its own
