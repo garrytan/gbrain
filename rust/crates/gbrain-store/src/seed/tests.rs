@@ -1327,3 +1327,202 @@ fn log_record_count(s: &Store) -> usize {
     .unwrap();
     n
 }
+
+/// N2: a member's write on the store's own host, even one confined to an open-time key, is not the
+/// store's own open-time upkeep: it names a principal, so the store refuses the seed.
+#[test]
+fn a_member_write_to_an_open_time_key_refuses_the_seed() {
+    use crate::test_support::mu_logged_store;
+    use std::sync::Arc;
+
+    let s = mu_logged_store(Arc::new(crate::SystemEnv));
+    let before = log_record_count(&s);
+    let member = crate::trust::WriteTrust {
+        attribution: crate::write_trust::WriteAttribution {
+            principal_kind: Some("member".into()),
+            principal_id: Some("alice-example".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    s.write_as(member, |tx| {
+        tx.put(
+            &keys::text(keys::CONFIG, &["chunk_strategy"]),
+            b"\"member\"",
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        log_record_count(&s) - before,
+        1,
+        "the member write commits one log record"
+    );
+    let err = s
+        .import_relation(SEED, "config", vec![row(&[("key", "k"), ("value", "v")])])
+        .unwrap_err();
+    assert_eq!(err.code, INVALID_STATE);
+    assert!(err.message.contains("not empty"), "{}", err.message);
+}
+
+/// N2: a store with no open origin of its own cannot prove a log record is its own open-time upkeep,
+/// so an empty-writer record from any host refuses the seed.
+#[test]
+fn a_store_without_an_open_origin_refuses_an_empty_writer_log_record() {
+    let s = store();
+    let origin = crate::commit_log::WriteOrigin {
+        host_id: "e0000000-0000-4000-8000-0000000000e1".into(),
+        incarnation: "e0000000-0000-4000-8000-0000000000e2".into(),
+        writer_id: String::new(),
+    };
+    let chunk_strategy = keys::text(keys::CONFIG, &["chunk_strategy"]);
+    let value = crate::commit_log::encode_record(
+        &origin,
+        0,
+        &[],
+        [(
+            chunk_strategy.as_slice(),
+            crate::commit_log::LogOpRef::Put(b"\"x\""),
+        )],
+    );
+    s.write(|tx| {
+        tx.put(
+            &crate::commit_log::record_key(crate::commit_log::CommitPosition::new(1, 0)),
+            &value,
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        log_record_count(&s),
+        1,
+        "the foreign record is the only log record"
+    );
+    let err = s
+        .import_relation(SEED, "config", vec![row(&[("key", "k"), ("value", "v")])])
+        .unwrap_err();
+    assert_eq!(err.code, INVALID_STATE);
+    assert!(err.message.contains("not empty"), "{}", err.message);
+}
+
+/// N2: retention can trim every record of a real write (the trim is not logged), so a store whose log
+/// meta says records were trimmed cannot prove it is fresh and refuses the seed.
+#[test]
+fn a_store_whose_log_trimmed_a_real_write_refuses_the_seed() {
+    use crate::pages::{PageInput, PutPageOptions};
+    use crate::test_support::mu_logged_store_with_retention;
+    use std::sync::Arc;
+
+    let s = mu_logged_store_with_retention(Arc::new(crate::SystemEnv), 1);
+    s.put_page(
+        "notes/trimmed-put",
+        &PageInput {
+            title: "P".into(),
+            page_type: "note".into(),
+            compiled_truth: "Body.".into(),
+            ..Default::default()
+        },
+        &PutPageOptions::default(),
+    )
+    .unwrap();
+    wipe_unallowed_data_keys(&s);
+    assert_eq!(log_record_count(&s), 0, "retention trimmed every record");
+    let meta = crate::commit_log::read_meta(&*s.read().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(meta.trimmed_through.is_some(), "the meta records the trim");
+    let err = s
+        .import_relation(SEED, "config", vec![row(&[("key", "k"), ("value", "v")])])
+        .unwrap_err();
+    assert_eq!(err.code, INVALID_STATE);
+    assert!(err.message.contains("not empty"), "{}", err.message);
+}
+
+/// N2: only a log meta with no trim and no promotion lineage proves a log holds every record since it began.
+#[test]
+fn only_an_untrimmed_single_timeline_log_meta_proves_fresh() {
+    use crate::commit_log::{CommitPosition, LogMeta, Timeline};
+    let base = LogMeta {
+        since: CommitPosition::new(1, 0),
+        newest: CommitPosition::new(1, 0),
+        trimmed_through: None,
+        lineage: Vec::new(),
+    };
+    assert!(super::log_meta_proves_fresh(None));
+    assert!(super::log_meta_proves_fresh(Some(&base)));
+    let trimmed = LogMeta {
+        trimmed_through: Some(CommitPosition::new(1, 0)),
+        ..base.clone()
+    };
+    assert!(!super::log_meta_proves_fresh(Some(&trimmed)));
+    let promoted = LogMeta {
+        lineage: vec![Timeline {
+            id: "0190a000-0000-7000-8000-000000000001".into(),
+            from: CommitPosition::new(1, 0),
+        }],
+        ..base
+    };
+    assert!(!super::log_meta_proves_fresh(Some(&promoted)));
+}
+
+/// CARBON-5: the own-upkeep test of one log record. The control is the store's own empty-writer record on its own host
+/// with one open-time op; each other record differs from it in one field and refuses (fails closed).
+#[test]
+fn only_an_own_host_writerless_open_time_record_is_own_upkeep() {
+    use crate::commit_log::{CommitPosition, CommitRecord, LogOp, WriteOrigin};
+    let open = crate::commit_log::scope::RowOrigin {
+        host_id: "d0000000-0000-4000-8000-0000000000d1".into(),
+        incarnation: "d0000000-0000-4000-8000-0000000000d2".into(),
+    };
+    let open_time = vec![keys::text(keys::CONFIG, &["chunk_strategy"])];
+    let control = CommitRecord {
+        position: CommitPosition::new(1, 0),
+        origin: WriteOrigin {
+            host_id: open.host_id.clone(),
+            incarnation: "d0000000-0000-4000-8000-0000000000d3".into(),
+            writer_id: String::new(),
+        },
+        commit_time: 0,
+        write_ids: Vec::new(),
+        ops: vec![(open_time[0].clone(), LogOp::Put(b"\"x\"".to_vec()))],
+    };
+    assert!(
+        super::own_open_time_write(&control, Some(&open), &open_time),
+        "control"
+    );
+    let mut named = control.clone();
+    named.origin.writer_id = "writer-example".into();
+    assert!(
+        !super::own_open_time_write(&named, Some(&open), &open_time),
+        "a named writer"
+    );
+    let mut no_ops = control.clone();
+    no_ops.ops.clear();
+    assert!(
+        !super::own_open_time_write(&no_ops, Some(&open), &open_time),
+        "no ops"
+    );
+    let mut request = control.clone();
+    request.write_ids = vec!["req-1".into()];
+    assert!(
+        !super::own_open_time_write(&request, Some(&open), &open_time),
+        "write ids"
+    );
+    let mut foreign = control.clone();
+    foreign.origin.host_id = "f0000000-0000-4000-8000-0000000000f1".into();
+    assert!(
+        !super::own_open_time_write(&foreign, Some(&open), &open_time),
+        "a foreign host"
+    );
+    assert!(
+        !super::own_open_time_write(&control, None, &open_time),
+        "no open origin"
+    );
+    let mut data = control.clone();
+    data.ops = vec![(
+        keys::text(keys::CONFIG, &["other"]),
+        LogOp::Put(b"1".to_vec()),
+    )];
+    assert!(
+        !super::own_open_time_write(&data, Some(&open), &open_time),
+        "a key outside open time"
+    );
+}
