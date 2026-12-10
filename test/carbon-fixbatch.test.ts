@@ -40,6 +40,11 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { linkMember } from '../src/core/access/actor.ts';
+import { recordSlugLineAlias } from '../src/core/page-state/rename-alias.ts';
+import { authorizePageVisibility } from '../src/core/persistence/page-visibility.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { parseRescopeTokenArgs, rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
+import type { WriteAuthority } from '../src/core/persistence/model.ts';
 import { setMemberLabelledOnly } from '../src/core/access/labelled-only.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -626,6 +631,106 @@ for (const kind of testBackends()) {
         }
       });
     }, 600_000);
+
+    test(`a bare alias of a hidden page is a citation, never a label (Capy 01M9G10Y20CPJ7P8C9703J1GZS) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The bare-name label rule answered '' for any bare word no pages row matched — but a rename alias
+        // (slug_aliases) is not a pages row: a citation of `old-name` whose canonical page is hidden resolved to a
+        // label, so the hidden citation was neither masked from the edit view, nor withheld from the append tail,
+        // nor blanked in the receipt's diff. A bare word is a label only when neither a live page nor an alias
+        // resolves it.
+        const member = await memberAuth('fix-member');
+        await addMember(engine, 'reader-example');
+        await engine.putPage('notes/alias-hidden', { type: 'note', title: 'Alias hidden', compiled_truth: 'ALIAS hidden private.', timeline: '', frontmatter: { readable_by: ['member:reader-example'] } }, { sourceId: 'default' });
+        await recordSlugLineAlias(engine, 'default', 'old-name', 'notes/alias-hidden');
+        const slug = 'notes/alias-parent';
+        const line = '- **2026-12-10** | old-name — ALIAS_CANARY';
+        await engine.putPage(slug, { type: 'note', title: slug, timeline: '', compiled_truth: `Intro line\n${line}\nTail line.`, frontmatter: {} }, { sourceId: 'default' });
+        // The edit view masks the citation: an edit over the citing line matches nothing.
+        const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+        const over = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: line, new_text: '' }], request_id: randomUUID() });
+        expect([over.isError, over.code]).toEqual([true, 'edit_no_match']);
+        // The append precondition withholds the tail digest and never confirms a guess.
+        const append = await call(member, 'append_page', { slug, text: 'next', expected_tail_sha256: 'a'.repeat(64), request_id: randomUUID() });
+        expect([append.isError, append.code]).toEqual([true, 'tail_changed']);
+        expect(JSON.parse(String(append.body.detail)).current_tail_sha256).toBeNull();
+        expect(await tailSha(member, slug)).toBeUndefined();
+        // The receipt's diff blanks the citation line's quoted text.
+        const editedRequestId = randomUUID();
+        const edited = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], request_id: editedRequestId });
+        expect(edited.isError).toBe(false);
+        const receipt = await call(member, 'get_write_request', { request_id: editedRequestId });
+        expect(JSON.stringify(receipt.body)).not.toContain('ALIAS_CANARY');
+      });
+    }, 180_000);
+
+    test(`the bare-name oracle stays exactly as ruled: folder and link probes answer missing == unreadable, only a bare probe differs (Capy 01M9G10Y20CPJ7P8C9703J1GZT) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // The ruled trade-off (EMBER-11321-capy-r3-decision, option A): a bare single-word name with no live page
+        // and no alias is a timeline provenance label and stays editable, so a bare probe that names a hidden
+        // page is refused where a label is accepted — the narrow, named loss. This test pins the oracle's exact
+        // limits so no later change widens it silently: folder-shaped and link-shaped probes keep the
+        // missing-equals-unreadable rule everywhere (no oracle), and the bare probe keeps the difference in the
+        // one ruled direction only.
+        const member = await memberAuth('fix-member');
+        await addMember(engine, 'reader-example');
+        await engine.putPage('notes/oracle-hidden', { type: 'note', title: 'Oracle hidden', compiled_truth: 'ORACLE hidden private.', timeline: '', frontmatter: { readable_by: ['member:reader-example'] } }, { sourceId: 'default' });
+        await engine.putPage('bare-hidden', { type: 'note', title: 'Bare hidden', compiled_truth: 'BARE hidden private.', timeline: '', frontmatter: { readable_by: ['member:reader-example'] } }, { sourceId: 'default' });
+        const cases: Array<[string, string, string]> = [
+          ['notes/oracle-hidden', 'notes/oracle-missing', 'ORACLE_FOLDER_CANARY'],
+          ['bare-hidden', 'bare-missing', 'ORACLE_BARE_CANARY'],
+        ];
+        for (const [cited, missing, canary] of cases) {
+          const slug = `notes/oracle-${canary.includes('FOLDER') ? 'folder' : 'bare'}`;
+          await engine.putPage(slug, { type: 'note', title: slug, timeline: '', compiled_truth: `Intro line\n- **2026-12-10** | ${cited} — ${canary}\nTail line.`, frontmatter: {} }, { sourceId: 'default' });
+          const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+          const overHidden = await call(member, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: `- **2026-12-10** | ${cited} — ${canary}`, new_text: '' }], request_id: randomUUID() });
+          expect([overHidden.isError, overHidden.code, `${cited} hidden`]).toEqual([true, 'edit_no_match', `${cited} hidden`]);
+          const missingSlug = `notes/oracle-${canary.includes('FOLDER') ? 'folder' : 'bare'}-missing`;
+          await engine.putPage(missingSlug, { type: 'note', title: missingSlug, timeline: '', compiled_truth: `Intro line\n- **2026-12-10** | ${missing} — ${canary}_MISSING\nTail line.`, frontmatter: {} }, { sourceId: 'default' });
+          const missingRevision = (await engine.readPageSnapshot(missingSlug, { sourceId: 'default' }))!.revision;
+          const overMissing = await call(member, 'edit_page', { slug: missingSlug, expected_revision: missingRevision, edits: [{ old_text: `- **2026-12-10** | ${missing} — ${canary}_MISSING`, new_text: '' }], request_id: randomUUID() });
+          // A folder-shaped missing name answers as unreadable (refused, the anti-oracle); a bare missing name
+          // is a label (editable). Only these two answers exist, and only in the ruled directions.
+          expect([overMissing.isError, overMissing.code, `${missing} missing`]).toEqual(cited.includes('/') ? [true, 'edit_no_match', `${missing} missing`] : [false, undefined, `${missing} missing`]);
+        }
+      });
+    }, 180_000);
+
+    test(`the publication gate never reads the ambient caller's grant, and the writer's own read grades keep its grant (Capy 01M9G10Y20CPJ7P8C9703J1GZV) (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // renderWriterReadPolicy fell back to the ambient caller-access record for the grant, so a stored
+        // publication's answer depended on whatever caller scope surrounded it (none in consumer.ts and
+        // effect-recovery.ts, a foreign one under a dispatch): a granted credential lost its own grant, and a
+        // writer under another caller's grant was widened. The gate now renders an explicit empty grant — the
+        // same answer everywhere — while the writer's own read grades keep gathering its grant.
+        const member = await memberAuth('fix-member');
+        await addMember(engine, 'reader-example');
+        // A page the writer's member access admits (its readers name the member) that only the privacy part
+        // hides: the one shape a private-pages grant can open, so the ambient grant is the only difference
+        // between the two scopes below.
+        await engine.putPage('notes/gate-private', { type: 'note', title: 'Gate private', compiled_truth: 'GATE private.', timeline: '', frontmatter: { readable_by: ['member:fix-member'], visibility: 'private' } }, { sourceId: 'default' });
+        const authority = { version: 1, principal: { kind: 'legacy_token', id: String(member.principal.id) }, remote: true, excludePrivate: true, sourceId: 'default',
+          sourceIncarnation: 'unused', scopes: ['read', 'write'], operations: null, slugPrefixes: null } as unknown as WriteAuthority;
+        const gate = () => authorizePageVisibility(engine, authority, 'notes/gate-private').then(() => 'allowed', (e: { code: string }) => e.code);
+        const bare = await gate();
+        const foreign = await withCallerAccess({ identity: ['member:fix-member'], privateReadableSources: ['default'] }, gate);
+        expect(foreign).toBe(bare); // never the ambient caller's grant: same answer under a foreign scope
+        expect(bare).toBe('page_not_found'); // and that answer is the readers test's refusal
+        // The writer's own read grades keep its grant: a granted member's citation of the grant-opened private
+        // page is not masked, so its edit over the citing line still matches.
+        const grantName = `fixbatch-granted-${randomUUID().slice(0, 8)}`;
+        const minted = await mintLegacyToken(engine, { name: grantName, scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+        await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'fix-member' });
+        await rescopeLegacyToken(engine, parseRescopeTokenArgs([grantName, '--private-pages', 'granted-sources']));
+        const granted = { token: minted.token, principal: { kind: 'legacy_token', id: minted.id }, member: { id: 'fix-member', groups: [] }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] } as unknown as Auth;
+        const slug = 'notes/gate-grades';
+        await engine.putPage(slug, { type: 'note', title: slug, timeline: '', compiled_truth: `Intro line\n- **2026-12-10** | notes/gate-private — GRADES_CANARY\nTail line.`, frontmatter: {} }, { sourceId: 'default' });
+        const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+        const over = await call(granted, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: '- **2026-12-10** | notes/gate-private — GRADES_CANARY', new_text: '' }], request_id: randomUUID() });
+        expect(over.isError).toBe(false);
+      });
+    }, 180_000);
 
     test(`a delimiter at the head boundary and on a row boundary still names its source (Capy) (${kind})`, async () => {
       await fixture(kind, async () => {

@@ -55,7 +55,16 @@ export async function excludesPrivateWritesAtAdmission(engine: SqlEngine, remote
  * member disabled or unbound after submission (a queued job, a replay) loses the page before commit, and the
  * member-access part applies even when an operator relaxed privacy.
  */
-export async function authorizePageVisibility(engine: VisibilityEngine, authority: WriteAuthority, page: string): Promise<void> {
+export function authorizePageVisibility(engine: VisibilityEngine, authority: WriteAuthority, page: string): Promise<void> {
+  // Capy 01M9G10Y20CPJ7P8C9703J1GZV: the gate renders its probe and its writer policy under an explicit empty
+  // private-pages grant, never the ambient caller's record — a stored publication answers the same under no
+  // caller scope (consumer.ts, effect-recovery.ts) and under a foreign caller's grant (the dispatch paths), and
+  // the readers test stays the gate's rule. The writer's own read grades keep its grant (writerReadPolicyForReads
+  // gathers credentialPrivateSources separately).
+  return withCallerAccess({ privateReadableSources: [] }, () => authorizePageVisibilityInner(engine, authority, page));
+}
+
+async function authorizePageVisibilityInner(engine: VisibilityEngine, authority: WriteAuthority, page: string): Promise<void> {
   if (!authority.remote) return;
   const slug = authorizedSlug(authority, page);
   // GBRA-108 design 1: a labelled-only writer reads only pages that name it, so the empty-identity shortcut (a page every

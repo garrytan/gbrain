@@ -373,7 +373,12 @@ export async function resolveCitationTarget(engine: BrainEngine, sourceId: strin
   // otherwise refuse every ordinary timeline edit over it (missing and unreadable answer alike for every caller
   // but the stored owner). Slash-shaped and link-shaped sources keep that rule: a prober's guessed slug stays
   // indistinguishable from an unreadable one.
+  // Capy 01M9G10Y20CPJ7P8C9703J1GZS: an alias row is not a pages row, so the live-page test alone missed a
+  // rename: a bare name slug_aliases points at resolves to its canonical page and stays a citation of it, hidden
+  // or not — a bare word is a label only when neither a live page nor an alias resolves it.
   if (bare && !/[/[]/.test(source)) {
+    const aliased = await engine.resolveSlugWithAlias(bare, sourceId);
+    if (aliased !== bare) return aliased;
     const [live] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`, [sourceId, bare]);
     if (!live) return '';
   }

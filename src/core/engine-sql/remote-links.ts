@@ -65,7 +65,10 @@ export interface WriterReadPolicy {
  * grades widen separately (page-visibility.ts writerReadPolicyForReads → credentialPrivateSources).
  */
 export function renderWriterReadPolicy(policy: WriterReadPolicy, pageAlias: string, hidePrivate: boolean): string {
-  const fragment = withCallerAccess({ folderCoverage: policy.folderCoverage, ...(policy.owner ? { owner: true } : {}) },
+  // Capy 01M9G10Y20CPJ7P8C9703J1GZV: an explicit empty private-pages grant, never the ambient caller's record —
+  // a stored publication answers the same under no caller scope and under a foreign caller's grant; the
+  // link-target readers test below renders member access alone, so nothing else consults a grant here.
+  const fragment = withCallerAccess({ folderCoverage: policy.folderCoverage, ...(policy.owner ? { owner: true } : {}), privateReadableSources: [] },
     () => `(${accessAllowedForAllSql(pageAlias, policy.identities, policy.satisfiedRuleIds)} AND ${hidePrivate ? privacyForCaller(pageAlias, privacyPartSql(pageAlias)) : 'TRUE'})`);
   return policy.labelledOnly ? `(${fragment} AND ${labelledOnlyForSql(pageAlias, policy.identities, policy.satisfiedRuleIds)})` : fragment;
 }
