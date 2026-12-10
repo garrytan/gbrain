@@ -252,6 +252,8 @@ const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosine
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
   'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
+  // The held-move planners' page and due reads: they select rows and never write.
+  'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
   // These C1a members select rows (including locking reads) and never commit a write.
   'probeTargetRows', 'projectionRebuildProgress', 'maxFenceRowNum', 'probeNoopEmbeddingSettle', 'selectClaimableEffect', 'lockNoopEmbeddingWindow',
   // Part 6 diagnostics: these probes do not change stored rows.
@@ -312,6 +314,10 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
   'expireFactsOfGonePages', 'lockSourceShared', 'lockAgentWritebackSetting',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
+  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates', 'detachFenceRowFacts',
+  'setTakeSupersededBy', 'pruneHoldingPageVersions', 'insertConfigIfAbsent',
+  // The chronicle ledger writes: the store chronicleStore returns writes through the engine itself, so the call is unmapped.
+  'chronicleStore', 'upsertChronicleRow', 'reserveChronicleJudgeSlot', 'pruneChronicleReservations',
   // Part 6 writes retain fail-closed invalidation until a complete relation plan exists.
   'advanceSourceCommit',
   'backfillSearchVectors',
