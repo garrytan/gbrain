@@ -12,6 +12,8 @@
 # `os` is the runner's OS (Linux, macOS or Windows) when RUNNER_OS is set.
 # gstack refuses a run under a .gstack/pregate.json run profile that sets `os`
 # unless tree.json records that OS (gstack docs/pregate.md#run-evidence).
+# Rust paths require a passing, nonzero rust-cargo execution entry; a skipped
+# Rust test never proves source execution. Existing Bun loaded-file rules stay.
 # `files` (every test file the run loaded, repo-relative, across lanes and
 # arms; a file whose tests all skipped counts, because the remote gate's
 # inventory lists the same env- and platform-gated files) and `tests` (its
@@ -48,8 +50,8 @@ else
     elif ((.failures // []) | length) > 0 then "ci-manifest.json lists \(.failures | length) failing test(s) in the newest attempt of each job"
     else "" end' "$MANIFEST" 2>&1) || problem="ci-manifest.json is unreadable: $problem"
   if [ -z "$problem" ]; then
-    if ! jq -c '{files: ([.files[].file | select(test("\\.test\\.[cm]?[jt]sx?$"))] | unique), tests: ([.files[].executed] | add // 0)}
-      + (if any(.files[]; .rerun == true) then {rerun_files: ([.files[] | select(.rerun == true) | .file | select(test("\\.test\\.[cm]?[jt]sx?$"))] | unique), attempts: .attempts} else {} end)' "$MANIFEST" > "$evidence" 2>/dev/null; then
+    if ! jq -c '{files: ([.files[] | select((.file | test("\\.test\\.[cm]?[jt]sx?$")) or (.lane == "rust-cargo" and .executed > 0 and .failed == 0 and (.file | test("^rust/.*\\.rs$")))) | .file] | unique), tests: ([.files[].executed] | add // 0)}
+      + (if any(.files[]; .rerun == true) then {rerun_files: ([.files[] | select(.rerun == true) | select((.file | test("\\.test\\.[cm]?[jt]sx?$")) or (.lane == "rust-cargo" and .executed > 0 and .failed == 0 and (.file | test("^rust/.*\\.rs$")))) | .file] | unique), attempts: .attempts} else {} end)' "$MANIFEST" > "$evidence" 2>/dev/null; then
       problem="ci-manifest.json has no readable files list"; echo '{}' > "$evidence"
     elif [ "$(jq '.files | length' "$evidence")" -eq 0 ]; then
       problem="ci-manifest.json lists no test file"; echo '{}' > "$evidence"
