@@ -290,8 +290,18 @@ PY
 ```
 6. **Cross-link (opt-in):** append back-links only to existing audience-compatible `people/` and `companies/` pages confirmed via `get_page`.
 
-## Contract & Anti-Patterns
+## Contract
 
-- **Guarantees:** deterministic verbatim quote + unaltered `<details>` raw-source verification, single-read snapshot hash + `expected_revision` / `flock` compare-and-replace, audience-checked relative Markdown links (never `[[wiki-links]]`), frontmatter-aware discovery.
-- **When it fails ([agent operator protocol](../conventions/agent-operator-protocol.md)):** `page_not_found` -> search title/URL; `revision_conflict` / SHA mismatch -> re-read & merge; `write_pending` (exit 10) -> poll `gbrain write-request <request_id>`.
-- **Output:** pages enriched (slugs), quotes verified/dropped, entity links added, skipped/conflicted/pending, remaining count.
+- **Inputs & Guarantees:** `sources/articles/` or `media/articles/` pages with `needs_enrichment: true` / `enrichment: pending`; deterministic verbatim quotes + unaltered `<details>` raw source, single-read snapshot hash + `expected_revision` / `flock` compare-and-replace, audience-checked relative Markdown links.
+
+## Anti-Patterns
+
+- Paraphrasing quotes, altering `<details>` raw text, writing `[[wiki-links]]`, fuzzy search discovery, or saving without `expected_revision` / SHA check.
+
+### When it fails
+
+Follow the [agent operator protocol](../conventions/agent-operator-protocol.md): `page_not_found` -> search title/URL; `revision_conflict` / SHA mismatch -> re-read & merge; `write_pending` (exit 10) -> poll `gbrain write-request <request_id>`.
+
+## Output Format
+
+Pages enriched (slugs), verbatim quotes verified/dropped, audience-checked entity back-links added, skipped/conflicted/pending slugs, and remaining count.
