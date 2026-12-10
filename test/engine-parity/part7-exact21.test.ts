@@ -26,10 +26,6 @@ const MEMBERS = ['settleFactsReconcile', 'lockReconcileRevision', 'selectFactsRe
   'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
   'detachFenceRowFacts', 'setTakeSupersededBy',
 ] as const;
-  // 7.4 repair members and the 7.5 takes member.
-  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
-  'detachFenceRowFacts', 'setTakeSupersededBy',
-] as const;
 const onlyMember = process.env.EXACT21_ONLY_MEMBER as typeof MEMBERS[number] | undefined;
 
 async function strict<T>(backend: string, member: string, body: () => Promise<T>): Promise<T> {
