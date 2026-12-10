@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/chronicle-backfill.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) engine parity: the chronicle-backfill page batch > an empty source list scans no source, whatever the one source says [259.35ms]
+[pglite arm] test/engine-parity/chronicle-backfill.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/chronicle-backfill.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/chronicle-backfill.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 3 filtered out
+ 0 fail
+ 13 expect() calls
+Ran 1 test across 1 file. [7.45s]

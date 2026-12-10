@@ -1,0 +1,41 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/first-day-fact-bindings.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) engine parity: first-day fact bindings > lockSourceShared permits the source write in its transaction [244.34ms]
+(pass) engine parity: first-day fact bindings > listFactsToRetireFromPage selects session and exact or pattern context only [142.83ms]
+(pass) engine parity: first-day fact bindings > listLexicalContestCandidates respects trust, source and member-page boundaries [136.96ms]
+(pass) engine parity: first-day fact bindings > listRestatedPrivateCopies requires a stronger same-entity private row and no world copy [110.70ms]
+(pass) engine parity: first-day fact bindings > pruneHoldingPageVersions keeps the newest versions past the retention and per-write caps and is idempotent [714.21ms]
+(pass) engine parity: first-day fact bindings > readClaimWithdrawal distinguishes hidden provenance from own-page and visible ledger rows [209.39ms]
+(pass) engine parity: first-day fact bindings > readFactVisibility never returns another source fact [92.73ms]
+(pass) engine parity: first-day fact bindings > readMemberPageWithdrawal applies the members own-page and readable provenance rules [277.45ms]
+234 |     const q = { sourceId: 'vault', visibility: 'world', fact: CLAIM, entitySlug: ENTITY, page: OWN, owner: false, identity: ['member:alice-example'], satisfied: [] as string[] };
+235 |     // A member's read keeps the owner-only rule: the backing row's page is closed to it.
+236 |     expect(await engine.readMemberPageWithdrawal(q)).toBeNull();
+237 |     // The owner read rule has no owner-only test: the owner reads the backing row, so the withdrawal applies.
+238 |     const owner = await engine.readMemberPageWithdrawal({ ...q, owner: true });
+239 |     expect(owner?.subject).toBe(ENTITY);
+                                 ^
+error: [rust] expect(received).toBe(expected)
+
+Expected: "people/alice-example"
+Received: undefined
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/first-day-fact-bindings.test.ts:239:28)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:487:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:412:19)
+(fail) engine parity: first-day fact bindings > readMemberPageWithdrawal judges the owner by the owner read rule, which an owner-only source does not close [172.18ms]
+(pass) engine parity: first-day fact bindings > readReplacementTarget enforces source and private provenance with explicit own-page override [144.98ms]
+(pass) engine parity: first-day fact bindings > readPendingWriteReceipt matches the principal and request and returns queued state [90.64ms]
+(pass) engine parity: first-day fact bindings > keyless managed remember saves new, replacement and holding-page facts (the Rust arm stops on raw_sql) [1305.20ms]
+[pglite arm] test/engine-parity/first-day-fact-bindings.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/first-day-fact-bindings.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/first-day-fact-bindings.test.ts: 10 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 1 fail
+ 232 expect() calls
+Ran 12 tests across 1 file. [10.59s]

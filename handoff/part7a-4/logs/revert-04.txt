@@ -1,0 +1,37 @@
+bun test v1.4.5 (a7733435c)
+
+test/held-move-plan-gst2497.test.ts:
+(skip) [pglite] the sync's held-fact move (GST-2497) > on the sync path the plan's typed page checks end at the sync preparation budget while another session locks the pages table
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=idle_probe reason=deadline_exceeded checkout=not_observed conn_wait_ms=5000 loop_lag_ms=1; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+154 |       const error = await caught(moveRuledSharedHeld(engine, 'default'));
+155 |       const ms = performance.now() - started;
+156 |       release();
+157 |       await lockHeld;
+158 |       expect(checked.length).toBeGreaterThan(0);
+159 |       expect({ code: error?.code, inBudget: ms < budget + 3_000 }).toEqual({ code: 'preparation_deadline', inBudget: true });
+                                                                         ^
+error: expect(received).toEqual(expected)
+
+  {
+    "code": "preparation_deadline",
+-   "inBudget": true,
++   "inBudget": false,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/held-move-plan-gst2497.test.ts:159:68)
+      at async <anonymous> (/code/garrytan/gbrain/test/held-move-plan-gst2497.test.ts:48:11)
+      at async <anonymous> (/code/garrytan/gbrain/test/helpers/managed-brain.ts:38:15)
+      at async withEnv (/code/garrytan/gbrain/test/helpers/with-env.ts:73:18)
+      at async managedBrain (/code/garrytan/gbrain/test/helpers/managed-brain.ts:26:11)
+(fail) [postgres] the sync's held-fact move (GST-2497) > on the sync path the plan's typed page checks end at the sync preparation budget while another session locks the pages table [11360.72ms]
+
+ 0 pass
+ 1 skip
+ 1 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [11.88s]

@@ -1,0 +1,13 @@
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.16s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a880745827e82754/out/gbrain_store-a880745827e82754)
+
+running 5 tests
+test facts::embed_backfill::tests::batch_returns_a_withdrawn_candidate_flagged_and_counts_it_toward_the_limit ... ok
+test facts::embed_backfill::tests::legacy_embedding_token_is_replaced_on_first_fact_write_and_cannot_win_an_aba_install ... ok
+test facts::embed_backfill::tests::install_rechecks_source_and_config_and_counts_only_version_token_cas_wins ... ok
+test facts::embed_backfill::tests::stale_embedding_token_rejects_an_aba_metadata_restore ... ok
+test facts::embed_backfill::tests::a_member_page_fact_is_withdrawn_only_by_its_own_page ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 1735 filtered out; finished in 0.01s
+

@@ -1,0 +1,80 @@
+ Downloading crates ...
+  Downloaded unarray v0.1.4
+  Downloaded cpufeatures v0.3.1
+  Downloaded rand_xorshift v0.5.0
+  Downloaded autocfg v1.5.1
+  Downloaded core_detect v1.0.0
+  Downloaded rand_core v0.10.1
+  Downloaded chacha20 v0.10.2
+  Downloaded getrandom v0.4.3
+  Downloaded num-traits v0.2.19
+  Downloaded rand v0.10.4
+  Downloaded proptest v1.12.0
+  Downloaded regex-syntax v0.8.12
+   Compiling libc v0.2.191
+   Compiling version_check v0.9.5
+   Compiling cfg-if v1.0.5
+   Compiling proc-macro2 v1.0.107
+   Compiling rand_core v0.10.1
+   Compiling typenum v1.20.1
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling getrandom v0.4.3
+   Compiling autocfg v1.5.1
+   Compiling serde_core v1.0.230
+   Compiling zmij v1.0.23
+   Compiling equivalent v1.0.3
+   Compiling getrandom v0.3.4
+   Compiling generic-array v0.14.7
+   Compiling serde_json v1.0.157
+   Compiling serde v1.0.230
+   Compiling num-traits v0.2.19
+   Compiling redb v4.6.0
+   Compiling hashbrown v0.17.1
+   Compiling cpufeatures v0.3.1
+   Compiling chacha20 v0.10.2
+   Compiling rand_xorshift v0.5.0
+   Compiling foldhash v0.2.0
+   Compiling tinyvec v1.13.3
+   Compiling syn v3.0.10
+   Compiling bitflags v2.13.2
+   Compiling indexmap v2.14.2
+   Compiling unarray v0.1.4
+   Compiling memchr v2.8.3
+   Compiling core_detect v1.0.0
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling itoa v1.0.19
+   Compiling regex-syntax v0.8.12
+   Compiling digest v0.10.7
+   Compiling cpufeatures v0.2.17
+   Compiling unicode-normalization v0.1.26
+   Compiling sha2 v0.10.9
+   Compiling gbrain-sim v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-sim)
+   Compiling rand v0.10.4
+   Compiling proptest v1.12.0
+   Compiling serde_derive v1.0.230
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 14s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a880745827e82754/out/gbrain_store-a880745827e82754)
+
+running 3 tests
+test chronicle_reads::tests::done_is_an_extracted_row_or_an_open_backfill_with_attempts_left ... ok
+test chronicle_reads::tests::the_batch_takes_typed_and_rescued_pages_in_scope_after_the_cursor ... ok
+test chronicle_reads::tests::a_batch_reads_from_its_cursor_and_stops_when_full ... FAILED
+
+failures:
+
+---- chronicle_reads::tests::a_batch_reads_from_its_cursor_and_stops_when_full stdout ----
+
+thread 'chronicle_reads::tests::a_batch_reads_from_its_cursor_and_stops_when_full' (12660) panicked at crates/gbrain-store/src/chronicle_reads.rs:269:9:
+a batch after the cursor read 304 records
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    chronicle_reads::tests::a_batch_reads_from_its_cursor_and_stops_when_full
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 1735 filtered out; finished in 0.96s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

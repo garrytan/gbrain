@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/first-day-fact-bindings.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+234 |     const q = { sourceId: 'vault', visibility: 'world', fact: CLAIM, entitySlug: ENTITY, page: OWN, owner: false, identity: ['member:alice-example'], satisfied: [] as string[] };
+235 |     // A member's read keeps the owner-only rule: the backing row's page is closed to it.
+236 |     expect(await engine.readMemberPageWithdrawal(q)).toBeNull();
+237 |     // The owner read rule has no owner-only test: the owner reads the backing row, so the withdrawal applies.
+238 |     const owner = await engine.readMemberPageWithdrawal({ ...q, owner: true });
+239 |     expect(owner?.subject).toBe(ENTITY);
+                                 ^
+error: [rust] expect(received).toBe(expected)
+
+Expected: "people/alice-example"
+Received: undefined
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/first-day-fact-bindings.test.ts:239:28)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:487:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:412:19)
+(fail) engine parity: first-day fact bindings > readMemberPageWithdrawal judges the owner by the owner read rule, which an owner-only source does not close [316.01ms]
+[pglite arm] test/engine-parity/first-day-fact-bindings.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/first-day-fact-bindings.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/first-day-fact-bindings.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 11 filtered out
+ 1 fail
+ 9 expect() calls
+Ran 1 test across 1 file. [7.44s]

@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/pages-prune-history-9737.test.ts:
+  Setting up brain schema (v349)...
+(pass) pages prune-history (pglite) > #9737 repro: removed text stays in get_versions until the owner prunes it; the prune removes it and leaves the page alone [90.19ms]
+(pass) pages prune-history (pglite) > --version names exact versions of one page; a write after the preview changes the plan and the stale apply deletes nothing [46.70ms]
+(pass) pages prune-history (pglite) > --older-than combines with --keep; a prefix touches only its pages; agent_policy and deleted pages keep every version [57.42ms]
+(pass) pages prune-history (pglite) > a slug in two sources needs --source; a page renamed after the preview keeps its history [31.86ms]
+(pass) pages prune-history (pglite) > an approval binds where each page is and what type it has: a rename in the prefix or a type change keeps the history [14.84ms]
+(pass) pages prune-history (pglite) > the selection and bounds are required, and no operation or remote caller reaches the prune [1.02ms]
+(pass) pages prune-history (pglite) > the preview prints an apply command that pastes into a shell as the same arguments [10.61ms]
+(pass) pages prune-history (pglite) > a holding-page prune on the engine itself is one transaction: a failure marking the history gap deletes no version [17.96ms]
+(pass) pages prune-history (pglite) > GST-4026: --keep counts segmented versions among the newest it keeps, never deletes them, and the preview reports what stays [16.17ms]
+(pass) pages prune-history (pglite) > GST-4026: an apply after segmented retention removed newer versions keeps what is now among the newest --keep [7.87ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) pages prune-history (postgres) > #9737 repro: removed text stays in get_versions until the owner prunes it; the prune removes it and leaves the page alone [51.54ms]
+(pass) pages prune-history (postgres) > --version names exact versions of one page; a write after the preview changes the plan and the stale apply deletes nothing [41.09ms]
+(pass) pages prune-history (postgres) > --older-than combines with --keep; a prefix touches only its pages; agent_policy and deleted pages keep every version [72.26ms]
+(pass) pages prune-history (postgres) > a slug in two sources needs --source; a page renamed after the preview keeps its history [43.74ms]
+(pass) pages prune-history (postgres) > an approval binds where each page is and what type it has: a rename in the prefix or a type change keeps the history [24.08ms]
+(pass) pages prune-history (postgres) > the selection and bounds are required, and no operation or remote caller reaches the prune [0.93ms]
+(pass) pages prune-history (postgres) > the preview prints an apply command that pastes into a shell as the same arguments [12.82ms]
+(pass) pages prune-history (postgres) > a holding-page prune on the engine itself is one transaction: a failure marking the history gap deletes no version [22.96ms]
+(pass) pages prune-history (postgres) > GST-4026: --keep counts segmented versions among the newest it keeps, never deletes them, and the preview reports what stays [23.14ms]
+(pass) pages prune-history (postgres) > GST-4026: an apply after segmented retention removed newer versions keeps what is now among the newest --keep [14.24ms]
+
+ 20 pass
+ 0 fail
+ 146 expect() calls
+Ran 20 tests across 1 file. [7.57s]

@@ -1,0 +1,42 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-transaction-gate.test.ts:
+394 |     const brain = await openRustBrain();
+395 |     brains.push(brain);
+396 |     const store = await brain.engine.chronicleStore();
+397 |     const outer = brain.engine.transaction(async () => { await store.supersedeStaleRows(); });
+398 |     outer.catch(() => undefined);
+399 |     expect(await within(outer, 5_000)).toBe('rejected:internal_error');
+                                             ^
+error: expect(received).toBe(expected)
+
+Expected: "rejected:internal_error"
+Received: "pending"
+
+      at <anonymous> (/code/garrytan/gbrain/test/rust-engine-transaction-gate.test.ts:399:40)
+(fail) Rust engine writer gate > a chronicle store call made on the engine from inside its own transaction rejects transaction_reentry [10044.17ms]
+424 |       await parentWrite;
+425 |     });
+426 |     expect(await within(outer, 10_000)).toBe('resolved');
+427 |     expect(await brain.engine.getPage('chronicle/child')).toBeNull();
+428 |     const rows = await (await brain.engine.chronicleStore()).candidates('default', 1, true, 3, [], 10);
+429 |     expect(rows.map(row => row.slug)).toEqual(['chronicle/page']);
+                                            ^
+error: expect(received).toEqual(expected)
+
+- [
+-   "chronicle/page",
+- ]
++ []
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/rust-engine-transaction-gate.test.ts:429:39)
+(fail) Rust engine writer gate > a chronicle store write made on a transaction while its nested transaction is open survives that rollback [134.80ms]
+
+ 0 pass
+ 25 filtered out
+ 2 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [10.55s]

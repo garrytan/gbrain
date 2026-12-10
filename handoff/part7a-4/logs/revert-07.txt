@@ -1,0 +1,40 @@
+bun test v1.4.5 (a7733435c)
+
+test/pages-prune-history-9737.test.ts:
+  Setting up brain schema (v349)...
+226 |         return (real as (...a: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
+227 |       } as BrainEngine['executeRaw']);
+228 |       try {
+229 |         await expect(engine.pruneHoldingPageVersions(page.id)).rejects.toThrow('gap mark failed');
+230 |       } finally { failing.mockRestore(); }
+231 |       expect(await engine.countPageVersionRows(page.id)).toBe(before);
+                                                               ^
+error: expect(received).toBe(expected)
+
+Expected: 8
+Received: 5
+
+      at <anonymous> (/code/garrytan/gbrain/test/pages-prune-history-9737.test.ts:231:58)
+(fail) pages prune-history (pglite) > a holding-page prune on the engine itself is one transaction: a failure marking the history gap deletes no version [67.72ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+226 |         return (real as (...a: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
+227 |       } as BrainEngine['executeRaw']);
+228 |       try {
+229 |         await expect(engine.pruneHoldingPageVersions(page.id)).rejects.toThrow('gap mark failed');
+230 |       } finally { failing.mockRestore(); }
+231 |       expect(await engine.countPageVersionRows(page.id)).toBe(before);
+                                                               ^
+error: expect(received).toBe(expected)
+
+Expected: 8
+Received: 5
+
+      at <anonymous> (/code/garrytan/gbrain/test/pages-prune-history-9737.test.ts:231:58)
+(fail) pages prune-history (postgres) > a holding-page prune on the engine itself is one transaction: a failure marking the history gap deletes no version [44.18ms]
+
+ 0 pass
+ 18 filtered out
+ 2 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [7.12s]

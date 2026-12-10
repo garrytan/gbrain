@@ -1,0 +1,59 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-remote.test.ts:
+80 |     for (const write of ['putPage', 'deletePage', 'executeRaw', 'executeRawDirect', 'setConfig', 'acquireCycleLock', 'resolveTake', 'applyTransactionSettings',
+81 |       'countBrainLivePages', 'readSegmentRegions', 'readLedgerSource', 'writerReleaseStore', 'groupPublishStore', 'persistenceUpkeepStore', 'topologyStore', 'gitDurabilityStore', 'chronicleStore']) {
+82 |       expect(OWNER_IPC_REMOTE_READS.has(write)).toBe(false);
+83 |     }
+84 |     for (const factory of ['writerReleaseStore', 'groupPublishStore', 'persistenceUpkeepStore', 'topologyStore', 'gitDurabilityStore', 'chronicleStore']) {
+85 |       expect(routes[factory]).toBe('refuse');
+                                   ^
+error: expect(received).toBe(expected)
+
+Expected: "refuse"
+Received: "forward"
+
+      at <anonymous> (/code/garrytan/gbrain/test/rust-owner-ipc-remote.test.ts:85:31)
+(fail) a client of the owner, for a remote caller > every member of the remote read list is a forwarded member, and no write is on it [0.52ms]
+(pass) a client of the owner, for a remote caller > Part 6 remote reads cross the owner socket, while a diagnostic read is refused before it reaches the owner [2.35ms]
+120 |       ['readSegmentRegions', [[{ page_id: 1, chunk_id: 1 }]]], ['readLedgerSource', ['default']],
+121 |       ['writerReleaseStore', []], ['groupPublishStore', []], ['persistenceUpkeepStore', []], ['topologyStore', []], ['gitDurabilityStore', []], ['chronicleStore', []],
+122 |     ] as const) {
+123 |       const out = await refusal(remote(member, [...args]));
+124 |       expect(out.code).toBe('engine_capability_missing');
+125 |       expect(out.message).toContain(member.endsWith('Store') ? 'transactions, reserved connections and engine callbacks do not cross the owner socket' : "a remote caller's write is not sent to the brain owner");
+                                ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "transactions, reserved connections and engine callbacks do not cross the owner socket"
+Received: "chronicleStore cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran."
+
+      at <anonymous> (/code/garrytan/gbrain/test/rust-owner-ipc-remote.test.ts:125:27)
+(fail) a client of the owner, for a remote caller > writes, transaction-opening reads, and managed store factories are refused with engine_capability_missing and the owner never runs them [0.45ms]
+127 |     expect(ran).toEqual([]);
+128 |   });
+129 | 
+130 |   test('a local caller is refused the chronicle store factory too, since its statements run on the engine that made it', async () => {
+131 |     ran.length = 0;
+132 |     expect(OWNER_IPC_ROUTES.chronicleStore).toBe('refuse');
+                                                  ^
+error: expect(received).toBe(expected)
+
+Expected: "refuse"
+Received: "forward"
+
+      at <anonymous> (/code/garrytan/gbrain/test/rust-owner-ipc-remote.test.ts:132:45)
+(fail) a client of the owner, for a remote caller > a local caller is refused the chronicle store factory too, since its statements run on the engine that made it [0.15ms]
+(pass) a client of the owner, for a remote caller > a read is sent and answered [0.32ms]
+(pass) a client of the owner, for a remote caller > a job whose submission authority is not the application is a remote caller too [0.36ms]
+(pass) a client of the owner, for a remote caller > a whole operation from a remote caller is refused; a local one is sent [0.45ms]
+(pass) a client of the owner, for a remote verified writer with no other remote marker > a remote verified writer alone refuses a write and a whole operation, and a cli writer sends both [0.97ms]
+(pass) a client of the owner, for a local caller > a write is sent as before, outside any scope and inside a local one [0.53ms]
+(pass) a real Rust owner and client > a remote client transports every permitted Part 6 read through a live owner store [43.23ms]
+  Setting up brain schema (v349)...
+(pass) the MCP dispatch marks its handler remote or local > engine members a remote get_page calls see a remote caller, and a local one does not [82.56ms]
+
+ 8 pass
+ 3 fail
+ 112 expect() calls
+Ran 11 tests across 1 file. [2.42s]

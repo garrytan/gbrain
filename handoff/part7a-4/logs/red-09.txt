@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-facts-rust-adapter.test.ts:
+106 |     ['updateFenceFactCells', id => ['src', id, cells]],
+107 |   ];
+108 |   for (const [name, args] of members) {
+109 |     for (const id of ['1e2', ' 1', '0x10', '1.0', '', '01', '9007199254740993']) {
+110 |       const error = await Promise.resolve().then(() => (adapters[name] as Adapter)(brain, ...args(id))).then(() => null, e => e);
+111 |       expect({ name, id, code: (error as { code?: unknown } | null)?.code }).toEqual({ name, id, code: 'engine_capability_missing' });
+                                                                                   ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "code": "engine_capability_missing",
++   "code": undefined,
+    "id": "1e2",
+    "name": "expireAndDetachFact",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/part7-facts-rust-adapter.test.ts:111:78)
+(fail) fact id members refuse a string id that is not plain decimal digits, before any native call [0.82ms]
+
+ 0 pass
+ 38 filtered out
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [134.00ms]

@@ -1,0 +1,12 @@
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.57s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a880745827e82754/out/gbrain_store-a880745827e82754)
+
+running 4 tests
+test chronicle_reads::tests::done_is_an_extracted_row_or_an_open_backfill_with_attempts_left ... ok
+test chronicle_reads::tests::the_batch_takes_typed_and_rescued_pages_in_scope_after_the_cursor ... ok
+test chronicle_reads::tests::the_batch_skips_quarantined_rederive_and_archived_pages ... ok
+test chronicle_reads::tests::a_batch_reads_from_its_cursor_and_stops_when_full ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1735 filtered out; finished in 0.95s
+

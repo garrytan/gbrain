@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-owner-ipc-remote.test.ts:
+(pass) a client of the owner, for a remote caller > every member of the remote read list is a forwarded member, and no write is on it [0.40ms]
+(pass) a client of the owner, for a remote caller > Part 6 remote reads cross the owner socket, while a diagnostic read is refused before it reaches the owner [2.27ms]
+(pass) a client of the owner, for a remote caller > writes, transaction-opening reads, and managed store factories are refused with engine_capability_missing and the owner never runs them [0.38ms]
+(pass) a client of the owner, for a remote caller > a local caller is refused the chronicle store factory too, since its statements run on the engine that made it [0.11ms]
+(pass) a client of the owner, for a remote caller > a read is sent and answered [0.32ms]
+(pass) a client of the owner, for a remote caller > a job whose submission authority is not the application is a remote caller too [0.35ms]
+(pass) a client of the owner, for a remote caller > a whole operation from a remote caller is refused; a local one is sent [0.44ms]
+(pass) a client of the owner, for a remote verified writer with no other remote marker > a remote verified writer alone refuses a write and a whole operation, and a cli writer sends both [1.01ms]
+(pass) a client of the owner, for a local caller > a write is sent as before, outside any scope and inside a local one [0.35ms]
+(pass) a real Rust owner and client > a remote client transports every permitted Part 6 read through a live owner store [47.94ms]
+  Setting up brain schema (v349)...
+(pass) the MCP dispatch marks its handler remote or local > engine members a remote get_page calls see a remote caller, and a local one does not [85.30ms]
+
+ 11 pass
+ 0 fail
+ 117 expect() calls
+Ran 11 tests across 1 file. [2.43s]

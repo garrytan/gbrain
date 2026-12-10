@@ -1,0 +1,70 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-facts-rust-adapter.test.ts:
+(pass) clearConversationPageFacts pre-abort dispatches no native store call [0.66ms]
+(pass) deleteConversationOutcomeRows pre-abort dispatches no native store call [0.10ms]
+(pass) expireAndDetachFact pre-abort dispatches no native store call [0.08ms]
+(pass) expireFactInPlace pre-abort dispatches no native store call [0.06ms]
+(pass) expireFactsByIds pre-abort dispatches no native store call [0.05ms]
+(pass) factsOrAliasesMayMatch pre-abort dispatches no native store call [0.05ms]
+(pass) readStaleFactEmbeddingCensus pre-abort dispatches no native store call [0.04ms]
+(pass) listStaleFactEmbeddingBatch pre-abort dispatches no native store call [0.02ms]
+(pass) installFactEmbeddings pre-abort dispatches no native store call [0.07ms]
+(pass) linkConversationFact pre-abort dispatches no native store call [0.04ms]
+(pass) lockPageById pre-abort dispatches no native store call [0.05ms]
+(pass) maxConversationRowNum pre-abort dispatches no native store call [0.03ms]
+(pass) moveConversationSourceWindows pre-abort dispatches no native store call [0.06ms]
+(pass) narrowConversationExpiredCopies pre-abort dispatches no native store call [0.04ms]
+(pass) placeRelinkedFact pre-abort dispatches no native store call [0.03ms]
+(pass) scanUnfencedFactRows pre-abort dispatches no native store call [0.02ms]
+(pass) setFactSupersededBy pre-abort dispatches no native store call [0.07ms]
+(pass) stampConversationSourceWindows pre-abort dispatches no native store call [0.05ms]
+(pass) updateFenceFactCells pre-abort dispatches no native store call [0.04ms]
+(pass) adoptFactIntoFence pre-abort dispatches no native store call [0.03ms]
+(pass) clearFenceHoldRows pre-abort dispatches no native store call [0.02ms]
+(pass) moveKeptFactRows pre-abort dispatches no native store call [0.03ms]
+(pass) setRowTrustTier pre-abort dispatches no native store call [0.02ms]
+(pass) settleFactsReconcile pre-abort dispatches no native store call [0.02ms]
+(pass) lockReconcileRevision pre-abort dispatches no native store call [0.02ms]
+(pass) selectFactsReconcileDrain pre-abort dispatches no native store call [0.04ms]
+(pass) expireFactsOfGonePages pre-abort dispatches no native store call [0.03ms]
+(pass) heldEntityPageDeleted pre-abort dispatches no native store call [0.03ms]
+(pass) heldTargetPageLive pre-abort dispatches no native store call [0.04ms]
+(pass) heldMoveDue pre-abort dispatches no native store call [0.04ms]
+(pass) lockAgentWritebackSetting pre-abort dispatches no native store call [0.03ms]
+(pass) linkSupersededFact pre-abort dispatches no native store call [0.05ms]
+(pass) expireFactsByWithdrawal pre-abort dispatches no native store call [0.05ms]
+(pass) setPurgeEffectData pre-abort dispatches no native store call [0.12ms]
+(pass) lockApprovedFacts pre-abort dispatches no native store call [0.16ms]
+(pass) expireApprovedFacts pre-abort dispatches no native store call [0.06ms]
+(pass) replaceVersionChangeReasons pre-abort dispatches no native store call [0.03ms]
+(pass) facts adapters preserve object and positional N-API payload shapes [0.32ms]
+106 |     ['updateFenceFactCells', id => ['src', id, cells]],
+107 |   ];
+108 |   for (const [name, args] of members) {
+109 |     for (const id of ['1e2', ' 1', '0x10', '1.0', '', '01', '9007199254740993']) {
+110 |       const error = await Promise.resolve().then(() => (adapters[name] as Adapter)(brain, ...args(id))).then(() => null, e => e);
+111 |       expect({ name, id, code: (error as { code?: unknown } | null)?.code }).toEqual({ name, id, code: 'engine_capability_missing' });
+                                                                                   ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "code": "engine_capability_missing",
++   "code": undefined,
+    "id": "1e2",
+    "name": "expireAndDetachFact",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/part7-facts-rust-adapter.test.ts:111:78)
+(fail) fact id members refuse a string id that is not plain decimal digits, before any native call [0.34ms]
+
+1 tests failed:
+(fail) fact id members refuse a string id that is not plain decimal digits, before any native call [0.34ms]
+
+ 38 pass
+ 1 fail
+ 76 expect() calls
+Ran 39 tests across 1 file. [144.00ms]

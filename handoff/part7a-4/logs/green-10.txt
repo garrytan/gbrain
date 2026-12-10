@@ -1,0 +1,78 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/repair-frontmatter-holds.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) engine parity: repair frontmatter over deleted-page holds > held files of a purged and a soft-deleted page are needs_review for repair file-drift, and the preview brings neither back [4952.22ms]
+[pglite arm] test/engine-parity/repair-frontmatter-holds.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/repair-frontmatter-holds.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/repair-frontmatter-holds.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/repair-slug-spelling.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) engine parity: repair slug-spelling > a page stored under an older spelling moves to its normal slug with its id kept, a collision stays, and a second apply moves nothing [429.00ms]
+[pglite arm] test/engine-parity/repair-slug-spelling.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/repair-slug-spelling.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/repair-slug-spelling.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7-repair33-checkpoint.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version [169.04ms]
+[pglite arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-repair33-checkpoint.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7-repair33.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) replayPagePurges preserves purged_at while replacing slug and request [191.95ms]
+(pass) restoreArchivedSource restores exactly one archived source [109.26ms]
+(pass) writeReasonPurgeTombstones deduplicates repeated input [84.25ms]
+(pass) expireCapturedFacts expires only its supplied captured fact [129.60ms]
+(pass) insertImpactLogRow accepts nullable fields and structured details at the write boundary [101.50ms]
+(pass) reattributeSessionFacts changes the supplied active user fact [100.16ms]
+(pass) rehomeEntityFacts moves only the requested source and leaves other entities alone [120.08ms]
+(pass) replaceOpCheckpointAtVersion replaces only a matching existing checkpoint version [90.09ms]
+(pass) restoreOntologyFact reactivates an eligible expired ontology observation only [109.28ms]
+(pass) retireSessionTakes retires one eligible self fact take and preserves its control [140.82ms]
+(pass) deriveAccessReaders preserves the page revision and its restrictive frontmatter reader policy [107.15ms]
+(pass) rewriteTimelineRow changes only the target global timeline row [122.29ms]
+[pglite arm] test/engine-parity/part7-repair33.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-repair33.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-repair33.test.ts: 12 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part7-repair33-replay.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) replayPagePurges preserves purged_at while replacing slug and request [304.65ms]
+[pglite arm] test/engine-parity/part7-repair33-replay.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part7-repair33-replay.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part7-repair33-replay.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/e2e/pooler-inherited-read-only-7183.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) writes on read-only-default server connections (postgres-direct) > precondition: the borrowed server connection defaults to read-only, so the probe is not vacuous [3.52ms]
+(pass) writes on read-only-default server connections (postgres-direct) > an engine transaction writes [13.12ms]
+(pass) writes on read-only-default server connections (postgres-direct) > an autocommit write outside any transaction writes [8.17ms]
+(pass) writes on read-only-default server connections (postgres-direct) > typed autocommit writes outside any transaction write: writer registration and page upkeep [41.52ms]
+(pass) writes on read-only-default server connections (postgres-direct) > typed autocommit writes outside any transaction write: open loops, memory proposal upkeep and source attach [65.19ms]
+(pass) writes on read-only-default server connections (postgres-direct) > typed autocommit writes outside any transaction write: the archived-source restore [23.97ms]
+(pass) writes on read-only-default server connections (postgres-direct) > a deliberately read-only transaction still refuses a write [5.03ms]
+(pass) writes on read-only-default server connections (postgres-direct) > the database lease is taken and released [24.93ms]
+Job 1 (ro-probe) permanently failed: handler failure
+Minion worker stopped.
+(pass) writes on read-only-default server connections (postgres-direct) > a Minions job is queued, claimed, run and recorded failed by a worker [195.14ms]
+(pass) writes on read-only-default server connections (postgres-direct) > the stall detector reclaims a job a worker left active with an expired lock, and leaves the drain-lease holder record (#7261) [73.84ms]
+
+ 26 pass
+ 0 fail
+ 254 expect() calls
+Ran 26 tests across 6 files. [57.45s]

@@ -1,0 +1,82 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/chronicle-backfill.test.ts:
+  Setting up brain schema (v349)...
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) engine parity: the chronicle-backfill page batch > chronicle_backfill --dry-run reports the same candidates and queues nothing [277.95ms]
+(pass) engine parity: the chronicle-backfill page batch > the source-list, one-source, unscoped and since scans agree, and a future since scans nothing [191.06ms]
+103 |       const out = {
+104 |         empty: (await batch(engine, { sourceIds: [] })).map(r => r.slug),
+105 |         emptyWithOne: (await batch(engine, { sourceIds: [], sourceId: 'default' })).map(r => r.slug),
+106 |         listed: (await batch(engine, { sourceIds: ['default'] })).map(r => r.slug),
+107 |       };
+108 |       expect({ empty: out.empty, emptyWithOne: out.emptyWithOne }).toEqual({ empty: [], emptyWithOne: [] });
+                                                                         ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "empty": [],
+-   "emptyWithOne": [],
++   "empty": [
++     "cal/standup-example",
++     "meetings/rescued-note",
++     "meetings/old-note",
++   ],
++   "emptyWithOne": [
++     "cal/standup-example",
++     "meetings/rescued-note",
++     "meetings/old-note",
++   ],
+  }
+
+- Expected  - 2
++ Received  + 10
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/chronicle-backfill.test.ts:108:68)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:487:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:412:19)
+(fail) engine parity: the chronicle-backfill page batch > an empty source list scans no source, whatever the one source says [152.28ms]
+128 |       const out = {
+129 |         unscoped: (await batch(engine)).map(r => r.slug),
+130 |         listed: (await batch(engine, { sourceIds: ['default', 'archived-example'] })).map(r => r.slug),
+131 |         one: (await batch(engine, { sourceId: 'archived-example' })).map(r => r.slug),
+132 |       };
+133 |       expect(out).toEqual({ unscoped: ['meetings/kept-example'], listed: ['meetings/kept-example'], one: [] });
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "listed": [
+      "meetings/kept-example",
++     "meetings/quarantined-example",
++     "meetings/rederive-example",
++     "meetings/archived-example",
+    ],
+-   "one": [],
++   "one": [
++     "meetings/archived-example",
++   ],
+    "unscoped": [
+      "meetings/kept-example",
++     "meetings/quarantined-example",
++     "meetings/rederive-example",
++     "meetings/archived-example",
+    ],
+  }
+
+- Expected  - 1
++ Received  + 9
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/chronicle-backfill.test.ts:133:19)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:487:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:412:19)
+(fail) engine parity: the chronicle-backfill page batch > the batch skips a quarantined page, a page awaiting rederive and a page of an archived source [165.40ms]
+[pglite arm] test/engine-parity/chronicle-backfill.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/chronicle-backfill.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/chronicle-backfill.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 2 fail
+ 40 expect() calls
+Ran 4 tests across 1 file. [7.95s]

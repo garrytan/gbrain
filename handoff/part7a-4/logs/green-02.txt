@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-transaction-gate.test.ts:
+(pass) Rust engine writer gate > a chronicle store call made on the engine from inside its own transaction rejects transaction_reentry [44.61ms]
+(pass) Rust engine writer gate > a chronicle store write made on a transaction while its nested transaction is open survives that rollback [138.55ms]
+
+ 2 pass
+ 25 filtered out
+ 0 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [553.00ms]

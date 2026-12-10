@@ -1,0 +1,33 @@
+bun test v1.4.5 (a7733435c)
+
+test/e2e/pooler-inherited-read-only-7183.test.ts:
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+1247 |   }
+1248 | 
+1249 |   function ErrorResponse(x) {
+1250 |     if (query) {
+1251 |       (query.cursorFn || query.describeFirst) && write(Sync)
+1252 |       errorResponse = Errors.postgres(parseError(x))
+                                    ^
+PostgresError: cannot execute UPDATE in a read-only transaction
+ severity_local: "ERROR",
+   severity: "ERROR",
+       file: "utility.c",
+    routine: "PreventCommandIfReadOnly",
+       code: "25006"
+
+      at ErrorResponse (/code/garrytan/gbrain/vendor/postgres/src/connection.js:1252:30)
+      at handle (/code/garrytan/gbrain/vendor/postgres/src/connection.js:786:7)
+      at data (/code/garrytan/gbrain/vendor/postgres/src/connection.js:546:9)
+      at emit (node:events:100:22)
+      at addChunk (internal:streams/readable:267:47)
+      at readableAddChunkPushByteMode (internal:streams/readable:245:18)
+      at pushDataToSocket (node:net:360:21)
+      at data (node:net:863:74)
+(fail) writes on read-only-default server connections (postgres-direct) > typed autocommit writes outside any transaction write: the archived-source restore [7.97ms]
+
+ 0 pass
+ 9 filtered out
+ 1 fail
+Ran 1 test across 1 file. [11.24s]

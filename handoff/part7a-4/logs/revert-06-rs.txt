@@ -1,0 +1,24 @@
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.55s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a880745827e82754/out/gbrain_store-a880745827e82754)
+
+running 1 test
+test chronicle_reads::tests::the_batch_skips_quarantined_rederive_and_archived_pages ... FAILED
+
+failures:
+
+---- chronicle_reads::tests::the_batch_skips_quarantined_rederive_and_archived_pages stdout ----
+
+thread 'chronicle_reads::tests::the_batch_skips_quarantined_rederive_and_archived_pages' (14371) panicked at crates/gbrain-store/src/chronicle_reads.rs:355:9:
+assertion `left == right` failed
+  left: ["meetings/kept", "meetings/quarantined", "meetings/rederive", "meetings/archived"]
+ right: ["meetings/kept", "meetings/archived"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    chronicle_reads::tests::the_batch_skips_quarantined_rederive_and_archived_pages
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1738 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

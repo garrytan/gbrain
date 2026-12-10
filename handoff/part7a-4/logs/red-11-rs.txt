@@ -1,0 +1,33 @@
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+warning: function `withdrawal_hash_exactly` is never used
+   --> crates/gbrain-store/src/trust/withdrawals.rs:286:15
+    |
+286 | pub(crate) fn withdrawal_hash_exactly(
+    |               ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gbrain-store` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.74s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a880745827e82754/out/gbrain_store-a880745827e82754)
+
+running 1 test
+test facts::embed_backfill::tests::a_member_page_fact_is_withdrawn_only_by_its_own_page ... FAILED
+
+failures:
+
+---- facts::embed_backfill::tests::a_member_page_fact_is_withdrawn_only_by_its_own_page stdout ----
+
+thread 'facts::embed_backfill::tests::a_member_page_fact_is_withdrawn_only_by_its_own_page' (17815) panicked at crates/gbrain-store/src/facts/embed_backfill.rs:549:9:
+assertion `left == right` failed
+  left: Bool(false)
+ right: Bool(true)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    facts::embed_backfill::tests::a_member_page_fact_is_withdrawn_only_by_its_own_page
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1739 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

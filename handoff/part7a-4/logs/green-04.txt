@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/held-move-plan-gst2497.test.ts:
+  Setting up brain schema (v349)...
+(pass) [pglite] the sync's held-fact move (GST-2497) > a rule over the holding page but not the entity makes no sync plan a move; a rule over the entity still moves it after its sync [3387.38ms]
+(skip) [pglite] the sync's held-fact move (GST-2497) > on the sync path a due held move ends at the sync preparation budget while another session locks the config table; once the lock drops it moves
+(skip) [pglite] the sync's held-fact move (GST-2497) > on the sync path the plan's typed page checks end at the sync preparation budget while another session locks the pages table
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) [postgres] the sync's held-fact move (GST-2497) > a rule over the holding page but not the entity makes no sync plan a move; a rule over the entity still moves it after its sync [6079.27ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=idle_probe reason=deadline_exceeded checkout=not_observed conn_wait_ms=5000 loop_lag_ms=7; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) [postgres] the sync's held-fact move (GST-2497) > on the sync path a due held move ends at the sync preparation budget while another session locks the config table; once the lock drops it moves [15257.92ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) [postgres] the sync's held-fact move (GST-2497) > on the sync path the plan's typed page checks end at the sync preparation budget while another session locks the pages table [6296.28ms]
+
+ 4 pass
+ 2 skip
+ 0 fail
+ 24 expect() calls
+Ran 6 tests across 1 file. [31.54s]

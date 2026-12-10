@@ -1,0 +1,277 @@
+bun test v1.4.5 (a7733435c)
+
+test/shadow-follow-producer.test.ts:
+  Setting up brain schema (v349)...
+(pass) committed writes publish once after commit > a transaction publishes one batch with the rows and tables its writes touched [138.81ms]
+(pass) committed writes publish once after commit > a transaction whose writes need no pre-read keeps its row items [51.43ms]
+(pass) committed writes publish once after commit > a standalone write publishes right after it resolves; seq rises by one [53.41ms]
+(pass) committed writes publish once after commit > deletePage is sent at once, reads nothing and names the deleted page by its selector (the follower rechecks pages: the selector is not its key) [54.52ms]
+(pass) committed writes publish once after commit > removeTag names the removed tag row after the call (a delete) and still names the page row [54.71ms]
+(pass) committed writes publish once after commit > addTag resolves its page id after the call: the row item names the page the call wrote to [52.87ms]
+(pass) committed writes publish once after commit > a write that touches nothing the follower copies publishes nothing [38.70ms]
+(pass) rollbacks publish nothing > a rolled-back transaction publishes nothing [48.26ms]
+(pass) rollbacks publish nothing > a rolled-back savepoint inside a committed transaction publishes only the outer writes [52.20ms]
+(pass) rollbacks publish nothing > a committed savepoint merges into the outer batch [50.78ms]
+(pass) rollbacks publish nothing > a rejected standalone write publishes the relation-level answer and rethrows the original error [37.92ms]
+(pass) raw SQL and unmapped writes > executeRaw publishes the tables the statement writes, and nothing for a SELECT [39.43ms]
+(pass) raw SQL and unmapped writes > raw SQL inside a transaction publishes with the commit, not before [43.85ms]
+(pass) raw SQL and unmapped writes > raw SQL on a reserved connection publishes when the callback ends [42.12ms]
+(pass) raw SQL and unmapped writes > a migration publishes an invalid item [38.57ms]
+(pass) raw SQL and unmapped writes > onCheckout publishes nothing, and an unlisted member beside it still publishes unmapped_write [39.21ms]
+(pass) raw SQL and unmapped writes > a write member missing from the map publishes unmapped_write [38.83ms]
+(pass) persistence-journal bookkeeping > the exempt members are exactly the named list; every other member the map does not cover still publishes invalid [46.59ms]
+(pass) persistence-journal bookkeeping > onCheckout, which every Postgres serve start calls to add a pool listener, publishes nothing [39.46ms]
+(pass) persistence-journal bookkeeping > each listed member publishes the tables its statements write as relation items, and the lock-only ones nothing [39.91ms]
+(pass) persistence-journal bookkeeping > a listed member whose statements write a page, link, chunk, alias or tag table makes that relation dirty; one the parser cannot read is invalid [38.54ms]
+(pass) persistence-journal bookkeeping > a real page, link, chunk, alias and tag write still publishes its rows [87.57ms]
+(pass) the shadow never changes what the caller sees > shadow off runs no pre-read and publishes nothing [59.04ms]
+(pass) the shadow never changes what the caller sees > a failing page-id read becomes a relation-level item and the write still succeeds [49.17ms]
+(pass) the shadow never changes what the caller sees > a sink that throws does not fail the write [46.23ms]
+(pass) invalidation items and lines > mergeItems drops duplicates, unions before_keys and lets a relation item stand for its rows [38.51ms]
+(pass) a failed pre-read > does not abort the transaction around it [50.76ms]
+(pass) a failed pre-read > does not undo sibling writes of the transaction that were in flight around it [121.97ms]
+(pass) a failed pre-read > a pre-read waits for a running nested transaction, whose own followed write never waits for it: both commit with no stall [91.98ms]
+(pass) a failed pre-read > a callback that throws at once rolls back the write its pre-read held [552.41ms]
+(pass) a failed pre-read > with write sampling on too, a call the sampler held does not wait for itself when it is let go [63.00ms]
+(pass) a failed pre-read > a followed write the callback did not await is sent before the COMMIT and commits [54.12ms]
+(pass) a failed pre-read > followed writes inside a nested transaction stay in its savepoint and never wait on it [48.47ms]
+(pass) a failed pre-read > writes keep their submission order beside a running nested transaction [111.70ms]
+(pass) a failed pre-read > a driver-handle write survives a failed shadow pre-read and reaches the follower [118.95ms]
+(pass) a failed pre-read > a write sent with the transaction handle's tagged template reaches the follower [50.19ms]
+(pass) a failed pre-read > a nested transaction beside held outer calls commits what it commits with shadow off (a nested rollback, a later outer write) [364.79ms]
+(pass) a failed pre-read > a call held behind a slow pre-read is rolled back with its transaction when the callback fails [407.43ms]
+(pass) a failed pre-read > a write sent while a nested transaction runs is not undone by that nested rollback [92.08ms]
+(pass) a failed pre-read > a call held behind a pre-read keeps its own caller's context (a stored legacy slug spelling) [62.31ms]
+(pass) a failed pre-read > a nested transaction already awaited does not make the next followed write busy [53.23ms]
+(pass) raw SQL write targets > insert [39.41ms]
+(pass) raw SQL write targets > insert with conflict update [39.29ms]
+(pass) raw SQL write targets > update [39.18ms]
+(pass) raw SQL write targets > delete [38.85ms]
+(pass) raw SQL write targets > merge [38.99ms]
+(pass) raw SQL write targets > truncate list [38.59ms]
+(pass) raw SQL write targets > data-modifying CTE [38.36ms]
+(pass) raw SQL write targets > quoted identifier [39.21ms]
+(pass) raw SQL write targets > schema-qualified public [38.34ms]
+(pass) raw SQL write targets > schema-qualified other [38.47ms]
+(pass) raw SQL write targets > two statements [39.09ms]
+(pass) raw SQL write targets > keyword inside a string and a comment [38.64ms]
+(pass) raw SQL write targets > dollar-quoted text [39.04ms]
+(pass) raw SQL write targets > comment markers inside a string [39.24ms]
+(pass) raw SQL write targets > block comment marker inside a string [38.95ms]
+(pass) raw SQL write targets > doubled quote inside a string [38.90ms]
+(pass) raw SQL write targets > backslash escape in an E string [39.26ms]
+(pass) raw SQL write targets > a backslash is plain in a normal string [39.22ms]
+(pass) raw SQL write targets > dollar quote with a tag around a comment marker [38.76ms]
+(pass) raw SQL write targets > a $1 parameter is not a dollar quote [39.75ms]
+(pass) raw SQL write targets > nested block comment [38.50ms]
+(pass) raw SQL write targets > comment marker inside a quoted name [38.70ms]
+(pass) raw SQL write targets > unterminated string [39.05ms]
+(pass) raw SQL write targets > unterminated block comment [38.68ms]
+(pass) raw SQL write targets > unterminated dollar quote [40.02ms]
+(pass) raw SQL write targets > unterminated quoted name [39.29ms]
+(pass) raw SQL write targets > plain select [38.90ms]
+(pass) raw SQL write targets > select for update [38.92ms]
+(pass) raw SQL write targets > select for no key update [95.47ms]
+(pass) raw SQL write targets > share update exclusive lock [41.88ms]
+(pass) raw SQL write targets > share update exclusive lock, then a write [40.88ms]
+(pass) raw SQL write targets > transaction control [38.93ms]
+(pass) raw SQL write targets > ddl create [38.70ms]
+(pass) raw SQL write targets > ddl alter [38.34ms]
+(pass) raw SQL write targets > ddl drop [39.19ms]
+(pass) raw SQL write targets > truncate cascade [38.61ms]
+(pass) raw SQL write targets > select into [38.17ms]
+(pass) raw SQL write targets > call [39.23ms]
+(pass) raw SQL write targets > copy [38.24ms]
+(pass) selectors match the real schema > every selector column and key column the write map uses exists on its relation [42.61ms]
+(pass) selectors match the real schema > members that delete rows run no read before their call and mark each relation they delete from [122.76ms]
+(pass) members that write more than their arguments name > a rename also reports the page versions, facts, withdrawals, page aliases and owner marks it rewrites [73.07ms]
+(pass) members that write more than their arguments name > the writers N3 added report the rows they touch: open loops, a page timeline, a source path [51.83ms]
+(pass) members that write more than their arguments name > the decide store members report the relation each one writes [43.61ms]
+(pass) members that write more than their arguments name > deleting pages also reports the owner marks and the slug stores it scrubs [60.04ms]
+524 | 
+525 |   test('every PGLite engine member is a mirrored read, a transaction, raw, ignored, read-named or mapped', () => {
+526 |     const tx = new Set<string>(SHADOW_TRANSACTION_MEMBERS);
+527 |     const unclassified = protoMembers().filter((name) => !isShadowReadMember(name) && !tx.has(name) && memberKind(name) === 'unmapped');
+528 |     // Typed writes the map does not cover are listed by name (UNMAPPED_WRITE_MEMBERS): the list is exact.
+529 |     expect(unclassified).toEqual([...UNMAPPED_WRITE_MEMBERS].sort());
+                               ^
+error: expect(received).toEqual(expected)
+
+@@ -18,10 +18,11 @@
+    "beginSnapshotRead",
+    "blankPurgeCoreEditNotices",
+    "bumpSourcePurgeEpoch",
+    "cancelWriteRow",
+    "chargeTransientInterruption",
++   "chronicleStore",
+    "claimHousekeepingTurn",
+    "claimWakeForgets",
+    "claimWakeWatch",
+    "clearChangedTakeResolutions",
+    "clearChunkVectors",
+@@ -86,10 +87,11 @@
+    "deleteUnkeptChunks",
+    "deleteUnreferencedPurgedTexts",
+    "deleteVolunteerEventsOlderThan",
+    "deriveAccessReaders",
+    "detachFenceFactRows",
++   "detachFenceRowFacts",
+    "endBeliefLifetime",
+    "endWakeWatches",
+    "ensureAccessPolicyState",
+    "ensureDreamMapConfigRow",
+    "ensureFactsKeywordIndex",
+@@ -110,17 +112,21 @@
+    "finishAccessRestamp",
+    "forgetWakeCredential",
+    "forgetWakeMember",
+    "gitDurabilityStore",
+    "groupPublishStore",
++   "heldEntityPageDeleted",
++   "heldMoveDue",
++   "heldTargetPageLive",
+    "holdPageEmbedding",
+    "insertAccessMember",
+    "insertAccessPolicyRevision",
+    "insertAccessToken",
+    "insertBeliefEvents",
+    "insertCalibrationProfile",
+    "insertCanonicalTimelineRows",
++   "insertConfigIfAbsent",
+    "insertFactPurge",
+    "insertFactWithdrawal",
+    "insertHoldingPagePurges",
+    "insertImpactLogRow",
+    "insertOauthClient",
+@@ -143,10 +149,11 @@
+    "insertWriteRequestGroup",
+    "installChunkEmbeddings",
+    "installFactEmbeddings",
+    "installSegmentedVectors",
+    "linkConversationFact",
++   "linkStruckDuplicateFacts",
+    "linkSupersededFact",
+    "lockAccessPolicy",
+    "lockAgentWritebackSetting",
+    "lockAllSourceRows",
+    "lockApprovedFacts",
+@@ -169,10 +176,11 @@
+    "markAccessRevisionsApplied",
+    "markBeliefCommits",
+    "markNeedsRederive",
+    "markPurgeParksInactive",
+    "moveConversationSourceWindows",
++   "moveFactClaimDates",
+    "moveFactWithdrawalSubject",
+    "moveGuardedFenceRows",
+    "moveKeptFactRows",
+    "moveTwinRelationships",
+    "narrowConversationExpiredCopies",
+@@ -182,10 +190,12 @@
+    "patchOauthClient",
+    "patchPeoplePromotionReceipt",
+    "persistOauthClientGrant",
+    "persistenceUpkeepStore",
+    "placeRelinkedFact",
++   "pruneChronicleReservations",
++   "pruneHoldingPageVersions",
+    "pruneOriginParkRecords",
+    "pruneOwedPurgeRecords",
+    "prunePurgeParkRecords",
+    "pruneSatisfiedWantedMarkers",
+    "publicationJournalStore",
+@@ -236,13 +246,15 @@
+    "replayPagePurges",
+    "repointSupersededToKept",
+    "requestGitHoldRetry",
+    "requeueEffectRow",
+    "requireSynchronousCommit",
++   "reserveChronicleJudgeSlot",
+    "reservePageEmbedding",
+    "restampAccessWindow",
+    "restoreArchivedSource",
++   "restoreExtractorFact",
+    "restoreFactPreimage",
+    "restoreOntologyFact",
+    "restorePageDeletedAt",
+    "restorePageUpdatedAt",
+    "retireSessionTakes",
+@@ -271,10 +283,11 @@
+    "setPurgeProbeTimeout",
+    "setPurgeVersionBody",
+    "setRowTrustTier",
+    "setSegmentedVersionHash",
+    "setSourceChunkerVersion",
++   "setTakeSupersededBy",
+    "settleFactsReconcile",
+    "settleNoopEmbeddingRows",
+    "settlePageEmbeddingReservation",
+    "settleWakeForget",
+    "settleWakeWatch",
+@@ -287,17 +300,19 @@
+    "stampLaneHeadClaim",
+    "stampVersionChangeReason",
+    "stampWorktreeHeartbeats",
+    "stampWriteClaim",
+    "storeSegmentDerivationsIfLive",
++   "supersedeDuplicateFacts",
+    "sweepPageTextsForClaims",
+    "takePageEmbeddingLease",
+    "tombstoneAccessMember",
+    "topologyStore",
+    "touchAccessTokenLastUsed",
+    "updateFenceFactCells",
+    "updatePageBodyForPurge",
++   "upsertChronicleRow",
+    "upsertDerivedOriginPark",
+    "upsertFenceCandidatePart",
+    "upsertFenceTrendRunRecord",
+    "upsertPagePurges",
+    "upsertPageWriteGateReceipt",
+
+- Expected  - 0
++ Received  + 15
+
+      at <anonymous> (/code/garrytan/gbrain/test/shadow-follow-producer.test.ts:529:26)
+(fail) write map coverage > every PGLite engine member is a mirrored read, a transaction, raw, ignored, read-named or mapped [40.38ms]
+(pass) write map coverage > C1a registers six read-only members and thirteen unmapped writers [39.57ms]
+(pass) write map coverage > the 12 members the N3 step added are classified: six writers mapped or ignored, six reads read-only [38.94ms]
+(pass) write map coverage > every mapped, ignored, raw, schema and read-named-write entry names a real engine member (of PGLite or Postgres) [40.51ms]
+(pass) write map coverage > a mapped member is never also ignored, and a map entry with no plan says which tables it writes [39.13ms]
+
+test/rust-engine-member-access.test.ts:
+19 |     for (const member of served) {
+20 |       const sets = [READ_MEMBERS.has(member), WRITE_MEMBERS.has(member), SELF_ADMITTED_MEMBERS.has(member)].filter(Boolean).length;
+21 |       if (sets === 0) unlisted.push(member);
+22 |       if (sets > 1) twice.push(member);
+23 |     }
+24 |     expect({ unlisted, twice }).toEqual({ unlisted: [], twice: [] });
+                                     ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "twice": [],
++   "twice": [
++     "lockSourceShared",
++   ],
+    "unlisted": [],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/rust-engine-member-access.test.ts:24:33)
+(fail) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.61ms]
+(pass) Rust engine member access > every listed member is a served member of the engine [0.98ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.22ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.06ms]
+(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.05ms]
+
+2 tests failed:
+(fail) write map coverage > every PGLite engine member is a mirrored read, a transaction, raw, ignored, read-named or mapped [40.38ms]
+(fail) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.61ms]
+
+ 94 pass
+ 2 fail
+ 1051 expect() calls
+Ran 96 tests across 2 files. [7.80s]
