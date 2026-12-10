@@ -19,4 +19,11 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
 1. sealChunks (ruling 1): KEPT with a test. 775b153c73 adds parity case "sealChunks by a capital spelling ...".
    Red (sealChunks exact read reverted): embedded/served/config 20/1 each, PageRevisionConflictError (twin's revision).
    Green: pglite 21/0, pg 21/0, embedded/served/config 21/0. Addon md5 (41efed9b23 code, this machine) a875b62451589fa8354dd7250d652381.
-2. N5 + CARBON-6: in progress.
+2. N5 + CARBON-6: DONE, 95cfb6e5e2 (tests only; the fix itself landed in 41efed9b23, which removed the held-key fallback).
+   Green: cargo stored_slug_writes 9/0; slug-normalize pglite/pg/embedded/served/config 22/0; served claim test 6/0.
+   Red (8d96642879 fallback restored in Store::put_page, addon md5 a5eaea490a33dd228e85595131b81a83): cargo 8/1
+   (a_held_capital_page_key_is_not_a_stored_slug_scope_for_a_put); parity embedded 21/1 (lock case).
+   NOT red: parity served/config and claim 'locked existing/new key'. Reason: the owner drops the lockPageKeys frame's
+   stored_slug claim (args[0] is an array, so storedSlugClaimHolds is false), the lock holds the lowercase key, and the
+   fallback never fires. Re-run this revert-red after N1 adds lockPageKeys to the claim allowlist.
+3. CARBON-3 + N3 + CARBON-7: in progress.
