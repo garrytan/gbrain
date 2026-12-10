@@ -16,6 +16,8 @@ import {
 import type { ExactMatch } from '../search/exact-scan.ts';
 import type { BrainEngine } from '../engine.ts';
 import { heldFenceLines } from '../eligibility/stamp.ts';
+import { chunkVisibleFilter, safeChunksFilter } from '../search/safe-chunks.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 
 const TYPE_NAME = /^[A-Za-z0-9_.:/-]+$/;
 
