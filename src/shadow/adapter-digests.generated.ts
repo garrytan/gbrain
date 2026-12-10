@@ -27,6 +27,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/persistence.ts", "626b2610c6394e858497d1f167b2ac4bf941f7a40def112da9843dfb19e4e7bd"],
 
+  ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
+
   ["store-codec.ts", "ae77053d991baef0410ec2782b2180997b95cba6b015174c2190ca82a4fab58b"],
 
   ["store-errors.ts", "8a2252aab40e965d330d274616506e362c99ea2143a5ddc8cc9d34ff4bfaf88f"],
@@ -157,9 +159,9 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/link-evidence.ts", "8f4bcd8ce422bed63f67fd84625b6b19aa06ebed734758ff225f7c1160b05d1d"],
 
-  ["store-members/link-queries.ts", "1e4f105f55746bb90de98fc798e68bea806a403f3efd266bbdf64daf38deb619"],
+  ["store-members/link-queries.ts", "999f6dc29f18768962fc65487628946fe1b76d0e43da80704f002680f1c7de38"],
 
-  ["store-members/links.ts", "8aa9dba952cdf69e080804a0931b42090b2ab8b7d95767435a16f900623a035d"],
+  ["store-members/links.ts", "6313b4a90208722c28f9ac262f028317a0287c5c46fd66b407ba0a18248ef467"],
 
   ["store-members/list-reads.ts", "7a7fcc41093d6012396bca8cb5d08a2995a678c6f5d645268e2ece4183bbf9fd"],
 

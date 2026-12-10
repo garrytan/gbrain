@@ -170,6 +170,28 @@ pub struct PrivacyPolicy {
     pub audience: Vec<Vec<String>>,
 }
 
+impl PrivacyPolicy {
+    /// Write-side world classification must not inherit caller or owner privileges.
+    pub(crate) fn caller_independent_world(&self) -> bool {
+        self.entity_privacy
+            && !self.provenance_only
+            && self.identity.is_empty()
+            && self.member_page.is_none()
+            && self.private_readable_sources.is_empty()
+            && self.satisfied_rule_ids.is_empty()
+            && self.folder_coverage.is_empty()
+            && !self.caller_record
+            && !self.open
+            && !self.owner_read
+            && !self.provenance_privacy_off
+            && !self.owner_lineage
+            && self.labelled_only.is_none()
+            && self.provenance_lineage.is_none()
+            && self.audience.is_empty()
+            && self.owner_only != OwnerOnlyForm::Off
+    }
+}
+
 /// The terms of [`PrivacyPolicy::labelled_only`]: every principal a labelled-only writer may be named by, and the folder
 /// rules it satisfies (each already validated by the TypeScript member, as `labelledOnlySql` does; an invalid set is empty).
 #[derive(Debug, Clone, Default, Deserialize)]

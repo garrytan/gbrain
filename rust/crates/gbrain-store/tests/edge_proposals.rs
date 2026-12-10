@@ -354,6 +354,11 @@ fn the_evidence_read_answers_both_all_scope_hashes_or_none() {
         &b,
         json!([state(alice, acme, "works_at", json!(null), "ha")]),
     );
+    // Link writes now create state; explicitly model the absent second row.
+    let missing: StateWrite = de(
+        json!({"upserts":[],"removals":[{"from_page_id":alice,"to_page_id":widget,"link_type":"works_at","scope":"all"}],"changed":1}),
+    );
+    b.write_link_relationship_state(&missing).unwrap();
     assert_eq!(b.read_edge_proposal_evidence(id).unwrap(), None);
     write_state(
         &b,

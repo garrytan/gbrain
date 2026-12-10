@@ -25,6 +25,11 @@
     "reason": "Declares test child modules; the child source files hold the test definitions."
   },
   {
+    "file": "rust/crates/gbrain-store/src/link_queries/relationship_refresh.rs",
+    "kind": "parent",
+    "reason": "Production relationship builder declares a cfg(test) child module; relationship_refresh_tests.rs holds the executable test definitions."
+  },
+  {
     "file": "rust/crates/gbrain-store/src/keyword.rs",
     "kind": "helper",
     "reason": "Shared test support or test-only probe; this file defines no test case."
