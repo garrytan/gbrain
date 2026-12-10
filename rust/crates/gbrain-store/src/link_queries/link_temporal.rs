@@ -865,6 +865,15 @@ pub struct SearchVectorCounts {
     pub chunks: u64,
 }
 
+/// One bounded keyset scan for the native keyword index. The index is updated
+/// with its rows, so a backfill only needs the SQL-compatible progress cursor.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SearchVectorBackfillBatch {
+    pub hi: u64,
+    pub n: u64,
+    pub last: u64,
+}
+
 // ---------------------------------------------------------------------------------------------
 // Keys and scans
 // ---------------------------------------------------------------------------------------------
@@ -2239,8 +2248,15 @@ impl Store {
     pub fn list_page_status_by_ref(&self, input: &PageStatusInput) -> Result<Vec<PageStatusRow>> {
         let read = self.read()?;
         let read = &*read;
+        let mut refs: Vec<_> = input.refs.iter().collect();
+        refs.sort_by(|a, b| {
+            a.source_id
+                .as_bytes()
+                .cmp(b.source_id.as_bytes())
+                .then(a.slug.as_bytes().cmp(b.slug.as_bytes()))
+        });
         let mut out = Vec::new();
-        for r in input.refs.iter().collect::<BTreeSet<_>>() {
+        for r in refs {
             let Some(page) = live_page(read, &r.source_id, &r.slug)? else {
                 continue;
             };
@@ -2343,9 +2359,6 @@ impl Store {
         let Some(page) = live_page(&*read, source_id, slug)? else {
             return Ok(None);
         };
-        if page_marked(&*read, page.id)? {
-            return Ok(None);
-        }
         Ok(Some(iso(page
             .effective_date_us
             .unwrap_or(page.updated_at_us))))
@@ -2773,6 +2786,46 @@ impl Store {
         Ok(SearchVectorCounts {
             pages: all_pages(read)?.len() as u64,
             chunks: crate::chunks::read_stats(read)?.chunks,
+        })
+    }
+
+    /// The rows a search-vector backfill sees in `(cursor, end]`, capped like
+    /// the SQL keyset UPDATE. `target` is `pages` or `chunks`.
+    pub fn search_vector_backfill_batch(
+        &self,
+        target: &str,
+        cursor: u64,
+        end: u64,
+    ) -> Result<SearchVectorBackfillBatch> {
+        const BATCH_SIZE: usize = 5_000;
+        let read = self.read()?;
+        let pages = all_pages(&*read)?;
+        let mut ids = Vec::new();
+        match target {
+            "pages" => ids.extend(pages.iter().map(|page| page.id)),
+            "chunks" => {
+                for page in &pages {
+                    ids.extend(
+                        crate::chunks::read_chunks(&*read, page.id)?
+                            .into_iter()
+                            .map(|chunk| chunk.id),
+                    );
+                }
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "search-vector target must be pages or chunks, got {target}"
+                )));
+            }
+        }
+        let hi = ids.iter().copied().max().unwrap_or(0);
+        ids.retain(|id| *id > cursor && *id <= end);
+        ids.sort_unstable();
+        ids.truncate(BATCH_SIZE);
+        Ok(SearchVectorBackfillBatch {
+            hi,
+            n: ids.len() as u64,
+            last: ids.last().copied().unwrap_or(0),
         })
     }
 

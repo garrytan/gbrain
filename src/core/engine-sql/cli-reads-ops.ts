@@ -233,3 +233,6 @@ export async function listWantedPages(raw: EngineRawRead, opts: { sourceId?: str
       last_checked: Number.isFinite(new Date(row.last_checked).getTime()) ? iso(row.last_checked) : 'pending' };
   }) };
 }
+export * from './cli-reads-ops-part6a.ts';
+
+export type { LongPageSizeRow } from '../search/long-page-sizes.ts';

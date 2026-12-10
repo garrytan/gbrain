@@ -16,3 +16,10 @@ export const listHeldGenerationRows: StoreMember<[sourceIds: readonly string[], 
     const checked = checkedRepairFilter(filter);
     return storeCall({ member: 'listHeldGenerationRows' }, () => brain.listHeldGenerationRows([...sourceIds], kind, { ...checked }));
   };
+
+import type { HeldGenerationRow } from '../../engine-sql/derived-generations.ts';
+import { checkHeldGenerationRow } from '../../engine-sql/derived-generations.ts';
+export const recordHeldGenerationRow: StoreMember<[key: GenerationRowKey, row: HeldGenerationRow], void> = async (brain, key, row) => {
+  checkHeldGenerationRow(row);
+  await storeCall({ member: 'recordHeldGenerationRow', sourceId: key.sourceId }, () => brain.recordHeldGenerationRow(key, row));
+};

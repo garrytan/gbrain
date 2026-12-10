@@ -70,6 +70,7 @@ import { join } from 'node:path';
 //     reopens (valid_until back to NULL) only the preview-approved facts the
 //     pre-#6023 consolidate writeback closed at their own instant; local CLI,
 //     explicit-only, and the contradiction probe never calls it.
+//   - engine-sql/repair-applies.ts — moved consolidate-ties restore; the same preview-approved reopen as repair/consolidate-ties.ts.
 //   - generations/adapters/fact-rows.ts (GBRA-161 PR 2) — `restoreFactRow`
 //     writes back a fact's recorded before-state (valid_until included) only in
 //     a preview-approved `gbrain repair generations --mode restore` of a
@@ -87,6 +88,7 @@ const VALID_UNTIL_WRITE_ALLOWLIST: ReadonlySet<string> = new Set([
   'src/core/engine-sql/fence-projection.ts', // moved canonical projection refresh preserves the published fence row’s valid_until, exactly as canonical-projections.ts does
   'src/core/engine-sql/facts-purge.ts', // the withdrawal expiry statement (expireFactsByWithdrawal), the same explicit user retraction as facts/withdrawal.ts
   'src/core/engine-sql/facts-trust.ts', // the decide supersede and its undo and the forget expiries, the same user-run writes as facts/proposal-supersede.ts and facts/forget.ts
+  'src/core/engine-sql/repair-applies.ts', // moved consolidate-ties restore (restoreConsolidationTie), the same preview-approved `gbrain repair consolidate-ties` reopen as repair/consolidate-ties.ts
   'src/core/facts/forget.ts',
   'src/core/facts/insert-guard-schema.ts',
   'src/core/facts/proposal-supersede.ts',
