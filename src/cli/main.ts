@@ -88,7 +88,6 @@ import {
 import { formatRememberResult } from './remember-format.ts';
 import { formatEntityResult, markEntityMiss } from './entity-format.ts';
 import { applyCliOpNotices, captureCapacityNotices, captureOpNotice, captureRetrievalNotices, retrievalIncompleteLine, withExplainTargetJson, withRoutedDegradedStamp } from './op-notices.ts';
-import { enableCliSharedCapacityCache } from './capacity-shared-cache.ts';
 import { admitAcrossCliCalls } from '../core/notice-ledger.ts';
 import { searchTimingsDocument, searchTimingsLine, timeCliPhase } from './search-timings.ts';
 import { AMBIENT_FREE_SCOPE_OPS, ambientFreeThinClientScope, knownNamesRemoteError, memberReadBesideServe, takeExplicitSource } from './known-names-cli.ts';
@@ -2719,7 +2718,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   // and the search-dashboard path), so routing lands here once.
   const { resolveBrainId } = await import('../core/brain-resolver.ts');
   const brainId = resolveBrainId(getCliOptions().brain);
-  if (brainId !== 'host') return exitOnRepairFailed(() => connectMountEngine(brainId));
+  if (brainId !== 'host') { if (!opts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId)); }
 
   const config = loadConfig();
   if (!config) {
@@ -2743,6 +2742,7 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   if (isThinClient(config) && !config.database_url) {
     refuseThinClient(dispatchedCommand, config.remote_mcp!.mcp_url);
   }
+  if (!opts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache();
   // The throw-only connect (src/core/engine-connect.ts) behind the CLI's exits.
   return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, opts));
 }
@@ -2864,7 +2864,6 @@ export function printOpHelp(op: OperationMeta, invokedName?: string) {
  * delivery) before calling this.
  */
 export function runCli(): void {
-  enableCliSharedCapacityCache();
   main().then(
     () => {
       if (!shouldForceExitAfterMain()) return;
