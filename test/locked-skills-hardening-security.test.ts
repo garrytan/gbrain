@@ -566,8 +566,8 @@ exit 0
       const raw = Buffer.from(JSON.stringify({ event_id: "tl_crash_1", source: "social", author: "@a", text: "hi", mentions: ["alice@example.com"] }));
       const ts = Math.floor(Date.now() / 1000);
       const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-      const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
-      const r2 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      const r1 = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      const r2 = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
       console.log(JSON.stringify({ r1, r2 }));
     `;
     const res = runNode(h.runnerPath, script, h.env);
@@ -629,7 +629,7 @@ exit 0
 
     const res = runNode(
       h.runnerPath,
-      `const { reconcilePending } = await import(process.env.RUNNER_URL); console.log(JSON.stringify(reconcilePending()));`,
+      `const { reconcilePending } = await import(process.env.RUNNER_URL); console.log(JSON.stringify(await reconcilePending()));`,
       h.env,
     );
     expect(res.status).toBe(0);
@@ -748,7 +748,7 @@ exit 0
       const raw = Buffer.from(JSON.stringify({ event_id: "sync_fail_1", source: "social", author: "@a", text: "hello" }));
       const ts = Math.floor(Date.now() / 1000);
       const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-      const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      const r1 = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
       const pendingAfterFail = fs.readdirSync(path.join(process.env.WEBHOOK_STATE_DIR, "pending")).filter(f => f.endsWith(".json"));
       // Allow sync to succeed and run reconcilePending()
       fs.writeFileSync(${JSON.stringify(flag)}, "1");
@@ -759,7 +759,7 @@ exit 0
         delete m.next_retry_at;
         fs.writeFileSync(p, JSON.stringify(m) + String.fromCharCode(10));
       }
-      const r2 = reconcilePending();
+      const r2 = await reconcilePending();
       const pendingAfterRecover = fs.readdirSync(path.join(process.env.WEBHOOK_STATE_DIR, "pending")).filter(f => f.endsWith(".json"));
       console.log(JSON.stringify({ r1, pendingAfterFailCount: pendingAfterFail.length, r2, pendingAfterRecoverCount: pendingAfterRecover.length }));
     `;
@@ -799,7 +799,7 @@ exit 0
       const raw = Buffer.from(JSON.stringify({ event_id: "lock_race_1", source: "social", author: "@a", text: "race" }));
       const ts = Math.floor(Date.now() / 1000);
       const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-      const out = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      const out = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
       console.log(JSON.stringify(out));
     `;
     const procs = Array.from({ length: 6 }, () =>
@@ -840,7 +840,7 @@ exit 0
         const raw = Buffer.from(JSON.stringify({ event_id: "lock_race_2", source: "social", author: "@a", text: "blocked" }));
         const ts = Math.floor(Date.now() / 1000);
         const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-        console.log(JSON.stringify(ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig })));
+        console.log(JSON.stringify(await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig })));
       `,
       h.env,
     );
@@ -860,7 +860,7 @@ exit 0
         const raw = Buffer.from(JSON.stringify({ event_id: "lock_race_3", source: "social", author: "@a", text: "blocked" }));
         const ts = Math.floor(Date.now() / 1000);
         const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-        console.log(JSON.stringify(ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig })));
+        console.log(JSON.stringify(await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig })));
       `,
       h.env,
     );
@@ -904,32 +904,32 @@ exit 0
       const dlCount = () => fs.readdirSync(dlDir).filter(f => !f.startsWith("replay-")).length;
 
       // Attempt 1: transient -> retry_scheduled, 0 dead-letters
-      const a1 = reconcilePending();
+      const a1 = await reconcilePending();
       const dlAfter1 = dlCount();
 
       // Immediate re-run inside backoff window -> backoff, still 0 dead-letters
-      const a1Backoff = reconcilePending();
+      const a1Backoff = await reconcilePending();
       const dlAfterBackoff = dlCount();
 
       // Advance backoff for attempt 2 -> still retry_scheduled, 0 dead-letters
       const m1 = JSON.parse(fs.readFileSync(pendingPath, "utf8"));
       m1.next_retry_at = Date.now() - 1;
       fs.writeFileSync(pendingPath, JSON.stringify(m1) + String.fromCharCode(10));
-      const a2 = reconcilePending();
+      const a2 = await reconcilePending();
       const dlAfter2 = dlCount();
 
       // Advance backoff for attempt 3 (reaches MAX_RETRIES=3) -> dead_lettered ONCE + archived replay
       const m2 = JSON.parse(fs.readFileSync(pendingPath, "utf8"));
       m2.next_retry_at = Date.now() - 1;
       fs.writeFileSync(pendingPath, JSON.stringify(m2) + String.fromCharCode(10));
-      const a3 = reconcilePending();
+      const a3 = await reconcilePending();
       const dlAfter3 = dlCount();
       const pendingExistsAfter3 = fs.existsSync(pendingPath);
 
       // Permanent error (permission_denied) -> immediately dead-lettered on attempt 1
       const permPath = path.join(process.env.WEBHOOK_STATE_DIR, "pending", "p1.json");
       fs.writeFileSync(permPath, JSON.stringify({ source: "social", eventId: "p1", slug: "media/mentions/social-p1", contacts: [], request_id: "req-perm" }) + String.fromCharCode(10), { mode: 0o600 });
-      const aPerm = reconcilePending();
+      const aPerm = await reconcilePending();
       const dlAfterPerm = dlCount();
       const permExistsAfter = fs.existsSync(permPath);
 
@@ -988,12 +988,12 @@ exit 0
       const raw = Buffer.from(JSON.stringify({ event_id: "tl_pending_1", source: "social", author: "@alice_example", text: "hi", mentions: ["alice@example.com"] }));
       const ts = Math.floor(Date.now() / 1000);
       const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-      const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      const r1 = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
       // Poll 4 times (> RECONCILE_MAX_RETRIES=3) while timeline write-request is still queued: must NEVER dead-letter!
-      const polls = [reconcilePending(), reconcilePending(), reconcilePending(), reconcilePending()];
+      const polls = [await reconcilePending(), await reconcilePending(), await reconcilePending(), await reconcilePending()];
       // Now commit the timeline write-request and reconcile once more -> completes!
       fs.writeFileSync(${JSON.stringify(commitFlag)}, "1");
-      const finalRes = reconcilePending();
+      const finalRes = await reconcilePending();
       console.log(JSON.stringify({ r1, polls, finalRes }));
     `;
     const res = runNode(h.runnerPath, script, { ...h.env, GBRAIN_ACCEPT_PENDING: '1' });
@@ -1044,11 +1044,11 @@ exit 0
       const ts = Math.floor(Date.now() / 1000);
       const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
       // First ingest: put succeeds (page_written), sync fails permanently -> dead_lettered at page_written stage
-      const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      const r1 = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
       // Operator fixes sync permission, requeues, and runs reconcilePending -> MUST complete without calling put again!
       fs.writeFileSync(${JSON.stringify(allowSyncFlag)}, "1");
-      const req = requeueDeadLetter("social", "requeue_pw_1");
-      const rec = reconcilePending();
+      const req = await requeueDeadLetter("social", "requeue_pw_1");
+      const rec = await reconcilePending();
       console.log(JSON.stringify({ r1, req, rec }));
     `;
     const res = runNode(h.runnerPath, script, h.env);
@@ -1093,14 +1093,14 @@ exit 0
       const raw = Buffer.from(JSON.stringify({ event_id: "wp_transient_1", source: "social", author: "@a", text: "hi" }));
       const ts = Math.floor(Date.now() / 1000);
       const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-      const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      const r1 = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
       // Duplicate webhook arrives while write-request polling transiently fails
-      const r2 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+      const r2 = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
       const pendingCountAfterTransient = fs.readdirSync(path.join(process.env.WEBHOOK_STATE_DIR, "pending")).filter(f => f.endsWith(".json")).length;
       const dlCountAfterTransient = fs.readdirSync(path.join(process.env.WEBHOOK_STATE_DIR, "dead-letter")).length;
       // Now write-request recovers -> reconcilePending finishes delivery
       fs.writeFileSync(${JSON.stringify(pollOkFlag)}, "1");
-      const r3 = reconcilePending();
+      const r3 = await reconcilePending();
       console.log(JSON.stringify({ r1, r2, pendingCountAfterTransient, dlCountAfterTransient, r3 }));
     `;
     const res = runNode(h.runnerPath, script, h.env);
@@ -1147,11 +1147,11 @@ exit 0
         const raw = Buffer.from(JSON.stringify({ event_id: "wp_req_1", source: "social", author: "@a", text: "saved markdown payload" }));
         const ts = Math.floor(Date.now() / 1000);
         const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-        const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
-        const rec1 = reconcilePending();
+        const r1 = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        const rec1 = await reconcilePending();
         fs.writeFileSync(${JSON.stringify(allowPutCommit)}, "1");
-        const req = requeueDeadLetter("social", "wp_req_1");
-        const rec2 = reconcilePending();
+        const req = await requeueDeadLetter("social", "wp_req_1");
+        const rec2 = await reconcilePending();
         console.log(JSON.stringify({ r1, rec1, req, rec2 }));
       `,
       hA.env,
@@ -1204,11 +1204,11 @@ exit 0
         const raw = Buffer.from(JSON.stringify({ event_id: "tl_fail_1", source: "social", author: "@a", text: "hi", mentions: ["alice@example.com"] }));
         const ts = Math.floor(Date.now() / 1000);
         const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-        const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
-        const rec1 = reconcilePending();
+        const r1 = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        const rec1 = await reconcilePending();
         fs.writeFileSync(${JSON.stringify(allowTlCommit)}, "1");
-        const req = requeueDeadLetter("social", "tl_fail_1");
-        const rec2 = reconcilePending();
+        const req = await requeueDeadLetter("social", "tl_fail_1");
+        const rec2 = await reconcilePending();
         console.log(JSON.stringify({ r1, rec1, req, rec2 }));
       `,
       hB.env,
@@ -1262,17 +1262,17 @@ exit 0
         const raw = Buffer.from(JSON.stringify({ event_id: "missing_replay_1", source: "social", author: "@a", text: "hi", mentions: ["alice@example.com"] }));
         const ts = Math.floor(Date.now() / 1000);
         const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-        const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        const r1 = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
         // Before operator requeue, redelivery is still refused
-        const rBefore = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        const rBefore = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
         // Delete archived replay files from replay/
         const replayDir = path.join(process.env.WEBHOOK_STATE_DIR, "replay");
         for (const f of fs.readdirSync(replayDir).filter(x => x.startsWith("replay-"))) fs.rmSync(path.join(replayDir, f));
-        const req = requeueDeadLetter("social", "missing_replay_1");
-        const rec = reconcilePending();
+        const req = await requeueDeadLetter("social", "missing_replay_1");
+        const rec = await reconcilePending();
         // Now operator fixes timeline permission and provider sends verified signed redelivery -> completes WITHOUT second put!
         fs.writeFileSync(${JSON.stringify(allowSyncC)}, "1");
-        const r2 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        const r2 = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
         console.log(JSON.stringify({ r1, rBefore, req, rec, r2 }));
       `,
       hC.env,
@@ -1335,7 +1335,7 @@ exit 0
     // Run 4 concurrent reconcilers against the same reput_pending file
     const workerCode = `
       const { reconcilePending } = await import(process.env.RUNNER_URL);
-      console.log(JSON.stringify(reconcilePending()));
+      console.log(JSON.stringify(await reconcilePending()));
     `;
     const procs = Array.from({ length: 4 }, () =>
       Bun.spawn(['node', '--input-type=module', '-e', workerCode], {
@@ -1402,7 +1402,7 @@ exit 0
         const raw = Buffer.from(JSON.stringify({ event_id: "ap_sync_1", source: "social", author: "@a", text: "hi" }));
         const ts = Math.floor(Date.now() / 1000);
         const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-        console.log(JSON.stringify(ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig })));
+        console.log(JSON.stringify(await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig })));
       `,
       { ...hA.env, GBRAIN_AUTOPILOT_LIVE: '1', GBRAIN_SYNC_SOURCE: 'src-a' },
     );
@@ -1432,18 +1432,18 @@ exit 0
         const raw = Buffer.from(JSON.stringify({ event_id: "replay_eisdir_1", source: "social", author: "@a", text: "hi" }));
         const ts = Math.floor(Date.now() / 1000);
         const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-        ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
         const replayDir = path.join(process.env.WEBHOOK_STATE_DIR, "replay");
         const rp = path.join(replayDir, fs.readdirSync(replayDir).find(f => f.startsWith("replay-")));
         const orig = fs.readFileSync(rp, "utf8");
         // Replace replay file with a directory to trigger deterministic EISDIR even as uid 0
         fs.rmSync(rp);
         fs.mkdirSync(rp);
-        const rTransient = requeueDeadLetter("social", "replay_eisdir_1");
+        const rTransient = await requeueDeadLetter("social", "replay_eisdir_1");
         // Restore intact replay -> subsequent requeueDeadLetter MUST still succeed!
         fs.rmSync(rp, { recursive: true });
         fs.writeFileSync(rp, orig, { mode: 0o600 });
-        const rRecovered = requeueDeadLetter("social", "replay_eisdir_1");
+        const rRecovered = await requeueDeadLetter("social", "replay_eisdir_1");
         console.log(JSON.stringify({ rTransient, rRecovered }));
       `,
       hB.env,
@@ -1484,10 +1484,10 @@ exit 0
         const raw = Buffer.from(JSON.stringify({ event_id: "sync_resumable_1", source: "social", author: "@a", text: "hi" }));
         const ts = Math.floor(Date.now() / 1000);
         const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-        const r1 = ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        const r1 = await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
         const pendingCount = fs.readdirSync(path.join(process.env.WEBHOOK_STATE_DIR, "pending")).filter(f => f.endsWith(".json")).length;
         fs.writeFileSync(${JSON.stringify(convergedFlag)}, "1");
-        const r2 = reconcilePending();
+        const r2 = await reconcilePending();
         console.log(JSON.stringify({ r1, pendingCount, r2 }));
       `,
       hA.env,
@@ -1521,8 +1521,8 @@ exit 0
         const raw = Buffer.from(JSON.stringify({ event_id: "tl_body_1", source: "social", author: "@a", text: "PRIVATE_SMS_BODY_999", mentions: ["alice@example.com"] }));
         const ts = Math.floor(Date.now() / 1000);
         const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-        ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
-        reconcilePending();
+        await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        await reconcilePending();
         const dlDir = path.join(process.env.WEBHOOK_STATE_DIR, "dead-letter");
         const dlFiles = fs.readdirSync(dlDir);
         const dlContents = dlFiles.map(f => fs.readFileSync(path.join(dlDir, f), "utf8")).join(String.fromCharCode(10));
@@ -1560,11 +1560,11 @@ exit 0
         const raw = Buffer.from(JSON.stringify({ event_id: "corrupt_wp_1", source: "social", author: "@a", text: "hi" }));
         const ts = Math.floor(Date.now() / 1000);
         const sig = "sha256=" + crypto.createHmac("sha256", process.env.WEBHOOK_SECRET_SOCIAL).update(ts + ".").update(raw).digest("hex");
-        ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
+        await ingest("social", raw, { "x-webhook-timestamp": String(ts), "x-webhook-signature": sig });
         const key = crypto.createHash("sha256").update("social:corrupt_wp_1").digest("hex");
         fs.writeFileSync(path.join(process.env.WEBHOOK_STATE_DIR, "pending", key + ".json"), "{corrupt-disk-write", { mode: 0o600 });
-        const rec = reconcilePending();
-        const req = requeueDeadLetter("social", "corrupt_wp_1");
+        const rec = await reconcilePending();
+        const req = await requeueDeadLetter("social", "corrupt_wp_1");
         console.log(JSON.stringify({ rec, req }));
       `,
       hC.env,
