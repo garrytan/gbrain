@@ -14,6 +14,7 @@
  * lock, makes this engine a client of that owner: its data members then run on the owner, and the members that need a
  * transaction refuse (owner-ipc/routes.ts). A client never opens the store.
  */
+import { bindRelationshipRefreshRoot } from './rust-engine/relationship-refresh.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine, TransactionOptions } from './engine.ts';
 import type { Capability, EngineCapabilities } from './engine-capabilities.ts';
@@ -695,6 +696,7 @@ export class RustEngine implements BrainEngine {
     this._txPool ??= new Pool(TRANSACTION_POOL_THREADS);
     const brain = new Brain(this._txPool);
     if (schemaInitialised(rootBrain)) markSchemaInitialised(brain);
+    bindRelationshipRefreshRoot(brain, rootBrain);
     const scope: RustTransactionScope = { root: this, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() };
     const release = (): void => {
       if (this._writer?.scope === scope) this._writer = null;

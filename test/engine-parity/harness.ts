@@ -163,6 +163,8 @@ async function resetPostgres(engine: BrainEngine): Promise<void> {
   await engine.executeRaw(
     `UPDATE persistence_brain SET brain_id = gen_random_uuid(), enabled = false, activated_at = NULL WHERE singleton = 1`,
   );
+  // Match resetPgliteState: row deletion does not clear the sticky owner-only catalog marker.
+  await engine.executeRaw('COMMENT ON TABLE owner_only_marks IS NULL');
   await engine.executeRaw(
     `INSERT INTO sources (id, name, config) VALUES ('default', 'default', '{"federated": true}'::jsonb) ON CONFLICT (id) DO NOTHING`,
   );

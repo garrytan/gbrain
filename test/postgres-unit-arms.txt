@@ -264,6 +264,7 @@ test/engine-parity/ledger-source-direct.test.ts
 test/engine-parity/lexical-reads-direct.test.ts
 test/engine-parity/lifecycle.test.ts
 test/engine-parity/link-evidence-direct.test.ts
+test/engine-parity/link-refresh.test.ts
 test/engine-parity/links.test.ts
 test/engine-parity/live-slug-sources-direct.test.ts
 test/engine-parity/managed-sync-statements-direct.test.ts
