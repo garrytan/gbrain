@@ -1110,12 +1110,12 @@ async function runRename(engine: BrainEngine, args: string[]): Promise<void> {
     console.error('Usage: gbrain sources rename <id> <new-display-name>');
     process.exit(2);
   }
-  const src = await fetchSource(engine, id);
+  const src = await engine.getSource(id);
   if (!src) {
     console.error(`Source "${id}" not found.`);
     process.exit(4);
   }
-  await engine.executeRaw(`UPDATE sources SET name = $1 WHERE id = $2`, [newName, id]);
+  await engine.renameSource(id, newName);
   console.log(`Renamed source "${id}" display: ${src.name} → ${newName} (id is immutable).`);
 }
 

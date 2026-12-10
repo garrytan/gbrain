@@ -291,9 +291,10 @@ export type DiskCheck = DiskOk | DiskShort | DiskUnknown;
 
 /**
  * The seed's estimate of a fresh copy (the one its admission check reads), made before anything is moved, or why it could not
- * be made: the brain did not open, the addon did not load, or the sizing itself failed (a code, never driver text).
+ * be made: the brain did not open, the addon did not load, the primary's fingerprint semantics are not ones a store reads
+ * (`fingerprint`, with the refusal as `code`), or the sizing itself failed (a code, never driver text).
  */
-export type SeedSizing = { ok: true; estimate: SeedEstimate } | { ok: false; kind: 'brain' | 'addon' | 'sizing'; code: string };
+export type SeedSizing = { ok: true; estimate: SeedEstimate } | { ok: false; kind: 'brain' | 'addon' | 'sizing' | 'fingerprint'; code: string };
 
 /** Decimal gigabytes, two places, rounded up for a need and down for a supply, so neither is ever overstated in the operator's favor. */
 export function gbString(bytes: number, round: 'up' | 'down' = 'up'): string {

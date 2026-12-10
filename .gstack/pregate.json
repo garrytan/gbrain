@@ -1,5 +1,9 @@
 {
   "dependencies": {
+    ".github/actions/cached-rust-addon/action.yml": [
+      "test/rust-engine-aborted-transaction.test.ts",
+      "test/scripts/stress-gate.test.ts"
+    ],
     "admin/e2e/publish-copy-button.pw.ts": [
       "test/publish.test.ts"
     ],

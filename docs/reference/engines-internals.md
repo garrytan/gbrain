@@ -1902,25 +1902,24 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   `ranking_differences`, `privacy_checks_unsettled_7d` and the counting rules). A count with no evidence is left out, never zero, and the swap reads it as `NOT READY`. The follower and evidence
   fields are read from one epoch; if the epoch keeps changing while the document is built, `epoch_id` is `null`, the
   evidence fields are left out and `evidence_epoch_unstable` is `true`. `gbrain engine swap --plan` reads this same document.
-- **Fingerprint probe.** Withdrawals and purge tombstones key on the fact fingerprint, so a primary whose `lower()` or
-  `[[:space:]]` answers differ from PGLite's (and Rust's) for some code point would fingerprint a claim holding it
-  differently, and a withdrawn fact would not match on Rust. At follower start and on each full pass the probe reads, in
-  one read-only set-based query, `lower(chr(cp))` and `chr(cp) ~ '[[:space:]]'` for every Unicode scalar value (surrogates
-  and U+0000 excluded) plus the word-final sigma rule, and compares them with PGLite's tables in
-  `rust/crates/gbrain-store/tests/fixtures/fact_fingerprints.json`. It also runs every hand row and every sixth seeded row of
-  that corpus through `gbrain_fact_fingerprint` and `gbrain_fact_fingerprint_v1` (texts as bind parameters, never logged).
-  If any code point differs it counts the stored `facts` rows whose claim holds one (a count, never the text). The query costs
-  about 0.5 s on Postgres 16 and 17 with a glibc database, 0.7 s with an ICU database and 0.7 s on PGLite, measured on a dev
-  container; it reads only. `probe` carries
-  `state` (`pass`, `fail`, `not_run`), `checked_at`, `server_version`, `mismatches` (the fixed 20-claim corpus against Rust), the
-  database's `collation`, `ctype`, `locale_provider` (`c` libc, `i` ICU, `b` builtin) and `locale` (`datlocale` on Postgres 17,
-  `daticulocale` on 16, `null` where absent), `differing_code_points` (the first 50 as `U+XXXX`) with
-  `differing_code_points_total`, `corpus_mismatches` with `corpus_mismatch_rows` (the first five row names, never text) and
-  `facts_with_differing_code_points`. When code points differ the probe also counts the primary's `fact_purges` rows (`fact_purges_unverifiable`; a count, never a hash; a dirty pass for `facts` or `fact_purges` runs the probe again, and if that probe errors the pass clears the recorded verdict to `not_run` and does not restore coverage): a tombstone keeps only the claim's hash, so its claim cannot be checked for a differing code point. `state` is `fail` when code points differ and at least one stored fact holds one or any purge tombstone exists, or when
-  a corpus row or the fixed corpus differs and no differing code point explains it; otherwise `pass`, and a pass still lists the
-  differing code points so a swap report can name them. A probe that errors is `not_run`. A glibc `en_US.utf8` host differs
-  (U+0085, U+1680, circled letters and more); a C-ctype host differs on every cased non-ASCII letter, so it fails once a fact
-  holds one.
+- **Fingerprint probe.** Withdrawals and purge tombstones key on the primary's fact fingerprints. Seed admission validates
+  the primary's locale name, discriminating fingerprint probes and full lowercase/whitespace table. The store records
+  one supported fold (`native-v1` or `en-us-v1`); unknown rules require reseeding rather than a guessed fold.
+  At follower start and each full pass, the probe compares every Unicode scalar value's `lower()` and `[[:space:]]`
+  answers, excluding surrogates and U+0000, plus the word-final sigma rule, against that validated fold.
+  It compares both SQL fingerprint functions with the actual seeded Rust store over the same complete `PROBE_CORPUS`:
+  the base claims plus every hand fixture row and every sixth seeded fixture row. This is not a fixed 20-claim sample.
+  Bind parameters keep claim texts out of logs. Any SQL/store mismatch fails, even on an empty brain.
+  For en-US, only the native fixture-hash diagnostic is skipped; actual-store agreement still checks the full corpus.
+  `probe` carries `state` (`pass`, `fail`, `not_run`), `checked_at`, `server_version`, `mismatches` (SQL versus actual store),
+  `collation`, `ctype`, `locale_provider`, `locale`, `differing_code_points` (first 50 as `U+XXXX`),
+  `differing_code_points_total`, `corpus_mismatches`, `corpus_mismatch_rows` (first five fixture names, never text),
+  `facts_with_differing_code_points` and `fact_purges_unverifiable` (counts, never hashes).
+  When code points differ from the validated fold, an affected stored fact or any purge tombstone fails readiness:
+  a tombstone retains only a hash, so its original claim cannot be checked. With no differing code points, a fixture
+  diagnostic mismatch also fails. Ordinary validated en-US with an ASCII tombstone passes when SQL and store agree;
+  differences from PGLite alone do not fail it. An unsupported primary uses the conservative native reference, never
+  an empty success. A probe error records `not_run`; a failed repair probe does not restore coverage.
 - **Provisional report.** The verdict is always `NOT READY`: write comparisons cover the pilot page and link writes only,
   and the readiness decision comes later in the plan
   (`docs/designs/RUST_ENGINE.md`, Phase S). Until the Rust engine serves reads, comparisons record
@@ -1946,7 +1945,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   with the error code `shadow_reseed_refused` and a `reason`: `authoritative_store` (the configured engine is `rust`: its Rust store is the real
   brain, so the command never deletes or replaces it, and asks you to confirm which brain is the authoritative primary), `plan_changed` (also a `--yes` under another schema than the plan was made for),
   `no_seed`, `partial_store` (run `seed --restart` first), `seed_record_unreadable` (`seed.json` cannot be read, a link to nowhere included, whether or not a reseed journal is there, so it is not a partial store and `seed --restart` would refuse it: restore `seed.json` from a backup, or move `store/` and `seed.json` out of the shadow directory yourself, keeping the store, then run `gbrain engine shadow seed`), `seed_store_missing` (a progress file and a `seed.json` of a new seed, but the `store/` beside it is missing, is not a directory, is empty or does not hold that seed; also a `seed.json` of a seed the progress file does not name as this reseed's own, or one beside a progress file that names no new seed yet, such as a standalone `seed` left between two attempts: move `store/` and `seed.json` aside yourself and run the same command again, which then seeds again from the start; nothing is changed and the progress file stays), `retired_store_missing` (a stopped run's retirement directory does not hold the old `seed.json` and a store with files in it, while a `store/` exists in the shadow directory: after a partial file-system restore that `store/` may be the only copy of the old store, so the run refuses and deletes nothing. Restore the old files into the retirement directory, or move `store/` aside yourself, then run the same command again), `store_held` (another process, or another reseed, seed, drill or delete, holds the
-  Rust store or the shadow directory lock; the shadow child that shadow mode itself holds does not count), `store_symlink`, `disk_space`, `brain_unopenable`, `brain_changed` (a PostgreSQL brain resolves to another schema or `search_path` than the progress file of a stopped run names: nothing is moved and the run is finished under the schema it started with), `addon_unavailable`, `store_unreadable` (this build cannot open the old store, so it cannot hold its lock while it moves it: a store a newer gbrain wrote, which may still have it open, or a damaged one) and `state_unwritable`.
+  Rust store or the shadow directory lock; the shadow child that shadow mode itself holds does not count), `store_symlink`, `disk_space`, `brain_unopenable`, `brain_changed` (a PostgreSQL brain resolves to another schema or `search_path` than the progress file of a stopped run names: nothing is moved and the run is finished under the schema it started with), `fingerprint_context` (the brain's locale or fingerprint functions are not C.UTF-8 or en_US.UTF-8 as this build defines them, so no new seed could be written; checked before shadow mode stops or the old store moves), `addon_unavailable`, `store_unreadable` (this build cannot open the old store, so it cannot hold its lock while it moves it: a store a newer gbrain wrote, which may still have it open, or a damaged one) and `state_unwritable`.
 - **Disk floor.** The volume holding the shadow directory must have free space of at least the larger of two floors, so the old
   store is kept and a new one built: the new seed's own floor (the estimate its admission check reads, times 1.25, plus 1 GiB, plus
   16 MiB for what the reseed itself writes before the seed checks: its progress file and the `retired/` directories) and
@@ -2004,7 +2003,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   `store_unseeded`, and the store of another seed with `store_seed_mismatch`; either way the store is closed, the child names no evidence
   epoch, and it stays up with no engine and answers `unavailable` (`open_failed:store_unseeded` or `open_failed:store_seed_mismatch`
   in the ledger), so nothing is compared against a store that is not the seed's. A store the child cannot read (`rust_store_unreadable`), and a store an older build wrote that only the open that keeps the format number could be asked about (`format_upgrade_refused`, which that open raises instead of upgrading it), are refused the same way. A child refused for one of these goes quiet once `seed.json` names another seed than the one it started under, so its watchdog restarts it and the new child opens the store the reseed made. The seed check comes before the format move: a writable
-  open moves a seeded store from its native format to 26, so the engine first asks which seed the store holds through a read of the seed record that
+  open moves a seeded store from its native format to 28 only after validating its fingerprint context, so the engine first asks which seed the store holds through a read of the seed record that
   writes no record and does not upgrade the store (`storedSeedIdAt`; a record file a crash left open first gets redb's own recovery, which rewrites pages but no record). A refused store keeps every record and its native format, where the build that seeded it still reads it; an
   accepted one is then opened the usual way, which makes the move, and is asked once more under the same lock. Only when the read-only
   open cannot run (an addon built before it, another handle holding the store) does the engine ask through a writable open that keeps the

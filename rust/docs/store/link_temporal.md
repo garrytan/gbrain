@@ -70,7 +70,6 @@ writes the rows the builder returns.
 | `mentions/newer-mentions.ts` | readPageReferenceDate | equal |
 | `mentions/referrers.ts` | listPageStatusByRef, listRecordMetadataRows, readReferrerGroupRows, readReferrerPageDetails, readReferrerTargetCounts, countReferrerRows, readReferrerRows, readReferrerTypes, readReferrerRecordCandidates, readReferrerRecordPages | equal |
 | `ops/backlinks-paged.ts` | none: the target and source reads run through `executeRaw`, with the caller's private-page filter on the target | refused (`engine_capability_missing`, `raw_sql`), the same for every target |
-| `search/retrieval-coverage.ts` | countEmbeddingHeldPages | equal (always 0: the store keeps no embedding budget rows) |
 | `search/retrieval-coverage.ts` | countPendingProjectionPages, projectionRebuildProgress | equal (each count is min(every match in scope, 1000), so a capped count is equal too) |
 | `search/projection-readiness.ts` | readProjectionReadinessGeneration, readProjectionReadiness | equal statuses, cached until the next write |
 | `commands/reindex-search-vector.ts` | countSearchVectorRows, replaceSearchVectorTriggerFunction, backfillSearchVectors, ensureFactsKeywordIndex | equal JSON (a no-op under `english`) |
@@ -98,11 +97,13 @@ language is refused with `engine_capability_missing` (`keyword_search`) at the f
 
 ## Known differences
 
-- The refresh after a link write and the temporal and wanted steps of a derived-link publication are separate store
-  calls, not one transaction as on PGLite and Postgres. A crash between them leaves the state rows stale; the next
-  `staleLinkRelationshipKeys` sweep finds them. They become one transaction when the transactions core item lands
-  (`docs/designs/RUST_ENGINE_INTERFACES.md`, link_temporal).
-- The stale-relationship sweep itself refuses on Rust (it runs in `maintenanceTransaction`).
+- The six served link writers rebuild temporal relationship state inside their existing native write transaction.
+  The native builder matches the TypeScript state/event builder, using per-call pack semantics and caller-independent
+  public classification. Evidence reads and state writes share the public native methods' transaction-local helpers.
+  Stored record formats do not change. Unsupported derived-link temporal options still refuse.
+- The stale-relationship sweep throws `engine_capability_missing` before pack loading or raw SQL on Rust.
+  Existing stale rows and origin/privacy changes do not receive periodic repair. A later sweep does not repair them.
+  Page-delete cascades and the other unserved or held writers remain outside the six-writer refresh boundary.
 - `readProjectionReadinessGeneration` is the store's commit sequence. Any commit advances it, so the cached probe answer
   is dropped after a write the SQL engines' generation ignores. Inside a transaction it is null, as the SQL answer is while
   a transaction is in flight: the transaction reads its own writes, which the sequence does not count until it commits.

@@ -130,6 +130,7 @@ const RACE_MS = 500;
     const sent: Record<string, SeedRow[]> = {};
     const target: SeedTarget = {
       async seedPlan() { return MARKS_ONLY; },
+      async configureSeedFingerprintContext() {},
       async holdOwnerOnly() { return true; },
       async importRelation(_seedId, relation, rows) {
         (sent[relation] ??= []).push(...rows);
@@ -1060,6 +1061,7 @@ const RACE_MS = 500;
     return {
       sent, calls,
       async seedPlan() { return plan; },
+      async configureSeedFingerprintContext() {},
       async holdOwnerOnly() { calls.push('holdOwnerOnly'); return true; },
       async importRelation(_seedId, relation, rows) {
         calls.push(`importRelation:${relation}`);

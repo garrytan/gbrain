@@ -31,7 +31,7 @@ export const SHADOW_SEED_CODES = {
     summary: 'The shadow seed\'s progress file (seed-progress.json) could not be used, so the partial seed was not resumed; a damaged file is kept as evidence under a .corrupt- name.',
     suggestion: 'Fix the file\'s access (access_denied), or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store).' },
   seed_progress_mismatch: { class: 'caller', actor: 'user',
-    reasons: ['detached_store', 'identity_changed', 'identity_unavailable', 'incompatible_build', 'inventory', 'legacy_partial', 'store_ahead'],
+    reasons: ['detached_store', 'fingerprint_context_missing', 'identity_changed', 'identity_unavailable', 'incompatible_build', 'inventory', 'legacy_partial', 'store_ahead'],
     summary: 'The partial shadow seed does not match this brain, store or gbrain build, so it was not resumed and nothing was changed.',
     why: 'A resume is safe only against the same store directory, the same brain database (system identifier, database, schema, timeline), the same copy plan and addon build, and a store that holds exactly what the progress file says. `legacy_partial` is a partial store an older gbrain left with no progress file.',
     suggestion: 'Run the seed again with the same store, the same brain and the same version of gbrain, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store).' },

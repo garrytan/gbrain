@@ -2,6 +2,7 @@ import type { SyncCheckpointAdvance } from '../../engine-sql/sources.ts';
 /** Source members (BrainEngine listAllSources, updateSourceConfig, getSource, listSourceLocalPaths, getSourceStrictness). */
 import type { SourceDetailRow, SourceRow } from '../../engine.ts';
 import type { ImportOriginDirRow, SlugSampleRow } from '../../engine-sql/sources.ts';
+import type { StoredSpellingScope } from '../../engine-sql/slug-spellings.ts';
 import { toSource, withDates } from '../store-codec.ts';
 import { storeCall, takeOptions, type StoreMember } from './common.ts';
 
@@ -45,3 +46,9 @@ export const advanceSyncCheckpoint: StoreMember<[input: SyncCheckpointAdvance], 
     sourceId: input.sourceId, incarnation: input.incarnation, commit: input.commit, from: input.from,
     acceptAtCommit: input.acceptAtCommit, slugMode: input.slugMode, keepPinnedSlugMode: input.keepPinnedSlugMode,
   })) as Promise<{ advanced: boolean; pinnedSlugMode: string | null }>;
+
+
+/** A scalar slug read's stored-spelling scan. */
+export const readStoredSlugSpellings: StoreMember<[key: string, scope: StoredSpellingScope, after: string, keys?: readonly string[] | null], string[]> = (brain, key, scope, after, keys) =>
+  storeCall({ member: 'readStoredSlugSpellings', ...(scope.sourceId !== undefined ? { sourceId: scope.sourceId } : {}) }, () =>
+    brain.readStoredSlugSpellings(key, scope.sourceId ?? null, scope.sourceIds ? [...scope.sourceIds] : null, after, keys ? [...keys] : null)) as Promise<string[]>;

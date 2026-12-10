@@ -1,8 +1,7 @@
-//! The fact fingerprints, for a caller that compares facts without a store: the digest the
-//! `gbrain_fact_fingerprint` SQL function gives a claim, and the one its first version gave.
+//! The fact fingerprints of a store: the digest the `gbrain_fact_fingerprint` SQL function gives a
+//! claim, and the one its first version gave, both in the store's fold.
 
-use crate::facts::fact_fingerprint;
-use crate::trust::fact_fingerprint_v1;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use serde::Serialize;
 
 /// The two fingerprints of one claim.
@@ -15,13 +14,16 @@ pub struct FactFingerprints {
     pub fingerprint_v1: String,
 }
 
-/// The fingerprints of each text, in order.
-pub fn fact_fingerprints(texts: &[String]) -> Vec<FactFingerprints> {
-    texts
-        .iter()
-        .map(|text| FactFingerprints {
-            fingerprint: fact_fingerprint(text),
-            fingerprint_v1: fact_fingerprint_v1(text),
-        })
-        .collect()
+impl crate::Store {
+    /// The fingerprints of each text, in order, in this store's fold.
+    pub fn fact_fingerprints(&self, texts: &[String]) -> crate::Result<Vec<FactFingerprints>> {
+        let matcher = WithdrawalMatcher::load(&*self.read()?)?;
+        Ok(texts
+            .iter()
+            .map(|text| FactFingerprints {
+                fingerprint: matcher.current(text),
+                fingerprint_v1: matcher.legacy(text),
+            })
+            .collect())
+    }
 }

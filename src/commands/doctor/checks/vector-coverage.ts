@@ -10,7 +10,8 @@
  */
 import { loadConfig } from '../../../core/config.ts';
 import { AUDIT_ROW_SOURCES } from '../../../core/facts/audit-sources.ts';
-import { eligibleFactEmbedding, partiallyEmbeddedFact, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX } from '../../../core/facts/embedding-identity.ts';
+import { eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, partiallyEmbeddedFact, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX } from '../../../core/facts/embedding-identity.ts';
+import { factFingerprintsLateralSql } from '../../../core/facts/withdrawal-join-sql.ts';
 import { resolveMaxChunkTokens } from '../../../core/embedding-input-limit.ts';
 import { EMBED_MAX_CHARS } from '../../../core/ai/embed-batch-plan.ts';
 import { takesAutoEmbedEnabled } from '../../../core/embed-takes.ts';
@@ -46,7 +47,8 @@ async function runFactTakeVectors(ctx: DoctorContext): Promise<Check[]> {
       `SELECT f.source_id, count(*) FILTER (WHERE f.embedding IS NULL)::int AS missing,
               count(*) FILTER (WHERE ${staleFactEmbedding})::int AS stale,
               count(*) FILTER (WHERE NOT ${staleFactEmbedding} AND ${partiallyEmbeddedFact})::int AS partial
-         FROM facts f WHERE ($1::text IS NULL OR f.source_id = $1) AND ${eligibleFactEmbedding}
+         FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
+        WHERE ($1::text IS NULL OR f.source_id = $1) AND ${eligibleFactEmbeddingBase} AND ${notWithdrawnEmbeddingFactSql('fp')}
         GROUP BY f.source_id`,
       [ctx.orphanRatioSourceId ?? null, [...AUDIT_ROW_SOURCES], model, dims]);
     const bySource: SourceVectors[] = [];

@@ -82,7 +82,7 @@ describe('scanText — pattern classes', () => {
   test("gbrain's own tokens (generateToken prefix family) fire as gbrain_token", () => {
     // '' = legacy bearer (auth create / token-mint / serve-http); the rest are
     // the OAuth forms from oauth-provider.ts, gbrain_at_ being the /mcp bearer.
-    for (const infix of ['', 'at_', 'rt_', 'cs_', 'code_', 'rl_']) {
+    for (const infix of ['', 'at_', 'rt_', 'cs_', 'code_', 'rl_', 'rs_']) {
       const findings = scanText(`Authorization: Bearer gbrain_${infix}${GBRAIN_HEX}`);
       expect(findings.map((f) => f.pattern)).toEqual(['gbrain_token']);
     }

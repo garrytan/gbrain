@@ -36,6 +36,7 @@ import { openRelayStore, resolveDefaultRelayDbPath, resolveDefaultRelayDir } fro
 import type { HomeworkSyncEnvelope, RelayRole, VideoPermissionDecidedBy, VideoPermissionDecision } from '../relay/types.ts';
 import { createUpstreamIpcClient, startUpstreamIpcServer } from '../relay/upstream-ipc.ts';
 import { ensureCatalogSigningKey, refreshSignedCatalog } from '../relay/youtube-catalog.ts';
+import { runRelayV2Canary, runRelayV2Grant, withRelayV1InitGuard } from './relay-v2.ts';
 
 function readFlagValue(args: string[], flag: string): string | undefined {
   for (let i = 0; i < args.length; i++) {
@@ -107,6 +108,9 @@ function openStoreFromArgs(args: string[]) {
   const dbPath = readFlagValue(args, '--db-path') ?? process.env.GBRAIN_RELAY_DB_PATH ?? resolveDefaultRelayDbPath();
   const postgresUrl = process.env.GBRAIN_RELAY_POSTGRES_URL;
   const brainDatabaseUrl = process.env.GBRAIN_DATABASE_URL ?? process.env.DATABASE_URL;
+  if (!postgresUrl) {
+    return withRelayV1InitGuard(dbPath, () => openRelayStore({ dbPath, postgresUrl, brainDatabaseUrl }));
+  }
   return openRelayStore({ dbPath, postgresUrl, brainDatabaseUrl });
 }
 
@@ -133,7 +137,8 @@ Subcommands:
   token mint         Mint a per-(device, child) bearer token (stored hashed at rest)
   token list         List minted relay tokens (metadata only)
   token revoke <id>  Revoke a relay token immediately
-  canary             Run the release-SHA isolation canary and record receipt
+  grant <cmd>        Manage Agent Relay v2 cryptographic grants (create|list|revoke)
+  canary [--v2]      Run the release-SHA isolation canary (v1 or --v2 full-closure)
   catalog-refresh    Build & Ed25519-sign a per-age-band YouTube UULF watch catalog
   sync-decision      Ingest one GHome decisionSyncCommand / bobochangDecisionSyncCommand payload
   homework-push      Push a sanitized per-child Schoology/parent homework snapshot into relay.sqlite
@@ -703,9 +708,54 @@ export async function runRelayCommand(args: string[]): Promise<void> {
     return;
   }
   const rest = args.slice(1);
+  if (sub === 'grant') {
+    await runRelayV2Grant(rest);
+    return;
+  }
   if (hasFlag(rest, '--help') || hasFlag(rest, '-h')) {
     await printRelayHelp();
     return;
+  }
+
+  // Reject Relay v2-only flags on v1 subcommands so flags like --out-token-file
+  // can never be silently ignored by v1 handlers (e.g., printing a live token).
+  const isV2Canary = sub === 'canary' && hasFlag(rest, '--v2');
+  if (!isV2Canary) {
+    const V2_ONLY_FLAGS = new Set([
+      '--v2',
+      '--out-token-file',
+      '--out-key-file',
+      '--principal',
+      '--auth',
+      '--pubkey',
+      '--require-route',
+      '--allowed-tailnet-node-id',
+      '--allowed-tailnet-tag',
+      '--bind-target',
+      '--bind-session',
+      '--isolation',
+      '--trust-tier',
+      '--scopes',
+      '--allowed-targets',
+      '--allowed-harnesses',
+      '--max-concurrent-sessions',
+      '--max-lanes',
+      '--taint',
+      '--grant-id',
+      '--stop-sessions',
+      '--behind-serve',
+      '--funnel',
+      '--label',
+    ]);
+    for (const arg of rest) {
+      if (arg === '--') break;
+      const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg;
+      if (V2_ONLY_FLAGS.has(flagName)) {
+        throw new Error(
+          `Flag ${flagName} is only supported on Relay v2 commands (gbrain relay grant / gbrain relay canary --v2), not 'gbrain relay ${sub}'`,
+        );
+      }
+    }
   }
 
   switch (sub) {
@@ -719,6 +769,10 @@ export async function runRelayCommand(args: string[]): Promise<void> {
       await runToken(rest);
       return;
     case 'canary':
+      if (hasFlag(rest, '--v2')) {
+        await runRelayV2Canary(rest);
+        return;
+      }
       await runCanary(rest);
       return;
     case 'catalog-refresh':
@@ -738,7 +792,7 @@ export async function runRelayCommand(args: string[]): Promise<void> {
       return;
     default:
       throw new Error(
-        `Unknown relay subcommand "${sub}". Run 'gbrain relay --help' for serve, listen, token, canary, catalog-refresh, sync-decision, homework-push, digest-list, status.`,
+        `Unknown relay subcommand "${sub}". Run 'gbrain relay --help' for serve, listen, token, grant, canary, catalog-refresh, sync-decision, homework-push, digest-list, status.`,
       );
   }
 }

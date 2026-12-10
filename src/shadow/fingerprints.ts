@@ -1,18 +1,31 @@
 /**
  * Fact fingerprint checks (shadow follow, plan PR 1). The follower compares the primary's `gbrain_fact_fingerprint*` with the
  * Rust store's for every `facts` row it applies. A probe (follower start, each full reconcile pass) also reads the primary's
- * `lower()` and `[[:space:]]` answer for every code point in one query and compares it with PGLite's (the committed fixture
- * Rust matches), then runs a corpus sample through the SQL functions. It fails only when a stored fact holds a differing code point.
+ * `lower()` and `[[:space:]]` answer for every code point against the validated seed fold, then compares the full SQL
+ * corpus with the actual store. A SQL/store hash mismatch always fails, including on an otherwise empty brain.
  */
+import { digestQuery } from '../core/persistence/graduation-digest.ts';
+import fingerprintFixture from '../../rust/crates/gbrain-store/tests/fixtures/fact_fingerprints.json' with { type: 'json' };
 import type { BrainEngine } from '../core/engine.ts';
 import type { FactFingerprints } from '../core/rust-engine/store.ts';
+import { foldReference, probeSeedFingerprintContext } from './seed-fingerprint-context.ts';
+import { FOLD_TABLE_SQL } from '../core/engine-sql/seed-fingerprint.ts';
 import { NOT_RUN_PROBE, type ProbeRecord } from './follow-status.ts';
 
-export const PROBE_CORPUS: readonly string[] = [
+const BASE_CORPUS: readonly string[] = [
+  'Alpha\u0085Beta.', 'Alpha\u1680Beta.', '\u24B6lpha Beta.',
   'Hello, World.', 'hello, world.', '  Hello,   World.  ', 'C++', '.NET', '3.5', 'Version 3.5 shipped.', 'He said: "stop!"',
   'tab\tseparated\tvalues', 'new\nline\r\nbreaks', 'non\u00a0breaking\u00a0space', 'ÉCOLE Ünïcode İstanbul', 'straße STRASSE', 'ΣΊΣΥΦΟΣ',
   'emoji \u{1F600} claim', 'a.b.c', '...', '', ' ', 'Mixed CASE and punctuation; semi-colons, commas!',
 ];
+
+// Use the same complete sample for the SQL and actual-store comparison.
+let seededRows = 0;
+const FINGERPRINT_SAMPLE = fingerprintFixture.rows.filter(r => !r.name.startsWith('seeded ') || seededRows++ % 6 === 0);
+export const PROBE_CORPUS: readonly string[] = [...BASE_CORPUS, ...FINGERPRINT_SAMPLE.map(r => {
+  const row = r as { text?: string; rep?: [string, number, string] };
+  return row.rep ? row.rep[0].repeat(row.rep[1]) + row.rep[2] : row.text ?? '';
+})];
 
 export type FingerprintPair = [string, string];
 
@@ -44,9 +57,10 @@ export async function sqlFingerprints(engine: BrainEngine, texts: readonly strin
 export type ProbeMeta = Omit<ProbeRecord, 'state' | 'checked_at' | 'mismatches'>;
 /** A code point the primary's `lower()` changes or `[[:space:]]` matches: `l` = ascii(lower), `n` its length (-1: the sigma rule). */
 export interface CharRow { cp: number; l: number; n: number; sp: boolean }
-interface Fixture { lower: Array<[number, number]>; space: number[]; rows: Array<{ name: string; text?: string; rep?: [string, number, string]; fingerprint: string; fingerprint_v1: string }> }
+/** One `FOLD_TABLE_SQL` row as numbers (drivers return them as numbers or strings). */
+export const charRow = (r: Record<string, unknown>): CharRow => ({ cp: Number(r.cp), l: Number(r.l), n: Number(r.n), sp: r.sp === true });
+export interface Fixture { lower: Array<[number, number]>; space: number[]; rows: Array<{ name: string; text?: string; rep?: [string, number, string]; fingerprint: string; fingerprint_v1: string }> }
 
-const SAMPLE_EVERY = 6; // every hand row and every sixth seeded row (100 of 600)
 const hex = (cp: number): string => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
 
 /** Code points where the primary differs from PGLite (the fixture), ascending. */
@@ -69,28 +83,31 @@ export function differingCodePoints(rows: readonly CharRow[], ref: Pick<Fixture,
  * differing code point explains fails too.
  */
 function probeState(mismatches: number, m: ProbeMeta): 'pass' | 'fail' {
+  if (mismatches > 0) return 'fail';
   if (m.differing_code_points_total > 0) return m.facts_with_differing_code_points > 0 || (m.fact_purges_unverifiable ?? 0) > 0 ? 'fail' : 'pass';
   return mismatches + m.corpus_mismatches > 0 ? 'fail' : 'pass';
 }
 
 /** The probe corpus as the primary's SQL evaluates it, plus its locale and code-point answers. */
 export async function probeOnPrimary(engine: BrainEngine): Promise<{ sql: FingerprintPair[] } & ProbeMeta & { server_version: string | null }> {
-  const ref = (await import('../../rust/crates/gbrain-store/tests/fixtures/fact_fingerprints.json', { with: { type: 'json' } })).default as unknown as Fixture;
+  const ref = fingerprintFixture as unknown as Fixture;
   const rows = await engine.executeRaw<{ a: string; b: string }>(
     `/* shadow-follow read */ SELECT gbrain_fact_fingerprint(s) AS a, gbrain_fact_fingerprint_v1(s) AS b
        FROM unnest($1::text[]) WITH ORDINALITY AS u(s, n) ORDER BY n`, [[...PROBE_CORPUS]]);
   // lower() and [[:space:]] for every scalar value in one pass; the last arm is the word-final sigma rule.
-  const chars = (await engine.executeRaw<{ cp: number | string; l: number | string; n: number | string; sp: boolean }>(
-    `/* shadow-follow read */ WITH c AS (SELECT cp, lower(chr(cp)) AS l, chr(cp) ~ '[[:space:]]' AS sp
-                                          FROM generate_series(1, 1114111) AS g(cp) WHERE cp < 55296 OR cp > 57343)
-     SELECT cp, ascii(l) AS l, length(l) AS n, sp FROM c WHERE l <> chr(cp) OR sp
-     UNION ALL SELECT 931, 0, -1, false WHERE lower(chr(913) || chr(931)) <> chr(945) || chr(963)`))
-    .map((r) => ({ cp: Number(r.cp), l: Number(r.l), n: Number(r.n), sp: r.sp }));
-  const differing = differingCodePoints(chars, ref);
-  let seeded = 0;
-  const sample = ref.rows.filter((r) => !r.name.startsWith('seeded ') || seeded++ % SAMPLE_EVERY === 0);
-  const got = await sqlFingerprints(engine, sample.map((r) => (r.rep ? r.rep[0].repeat(r.rep[1]) + r.rep[2] : r.text ?? '')));
-  const wrong = sample.filter((r, i) => got[i]?.[0] !== r.fingerprint || got[i]?.[1] !== r.fingerprint_v1).map((r) => r.name);
+  const chars = (await engine.executeRaw<Record<string, unknown>>(
+    `/* shadow-follow read */ ${FOLD_TABLE_SQL}`)).map(charRow);
+  // The reference is the validated fold this source seeds, not PGLite's native table.
+  // The follower compares discriminating corpus hashes with its actual store before accepting this evidence.
+  const context = await probeSeedFingerprintContext(digestQuery(engine)).catch(error => {
+    if ((error as { code?: string }).code !== 'shadow_seed_fingerprint_context') throw error;
+    return null; // An unsupported primary keeps the conservative native probe, never empty success.
+  });
+  const differing = differingCodePoints(chars, context ? await foldReference(context) : ref);
+  const sample = FINGERPRINT_SAMPLE;
+  const got = rows.slice(BASE_CORPUS.length).map(r => [r.a, r.b]);
+  // Native fixture hashes are diagnostic only for en-US; the child checks every pair against the actual seeded store.
+  const wrong = context === 'en-us-v1' ? [] : sample.filter((r, i) => got[i]?.[0] !== r.fingerprint || got[i]?.[1] !== r.fingerprint_v1).map((r) => r.name);
   // Counts only, never text: stored facts holding a differing code point (translate drops the listed characters), and purge
   // tombstones, which keep a claim hash the primary computed while the claim itself is gone, so no code point can be checked.
   const counts = differing.length === 0 ? [] : await engine.executeRaw<{ n: number | string; p: number | string }>(

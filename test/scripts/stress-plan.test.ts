@@ -12,7 +12,7 @@ import { load } from 'js-yaml';
 import { withEnv } from '../helpers/with-env.ts';
 import {
   HELPER_FAN_IN_LIMIT, SPECIAL_FILES, allTestFiles, changedFiles, defaultSeed, directImporters, expandHelper, iterationEstimateMs,
-  loadWeights, mineStressIterations, notStressedReason, parseFileList, planShards, profileFor, redact, reproduceLine, seededSample, validRef,
+  loadWeights, stressNeedsAddon, mineStressIterations, notStressedReason, parseFileList, planShards, profileFor, redact, reproduceLine, seededSample, validRef,
 } from '../../scripts/stress/plan.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
@@ -219,4 +219,27 @@ describe('shards', () => {
       expect(warm.unit.size).toBe(0);
     });
   });
+});
+
+
+test('addon stress work uses enabled costs, stays separate and caps seed-piece chunks at five', () => {
+  const empty = { unit: new Map(), serialSeconds: new Map(), e2e: new Map(), arms: new Map(), stress: new Map([['test/shadow-seed-pieces.test.ts', 731]]) };
+  const file = 'test/shadow-seed-pieces.test.ts';
+  expect(stressNeedsAddon(file)).toBe(true);
+  expect(stressNeedsAddon('test/e2e/shadow-write-compare-stdio.test.ts')).toBe(true);
+  expect(stressNeedsAddon('test/e2e/shadow-write-compare.test.ts')).toBe(true);
+  expect(iterationEstimateMs('test/e2e/shadow-write-compare.test.ts', 'e2e', empty)).toBe(180_000);
+  expect(stressNeedsAddon('test/scripts/nightly-e2e.test.ts')).toBe(false);
+  const perIterationMs = iterationEstimateMs(file, 'unit', empty);
+  expect(perIterationMs).toBe(111_000);
+  expect(iterationEstimateMs('test/shadow-write-compare.test.ts', 'unit', empty)).toBe(96_000);
+  const shards = planShards([
+    { file, perIterationMs, addon: true, setupMs: 180_000, maxIterations: 5 },
+    { file: 'test/a.test.ts', perIterationMs: 1_000, addon: false },
+  ], 10, 12 * 60_000);
+  const pieces = shards.flatMap(s => s.items).filter(i => i.file === file);
+  expect(pieces.map(i => i.count)).toEqual([4, 4, 2]);
+  expect(pieces.reduce((n, i) => n + i.count, 0)).toBe(10);
+  expect(shards.every(s => s.items.every(i => i.file === file) || s.items.every(i => i.file !== file))).toBe(true);
+  expect(shards.every(s => s.estimateMs <= 12 * 60_000)).toBe(true);
 });

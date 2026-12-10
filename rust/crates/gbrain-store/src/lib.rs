@@ -50,6 +50,7 @@ mod page_withdrawals;
 pub mod pages;
 pub mod read_shared;
 pub mod redb_kv;
+pub mod retire_hold;
 pub mod retrieval_feedback;
 pub mod search;
 pub mod seed;
@@ -159,6 +160,7 @@ pub mod verify;
 mod version_prune;
 pub mod volunteer_events;
 pub mod wanted_links;
+pub(crate) mod withdrawal_context;
 pub mod write_attribution;
 pub mod write_guards;
 pub mod write_misc;
@@ -467,6 +469,9 @@ fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptLook> {
             snapshot.other_tables().join(", ")
         )));
     }
+    if let Some(read) = snapshot.records() {
+        withdrawal_context::context(read)?;
+    }
     let class = classify_kept_records(&snapshot, on_disk.as_ref(), known)?;
     Ok(Some((class, redb_kv::KeptFile::Held(snapshot.into_held()))))
 }
@@ -563,6 +568,7 @@ fn judge_kept_store(
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static AFTER_SEEDED_BARRIER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// Runs once after an open that keeps the format number has classified the store (`classify_kept_dir`) and before
     /// it opens the record file for writing: the seam a test uses to change the store between the two.
     pub(crate) static AFTER_KEPT_LOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -579,7 +585,10 @@ thread_local! {
 /// peaked at about 1 GB that way, against about 150 MB here). A format this build does not open is
 /// left to `open_kv_in`, which refuses it.
 fn upgrade_before_occ(kv: &dyn Kv, known: &[u32]) -> Result<()> {
-    let stored: Option<StoredFormat> = get_json(&*kv.snapshot()?, &keys::meta("format"))?;
+    let snapshot = kv.snapshot()?;
+    withdrawal_context::context(&*snapshot)?;
+    let stored: Option<StoredFormat> = get_json(&*snapshot, &keys::meta("format"))?;
+    drop(snapshot);
     match stored {
         Some(s) if known.contains(&s.format_version) && format::needs_upgrade(s.format_version) => {
             upgrade_format(kv).map(|_| ())
@@ -724,6 +733,61 @@ impl Store {
                 format::check_version_in(stored.format_version, known)?;
             }
         }
+        // A writable redb open changes housekeeping bytes even without a transaction.
+        // Refuse unknown seed semantics through a read-only look first. The writable
+        // snapshot checks again, so a changed manifest cannot pass admission.
+        if !options.keep_seed_format {
+            match redb_kv::look(&dir.join(format::RECORDS_FILE))? {
+                None => return Ok(None),
+                Some(redb_kv::RecordsLook::Read(snapshot)) => {
+                    if let Some(read) = snapshot.records() {
+                        withdrawal_context::context(read)?;
+                        if read.get(&keys::meta(seed::MANIFEST))?.is_some()
+                            && existing
+                                .as_ref()
+                                .is_none_or(|f| f.format_version < format::SEEDED_FORMAT_VERSION)
+                        {
+                            let stored: StoredFormat = get_json(read, &keys::meta("format"))?
+                                .ok_or_else(|| {
+                                    StoreError::new(error::STORE_CORRUPT, "missing format record")
+                                })?;
+                            format::check_version_in(stored.format_version, known)?;
+                            if existing.as_ref().is_some_and(|f| {
+                                stored.brain_id != f.brain_id
+                                    && stored.rotated_from.as_deref() != Some(f.brain_id.as_str())
+                            }) {
+                                return Err(StoreError::new(
+                                    error::STORE_CORRUPT,
+                                    "FORMAT names a different brain than the record file",
+                                ));
+                            }
+                            // Publish the rollback barrier first. An interrupted upgrade is repairable by this build,
+                            // but the old build refuses before it can open redb writable and change housekeeping.
+                            let schema_version = config::read_config(read, "version")?
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or(options.schema_version);
+                            let mut barrier = existing.clone().unwrap_or_else(|| FormatRecord {
+                                format_version: stored.format_version,
+                                engine_abi: options.engine_abi,
+                                catalog_version: options.catalog_version,
+                                schema_version,
+                                brain_id: stored.brain_id.clone(),
+                                created_by: options.created_by.clone(),
+                            });
+                            barrier.format_version = format::SEEDED_FORMAT_VERSION;
+                            barrier.brain_id = stored.brain_id;
+                            format::write(dir, &barrier)?;
+                            #[cfg(test)]
+                            if let Some(hook) = AFTER_SEEDED_BARRIER.with(|h| h.borrow_mut().take())
+                            {
+                                hook();
+                            }
+                        }
+                    }
+                }
+                _ => {} // Existing creation, lock and corruption checks remain authoritative.
+            }
+        }
         let Some(kv) = open_records_as(
             dir,
             options.concurrent_writes,
@@ -836,6 +900,10 @@ impl Store {
     ) -> Result<Store> {
         let snapshot = kv.snapshot()?;
         let stored: Option<StoredFormat> = get_json(&*snapshot, &keys::meta("format"))?;
+        // Before an upgrade, format repair or any open-time scan can write: an
+        // old seed manifest has no validated fingerprint semantics and must be
+        // left byte-for-byte intact for a non-destructive reseed.
+        withdrawal_context::context(&*snapshot)?;
         drop(snapshot);
         let mut held_assumed = false;
         let mut mirror_dropped_assumed = false;
@@ -847,7 +915,7 @@ impl Store {
                 }
                 // A native store below this build's format is upgraded to `FORMAT_VERSION`; a seeded store is not a step in
                 // that line (`format::SEEDED_FORMAT_VERSION`), and a native store that holds a seed record from an
-                // earlier build moves to the seeded number after the upgrade (`seed::mark_seeded_at_open`).
+                // earlier build is stamped seeded 28 in its record upgrade; number-only promotion uses `seed::mark_seeded_at_open`.
                 let stored = if format::needs_upgrade(stored.format_version) {
                     upgrade_format(&*kv)?
                 } else {
@@ -1213,6 +1281,7 @@ impl Store {
                 match write_chain(&mut *tx, &scope, upkeep, &mut f) {
                     Ok(value) => {
                         commit_profile::note_write_body(body);
+                        self.prepare_seeded_format(&*tx)?;
                         tx.commit().map(|_| value)
                     }
                     Err(e) => Err(e),
@@ -1319,8 +1388,9 @@ pub const DEFAULT_WRITE_GATE_DETECTOR_VERSION: u32 = 2;
 /// (`keyed_index::build_segment_refs`). The format record is re-read inside the transaction:
 /// another handle on the same records may have upgraded the brain first. A store at this build's seeded number
 /// (`SEEDED_FORMAT_VERSION`) is not upgraded: the seed moves a store to that number (`seed::mark_seeded_at_open`) after
-/// its native upgrade. A store at an older seeded number (`format::OLDER_SEEDED_FORMATS`, 19) takes the native steps
-/// from the format its records are at (20) and moves to `SEEDED_FORMAT_VERSION`, in the same one transaction.
+/// its native upgrade. A store at an older seeded number (`format::OLDER_SEEDED_FORMATS`, 19, 26 or 27) takes the
+/// native steps from its records format (20 or 25), then moves to `SEEDED_FORMAT_VERSION` after context validation.
+/// The seeded FORMAT barrier is durably published before the records transaction commits.
 fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
     upgrade_format_to(kv, FORMAT_VERSION)
 }
@@ -1334,6 +1404,8 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     let stored: StoredFormat = get_json(&*tx, &keys::meta("format"))?
         .ok_or_else(|| StoreError::new(error::STORE_CORRUPT, "the format record went missing"))?;
     format::check_version(stored.format_version)?;
+    // A seeded number without a validated seed record is refused before any step writes.
+    withdrawal_context::context(&*tx)?;
     // A seeded store holds the records of a native format (`format::records_format`): an older seeded number takes the
     // native steps from there and moves to `SEEDED_FORMAT_VERSION`; this build's seeded number has nothing to do.
     let seeded = format::is_seeded(stored.format_version);
@@ -1427,8 +1499,8 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     put_json(&mut *tx, &keys::meta("format"), &stored)?;
     // A store an earlier build seeded (it holds a seed record) moves to the seeded number in this same transaction,
     // so no commit leaves it at the native number, where a build of the native line would open it and read it
-    // without its row marks. This holds for an open that keeps the seed's number too: the upgrade has already
-    // changed that number, so no build that opened the store before can open it now.
+    // without its row marks. A keep-format open refuses a required native-record upgrade rather than
+    // changing the kept number; ordinary writable upgrade publishes the barrier before this commit.
     seed::set_seeded_format_if_seeded(&mut *tx)?;
     let stored = get_json(&*tx, &keys::meta("format"))?.unwrap_or(stored);
     tx.commit()?;
@@ -1867,7 +1939,7 @@ mod older_build_tests {
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
         // This build's own list: every format from 1 to 9, then 12, 13, 14, the previous seeded-store number 19,
-        // the previous native number 20, its own and the seeded-store number (formats 10, 11, 15 to 18 and 21 to
+        // previous native 20, native 25, historical seeded 26/27 and current seeded 28 (formats 10, 11, 15 to 18 and 21 to
         // 24 belong to other lanes and are not opened; `format::SEEDED_FORMAT_VERSION` is off the native line).
         let mut own: Vec<u32> = (1..=9).collect();
         own.extend([
@@ -1877,6 +1949,8 @@ mod older_build_tests {
             19,
             20,
             FORMAT_VERSION,
+            26,
+            27,
             format::SEEDED_FORMAT_VERSION,
         ]);
         assert_eq!(FORMAT_VERSIONS, own.as_slice());
@@ -1910,3 +1984,5 @@ mod json_depth_tests {
         assert_eq!(json_depth(br#"["\\",[[]]]"#), 3);
     }
 }
+
+pub mod people_promotions;

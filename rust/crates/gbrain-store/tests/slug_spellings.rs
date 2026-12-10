@@ -73,39 +73,54 @@ fn the_scan_lists_every_slug_with_the_key_in_byte_order_after_a_slug() {
     store.soft_delete_page("notes/a.b", None).unwrap();
 
     let all = store
-        .read_stored_slug_spellings("notesab", Some("default"), None, "")
+        .read_stored_slug_spellings("notesab", Some("default"), None, "", None)
         .unwrap();
     assert_eq!(all, strings(&["notes/a-b", "notes/a.b", "notes/ab"]));
     let after = store
-        .read_stored_slug_spellings("notesab", Some("default"), None, "notes/a.b")
+        .read_stored_slug_spellings("notesab", Some("default"), None, "notes/a.b", None)
         .unwrap();
     assert_eq!(after, strings(&["notes/ab"]));
 
     // Every source, a source list, and an empty source list (which matches nothing).
     assert_eq!(
         store
-            .read_stored_slug_spellings("notesab", None, None, "")
+            .read_stored_slug_spellings("notesab", None, None, "", None)
             .unwrap(),
         strings(&["notes/a-b", "notes/a.b", "notes/a_b", "notes/ab"])
     );
     let ids = strings(&["other", "other"]);
     assert_eq!(
         store
-            .read_stored_slug_spellings("notesab", Some("default"), Some(&ids), "")
+            .read_stored_slug_spellings("notesab", Some("default"), Some(&ids), "", None)
             .unwrap(),
         strings(&["notes/a_b"])
     );
     assert_eq!(
         store
-            .read_stored_slug_spellings("notesab", Some("default"), Some(&[]), "")
+            .read_stored_slug_spellings("notesab", Some("default"), Some(&[]), "", None)
             .unwrap(),
         Vec::<String>::new()
     );
     assert_eq!(
         store
-            .read_stored_slug_spellings("nosuchkey", None, None, "")
+            .read_stored_slug_spellings("nosuchkey", None, None, "", None)
             .unwrap(),
         Vec::<String>::new()
+    );
+}
+
+#[test]
+fn indexed_keys_take_precedence_over_the_scan_key() {
+    let dir = TempDir::new("spellings-indexed-keys");
+    let store = seeded(&dir);
+    put(&store, "default", "notes/café");
+
+    let keys = strings(&["notes/café"]);
+    assert_eq!(
+        store
+            .read_stored_slug_spellings("not-the-scan-key", Some("default"), None, "", Some(&keys))
+            .unwrap(),
+        strings(&["notes/café"])
     );
 }
 
@@ -118,11 +133,11 @@ fn one_call_answers_at_most_one_page() {
         put(&store, "default", &format!("x/{}y", "-".repeat(i + 1)));
     }
     let first = store
-        .read_stored_slug_spellings("xy", Some("default"), None, "")
+        .read_stored_slug_spellings("xy", Some("default"), None, "", None)
         .unwrap();
     assert_eq!(first.len(), STORED_SPELLINGS_PAGE);
     let rest = store
-        .read_stored_slug_spellings("xy", Some("default"), None, first.last().unwrap())
+        .read_stored_slug_spellings("xy", Some("default"), None, first.last().unwrap(), None)
         .unwrap();
     assert_eq!(rest.len(), 3);
     assert!(first.last().unwrap().as_str() < rest[0].as_str());

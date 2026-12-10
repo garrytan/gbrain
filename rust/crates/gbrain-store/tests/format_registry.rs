@@ -91,9 +91,9 @@ fn the_registry_numbers_every_format_once_in_order() {
     }
 }
 
-/// 26 is the seeded-store number: one `seeded` row, and the native line never takes it. A build of the native line
-/// that listed it would open a seeded store and read it without its row marks. 19, the seeded number of the format-20
-/// line, is the one `seeded-older` row: this build opens it only to upgrade it to 26.
+/// 28 is the seeded-store number: one `seeded` row, and the native line never takes it. A build of the native line
+/// that listed it would open a seeded store without enforcing its required metadata. Historical seeded numbers
+/// 19, 26 and 27 remain `seeded-older`; missing fingerprint context refuses use instead of guessing text rules.
 #[test]
 fn the_seeded_number_has_exactly_one_row_of_its_own() {
     let rows = rows();
@@ -108,7 +108,7 @@ fn the_seeded_number_has_exactly_one_row_of_its_own() {
         [SEEDED_FORMAT_VERSION],
         "the registry needs exactly one seeded row, and it must be SEEDED_FORMAT_VERSION ({SEEDED_FORMAT_VERSION})"
     );
-    assert_eq!(SEEDED_FORMAT_VERSION, 26, "the seeded-store number is 26");
+    assert_eq!(SEEDED_FORMAT_VERSION, 28, "the seeded-store number is 28");
     assert_ne!(
         FORMAT_VERSION, SEEDED_FORMAT_VERSION,
         "the native line must never take the seeded-store number"
@@ -121,9 +121,9 @@ fn the_seeded_number_has_exactly_one_row_of_its_own() {
     );
     assert!(
         REGISTRY.contains(
-            "Seeded shadow stores only; never add 26 to a native `FORMAT_VERSIONS` list."
+            "Seeded shadow stores only; never add 28 to a native `FORMAT_VERSIONS` list."
         ),
-        "the seeded row must say that 26 never joins a native FORMAT_VERSIONS list"
+        "the seeded row must say that 28 never joins a native FORMAT_VERSIONS list"
     );
 }
 
