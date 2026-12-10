@@ -27,6 +27,7 @@ import { digest } from './digest.ts';
 import { queueLinksReconcile } from './effect-journal.ts';
 import { pageBatchChildRequestId, pageBatchChildRequestIds } from './page-batch-id.ts';
 import { isUnsourcedLocalPut } from './unsourced-put-fork.ts';
+import { precheckUncommittedLocalEdit } from './uncommitted-precheck.ts';
 
 export { pageBatchChildRequestId };
 import { isTerminal, type WriteRequest } from './model.ts';
@@ -369,8 +370,24 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
     const out: Array<Awaited<ReturnType<typeof preparePageAdmission>> | { error: unknown }> = [];
     for (const [index, input] of inputs.entries()) {
       try {
-        out.push(await preparePageAdmission(index === 0 ? own : shared, { ...input,
-          batch: { id: batchId, index, size: inputs.length, requestId: pageBatchChildRequestId(batchId, index) } }));
+        const prep = await preparePageAdmission(index === 0 ? own : shared, { ...input,
+          batch: { id: batchId, index, size: inputs.length, requestId: pageBatchChildRequestId(batchId, index) } });
+        if (!prep.prior && prep.precheck && prep.admission.slug && prep.admission.requestId) {
+          await precheckUncommittedLocalEdit(ctx.engine, {
+            operation: prep.admission.operation,
+            sourceId: prep.admission.sourceId,
+            sourceIncarnation: prep.admission.sourceIncarnation,
+            slug: prep.admission.slug,
+            principal: prep.admission.principal,
+            requestId: prep.admission.requestId,
+            snapshot: prep.precheck.snapshot,
+            binding: prep.precheck.binding,
+            remote: ctx.remote !== false,
+            expectedRevisionSet: typeof input.params.expected_revision === 'string',
+            remainingWaitMs: ctx.writeWaitMs,
+          });
+        }
+        out.push(prep);
       } catch (error) { out.push({ error }); }
     }
     return out;

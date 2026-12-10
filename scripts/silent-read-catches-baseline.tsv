@@ -912,7 +912,6 @@ src/core/cycle/attribution-checks.ts#attributionChecksEnabled	catch_empty	1
 src/core/cycle/base-phase.ts#BaseCyclePhase.resolveBudgetUsd	promise_catch_empty	1	landed on master (#10033) after this guard was written; known debt, fix by a typed degraded marker
 src/core/cycle/bookkeeping-gc.ts#runPhaseBookkeepingGc	catch_empty	1
 src/core/cycle/budget-meter.ts#loadAllowUnpriced	promise_catch_empty	1
-src/core/cycle/concept-publication.ts#prepareManagedConcept	catch_empty	1
 src/core/cycle/connector-atoms.ts#connectorAtomPagesEnabled	promise_catch_empty	1
 src/core/cycle/decide-datasets.ts#registerWritePathDatasets<anon@2>	catch_empty	1
 src/core/cycle/decide-slot.ts#resolveCycleDecideSlot	promise_catch_empty	1

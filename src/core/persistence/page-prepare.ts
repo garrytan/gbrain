@@ -53,9 +53,8 @@ import { releaseHiddenMoment } from '../facts/derivation-inputs.ts';
 import { tombstoneWindow } from './concept-rebuild.ts';
 import { existingHostIdFor } from './identity.ts';
 import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
-import { publicationGroupKey } from './journal.ts';
 import { writeSwitchOn } from './switches.ts';
-import { assertMatchedFileHeadFence, assertNewFileHeadFence, resolveClassifiedFileDrift } from './drift-classify.ts';
+import { assertMatchedFileHeadFence, assertNewFileHeadFence, observeShadowDriftReason, resolveClassifiedFileDrift } from './drift-classify.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { requestPrincipal, type SqlEngine, type WriteRequest } from './model.ts';
@@ -616,6 +615,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (options.deleting === true && content === null && await sourceCanonicalGit(engine, row.source_id)) {
       return await headBlob(root, path) === null ? undefined : { path, root, content: null, expectedBeforeHash: null };
     }
+    await observeShadowDriftReason(engine, { row, reason: 'canonical_file_missing' });
     // #6696 (A12): tagged, so a producer can refuse this before admission and the receipt says which refusal it was.
     throw opError('source_changed', 'The canonical file was removed outside coordinated publication.',
       `Import the local deletion or recover the canonical file before editing this page. To narrow who reads it without restoring its file, add a page rule: gbrain access rule add --slug ${row.slug} --readers <member> --source ${row.source_id} (it previews; --yes applies).`, { detail: CANONICAL_FILE_MISSING });
@@ -640,7 +640,10 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const expectedHeadPin = matches && before ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock }) : undefined;
     if (!matches && !staleCache) {
       const held = await heldFileRefusal(engine, row, root, path, 'drift', options.remote === true);
-      if (held) throw held;
+      if (held) {
+        await observeShadowDriftReason(engine, { row, reason: 'sync_held' });
+        throw held;
+      }
       // #6394: a page that never recorded its file reconciles against the file at its slug path only when adopted explicitly.
       const adopt = !snapshot.page.source_path && !snapshot.page.source_uri ? ['--adopt-slug-path'] : [];
       const driftRefusal = (withLocalEdit: boolean) => Object.assign(opError('source_changed', 'The canonical file contains an uncoordinated local edit.',
@@ -649,7 +652,9 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
           { argv: ['gbrain', 'sources', 'reconcile', row.source_id, row.slug, '--brain', 'host', '--preview', ...adopt] }) }),
         withLocalEdit && !adopt.length && options.deleting !== true ? { localEdit: { root, path } } : {});
 
-      if (!adopt.length && options.deleting !== true && row.worktree_id) {
+      if (adopt.length && options.deleting !== true && row.worktree_id) {
+        await observeShadowDriftReason(engine, { row, reason: 'unrecorded_source_path' });
+      } else if (!adopt.length && options.deleting !== true && row.worktree_id) {
         const classified = await resolveClassifiedFileDrift(engine, { row, binding, root, path, snapshot, remote: options.remote === true, multiPageTargets: options.multiPageTargets, activePack: options.activePack, clock: options.clock, driftRefusal, computeSplice: () => typeof content === 'string' && before instanceof Buffer && !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES ? frontmatterDriftWrite(engine, row.slug, before.toString('utf8'), snapshot, content, options.activePack) : Promise.resolve(null) });
         if (classified) return { path, root, content: classified.splice, expectedBeforeHash: beforeHash() };
       }
@@ -673,8 +678,9 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     return { path, root, content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
-    throw await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true)
-      ?? new OperationError('source_changed', 'An unindexed file already occupies the canonical page path.', 'Import the file before replacing it.');
+    const held = await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true);
+    await observeShadowDriftReason(engine, { row, reason: held ? 'sync_held' : 'unindexed_file_occupies_path' });
+    throw held ?? new OperationError('source_changed', 'An unindexed file already occupies the canonical page path.', 'Import the file before replacing it.');
   }
   const newFileHeadPin = !before && content !== null && row.worktree_id ? await assertNewFileHeadFence(engine, { row, binding, root, path, clock: options.clock }) : undefined;
   return { path, root, content, expectedBeforeHash: before ? beforeHash() : null, ...(newFileHeadPin ? { expectedHeadPin: newFileHeadPin } : {}) };
