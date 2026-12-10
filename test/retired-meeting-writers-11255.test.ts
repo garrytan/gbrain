@@ -1118,12 +1118,12 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
     await engine.executeRaw(
       "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('src-stale-mentions', 'people/dave-old', 'people/dave-renamed') ON CONFLICT DO NOTHING",
     );
-    const ancestorAndFmContent = [
+    const ancestorAndAliasContent = [
       '---',
       'type: meeting',
       'title: Stale Checkout Meeting',
       'attendees:',
-      '  - "[[people/carol-stale]]"',
+      '  - Carol Stale',
       '---',
       '',
       '## Attendees',
@@ -1134,7 +1134,7 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
     const aliasesNear = new Map([['people/dave-old', 'people/dave-renamed']]);
     const allSlugsNear = new Set([...allSlugs, 'meetings/alice-near', 'alice-near', 'people/dave-renamed', 'people/dave-old']);
     const pageTypesNear = new Map([...pageTypes, ['meetings/alice-near', 'person'], ['alice-near', 'person'], ['people/dave-renamed', 'person']]);
-    const nearLinks = await extractLinksFromFile(ancestorAndFmContent, 'meetings/stale-checkout.md', allSlugsNear, {
+    const nearLinks = await extractLinksFromFile(ancestorAndAliasContent, 'meetings/stale-checkout.md', allSlugsNear, {
       includeFrontmatter: false,
       globalBasename: false,
       pageTypes: pageTypesNear,
@@ -1143,7 +1143,7 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
     });
     const ownershipNear = await fileLinkOwnership(engine, 'src-stale-mentions');
     const snap3 = await engine.readPageSnapshot('meetings/stale-checkout', { sourceId: 'src-stale-mentions' });
-    await replaceFileLinks(engine, 'meetings/stale-checkout', 'src-stale-mentions', nearLinks, false, snap3!, ownershipNear, ancestorAndFmContent, {
+    await replaceFileLinks(engine, 'meetings/stale-checkout', 'src-stale-mentions', nearLinks, false, snap3!, ownershipNear, ancestorAndAliasContent, {
       pack: null,
       globalBasename: false,
     });
@@ -1159,6 +1159,54 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
     expect(dbLinks3.map(l => `${l.from_slug}->${l.to_slug}:${l.link_type}`)).toEqual([
       'meetings/stale-checkout->meetings/alice-near:mentions',
       'meetings/stale-checkout->people/dave-renamed:mentions',
+    ]);
+
+    // replaceFileLinks itself passes head.body (never YAML frontmatter) into extractPageLinks / explicitBodyMarkdownTargets
+    const yamlOnlyWikilinkContent = [
+      '---',
+      'type: meeting',
+      'title: Stale Checkout Meeting',
+      'attendees:',
+      '  - "[[people/carol-stale]]"',
+      '---',
+      '',
+      'General notes only.',
+    ].join('\n');
+    const snap4 = await engine.readPageSnapshot('meetings/stale-checkout', { sourceId: 'src-stale-mentions' });
+    const replaced4 = await replaceFileLinks(engine, 'meetings/stale-checkout', 'src-stale-mentions', [], false, snap4!, ownershipNear, yamlOnlyWikilinkContent, {
+      pack: null,
+      globalBasename: false,
+    });
+    expect(replaced4).toBeUndefined();
+    const dbLinks4 = await engine.executeRaw<{ to_slug: string }>(
+      `SELECT pt.slug AS to_slug
+         FROM links l
+         JOIN pages pf ON pf.id = l.from_page_id
+         JOIN pages pt ON pt.id = l.to_page_id
+        WHERE pf.source_id = 'src-stale-mentions' AND pt.slug = 'people/carol-stale'`,
+    );
+    expect(dbLinks4).toEqual([]);
+
+    // Regression guard: a live meeting whose body starts with a Markdown horizontal rule (---) keeps linked and plain-text attendance
+    const hrMeetingContent = [
+      '---',
+      'type: meeting',
+      'title: Horizontal Rule Sync',
+      '---',
+      '---',
+      '## Attendees',
+      '- [[people/alice-stale]]',
+      '- Bob Stale',
+    ].join('\n');
+    const hrLinks = await extractLinksFromFile(hrMeetingContent, 'meetings/hr-sync.md', new Set([...allSlugsNear, 'meetings/hr-sync']), {
+      includeFrontmatter: false,
+      globalBasename: false,
+      pageTypes: new Map([...pageTypesNear, ['meetings/hr-sync', 'meeting']]),
+      sourceId: 'src-stale-mentions',
+    });
+    expect(hrLinks.filter(l => l.link_type === 'attended').map(l => `${l.from_slug}->${l.to_slug}`).sort()).toEqual([
+      'people/alice-stale->meetings/hr-sync',
+      'people/bob-stale->meetings/hr-sync',
     ]);
   });
 

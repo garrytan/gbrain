@@ -46,7 +46,7 @@ import { join, relative, dirname } from 'path';
 import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from '../core/engine.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
 import type { PageType } from '../core/types.ts';
-import { parseMarkdown, parseMarkdownHead } from '../core/markdown.ts';
+import { parseMarkdown } from '../core/markdown.ts';
 import { resolveCandidateSources, resolveLinkFallbackDefault, loadLinkPageMetadata, capturedLinkEndpoints, fileLinkOwnership, replaceFileLinks, replacePageFileLinks, isLinkPageMetadataAttendanceOrigin, type LinkPageMetadata } from '../core/link-reconciliation.ts';
 import { extractPlainTextBodyAttendees, isAttendanceOriginPage, isTranscriptLikeOrigin, parseAttendanceEntry } from '../core/attendance-extraction.ts';
 import { isRetiredPageFrontmatter } from '../core/entities/resolve.ts';
@@ -525,15 +525,14 @@ export async function extractLinksFromFile(
   const fm = parsed.frontmatter;
   const guessedPageType = parsed.type;
 
-  // Exclude YAML frontmatter from body link scanning so wikilinks inside
-  // frontmatter are governed solely by includeFrontmatter, and strip code
-  // fences so a `[[name]]` inside code doesn't create an FS edge.
-  const body = parseMarkdownHead(content, { activePack }).body;
-  const scanContent = stripCodeBlocks(body);
+  // Issue #972 (codex [P2]): strip code fences before scanning so a
+  // `[[name]]` inside a code block doesn't create an FS edge. Mirrors the
+  // DB path, which goes through extractEntityRefs (which strips internally).
+  const scanContent = stripCodeBlocks(content);
   const isRetiredOrigin = isRetiredPageFrontmatter(fm);
   const isAttendancePage = isAttendanceOriginPage({ type: guessedPageType, slug, frontmatter: fm });
-  const attendanceRanges = !isRetiredOrigin && isAttendancePage ? attendanceEvidenceRanges(body) : [];
-  const statedType = statedRelationTypes(body, { ...opts?.lineGrammar, declaredVerbs: pack?.link_types.map(lt => lt.name) });
+  const attendanceRanges = !isRetiredOrigin && isAttendancePage ? attendanceEvidenceRanges(content) : [];
+  const statedType = statedRelationTypes(content, { ...opts?.lineGrammar, declaredVerbs: pack?.link_types.map(lt => lt.name) });
 
   for (const { name, relTarget, index } of extractMarkdownLinks(scanContent, true)) {
     const resolvedSlugs = resolveSlugAll(fileDir, relTarget, allSlugs, { globalBasename });
@@ -598,7 +597,7 @@ export async function extractLinksFromFile(
     return matches.length === 1 ? canonical(matches[0]) : null;
   };
   if (!isRetiredOrigin && isAttendancePage && !packOwnsAttendance) {
-    for (const item of extractPlainTextBodyAttendees(body, { isTranscriptLike: isTranscriptLikeOrigin({ type: guessedPageType, slug, frontmatter: fm }) })) {
+    for (const item of extractPlainTextBodyAttendees(content, { isTranscriptLike: isTranscriptLikeOrigin({ type: guessedPageType, slug, frontmatter: fm }) })) {
       const target = resolveFsAttendance(item.raw, 'people');
       if (target && target !== slug) links.push(orientCanonicalAttendance({ from_slug: slug, to_slug: target, link_type: 'attended', context: item.context, link_source: 'markdown' }));
     }
