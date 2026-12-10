@@ -3547,11 +3547,12 @@ export class PostgresEngine implements BrainEngine {
     params?: unknown[],
     opts?: RunUnsafeOpts,
   ): Promise<T[]> {
-    if (opts?.signal?.aborted) {
+    const signal = opts?.signal;
+    if (signal?.aborted) {
       throw new DOMException('aborted', 'AbortError');
     }
-    return holdSearchConnection(async () => {
-      const signal = opts?.signal;
+    let cancelledBySignal = false;
+    const run = holdSearchConnection(async () => {
       let reserved: postgres.ReservedSql | undefined;
       let pending: ReturnType<typeof conn.unsafe> | undefined;
       let cancellation: Promise<void> | undefined;
@@ -3571,11 +3572,7 @@ export class PostgresEngine implements BrainEngine {
         // describe round trip plus an execute round trip.
         const driverOpts = { cancelFence: !!signal, prepare: opts?.prepare ?? true, ...(opts?.simple === undefined ? {} : { simple: opts.simple }) };
         pending = conn.unsafe(sql, params as Parameters<typeof conn.unsafe>[1], driverOpts);
-        try {
-          return await (signal
-            ? pending.then(undefined, (err: unknown) => { if (cancellation) markCallerCancelled(err); throw err; })
-            : pending) as unknown as T[];
-        } finally { settled = true; }
+        try { return await pending as unknown as T[]; } finally { settled = true; }
       } finally {
         signal?.removeEventListener('abort', onAbort);
         clearTimeout(settleTimer);
@@ -3586,6 +3583,7 @@ export class PostgresEngine implements BrainEngine {
       }
       function onAbort() {
         if (!pending || cancellation) return;
+        cancelledBySignal = true;
         // #6278: a transaction-mode pooler may swallow the cancel request and leave the backend in ClientRead,
         // so the statement never settles on its own. Past the settle window the reserved connection is
         // discarded, which rejects the statement client-side (CONNECTION_DESTROYED) and frees the awaiting caller.
@@ -3599,6 +3597,7 @@ export class PostgresEngine implements BrainEngine {
         catch { retired = true; }
       }
     });
+    return signal ? run.then(undefined, (err: unknown) => { if (cancelledBySignal) markCallerCancelled(err); throw err; }) : run;
   }
 
   async executeRaw<T = Record<string, unknown>>(
