@@ -19,6 +19,7 @@ import { frontmatterBodyOffset, validatorFrontmatterFence } from '../core/markdo
 import { FRONTMATTER_SCHEMA, FrontmatterLanguageError, loadBoundedYaml, scanDataFrontmatter } from '../core/data-frontmatter.ts';
 import { GUEST_WARNING_LINE_RE } from '../core/guests/marker.ts';
 import { opError } from '../core/ops/contract.ts';
+import { resolveCallerPath } from '../core/caller-path.ts';
 
 // Inline marked.js so published HTML is truly self-contained (no CDN dependency). It is embedded at build time
 // because a compiled binary has no node_modules (#10019), and vendored because marked's exports hide the UMD file.
@@ -666,12 +667,13 @@ export async function runPublish(args: string[]) {
 
   if (markdownOnly && pwIdx >= 0) throw opError('invalid_params', '--password encrypts the HTML page, and --markdown writes plain markdown, so nothing was written.', 'Drop --password to write the stripped markdown, or drop --markdown to publish encrypted HTML.');
 
-  const raw = readFileSync(inputPath, 'utf-8');
+  const resolvedInput = resolveCallerPath(inputPath, process.env, process.cwd());
+  const raw = readFileSync(resolvedInput, 'utf-8');
   const cleaned = makeShareable(raw);
 
   if (markdownOnly) {
-    const outPath = outIdx >= 0 ? args[outIdx + 1] : basename(inputPath, '.md') + '.shared.md';
-    refuseOutOverPage(inputPath, outPath);
+    const outPath = resolveCallerPath(outIdx >= 0 ? args[outIdx + 1] : basename(resolvedInput, '.md') + '.shared.md', process.env, process.cwd());
+    refuseOutOverPage(resolvedInput, outPath);
     mkdirSync(dirname(outPath), { recursive: true });
     try {
       writeFileSync(outPath, cleaned + '\n', { flag: outIdx >= 0 ? 'w' : 'wx' });
@@ -698,8 +700,8 @@ export async function runPublish(args: string[]) {
   const html = generateHtml({ title, markdown: cleaned, encrypted });
 
   // Determine output path
-  const outPath = outIdx >= 0 ? args[outIdx + 1] : basename(inputPath, '.md') + '.html';
-  refuseOutOverPage(inputPath, outPath);
+  const outPath = resolveCallerPath(outIdx >= 0 ? args[outIdx + 1] : basename(resolvedInput, '.md') + '.html', process.env, process.cwd());
+  refuseOutOverPage(resolvedInput, outPath);
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, html);
 

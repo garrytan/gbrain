@@ -1,0 +1,61 @@
+# Agent Relay v2 Session Control
+
+GBrain Agent Relay v2 exposes a physically isolated session control server (`POST /relay/v2/mcp` and `GET /relay/v2/sessions/:session_id/events`) backed by a standalone mode-0600 SQLite WAL store (`<GBRAIN_HOME>/relay/relay-v2.sqlite`). It never touches Relay v1 (`src/relay/`, `relay.sqlite`, `/relay/mcp`) or the owner knowledge brain database.
+
+**Say to your agent:** *"Start a local Relay v2 server with the mock driver, launch a session, tail its events, and stop it cleanly."*
+**Say to your agent:** *"Check which Relay v2 execution targets are online and list my active coding sessions."*
+**Say to your agent:** *"Attach to session `ses_example` in compact mode so I only see completed messages and approvals."*
+
+## Quickstart (Loopback Mock Driver)
+
+```bash
+# Terminal 1: start isolated Relay v2 Core on 127.0.0.1:8720 with MockDriver
+gbrain relay serve --v2 --mock-driver --json
+
+# Terminal 2: inspect capabilities, start a session, tail compact events, and stop
+gbrain relay session capabilities --json
+gbrain relay session start --harness mock --prompt "Summarize WAL recovery tests" --json
+gbrain relay session tail <session_id> --view compact --json
+gbrain relay attach <session_id> --view compact --until-terminal
+gbrain relay session stop <session_id> --json
+```
+
+When running on a local host (`same_uid_advisory`), Relay v2 prints an advisory notice because same-UID local processes share the OS account; strict approval enforcement requires an `os_isolated` remote target.
+
+## Dual-Era Stateless MCP HTTP (`POST /relay/v2/mcp`)
+
+Relay v2 speaks both MCP Era 1 (`2025-11-25`, `2025-06-18`, `2025-03-26`) and MCP Era 2 (`2026-07-28` GA) on one stateless `POST` endpoint:
+
+- `GET` and `DELETE` return `405 Method Not Allowed` with `Allow: POST`.
+- Any browser `Origin` or `Sec-Fetch-*` header returns `403`.
+- `Mcp-Session-Id` is rejected with `400`.
+- `MCP-Protocol-Version` mismatch with `params._meta['io.modelcontextprotocol/protocolVersion']` returns `400` with JSON-RPC `-32020`; unsupported versions return `-32022` with `error.data: { supported, requested }`.
+- Era 2 (`2026-07-28`) adds `server/discover`, removes `initialize` and `ping` (`-32601`), wraps responses with `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`, marks `server/discover` and `tools/list` cacheable (`ttlMs: 300000, cacheScope: "private"`), and advertises `x-mcp-header: "Session-Id"` strictly on the 7 session-scoped tools (`session_status`, `session_tail`, `session_steer`, `session_approve`, `session_stop`, `session_handoff`, `session_artifact`).
+- When `Mcp-Param-Session-Id` is supplied on a session-scoped tool, Core verifies it matches `arguments.session_id` (`400` on mismatch); supplying it on the 3 sessionless tools (`session_capabilities`, `session_start`, `session_list`) always returns `400`.
+
+## Dedicated Live-Tail SSE & Long-Poll (`GET /relay/v2/sessions/:session_id/events`)
+
+- Authenticates via Bearer `gbrain_rs_` token or `gbrain-relay-ed25519-v1` signature (empty-body `GET` signs SHA-256 of `""`).
+- `Last-Event-ID` takes precedence over `?after_seq=`; every SSE frame carries `id: <seq>`.
+- `?view=compact` suppresses raw `message.delta` frames and emits synthetic `message.in_progress` frames (`synthetic: true, upsert: true`) keyed by `item_id` so clients replace text in place when `message.complete` arrives.
+- `?mode=poll&wait_ms=5000` (or `Accept: application/json`) provides a bounded long-poll JSON fallback.
+- Revoking a grant terminates its active SSE streams promptly with `event: revoked` via in-process wake and `PRAGMA data_version` cross-process detection.
+- Every event and artifact read is re-scanned through `relayV2Sanitize()` before leaving the server.
+
+## Single-Port Coexistence (`--surface both`)
+
+To host Relay v1 (`POST /relay/mcp`) and Relay v2 (`POST /relay/v2/mcp`, `GET /relay/v2/sessions/:id/events`) on one port without leaking state, tokens, or body caps across surfaces, pass an explicit `--host <ip>`:
+
+```bash
+gbrain relay canary --v2 --host 127.0.0.1 --port 8720 --json
+gbrain relay serve --surface both --host 127.0.0.1 --port 8720 --json
+```
+
+`--surface both` refuses ambiguous implicit host defaults, rejects `--behind-serve` and `--funnel` (Relay v1 forbids proxied internet exposure; run `--surface v2` separately for proxied listeners), and enforces `/relay/mcp`'s strict 32,768-byte pre-auth body cap before reading `req.body`.
+
+## Security & Isolation Invariants
+
+- **Separate tokens:** Relay v2 accepts only `gbrain_rs_` Bearer tokens and registered Ed25519 grants; Relay v1 `gbrain_rl_` tokens always receive `401`.
+- **Session-bound observer grants:** Grants with `bound_session_id` see only that session and receive `session_not_found` for any other `session_id`.
+- **Explicit approval scope:** `session_approve` requires explicit `session:approve` scope on an unbound non-agent grant and verifies RFC 8785 JCS `canonical_action_sha256` once-only; `pending_approvals` exposes the domain-separated `canonical_action` envelope alongside `canonical_action_sha256` for independent verification.
+- **Non-loopback canary gate:** Starting on any non-loopback listener or with `--require-canary` requires a fresh passing `gbrain relay canary --v2` receipt matching the active release digest and listener configuration.
