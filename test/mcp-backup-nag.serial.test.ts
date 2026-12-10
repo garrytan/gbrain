@@ -73,6 +73,7 @@ const engineStub = {
   readRowTrustRows: async () => [],
   resolveCaseSensitiveAliases: async () => [],
   findPagesByTitles: async () => [],
+  bumpPageRetrievals: async () => {},
   executeRaw: async (sql: string) => {
     rawCalls.push(String(sql));
     // countLivePages treats an EMPTY rowset as UNESTABLISHED (null → degraded
