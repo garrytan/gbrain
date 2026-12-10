@@ -23,9 +23,6 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
-import { isThinClient, loadConfig, type GBrainConfig } from '../core/config.ts';
-import { getCliOptions } from '../core/cli-options.ts';
-import { DEFAULT_READ_WALLCLOCK_MS } from '../core/cli-socket/protocol.ts';
 import { handleToolCall } from '../mcp/server.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { ALL_SOURCES } from '../core/source-id.ts';
@@ -215,7 +212,7 @@ export function renderWaitingSummary(result: WaitingResult, opts: { thinClient?:
       lines.push(
         thinClient
           ? 'No google source is connected in this scope — the open-loop engine has nothing to read, so this is NOT "inbox clean". Ask the brain host operator to connect a google source (or check granted sources with `gbrain sources list`).'
-          : 'No google source is connected in this scope — the open-loop engine has nothing to read, so this is NOT "inbox clean". Connect one with: gbrain google setup (existing gateway/CLI access works too: gbrain sources add <id> --kind google --access command|env — see docs/guides/google-connect.md).',
+          : 'No google source is connected in this scope — the open-loop engine has nothing to read, so this is NOT "inbox clean". Connect one with: gbrain google setup (see docs/guides/google-connect.md).',
       );
       return lines.join('\n');
     }
@@ -262,7 +259,7 @@ export async function runWaiting(
   const top = topIdx !== -1 ? Number(args[topIdx + 1]) || 3 : 3;
   const asOfIdx = args.indexOf('--as-of');
 
-  const thinClient = opts.thinClient ?? isThinClient(loadConfig());
+  const thinClient = opts.thinClient === true;
   const params = { group_by: 'counterparty', limit: top, include_context: true, ...(asOfIdx !== -1 ? { as_of: args[asOfIdx + 1] } : {}) };
   const sourceId = sourceFlag(args) ?? ALL_SOURCES;
   const result = (typeof engine === 'function'
@@ -357,31 +354,11 @@ export async function runWaiting(
  * `--status` / `--type` still narrow, and the source span is the same one
  * `loops list` reads.
  */
-type LoopToolCaller = (
+export type LoopToolCaller = (
   tool: 'open_loops' | 'loops_close' | 'loops_mute' | 'loops_unmute',
   params: Record<string, unknown>,
   localSourceId?: string,
 ) => Promise<unknown>;
-
-function makeLoopToolCaller(engine: BrainEngine | null, cfg: GBrainConfig | null): { thinClient: boolean; call: LoopToolCaller } {
-  const thinClient = isThinClient(cfg);
-  if (thinClient) {
-    return {
-      thinClient: true,
-      call: async (tool, params) => {
-        const { callRemoteTool, unpackToolResult } = await import('../core/mcp-client.ts');
-        const cli = getCliOptions();
-        const raw = await callRemoteTool(cfg!, tool, params, { timeoutMs: cli.timeoutMs ?? DEFAULT_READ_WALLCLOCK_MS });
-        return unpackToolResult(raw);
-      },
-    };
-  }
-  return {
-    thinClient: false,
-    call: async (tool, params, localSourceId) =>
-      handleToolCall(engine!, tool, params, localSourceId !== undefined ? { sourceId: localSourceId } : undefined),
-  };
-}
 
 function refuseThinClientLoops(
   sub: string,
@@ -512,7 +489,11 @@ async function dropSender(engine: BrainEngine, rest: string[], json: boolean): P
   if (failed.length > 0) setCliExitVerdict(1);
 }
 
-export async function runLoops(engine: BrainEngine | null, args: string[]): Promise<void> {
+export async function runLoops(
+  engine: BrainEngine | null,
+  args: string[],
+  opts?: { thinClient?: boolean; remoteMcpUrl?: string; call?: LoopToolCaller },
+): Promise<void> {
   const [first, ...rest] = args;
   const sub = first as (typeof LOOPS_SUBCOMMANDS)[number] | undefined;
   const json = rest.includes('--json') || args.includes('--json');
@@ -523,8 +504,11 @@ export async function runLoops(engine: BrainEngine | null, args: string[]): Prom
     return;
   }
 
-  const cfg = loadConfig();
-  const { thinClient, call } = makeLoopToolCaller(engine, cfg);
+  const thinClient = opts?.thinClient === true;
+  const call: LoopToolCaller =
+    opts?.call ??
+    (async (tool, params, localSourceId) =>
+      handleToolCall(engine!, tool, params, localSourceId !== undefined ? { sourceId: localSourceId } : undefined));
 
   if (sub === 'list' || sub === 'show') {
     const statusIdx = rest.indexOf('--status');
@@ -580,7 +564,7 @@ export async function runLoops(engine: BrainEngine | null, args: string[]): Prom
       refuseThinClientLoops(
         'drop sender',
         hostArgv,
-        `\`gbrain loops drop sender\` requires a local engine (thin-client of ${cfg!.remote_mcp!.mcp_url}); run it on the brain host.`,
+        `\`gbrain loops drop sender\` requires a local engine (thin-client of ${opts?.remoteMcpUrl ?? 'remote'}); run it on the brain host.`,
         'Ask the brain host operator to run `gbrain loops drop sender <email>` on the brain host, or close individual loops remotely with `gbrain loops drop <id>` / mute with `gbrain loops mute sender <email> --source <id>`.',
         'Bulk dropping every open loop from a sender scans the local loops table directly; it has no remote MCP op.',
         json,
@@ -649,7 +633,7 @@ export async function runLoops(engine: BrainEngine | null, args: string[]): Prom
         refuseThinClientLoops(
           sub,
           ['gbrain', 'loops', sub, kind, value],
-          `\`gbrain loops ${sub}\` without --source requires a local engine (thin-client of ${cfg!.remote_mcp!.mcp_url}); pass --source <id> or run on the brain host.`,
+          `\`gbrain loops ${sub}\` without --source requires a local engine (thin-client of ${opts?.remoteMcpUrl ?? 'remote'}); pass --source <id> or run on the brain host.`,
           `Pass --source <id> naming your google source (e.g. \`gbrain loops ${sub} ${kind} ${value} --source <id>\`, from \`gbrain sources list\`), or ask the brain host operator to run it on the brain host.`,
           'Auto-detecting the sole google source queries the local sources table directly; on a thin client pass --source <id> explicitly or run on the brain host.',
           json,

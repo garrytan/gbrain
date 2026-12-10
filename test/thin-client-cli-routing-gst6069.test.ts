@@ -838,6 +838,12 @@ describe('PR 1A.6: gbrain recall --query / --budget-tokens on thin client', () =
     expect(calls[0]!.arguments.image_mime).toBe('image/png');
   });
 
+  test('loops and waiting still reject unrelated cli-options flags in flag validation', async () => {
+    const { validateCommandFlags } = await import('../src/cli/flag-validation.ts');
+    expect(validateCommandFlags('loops', ['done', '5', '--request-id', 'x'])).not.toBeNull();
+    expect(validateCommandFlags('waiting', ['--follow'])).not.toBeNull();
+  });
+
   test('no local PGLite scratch store was created in the thin-client home', () => {
     const entries = readdirSync(join(home, '.gbrain'));
     expect(entries.filter((f) => /pglite|brain\.db/i.test(f))).toEqual([]);
