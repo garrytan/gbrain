@@ -148,9 +148,11 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   const isHidden = (source: string) => {
     let check = hidden.get(source);
     if (!check) {
-      check = resolveCitationTarget(ctx.engine, sourceId, slug, source).then(resolved => ctx.engine.resolveSlugWithAlias(resolved, sourceId)).then(resolved => writer
-        ? writer(resolved)
-        : remoteTargetHiddenForRead(ctx.engine, ctx.remote !== false, ctx.auth, sourceId, resolved, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))));
+      check = resolveCitationTarget(ctx.engine, sourceId, slug, source).then(resolved => resolved
+        ? ctx.engine.resolveSlugWithAlias(resolved, sourceId).then(resolved => writer
+          ? writer(resolved)
+          : remoteTargetHiddenForRead(ctx.engine, ctx.remote !== false, ctx.auth, sourceId, resolved, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))))
+        : false);
       hidden.set(source, check);
     }
     return check;

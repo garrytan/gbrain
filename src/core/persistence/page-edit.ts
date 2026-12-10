@@ -366,7 +366,18 @@ export async function resolveCitationTarget(engine: BrainEngine, sourceId: strin
     const first = links.find(l => l.candidate.targetSourceId === undefined || l.candidate.targetSourceId === sourceId);
     if (first) return first.candidate.targetSlug;
   }
-  return normalizeSlug(unwrapWikilink(source));
+  const bare = normalizeSlug(unwrapWikilink(source));
+  // Carbon r10 (full-CI MUSTs 3 and 4): a bare word with no link syntax — a timeline row's provenance label
+  // (`**DATE** | manual — summary`, add_timeline_entry's own rendering) — names a citation only when a live page
+  // answers it; with none it is a label, not a citation, and never reaches the missing-page rule, which would
+  // otherwise refuse every ordinary timeline edit over it (missing and unreadable answer alike for every caller
+  // but the stored owner). Slash-shaped and link-shaped sources keep that rule: a prober's guessed slug stays
+  // indistinguishable from an unreadable one.
+  if (bare && !/[/[]/.test(source)) {
+    const [live] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`, [sourceId, bare]);
+    if (!live) return '';
+  }
+  return bare;
 }
 
 /** The citation sources in `body` whose cited page (resolved in `sourceId`, aliases included) `hidden` reports hidden.
@@ -379,8 +390,11 @@ export async function hiddenCitations(engine: BrainEngine, sourceId: string, bod
   const sources = opts.only ? [...distinct].filter(source => opts.only!.has(source)) : [...distinct];
   const out = new Set<string>();
   for (const source of sources) {
-    // A citation hides (or not) the page its link or wikilink points at, not the literal link text.
-    if (await hidden(await engine.resolveSlugWithAlias(await resolveCitationTarget(engine, sourceId, opts.pageSlug, source), sourceId))) out.add(source);
+    // A citation hides (or not) the page its link or wikilink points at, not the literal link text. An empty
+    // resolution is a label, not a citation (resolveCitationTarget): nothing to hide.
+    const target = await resolveCitationTarget(engine, sourceId, opts.pageSlug, source);
+    if (!target) continue;
+    if (await hidden(await engine.resolveSlugWithAlias(target, sourceId))) out.add(source);
   }
   return out.size ? out : undefined;
 }
@@ -403,7 +417,9 @@ export async function assertEditCitationsStillReadable(tx: BrainEngine, row: Wri
       const cannotRead = writerCannotRead(tx, row.authority);
       for (const source of sources) {
         if (preparedHidden?.has(source)) continue;
-        if (await cannotRead(await tx.resolveSlugWithAlias(await resolveCitationTarget(tx, row.source_id, row.slug, source), row.source_id))) {
+        const target = await resolveCitationTarget(tx, row.source_id, row.slug, source);
+        if (!target) continue; // a label, not a citation (resolveCitationTarget): nothing to re-check
+        if (await cannotRead(await tx.resolveSlugWithAlias(target, row.source_id))) {
           throw new OperationError('permission_denied', 'A page this edit quotes is no longer readable by this connection, so it was not published.',
             'Read the page again, then submit the edit with a new request_id.');
         }
@@ -1570,8 +1586,11 @@ export async function assertSegmentedCitationsReadable(engine: BrainEngine, auth
   const cannotRead = writerCannotRead(engine, authority);
   for (const source of sources) {
     // A citation resolves to the page its link or wikilink points at, exactly as hiddenCitations resolves it for the
-    // whole-body scan; an unresolvable name answers through cannotRead's own missing-page rule.
-    if (await cannotRead(await engine.resolveSlugWithAlias(await resolveCitationTarget(engine, authority.sourceId, pageSlug, source), authority.sourceId))) {
+    // whole-body scan; an unresolvable name answers through cannotRead's own missing-page rule. An empty resolution
+    // is a label, not a citation (resolveCitationTarget): nothing to check.
+    const target = await resolveCitationTarget(engine, authority.sourceId, pageSlug, source);
+    if (!target) continue;
+    if (await cannotRead(await engine.resolveSlugWithAlias(target, authority.sourceId))) {
       throw editError('edit_protected_span', 'This page cites a page this connection cannot read, so it cannot be edited here.',
         'Ask the owner to share the cited page, or edit it from a connection that can read every page it cites.');
     }

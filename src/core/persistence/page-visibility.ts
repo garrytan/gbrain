@@ -125,8 +125,11 @@ export async function writerReadPolicy(engine: FenceEngine, authority: WriteAuth
   const folder = restricted ? await folderAccessForAll(engine, identities) : { satisfiedRuleIds: [], folderCoverage: [] };
   const owner = (ownerOnlyPresent ?? await ownerOnlySourcesPresent(engine)) && await storedOwnerSpeaksForItself(engine, authority);
   const labelledOnly = restricted && await anyLabelledOnlyMember(engine) && await writerLabelledOnly(engine, authority, identities);
-  const privateReadableSources = await credentialPrivateSources(engine, authority.principal);
-  return { identities, satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage, owner, labelledOnly, privateReadableSources };
+  // Carbon r10 (full-CI MUST 2): the publication gate's readers test must not widen with the credential's
+  // private-pages grant — a granted reader stays a reader (member-read-access: a granted member could publish a
+  // private page). The grant still widens the writer's own READ grades, which gather it separately
+  // (writerReadPolicyForReads → credentialPrivateSources).
+  return { identities, satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage, owner, labelledOnly };
 }
 
 /**

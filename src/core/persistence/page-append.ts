@@ -51,11 +51,10 @@ import { buildSegmentedProjection } from '../page-body/projection.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
 import { spliceSegmentedBody, splicePage, type BodyReplacement, type SplicePage } from '../page-body/splice.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
-import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, tailCitesHidden, type HiddenSlug, type RegionTail } from '../page-body/tail-digest.ts';
+import { inlineRegions, inlineRegionTail, segmentedRegionTail, tailCitesHidden, type HiddenSlug, type RegionTail } from '../page-body/tail-digest.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { assertSegmentedCitationsReadable, writerCannotRead } from './page-edit.ts';
-import { readEntryState } from '../page-body/entry-state.ts';
 import { remoteTargetHidden } from './page-visibility.ts';
 import { remoteLinkHint } from './page-advisories.ts';
 import { applySegmentedBody, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
@@ -216,57 +215,6 @@ async function storedAppendHidden(engine: BrainEngine, error: OperationError, so
 /** The region an append targets: `auto` is the last non-empty region (the timeline when it holds text). */
 const targetRegion = (region: AppendRegion, hasTimeline: boolean): 'truth' | 'timeline' => region === 'auto' ? (hasTimeline ? 'timeline' : 'truth') : region;
 const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-
-/** The tail of a segmented region: its last rows' raw text, guarded when one of those rows holds a protected or facts region or `hidden` text. The get_page `body: 'none'` tail digest guards with the same walk-back and the same citation rule (page-window/segmented.ts tailDigest), so an append precondition and a read-side digest never disagree. */
-export async function segmentedRegionTail(engine: BrainEngine, sourceId: string, slug: string, page: Pick<SplicePage, 'id' | 'generation'>, region: 'truth' | 'timeline', hidden?: HiddenSlug): Promise<RegionTail> {
-  const rows = await engine.executeRaw<{ sha256: Uint8Array; byte_len: number; cut_kind: string; guarded: boolean; entry_state: unknown }>
-    (`SELECT sha256, byte_len, cut_kind, entry_state,
-      (protected_regions <> '[]'::jsonb OR facts_slots <> '[]'::jsonb) AS guarded FROM page_body_manifest
-    WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$2) AND region=$3 AND byte_len > 0
-    ORDER BY seq DESC LIMIT 8`, [page.id, page.generation, region]);
-  const tail: typeof rows = [];
-  for (let i = 0, bytes = 0; i < rows.length && bytes < APPEND_TAIL_BYTES; i++) { tail.unshift(rows[i]!); bytes += Number(rows[i]!.byte_len); }
-  if (!tail.length) return { region, bytes: new Uint8Array(), guarded: false };
-  // A tail row that begins mid-line (`entry_state.at: 'mid'`) has no line start to classify, and a tail whose first
-  // line is an indented continuation cannot attribute its block without the bullet above it — one giant line can span
-  // several rows. Walk back through the rows before the window, joining every walked row's text in front of the scan,
-  // until the scan begins at a line the citation scanner can attribute (a complete line that starts at column 0) or
-  // the fetched rows run out. Only then does a citation the caller cannot read that reaches the window guard the tail;
-  // a caller who can read every cited page keeps its digest, exactly as an unsegmented page grades. A line spanning
-  // every fetched row (over about 7 MiB) stays unclassifiable, so remote hash grading fails closed rather than turn
-  // hidden text into an oracle.
-  const earliest = tail[0]!;
-  const texts = await engine.readSegmentTexts(sourceId, tail.map(r => r.sha256));
-  const fetched = new Map(texts);
-  const textOf = async (row: (typeof rows)[number]): Promise<string> => {
-    const hex = Buffer.from(row.sha256).toString('hex');
-    let text = fetched.get(hex);
-    if (!text) {
-      const read = await engine.readSegmentTexts(sourceId, [row.sha256]);
-      text = read.get(hex);
-      if (!text) throw new Error(`Segment text ${hex} of page ${page.id} is missing.`);
-      fetched.set(hex, text);
-    }
-    return Buffer.from(text).toString('utf8');
-  };
-  const raw = Buffer.concat(tail.map(r => {
-    const text = texts.get(Buffer.from(r.sha256).toString('hex'));
-    if (!text) throw new Error(`Segment text ${Buffer.from(r.sha256).toString('hex')} of page ${page.id} is missing.`);
-    return text;
-  }));
-  let scan = raw.toString('utf8');
-  const firstLine = scan.slice(0, scan.indexOf('\n') + 1 || scan.length);
-  let unclassifiable = readEntryState(earliest.entry_state)?.at === 'mid' || /^\s/.test(firstLine);
-  for (let i = tail.length; unclassifiable && i < rows.length; i++) {
-    scan = await textOf(rows[i]!) + scan;
-    if (readEntryState(rows[i]!.entry_state)?.at !== 'mid') {
-      const joined = scan.slice(0, scan.indexOf('\n') + 1 || scan.length);
-      if (!/^\s/.test(joined)) unclassifiable = false;
-    }
-  }
-  const guarded = tail.some(r => r.guarded) || (!!hidden && (unclassifiable || await tailCitesHidden(engine, sourceId, slug, scan, true, hidden)));
-  return { region, bytes: raw.subarray(Math.max(0, raw.length - APPEND_TAIL_BYTES)), guarded };
-}
 
 /** The tail an append to `region` of the page in `snapshot` extends, raw; null for a segmented page that stopped being one. */
 async function regionTail(engine: BrainEngine, snapshot: PageSnapshot, region: AppendRegion, hidden?: HiddenSlug): Promise<RegionTail | null> {

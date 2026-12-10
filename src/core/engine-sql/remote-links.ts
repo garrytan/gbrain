@@ -56,15 +56,16 @@ export interface WriterReadPolicy {
   folderCoverage: readonly FolderCoverage[];
   owner: boolean;
   labelledOnly: boolean;
-  /** GBRA-156: the sources whose private pages the credential's grant opens, re-resolved live, so a stored writer's read policy widens exactly as its own reads do. */
-  privateReadableSources: readonly string[];
 }
 
-/** The SQL text of `policy` over page alias `pageAlias`: member access, then privacy when `hidePrivate` — the
- * grant-aware privacy part a remote read applies (privacyForCaller), so a granted_sources credential's stored
- * writer reads the private pages its own token-verified reads do. */
+/**
+ * The SQL text of `policy` over page alias `pageAlias`: member access, then privacy when `hidePrivate`. The
+ * publication gate's readers test renders here, so no grant widens it — a granted_sources credential's stored
+ * writer stays a reader of the private pages its grant opens (carbon r10, full-CI MUST 2); the writer's own read
+ * grades widen separately (page-visibility.ts writerReadPolicyForReads → credentialPrivateSources).
+ */
 export function renderWriterReadPolicy(policy: WriterReadPolicy, pageAlias: string, hidePrivate: boolean): string {
-  const fragment = withCallerAccess({ folderCoverage: policy.folderCoverage, ...(policy.owner ? { owner: true } : {}), privateReadableSources: policy.privateReadableSources },
+  const fragment = withCallerAccess({ folderCoverage: policy.folderCoverage, ...(policy.owner ? { owner: true } : {}) },
     () => `(${accessAllowedForAllSql(pageAlias, policy.identities, policy.satisfiedRuleIds)} AND ${hidePrivate ? privacyForCaller(pageAlias, privacyPartSql(pageAlias)) : 'TRUE'})`);
   return policy.labelledOnly ? `(${fragment} AND ${labelledOnlyForSql(pageAlias, policy.identities, policy.satisfiedRuleIds)})` : fragment;
 }
