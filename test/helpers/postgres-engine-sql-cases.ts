@@ -687,11 +687,17 @@ export const DOMAIN_OF: Record<string, string> = {
   'linkSupersededFact': OOS.exact21CallerRawSql, 'expireFactsByWithdrawal': OOS.exact21CallerRawSql,
   'setPurgeEffectData': OOS.exact21CallerRawSql, 'lockApprovedFacts': OOS.exact21CallerRawSql,
   'expireApprovedFacts': OOS.exact21CallerRawSql, 'replaceVersionChangeReasons': OOS.exact21CallerRawSql,
-=======
   'supersedeDuplicateFacts': OOS.exact21CallerRawSql, 'linkStruckDuplicateFacts': OOS.exact21CallerRawSql,
   'restoreExtractorFact': OOS.exact21CallerRawSql, 'moveFactClaimDates': OOS.exact21CallerRawSql,
   'detachFenceRowFacts': OOS.exact21CallerRawSql,
->>>>>>> vorflux/part7a-c
+=======
+  'readClaimWithdrawal': OOS.part5_facts_trust, 'listLexicalContestCandidates': OOS.part5_facts_trust,
+  'listRestatedPrivateCopies': OOS.part5_facts_trust, 'readPendingWriteReceipt': OOS.part5_facts_trust,
+  'lockSourceShared': OOS.part5_facts_trust, 'listFactsToRetireFromPage': OOS.part5_facts_trust,
+  'readMemberPageWithdrawal': OOS.part5_facts_trust, 'readFactVisibility': OOS.part5_facts_trust,
+  'readReplacementTarget': OOS.part5_facts_trust, 'readFactForForget': OOS.part5_facts_trust,
+  'pruneHoldingPageVersions': OOS.helper, 'countPageVersionRows': OOS.helper,
+>>>>>>> vorflux/part7a-d
   'part7FactsSql': OOS.helper, 'factsPurgeRaw': OOS.helper,
 
   "writeManualLinkTransitions": "out-of-scope:links (member=writeManualLinkTransitions; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",

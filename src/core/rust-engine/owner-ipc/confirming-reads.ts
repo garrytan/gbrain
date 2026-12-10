@@ -661,6 +661,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   lockReconcileRevision: 'nothing: the FOR SHARE lock is released when the call ends, so running it again repeats no write',
   selectFactsReconcileDrain: 'operator inspection required',
 <<<<<<< HEAD
+<<<<<<< HEAD
   expireFactsOfGonePages: 'operator inspection required',
   lockSourceShared: 'nothing: the shared row lock is released when the call ends, so running it again repeats no write',
   lockAgentWritebackSetting: 'nothing: the advisory lock is released when the transaction ends, so running it again repeats no write',
@@ -678,6 +679,9 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   detachFenceRowFacts: 'operator inspection required',
   setTakeSupersededBy: 'operator inspection required',
 >>>>>>> vorflux/part7a-c
+=======
+  pruneHoldingPageVersions: 'getVersions for that slug: a rerun that committed deletes nothing more, so the kept count is the newest LARGE_PAGE_VERSIONS_KEPT either way',
+>>>>>>> vorflux/part7a-d
 };
 
 /**

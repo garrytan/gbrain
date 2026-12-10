@@ -2928,6 +2928,11 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * wrong row when the slug exists in 2+ sources.
    */
   revertToVersion(slug: string, versionId: number, opts?: { sourceId?: string }): Promise<void>;
+  /**
+   * GST-2497 (engine-sql/version-prune.ts): keeps a holding page's newest LARGE_PAGE_VERSIONS_KEPT inline versions, deletes
+   * at most HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE older ones, marks the history it cut; answers how many it deleted.
+   */
+  pruneHoldingPageVersions(pageId: number): Promise<number>;
 
   // Stats + health
   /**
