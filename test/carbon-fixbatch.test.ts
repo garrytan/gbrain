@@ -448,7 +448,10 @@ for (const kind of testBackends()) {
         const cited = 'notes/seg-revocable';
         await engine.putPage(cited, { type: 'note', title: 'Seg revocable', compiled_truth: 'SEG revocable private.', timeline: '', frontmatter: { readable_by: ['fix-owner', 'fix-member'] } }, { sourceId: 'default' });
         const slug = 'notes/seg-receipt-b';
-        const block = `- **2025-06-18** | ${cited} — SEG_MIDBLOCK_CANARY\n  c1\n  c2\n  c3\n\nFooter line`;
+        // The canary rides a CONTINUATION line inside the receipt hunk's 3-line context (  c2), not the bullet 5
+        // lines up outside it: the hunk must really carry the bytes the archived base names, or the withheld-by
+        // assertion below would pass even with the segmented base scan reverted (carbon r5's fail-first gap).
+        const block = `- **2025-06-18** | ${cited} — SEG_MIDBLOCK_BULLET\n  c1\n  c2 SEG_MIDBLOCK_CANARY\n  c3\n\nFooter line`;
         const truth = `Intro\n\n${block}\n\n${'q'.repeat(1024 * 1024)}`;
         const meta = { type: 'note', title: 'Seg receipt b', frontmatter: {} };
         const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
@@ -463,6 +466,11 @@ for (const kind of testBackends()) {
         startPersistenceConsumer(engine, { engine: engine.kind === 'pglite' ? 'pglite' : 'postgres', embedding_disabled: true } as never);
         try {
           expect(await waitPublished(String(first.body.request_id))).toBe('committed');
+          // Fail-first: before the revocation the member reads the cited page, so its receipt's stored diff
+          // must carry the canary the hunk quotes — a gap here would let the reverted scan pass the assert below.
+          const readableReceipt = await call(member, 'get_write_request', { request_id: String(first.body.request_id) });
+          expect(readableReceipt.isError).toBe(false);
+          expect(String((readableReceipt.body.outcome as Record<string, unknown> | undefined)?.diff ?? '')).toContain('SEG_MIDBLOCK_CANARY');
           const owner = await memberAuth('fix-owner');
           const revision2 = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
           const second = await call(owner, 'edit_page', { slug, expected_revision: revision2, edits: [{ old_text: `${block.replace('Footer line', 'Footer v2')}`, new_text: 'Header\nFooter v2' }], within: { byte_start: 0, byte_end: 400 }, request_id: randomUUID() });

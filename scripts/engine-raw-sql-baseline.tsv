@@ -880,7 +880,6 @@ src/core/persistence/page-append.ts	execute_raw	3
 src/core/persistence/page-batch.ts	execute_raw	2
 src/core/persistence/page-edit.ts	execute_raw	5	PR 11321 carbon fix batches: writerCannotRead applies the writer's live read policy (one lookup per distinct citation), resolveCitationTarget resolves through extractBodyLinks' engine-backed resolver (whose matches read backs the SlugResolver's basename probe), and liveCredentialFloor re-reads the bound credential's min_trust floor; typed engine methods do not exist for these reads yet
 src/core/persistence/page-mutations.ts	execute_raw	4
-
 src/core/persistence/page-prepare.ts	execute_raw	11
 src/core/persistence/page-purge.ts	execute_raw	30
 src/core/persistence/page-upload.ts	execute_raw	16
