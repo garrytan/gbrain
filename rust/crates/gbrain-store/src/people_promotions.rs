@@ -90,7 +90,7 @@ impl Store {
             rows(&*read)?
         };
         found.retain(|r| matches(&r.row, q));
-        found.sort_by(|a, b| b.created.cmp(&a.created));
+        found.sort_by_key(|r| std::cmp::Reverse(r.created));
         Ok(found.into_iter().next().map(output).unwrap_or(Value::Null))
     }
     pub fn list_pending_people_promotions(&self, q: &Value) -> Result<Value> {
@@ -102,7 +102,7 @@ impl Store {
                         .as_array()
                         .is_some_and(|ids| ids.contains(&r.row["source_id"])))
         });
-        found.sort_by(|a, b| a.updated.cmp(&b.updated));
+        found.sort_by_key(|r| r.updated);
         Ok(Value::Array(
             found.into_iter().take(50).map(output).collect(),
         ))
@@ -234,12 +234,12 @@ impl Store {
         let k = key(required(q, "id")?)?;
         let holder = required(q, "holder")?;
         self.write(|tx| {
-            if let Some(mut r) = get_json::<Record>(&*tx, &k)? {
-                if r.lease_holder.as_deref() == Some(holder) {
-                    r.lease_until = None;
-                    r.lease_holder = None;
-                    put_json(tx, &k, &r)?;
-                }
+            if let Some(mut r) = get_json::<Record>(&*tx, &k)?
+                && r.lease_holder.as_deref() == Some(holder)
+            {
+                r.lease_until = None;
+                r.lease_holder = None;
+                put_json(tx, &k, &r)?;
             }
             Ok(())
         })

@@ -486,6 +486,9 @@ pub fn timeline_latest(page_id: u64) -> Vec<u8> {
     id_key(TIMELINE_LATEST, &[page_id])
 }
 
+/// People-promotion receipts: `4 <receipt id>`. New family; existing layouts stay unchanged.
+pub const PEOPLE_PROMOTION_RECEIPT: u8 = b'4';
+
 #[cfg(test)]
 mod family_tag_tests {
     use super::*;
@@ -540,6 +543,3 @@ mod family_tag_tests {
         let _ = family_tag(zero);
     }
 }
-
-/// People-promotion receipts: `4 <receipt id>`. New family; existing layouts stay unchanged.
-pub const PEOPLE_PROMOTION_RECEIPT: u8 = b'4';
