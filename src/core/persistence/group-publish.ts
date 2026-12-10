@@ -824,10 +824,19 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
       if (released.has(row.id) || (requeuedAt === null || !ordered) && !(outcome && 'error' in outcome)) continue;
       held.delete(row.id); released.add(row.id);
       if (requeuedAt !== null && ordered) { await releaseUnpublishedClaim(engine, row, 'group_member_waiting'); continue; }
-      const done = await finishUnpublishedFailure(engine, row, (outcome as { error: unknown }).error, 'preparation', clocks[i]);
-      run.settled(done);
-      if (['conflict', 'failed', 'cancelled'].includes(done.state)) progressed = true;
-      else requeuedAt ??= i;
+      const memberLease = startClaimLease(
+        async signal => (await renewGroupClaims(engine, [row], 30_000, signal, [stampOf(i)])).size === 1,
+        run.lease ?? DEFAULT_CLAIM_LEASE_TIMING,
+      );
+      try {
+        const done = await finishUnpublishedFailure(engine, row, (outcome as { error: unknown }).error, 'preparation', clocks[i]);
+        run.settled(done);
+        if (['conflict', 'failed', 'cancelled'].includes(done.state)) progressed = true;
+        else requeuedAt ??= i;
+      } finally {
+        const memberRenewal = memberLease.end();
+        if (memberRenewal) run.leftRunning?.(memberRenewal, false);
+      }
     }
     for (const clock of clocks) if (clock) enterClaimPhase(clock, 'publishing');
     enterClaimPhase(groupClock, 'publishing');

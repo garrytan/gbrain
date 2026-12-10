@@ -12,6 +12,7 @@ import { pageIdentityError } from './page-identity.ts';
 import { renderTimelineEntry, spliceTimelineBlock } from '../timeline-write-through.ts';
 import { extractTimelineFromContent } from '../timeline-extract.ts';
 import { preparePageMutation, prepareSegmentedTagMutation } from './page-prepare.ts';
+import type { ClaimPhaseClock } from './claim-phase.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import { assertPageRevision } from '../page-state/types.ts';
@@ -44,7 +45,7 @@ export function regeneratedByWriter(sourceKind: string | null | undefined, page:
   return /^reports\/drift-/.test(page.slug);
 }
 
-export async function prepareSemanticPageMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig): Promise<PreparedMutation> {
+export async function prepareSemanticPageMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
   const stored = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id });
   if (!stored || stored.page.id !== row.page_id) throw pageIdentityError(stored != null, 'The accepted page was replaced by another page.');
   const p = row.intent!;
@@ -61,7 +62,7 @@ export async function prepareSemanticPageMutation(engine: BrainEngine, row: Writ
     const snapshot = flipped ? stored : (await wholeBodySnapshot(engine, stored, `${row.operation} (the write gate scans the whole body of an external_untrusted write)`))!;
     const prepared = flipped ?? await preparePageMutation(engine, row, config, {
       expectedRevision: snapshot.revision, tags, content: serializePageToMarkdown(snapshot.page, tags),
-    }, undefined, { boundedChunkWrites: true });
+    }, signal, { boundedChunkWrites: true, clock });
     // #5251: a tag change leaves every chunk's text as it was, so the republication queues no
     // embedding effect; the stale sweep still picks up any chunk the publish left without a vector.
     return { ...prepared, deferEmbedding: true, apply: async tx => ({ ...await prepared.apply(tx), status: 'ok', tag }) };
@@ -94,7 +95,7 @@ export async function prepareSemanticPageMutation(engine: BrainEngine, row: Writ
   const page = { ...snapshot.page, timeline: exact ? snapshot.page.timeline : spliceTimelineBlock(snapshot.page.timeline, entry.date, block) };
   const prepared = await preparePageMutation(engine, row, config, {
     expectedRevision: snapshot.revision, content: serializePageToMarkdown(page, snapshot.tags),
-  }, undefined, { boundedChunkWrites: true });
+  }, signal, { boundedChunkWrites: true, clock });
   return { ...prepared, apply: async tx => {
     const outcome = await prepared.apply(tx);
     const inserted = await tx.addTimelineEntry(row.slug, { ...rendered.canonical, detail: rendered.detail }, { sourceId: row.source_id });
