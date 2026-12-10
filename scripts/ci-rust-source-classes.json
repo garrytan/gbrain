@@ -1,0 +1,272 @@
+[
+  {
+    "file": "rust/bench/src/lib.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/generations/derivation_inputs.rs",
+    "kind": "helper",
+    "reason": "Shared test support or test-only probe; this file defines no test case."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/guest_promotions.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/jsonb_exact.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/keyed_index.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/keyword.rs",
+    "kind": "helper",
+    "reason": "Shared test support or test-only probe; this file defines no test case."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/keyword/index.rs",
+    "kind": "helper",
+    "reason": "Shared test support or test-only probe; this file defines no test case."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/keyword/index_build.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/keyword/index_writer.rs",
+    "kind": "helper",
+    "reason": "Shared test support or test-only probe; this file defines no test case."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/keyword/pending.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/keyword/prefold.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/keyword/stem_german.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/keyword/walk.rs",
+    "kind": "helper",
+    "reason": "Shared test support or test-only probe; this file defines no test case."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/legacy_postings.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/persistence.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/restore.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/seed.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/seed/chronicle.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/seed/decide.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/seed/follow.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/seed/history.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/seed/privacy.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/seed/spend.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/seed/state.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/seed/wake.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/snapshot.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/swap_fence.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/trust.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/trust/allow_rules.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/src/write_scope.rs",
+    "kind": "parent",
+    "reason": "Declares test child modules; the child source files hold the test definitions."
+  },
+  {
+    "file": "rust/crates/gbrain-store/tests/common/mod.rs",
+    "kind": "helper",
+    "reason": "Shared test support or test-only probe; this file defines no test case."
+  },
+  {
+    "file": "rust/crates/gbrain-store/tests/fixtures/shadow_seed_v0_60_766/generate.rs",
+    "kind": "fixture",
+    "reason": "Historical fixture generator; tests consume its checked-in JSON output, not this program."
+  },
+  {
+    "file": "rust/crates/gbrain-store/tests/memory_env/mod.rs",
+    "kind": "helper",
+    "reason": "Shared test support or test-only probe; this file defines no test case."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-new-path/rust/crates/gbrain-store/src/facts.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-new-path/rust/crates/gbrain-store/src/kv.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-new-path/rust/crates/gbrain-store/src/lib.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-new-path/rust/crates/gbrain-store/src/pages.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-new-use/rust/crates/gbrain-store/src/facts.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-new-use/rust/crates/gbrain-store/src/kv.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-new-use/rust/crates/gbrain-store/src/lib.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-new-use/rust/crates/gbrain-store/src/pages.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-serde-attribute/rust/crates/gbrain-store/src/facts.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-serde-attribute/rust/crates/gbrain-store/src/kv.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-serde-attribute/rust/crates/gbrain-store/src/lib.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-serde-attribute/rust/crates/gbrain-store/src/pages.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-unmapped-module/rust/crates/gbrain-store/src/facts.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-unmapped-module/rust/crates/gbrain-store/src/kv.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-unmapped-module/rust/crates/gbrain-store/src/lib.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-unmapped-module/rust/crates/gbrain-store/src/links.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/bad-unmapped-module/rust/crates/gbrain-store/src/pages.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/good/rust/crates/gbrain-store/src/facts.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/good/rust/crates/gbrain-store/src/kv.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/good/rust/crates/gbrain-store/src/lib.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  },
+  {
+    "file": "rust/scripts/store-boundaries/fixtures/good/rust/crates/gbrain-store/src/pages.rs",
+    "kind": "fixture",
+    "reason": "Input to the store-boundary scanner; this sample is not a Cargo test target."
+  }
+]
