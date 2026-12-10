@@ -1,0 +1,5 @@
+{"id":"specialist-batched#1","severity":"CRITICAL","reason":"traced: list_write_requests renders up to 100 receipts, segmentedHiddenCitationLineTexts joins every segment of a page up to the 128/256 MiB cap"}
+{"id":"specialist-batched#2","severity":"CRITICAL","reason":"traced: writerReadPolicyForReads takes owner from storedOwnerSpeaksForItself (rejects actingFor and slug fences) while remoteCallerAccess/audienceCallerAccess take it from the bound identity"}
+{"id":"red-team#1","severity":"CRITICAL","reason":"the bare-name label exception is the owner-ruled GZT option A trade-off, pinned by the oracle-limits test and named in the PR body Named losses line; kept CRITICAL, disposition follows the ruling"}
+{"id":"red-team#2","severity":"CRITICAL","reason":"needs repro: source-qualified wikilink target resolved in the citing source"}
+{"id":"red-team#3","severity":"CRITICAL","reason":"needs repro: append-error redaction falls back to remoteTargetHidden when the stored authority lookup fails"}
