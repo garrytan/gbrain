@@ -50,7 +50,7 @@ import { resolveReadEligibility, type ReadEligibility } from '../eligibility/pol
 import { proactiveEligibility } from '../eligibility/registry.ts';
 import { pageActivationVerdicts, pageKey, suppressionSummary, type SuppressionSummary } from '../eligibility/activation.ts';
 import { renderTrustedInline, trustFields, type TrustFields } from '../eligibility/labels.ts';
-import { TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
+import { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
 import {
   CHECKPOINTS_FOOTER,
   CHECKPOINTS_HEADER,
@@ -78,7 +78,7 @@ import { quoteFacts, quotesTier, unquoteFactText } from '../search/transcript-qu
  */
 export type ContextMode = 'turn' | 'pack' | 'delta';
 
-export { TURN_CONTEXT_ENVELOPE };
+export { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE };
 
 /** [ENG-1] Default assembled-block budget (Claude Code hook output cap headroom). */
 export const TURN_CONTEXT_DEFAULT_MAX_BYTES = 8192;
@@ -532,9 +532,14 @@ function renderWithinBudget(
     dropLowestConfidence(keptVolunteered);
     text = render(keptPointers, keptVolunteered, keptFacts);
   }
+  let includeCue = true;
+  if (byteLen(text) > maxBytes) {
+    includeCue = false;
+    text = render(keptPointers, keptVolunteered, keptFacts, false);
+  }
   while (byteLen(text) > maxBytes && keptPointers.length) {
     dropLowestConfidence(keptPointers);
-    text = render(keptPointers, keptVolunteered, keptFacts);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
   }
   // Even the bare envelope exceeds an absurdly small budget → inject nothing.
   if (byteLen(text) > maxBytes) text = '';
@@ -570,6 +575,7 @@ function render(
   pointers: ReflexPointer[],
   volunteered: VolunteeredPage[],
   facts: TurnContextFact[],
+  includeCue = true,
 ): string {
   if (!pointers.length && !volunteered.length && !facts.length) return '';
   const lines: string[] = [TURN_CONTEXT_ENVELOPE];
@@ -585,6 +591,7 @@ function render(
     }
   }
   if (facts.length) lines.push('', '## Hot memory (recent facts)', ...facts.map(renderFactLine));
+  if (includeCue) lines.push('', PROACTIVE_CONTEXT_VERIFICATION_CUE);
   return lines.join('\n');
 }
 
