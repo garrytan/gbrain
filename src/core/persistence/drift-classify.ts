@@ -18,7 +18,8 @@ import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
-import { parseMarkdown, type ParseOpts } from '../markdown.ts';
+import { parseMarkdown, resolveSourceLocalFilePath, type ParseOpts } from '../markdown.ts';
+import { scannerSlugRootMode } from '../write-through.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { insideGitCheckout } from '../hardened-git.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -40,7 +41,7 @@ import {
   blobBytes, catFileBatchCheck, checkAttrs, committedBlob, gitBytes, headCommit, headCommitStatus, isAncestor, lsFilesEol, lsTreeEntry,
   pathFirstParentCommits, readCoreFileMode, type GitTreeEntryInfo,
 } from './pending-import.ts';
-import { readSyncImportProvenance } from './sync-holds.ts';
+import { readGitHold, readSyncImportProvenance } from './sync-holds.ts';
 import { gbrainWroteHeldBytes } from './unimported-file.ts';
 import { filterOwnedRefusal, nullBytesRefusal } from './sync-entry-fault.ts';
 import { assertSyncPageOrigin } from './sync-origin.ts';
@@ -1005,28 +1006,52 @@ export async function classifyPostPrepareDrift(
   error: unknown,
   clock?: ClaimPhaseClock,
 ): Promise<{ error: unknown } | { reprepare: true } | null> {
-  const target = (error as { postPrepareDrift?: { root: string; path: string } } | null)?.postPrepareDrift;
+  const target = (error as { postPrepareDrift?: { root: string; path: string; pageId?: number | null; expectedRevision?: string | null } } | null)?.postPrepareDrift;
   if (!target || !row.worktree_id || !row.operation || (row.target_kind ?? 'page') !== 'page'
     || isExcludedPublicationGroup(publicationGroupKey(row)) || lacksRawSql(engine)) {
     return null;
   }
   const [fastImportOn, uncommittedWaitOn, shadowOn] = await readDriftSwitches(engine);
   if (!fastImportOn && !uncommittedWaitOn && !shadowOn) return null;
-  const binding = await getWorktreeBinding(engine, row.source_id);
-  const snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
-  if (!binding || !snapshot || snapshot.page.deleted_at || !snapshot.page.source_path) {
-    if (shadowOn) {
-      await observeShadowDriftReason(engine, {
-        row,
-        reason: !snapshot || snapshot.page.deleted_at ? 'unrecorded_deleted_or_segmented' : 'unrecorded_source_path',
-      });
+  let binding: WorktreeBinding | null;
+  let snapshot: PageSnapshot | null;
+  let pack: Awaited<ReturnType<typeof loadActivePackForEngine>> | null = null;
+  let read: BoundedFileResult;
+  try {
+    binding = await getWorktreeBinding(engine, row.source_id);
+    snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+    if (!binding || !binding.local_path || binding.worktree_id !== row.worktree_id || !snapshot || snapshot.page.deleted_at || !snapshot.page.source_path) {
+      if (shadowOn) {
+        await observeShadowDriftReason(engine, {
+          row,
+          reason: !snapshot || snapshot.page.deleted_at ? 'unrecorded_deleted_or_segmented' : 'unrecorded_source_path',
+        });
+      }
+      return null;
     }
-    return null;
-  }
-  // silent-read-ok: missing schema pack falls back to untyped markdown match
-  const pack = await loadActivePackForEngine(engine, { remote: row.authority.remote, sourceId: row.source_id }).catch(err => { rethrowCapabilityRefusal(err); return null; });
-  const read = await readBoundedRegularFile(target.root, target.path, PAGE_MAX_BYTES, clock?.signal);
-  if (read.ok && await fileMatchesSnapshot(engine, row.slug, read.text, snapshot, snapshot.page.source_path, pack?.manifest)) {
+    // Verify the post-prepare target matches the primary page's identity, revision, and canonical file path.
+    if ((target.pageId != null && snapshot.page.id !== target.pageId)
+      || (target.expectedRevision !== undefined && snapshot.revision !== target.expectedRevision)) {
+      return null;
+    }
+    const mode = await scannerSlugRootMode(engine, row.source_id, target.root);
+    const canonicalPath = resolveSourceLocalFilePath(target.root, snapshot.page.source_path, row.slug, mode);
+    if (!canonicalPath || canonicalPath !== target.path || !isWriteTargetContained(target.path, target.root)) return null;
+    // Preserve sync holds just like prepareFileTarget: never classify a held path into fast_import_head or adoptLocalEdit.
+    const relPath = relative(target.root, target.path).split(sep).join('/');
+    if (row.source_incarnation && await readGitHold(engine, row.source_id, row.source_incarnation, relPath)) {
+      if (shadowOn) await observeShadowDriftReason(engine, { row, reason: 'sync_held' });
+      return null;
+    }
+    // silent-read-ok: missing schema pack falls back to untyped markdown match
+    pack = await loadActivePackForEngine(engine, { remote: row.authority.remote, sourceId: row.source_id }).catch(err => { rethrowCapabilityRefusal(err); return null; });
+    read = await readBoundedRegularFile(target.root, target.path, PAGE_MAX_BYTES, clock?.signal);
+    if (read.ok && await fileMatchesSnapshot(engine, row.slug, read.text, snapshot, snapshot.page.source_path, pack?.manifest)) {
+      return null;
+    }
+  // silent-read-ok: transient pre-classification read errors fall back to settling the original source_changed refusal
+  } catch (readErr) {
+    rethrowCapabilityRefusal(readErr);
     return null;
   }
   try {

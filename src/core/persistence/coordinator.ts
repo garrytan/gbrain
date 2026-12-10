@@ -167,7 +167,7 @@ const requestFix = (row: WriteRequest): Action => row.principal_kind === 'local_
   ? readFix(`Reads request ${row.request_id}'s durable receipt: its state and recorded error, read-only.`, { argv: ['gbrain', 'write-request', '--', row.request_id] })
   : ownerStatusFix(row.source_id);
 const confinementCheck = 'Inspect the canonical owner before resubmitting anything; how to repair the checkout is the user\'s decision.';
-function localEditRefusal(message: string, row: WriteRequest, skill: boolean, when: string, target?: { root: string; path: string }): OperationError {
+function localEditRefusal(message: string, row: WriteRequest, skill: boolean, when: string, target?: { root: string; path: string; pageId: number | null; expectedRevision: string | null }): OperationError {
   const review = skill ? `review the edited files of ${row.slug}` : `preview the difference with gbrain sources reconcile ${row.source_id} ${row.slug} --preview on the brain host and apply the resolved preview`;
   const err = opError('source_changed', message,
     `A canonical file of ${row.slug} in source ${row.source_id} was edited outside gbrain ${when}, so it was not overwritten. Inspect request ${row.request_id} first; once it is final, ${review}, then submit the write again with a new request_id.`,
@@ -629,7 +629,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         if ((current?.revision ?? null) !== page.observedRevision) {
           throw new OperationError('revision_conflict', PAGE_CHANGED_DURING_PREPARATION_MESSAGE, 'Read its current revision and submit the updated intent with a new request_id.');
         }
-        throw localEditRefusal('The canonical file changed after preparation.', row, skill, 'after the write was prepared, at an unchanged page revision', { root: record.root, path: record.path });
+        throw localEditRefusal('The canonical file changed after preparation.', row, skill, 'after the write was prepared, at an unchanged page revision', !skill && !companions.length && built.length === 1 && page.slug === row.slug ? { root: record.root, path: record.path, pageId: current?.page.id ?? null, expectedRevision: page.observedRevision } : undefined);
       }
       for (const { record, file, page } of built) {
         const pageFile = file as PageMutationFile;
@@ -712,7 +712,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       if (recovery) {
         const records = recoveryFiles(recovery);
         for (const record of records) if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) {
-          throw localEditRefusal('The canonical file changed during preparation.', row, skill, 'while the write was being prepared', { root: record.root, path: record.path });
+          throw localEditRefusal('The canonical file changed during preparation.', row, skill, 'while the write was being prepared');
         }
         await hooks.boundary?.('before_publication', row);
         // Mark before the call: a rename followed by an fsync error still needs recovery.
@@ -721,7 +721,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
           for (let index = 0; index < files.length; index++) {
             hooks.fileBoundary?.('before_file', row, index);
             const record = records[index];
-            if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication', { root: record.root, path: record.path });
+            if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
             if (skill) publishStagedBundleFile(record, phase => hooks.fileBoundary?.(phase, row, index));
             else publishFile(files[index], record.staging?.publication?.path, () => {
               hooks.stagingFlushed?.(row);

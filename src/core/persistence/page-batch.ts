@@ -224,11 +224,33 @@ export async function admitBatch(ctx: OperationContext, batchId: string, admissi
   }), BATCH_ADMISSION_BUDGET_MS, error => ctx.engine.reconnect({ error })));
 }
 
-async function prepareAll(caller: OperationContext, batchId: string, sourceId: string, pages: BatchPage[], repeats: Repeats, unsourced: boolean) {
-  // #6007 (workstream A): one writer verification and one shared-read snapshot per batch (page-mutations.ts withBatchAdmission).
-  return withBatchAdmission(caller, (own, shared) => preparePages(own, shared, batchId, sourceId, pages, repeats, unsourced));
+async function runBatchMemberPrecheck(
+  ctx: OperationContext,
+  prep: Awaited<ReturnType<typeof preparePageAdmission>>,
+  expectedRevisionSet: boolean,
+  remainingWaitMs: number | undefined,
+): Promise<void> {
+  if (prep.prior || !prep.precheck || !prep.admission.slug || !prep.admission.requestId) return;
+  await precheckUncommittedLocalEdit(ctx.engine, {
+    operation: prep.admission.operation,
+    sourceId: prep.admission.sourceId,
+    sourceIncarnation: prep.admission.sourceIncarnation,
+    slug: prep.admission.slug,
+    principal: prep.admission.principal,
+    requestId: prep.admission.requestId,
+    snapshot: prep.precheck.snapshot,
+    binding: prep.precheck.binding,
+    remote: ctx.remote !== false,
+    expectedRevisionSet,
+    remainingWaitMs,
+  });
 }
-async function preparePages(own: OperationContext, shared: OperationContext, batchId: string, sourceId: string, pages: BatchPage[], repeats: Repeats, unsourced: boolean) {
+
+async function prepareAll(caller: OperationContext, batchId: string, sourceId: string, pages: BatchPage[], repeats: Repeats, unsourced: boolean, remaining: () => number) {
+  // #6007 (workstream A): one writer verification and one shared-read snapshot per batch (page-mutations.ts withBatchAdmission).
+  return withBatchAdmission(caller, (own, shared) => preparePages(own, shared, batchId, sourceId, pages, repeats, unsourced, remaining));
+}
+async function preparePages(own: OperationContext, shared: OperationContext, batchId: string, sourceId: string, pages: BatchPage[], repeats: Repeats, unsourced: boolean, remaining: () => number) {
   const prepared: (Awaited<ReturnType<typeof preparePageAdmission>> | OperationError | undefined)[] = new Array(pages.length);
   const todo = pages.flatMap((_, index) => repeats.repeatOf[index] === undefined && !repeats.refusals.has(index) ? [index] : []);
   const prepareOne = async (index: number) => {
@@ -243,8 +265,10 @@ async function preparePages(own: OperationContext, shared: OperationContext, bat
     if (page.reason !== undefined) params.reason = page.reason;
     try {
       // pages-02: a local batch that named no source refuses, page by page, a page that lives only in another source.
-      prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
+      const prep = await preparePageAdmission(ctx, { operation: 'put_page', params, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
         batch: { id: batchId, index, size: pages.length, requestId: pageBatchChildRequestId(batchId, index), ...(copies.length ? { repeats: copies } : {}) } });
+      await runBatchMemberPrecheck(ctx, prep, typeof page.expected_revision === 'string', remaining());
+      prepared[index] = prep;
     } catch (error) {
       if (!(error instanceof OperationError)) throw error;
       prepared[index] = error;
@@ -294,7 +318,7 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
       `To check the original batch, call put_pages with only request_id ${batchId}. To write a different set of pages, use a new request_id.`);
   }
   const repeats = findRepeats(pages);
-  const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats, isUnsourcedLocalPut(ctx, params));
+  const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats, isUnsourcedLocalPut(ctx, params), remaining);
   // A grant that may not write here refuses every page alike: answer the call with that one error.
   const attempted = prepared.filter(entry => entry !== undefined);
   const first = attempted[0];
@@ -366,27 +390,15 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
   const slugs = inputs.map(input => normalizeSlug(String(input.params.slug)));
   if (new Set(slugs).size !== slugs.length) throw new TypeError('A page mutation batch writes each page once.');
   const batchId = randomUUID();
+  const deadlineMs = ctx.writeWaitMs !== undefined ? Date.now() + ctx.writeWaitMs : undefined;
+  const remainingWaitMs = () => deadlineMs !== undefined ? Math.max(0, deadlineMs - Date.now()) : undefined;
   const prepared = await withBatchAdmission(ctx, async (own, shared) => {
     const out: Array<Awaited<ReturnType<typeof preparePageAdmission>> | { error: unknown }> = [];
     for (const [index, input] of inputs.entries()) {
       try {
         const prep = await preparePageAdmission(index === 0 ? own : shared, { ...input,
           batch: { id: batchId, index, size: inputs.length, requestId: pageBatchChildRequestId(batchId, index) } });
-        if (!prep.prior && prep.precheck && prep.admission.slug && prep.admission.requestId) {
-          await precheckUncommittedLocalEdit(ctx.engine, {
-            operation: prep.admission.operation,
-            sourceId: prep.admission.sourceId,
-            sourceIncarnation: prep.admission.sourceIncarnation,
-            slug: prep.admission.slug,
-            principal: prep.admission.principal,
-            requestId: prep.admission.requestId,
-            snapshot: prep.precheck.snapshot,
-            binding: prep.precheck.binding,
-            remote: ctx.remote !== false,
-            expectedRevisionSet: typeof input.params.expected_revision === 'string',
-            remainingWaitMs: ctx.writeWaitMs,
-          });
-        }
+        await runBatchMemberPrecheck(ctx, prep, typeof input.params.expected_revision === 'string', remainingWaitMs());
         out.push(prep);
       } catch (error) { out.push({ error }); }
     }

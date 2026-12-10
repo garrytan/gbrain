@@ -29,9 +29,10 @@ import { maintenancePreflight, publishMaintenancePage, publishMaintenancePages }
 import { prepareManagedFactsSession, publishManagedFacts } from '../src/core/persistence/facts-maintenance.ts';
 import { liveFileDrift } from '../src/core/persistence/drift-conflicts.ts';
 import { runPhaseSynthesizeConcepts } from '../src/core/cycle/synthesize-concepts.ts';
-import { classifyFileDrift, isHardSafetyDivergence } from '../src/core/persistence/drift-classify.ts';
-import { clearGitHold, writeGitHold } from '../src/core/persistence/sync-holds.ts';
-import { publishMutation } from '../src/core/persistence/coordinator.ts';
+import { classifyFileDrift, classifyPostPrepareDrift, isHardSafetyDivergence } from '../src/core/persistence/drift-classify.ts';
+import { clearGitHold, readGitHold, writeGitHold } from '../src/core/persistence/sync-holds.ts';
+import { submitPageBatch } from '../src/core/persistence/page-batch.ts';
+import { finishUnpublishedFailure, publishMutation } from '../src/core/persistence/coordinator.ts';
 import { disposePersistenceConsumer, preparePersistedMutation } from '../src/core/persistence/service.ts';
 import { admitWrite, claimNextWrite } from '../src/core/persistence/journal.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
@@ -435,6 +436,94 @@ for (const backend of testBackends()) {
       const bobFinal = readFileSync(pagePath(root, bobSlug), 'utf8');
       expect(bobFinal).toContain('Committed between prepare and publish.');
       expect(bobFinal).toContain('Post-prepare race entry');
+    }, { setup, databaseUrl }), 120_000);
+
+    test('post-prepare drift preserves sync holds (blocks adoption/clear), rejects cross-page companion mismatch, and shares batch wait budget across submitPageMutations & put_pages', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seedPageAndSync(engine, ctx, root, aliceSlug, '---\ntype: person\ntitle: Alice Example\n---\n\nBase alice.\n');
+      await seedPageAndSync(engine, ctx, root, bobSlug, '---\ntype: person\ntitle: Bob Example\n---\n\nBase bob.\n');
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
+      await engine.setConfig('persistence.fast_import_ahead', 'true');
+      await engine.setConfig('persistence.uncommitted_precheck', 'true');
+      await engine.setConfig('persistence.drift_classifier_shadow', 'true');
+      await engine.setConfig('persistence.adopt_local_edits.source.default', 'true');
+      resetWriteSwitches();
+
+      // 1. red-team#1: classifyPostPrepareDrift refuses when target path belongs to another page (companion mismatch) or revision differs.
+      await disposePersistenceConsumer(engine);
+      const adm1 = await preparePageAdmission(ctx, {
+        operation: 'add_timeline_entry',
+        params: { slug: aliceSlug, date: '2026-12-09', summary: 'Cross-page guard check', source: 'enrichment', request_id: randomUUID() },
+      });
+      const row1 = await admitWrite(engine, adm1.admission!);
+      const claimed1 = (await claimNextWrite(engine, localHostId()))!;
+      const aliceSnap = (await engine.readPageSnapshot(aliceSlug, { sourceId: 'default' }))!;
+      commitExternalAppend(root, bobSlug, 'Companion bob committed note.');
+      const companionMismatch = await classifyPostPrepareDrift(engine, claimed1, Object.assign(new Error('source_changed'), {
+        postPrepareDrift: { root, path: pagePath(root, bobSlug), pageId: aliceSnap.page.id, expectedRevision: aliceSnap.revision },
+      }));
+      expect(companionMismatch).toBeNull();
+
+      // 2. red-team#2: sync hold on path blocks post-prepare classification & adoption and NEVER clears the hold.
+      const aliceBase = readFileSync(pagePath(root, aliceSlug), 'utf8');
+      writeFileSync(pagePath(root, aliceSlug), `${aliceBase}\nUncommitted edit on held file.\n`);
+      await writeGitHold(engine, {
+        source_id: 'default', incarnation: src.incarnation, path: `${aliceSlug}.md`, source_path: `${aliceSlug}.md`,
+        slug: aliceSlug, page_id: aliceSnap.page.id, code: 'invalid_frontmatter', message: 'held before publish',
+        observed_at: new Date().toISOString(), upstream_version: 'v1', run_id: randomUUID(), mode: 'managed', meta: { recovery_version: 1 },
+      });
+      const prepared1 = await preparePersistedMutation(engine, claimed1, { engine: engine.kind } as never).catch(() => null);
+      expect(prepared1).toBeNull();
+      const heldCapture = await captureShadowLines(async () => {
+        const res = await classifyPostPrepareDrift(engine, claimed1, Object.assign(new Error('source_changed'), {
+          postPrepareDrift: { root, path: pagePath(root, aliceSlug), pageId: aliceSnap.page.id, expectedRevision: aliceSnap.revision },
+        }));
+        expect(res).toBeNull();
+      });
+      expect(heldCapture.lines.some(l => l.includes(`slug=${aliceSlug} op=add_timeline_entry kind=true_divergence reason=sync_held`))).toBe(true);
+      expect(await readGitHold(engine, 'default', src.incarnation, `${aliceSlug}.md`)).not.toBeNull();
+      await finishUnpublishedFailure(engine, claimed1, new Error('cleanup'));
+      await clearGitHold(engine, { sourceId: 'default', incarnation: src.incarnation, path: `${aliceSlug}.md`, observedAt: new Date(Date.now() + 1000).toISOString() });
+      writeFileSync(pagePath(root, aliceSlug), aliceBase);
+
+      // 3. specialist-batched#1 & red-team#4: shared wait deadline bounds submitPageMutations AND put_pages probes dirty files before admission.
+      await performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
+      const aClean = readFileSync(pagePath(root, aliceSlug), 'utf8');
+      const bClean = readFileSync(pagePath(root, bobSlug), 'utf8');
+      writeFileSync(pagePath(root, aliceSlug), `${aClean}\nDirty A.\n`);
+      writeFileSync(pagePath(root, bobSlug), `${bClean}\nDirty B.\n`);
+      uncommittedPrecheckSeams.pollIntervalMs = 25;
+      const t0 = Date.now();
+      try {
+        const boundedCtx = { ...ctx, writeWaitMs: 350 };
+        const muts = await submitPageMutations(boundedCtx, [
+          { operation: 'add_timeline_entry', params: { slug: aliceSlug, date: '2026-12-09', summary: 'Budget A', source: 'enrichment' } },
+          { operation: 'add_timeline_entry', params: { slug: bobSlug, date: '2026-12-09', summary: 'Budget B', source: 'enrichment' } },
+        ]);
+        const elapsed = Date.now() - t0;
+        expect(elapsed).toBeLessThan(2000);
+        expect('error' in muts[0]!).toBe(true);
+        expect('error' in muts[1]!).toBe(true);
+        // Public put_pages probes dirty file before admission and resolves cleanly once committed during wait_ms.
+        const commitBob = setTimeout(() => {
+          git(root, 'add', '--', `${bobSlug}.md`);
+          git(root, 'commit', '-q', '-m', 'commit bob during put_pages precheck');
+        }, 80);
+        try {
+          const bobSnap2 = (await engine.readPageSnapshot(bobSlug, { sourceId: 'default' }))!;
+          const batchRes = await submitPageBatch(ctx, {
+            request_id: randomUUID(),
+            wait_ms: 5000,
+            pages: [{ slug: bobSlug, expected_revision: bobSnap2.revision, content: '---\ntype: person\ntitle: Bob Example\n---\n\nUpdated bob via put_pages.\n' }],
+          });
+          const pagesOut = batchRes.pages as Array<{ status?: string; error?: { code?: string } }>;
+          // Committed during probe -> fast_import_head advanced revision -> expected_revision cleanly ends revision_conflict (NOT source_changed!).
+          expect(pagesOut[0]?.error?.code).toBe('revision_conflict');
+        } finally {
+          clearTimeout(commitBob);
+        }
+      } finally {
+        uncommittedPrecheckSeams.pollIntervalMs = undefined;
+      }
     }, { setup, databaseUrl }), 120_000);
   });
 }
