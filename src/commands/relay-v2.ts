@@ -11,6 +11,7 @@ import { Database } from 'bun:sqlite';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, unlinkSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
+import { registerSignalOwner } from '../core/process-cleanup.ts';
 import {
   assertRelayV2CanaryAdmission,
   computeRelayV2ReleaseSha,
@@ -28,6 +29,7 @@ import {
   MockDriver,
   type RelayV2DriverExecutionBridge,
 } from '../relay-session/drivers/mock-driver.ts';
+import { createLocalUdsWorkerDaemon, type RelayV2WorkerDaemon } from '../relay-session/worker-client.ts';
 import {
   hashRelayV2Token,
   issueRelayV2Grant,
@@ -48,6 +50,13 @@ import {
   resolveDefaultRelayV2OperatorTokenPath,
 } from '../relay-session/paths.ts';
 import { openRelayV2Store } from '../relay-session/store.ts';
+import { RelayV2Sweeper } from '../relay-session/sweeper.ts';
+import {
+  ensureLocalUdsWorkerSecretAndGrant,
+  startWorkerUdsServer,
+  type WorkerUdsServerHandle,
+} from '../relay-session/worker-uds.ts';
+import { RELAY_V2_WORKER_MAX_BODY_BYTES, RELAY_V2_WORKER_PREFIX, RelayV2WorkerServer } from '../relay-session/worker-server.ts';
 import { withRelayDbInitLock } from '../relay-session/store-open.ts';
 import { mintRandomIdempotencyKey } from '../relay-session/store-ops.ts';
 import {
@@ -584,13 +593,17 @@ function readFlagValues(args: string[], flag: string): string[] {
 function waitForV2ShutdownSignal(onShutdown: () => Promise<void>): Promise<void> {
   return new Promise<void>((resolve) => {
     let stopping = false;
+    let releaseOwner: (() => void) | null = null;
     const handler = (): void => {
       if (stopping) return;
       stopping = true;
       process.off('SIGINT', handler);
       process.off('SIGTERM', handler);
+      releaseOwner?.();
+      releaseOwner = null;
       void onShutdown().finally(resolve);
     };
+    releaseOwner = registerSignalOwner('relay-v2-serve', () => handler(), ['SIGTERM', 'SIGHUP']);
     process.on('SIGINT', handler);
     process.on('SIGTERM', handler);
   });
@@ -647,7 +660,9 @@ export async function prepareRelayV2ForCombinedServe(opts: {
   const requireCanary = hasFlag(opts.args, '--require-canary');
   const allowedHosts = readFlagValues(opts.args, '--allowed-host');
   const useMockDriver = hasFlag(opts.args, '--mock-driver');
-  const seedOpToken = hasFlag(opts.args, '--seed-operator-token') || useMockDriver;
+  const withLocalWorker = hasFlag(opts.args, '--with-local-worker');
+  const enableWorkerUds = withLocalWorker || hasFlag(opts.args, '--worker-uds');
+  const seedOpToken = hasFlag(opts.args, '--seed-operator-token') || useMockDriver || withLocalWorker;
   const v2DbPath = readFlagValue(opts.args, '--v2-db-path') ?? resolveDefaultRelayV2DbPath();
 
   const store = openRelayV2Store({ dbPath: v2DbPath });
@@ -655,6 +670,9 @@ export async function prepareRelayV2ForCombinedServe(opts: {
   const driverBridges = new Map<string, RelayV2DriverExecutionBridge>();
   let advisoryNotice: string | null = null;
   let operatorTokenPath: string | null = null;
+  let sweeper: RelayV2Sweeper | null = null;
+  let workerUds: WorkerUdsServerHandle | null = null;
+  let localWorker: RelayV2WorkerDaemon | null = null;
 
   try {
     const deploy = resolveRelayV2DeploymentConfig({
@@ -703,6 +721,52 @@ export async function prepareRelayV2ForCombinedServe(opts: {
       driverBridges,
     });
 
+    sweeper = new RelayV2Sweeper({
+      store,
+      pubsub: handler.pubsub,
+      quarantine: handler.quarantine,
+      ephemeralInjectedTokens: handler.ephemeralInjectedTokens,
+    });
+    sweeper.start();
+
+    let udsWorkerServer: RelayV2WorkerServer | undefined;
+    if (enableWorkerUds) {
+      // Combined serve reserves --socket/--secret-path for Relay v1 upstream IPC; V2 uses dedicated --worker-socket/--worker-secret-path.
+      const udsGrant = ensureLocalUdsWorkerSecretAndGrant(store, {
+        secretPath: readFlagValue(opts.args, '--worker-secret-path'),
+      });
+      udsWorkerServer = new RelayV2WorkerServer({
+        store,
+        listenerRouteClass: 'loopback',
+        expectedAudience: () => 'unix://gbrain-relay-v2',
+        pubsub: handler.pubsub,
+        quarantine: handler.quarantine,
+        ephemeralInjectedTokens: handler.ephemeralInjectedTokens,
+      });
+      workerUds = startWorkerUdsServer({
+        socketPath: readFlagValue(opts.args, '--worker-socket'),
+        maxBodyBytes: RELAY_V2_WORKER_MAX_BODY_BYTES,
+        idleTimeoutSeconds: 35,
+        handle: (req, peerIp, peerPort, serverRef) => {
+          const pathname = new URL(req.url).pathname;
+          if (!pathname.startsWith(RELAY_V2_WORKER_PREFIX)) {
+            return Promise.resolve(new Response(JSON.stringify({ error: 'not_found', code: 'not_found' }), { status: 404 }));
+          }
+          return udsWorkerServer!.handle(req, pathname, peerIp, peerPort, serverRef);
+        },
+      });
+      if (withLocalWorker) {
+        localWorker = createLocalUdsWorkerDaemon({
+          socketPath: workerUds.socketPath,
+          secretPath: udsGrant.secretPath,
+          targetId: udsGrant.targetId,
+          experimentalAcpV2: hasFlag(opts.args, '--experimental-acp-v2'),
+        });
+        await localWorker.start();
+        advisoryNotice = advisoryNotice ?? 'same_uid_advisory: local UDS worker attached';
+      }
+    }
+
     return {
       store,
       handler,
@@ -712,11 +776,24 @@ export async function prepareRelayV2ForCombinedServe(opts: {
       operatorTokenPath,
       advisoryNotice,
       close: async () => {
+        if (localWorker) await localWorker.stop();
+        sweeper?.stop();
+        udsWorkerServer?.shutdown();
+        if (workerUds) await workerUds.stop();
         for (const bridge of driverBridges.values()) await bridge.close();
         store.close();
       },
     };
   } catch (err) {
+    if (localWorker) {
+      try { await localWorker.stop(); } catch { // silent-read-ok: cleanup before rethrow
+      }
+    }
+    sweeper?.stop();
+    if (workerUds) {
+      try { await workerUds.stop(); } catch { // silent-read-ok: cleanup before rethrow
+      }
+    }
     for (const bridge of driverBridges.values()) {
       try {
         await bridge.close();
@@ -739,7 +816,9 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
   const tlsCertPath = readFlagValue(args, '--tls-cert');
   const tlsKeyPath = readFlagValue(args, '--tls-key');
   const useMockDriver = hasFlag(args, '--mock-driver');
-  const seedOpToken = hasFlag(args, '--seed-operator-token') || useMockDriver;
+  const withLocalWorker = hasFlag(args, '--with-local-worker');
+  const enableWorkerUds = withLocalWorker || hasFlag(args, '--worker-uds');
+  const seedOpToken = hasFlag(args, '--seed-operator-token') || useMockDriver || withLocalWorker;
   const jsonMode = hasFlag(args, '--json');
 
   if ((tlsCertPath && !tlsKeyPath) || (!tlsCertPath && tlsKeyPath)) {
@@ -760,6 +839,7 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
   let advisoryNotice: string | null = null;
   let operatorTokenPath: string | null = null;
   let server: RelayV2ServerHandle | null = null;
+  let localWorker: RelayV2WorkerDaemon | null = null;
 
   try {
     if (useMockDriver) {
@@ -782,7 +862,20 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
       allowedHosts,
       pubsub,
       driverBridges,
+      enableWorkerUds,
+      workerUdsSocketPath: readFlagValue(args, '--worker-socket') ?? readFlagValue(args, '--socket'),
+      workerUdsSecretPath: readFlagValue(args, '--worker-secret-path') ?? readFlagValue(args, '--secret-path'),
     });
+    if (withLocalWorker && server.workerUds && server.workerUdsGrant) {
+      localWorker = createLocalUdsWorkerDaemon({
+        socketPath: server.workerUds.socketPath,
+        secretPath: server.workerUdsGrant.secretPath,
+        targetId: server.workerUdsGrant.targetId,
+        experimentalAcpV2: hasFlag(args, '--experimental-acp-v2'),
+      });
+      await localWorker.start();
+      advisoryNotice = advisoryNotice ?? 'same_uid_advisory: local UDS worker attached';
+    }
     if (seedOpToken && server.listenerRouteClass === 'loopback') {
       operatorTokenPath = maybeSeedOperatorLoopbackToken(store);
     }
@@ -792,11 +885,14 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
       surface: 'v2',
       mcp_endpoint: server.mcpUrl,
       events_endpoint: server.eventsUrlTemplate,
+      worker_endpoint: server.workerBaseUrl,
       host: server.hostname,
       port: server.port,
       listener_route_class: server.listenerRouteClass,
       release_sha: server.releaseSha,
       config_hash: server.configHash,
+      ...(server.workerUds ? { worker_uds_socket: server.workerUds.socketPath } : {}),
+      ...(localWorker ? { local_worker_target_id: localWorker.targetId } : {}),
       ...(operatorTokenPath ? { operator_token_file: operatorTokenPath } : {}),
       ...(advisoryNotice ? { notice: advisoryNotice } : {}),
     };
@@ -807,11 +903,18 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
     await emitV2Output(jsonMode, info, human);
 
     await waitForV2ShutdownSignal(async () => {
+      if (localWorker) await localWorker.stop();
       await server?.stop();
       for (const bridge of driverBridges.values()) await bridge.close();
       store.close();
     });
   } catch (err) {
+    if (localWorker) {
+      try {
+        await localWorker.stop();
+      } catch { // silent-read-ok: cleanup before rethrow
+      }
+    }
     if (server) {
       try {
         await server.stop();
