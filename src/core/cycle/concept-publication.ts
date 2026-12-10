@@ -8,7 +8,10 @@
  * concept whose banked edges already cover every member publishes once, at
  * world (GBRA-60).
  */
+import { randomUUID } from 'node:crypto';
 import type { BrainEngine, LinkBatchInput } from '../engine.ts';
+import { markBeliefCommits } from '../belief/append.ts';
+import { lockedBeliefBatch } from '../belief/writers.ts';
 import { preservedConceptSections, stripPreservedConceptSections } from './concept-sections.ts';
 import type { Page } from '../types.ts';
 import { assertInlineBody, isSegmentedPage, pageBodySegmentedError } from '../page-body/page-shape.ts';
@@ -119,9 +122,11 @@ export async function replaceConceptProvenanceLinks(engine: BrainEngine, sourceI
   opts: { expectedRevision: string | null; managed: boolean }): Promise<{ inserted: number; retired: number } | 'moved'> {
   const members = [...new Set(links.filter(link => link.from_slug === conceptSlug).map(link => link.to_slug))];
   const expectedRevision = opts.expectedRevision ?? (await engine.readPageSnapshot(conceptSlug, { sourceId }))?.revision ?? null;
+  const publicationId = randomUUID();
+  const report = { appended: 0 };
   const write = async (tx: BrainEngine) => {
     const [current] = await tx.executeRaw<{ id: number; revision: string }>(
-      'SELECT id, knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL FOR SHARE', [sourceId, conceptSlug]);
+      'SELECT id, knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, conceptSlug]);
     if (!current || current.revision !== expectedRevision) return 'moved' as const;
     const stale = await tx.executeRaw<{ from_slug: string; to_slug: string; link_type: string; from_source_id: string; to_source_id: string }>(
       `SELECT f.slug AS from_slug, t.slug AS to_slug, l.link_type, f.source_id AS from_source_id, t.source_id AS to_source_id
@@ -130,16 +135,31 @@ export async function replaceConceptProvenanceLinks(engine: BrainEngine, sourceI
           AND (l.from_page_id = $2 OR l.to_page_id = $2)
           AND NOT (l.from_page_id = $2 AND t.source_id = $1 AND t.slug = ANY($3::text[]))
           AND NOT (l.to_page_id = $2 AND f.source_id = $1 AND f.slug = ANY($3::text[]))`, [sourceId, current.id, members]);
-    let retired = 0;
-    for (const edge of stale) {
-      retired += await tx.removeLink(edge.from_slug, edge.to_slug, edge.link_type, 'concept-provenance', { fromSourceId: edge.from_source_id, toSourceId: edge.to_source_id });
-    }
-    const inserted = links.length ? await tx.addLinksBatch(links, { auditSite: 'cycle.synthesize_concepts.provenance' }) : 0; // gbrain-allow-direct-insert: concept-provenance edges derived from the synthesis itself, under the concept's revision fence
-    return { inserted, retired };
+    const batchSlugs = [...new Set([
+      conceptSlug,
+      ...links.filter(link => (link.from_source_id ?? sourceId) === sourceId).map(link => link.from_slug),
+      ...stale.filter(edge => edge.from_source_id === sourceId).map(edge => edge.from_slug),
+    ])].sort();
+    return lockedBeliefBatch(tx, { sourceId, slugs: batchSlugs, publicationId, op: 'cycle.synthesize_concepts.provenance', remote: false, report }, async () => {
+      const [locked] = await tx.executeRaw<{ id: number; revision: string }>(
+        'SELECT id, knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL FOR SHARE', [sourceId, conceptSlug]);
+      if (!locked || locked.revision !== expectedRevision) return 'moved' as const;
+      let retired = 0;
+      for (const edge of stale) {
+        retired += await tx.removeLink(edge.from_slug, edge.to_slug, edge.link_type, 'concept-provenance', { fromSourceId: edge.from_source_id, toSourceId: edge.to_source_id });
+      }
+      const inserted = links.length ? await tx.addLinksBatch(links, { auditSite: 'cycle.synthesize_concepts.provenance' }) : 0; // gbrain-allow-direct-insert: concept-provenance edges derived from the synthesis itself, under the concept's revision fence
+      return { inserted, retired };
+    });
   };
-  if (!opts.managed) return engine.transaction(write);
-  const attribution = await maintenanceAttribution(engine);
-  return engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => write(tx), attribution));
+  const result = !opts.managed
+    ? await engine.transaction(write)
+    : await (async () => {
+        const attribution = await maintenanceAttribution(engine);
+        return engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => write(tx), attribution));
+      })();
+  if (report.appended) await markBeliefCommits(engine, [publicationId]).catch(() => undefined);
+  return result;
 }
 
 /**
