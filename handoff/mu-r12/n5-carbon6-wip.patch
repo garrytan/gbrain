@@ -1,0 +1,92 @@
+diff --git a/rust/crates/gbrain-store/tests/stored_slug_writes.rs b/rust/crates/gbrain-store/tests/stored_slug_writes.rs
+index d521ee08fa..bbd8204a43 100644
+--- a/rust/crates/gbrain-store/tests/stored_slug_writes.rs
++++ b/rust/crates/gbrain-store/tests/stored_slug_writes.rs
+@@ -214,3 +214,31 @@ fn a_derived_link_origin_is_read_by_its_slug_as_sent() {
+         .replace_derived_links(&[origin(&store, "Notes/Cap", &revision(&held))])
+         .unwrap();
+ }
++
++#[test]
++fn a_held_capital_page_key_is_not_a_stored_slug_scope_for_a_put() {
++    use gbrain_store::transactions::PageKeyHint;
++    let dir = TempDir::new("stored-slug-held-key");
++    let store = open(&dir);
++    put(&store, "Notes/Cap", true);
++    let tx = store.begin_transaction(false).unwrap();
++    let key = |slug: &str| PageKeyHint {
++        source_id: "default".into(),
++        slug: slug.into(),
++        incarnation: None,
++    };
++    tx.hold_page_keys(&[key("Notes/Cap"), key("Notes/None")], false)
++        .unwrap();
++    // A put with no `exactSlug` stores the normal form, as validateSlug does with no scope set, whatever page keys
++    // the transaction holds: a lock is not a claim, so locking a capital key first never creates or moves a capital row.
++    let unscoped = |slug: &str| {
++        let options: PutPageOptions = serde_json::from_value(json!({"index": false})).unwrap();
++        tx.put_page(slug, &input(slug), &options).unwrap()["slug"]
++            .as_str()
++            .unwrap()
++            .to_string()
++    };
++    assert_eq!(unscoped("Notes/Cap"), "notes/cap", "locked existing key");
++    assert_eq!(unscoped("Notes/None"), "notes/none", "locked new key");
++    tx.rollback_transaction().unwrap();
++}
+diff --git a/test/engine-parity/slug-normalize.test.ts b/test/engine-parity/slug-normalize.test.ts
+index 2038d9ae57..4013c3c710 100644
+--- a/test/engine-parity/slug-normalize.test.ts
++++ b/test/engine-parity/slug-normalize.test.ts
+@@ -595,6 +595,28 @@ describe('engine parity: slug normal form', () => {
+     return result;
+   });
+ 
++  parityTest('a page key locked under the stored-slug scope is not a scope for a later put: an unscoped put in that transaction writes the normal form', { methods: ['lockPageKeys', 'putPage', 'listPages'] }, async (engine, backend) => {
++    const stored = 'Notes/Cap-Locked';
++    const lower = 'notes/cap-locked';
++    await storeCapitalRow(engine, backend, stored, 'seed-cap-locked', '90091');
++    // validateSlug keeps the scope's spelling, so the lock holds the exact capital key; the put after it runs with no
++    // scope, so the SQL engines store the normal form beside the capital row. A held key never stands in for the scope.
++    const written = await engine.transaction(async tx => {
++      await withStoredSlug(stored, () => tx.lockPageKeys([{ sourceId: 'default', slug: stored }]));
++      return tx.putPage(stored, { type: 'note', title: 'Cap', compiled_truth: 'New.', timeline: '' });
++    });
++    const rows = (await engine.listPages({ includeDeleted: true }))
++      .filter(p => p.slug.toLowerCase() === lower)
++      .sort((a, b) => a.slug.localeCompare(b.slug))
++      .map(p => ({ slug: p.slug, body: p.compiled_truth }));
++    const result = { written: written.slug, rows };
++    expect(result).toEqual({
++      written: lower,
++      rows: [{ slug: lower, body: 'New.' }, { slug: stored, body: 'Stored.' }],
++    });
++    return result;
++  });
++
+   parityTest('a stored spelling that normalizeSlug maps to the asked slug answers it, including a capital that lowercases to two characters', { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+     const stored = 'Unicode/CAF\u00c9-\u0130';
+     try {
+diff --git a/test/rust-served-stored-slug-claim.serial.test.ts b/test/rust-served-stored-slug-claim.serial.test.ts
+index 9ef850e560..2f79f0ce42 100644
+--- a/test/rust-served-stored-slug-claim.serial.test.ts
++++ b/test/rust-served-stored-slug-claim.serial.test.ts
+@@ -55,14 +55,16 @@ const row = (id: string, slug: string, extra: Record<string, unknown> = {}) => {
+ 
+ /**
+  * One put inside a transaction the client holds, rolled back after, so every case starts from the seeded rows. `claim`
+- * is the stored-slug scope the client's request path sends on the frame; `lock` takes that exact key first.
++ * is the stored-slug scope the client's request path sends on the put's frame; `lock` takes that exact key first, its
++ * frame sent under the stored-slug scope of the same slug (so the owner's lockPageKeys keeps the capital key), and the
++ * put after it runs with no scope unless `claim` names one.
+  */
+ async function putInTxn(slug: string, opts: { claim?: string; sourceId?: string; access?: unknown; lock?: boolean } = {}): Promise<string> {
+   const conn = servedConnectionOf(client) as unknown as Conn;
+   const ref = await conn.txn('begin', {}) as string;
+   try {
+     const sourceId = opts.sourceId ?? 'default';
+-    if (opts.lock) await conn.request('call', 'lockPageKeys', [[{ sourceId, slug }]], { txn: ref });
++    if (opts.lock) await withStoredSlug(slug, () => conn.request('call', 'lockPageKeys', [[{ sourceId, slug }]], { txn: ref }));
+     const send = () => conn.request('call', 'putPage', [slug, { type: 'note', title: 'New', compiled_truth: 'New.', timeline: '' }, { sourceId }], { txn: ref });
+     const scoped = opts.claim === undefined ? send : () => withStoredSlug(opts.claim!, send);
+     const page = await (opts.access ? withCallerAccess(opts.access as never, scoped) : scoped()) as { slug: string };
