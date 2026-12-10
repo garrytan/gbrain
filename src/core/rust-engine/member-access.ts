@@ -315,7 +315,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
   // First-day fact bindings: the reads a remember, a retire, a forget and the write gate use.
   'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies',
-  'readPendingWriteReceipt', 'lockSourceShared', 'listFactsToRetireFromPage',
+  'readPendingWriteReceipt', 'listFactsToRetireFromPage',
   'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget',
   'readFactForForget', 'readWriteRequest', 'countPageVersionRows', 'readSourceMembership',
 ]);
