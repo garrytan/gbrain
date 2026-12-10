@@ -409,7 +409,7 @@ describe('PR 1B.3: host-only structured Agent Operator v1 refusals', () => {
       expect(rp.exitCode).toBe(1);
       const pdoc = JSON.parse(rp.stdout.trim());
       expect(pdoc.code).toBe('requires_local_engine');
-      expect(pdoc.fix?.argv?.slice(0, 3)).toEqual(['gbrain', 'remote', 'ping']);
+      expect(pdoc.fix?.argv).toEqual(['gbrain', 'remote', 'ping']);
       expect(existsSync(join(preparedRoot, '.gbrain', 'config.json'))).toBe(false);
     } finally {
       rmSync(preparedRoot, { recursive: true, force: true });
@@ -417,9 +417,10 @@ describe('PR 1B.3: host-only structured Agent Operator v1 refusals', () => {
   }, 60_000);
 
   test('thin-client mcp grant emits JSON by default without --json and --brain jobs cancel is refused', async () => {
-    const [mcpNoFlag, brainJobs, badDelay, googleHelp] = await runCliBatch([
+    const [mcpNoFlag, brainJobs, brainRemote, badDelay, googleHelp] = await runCliBatch([
       ['mcp', 'grant', 'alice-example', '--harness', 'grok-bot', '--profile', 'memory-writer', '--source', 'default', '--url', 'https://brain.example/mcp'],
       ['--brain', 'other', 'jobs', 'cancel', '42', '--json'],
+      ['--brain', 'other', 'remote', 'ping', '--sync', '--json'],
       ['jobs', 'submit', 'sync', '--delay', 'abc', '--json'],
       ['google', '--help'],
     ], { home: thinHome, env, timeoutMs: 60_000 });
@@ -432,6 +433,10 @@ describe('PR 1B.3: host-only structured Agent Operator v1 refusals', () => {
 
     expect(brainJobs!.exitCode).toBe(2);
     expect(brainJobs!.stdout + brainJobs!.stderr).toContain('--brain');
+
+    expect(brainRemote!.exitCode).toBe(2);
+    expect(JSON.parse(brainRemote!.stdout.trim()).code).toBe('invalid_params');
+    expect(brainRemote!.stdout + brainRemote!.stderr).toContain('--brain');
 
     expect(badDelay!.exitCode).toBe(2);
     expect(JSON.parse(badDelay!.stdout.trim()).code).toBe('invalid_params');
@@ -879,17 +884,10 @@ describe('PR 1B.5: remote ping defaults to read-only whoami (--sync opt-in)', ()
     expect(JSON.parse(sourceRes.stdout.trim())).toMatchObject({ status: 'error', reason: 'invalid_params' });
     expect(toolCalls).toEqual([]);
 
-    const { getCliOptions, setCliOptions } = await import('../src/core/cli-options.ts');
-    const prevOpts = getCliOptions();
-    setCliOptions({ ...prevOpts, brain: 'other' });
-    try {
-      const brainRes = await invokeRemote(['ping', '--sync', '--json']);
-      expect(brainRes.exitCode).toBe(2);
-      expect(JSON.parse(brainRes.stdout.trim())).toMatchObject({ status: 'error', reason: 'invalid_params' });
-      expect(toolCalls).toEqual([]);
-    } finally {
-      setCliOptions(prevOpts);
-    }
+    const brainRes = await invokeRemote(['ping', '--sync', '--brain', 'other', '--json']);
+    expect(brainRes.exitCode).toBe(2);
+    expect(JSON.parse(brainRes.stdout.trim())).toMatchObject({ status: 'error', reason: 'invalid_params' });
+    expect(toolCalls).toEqual([]);
   });
 
   test('remote ping --sync submits sync (never autopilot-cycle) and reports clear error when denied', async () => {

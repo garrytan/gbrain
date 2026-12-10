@@ -21,7 +21,6 @@
  */
 
 import { loadConfig, isThinClient } from '../core/config.ts';
-import { getCliOptions } from '../core/cli-options.ts';
 import { callRemoteTool, listRemoteTools, unpackToolResult, RemoteMcpError } from '../core/mcp-client.ts';
 import type { DoctorReport, Check } from './doctor.ts';
 import { fixLine } from './doctor/check-fix.ts';
@@ -124,12 +123,6 @@ function printHelp(): void {
 
 async function runRemotePing(config: NonNullable<ReturnType<typeof loadConfig>>, args: string[]): Promise<void> {
   const { json, sync, timeoutMs } = parseFlags(args, { allowSync: true });
-  if (getCliOptions().brain) {
-    const msg = '--brain is not supported on a thin-client install: the remote server is a single brain.';
-    if (json) console.log(JSON.stringify({ status: 'error', reason: 'invalid_params', message: msg }));
-    else console.error(`Error: ${msg}`);
-    process.exit(2);
-  }
   if (sync) {
     return runRemoteSyncPing(config, { json, timeoutMs });
   }
