@@ -12,6 +12,10 @@
  * Finding 4 (red-team#2): a source-qualified citation is judged in the source it names, with the writer's or reader's
  *   own source grant: a granted reader keeps a readable cross-source citation, and the owner's missing-page
  *   exception no longer answers for a real page in another source that its reads refuse.
+ * Finding 1, Capy 01M9GRFTXHMGEBDG5W41CXDD4N: a cut line's streamed head is judged exactly as the whole-body citation
+ *   grammar judges the whole line. Only a head that can still start a source under that grammar (a pipe separator
+ *   present or still possible) reads as a hidden citation when its source sits past the head; a cut dash bullet, a
+ *   pipe bullet whose tail past the head is blank, and plain prose name nothing, so their receipts keep the real diff.
  * Finding 5 (red-team#3): an append refusal whose stored request cannot be read back withholds the tail digest
  *   whenever the tail cites anything, instead of falling back to a read check that ignores the hold and the floor.
  *
@@ -31,6 +35,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { segmentedHiddenCitationLineTexts } from '../src/core/persistence/segmented-citation-lines.ts';
 import { tailDigestCites } from '../src/core/ops/get-page-body.ts';
+import { hiddenCitationLineTexts } from '../src/core/persistence/page-edit.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { testBackends, type TestBackend } from './helpers/test-backends.ts';
@@ -123,6 +128,19 @@ async function appendDigest(auth: Auth, slug: string, audience?: readonly string
   return JSON.parse(String(append.body.detail)).current_tail_sha256;
 }
 
+async function receiptDiff(auth: Auth, requestId: string): Promise<string> {
+  const receipt = await call(auth, 'get_write_request', { request_id: requestId });
+  expect(receipt.isError).toBe(false);
+  return String((receipt.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
+}
+
+/** Characters past the 64 KiB line head a segmented scan holds. */
+const PAST_HEAD = 70 * 1024;
+/** Short lines that keep the long lines out of the edited line's diff context (a diff quoting them hits the output limit). */
+const SPACER = 'Spacer a\nSpacer b\nSpacer c\nSpacer d\n';
+/** Lines enough to keep an edited page above the 512 KiB demotion floor, so it stays segmented. */
+const FILLER_600K = `${'r'.repeat(1023)}\n`.repeat(600);
+
 const revisionOf = async (slug: string, sourceId = 'default') => (await engine.readPageSnapshot(slug, { sourceId }))!.revision;
 const HEX = /^[0-9a-f]{64}$/;
 
@@ -212,6 +230,108 @@ for (const kind of testBackends()) {
         }
         expect(calls).toBeGreaterThanOrEqual(12);
         expect(peak).toBeLessThanOrEqual(4);
+      });
+    }, 300_000);
+
+    test(`finding 1, Capy cut: the streamed head judges each cut line as the whole-body grammar does (${kind})`, async () => {
+      await fixture(kind, async () => {
+        // [case, line, whether the whole-body grammar reads it as a hidden citation when every source is hidden]
+        const cases: Array<[string, string, boolean]> = [
+          ['dash bullet', `- **2026-12-10** - DASH ${'d'.repeat(PAST_HEAD)}`, false],
+          ['en-dash bullet naming a slug', `- **2026-12-10** – ${CITED} — ${'d'.repeat(PAST_HEAD)}`, false],
+          ['CN dash bullet', `- 2026年12月10日 - ${'d'.repeat(PAST_HEAD)}`, false],
+          ['pipe bullet without a delimiter', '- **2026-12-10** | plain summary', false],
+          ['pipe bullet whose tail past the head is blank', `- **2026-12-10** | plain summary${' '.repeat(PAST_HEAD)}`, false],
+          ['dated line whose separator is closed without a pipe', `- **2026-12-10** -${' '.repeat(PAST_HEAD)}| ${CITED} — x`, false],
+          ['prose line', 'p'.repeat(PAST_HEAD), false],
+          ['pipe bullet with its source in the head', `- **2026-12-10** | ${CITED} — ${'h'.repeat(PAST_HEAD)}`, true],
+          ['pipe bullet with its delimiter past the head', `- **2026-12-10** | ${CITED} (${'x'.repeat(PAST_HEAD)}) — summary`, true],
+          ['CN pipe bullet with its delimiter past the head', `- 2026年12月10日 | ${CITED} (${'x'.repeat(PAST_HEAD)}) — summary`, true],
+          ['pipe bullet behind an indent longer than the head', `${' '.repeat(PAST_HEAD)}- **2026-12-10** | ${CITED} — summary`, true],
+          ['separator past the head', `- **2026-12-10**${' '.repeat(PAST_HEAD)}| ${CITED} — summary`, true],
+        ];
+        const judged: Array<[string, boolean, boolean]> = [];
+        for (const [i, [name, line]] of cases.entries()) {
+          const truth = `Intro\n${line}\nTail line.\n`;
+          const slug = `notes/cut-case-${i}`;
+          const { id } = await createSegmentedPage(engine, { slug, truth });
+          const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+          const streamed = await segmentedHiddenCitationLineTexts(engine, 'default', { id, generation: snap.bodyGeneration! }, async () => true);
+          const whole = await hiddenCitationLineTexts(truth, async () => true);
+          judged.push([name, whole.size > 0, streamed.size > 0]);
+        }
+        expect(judged).toEqual(cases.map(([name, , hidden]) => [name, hidden, hidden]));
+      });
+    }, 300_000);
+
+    test(`finding 1, Capy cut: a cut dash bullet and an undelimited pipe bullet keep the real receipt diff, inline and segmented alike (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const owner = await memberAuth('fix-owner');
+        const member = await memberAuth('fix-member');
+        const truth = `Intro 0\n${SPACER}- **2026-12-10** - DASH_CUT ${'d'.repeat(PAST_HEAD)}\n- **2026-12-10** | PIPE_NO_DELIMITER plain summary\n${FILLER_600K}`;
+        await createSegmentedPage(engine, { slug: 'notes/cut-seg', truth });
+        await engine.putPage('notes/cut-inline', { type: 'note', title: 'notes/cut-seg', timeline: '', compiled_truth: truth, frontmatter: {} }, { sourceId: 'default' });
+        // The diff's changed lines, as served: a redaction blanks them. Context and headers differ by storage (the
+        // slug, the serialized frontmatter an inline write adds, segment-relative numbers), so they are not compared.
+        const contentOf = (diff: string) => diff.split('\n').filter(line => /^[+-]/.test(line) && !/^(?:--- a\/|\+\+\+ b\/)/.test(line));
+        const served: Record<string, string[]> = {};
+        // Each writer reads its own receipt (a receipt is its writer's): the member's edit, then the owner's.
+        for (const slug of ['notes/cut-seg', 'notes/cut-inline']) {
+          for (const [i, [who, writer]] of ([['member', member], ['owner', owner]] as const).entries()) {
+            const edited = await call(writer, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: `Intro ${i}`, new_text: `Intro ${i + 1}` }], request_id: randomUUID() });
+            expect([slug, who, edited.isError, edited.code ?? null]).toEqual([slug, who, false, null]);
+            const diff = await receiptDiff(writer, String(edited.body.request_id));
+            expect([slug, who, diff.includes(`-Intro ${i}\n+Intro ${i + 1}`), diff.includes('[hidden]')]).toEqual([slug, who, true, false]);
+            served[`${slug}:${who}`] = contentOf(diff);
+          }
+        }
+        const [storage] = await engine.executeRaw<{ seg: string; inline: string }>(
+          `SELECT max(body_storage) FILTER (WHERE slug = 'notes/cut-seg') AS seg, max(body_storage) FILTER (WHERE slug = 'notes/cut-inline') AS inline FROM pages`);
+        expect([storage!.seg, storage!.inline]).toEqual(['segmented', 'inline']);
+        // The same content gives the same redaction on either storage: none.
+        expect(served['notes/cut-seg:member']).toEqual(served['notes/cut-inline:member']);
+        expect(served['notes/cut-seg:owner']).toEqual(served['notes/cut-inline:owner']);
+      });
+    }, 300_000);
+
+    test(`finding 1, Capy cut: a cut pipe bullet whose source is hidden stays hidden (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const owner = await memberAuth('fix-owner');
+        const member = await memberAuth('fix-member');
+        const grant = async (readers: string[]) => {
+          await engine.putPage(CITED, { type: 'note', title: 'Hidden', compiled_truth: 'Private synthetic content.', timeline: '', frontmatter: { readable_by: readers } }, { sourceId: 'default' });
+          __resetPrivateVisibilityCacheForTests();
+        };
+        // Two cut pipe bullets of the hidden page: one names its source in the head; one carries its delimiter past
+        // the head in a parenthesized aside (the grammar skips delimiters inside brackets), so the scan cannot name
+        // its source and reads it as hidden — the fail-closed judgment the grammar allows, since a pipe bullet admits
+        // a source.
+        const pages = {
+          'notes/cut-hidden-head': `Intro 0\n${SPACER}- **2026-12-10** | [[${CITED}]] — CUT_HEAD_CANARY ${'x'.repeat(PAST_HEAD)}\n${FILLER_600K}`,
+          'notes/cut-hidden-past': `Intro 0\n${SPACER}- **2026-12-10** | [[${CITED}]] (${'x'.repeat(PAST_HEAD)}) — CUT_PAST_CANARY\n${FILLER_600K}`,
+        };
+        const citesHidden = async (source: string) => source.startsWith(`[[${CITED}]]`);
+        for (const [slug, truth] of Object.entries(pages)) {
+          await createSegmentedPage(engine, { slug, truth });
+          // The member reads the cited page when it edits the intro line; once the grant is revoked, its own receipt
+          // withholds the diff.
+          await grant(['fix-owner', 'fix-member']);
+          const edited = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: 'Intro 0', new_text: 'Intro 1' }], request_id: randomUUID() });
+          expect([slug, edited.isError, edited.code ?? null]).toEqual([slug, false, null]);
+          await grant(['fix-owner']);
+          const memberDiff = await receiptDiff(member, String(edited.body.request_id));
+          expect([slug, memberDiff.includes('[hidden]'), memberDiff.includes('Intro 1')]).toEqual([slug, true, false]);
+          const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+          const page = { id: snap.page.id!, generation: snap.bodyGeneration! };
+          expect([slug, (await segmentedHiddenCitationLineTexts(engine, 'default', page, citesHidden)).size > 0]).toEqual([slug, true]);
+          expect([slug, (await hiddenCitationLineTexts(truth, citesHidden)).size > 0]).toEqual([slug, true]);
+        }
+        // The owner reads the cited page: a cut bullet that names its source in the head keeps the owner's real diff.
+        const slug = 'notes/cut-hidden-head';
+        const ownerEdit = await call(owner, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: 'Intro 1', new_text: 'Intro 2' }], request_id: randomUUID() });
+        expect([ownerEdit.isError, ownerEdit.code ?? null]).toEqual([false, null]);
+        const ownerDiff = await receiptDiff(owner, String(ownerEdit.body.request_id));
+        expect([ownerDiff.includes('-Intro 1\n+Intro 2'), ownerDiff.includes('[hidden]')]).toEqual([true, false]);
       });
     }, 300_000);
 

@@ -9,7 +9,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { ManifestRow } from '../page-body/types.ts';
 import { SCAN_LINE_BUFFER_BYTES, stageBatchBytes } from '../page-body/limits.ts';
-import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
+import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, oracleText } from '../timeline-citations.ts';
 import { findTimelineSourceDelimiter } from '../link-extraction.ts';
 
 /** The characters of one line a scan holds; the rest of a longer line is dropped (the line's head identifies it). */
@@ -22,12 +22,30 @@ export const MAX_CONCURRENT_CITATION_SCANS = 4;
  * before the `Source — Summary` delimiter, '' when it names none). citationBlocks (page-edit.ts) groups lines with it.
  */
 export function citationLineSource(line: string): string | null {
-  const en = TIMELINE_LINE_RE.exec(line), cn = en ? null : TIMELINE_LINE_RE_CN.exec(line);
-  if (!en && !cn) return null;
-  const rest = en ? (en[2]!.includes('|') ? en[3]! : '') : (cn![4]!.includes('|') ? cn![5]! : '');
-  const at = findTimelineSourceDelimiter(rest);
-  return at > 0 ? rest.slice(0, at).trim() : '';
+  return citationLine(line).source;
 }
+
+/** citationLineSource's answer, and whether the bullet's separator carries a pipe (only a pipe bullet names a source). */
+function citationLine(line: string): { source: string | null; pipe: boolean } {
+  const en = TIMELINE_LINE_RE.exec(line), cn = en ? null : TIMELINE_LINE_RE_CN.exec(line);
+  if (!en && !cn) return { source: null, pipe: false };
+  const pipe = en ? en[2]!.includes('|') : cn![4]!.includes('|');
+  const rest = pipe ? (en ? en[3]! : cn![5]!) : '';
+  const at = findTimelineSourceDelimiter(rest);
+  return { source: at > 0 ? rest.slice(0, at).trim() : '', pipe };
+}
+
+/**
+ * A cut head the citation grammar may still finish as a pipe bullet: a line-start prefix of a dated line that ends
+ * before its separator run closes, or just past a separator run that carries a pipe (a closed run without one names
+ * no source). Each whitespace token is a `\s*` run, so it answers on the collapsed text (oracleText) in one pass.
+ */
+const OPEN_PIPE_HEAD_RE = /^\s*(?:-\s*)?\*{0,2}\d{0,4}(?:-\d{0,2}){0,2}\*{0,2}\s*(?:[|\-–—]*|[|\-–—]*\|[|\-–—]*\s*)$/;
+const OPEN_PIPE_HEAD_RE_CN = /^\s*(?:-\s*)?(?:\*\*)?\d{0,4}(?:年\d{0,2})?(?:月\d{0,2})?日?(?:\*\*)?\s*(?:[|\-–—]*|[|\-–—]*\|[|\-–—]*\s*)$/;
+const openPipeHead = (head: string): boolean => {
+  const text = oracleText(head);
+  return OPEN_PIPE_HEAD_RE.test(text) || OPEN_PIPE_HEAD_RE_CN.test(text);
+};
 
 /** Whether a line continues the sourced citation block above it (an indented, non-blank line that is no bullet). */
 export const continuesCitationBlock = (line: string): boolean => /^\s+\S/.test(line);
@@ -66,27 +84,36 @@ async function* rowTexts(engine: BrainEngine, sourceId: string, rows: readonly M
  * The line texts (each at most CITATION_LINE_HEAD_CHARS long) of the citation blocks whose cited page `hidden`
  * (called with the block's raw source) reports unreadable. Truth and timeline are separate physical regions: a region
  * whose bytes do not end on a newline ends its last line there, or that line would merge with the next region's first
- * bullet. Fail-closed: a bullet cut at the head before its source delimiter reads as a hidden citation. With `any`,
- * the scan stops at the first hidden block and returns its first line only. An error (a missing segment, a failed
- * check) propagates; the callers read it as every line hidden.
+ * bullet. A cut line is judged on its head exactly as citationBlocks judges the whole line (Capy cut finding): a
+ * line whose dropped tail is blank is the head itself, trimmed; a dash bullet, a pipe bullet with its source in the
+ * head, prose and a continuation line read as they do whole. Fail-closed only where the grammar still admits an
+ * unseen source: a pipe bullet cut before its source delimiter, or a head that may still become a pipe bullet (its
+ * separator, or the pipe in it, sits past the head), reads as a hidden citation. With `any`, the scan stops at the
+ * first hidden block and returns its first line only. An error (a missing segment, a failed check) propagates; the
+ * callers read it as every line hidden.
  */
 export function segmentedHiddenCitationLineTexts(engine: BrainEngine, sourceId: string, page: { id: number; generation: number },
   hidden: (source: string) => Promise<boolean>, opts: { any?: boolean } = {}): Promise<ReadonlySet<string>> {
   return withScanSlot(async () => {
     const out = new Set<string>();
     let blockHidden: boolean | null = null; // the current block: null when it names no source, else whether it is hidden
-    let head = '', cut = false;
+    // head: the line's first characters; cut: characters were dropped; ink: a dropped character was not whitespace
+    // (a blank dropped tail is what the grammar's trailing `\s*` trims, so the head alone is the whole line's answer).
+    let head = '', cut = false, ink = false;
     const line = async (): Promise<boolean> => {
-      const text = head, wasCut = cut;
-      head = ''; cut = false;
-      const source = citationLineSource(text);
-      if (source === null && blockHidden !== null && continuesCitationBlock(text)) {
+      const text = head, wasCut = cut && ink;
+      head = ''; cut = false; ink = false;
+      const { source, pipe } = citationLine(text);
+      if (source === null && wasCut && openPipeHead(text)) {
+        blockHidden = true; // the separator or its pipe may sit past the head: a pipe bullet's source is unseen
+        out.add(text);
+      } else if (source === null && blockHidden !== null && continuesCitationBlock(text)) {
         if (blockHidden) out.add(text);
       } else if (source) {
         blockHidden = await hidden(source);
         if (blockHidden) out.add(text);
-      } else if (source === '' && wasCut) {
-        blockHidden = true; // the source delimiter may sit past the head: judged hidden, never as a label
+      } else if (source === '' && pipe && wasCut) {
+        blockHidden = true; // a pipe bullet's source delimiter may sit past the head: judged hidden, never as a label
         out.add(text);
       } else {
         blockHidden = null;
@@ -99,7 +126,10 @@ export function segmentedHiddenCitationLineTexts(engine: BrainEngine, sourceId: 
         const end = nl === -1 ? chunk.length : nl;
         const room = CITATION_LINE_HEAD_CHARS - head.length;
         if (room > 0) head += chunk.slice(at, Math.min(end, at + room));
-        if (end - at > room) cut = true;
+        if (end - at > room) {
+          cut = true;
+          if (!ink) ink = /\S/.test(chunk.slice(at + room, end));
+        }
         if (nl === -1) return false;
         if (await line()) return true;
         at = nl + 1;
