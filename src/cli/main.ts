@@ -587,6 +587,8 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   // `query` op's positional `query` is required only when --image is
   // NOT supplied. The runtime altRequired check below overrides the
   // generic required-flag check for that op.
+  const cfgPre = loadConfig();
+  if (isThinClient(cfgPre) && op.localOnly) refuseThinClient(command, cfgPre!.remote_mcp!.mcp_url);
   const queryHasAlt = op.name === 'query' && typeof params.image === 'string' && params.image.length > 0;
   for (const [key, def] of Object.entries(op.params)) {
     if (def.required && params[key] === undefined) {
@@ -597,17 +599,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
       exitCliError(usageError(`Missing required parameter '${key}' for 'gbrain ${cliName}'.`, `Usage: gbrain ${cliName} ${usage}`.trimEnd() + ` (see \`gbrain ${cliName} --help\`).`), command);
     }
   }
-
-  // v0.31.1 (Issue #734, CDX-1 routing seam): on thin-client installs,
-  // route every non-localOnly op through callRemoteTool instead of opening
-  // the empty local PGLite. localOnly ops can't run on a thin client at all
-  // (no local engine, server intentionally hides them) — refuse with hint.
-  // Fix for the silent-empty-results bug class that motivated this whole release.
-  const cfgPre = loadConfig();
   if (isThinClient(cfgPre)) {
-    if (op.localOnly) {
-      refuseThinClient(command, cfgPre!.remote_mcp!.mcp_url);
-    }
     // A thin client has no local mounts — an explicit --brain cannot be
     // honored and must not be silently dropped (same loud-beats-silent rule
     // as applyThinClientSourceScope's --source refusal). Ambient tiers
@@ -1768,7 +1760,7 @@ export function formatResult(
  */
 const THIN_CLIENT_REFUSE_HINTS: Record<string, string> = {
   call: '`call` dispatches against a local engine. Use the named CLI command or an authorized MCP tool through your agent, or run `gbrain call` on the host.',
-  sync: 'sync runs on the host. Use the dedicated `sync_brain` MCP operation, or run `gbrain sync` on the host.',
+  sync: 'sync runs on the brain host (the sync_brain MCP op is localOnly). With an admin grant on a git-backed filesystem source you can queue a host sync via `gbrain jobs submit sync` (submit_job); for connector sources or repo-less brains, ask the host operator to run `gbrain sync` on the brain host.',
   embed: 'embed runs on the host. Run `gbrain embed` or `gbrain cycle` on the host machine.',
   embeddings: 'embeddings enable changes the brain host config. Run `gbrain embeddings enable` (or the readiness fix) on the host machine.',
   extract: 'extract runs on the host. Run `gbrain extract` or `gbrain cycle` on the host machine.',
@@ -1802,10 +1794,10 @@ const THIN_CLIENT_REFUSE_HINTS: Record<string, string> = {
   // scratch-DB audit additions
   pricing: "pricing registers model prices in the host brain's config and is trusted-local only (a remote caller could void a cost cap). Ask the brain's operator to run `gbrain pricing set <model> ...` on the host.",
   config: "config reads/writes the host brain's config plane. Edit the host's .gbrain/config.json (file-plane keys) or run on the host with GBRAIN_HOME set. self_upgrade.* keys are machine-local and work here.",
-  jobs: '`jobs list`, `jobs get <id>`, and `jobs stats` are thin-client routable; this subcommand runs against the host queue. Use the submit_job / list_jobs / get_job / get_job_stats MCP tools from your agent, or run on the host with GBRAIN_HOME set.',
+  jobs: '`jobs list`, `jobs get <id>`, `jobs wait <id>`, `jobs stats`, `jobs submit <sync|import|lint|lint-fix>`, `jobs cancel <id>`, and `jobs retry <id>` are thin-client routable (admin scope). This subcommand or flag runs against the host queue — ask the host operator to run it on the brain host.',
   // Gap-closure wave [OV6]: routable subcommands are intercepted before this
   // hint fires — these fire only for the host-bound remainder.
-  search: '`search modes|stats|tune` route to the brain host automatically (search_modes / search_stats / search_tune MCP ops). The modes reset form, modes with the source flag (the reset dry-run), and tune apply mutate or preview host config, and `diagnose` runs live retrieval — run those on the host.',
+  search: '`search modes` (read scope) and `search stats|tune` (admin scope) route to the brain host automatically (search_modes / search_stats / search_tune MCP ops). The modes reset form, modes with the source flag (the reset dry-run), and tune apply mutate or preview host config, and `diagnose` runs live retrieval — run those on the brain host.',
   cache: '`cache stats` routes to the brain host automatically (cache_stats MCP op). clear/prune mutate the host cache — run those on the host.',
   repair: 'repair runs on the brain host (it publishes coordinated page writes against the local engine). Run `gbrain repair` on the brain host.',
   projections: 'projections drain rebuilds text projections against the local engine. Run `gbrain projections drain` on the brain host.',
@@ -1815,24 +1807,32 @@ const THIN_CLIENT_REFUSE_HINTS: Record<string, string> = {
   wakeshift: '`wakeshift watch job|write|cron` and `wakeshift accept-terms` route to the brain host automatically (watch_job / watch_write_request / watch_cron / accept_wakeshift_terms MCP tools). enable, disable, status and test read or change the brain host\'s Wakeshift key and settings: run those on the brain host.',
   recall: '`recall --query`/`--budget-tokens` without `--budget-policy` runs the recall op locally. Add `--budget-policy facts_first` to send it to the brain host (`recall` MCP op).',
   works: 'Published-works registration and sync run on the brain host; remote agents read published works via search and get_page.',
+  'extraction-review': 'extraction-review is localOnly and runs on the brain host. Remote callers can use `gbrain extract-entities` / `gbrain extraction-pending` (CLI + MCP) or the MCP-only `extract_facts` tool; ask the host operator to run `gbrain extraction-review` on the brain host.',
+  agent: 'agent subcommands (`register`, `run`, `logs`) run on the brain host. For remote delegation with a `delegating-agent` grant, call the `submit_agent` and `get_agent_job` MCP tools instead.',
+  import: 'import reads files on the brain host. With an admin grant on a git-backed filesystem source you can queue a host import via `gbrain jobs submit import`; otherwise ask the host operator to run `gbrain import` on the brain host.',
+  models: 'models inspects and configures provider models on the brain host. Ask the host operator to run `gbrain models` on the brain host.',
+  'book-mirror': 'book-mirror writes a local mirror from the brain host. Ask the host operator to run `gbrain book-mirror` on the brain host.',
+  brainstorm: 'brainstorm runs against the local engine on the brain host. Ask the host operator to run `gbrain brainstorm` on the brain host.',
+  lsd: 'lsd runs against the local engine on the brain host. Ask the host operator to run `gbrain lsd` on the brain host.',
+  calibration: 'calibration runs against the local engine on the brain host (use `gbrain takes calibration` for remote read-only take calibration). Ask the host operator to run `gbrain calibration` on the brain host.',
+  'conversation-parser': 'conversation-parser scan writes into the brain host engine (`list-builtins` and `validate` work locally without a brain). Ask the host operator to run `gbrain conversation-parser scan` on the brain host.',
 };
 
 /**
  * v0.31.1: emit a pinpoint refusal hint for a thin-client-incompatible
- * command and exit 1. Falls back to the canonical generic message when no
- * specific hint is registered (defensive — every member of
- * THIN_CLIENT_REFUSED_COMMANDS should have a hint).
+ * command and exit 1. Falls back to a host-only message (never claiming a
+ * remote MCP twin exists for a refused/localOnly command).
  */
 function refuseThinClient(command: string, mcpUrl: string): never {
   const hint = THIN_CLIENT_REFUSE_HINTS[command];
   const message = hint
     ? `\`gbrain ${command}\` is not routable (thin-client of ${mcpUrl}); run it on the brain host.`
-    : `\`gbrain ${command}\` requires a local engine. This install is a thin client of ${mcpUrl}.`;
+    : `\`gbrain ${command}\` requires a local engine (thin-client of ${mcpUrl}); run it on the brain host.`;
   exitCliError(opError('requires_local_engine', message,
-    hint ?? `Run \`${command}\` on the remote host, or use the corresponding MCP tool from your agent.`, {
+    hint ?? `Ask the brain host operator to run \`gbrain ${command}\` on the brain host (this machine is a thin client of ${mcpUrl} with no local engine).`, {
       ...(hint ? { why: hint } : {}),
       fix: { argv: ['gbrain', command, ...thinRefusalSubcommand(command)], consent: [], actor: 'host_admin', requires_exclusive: false,
-        why: 'The brain database lives on the brain host; this machine only forwards MCP calls.' },
+        why: 'The brain database lives on the brain host; run this command on the brain host (this machine only forwards MCP calls).' },
     }), command);
 }
 
@@ -1863,6 +1863,7 @@ const CLI_DISPATCH_CONTEXT: CliDispatchContext = {
 async function dispatchPreConnectCommand(command: string, args: string[]): Promise<boolean> {
   const record = findCliCommand(command);
   if (!record || record.phase === 'post-connect' || record.dispatchedBy) return false;
+  if (command === 'remote' && getCliOptions().brain && isThinClient(loadConfig()) && args[0] && !args.includes('--help') && !args.includes('-h')) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), 'remote');
   await (await record.load()).run(args, CLI_DISPATCH_CONTEXT);
   return true;
 }
@@ -1972,12 +1973,8 @@ async function routeCliOnlyBeforeTable(command: string, args: string[]): Promise
       process.exit(1);
     };
     if (isThinClient(cfg)) {
-      // Shared verbatim with the in-handler belt-and-braces re-check. Lazy
-      // import: this guard runs pre-connect for `agent register` only, and a
-      // top-level import would eager-load the register module on every CLI
-      // start.
       const { THIN_CLIENT_REGISTER_MESSAGE } = await import('../commands/agent-register.ts');
-      refuse('thin_client', THIN_CLIENT_REGISTER_MESSAGE);
+      await (await import('../commands/thin-client-routing.ts')).refuseThinClientAgentRegister(THIN_CLIENT_REGISTER_MESSAGE, wantsJson);
     }
     if (cfg && !cfg.database_url && cfg.database_path) {
       const { probeLivePgliteHolder } = await import('../core/bootstrap/uninstall.ts');
@@ -2014,9 +2011,7 @@ async function routeEngineFreeSubcommands(command: string, args: string[]): Prom
     if (!mcpNeedsEngine(args)) { await runMcp(args); return true; }
     const cfg = loadConfig();
     if (isThinClient(cfg)) {
-      console.log(JSON.stringify({ status: 'error', reason: 'host_administration_required', message: 'Provision on the brain host, or use --admin-token-file to authenticate to its running server.' }));
-      setCliExitVerdict(1);
-      return true;
+      await (await import('../commands/thin-client-routing.ts')).refuseThinClientMcp(thinRefusalSubcommand('mcp'), true);
     }
     if (cfg?.database_path && !cfg.database_url) {
       const { probeLivePgliteHolder } = await import('../core/bootstrap/uninstall.ts');
@@ -2425,14 +2420,15 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   if (command === 'jobs') {
     const cfgJobs = loadConfig();
     if (isThinClient(cfgJobs)) {
+      if (getCliOptions().brain) exitCliError(usageError(THIN_CLIENT_BRAIN_FLAG_MESSAGE, 'Remove --brain, or run from a machine with local mounts (`gbrain mounts list`).'), 'jobs');
       const jobsSub = args[0];
       if (jobsSub === 'list' || jobsSub === 'get' || jobsSub === 'wait') {
         const { runJobs } = await import('../commands/jobs.ts');
         await runJobs(null, args);
         return null;
       }
-      if (jobsSub === 'stats') {
-        // Gap-closure wave [OV6]: queue health routes via get_job_stats.
+      if (jobsSub === 'stats' || jobsSub === 'submit' || jobsSub === 'cancel' || jobsSub === 'retry') {
+        // Gap-closure wave [OV6] + GST-6066: queue health & single-job control route via MCP ops.
         const { routeThinClientCommand } = await import('../commands/thin-client-routing.ts');
         if (await routeThinClientCommand(cfgJobs!, 'jobs', args)) return null;
       }

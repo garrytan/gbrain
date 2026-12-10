@@ -1,4 +1,9 @@
-import type { AuthInfo } from '../ops/contract.ts';
+import type { AuthInfo, Operation, OperationMeta } from '../ops/contract.ts';
+import { isCallable, publishGatesFromDisabled } from '../ops/callable.ts';
+import { opAllowedForBoundClient } from '../ops/context.ts';
+import { attestableOp } from '../access/actor.ts';
+import { currentCallerAccess } from '../search/private-visibility.ts';
+import { grantedCompatOpsForAuth, isMcpSurface, surfaceWiderThan, type McpSurface, type ToolPackName } from '../../mcp/surface.ts';
 import { hasScope, operationScopesAllowed } from '../scope.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -7,6 +12,7 @@ import { shellQuote } from '../mcp-registration.ts';
 import type { CatalogProvenance } from '../grants/profiles.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { EXECUTION_PREREQUISITES, addedOnlyByName, requiresExplicitApproval } from '../ops/execution-prerequisites.ts';
+import { NO_SOURCES } from '../source-id.ts';
 
 type GrantSurface = 'verbs' | 'core' | 'starter' | 'full';
 
@@ -353,20 +359,77 @@ export async function resolveGrantDiagnosis(auth: AuthInfo, engine: BrainEngine,
     clientSurfaceSetBy: auth.surfaceSetBy ?? null, serverSurface, target }), member, groups, may_act_for };
 }
 
-/** Same filters as dispatch/tool advertisement, evaluated once per discovery
- * request. Imports stay lazy because whoami lives in the operation registry. */
-export async function resolveAuthCapabilities(auth: AuthInfo, engine: BrainEngine, config: GBrainConfig, opts: { surfaceCeiling?: GrantSurface } = {}) {
-  const [{ operations, opAllowedForBoundClient }, { filterOpsForSurface, grantedCompatOpsForAuth, isMcpSurface, surfaceWiderThan }, { disabledOpsForPublishGates }, { grantCatalog }] = await Promise.all([
-    import('../operations.ts'), import('../../mcp/surface.ts'), import('../../mcp/publish-gates.ts'), import('../grants/profiles.ts'),
+export interface CallableOpsFilterOptions {
+  transport?: 'http' | 'stdio';
+  surface: McpSurface;
+  surfaceCeiling?: McpSurface;
+  scopes: readonly string[];
+  publishGates: Record<string, boolean>;
+  auth?: AuthInfo;
+  allowedOps?: ReadonlySet<string>;
+  extraOps?: ReadonlySet<string>;
+  enabledPacks?: Iterable<ToolPackName>;
+  attest?: AuthInfo['attest'] | null;
+}
+
+/**
+ * Single pre-advertisement callable-operations filter shared by HTTP
+ * `tools/list` (`serve-http-mcp.ts`), `resolveAuthCapabilities` (`whoami` &
+ * `gbrain://capabilities`), and `sharedSkillToolAccess`. Keeps `advertisedOps`
+ * list narrowing separate so hidden-but-callable ops stay in `available_operations`.
+ */
+export function filterCallableOperations<T extends OperationMeta & Pick<Operation, 'name' | 'scope' | 'mutating'>>(
+  ops: readonly T[],
+  opts: CallableOpsFilterOptions,
+): T[] {
+  if (opts.auth?.sourceId === NO_SOURCES) return [];
+  const transport = opts.transport ?? 'http';
+  const extraOps = opts.extraOps ?? (opts.auth ? grantedCompatOpsForAuth(opts.auth, opts.surface, opts.surfaceCeiling) : undefined);
+  const attest = opts.attest ?? null;
+  return ops.filter(op =>
+    isCallable(op, {
+      transport,
+      surface: opts.surface,
+      scopes: opts.scopes,
+      publishGates: opts.publishGates,
+      allowedOps: opts.allowedOps,
+      enabledPacks: opts.enabledPacks,
+      extraOps,
+    })
+    && (!opts.auth || opAllowedForBoundClient(opts.auth, op))
+    && (!requiresExplicitApproval(op.name) || (opts.auth ? Boolean(opts.auth.allowedOperations?.includes(op.name)) : Boolean(opts.allowedOps?.has(op.name))))
+    && (!attest || (attest.ops.includes(op.name) && attestableOp(op.name, op))),
+  );
+}
+
+/** Same pre-advertisement callable filter as HTTP dispatch, evaluated once per
+ * discovery request. Imports stay lazy because whoami lives in the operation registry. */
+export async function resolveAuthCapabilities(
+  auth: AuthInfo,
+  engine: BrainEngine,
+  config: GBrainConfig,
+  opts: { surfaceCeiling?: GrantSurface; allowedOps?: ReadonlySet<string>; attest?: AuthInfo['attest'] | null } = {},
+) {
+  const [{ operations }, { disabledOpsForPublishGates }, { grantCatalog }] = await Promise.all([
+    import('../operations.ts'), import('../../mcp/publish-gates.ts'), import('../grants/profiles.ts'),
   ]);
   const ceiling = isMcpSurface(opts.surfaceCeiling) ? opts.surfaceCeiling : undefined;
   const selected = auth.effectiveSurface ?? auth.surface;
   const rawSurface = isMcpSurface(selected) ? selected : (ceiling ?? 'full');
   const surface = ceiling && surfaceWiderThan(rawSurface, ceiling) ? ceiling : rawSurface;
   const disabled = await disabledOpsForPublishGates(engine, config);
-  const visibleOperations = filterOpsForSurface(operations.filter(op => !op.localOnly), surface, undefined, grantedCompatOpsForAuth(auth, surface, ceiling)).filter(op =>
-    operationScopesAllowed(auth.scopes, op)
-    && opAllowedForBoundClient(auth, op) && !disabled.has(op.name)).map(op => op.name);
+  const publishGates = publishGatesFromDisabled(operations, disabled);
+  const attest = opts.attest !== undefined ? opts.attest : (currentCallerAccess().actor ? (auth.attest ?? null) : null);
+  const visibleOperations = filterCallableOperations(operations, {
+    transport: 'http',
+    surface,
+    surfaceCeiling: ceiling,
+    scopes: auth.scopes,
+    publishGates,
+    auth,
+    allowedOps: opts.allowedOps,
+    attest,
+  }).map(op => op.name);
   // F2: config-plane readiness in the HTTP view (probed entries are host posture, never sent over HTTP).
   const { configReadiness, readinessHttpView } = await import('../readiness.ts');
   return {

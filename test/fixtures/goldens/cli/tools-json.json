@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 350641,
-    "stdoutSha256": "4222f190883231b0c9f1679b8eb2f7c642f5edc02cd674186b99cfd9f095f0ea",
+    "stdoutBytes": 350918,
+    "stdoutSha256": "4c26335b8c7bb14ef90b8907212b8dcdfc3446cfb953742492498b18107d3843",
     "toolNames": [
       "remember",
       "entity",
@@ -5710,7 +5710,7 @@
         "scope": "write"
       },
       {
-        "description": "Submit a background job. Remote callers may submit sync, import, lint or lint-fix for their authenticated filesystem source. Other kinds require local CLI or a dedicated operation.",
+        "description": "Submit a background job. Non-idempotent — before retrying after an ambiguous error, inspect list_jobs first. Remote callers may submit sync, import, lint or lint-fix for their authenticated filesystem source (queue is clamped to \"default\" and priority to non-urgent 10). Other kinds require local CLI or a dedicated operation.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -5749,11 +5749,11 @@
               "type": "string"
             },
             "priority": {
-              "description": "Priority (0 = highest, default: 0)",
+              "description": "Priority (0 = highest, default: 0; clamped to 10 for remote callers so host priority-0 maintenance is never preempted)",
               "type": "number"
             },
             "queue": {
-              "description": "Queue name (default: \"default\")",
+              "description": "Queue name (default: \"default\"; clamped to \"default\" for remote callers)",
               "type": "string"
             },
             "timeout_ms": {

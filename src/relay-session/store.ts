@@ -209,6 +209,29 @@ export class RelayV2Store {
     return stmt;
   }
 
+  /** Expose cached prepared statement lookup for sibling store-ops modules so all statements finalize on close(). */
+  prepareStatement(sql: string): ReturnType<Database['prepare']> {
+    return this.prepareCached(sql);
+  }
+
+  /** Execute an atomic write transaction inside BEGIN IMMEDIATE / COMMIT / ROLLBACK. */
+  runInImmediateTx<T>(fn: () => T): T {
+    return this.inImmediateTx(fn);
+  }
+
+  /** Execute a consistent read transaction inside BEGIN DEFERRED / COMMIT / ROLLBACK. */
+  runInReadTx<T>(fn: () => T): T {
+    return this.inReadTx(fn);
+  }
+
+  /** Return effective sanitizer options configured for a session (falling back to store defaults). */
+  getSanitizeOptsForSession(sessionId?: string): RelayV2SanitizeOpts {
+    if (sessionId) {
+      return this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    }
+    return this.defaultSanitizeOpts;
+  }
+
   close(): void {
     for (const stmt of this.stmtCache.values()) {
       try {
@@ -425,6 +448,13 @@ export class RelayV2Store {
           .run(grantId);
         offlinedTargets = targetRes.changes;
 
+        const toStop = this.prepareCached(
+          `SELECT session_id, lease_owner_target_id, lease_epoch
+           FROM relay_v2_sessions
+           WHERE lease_owner_target_id IN (SELECT target_id FROM relay_v2_targets WHERE grant_id = ?)
+             AND status NOT IN ('completed', 'failed', 'cancelled', 'stopping')`,
+        ).all(grantId) as Array<{ session_id: string; lease_owner_target_id: string; lease_epoch: number }>;
+
         const sessRes = this.prepareCached(
             `UPDATE relay_v2_sessions
              SET status = 'stopping', stop_requested_at = COALESCE(stop_requested_at, ?),
@@ -434,6 +464,30 @@ export class RelayV2Store {
           )
           .run(nowIso, stopDeadlineIso, nowIso, grantId);
         stoppedSessions += sessRes.changes;
+
+        const cmdExpiresIso = new Date(now.getTime() + 300_000).toISOString();
+        const insertStopCmd = this.prepareCached(
+          `INSERT OR IGNORE INTO relay_v2_commands
+           (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, 'stop', ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+        );
+        for (const s of toStop) {
+          const idem = 'revoke:' + grantId + ':' + s.session_id;
+          insertStopCmd.run(
+            'cmd_' + randomUUID().replace(/-/g, ''),
+            s.session_id,
+            existing.principal_id,
+            grantId,
+            s.lease_owner_target_id,
+            idem,
+            sha256Hex(idem),
+            s.lease_epoch,
+            JSON.stringify({ mode: 'stop_session', reason: 'worker_grant_revoked' }),
+            nowIso,
+            nowIso,
+            cmdExpiresIso,
+          );
+        }
 
         this.prepareCached(
             `UPDATE relay_v2_approvals
@@ -446,6 +500,13 @@ export class RelayV2Store {
           )
           .run(nowIso, grantId);
       } else if (opts.stopSessions) {
+        const toStop = this.prepareCached(
+          `SELECT session_id, lease_owner_target_id, lease_epoch
+           FROM relay_v2_sessions
+           WHERE grant_id = ?
+             AND status NOT IN ('completed', 'failed', 'cancelled', 'stopping')`,
+        ).all(grantId) as Array<{ session_id: string; lease_owner_target_id: string; lease_epoch: number }>;
+
         const sessRes = this.prepareCached(
             `UPDATE relay_v2_sessions
              SET status = 'stopping', stop_requested_at = COALESCE(stop_requested_at, ?),
@@ -456,10 +517,34 @@ export class RelayV2Store {
           .run(nowIso, stopDeadlineIso, nowIso, grantId);
         stoppedSessions += sessRes.changes;
 
+        const cmdExpiresIso = new Date(now.getTime() + 300_000).toISOString();
+        const insertStopCmd = this.prepareCached(
+          `INSERT OR IGNORE INTO relay_v2_commands
+           (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, 'stop', ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+        );
+        for (const s of toStop) {
+          const idem = 'revoke:' + grantId + ':' + s.session_id;
+          insertStopCmd.run(
+            'cmd_' + randomUUID().replace(/-/g, ''),
+            s.session_id,
+            existing.principal_id,
+            grantId,
+            s.lease_owner_target_id,
+            idem,
+            sha256Hex(idem),
+            s.lease_epoch,
+            JSON.stringify({ mode: 'stop_session', reason: 'grant_revoked' }),
+            nowIso,
+            nowIso,
+            cmdExpiresIso,
+          );
+        }
+
         this.prepareCached(
             `UPDATE relay_v2_approvals
-             SET status = 'cancelled', resolved_at = ?
-             WHERE status = 'pending'
+             SET status = 'cancelled', delivery_status = 'invalidated', resolved_at = ?
+             WHERE (status = 'pending' OR delivery_status = 'queued')
                AND session_id IN (SELECT session_id FROM relay_v2_sessions WHERE grant_id = ?)`,
           )
           .run(nowIso, grantId);
