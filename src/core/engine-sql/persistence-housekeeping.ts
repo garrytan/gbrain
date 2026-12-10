@@ -67,19 +67,29 @@ export const CAPACITY_WINDOW_DAYS = 7;
 
 export const CAPACITY_COUNTERS_SQL = "SELECT key,lifetime_ids::text,terminal_bytes::text FROM persistence_counters WHERE key='brain' OR key LIKE 'principal:%' ORDER BY key COLLATE \"C\"";
 
-/** All principals' 7-day window by UTC day via `persistence_requests_created` (`COMPACTED_RECEIPT_BYTES_SQL('w','e')` written out). */
-export const CAPACITY_PRINCIPAL_DAYS_SQL = `SELECT 'principal:'||w.principal_kind||':'||w.principal_id AS scope,
-      to_char(w.created_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,
-      count(*)::text AS ids,COALESCE(SUM(w.terminal_reservation),0)::text AS gross,COALESCE(SUM(LEAST(w.terminal_reservation,octet_length(w.authority::text)+COALESCE(octet_length(w.outcome::text),0)
-  +COALESCE(octet_length(w.error_detail::text),0)+COALESCE(octet_length(w.client_request_id),0)+COALESCE(e.bytes,0)+1024)),0)::text AS net,
-      count(*) FILTER (WHERE w.created_at>now()-interval '1 day')::text AS recent_ids,
-      COALESCE(SUM(w.terminal_reservation) FILTER (WHERE w.created_at>now()-interval '1 day'),0)::text AS recent_gross,
-      COALESCE(SUM(LEAST(w.terminal_reservation,octet_length(w.authority::text)+COALESCE(octet_length(w.outcome::text),0)
-  +COALESCE(octet_length(w.error_detail::text),0)+COALESCE(octet_length(w.client_request_id),0)+COALESCE(e.bytes,0)+1024)) FILTER (WHERE w.created_at>now()-interval '1 day'),0)::text AS recent_net
-    FROM persistence_requests w
-    LEFT JOIN LATERAL (SELECT SUM(octet_length(pe.data::text)+octet_length(pe.kind)+1024) AS bytes FROM persistence_effects pe WHERE pe.request_id=w.id) e ON true
-    WHERE w.created_at>now()-interval '7 days'
-    GROUP BY 1,2`;
+/**
+ * All principals' 7-day window by UTC day via `persistence_requests_created` (`COMPACTED_RECEIPT_BYTES_SQL('w','e')`
+ * written out). Uses a set-based grouped `persistence_effects` join with narrow `OFFSET 0` projections so wide JSONB
+ * columns never cross the join or sort and Postgres avoids per-row `LATERAL` probes (#11380).
+ */
+export const CAPACITY_PRINCIPAL_DAYS_SQL = `SELECT w.scope,w.day,
+      count(*)::text AS ids,COALESCE(SUM(w.terminal_reservation),0)::text AS gross,
+      COALESCE(SUM(LEAST(w.terminal_reservation,w.base_bytes+COALESCE(e.bytes,0))),0)::text AS net,
+      count(*) FILTER (WHERE w.recent)::text AS recent_ids,
+      COALESCE(SUM(w.terminal_reservation) FILTER (WHERE w.recent),0)::text AS recent_gross,
+      COALESCE(SUM(LEAST(w.terminal_reservation,w.base_bytes+COALESCE(e.bytes,0))) FILTER (WHERE w.recent),0)::text AS recent_net
+    FROM (SELECT id,'principal:'||principal_kind||':'||principal_id AS scope,
+      to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,
+      created_at>now()-interval '1 day' AS recent,
+      terminal_reservation,
+      octet_length(authority::text)+COALESCE(octet_length(outcome::text),0)
+  +COALESCE(octet_length(error_detail::text),0)+COALESCE(octet_length(client_request_id),0)+1024::bigint AS base_bytes
+    FROM persistence_requests WHERE created_at>now()-interval '7 days' OFFSET 0) w
+    LEFT JOIN (SELECT request_id,SUM(bytes) AS bytes FROM (
+      SELECT pe.request_id,octet_length(pe.data::text)+octet_length(pe.kind)+1024::bigint AS bytes
+      FROM persistence_effects pe JOIN persistence_requests r ON r.id=pe.request_id
+      WHERE r.created_at>now()-interval '7 days' OFFSET 0) pe_win GROUP BY request_id) e ON e.request_id=w.id
+    GROUP BY w.scope,w.day`;
 
 /** Local-writer topology changes in the 7-day window, by UTC day. */
 export const CAPACITY_TOPOLOGY_SQL = `SELECT 'principal:local_cli:'||principal_id::text AS scope,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,
