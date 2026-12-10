@@ -578,9 +578,13 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// Runs before each snapshot an unbound `Store::read` opens, with the 1-based count of the snapshots opened while it
     /// is set: the seam a test uses to commit a write between two snapshots of one read.
-    pub(crate) static BEFORE_SNAPSHOT: std::cell::RefCell<Option<(usize, Box<dyn FnMut(usize)>)>> =
+    pub(crate) static BEFORE_SNAPSHOT: std::cell::RefCell<Option<(usize, SnapshotHook)>> =
         const { std::cell::RefCell::new(None) };
 }
+
+/// The hook `BEFORE_SNAPSHOT` runs, given the count of the snapshot about to open.
+#[cfg(test)]
+pub(crate) type SnapshotHook = Box<dyn FnMut(usize)>;
 
 /// Runs a pending format upgrade on the record file itself, before the concurrent-writes layer
 /// wraps it. The upgrade is still one write transaction, but its writes go to the record file's
