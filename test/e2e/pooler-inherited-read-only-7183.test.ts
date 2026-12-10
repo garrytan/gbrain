@@ -114,6 +114,14 @@ describeDb(`writes on read-only-default server connections (${pooled ? 'pgbounce
     expect(source.local_path).toBe(`/srv/${id}`);
   });
 
+  test('typed autocommit writes outside any transaction write: the archived-source restore', async () => {
+    const id = `ro-restore-${randomUUID().slice(0, 8)}`;
+    await engine!.executeRaw('INSERT INTO sources(id, name, archived, archived_at) VALUES ($1, $1, true, now())', [id]);
+    expect(await engine!.restoreArchivedSource(id, false)).toBe(true);
+    const [source] = await engine!.executeRaw<{ archived: boolean }>('SELECT archived FROM sources WHERE id = $1', [id]);
+    expect(source.archived).toBe(false);
+  });
+
   test('a deliberately read-only transaction still refuses a write', async () => {
     await expect(engine!.sql.begin('read only', tx => tx.unsafe("INSERT INTO sources(id, name) VALUES ('ro-never', 'ro-never')")))
       .rejects.toMatchObject({ code: '25006' });
