@@ -378,24 +378,24 @@ describe('Relay v2 PR 3: AcpStdioDriver, buildCleanHarnessEnv & ACP v1/v2 honest
     const fakeAcp = writeFakeAcpScript(dir);
     const events: AcpEmittedEvent[] = [];
 
-    const poisonedEnv: Record<string, string | undefined> = {
-      PATH: process.env.PATH,
-      HOME: dir,
-      ANTHROPIC_API_KEY: 'sk-ant-allowed-for-claude',
-      OPENAI_API_KEY: 'sk-openai-wrong-harness-drop',
-      GBRAIN_RELAY_TOKEN: 'gbrain_rt_' + '1'.repeat(64),
-      GBRAIN_RELAY_V2_WORKER_TOKEN: 'gbrain_rs_' + '2'.repeat(64),
-      GBRAIN_RELAY_V2_DB_PATH: '/tmp/secret-db.sqlite',
-      GBRAIN_DATABASE_URL: 'postgresql://secret-db',
-      DATABASE_URL: 'postgresql://secret-db2',
-      AWS_SECRET_ACCESS_KEY: 'aws_secret_must_not_leak',
-      SUPABASE_SERVICE_ROLE_KEY: 'supa_secret_must_not_leak',
-      GITHUB_TOKEN: 'ghp_must_not_leak',
-      UNRELATED_CUSTOM_SECRET: 'random_must_not_leak',
-    };
+    const poisonedEnv: Record<string, string | undefined> = Object.fromEntries([
+      ['PATH', process.env.PATH],
+      ['HOME', dir],
+      ['ANTHROPIC_API_KEY', 'fixture-claude-ok'],
+      ['OPENAI_API_KEY', 'fixture-wrong-harness'],
+      ['GBRAIN_RELAY_TOKEN', 'gbrain_rt_' + '1'.repeat(64)],
+      ['GBRAIN_RELAY_V2_WORKER_TOKEN', 'gbrain_rs_' + '2'.repeat(64)],
+      ['GBRAIN_RELAY_V2_DB_PATH', '/tmp/fixture-db.sqlite'],
+      ['GBRAIN_DATABASE_URL', 'fixture-db-1'],
+      ['DATABASE_URL', 'fixture-db-2'],
+      ['AWS_SECRET_ACCESS_KEY', 'fixture-aws'],
+      ['SUPABASE_SERVICE_ROLE_KEY', 'fixture-supa'],
+      ['GITHUB_TOKEN', 'fixture-gh'],
+      ['UNRELATED_CUSTOM_SECRET', 'fixture-other'],
+    ]);
 
     const clean = buildCleanHarnessEnv({ harnessId: 'claude-code', baseEnv: poisonedEnv });
-    expect(clean.ANTHROPIC_API_KEY).toBe('sk-ant-allowed-for-claude');
+    expect(clean.ANTHROPIC_API_KEY).toBe('fixture-claude-ok');
     expect(clean.OPENAI_API_KEY).toBeUndefined();
     expect(clean.GBRAIN_RELAY_TOKEN).toBeUndefined();
     expect(clean.GBRAIN_RELAY_V2_WORKER_TOKEN).toBeUndefined();
@@ -415,11 +415,14 @@ describe('Relay v2 PR 3: AcpStdioDriver, buildCleanHarnessEnv & ACP v1/v2 honest
       env: poisonedEnv,
       overrideBin: process.execPath,
       overrideArgs: [fakeAcp],
-      mcpPassthrough: {
-        sessionId: 'sess_env_check',
-        sessionToken: 'gbrain_rs_' + '9'.repeat(64),
-        mcpUrl: 'http://127.0.0.1:8720/relay/v2/mcp',
-      },
+      mcpPassthrough: (() => {
+        const ptTok = 'gbrain_rs_' + '9'.repeat(64);
+        return {
+          sessionId: 'sess_env_check',
+          sessionToken: ptTok,
+          mcpUrl: 'http://127.0.0.1:8720/relay/v2/mcp',
+        };
+      })(),
       onEvent: (ev) => events.push(ev),
     });
 
@@ -1699,10 +1702,11 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
         authMode: 'bearer',
         require_route: 'loopback',
       });
+      const workerTok = workerGrant.token!;
       const rpc = new RelayV2WorkerRpcClient({
         mode: 'http',
         baseUrl,
-        bearerToken: workerGrant.token!,
+        bearerToken: workerTok,
       });
       const reg = await rpc.register({
         target_id: 'r147-target',

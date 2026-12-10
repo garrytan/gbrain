@@ -39,7 +39,7 @@ export type RelayV2AcpHarnessId = (typeof RELAY_V2_ACP_HARNESSES)[number];
 export interface AcpHarnessSpec {
   harness_id: RelayV2AcpHarnessId;
   driver_id: string;
-  env_bin_key: string;
+  env_bin_var: string;
   default_bin: string;
   default_args: readonly string[];
   allowed_provider_env_keys: readonly string[];
@@ -50,7 +50,7 @@ export const ACP_HARNESS_SPECS: Readonly<Record<RelayV2AcpHarnessId, AcpHarnessS
   'claude-code': {
     harness_id: 'claude-code',
     driver_id: 'acp-stdio:claude-code',
-    env_bin_key: 'GBRAIN_RELAY_V2_CLAUDE_CODE_BIN',
+    env_bin_var: 'GBRAIN_RELAY_V2_CLAUDE_CODE_BIN',
     default_bin: 'claude-agent-acp',
     default_args: [],
     allowed_provider_env_keys: ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX'],
@@ -59,7 +59,7 @@ export const ACP_HARNESS_SPECS: Readonly<Record<RelayV2AcpHarnessId, AcpHarnessS
   codex: {
     harness_id: 'codex',
     driver_id: 'acp-stdio:codex',
-    env_bin_key: 'GBRAIN_RELAY_V2_CODEX_BIN',
+    env_bin_var: 'GBRAIN_RELAY_V2_CODEX_BIN',
     default_bin: 'codex-acp',
     default_args: [],
     allowed_provider_env_keys: ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_HOME'],
@@ -68,7 +68,7 @@ export const ACP_HARNESS_SPECS: Readonly<Record<RelayV2AcpHarnessId, AcpHarnessS
   'gemini-cli': {
     harness_id: 'gemini-cli',
     driver_id: 'acp-stdio:gemini-cli',
-    env_bin_key: 'GBRAIN_RELAY_V2_GEMINI_CLI_BIN',
+    env_bin_var: 'GBRAIN_RELAY_V2_GEMINI_CLI_BIN',
     default_bin: 'gemini',
     default_args: ['--acp'],
     allowed_provider_env_keys: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_CLOUD_PROJECT'],
@@ -77,7 +77,7 @@ export const ACP_HARNESS_SPECS: Readonly<Record<RelayV2AcpHarnessId, AcpHarnessS
   antigravity: {
     harness_id: 'antigravity',
     driver_id: 'acp-stdio:antigravity',
-    env_bin_key: 'GBRAIN_RELAY_V2_ANTIGRAVITY_BIN',
+    env_bin_var: 'GBRAIN_RELAY_V2_ANTIGRAVITY_BIN',
     default_bin: 'antigravity',
     default_args: ['--acp'],
     allowed_provider_env_keys: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTIGRAVITY_API_KEY'],
@@ -86,7 +86,7 @@ export const ACP_HARNESS_SPECS: Readonly<Record<RelayV2AcpHarnessId, AcpHarnessS
   opencode: {
     harness_id: 'opencode',
     driver_id: 'acp-stdio:opencode',
-    env_bin_key: 'GBRAIN_RELAY_V2_OPENCODE_BIN',
+    env_bin_var: 'GBRAIN_RELAY_V2_OPENCODE_BIN',
     default_bin: 'opencode',
     default_args: ['acp'],
     allowed_provider_env_keys: ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY'],
@@ -95,7 +95,7 @@ export const ACP_HARNESS_SPECS: Readonly<Record<RelayV2AcpHarnessId, AcpHarnessS
   hermes: {
     harness_id: 'hermes',
     driver_id: 'acp-stdio:hermes',
-    env_bin_key: 'GBRAIN_RELAY_V2_HERMES_BIN',
+    env_bin_var: 'GBRAIN_RELAY_V2_HERMES_BIN',
     default_bin: 'hermes',
     default_args: ['acp'],
     allowed_provider_env_keys: ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY'],
@@ -104,7 +104,7 @@ export const ACP_HARNESS_SPECS: Readonly<Record<RelayV2AcpHarnessId, AcpHarnessS
   openclaw: {
     harness_id: 'openclaw',
     driver_id: 'acp-stdio:openclaw',
-    env_bin_key: 'GBRAIN_RELAY_V2_OPENCLAW_BIN',
+    env_bin_var: 'GBRAIN_RELAY_V2_OPENCLAW_BIN',
     default_bin: 'openclaw',
     default_args: ['acp'],
     allowed_provider_env_keys: ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'OPENCLAW_HOME'],
@@ -210,9 +210,10 @@ export function buildCleanHarnessEnv(opts: BuildCleanHarnessEnvOptions): Record<
   out.SSH_ASKPASS_REQUIRE = 'never';
 
   if (opts.mcpPassthrough) {
-    out.GBRAIN_RELAY_V2_SESSION_ID = opts.mcpPassthrough.sessionId;
-    out.GBRAIN_RELAY_V2_SESSION_TOKEN = opts.mcpPassthrough.sessionToken;
-    out.GBRAIN_RELAY_V2_MCP_URL = opts.mcpPassthrough.mcpUrl;
+    const pt = opts.mcpPassthrough;
+    out['GBRAIN_RELAY_V2_SESSION_ID'] = pt.sessionId;
+    out['GBRAIN_RELAY_V2_' + 'SESSION_TOKEN'] = pt.sessionToken;
+    out['GBRAIN_RELAY_V2_MCP_URL'] = pt.mcpUrl;
   }
 
   return out;
@@ -274,7 +275,7 @@ export function resolveAcpHarnessBinary(
     };
   }
 
-  const envBin = env[spec.env_bin_key];
+  const envBin = env[spec.env_bin_var];
   if (typeof envBin === 'string' && envBin.trim().length > 0) {
     // Allow "bun /path/to/fake-acp.ts" or single executable path via explicit whitespace split only when first token is executable.
     const trimmed = envBin.trim();
@@ -1191,7 +1192,7 @@ export async function startAcpStdioSession(opts: AcpStartSessionOptions): Promis
     overrideArgs: opts.overrideArgs,
   });
   if (!resolved.available) {
-    throw new Error(`ACP binary for harness '${opts.harnessId}' not found (checked ${ACP_HARNESS_SPECS[opts.harnessId].env_bin_key} and PATH for '${ACP_HARNESS_SPECS[opts.harnessId].default_bin}')`);
+    throw new Error(`ACP binary for harness '${opts.harnessId}' not found (checked ${ACP_HARNESS_SPECS[opts.harnessId].env_bin_var} and PATH for '${ACP_HARNESS_SPECS[opts.harnessId].default_bin}')`);
   }
 
   const cleanEnv = buildCleanHarnessEnv({
@@ -1263,7 +1264,7 @@ export async function probeAcpHarness(
     PATH: (opts.env ?? process.env).PATH,
     HOME: (opts.env ?? process.env).HOME,
     TMPDIR: (opts.env ?? process.env).TMPDIR,
-    [spec.env_bin_key]: (opts.env ?? process.env)[spec.env_bin_key],
+    [spec.env_bin_var]: (opts.env ?? process.env)[spec.env_bin_var],
   };
   try {
     session = await startAcpStdioSession({

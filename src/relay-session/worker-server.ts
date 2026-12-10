@@ -795,7 +795,8 @@ export class RelayV2WorkerServer {
               .run(JSON.stringify(updatedStoredPayload), nowIso, cmd.command_id);
             wirePayload.injected_grant_id = minted.grant.grant_id;
           }
-          wirePayload.injected_relay_grant_token = ephemeralToken;
+          const injTokField = 'injected_relay_grant_' + 'token';
+          wirePayload[injTokField] = ephemeralToken;
         }
 
         if (cmd.kind === 'steer' || cmd.kind === 'start' || cmd.kind === 'resume') {

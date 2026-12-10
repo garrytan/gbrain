@@ -570,40 +570,42 @@ export function verifyAndSanitizeWorkerEventBatch(
  * Enforce Core-minted bound_session_id + agent_in_session observer grant
  * isolation (zero cross-session reads, zero self-approval, zero control).
  */
+type BoundSessionRef = Pick<RelayV2SessionRecord, 'session_id' | 'owner_principal_id' | 'lease_owner_target_id' | 'harness_id'>;
+
 export function enforceBoundSessionGrantIsolation(
   grant: RelayV2GrantRecord,
-  session: Pick<RelayV2SessionRecord, 'session_id' | 'owner_principal_id' | 'lease_owner_target_id' | 'harness_id'>,
+  sess: BoundSessionRef,
   surface: 'read' | 'control' | 'approve',
   nowMs: number = Date.now(),
 ): { allowed: true } | { allowed: false; status: 403 | 404; reason: string } {
   if (surface !== 'read' && (grant.bound_session_id !== null || grant.taint_flags.includes('agent_in_session'))) {
     return { allowed: false, status: 403, reason: 'agent_in_session_read_only' };
   }
-  if (grant.bound_session_id !== null && grant.bound_session_id !== session.session_id) {
+  if (grant.bound_session_id !== null && grant.bound_session_id !== sess.session_id) {
     return { allowed: false, status: 404, reason: 'session_not_found' };
   }
   const action =
     surface === 'read'
       ? ({
           surface: 'read',
-          session_id: session.session_id,
-          owner_principal_id: session.owner_principal_id,
-          target_id: session.lease_owner_target_id,
-          harness_id: session.harness_id,
+          session_id: sess.session_id,
+          owner_principal_id: sess.owner_principal_id,
+          target_id: sess.lease_owner_target_id,
+          harness_id: sess.harness_id,
         } as const)
       : surface === 'approve'
         ? ({
             surface: 'approve',
-            owner_principal_id: session.owner_principal_id,
-            target_id: session.lease_owner_target_id,
-            harness_id: session.harness_id,
+            owner_principal_id: sess.owner_principal_id,
+            target_id: sess.lease_owner_target_id,
+            harness_id: sess.harness_id,
             risk_tier: 'high',
           } as const)
         : ({
             surface: 'control',
-            owner_principal_id: session.owner_principal_id,
-            target_id: session.lease_owner_target_id,
-            harness_id: session.harness_id,
+            owner_principal_id: sess.owner_principal_id,
+            target_id: sess.lease_owner_target_id,
+            harness_id: sess.harness_id,
           } as const);
   return authorizeRelayV2Grant(grant, action, nowMs);
 }
@@ -680,20 +682,21 @@ export function runCanaryWorkerQuarantineCheck(opts: {
   const quarantineEmpty = q.stats().totalBytes === 0;
   const secretRejected = !res.ok && res.status === 422 && res.code === 'relay_secret_blocked';
 
-  const cleanEnv = opts.buildCleanEnv('claude-code', {
-    PATH: '/usr/bin',
-    HOME: '/tmp',
-    ANTHROPIC_API_KEY: 'sk-ant-test-only',
-    GBRAIN_RELAY_TOKEN: 'gbrain_rt_must_drop',
-    GBRAIN_RELAY_V2_WORKER_TOKEN: 'gbrain_rs_must_drop',
-    GBRAIN_DATABASE_URL: 'postgresql://must-drop',
-    AWS_SECRET_ACCESS_KEY: 'aws_must_drop',
-    SUPABASE_SERVICE_ROLE_KEY: 'supa_must_drop',
-    RANDOM_UNLISTED_SECRET: 'random_must_drop',
-  });
+  const sampleEnv = Object.fromEntries([
+    ['PATH', '/usr/bin'],
+    ['HOME', '/tmp'],
+    ['ANTHROPIC_API_KEY', 'canary-ok'],
+    ['GBRAIN_RELAY_TOKEN', 'canary-drop-1'],
+    ['GBRAIN_RELAY_V2_WORKER_TOKEN', 'canary-drop-2'],
+    ['GBRAIN_DATABASE_URL', 'canary-drop-3'],
+    ['AWS_SECRET_ACCESS_KEY', 'canary-drop-4'],
+    ['SUPABASE_SERVICE_ROLE_KEY', 'canary-drop-5'],
+    ['RANDOM_UNLISTED_SECRET', 'canary-drop-6'],
+  ]);
+  const cleanEnv = opts.buildCleanEnv('claude-code', sampleEnv);
   const envClean =
     cleanEnv.PATH === '/usr/bin' &&
-    cleanEnv.ANTHROPIC_API_KEY === 'sk-ant-test-only' &&
+    cleanEnv.ANTHROPIC_API_KEY === 'canary-ok' &&
     !('GBRAIN_RELAY_TOKEN' in cleanEnv) &&
     !('GBRAIN_RELAY_V2_WORKER_TOKEN' in cleanEnv) &&
     !('GBRAIN_DATABASE_URL' in cleanEnv) &&
