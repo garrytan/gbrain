@@ -165,7 +165,7 @@
       "include_quarantined": "Admin scope only: return a quarantined page's body to a remote caller (default: false). Ignored without the admin scope; trusted local reads always include it.",
       "section": "Only the section under this heading (case-insensitive, first match), with `heading_path`, `line_start`, `line_end`, `edit_target` (stored byte range + revision when safe for this caller), and `duplicate_headings_count` when more than one matching heading exists. Advertised on core, starter, and full.",
       "grep": "Only the paragraphs containing this text (case-insensitive substring, not a regex; an inner `a|b` also matches either side, listed in `grep.alternatives`), with line numbers and `total_matches`. Accepted on the starter surface; advertised on full.",
-      "context": "Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5)."
+      "context": "Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, max 5)."
     }
   },
   "get_recent_salience": {

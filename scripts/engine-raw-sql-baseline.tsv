@@ -626,6 +626,7 @@ src/core/migration-preludes.ts	execute_raw	12
 src/core/minions/admission.ts	execute_raw	1
 src/core/minions/authorize-legacy.ts	execute_raw	7
 src/core/minions/budget-meter.ts	sql_template	14
+src/core/minions/claim-readback.ts	execute_raw	1	minion_jobs readback after lost claim reply (#11354); stays raw until minions moves behind engine methods
 src/core/minions/db-probe.ts	execute_raw	2
 src/core/minions/delegated-admission.ts	execute_raw	4
 src/core/minions/delegated-policy.ts	execute_raw	1

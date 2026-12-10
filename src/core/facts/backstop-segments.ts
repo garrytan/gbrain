@@ -116,7 +116,7 @@ export async function runSegmentedBackstop<R extends { inserted: number; skipped
         if ('refused' in metered) { stop = metered.refused.reason === 'purge_sweep_pending' ? 'purge_sweep_pending' : 'cap_reached'; break; }
         const result = metered.value;
         results.push(result);
-        if (result.skipped_reason) { stop = 'skipped'; break; }
+        if (result.skipped_reason || run.signal?.aborted) { stop = 'skipped'; break; }
         done.set(ordinal, { ordinal, sha: key, facts: result.inserted });
         extracted.add(`${hex(segment.contextHash)}:${key}`);
       }
