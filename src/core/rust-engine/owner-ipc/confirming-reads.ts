@@ -764,9 +764,18 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   'expireFactsOfGonePages',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'expireApprovedFacts', 'replaceVersionChangeReasons',
 
-  'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt',
-  'acquirePeoplePromotionLease', 'releasePeoplePromotionLease',
-  'settleNoopEmbeddingRows', 'lockNoopEmbeddingWindow',
+
+  'detachFenceRowFacts', 
+  'linkStruckDuplicateFacts', 
+  'lockAgentWritebackSetting', 
+  'lockApprovedFacts', 
+  'lockPageById', 
+  'lockReconcileRevision', 
+  'lockSourceShared', 
+  'moveFactClaimDates', 
+  'restoreExtractorFact', 
+  'setTakeSupersededBy', 
+  'supersedeDuplicateFacts', 
 ]);
 
 /**
