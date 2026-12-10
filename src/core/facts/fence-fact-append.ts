@@ -58,6 +58,7 @@ import type { TrustTier } from '../trust/tier.ts';
 import { extractFactsFromFenceText, pageFactDate } from './extract-from-fence.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { rememberAcceptsPageCreatedSince } from '../persistence/page-identity.ts';
+import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { fenceRowOf, withHeldFactsFence, type FenceRowInput } from './unfenced-facts.ts';
 import { rewriteVersionBodies } from './purge.ts';
 import { carriesClaimSql, claimNeedles } from './purge-verify.ts';
@@ -157,8 +158,8 @@ export async function prepareFenceFactCreate(engine: BrainEngine, row: WriteRequ
   input: { fact: NewFact & { valid_from: Date | null }; pendingTier: TrustTier; frontmatter: string; heading: string; storedVisibility?: string; multiPageTargets?: boolean }, signal?: AbortSignal): Promise<FenceFactAppend> {
   refuseRuleFactTarget(row.slug, input.fact.entity_slug);
   const page = { sourceId: row.source_id, slug: row.slug };
-  const [indexedMax] = await engine.executeRaw<{ n: number }>('SELECT COALESCE(MAX(row_num),0)::int AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [row.source_id, row.slug]);
-  const rowNum = (indexedMax?.n ?? 0) + 1;
+  const indexedMax = await engine.maxFenceRowNum(row.source_id, row.slug);
+  const rowNum = indexedMax + 1;
   const { expected_revision: _ignored, ...intent } = row.intent ?? {};
   const content = `${input.frontmatter}\n${upsertFactRow(`${input.heading}\n`, fenceCellFor(input.fact, rowNum, row.slug)).body}`;
   const prepared = await withPendingFenceRows({ ...page, rowNums: [rowNum], tier: input.pendingTier },
@@ -215,17 +216,18 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
   const fencesNormalized = target.fixes.length ? { fences_normalized: pageFencesNormalized({ sourceId: row.source_id, slug: row.slug, fixes: target.fixes,
     writer: row.principal_kind, path: snapshot?.page.source_path ?? null, remote: row.authority.remote }) } : {};
   // #6696 C9: a facts row the fence does not hold (extraction, a hand edit) still owns its row_num, so the new row numbers past both.
-  const [indexedMax] = await engine.executeRaw<{ n: number }>('SELECT COALESCE(MAX(row_num),0)::int AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [row.source_id, row.slug]);
+  const indexedMax = await engine.maxFenceRowNum(row.source_id, row.slug);
   // #6686: the fence is edited in the section it lives in (a lone timeline fence stays below the sentinel); the other section is kept byte for byte.
   const section = factsFenceSection(target.page);
   const fenced = { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline ?? '' };
-  const rowNum = Math.max(indexedMax?.n ?? 0, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, page).facts.map(f => f.rowNum))) + 1;
+  const rowNum = Math.max(indexedMax, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, page).facts.map(f => f.rowNum))) + 1;
   const cell = fenceCellFor(fact, rowNum, row.slug);
   const unfenced = snapshot ? (await withHeldFactsFence(engine, row.source_id, row.slug, fenced))[section] : fenced[section];
   // #6385 R12: an entity fence that does not parse cleanly refuses typed instead of losing the rows it skipped.
   const appended = refuseUnparsedRewrite(target.page, row.slug, row.source_id, () => upsertFactRow(unfenced, cell, page));
   let next = { ...fenced, [section]: appended.body };
   if (input.supersede) next = strikeFactRowInPage({ ...next, slug: row.slug }, input.supersede.rowNum, rowNum, input.supersede.validUntil ? formatFenceDate(input.supersede.validUntil) : undefined);
+  const clearHold = snapshot !== null && readFenceBlocks(next, 'facts').state === 'parsed';
   const content = serializePageToMarkdown({ ...base, ...next }, snapshot?.tags ?? []);
   // The canonical parser/chunker and durable filesystem publication; the CAS binds this render to the snapshot.
   // #5575 ENG-1: the new row has no facts row yet; its chunks are cut at the append's tier.
@@ -271,6 +273,7 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
   }
   return { prepared, rowNum, fencesNormalized, apply: async tx => {
     const pageReceipt = await withPageTierKept(tx, page, () => prepared.apply(tx));
+    if (clearHold && !prepared.noop) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: row.source_id, ownerKey: fenceOwnerKey(row.slug) });
     if (snapshot && isHoldingSlug(row.slug) && !isSegmentedPage(snapshot.page)) await pruneHoldingPageVersions(tx, snapshot.page.id);
     const indexed = { ...fact, valid_from: fact.valid_from ?? pageDate };
     return { id: await insert(tx, rowNum, input.storedVisibility ? { ...indexed, visibility: input.storedVisibility as NewFact['visibility'] } : indexed), pageReceipt };
@@ -305,11 +308,18 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   // `drop` takes out struck rows (the withdrawn held rows of an entity that leaves the holding page).
   const rows = parsed.facts.filter(f => !(drop.has(f.rowNum) && !f.active) && (!retire.remove || !retired.has(f.rowNum) || !f.active)).map(f => !retired.has(f.rowNum) || !f.active ? f : retire.forgotten ? withdrawnFact(f, (retire.validUntil ?? new Date()).toISOString().slice(0, 10), retire.note)
     : { ...f, active: false, context: [retire.note, f.context?.trim()].filter(Boolean).join(' | '), ...(until ? { validUntil: until } : {}) });
-  const content = serializePageToMarkdown({ ...base, ...fenced, [section]: replaceOrInsertFactsFence(fenced[section], renderFactsTable(rows)) }, snapshot.tags);
+  const next = { ...fenced, [section]: replaceOrInsertFactsFence(fenced[section], renderFactsTable(rows)) };
+  const clearHold = readFenceBlocks(next, 'facts').state === 'parsed';
+  const content = serializePageToMarkdown({ ...base, ...next }, snapshot.tags);
   const prepared = await preparePageMutation(engine, { ...row, slug, page_id: snapshot.page.id,
     intent: { ...row.intent, content, expected_revision: snapshot.revision, force: false } }, config, undefined, signal, { unprojected: true, ...(retire.multiPageTargets ? { multiPageTargets: true } : {}) });
-  return { slug, pageId: snapshot.page.id, observedRevision: prepared.observedRevision, mutation: prepared, ...(prepared.file ? { file: prepared.file } : {}),
-    ...(prepared.validate ? { validate: (tx: BrainEngine) => prepared.validate!(tx) } : {}), apply: (tx, preimage) => prepared.apply(tx, preimage) };
+  const apply: PreparedMutation['apply'] = async (tx, preimage) => {
+    const receipt = await prepared.apply(tx, preimage);
+    if (clearHold && !prepared.noop) await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId: row.source_id, ownerKey: fenceOwnerKey(slug) });
+    return receipt;
+  };
+  return { slug, pageId: snapshot.page.id, observedRevision: prepared.observedRevision, mutation: { ...prepared, apply }, ...(prepared.file ? { file: prepared.file } : {}),
+    ...(prepared.validate ? { validate: (tx: BrainEngine) => prepared.validate!(tx) } : {}), apply };
 }
 
 

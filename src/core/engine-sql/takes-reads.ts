@@ -427,3 +427,4 @@ export async function readTakeTrustRef(tx: Raw, id: number): Promise<TakeTrustRe
   return { id: Number(row.id), source_id: row.source_id, claim: row.claim, trust_tier: row.trust_tier, write_origin: origin ?? null,
     active: !!row.active, quarantined: !!row.quarantined };
 }
+

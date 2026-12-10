@@ -30,6 +30,7 @@ import {
 import { reservationCostUsd } from './budget/reservation-cost.ts';
 import { thinkingOffOutputCap } from './ai/gateway.ts';
 import type { CRMode } from './types.ts';
+import { requireLegacyPart5Sql } from './legacy-part5-surface.ts';
 
 export const SYNOPSIS_SWEEP_JOB = 'contextual_reindex_per_chunk';
 export const SYNOPSIS_SWEEP_ARGV = ['gbrain', 'reindex', '--synopsis'] as const;
@@ -49,6 +50,7 @@ export interface SynopsisTierConfig {
 }
 
 export async function readSynopsisTierConfig(engine: BrainEngine): Promise<SynopsisTierConfig> {
+  requireLegacyPart5Sql(engine, 'readSynopsisTierSources');
   const knobs = resolveSearchMode(await loadSearchModeConfig(engine));
   const killSwitch = knobs.contextual_retrieval_disabled === true;
   // #9683: the NULL row says a page's trusted frontmatter picks the tier (the trust rule of eligiblePagesSql).

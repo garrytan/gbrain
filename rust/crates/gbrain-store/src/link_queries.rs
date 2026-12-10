@@ -53,6 +53,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
+pub(crate) mod relationship_refresh;
+pub use relationship_refresh::RefreshContext;
 mod edge_filter;
 use edge_filter::edge_passes;
 pub use edge_filter::{DuringWindow, EdgeTemporalPolicy};
@@ -194,6 +196,7 @@ pub struct KeepPair {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RemoveBySourceOptions {
+    pub refresh: RefreshContext,
     pub link_source: Option<String>,
     pub keep_typed_ner_pairs: Vec<KeepPair>,
 }
@@ -672,6 +675,56 @@ fn is_attendance_origin_page(
     pt == "note" && fm_str("legacy_type").is_some_and(is_meeting_or_transcript)
 }
 
+fn derived_origin_page(read: &dyn KvRead, origin: &DerivedOrigin) -> Result<Option<PageRecord>> {
+    find_in_scope(
+        read,
+        &origin.slug.to_lowercase(),
+        &Some(origin.source_id.clone()),
+        &None,
+        false,
+    )
+}
+
+/// Exact parity with `isRetiredPageFrontmatter` in `src/core/entities/resolve.ts`.
+/// This intentionally differs from the SQL retirement predicate: attendance uses JavaScript's
+/// `JSON.stringify` coercion and `String#toLowerCase`, not Postgres `->>` and `lower`.
+fn is_retired_attendance_frontmatter(frontmatter: &serde_json::Map<String, Value>) -> bool {
+    let text = |key: &str| match frontmatter.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(value)) => value.clone(),
+        Some(value) => value.to_string(),
+    };
+    let canonical = text("canonical").to_lowercase();
+    canonical == "false"
+        || canonical == "no"
+        || !text("superseded_by").trim_matches(' ').is_empty()
+        || !text("merged_into").trim_matches(' ').is_empty()
+        || attendance_status_says_redirect(&text("status"))
+}
+
+/// JavaScript's ASCII `/i` status words with `[^a-z]` boundaries. In particular, non-ASCII
+/// letters are boundaries: `\u{0130}alias` and `\u{212A}alias` match, while `al\u{0130}as` and
+/// `al\u{212A}as` do not.
+fn attendance_status_says_redirect(status: &str) -> bool {
+    let chars: Vec<char> = status.chars().collect();
+    ["alias", "redirect", "redirected"].iter().any(|word| {
+        let word: Vec<char> = word.chars().collect();
+        if word.len() > chars.len() {
+            return false;
+        }
+        (0..=chars.len().saturating_sub(word.len())).any(|start| {
+            let end = start + word.len();
+            let boundary = |at: Option<&char>| at.is_none_or(|c| !c.is_ascii_alphabetic());
+            boundary(start.checked_sub(1).and_then(|i| chars.get(i)))
+                && boundary(chars.get(end))
+                && chars[start..end]
+                    .iter()
+                    .zip(&word)
+                    .all(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
+        })
+    })
+}
+
 /// `publishDerivedLinks` for one origin, inside the caller's write transaction.
 fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> Result<Value> {
     let origin = &item.origin;
@@ -686,13 +739,7 @@ fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> 
         ));
     }
     // assertPageRevision over a live-rows snapshot of the origin.
-    let snapshot = find_in_scope(
-        &*tx,
-        &origin.slug.to_lowercase(),
-        &Some(origin.source_id.clone()),
-        &None,
-        false,
-    )?;
+    let snapshot = derived_origin_page(&*tx, origin)?;
     let current = snapshot.as_ref().map(|p| p.knowledge_revision.clone());
     let expected = origin.expected_revision.as_ref().map(|r| r.to_lowercase());
     if current != expected {
@@ -750,6 +797,17 @@ fn publish(tx: &mut dyn KvWrite, index: usize, item: &DerivedItem, now: i64) -> 
                 "A derived link endpoint changed after type resolution",
             ));
         }
+    }
+    if is_retired_attendance_frontmatter(&page.frontmatter)
+        && item
+            .rows
+            .iter()
+            .any(|row| opt(&row.link_type) == "attended")
+    {
+        return Err(invalid_state(
+            "attendance_retired",
+            "Canonical attendance requires a live non-retired origin",
+        ));
     }
     let reversed: Vec<&LinkBatchInput> = item
         .rows
@@ -981,6 +1039,15 @@ impl Store {
     /// `replaceDerivedLinks` and `replaceDerivedLinksBatch`: every origin in order, in one write
     /// transaction; any failure rolls every origin back. Returns `[{ created, removed }]`.
     pub fn replace_derived_links(&self, items: &[DerivedItem]) -> Result<Vec<Value>> {
+        self.replace_derived_links_with_refresh(items, &RefreshContext::default())
+    }
+
+    /// The served writer's per-call semantics and public classification policy.
+    pub fn replace_derived_links_with_refresh(
+        &self,
+        items: &[DerivedItem],
+        ctx: &RefreshContext,
+    ) -> Result<Vec<Value>> {
         for item in items {
             for row in &item.rows {
                 crate::links::no_nul(
@@ -1008,7 +1075,26 @@ impl Store {
             let now = self.env.now_micros();
             let mut out = Vec::with_capacity(items.len());
             for (i, item) in items.iter().enumerate() {
+                let mut touched = Vec::new();
+                // Match publication's canonical slug lookup before collecting affected keys.
+                let origin = derived_origin_page(&*tx, &item.origin)?;
+                if let Some(p) = &origin {
+                    touched.extend(link_temporal::keys_for_origin(
+                        &*tx,
+                        p.id,
+                        &ctx.temporal_types(),
+                    )?);
+                }
                 out.push(publish(tx, i, item, now)?);
+                if let Some(p) = &origin {
+                    touched.extend(link_temporal::keys_for_origin(
+                        &*tx,
+                        p.id,
+                        &ctx.temporal_types(),
+                    )?);
+                }
+                // SQL refreshes each origin in order, including remove/recreate history.
+                relationship_refresh::refresh(tx, touched, ctx, now)?;
             }
             Ok(out)
         })
@@ -1044,6 +1130,7 @@ impl Store {
                 return Ok(0);
             };
             let mut removed = 0u64;
+            let mut touched = Vec::new();
             for from in scope {
                 for link in out_links(&*tx, from)? {
                     if link.link_source.as_deref() != Some(link_source) {
@@ -1054,10 +1141,12 @@ impl Store {
                     {
                         continue;
                     }
+                    touched.push(relationship_refresh::key(&link));
                     delete_link(tx, &link)?;
                     removed += 1;
                 }
             }
+            relationship_refresh::refresh(tx, touched, &options.refresh, self.env.now_micros())?;
             Ok(removed)
         })
     }

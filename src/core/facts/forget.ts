@@ -270,11 +270,7 @@ export async function forgetFactInFence(
   if (await isWriteThroughDisabled(engine) || await readOnlyCheckout(engine, row.source_id)) return legacyExpire();
 
   // Look up source.local_path.
-  const sources = await engine.executeRaw<SourceRow>(
-    `SELECT id, local_path FROM sources WHERE id = $1 LIMIT 1`,
-    [row.source_id],
-  );
-  const localPath = sources[0]?.local_path ?? null;
+  const localPath = await engine.readSourceLocalPath(row.source_id);
   if (!localPath) return legacyExpire();
 
   const slug = row.source_markdown_slug!;

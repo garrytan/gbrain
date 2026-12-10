@@ -620,6 +620,58 @@ describe.skipIf(!NODE)('every skill source OpenClaw loads', () => {
     expect(oc.recent.by_audience).toEqual({ unknown: 1 });
   });
 
+  test('gbrain setup openclaw --skills-index-only indexes skills.load.extraDirs (~ expanded, last-listed wins) without gateway or CLI (GST-5897)', async () => {
+    const b = box({ openclaw: false });
+    const extraLow = join(b.home, 'private-skills-low');
+    const extraHigh = join(b.home, 'private-skills-high');
+    skill(extraLow, 'book-notes', 'Older low-priority book notes skill');
+    skill(extraLow, 'low-only', 'Use when you run a low-only workflow');
+    skill(extraHigh, 'book-notes', 'Use when you mine private book notes');
+    writeFileSync(
+      join(b.state, 'openclaw.json'),
+      JSON.stringify({ skills: { load: { extraDirs: ['~/private-skills-low', '~/private-skills-high', '~/missing-dir'] } } }),
+    );
+    // Initial setup writes state (exits 3 only because fake openclaw binary is absent); refresh via --skills-index-only exits 0
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 3);
+    const refresh = await runCli(['setup', 'openclaw', '--skills-index-only', '--json'], { env: b.env, timeoutMs: 110_000 });
+    expectExit(refresh, 0);
+    const a = readState(b).agents.main;
+    expect(a.skill_roots).toEqual([
+      { dir: realpathSync(ws(b)), source: 'openclaw-workspace' },
+      { dir: realpathSync(extraHigh), source: 'openclaw-extra' },
+      { dir: realpathSync(extraLow), source: 'openclaw-extra' },
+    ]);
+    expect(a.skill_files['book-notes']).toBe(realpathSync(join(extraHigh, 'book-notes', 'SKILL.md')));
+    expect(a.skill_files['low-only']).toBe(realpathSync(join(extraLow, 'low-only', 'SKILL.md')));
+
+    // Removing extraLow from openclaw.json and refreshing offline drops extraLow cleanly instead of resurrecting it from prior skill_roots
+    writeFileSync(
+      join(b.state, 'openclaw.json'),
+      JSON.stringify({ skills: { load: { extraDirs: ['~/private-skills-high'] } }, tools: { fs: { workspaceOnly: true } } }),
+    );
+    const afterRemove = await runCli(['setup', 'openclaw', '--skills-index-only', '--json'], { env: b.env, timeoutMs: 110_000 });
+    expectExit(afterRemove, 0);
+    const a2 = readState(b).agents.main;
+    expect(a2.skill_roots).toEqual([
+      { dir: realpathSync(ws(b)), source: 'openclaw-workspace' },
+      { dir: realpathSync(extraHigh), source: 'openclaw-extra' },
+    ]);
+    expect(a2.skill_files['low-only']).toBeUndefined();
+    expect(a2.path_reads).toBe('workspace');
+
+    // Unreadable openclaw.json (EISDIR) fails cleanly at the setup boundary and preserves prior state + security policy
+    const badCfgDir = join(b.root, 'openclaw-config-dir');
+    mkdirSync(badCfgDir, { recursive: true });
+    const stateBeforeBadCfg = readFileSync(statePath(b), 'utf8');
+    const unreadable = await runCli(
+      ['setup', 'openclaw', '--skills-index-only', '--json'],
+      { env: { ...b.env, OPENCLAW_CONFIG_PATH: badCfgDir }, timeoutMs: 110_000 },
+    );
+    expect(unreadable.exitCode).not.toBe(0);
+    expect(JSON.parse(unreadable.stdout)?.skill_resolver?.error?.code).toBe('skill_resolver_setup_incomplete');
+    expect(readFileSync(statePath(b), 'utf8')).toBe(stateBeforeBadCfg);
+  });
+
   test('when OpenClaw does not answer, a refresh keeps the skill roots it reported last time instead of dropping their skills', async () => {
     const b = box();
     const s = sources(b);

@@ -10,6 +10,86 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.831.0] - 2026-12-10
+
+**Fixed `statement_timeout` failures in `embed --stale --facts` and `doctor --only fact_take_vectors` on large Postgres brains.**
+
+<!-- behavior-change: openclaw_strict_wildcard_attestation_gst5998 -->
+**Hardens OpenClaw strictOwnerScope against wildcard attestation bypasses and malformed empty-agent keys, and hardens skills.load.extraDirs resolution.**
+
+**Rust link writes now update temporal relationship state in the same transaction.**
+
+**Rust brains support more typed storage operations while the engine remains opt-in.**
+
+**Forgotten facts keep the source database's text-matching rules after a Rust store copy.**
+
+### Fixed
+- **Prevented quadratic `fact_withdrawals` Merge Anti Joins on unanalyzed Postgres tables (#11350, reported by @PropFunderBrett)** — Fact-embedding census, repair batches, vector-coverage checks, and sibling multi-row withdrawal queries now precompute fact fingerprints once per candidate fact behind an `OFFSET 0` lateral barrier and key withdrawal anti-joins strictly on `fact_hash` so Postgres never recomputes fingerprints per `(fact, withdrawal)` pair.
+
+- Wildcard entries in `ownerSessionPatterns` (such as `agent:main:subagent:*` or `agent:main:*`) no longer satisfy per-session owner attestation under `strictOwnerScope: true` for subagents without verified owner parent lineage, direct DMs, conversation threads, 3-segment local named sessions, or unrecognized keys, so those sessions and any subagent spawned from them now fail closed unless matched by an exact non-wildcard session key or host attestation (GST-5998).
+- Malformed keys with empty agent segments such as `agent::main` or `agent: :main` no longer classify as owner `main` sessions, and explicit cron patterns under `strictOwnerScope: true` (such as `agent:main:cron:*` or `agent:main:cron:owner-*`) admit trusted owner crons while excluding untrusted ones and catch-all globs like `agent:main:*` without breaking non-strict defaults (GST-5998).
+- Hardened `openclawExtraDirs()`, `openclawSkillRoots()`, and `syncOpenclawSkillPlugin()` to parse `skills.load.extraDirs` from `openclaw.json` with cross-platform tilde expansion, canonical last-listed-wins deduplication, final-admission filesystem-root rejection, separation of config-owned extras from cached host-discovered roots so removed extras drop cleanly offline, and structured failure preserving prior policy when `openclaw.json` is unreadable (GST-5897).
+
+- CJK keyword search on large Postgres brains now runs candidate-first ID narrowing with longest-term-first `AND` ordering and deferred primary-key TF scoring, reuses cached candidate IDs without rescanning `content_chunks` when full scoring times out, preserves strict matches if OR fallback times out, jumps straight to OR salvage on strict timeouts, gives single-term queries the full scan budget, and removes `pg_class.reltuples` reads on PGLite (#10613, reported by @HirotakeMachiyama).
+
+- Refresh state and event relationships after six served link writers, including removals and multi-origin batches.
+- Keep public relationship evidence independent of caller privileges and resolve temporal types separately for each brain.
+- Refuse the unavailable Rust stale-relationship sweep explicitly; existing stale state and origin/privacy changes still need repair elsewhere.
+
+<!-- behavior-change: rust_link_relationship_refresh -->
+
+- Use one validated text rule for withdrawal checks, local withdrawal writes, and private backing facts. Fresh native stores no longer match distinct Unicode claims through a different rule.
+- Keep punctuation-equivalent legacy withdrawals effective in refusal, discovery, and replacement checks.
+- Purge, expiry, discovery and claim checks on a store copied from an en-US database use that database's text rules, so a purged or forgotten claim is not saved again.
+- `gbrain engine shadow reseed --yes --expect <plan_hash>` and `gbrain engine shadow seed --restart` now work on an old shadow store that every normal open refuses.
+
+### Added
+- Native Gemini CLI transcript adapter and discovery root under `~/.gemini/tmp` (`GEMINI_CONFIG_DIR` and `GEMINI_CLI_HOME` honored), supporting streaming JSONL with `$set`/`$patch`/`$rewindTo`, legacy single-JSON sessions, depth-1 subagent chats, strict symlink confinement, and graceful skipping on malformed files (GST-5928).
+- Opt-in live-session archive embedding via `gbrain transcripts archive run --embed` and `--quiet-minutes N` (including `0` in `transcripts.archive.quiet_minutes`) to release same-day `archive_open_day` holds and embed newly archived pages while keeping default runs keyword-only and backfill cost approval intact (GST-5928).
+
+### Changed
+- Add typed storage operations for access checks, credentials, persistence records, page cleanup, segmented content, retrieval feedback, and background jobs.
+- Keep shared SQL behavior for PGLite and Postgres, with explicit Rust capability refusals for unsupported operations.
+- Rust timeline uses UTC only; non-UTC session zones refuse.
+- Add cross-engine regression tests for populated records, source boundaries, transaction ordering, and timestamp values.
+- Preserve changes from the current master branch. The Rust engine does not become the default engine.
+
+- Seeded stores with unknown text rules refuse use until a verified non-destructive reseed into a new store. Existing data remains intact.
+- A shadow seed refuses a primary database whose text locale is not C.UTF-8 or en_US UTF-8, checked by name and by probe.
+- A refused open after a crash may still let the database library rewrite the store's housekeeping pages; the stored records stay the same.
+- Older addons refuse stores that require the new seed metadata. Native store format and the default engine stay unchanged.
+
+<!-- behavior-change: withdrawal_seed_text_rules -->
+
+## [0.60.830.0] - 2026-12-09
+
+**Fix four community-reported bugs across engine migration, Unicode search truncation, Hermes transcript imports, and page-write fact attribution.**
+
+**Hardened bundled skill runbooks for company brain export, article enrichment, webhook ingestion, cold-start imports, and PDF rendering while keeping all calibrated routing prefixes byte-identical.**
+
+<!-- public-surface: no-behavior-change: reverts unreleased #11305 to restore the prior tools-json golden and green master while #11305 regenerates its OpenClaw bundle -->
+**Reverted #11305 (`bb0f99b1`) while its OpenClaw context-engine bundle regenerates on top of #11333.**
+
+### Fixed
+- **Stale `fence_absent` holds cleared when fact writers restore or repair `## Facts`** — Unprojected fact writers (`remember`, fact retirement, managed entity-fact publication, and unmanaged fence writes and adoption) now clear the page's `fact_fence` `fence_absent` hold inside the same write transaction once the page stores a parsed `## Facts` fence, instead of leaving the hold recorded until a later projected write. Locked with crash-robot `seed=25913` and targeted regression tests across PGLite and Postgres.
+
+- OpenAI Standard token rates for `openai:gpt-5` ($1.25/$10 input/output, $0.125 cached input per 1M tokens) and `openai:gpt-5.2` ($1.75/$14 input/output, $0.175 cached input per 1M tokens) now match OpenAI's published pricing across canonical lookups and local usage-ledger calculations, bumping `CANONICAL_PRICING_VERSION` to `2026-12-09.v1` (#11302).
+- Retired pages with `merged_into`, `superseded_by`, or non-canonical frontmatter are now skipped for meeting attendee link extraction, attended backfill and repair, meeting timeline generation, and Life Chronicle discovery, execution, and backfill (#11255). Existing retired meetings can drop prior body-derived attendance edges with `gbrain extract links --repair-attendance`.
+
+- Engine migration now preserves each page's stored slug spelling through page copies, chunks, links, resume checks, and text-projection rebuilds so legacy uppercase and non-NFC slugs migrate cleanly without breaking fact joins or file paths, while skipping soft-deleted endpoints on copied manual transitions (#11326, contributed by @RYN6666999 and @Masashi-Ono0611).
+- Search result truncation now respects UTF-16 surrogate boundaries across snippet capping, alias hops, exact lookups, redirect collapse, relational hydration, transcript previews, evidence delivery, privacy notices, and fact follow-up hints so emoji and non-BMP characters never split into lone surrogates (#11325, contributed by @dheerajc8073).
+- Hermes transcript imports now filter injected async delegation reports and context-compaction summaries stored under the user role while preserving real user messages after merged compaction markers and existing skill filters (#10828, contributed by @thebergerking91).
+- Page-write fact extraction now clears model-guessed user speaker attribution to null when no captured-session speaker is present while keeping assistant and third-party labels and leaving conversation captures unchanged (#10848, contributed by @thebergerking91 and @Masashi-Ono0611).
+
+- Replaced the shared `brainify-current.env` pointer in `skills/company-brainify/SKILL.md` and `HISTORY-PURGE.md` with a run-specific `BRAINIFY_RUN_ENV` path and bound the run env path, review manifest digest, and team repository URL into the Phase 5 approval check before pushing.
+- Verified that `sources/articles` and `media/articles` resolve strictly inside `BRAIN_DIR` before reading or writing pages in `skills/article-enrichment/SKILL.md`.
+- Hardened `safeHttpUrl` and `safeFenceBody` in `skills/webhook-transforms/hardening.md` to reject credential-bearing URLs, drop query strings and fragments from persisted webhook URLs, and reject over-limit bodies with HTTP 413 instead of truncating at 8 KB.
+- Hardened `skills/webhook-transforms/RUNNER.md` to pass deterministic per-delivery `--request-id` values and pinned dates on `timeline-add`, keep pending continuation records through post-put sync, serialize stale-lock takeover with inode verification, preserve pending files on transient I/O errors while quarantining corrupt JSON via `archiveReplay`, apply bounded exponential backoff on reconcile retries, and catch sync and async `ingest()` errors as HTTP 503.
+- Updated `skills/cold-start/hardening.md` to parse Claude `chat_messages` exports alongside `messages` and `mapping`, fail loudly on unrecognized conversation schemas, skip `STATUS:CANCELLED` calendar events, and reconcile `RECURRENCE-ID` overrides by `UID`.
+- Mapped Unicode checklist indicators to ASCII `[x]` and `[ ]` before pictograph cleanup in `skills/brain-pdf/SKILL.md`.
+
+- Reverted `bb0f99b1` so `master` passes OpenClaw plugin and generated-artifact freshness checks cleanly until #11305 re-lands with a freshly generated bundle.
+
 ## [0.60.829.0] - 2026-12-09
 
 **Keep the salience parity test independent of the wall clock.**

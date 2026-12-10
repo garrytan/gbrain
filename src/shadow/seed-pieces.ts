@@ -35,6 +35,9 @@ import {
   relationTables, unselectable, type SeedTables,
 } from './seed-reads.ts';
 import { nextGeneration } from './follower.ts';
+import { probeSeedFingerprintContext, type SeedFingerprintContext } from './seed-fingerprint-context.ts';
+import { intervalBounds } from './seed-piece-interval.ts';
+import { budgetMinutes, capMechanism, fencedTx } from './seed-piece-limits.ts';
 import {
   newRelationProgress, readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedProgress, storeIdentity, summarizeProgress,
   writeDurable, writeSeedIncomplete, writeSeedProgress, SEED_PROGRESS_VERSION, type SeedPrimaryIdentity, type SeedProgress, type SeedProgressIntent,
@@ -111,15 +114,6 @@ function raceReason(code: string, message: string): string | null {
 const BOOTSTRAP_RELATIONS = new Set(['sources', 'config']);
 /** The relations whose digest entries a removed row takes with it (rust/crates/gbrain-store/src/seed/follow.rs `CARRIED`): a displaced page takes its tags. */
 const DISPLACE_CARRIES: Readonly<Record<string, readonly string[]>> = { pages: ['tags'] };
-
-/** The store's sort-key range `[lo, hi)` of an import call's interval `(cursor_before, last_key]`. */
-function intervalBounds(intent: SeedProgressIntent, key: DigestPlan['key'] | undefined): { lo: string | null; hi: string | null } {
-  if (!key) return { lo: null, hi: null };
-  return {
-    lo: intent.cursor_before ? `${sortKey(key, intent.cursor_before).toString('hex')}00` : null,
-    hi: `${sortKey(key, intent.last_key).toString('hex')}00`,
-  };
-}
 
 /** The store calls the piece seed makes: `RustStore`'s seed methods. */
 export interface PieceTarget extends SeedTarget {
@@ -210,7 +204,7 @@ export interface PieceSeedOptions {
   pieceStartRows?: number;
   pieceMaxRows?: number;
   /** Opens a new, empty scratch store (deleted on close): recounts a crashed call in `sources` or `config`. */
-  scratchStore?: () => Promise<Pick<SeedTarget, 'importRelation'> & { close(): Promise<void> }>;
+  scratchStore?: () => Promise<Pick<SeedTarget, 'configureSeedFingerprintContext' | 'importRelation'> & { close(): Promise<void> }>;
 }
 
 /** `seed.json` of a piece seed: the snapshot record's fields plus how it was copied and what catch-up must repair. */
@@ -328,6 +322,7 @@ interface Preflight {
   gapTables: string[];
   /** The primary's owner-only held flag (a catalog comment no row shows) when the preflight read it. */
   held: boolean;
+  fingerprintContext: SeedFingerprintContext;
 }
 
 function compatDescriptor(addonBuild: string, plan: SeedPlan, reads: Map<string, RelationRead>): string {
@@ -578,6 +573,9 @@ class PieceRunner {
     this.plan = await this.target.seedPlan();
     await this.preflight();
     const resumed = await this.loadOrStart();
+    // A resumed seed is already claimed; bind the rechecked primary context
+    // before it settles receipts or writes a following batch.
+    if (resumed) await this.configureFingerprintContext();
     // The held flag is copied before any row (and on every resume): an addon that cannot hold refuses here.
     if (this.pre.held) await this.target.holdOwnerOnly(this.progress.seed_id);
     await this.settleIntent();
@@ -626,6 +624,11 @@ class PieceRunner {
 
   /** One keyset piece of `relation`; the marks are read with the check that this login reads every one of them, in the same statement. */
   private async readOf(relation: string, phase: string, tx: BrainEngine, read: DigestPlan, cursor: readonly string[] | null, upper: readonly string[], limit: number): ReturnType<typeof readPiece> {
+    const fingerprintContext = await probeSeedFingerprintContext(digestQuery(tx));
+    if (fingerprintContext !== this.pre.fingerprintContext) {
+      throw this.progressStop('fingerprint_context_changed', 'the primary fingerprint semantics changed while this seed was reading, so no further rows were imported',
+        `Resume against the same primary fingerprint semantics, or ${SEED_RESUME_STEP}.`, { expected: this.pre.fingerprintContext, actual: fingerprintContext });
+    }
     const marks = relation === 'owner_only_marks' && this.pre?.tables.has(relation);
     const guard = marks ? await marksReadableExpr(digestQuery(tx)) : this.found ? readsCompleteExpr(this.found) : null;
     const piece = await readPiece(tx, read, cursor, upper, limit, this.pieceMaxBytes, this.rowCapBytes, guard ?? undefined);
@@ -663,6 +666,7 @@ class PieceRunner {
     const piece = await this.piece('preflight', 'checking', async tx => {
       const query = digestQuery(tx);
       const [v] = await query('SHOW server_version_num');
+      const fingerprintContext = await probeSeedFingerprintContext(query, { table: true });
       const tables = new Set(await primaryTables(query));
       const reads = new Map<string, RelationRead>();
       for (const { relation, key } of plan.relations) {
@@ -679,12 +683,12 @@ class PieceRunner {
       // belief_* first: those rows block the swap.
       const gapCandidates = [...tables].filter(t => !covered.has(t)).sort((x, y) => Number(!x.startsWith('belief_')) - Number(!y.startsWith('belief_')) || (x < y ? -1 : x > y ? 1 : 0));
       return {
-        serverVersion: Number(v?.server_version_num ?? 0), tables, reads, gapCandidates, unreadable, held,
+        serverVersion: Number(v?.server_version_num ?? 0), tables, reads, gapCandidates, unreadable, held, fingerprintContext,
         oid: db?.oid == null ? null : String(db.oid), schema: db?.schema == null ? null : String(db.schema),
       };
     });
     if (!piece.ok) throw this.stop('seed_piece_timeout', 'the seed preflight (catalog reads) did not finish inside the piece cap', { phase: 'preflight', code: piece.code }, 'preflight');
-    const { serverVersion, tables, reads, oid, schema, gapCandidates, unreadable, held } = piece.value;
+    const { serverVersion, tables, reads, oid, schema, gapCandidates, unreadable, held, fingerprintContext } = piece.value;
     // Before anything is written: a login whose reads of the marks row-level security limits would copy only some.
     if (unreadable) throw this.marksUnreadable('preflight');
     // Likewise a login whose reads of any other table row-level security limits (or that cannot select it): refused before a row.
@@ -716,7 +720,7 @@ class PieceRunner {
       else if (r.value === true || r.value === 't') gapTables.push(t);
     }
     this.pre = {
-      serverVersion, tables, reads, gapTables, held,
+      serverVersion, tables, reads, gapTables, held, fingerprintContext,
       compat: compatDescriptor(this.opts.addonBuild, plan, reads),
       identity: { brain: this.opts.brain, system_identifier: systemIdentifier, database_oid: oid, schema, timeline },
     };
@@ -769,6 +773,10 @@ class PieceRunner {
         throw this.progressStop('incompatible_build', 'the brain schema or the gbrain build changed since this partial seed started, so it was not resumed; nothing was changed',
           `Resume with the gbrain build and brain schema that started the seed, or ${restart}.`, { expected: p.binding.compat.slice(0, 12), actual: this.pre.compat.slice(0, 12) });
       }
+      if (p.fingerprint_context !== this.pre.fingerprintContext) {
+        throw this.progressStop('fingerprint_context_changed', 'the primary fingerprint semantics changed since this partial seed started, so it was not resumed; nothing was changed',
+          `Resume against the same primary fingerprint semantics, or ${restart}.`, { expected: p.fingerprint_context, actual: this.pre.fingerprintContext });
+      }
       // A weaker identity than at the start cannot prove it is the same database.
       for (const k of ['system_identifier', 'timeline'] as const) {
         if (was[k] && !id[k]) {
@@ -815,6 +823,7 @@ class PieceRunner {
     const seedId = this.opts.seedId ?? `seed-${started.toISOString().replace(/[-:.]/g, '')}-${randomUUID().slice(0, 8)}`;
     this.progress = {
       version: SEED_PROGRESS_VERSION, seed_id: seedId, started_at: started.toISOString(), primary_engine: this.opts.primaryEngine,
+      fingerprint_context: this.pre.fingerprintContext,
       ...(this.opts.storage ? { storage: this.opts.storage } : {}),
       binding: { store, primary: this.pre.identity, compat: this.pre.compat },
       relations: Object.fromEntries(this.plan.relations.map(r => [r.relation, newRelationProgress()])),
@@ -846,6 +855,9 @@ class PieceRunner {
       }
       this.checkpoint();
     }
+    // Context and the format record commit atomically after the separate FORMAT barrier is durable,
+    // before an empty import can claim any relation.
+    await this.configureFingerprintContext();
     try {
       await this.target.importRelation(this.progress.seed_id, this.plan.relations[0]!.relation, [], []);
     } catch (e) {
@@ -855,6 +867,11 @@ class PieceRunner {
       }
       throw e;
     }
+  }
+
+  /** Binds every import path, including resume, before it can write a row. */
+  private async configureFingerprintContext(): Promise<void> {
+    await this.target.configureSeedFingerprintContext(this.progress.seed_id, this.pre.fingerprintContext);
   }
 
   /**
@@ -951,6 +968,10 @@ class PieceRunner {
     let scratch: Awaited<ReturnType<NonNullable<PieceSeedOptions['scratchStore']>>> | null = null;
     try {
       scratch = await this.opts.scratchStore!();
+      await scratch.configureSeedFingerprintContext(
+        this.progress.seed_id,
+        this.progress.fingerprint_context
+      );
       await scratch.importRelation(this.progress.seed_id, intent.relation, [], []);
       await this.readIntervalPieces(intent, info, async rows => {
         const keep = rows.filter(r => committed.get(sortKey(info.read.key, r.key).toString('hex')) === rowDigest(r.values).toString('hex'));
@@ -1475,6 +1496,7 @@ class PieceRunner {
       started_at: p.started_at,
       finished_at: finished,
       primary_engine: p.primary_engine,
+      fingerprint_context: p.fingerprint_context,
       ...(p.storage ? { storage: p.storage } : {}),
       relations,
       losses: { values: p.values, not_copied: notCopied, gaps: sortedGaps },
@@ -1493,28 +1515,6 @@ class PieceRunner {
       convergence: { point: 'coverage_valid_no_obligations', catch_up: 'required', not_caught_up: rows },
     };
   }
-}
-
-/** The piece's transaction engine with the deadline signal added to every `executeRaw` (Postgres cancel fencing). */
-function fencedTx(tx: BrainEngine, signal: AbortSignal): BrainEngine {
-  // An own `executeRaw` on an object that inherits the rest of the transaction engine. A Proxy cannot do this: the
-  // transaction engine (or a test wrapper) may define executeRaw as non-configurable and non-writable. Methods called
-  // on the result run with it as `this`, so their own executeRaw calls are fenced too.
-  const run = (sql: string, params?: unknown[], opts?: { signal?: AbortSignal; prepare?: boolean }) =>
-    tx.executeRaw(sql, params, { ...opts, signal: opts?.signal ? AbortSignal.any([opts.signal, signal]) : signal });
-  return Object.create(tx, { executeRaw: { value: run } }) as BrainEngine;
-}
-
-/** How the piece cap is enforced on this primary. */
-export function capMechanism(postgres: boolean, serverVersion: number): string {
-  if (!postgres) return 'pglite: client deadline between statements only (in-process, cannot interrupt a read)';
-  if (serverVersion >= 170000) return 'postgres 17+: transaction_timeout and statement_timeout, plus the client deadline (cancel and close the connection)';
-  return 'postgres 16: statement_timeout and the client deadline (cancel and close the connection); no server transaction bound';
-}
-
-function budgetMinutes(ms: number): string {
-  const m = ms / 60_000;
-  return `${Number.isInteger(m) ? m : Number(m.toFixed(2))}-minute`;
 }
 
 /**

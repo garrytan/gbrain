@@ -26,7 +26,7 @@ export const PARITY_ARMS = ['pglite', 'postgres', 'rust'] as const;
 export type ParityArmName = typeof PARITY_ARMS[number];
 
 /** Capabilities a parity case can require (a subset of the planned engine capability set). */
-export type EngineCapability = 'raw_sql' | 'schema_migration_lock';
+export type EngineCapability = 'raw_sql' | 'managed_persistence' | 'schema_migration_lock';
 
 export interface MissingCapability {
   /** `refuses`: the arm throws `engine_capability_missing`; `n/a`: the case does not run on the arm. */
@@ -38,6 +38,7 @@ export interface MissingCapability {
 export function missingCapability(capability: EngineCapability): MissingCapability {
   switch (capability) {
     case 'raw_sql': return { kind: 'refuses', label: 'refuses:raw_sql' };
+    case 'managed_persistence': return { kind: 'refuses', label: 'refuses:managed_persistence' };
     case 'schema_migration_lock': return { kind: 'n/a', label: 'n/a:postgres-only' };
     default: return assertNever(capability);
   }
@@ -45,8 +46,8 @@ export function missingCapability(capability: EngineCapability): MissingCapabili
 
 export function armCapabilities(arm: ParityArmName): ReadonlySet<EngineCapability> {
   switch (arm) {
-    case 'pglite': return new Set<EngineCapability>(['raw_sql']);
-    case 'postgres': return new Set<EngineCapability>(['raw_sql', 'schema_migration_lock']);
+    case 'pglite': return new Set<EngineCapability>(['raw_sql', 'managed_persistence']);
+    case 'postgres': return new Set<EngineCapability>(['raw_sql', 'managed_persistence', 'schema_migration_lock']);
     case 'rust': return new Set<EngineCapability>();
     default: return assertNever(arm);
   }

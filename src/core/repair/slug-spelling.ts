@@ -346,9 +346,8 @@ function item(sourceId: string, page: SpellingPage, incarnation: string, moved?:
 const hashParts = (scope: RepairScope, scan: SpellingScan) => ({ kind: 'slug-spelling-v1', brain_id: scope.brain_id, source_id: scan.source_id, incarnation: scan.incarnation,
   truncated: scan.truncated, entries: scan.entries });
 
-async function localRoot(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<string | null> {
-  const [source] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]);
-  return source?.local_path ?? null;
+async function localRoot(engine: Pick<BrainEngine, 'readSourceLocalPath'>, sourceId: string): Promise<string | null> {
+  return engine.readSourceLocalPath(sourceId);
 }
 
 export const slugSpellingRepair: RepairHandler = {

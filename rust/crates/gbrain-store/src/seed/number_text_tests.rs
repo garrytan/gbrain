@@ -10,8 +10,16 @@ use crate::cli_reads::export::ExportPageKeyQuery;
 use crate::page_ops::SourceOption;
 use crate::pages::{PageInput, PutPageOptions};
 use crate::purge_version_bodies::PurgeVersionBodyQuery;
-use crate::test_support::store;
+use crate::test_support::store as test_store;
 use serde_json::{Map, Value};
+
+fn configured_native_store() -> Store {
+    let store = test_store();
+    store
+        .configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
+    store
+}
 
 const SEED: &str = "seed-1";
 const REV: &str = "11111111-1111-4111-8111-111111111111";
@@ -88,7 +96,7 @@ fn one(slug: &str, id: &str) -> Vec<(String, Option<String>)> {
 
 #[test]
 fn frontmatter_arrow_prints_the_digits_postgres_prints() {
-    let s = store();
+    let s = configured_native_store();
     let rows = GOLDENS
         .iter()
         .enumerate()
@@ -112,7 +120,7 @@ fn frontmatter_arrow_prints_the_digits_postgres_prints() {
 
 #[test]
 fn nested_numbers_keep_their_digits() {
-    let s = store();
+    let s = configured_native_store();
     import(
         &s,
         "pages",
@@ -128,7 +136,7 @@ fn nested_numbers_keep_their_digits() {
 
 #[test]
 fn export_bytes_count_the_kept_digits() {
-    let s = store();
+    let s = configured_native_store();
     import(
         &s,
         "pages",
@@ -151,7 +159,7 @@ fn export_bytes_count_the_kept_digits() {
 
 #[test]
 fn version_frontmatter_matches_on_its_kept_digits() {
-    let s = store();
+    let s = configured_native_store();
     import(&s, "pages", vec![page_row("7", "people/a", "{}")]);
     import(
         &s,
@@ -175,7 +183,7 @@ fn version_frontmatter_matches_on_its_kept_digits() {
 
 #[test]
 fn a_write_prints_the_digits_it_sent() {
-    let s = store();
+    let s = configured_native_store();
     import(
         &s,
         "pages",
@@ -199,7 +207,7 @@ fn a_write_prints_the_digits_it_sent() {
 
 #[test]
 fn a_revert_keeps_the_version_digits() {
-    let s = store();
+    let s = configured_native_store();
     import(&s, "pages", vec![page_row("7", "people/a", r#"{"id": 2}"#)]);
     import(
         &s,
@@ -213,7 +221,7 @@ fn a_revert_keeps_the_version_digits() {
 
 #[test]
 fn a_canonical_frontmatter_stores_the_record_as_before() {
-    let s = store();
+    let s = configured_native_store();
     import(
         &s,
         "pages",
@@ -268,7 +276,7 @@ fn put_frontmatter(s: &Store, slug: &str, frontmatter: Map<String, Value>) {
 /// two apart; `numeric` equality does.
 #[test]
 fn a_write_of_a_number_that_rounds_alike_is_a_change() {
-    let s = store();
+    let s = configured_native_store();
     import(
         &s,
         "pages",
@@ -290,7 +298,7 @@ fn a_write_of_a_number_that_rounds_alike_is_a_change() {
 
 #[test]
 fn a_revert_to_a_number_that_rounds_alike_is_a_change() {
-    let s = store();
+    let s = configured_native_store();
     import(
         &s,
         "pages",
@@ -322,7 +330,7 @@ fn a_revert_to_a_number_that_rounds_alike_is_a_change() {
 /// `f64` digits, and a revert to it brings those back.
 #[test]
 fn a_new_version_holds_the_digits_of_the_value() {
-    let s = store();
+    let s = configured_native_store();
     import(
         &s,
         "pages",
@@ -349,7 +357,7 @@ fn a_new_version_holds_the_digits_of_the_value() {
 
 #[test]
 fn a_duplicate_lookup_matches_the_kept_id() {
-    let s = store();
+    let s = configured_native_store();
     import(
         &s,
         "pages",
@@ -377,7 +385,7 @@ fn a_duplicate_lookup_matches_the_kept_id() {
 /// leave alone keep their digits.
 #[test]
 fn an_in_place_edit_keeps_the_untouched_digits() {
-    let s = store();
+    let s = configured_native_store();
     let mut atom = page_row("2", "atoms/b", r#"{"id": 2.50, "n": 1}"#);
     atom.insert("type".into(), Some("atom".into()));
     import(
@@ -411,7 +419,7 @@ fn an_in_place_edit_keeps_the_untouched_digits() {
 /// Postgres compares `jsonb` numbers by value, so `1` and `1.0` are one number.
 #[test]
 fn a_write_of_the_same_number_in_another_form_is_not_a_change() {
-    let s = store();
+    let s = configured_native_store();
     import(&s, "pages", vec![page_row("1", "people/a", r#"{"n": 1}"#)]);
     let before = revision(&s, "people/a");
     let mut frontmatter = Map::new();
@@ -424,7 +432,7 @@ fn a_write_of_the_same_number_in_another_form_is_not_a_change() {
 /// revision, a scale-only change is written without one.
 #[test]
 fn a_stamp_writes_the_number_it_sends() {
-    let s = store();
+    let s = configured_native_store();
     let atom = |id: &str, slug: &str, frontmatter: &str| {
         let mut row = page_row(id, slug, frontmatter);
         row.insert("type".into(), Some("atom".into()));

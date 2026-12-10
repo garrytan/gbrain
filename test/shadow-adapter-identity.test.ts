@@ -45,7 +45,7 @@ const BASE_TAGS = Object.fromEntries(['reads', 'search', 'write_compare', 'follo
 
 describe('the generated adapter digests', () => {
   test('list every adapter file on disk, with the SHA-256 of its exact bytes, and nothing else', () => {
-    const onDisk = [...readdirSync(join(ADAPTER_ROOT, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`), 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', 'store.ts', ...readdirSync(join(ADAPTER_ROOT, 'members')).filter((n) => n.endsWith('.ts')).map((n) => `members/${n}`)].sort();
+    const onDisk = [...readdirSync(join(ADAPTER_ROOT, 'store-members')).filter((n) => n.endsWith('.ts')).map((n) => `store-members/${n}`), 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', 'store.ts', 'relationship-refresh.ts', ...readdirSync(join(ADAPTER_ROOT, 'members')).filter((n) => n.endsWith('.ts')).map((n) => `members/${n}`)].sort();
     expect(ADAPTER_FILE_DIGESTS.map(([path]) => path)).toEqual(onDisk);
     // test-reads-source-ok[raw-bytes]: the adapter's source bytes are the identity under test; each digest must be that file's
     for (const [path, digest] of ADAPTER_FILE_DIGESTS) expect(digest).toBe(createHash('sha256').update(readFileSync(join(ADAPTER_ROOT, path), 'utf8').replace(/\r\n/g, '\n')).digest('hex'));
@@ -241,7 +241,7 @@ describe('parallel branches', () => {
   /** A repository holding a copy of the shadow identity modules, the digest generator and the adapter files, at their real paths. */
   const repo = (): string => {
     const root = tmp();
-    for (const rel of ['src/shadow/adapter-identity.ts', 'src/shadow/adapter-files.ts', 'src/shadow/adapter-digests.generated.ts', 'src/shadow/rule-tags.ts', 'scripts/build-adapter-digests.ts', 'src/core/rust-engine/members.ts', 'src/core/rust-engine/store-codec.ts', 'src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-errors.ts', 'src/core/rust-engine/store.ts', 'src/core/rust-engine/members', 'src/core/rust-engine/store-members']) {
+    for (const rel of ['src/shadow/adapter-identity.ts', 'src/shadow/adapter-files.ts', 'src/shadow/adapter-digests.generated.ts', 'src/shadow/rule-tags.ts', 'scripts/build-adapter-digests.ts', 'src/core/rust-engine/members.ts', 'src/core/rust-engine/store-codec.ts', 'src/core/rust-engine/chunk-input.ts', 'src/core/rust-engine/store-errors.ts', 'src/core/rust-engine/store.ts', 'src/core/rust-engine/relationship-refresh.ts', 'src/core/rust-engine/members', 'src/core/rust-engine/store-members']) {
       cpSync(join(REPO, rel), join(root, rel), { recursive: true });
     }
     git(root, 'init', '-q', '-b', 'main');
@@ -330,4 +330,14 @@ describe('parallel branches', () => {
       }
     }
   }, 120_000);
+});
+
+test('relationship refresh alone rotates adapter identity without changing comparator rules',()=>{
+ const files=collectAdapterDigests();expect(files.some(([path])=>path==='relationship-refresh.ts')).toBe(true);
+ const changed=files.map(([path,digest]):[string,string]=>[path,path==='relationship-refresh.ts'?sha(digest+'changed'):digest]);
+ expect(computeAdapterVersion(changed,SHADOW_RULE_TAGS)).not.toBe(computeAdapterVersion(files,SHADOW_RULE_TAGS));
+ const dir=tmp();const initial=ensureEpoch(dir,inputs('deployed-before-link-refresh'),STARTED);
+ const final=ensureEpoch(dir,inputs(adapterIdentity(1,'3',computeAdapterVersion(files))),STARTED+1);
+ expect(final.epoch_id).not.toBe(initial.epoch_id);
+ expect(ensureEpoch(dir,inputs(adapterIdentity(1,'3',computeAdapterVersion(files))),STARTED+2).epoch_id).toBe(final.epoch_id);
 });

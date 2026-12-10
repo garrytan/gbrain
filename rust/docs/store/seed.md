@@ -15,12 +15,12 @@ copied id. A write stamps the seed trust: a backfill at `user_confirmed`.
 
 Keys (tag `M`):
 
-- `M shadow_seed` holds `{ seed_id, started_at_us, relations: { <relation>: { imported, skipped, dropped } } }`, the
+- `M shadow_seed` holds `{ seed_id, fingerprint_context, started_at_us, relations: { <relation>: { imported, skipped, dropped } } }`, the
   seed that owns the store and the running totals of each relation.
 
 ## Claiming the store
 
-The first call of a seed writes the manifest. It is refused (`invalid_state`) unless the store is fresh: only the
+The configuration call of a seed writes the manifest. It is refused (`invalid_state`) unless the store is fresh: only the
 records a new store holds (`Mformat`, `Cversion`, `Sdefault`). A later call is refused (`invalid_state`) unless it
 carries the same seed id. So a second seed never lands on top of a first, and a retried batch of the same seed skips
 the rows it already stored. A refused batch stores nothing, the manifest included. To seed again, the caller opens a
@@ -31,12 +31,22 @@ moves aside under `retired/` and nothing is deleted), or `gbrain engine shadow s
 
 ### The store format a seed writes
 
-A store the seed writes is at store format 26 (`SEEDED_FORMAT_VERSION`), not at the native format (`FORMAT_VERSION`, 25 today). The same
-transaction that writes the manifest (or the owner-only hold) also moves the format record, and the call
-then rewrites `FORMAT` to match (one call at a time, so concurrent calls on a store all succeed; a `FORMAT` that is missing from
-the directory fails the call with `store_io` and leaves the open handle at its native number, and the next open rebuilds it), so a build that does not list 26 refuses the store and cannot read it
-without the row marks the seed writes. A reseed into a new store directory writes 26 too. A store the
-previous build seeded at a native format is upgraded to `FORMAT_VERSION` and moved to 26 by the next writable open of this build (a store the previous build seeded at 19 is upgraded and moved to 26 the same way), except the open the
+A new seed uses store format 28 (`SEEDED_FORMAT_VERSION`), not native format 25 (`FORMAT_VERSION`).
+Before importing rows or setting an owner-only hold, validate the primary's locale name, fingerprint probes and full
+lowercase/whitespace table. Then call `configureSeedFingerprintContext(seedId, context)` with `native-v1` or
+`en-us-v1`. Do not infer the context from the locale name alone. Configuration claims the fresh store and records
+the context and seeded format in one transaction. Only then call `holdOwnerOnly(seedId)` when needed and
+`importRelation` for each batch.
+
+The write publishes and durably syncs the format-28 `FORMAT` barrier before committing seeded records. If publication
+fails, the records do not commit. If the records commit fails after publication, the sidecar can remain conservatively
+ahead; the next new writable open repairs it from committed state. An older build whose allowlist excludes 28 refuses
+before writable record-file open. A reseed also writes 28.
+
+A known-context store at an older seeded number moves to 28 on writable open. This does not re-derive old purge
+hashes. Missing or unknown fingerprint context refuses every normal open with `shadow_reseed_required`, including
+owner and read-only opens; no locale guess repairs it. A known-context read-only open keeps its format number.
+Native stores without a seed manifest stay on the native line. The exception is the open the
 seed makes to resume a partial store (`OpenOptions::keep_seed_format`, `keepSeedFormat` in the addon): that open
 leaves the number, the seed checks that the build and schema match the ones that started it, and its first write
 moves the store. A refused resume therefore leaves a partial store the original build still opens. That open never
@@ -45,14 +55,14 @@ upgrades a store: one this build would upgrade (an older build wrote it, with or
 numbers. That includes an empty store an older build created before it wrote any seed progress;
 `gbrain engine shadow seed --restart` clears it. A store that holds a seed record but no format record is damaged and is
 refused with `store_corrupt`, by the admission's seed check (`storedSeedIdAt`) and by the open that keeps the
-format number, before it would be set up as a new brain. Before it creates or writes anything, that open classes the
+format number, before it would be set up as a new brain. Before it creates or changes logical records, that open classes the
 store from `FORMAT` and one read-only read of the record file (its presence, its tables, the commit sequence and every
 record the open reads before it writes, `config` `version` included). It sets up only an empty store (no `FORMAT` file,
 and a record file that is missing, has no byte or no table, or holds nothing but a commit sequence of 0) and opens only
 a healthy store at this build's format (a commit, and records that read). Every other store is refused with
 `store_corrupt`: one without a format record that holds a `FORMAT` file, any entry or a commit, a `FORMAT` that does not
 parse or names another brain, a record file redb does not read or with other tables, a format record with no commit, or
-a record the open-time steps cannot read. Each refusal comes before the open writes anything, and the write that sets
+a record the open-time steps cannot read. Each refusal comes before logical records change, and the write that sets
 up a new brain reads the commit sequence again inside itself. The open judges the format the records are at, never `FORMAT` alone, which can lag them: a record file another
 handle holds is `store_locked`, and one a crash left open gets redb's own recovery first (it rewrites pages, no record).
 A number of another line is `format_unknown`. The shadow child's
@@ -63,14 +73,14 @@ open still cannot run (another handle has the store), it asks through the open t
 then `store_locked` too, and the child asks again later. A `format_upgrade_refused` there refuses the store for the
 child, which names no evidence epoch, as for a store of another seed; but when the read-only open found the store held,
 that refusal stays `rust_store_locked` (the holder let go in between), and the next ask reads the seed read-only. A read-only open
-leaves its number as it is. A native brain, with no manifest, stays on the native line (`FORMAT_VERSION`). See `docs/store/format.md`.
+leaves its number as it is. A native brain, with no manifest, stays on the native line (`FORMAT_VERSION`). A seed first probes the primary's actual fingerprint functions and records either `native-v1` or `en-us-v1` atomically with its ownership claim and seeded format transition. A conflicting context, another seed id, or an old missing/unknown context is refused without importing rows. See `docs/store/format.md`.
 
 ### The owner-only held flag and a store seeded by older code
 
 SQL's held flag is a catalog comment on `owner_only_marks`, set by a trigger when a source gains an owner-only config or
 a mark is written, and never cleared. A mark or owner-only source that set it can be gone with no row to show it, so
 the store takes its held state from the comment alone. Before it copies any row, the seed reads the comment
-(`OWNER_ONLY_HELD`) and, when it is set, calls `holdOwnerOnly(seedId)` (napi `seedOwnerOnlyHeld`), which claims the
+(`OWNER_ONLY_HELD`) and, after configuring the validated fingerprint context, calls `holdOwnerOnly(seedId)` when it is set (napi `seedOwnerOnlyHeld`), which claims the
 store like an import (another seed's store is refused `invalid_state`) and writes the held record. An addon without
 `seedOwnerOnlyHeld` refuses here and on every `importRelation`, so it seeds no store, held or not. A login whose reads of
 `owner_only_marks` row-level security limits (`gbrain_owner_only_marks_denied('r')`) refuses the seed with
@@ -125,7 +135,7 @@ facts, takes and timeline entries. A seeded store without it, or with the first 
 record, but not the row marks), was seeded by code that dropped them, so `owner_only_mark_state` reports `closed` and `held` as true for
 it, and the read guard treats it as held and closed (every concept and question counts as owner-only lineage, as
 under a global mark): reseed it. A function-form read of it (a non-owner read that judges a page, fact, take or timeline entry) is refused, see
-[Refusals](#shadow_reseed_required). The owner's reads and the closed form are not refused. A store that no seed made has
+[Refusals](#shadow_reseed_required). With verified fingerprint context, the owner's reads and the closed form are not refused by this row-mark guard. Missing or unknown fingerprint context refuses the open first. A store that no seed made has
 no manifest and no record rule.
 
 A rollback to v0.60.789.0 or older keeps the `2`: those builds trust any marker and never rewrite it, but their follow drops
@@ -296,7 +306,7 @@ keyset batches in key order. The relations come in groups, each in its own file 
 | `entity_identities` | the membership of a page in an entity group: group, source, confidence, author, time and the canonical flag | the store keys a membership by its page, so the serial `id` is not kept (named unmapped). The page must exist. A page that already holds the same source's membership is skipped (a retried batch); one that holds a membership of another source stops the import (`invalid_argument`): the store keeps one membership per page, and a loss would not stop a swap |
 | `link_relationships` | the derived state of a relationship (`from`, `to`, `link_type`, `scope`): ranges, status, dates, counts, evidence hash, `recorded_at`, `retired_at` and `refreshed_at` | both pages must exist. The row is stored under the source of its from page, as the family keys it. `refreshed_at` is the primary's, not the seed's clock. A range bound may be the explicit `-infinity` (lower) or `infinity` (upper), kept apart from an omitted bound as Postgres prints it; an exclusive `(-infinity` or inclusive `infinity]` bound is refused |
 | `link_transitions` | the dated start or end of a relationship, with its id, producer, origin page, `line_hash`, `link_source` and `created_at` | both pages, and the origin page when set, must exist. The row is stored under the source of its from page, where the evidence reads look, and keeps its own source id in the record. Another id with the identity of a held row (`origin, from, to, link_type, link_source, kind, occurred_on, producer`) is skipped. The transition id counter is raised past the highest id copied |
-| `fact_purges` | the purge tombstone (source, visibility, subject, claim hash) with its request id, actor, reason and time | the source must exist; a held key is skipped. The guard reads it for every claim saved or updated, so a purged claim stays refused. The relation is listed before `facts`, so a reconcile removes a tombstone the primary cleared before it imports the claim it guarded. The tombstone keeps only the claim hash the primary computed: when the primary's `lower()` or `[[:space:]]` differs from PGLite's for some code point, the fingerprint probe fails while any tombstone exists (`fact_purges_unverifiable`), because the claim text is gone and cannot be checked |
+| `fact_purges` | the purge tombstone (source, visibility, subject, claim hash) with its request id, actor, reason and time | the source must exist; a held key is skipped. The guard reads it for every claim saved or updated, so a purged claim stays refused. The relation is listed before `facts`, so a reconcile removes a tombstone the primary cleared before it imports the claim it guarded. The tombstone keeps only the primary's claim hash. The probe compares the primary with the validated seed fold, not always PGLite. A tombstone blocks readiness (`fact_purges_unverifiable`) only when code points differ from that fold; a validated en-US seed with matching SQL/store hashes does not fail merely because a tombstone exists |
 | `access_tokens` | the bearer token with every column the credential family keeps: hash, name, scopes, grants, grant revision, floor, member binding, attest columns and times | the table's `CHECK` lists and the unique `token_hash` apply (`constraint_violation`, never naming a value). A token with no `created_at` is stored at time 0 (`token_without_created_at`). A `text[]` column with a NULL element (`{read,NULL}`) is refused (`invalid_argument`): the primary reads some grant arrays as a whole, so dropping the element could widen a grant. A NULL column stays NULL and an empty array stays empty. The follow removes a stale token that holds the hash of a row it imports under another id, with its digest entry, unless the store holds a newer generation of it. The hash is stored once, in the token record: the digest entry of a token holds its id only, and no loss, error or `seed.json` field carries a hash |
 
 Every id counter and sequence of these families is raised past the highest id copied. A row whose source or page is
@@ -454,9 +464,12 @@ Some unmapped columns are expected, not losses:
 ## Read refusals
 
 A read of a shadow copy can refuse instead of answering. Each refusal names the code, what the copy lacks and the next step.
-Nothing is read or changed when a call refuses.
+A refused call returns no protected data and makes no logical record change. A writable open after an unclean close
+can run redb recovery before refusal. Recovery can rewrite housekeeping pages, so byte preservation is not guaranteed.
 
 ### shadow_reseed_required
+
+A seeded store with missing or unknown fingerprint context refuses every normal open before protected data is returned or logical records change, including owner and read-only opens. The error says `Nothing was read or changed`, names this section, and gives `gbrain engine shadow reseed --plan` plus the printed `--yes --expect <plan_hash>` step. Confirm that the primary is authoritative first. This non-destructive reseed keeps the old copy under `retired/`. Keep an affected backup archive unchanged and make a new backup after a verified reseed. Never delete an authoritative Rust brain. A format-26 store with independently verified context still opens read-only at 26 without changing bytes; a writable open promotes it to 28. Builds whose allowlist excludes 28 refuse before writable record-file open. The error wording does not promise unchanged housekeeping bytes after an unclean close.
 
 The copy was seeded by code that did not copy the owner-only marks of facts, takes and timeline entries (its
 `M owner_only_mirror` record is absent or `1`; this build writes `2`), or this build seeded it and a follow of
@@ -465,8 +478,7 @@ non-owner. A read that judges those rows in the function form (a page, fact, tak
 not the owner, with the `fn` or `lineage` owner-only form) refuses with the code `shadow_reseed_required`. The message
 names the kind of row read, the marker the copy holds (`absent` or its value) and the one this build needs (`2`), and says
 nothing was read or changed. The refusal comes from one place (`owner_only::reseed_required`), so every read says it the
-same way. The owner's reads, the closed form (which already hides every row while the copy is held and closed), and a store
-no seed made are not refused.
+same way. For verified fingerprint context, the owner's reads and the closed form (which already hides every row while the copy is held and closed) are not refused by this row-mark guard. Missing or unknown context refuses every open first. A store no seed made is not refused by either seed guard.
 
 The next step is not an automatic one: ask the brain owner to confirm that the primary is authoritative and to approve
 replacing the shadow copy, then run `gbrain engine shadow reseed --plan` and the `--yes --expect <plan_hash>` step it
@@ -483,6 +495,7 @@ The JS methods of the seed on `RustStore` (`src/core/rust-engine/store.ts`):
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `brain.seedPlan()` | `{ relations: [{ relation, key, removable }], carried: [[table, relation]], not_copied: [{ table, kind, read, gap_rows }], gap_columns: [{ table, column, gap }] }`: the relations in import order with their key columns and whether the store can remove their rows (`removable`, see "Follow and reconcile"), the tables carried in them, the tables left behind on purpose, and the gap columns | none |
+| `brain.configureSeedFingerprintContext(seedId, context)` | `undefined`. Required before import or an owner-only hold. Accepts `native-v1` or `en-us-v1` after primary validation. Claims a fresh store with the context and format 28 atomically; retrying the same value is safe. A conflicting context or another seed id refuses; a historical manifest without context requires reseeding | none |
 | `brain.importRelation(seedId, relation, rows, digests?)` | `{ imported, skipped, dropped, unmapped_columns, losses }` for the batch. `imported` counts rows stored (for `sources` and `config`, also rows that replaced a different value), `skipped` rows already held, `dropped` rows the store cannot hold. `invalid_argument` for an unknown relation, an empty seed id or a NUL byte, or `digests` that do not align with `rows` (see "Follow and reconcile"); `invalid_state` for a store another seed owns or a store that is not fresh | none (the seed reads the primary's tables) |
 
 ## Follow and reconcile
@@ -530,7 +543,7 @@ store takes both as lowercase hex of whole bytes and a digest is exactly 32 byte
 | `brain.relationEntries(seedId, relation, lo, hi, limit)` | `[{ sort, digest, generation }]`: the digest entries with a sort key in `[lo, hi)` (hex; `null` is unbounded), in sort order, at most `limit`, as hex sort key, hex row digest and the generation of the call that last wrote the entry. The caller counts exactly which rows differ inside an interval whose `relationDigest` differs. Read only. `invalid_argument` for a `limit` that is not a whole number from 1 to 5000, an unknown relation or a bad bound; `invalid_state` as above | none |
 | `brain.allocatorCheck(seedId, primaryMax)` | `[{ relation, counter, primary_max, ok }]` for every relation whose import raises an id counter, in import order. `primaryMax` is `{ [relation]: text }`, the primary's highest integer id per relation; a relation that is absent or `null` has an empty table. `counter` is the id the store hands out next, as text (1 when nothing raised it). `primary_max` echoes the input (`null` when empty). `ok` is `counter > primary_max`, and true for an empty table. A relation that keeps no counter is not reported. `invalid_argument` for an unknown relation in `primaryMax` or a value that is not a non-negative whole number up to 2^64-1; `invalid_state` as above. Read only | none |
 | `brain.allocatorAdvance(seedId, primaryFloor)` | the `allocatorCheck` report, taken after the write. `primaryFloor` is `{ [relation]: text }`, the primary's highest integer id per relation. In one write, every counter whose next id is not above its floor is raised so the next id is `floor + 1` (a jobs sequence is set to `floor`); a counter already above its floor stays, a counter never goes down, and a relation that is absent or `null` is left alone. Every entry of the result is therefore `ok`. Calling it again changes nothing. `invalid_argument` for an unknown relation, a value that is not a non-negative whole number, or a floor a counter cannot hold (2^64-1 for an id counter, above 2^63-1 for a jobs sequence); nothing is written then. `invalid_state` as above | none |
-| `brain.factFingerprints(texts)` | `[{ fingerprint, fingerprint_v1 }]`, one per text, in order. `fingerprint` is `gbrain_fact_fingerprint(claim)`, the sha256 hex of the normalized claim. `fingerprint_v1` is the sha256 hex of `regexp_replace(lower(btrim(claim)), '[[:space:]]+', ' ', 'g')`, which keeps punctuation (`"Hello,  World."` and `"hello, world."` share it; the normalized one drops it). Needs no seed | none |
+| `brain.factFingerprints(texts)` | `[{ fingerprint, fingerprint_v1 }]`, one per text, in order. The values are the current and v1 sha256 hashes under the store's validated fingerprint context. On a native store, `fingerprint` is `gbrain_fact_fingerprint(claim)`, the sha256 hex of the normalized claim, and `fingerprint_v1` is the sha256 hex of `regexp_replace(lower(btrim(claim)), '[[:space:]]+', ' ', 'g')`, which keeps punctuation (`"Hello,  World."` and `"hello, world."` share it; the normalized one drops it). Needs no seed | none |
 
 The relations `allocatorCheck` reports are those whose import raises an id counter: `pages`, `content_chunks`,
 `links`, `timeline_entries`, `facts`, `takes`, `page_versions`, `files`, `code_edges_chunk`, `code_edges_symbol`,

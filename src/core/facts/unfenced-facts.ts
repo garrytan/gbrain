@@ -59,7 +59,7 @@ import type { BrainEngine } from '../engine.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { isDurabilityHardened } from '../brain-repo-durability.ts';
 import { factsFenceHeld } from '../generations/fence-evidence.ts';
-import { readFenceBlocks } from '../generations/fence.ts';
+import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { fenceCellReadBackProblem, formatFenceDate, hasRepeatedSectionFactsFence, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, type FactAttribution, type ParsedFact } from '../facts-fence.ts';
 import { fenceRefusal, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
@@ -273,8 +273,7 @@ export function fenceableRowCount(plan: UnfencedFactsPlan): number {
  */
 async function databaseOnlyPlacement(engine: BrainEngine, sourceId: string, slug: string):
   Promise<{ kind: 'fence'; reason: NonNullable<WriteAuthority['databaseOnlyReason']> } | { kind: 'refused' } | { kind: 'missing' }> {
-  const [page] = await engine.executeRaw<{ source_path: string | null; source_uri: string | null }>(
-    'SELECT source_path, source_uri FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug]);
+  const page = await engine.readPageFileOrigin(sourceId, slug);
   if (!page || page.source_path?.trim() || page.source_uri?.trim()) return { kind: 'missing' };
   const [source] = await engine.executeRaw<{ local_path: string | null; kind: string | null }>(
     "SELECT local_path, config->>'kind' AS kind FROM sources WHERE id=$1", [sourceId]);
@@ -721,6 +720,9 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
             WHERE id = $3 AND source_id = $4 AND row_num IS NULL`,
           [a.row_num, entitySlug, a.id, sourceId, a.fact],
         );
+      }
+      if (readFenceBlocks({ compiled_truth: tmpBody }, 'facts').state === 'parsed') {
+        await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId, ownerKey: fenceOwnerKey(entitySlug) });
       }
       assertSourceFilesystemActive();
       if (readFileSync(filePath, 'utf-8') !== bytes) throw new FileChangedDuringFence();

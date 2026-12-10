@@ -593,7 +593,7 @@ impl Store {
             t.last_used_at = Some(self.env.now_micros());
             t.check()?;
             put_json(tx, &token_key(&id), &t)?;
-            Ok(Some(t.whole_row()))
+            Ok(Some(t.row_with_hash()))
         })
     }
 

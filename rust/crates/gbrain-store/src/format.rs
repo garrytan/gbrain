@@ -63,14 +63,14 @@ use std::path::Path;
 ///   `searchKeyword` answers as `searchKeywordArm` (`search.rs`). A build that stops at format 13
 ///   refuses a format-14 brain.
 /// - 20 (formats 15 to 18 are held by other branches and are not opened by this build; 19 is the
-///   seeded-store number, `SEEDED_FORMAT_VERSION`, off the native line, used by master's shadow
+///   historical seeded-store number off the native line, used by that release's shadow
 ///   privacy follow-up, PR 10905): on a store
 ///   with one writer, each write that stages keyword postings moves a slice of the pending records
 ///   into the postings (`keyword/prefold.rs`), so a pending document's posting keys may hold terms
 ///   its forward record does not list. Every keyword read still takes the pending record. The
 ///   upgrade writes no record: a format-14 brain has no pre-folded key. A build that stops at
 ///   format 14 would leave a dropped term's pre-folded key behind on its next edit, so it refuses
-///   a format-20 brain. Format 19 is the seeded-store number (`SEEDED_FORMAT_VERSION`, master's shadow privacy
+///   a format-20 brain. Format 19 was that release's seeded-store number (the shadow privacy
 ///   follow-up uses it, so it is not free), so this
 ///   change takes the next free number above the census maximum when it was pushed; the
 ///   trunk may renumber it at merge by landing order: change this constant only; every test and
@@ -88,7 +88,7 @@ pub const FORMAT_VERSION: u32 = 25;
 
 /// The format number of a store a shadow seed made (a record `M shadow_seed` is in it). Reserved for seeded stores:
 /// it is not a step in the native line above, and no native format bump may take it (the native line skips it:
-/// `rust/docs/store/format.md` registers 26 as `seeded`). Never add 26 to a native `FORMAT_VERSIONS` list of another
+/// `rust/docs/store/format.md` registers 28 as `seeded`). Never add 28 to a native `FORMAT_VERSIONS` list of another
 /// build: a build of the native line that listed it would open a seeded store and read it without its row marks. A
 /// seeded store holds the records of the native format, `FORMAT_VERSION`: the open runs the native upgrade and moves
 /// the number in that one write transaction (`upgrade_format_to` in `lib.rs`), so a native format bump that changes
@@ -99,22 +99,24 @@ pub const FORMAT_VERSION: u32 = 25;
 /// Why a number of its own: a seeded store carries the owner-only marks of rows (`owner_only_marks.rs`), and a build
 /// before them reads a store whose marker `M owner_only_mirror` exists without judging the marks, so after a
 /// rollback it could serve a marked fact. The one thing such a build refuses on open is the format number, so a
-/// seeded store is written at a number that build does not know (no build of the native line opens 26), and a native
+/// seeded store is written at a number that build does not know (no build of the native line opens 28), and a native
 /// store stays at `FORMAT_VERSION`, where every build of that format still opens it. A reseed makes a new seeded store.
 ///
 /// The seed writes it in the transaction that claims the store (`seed::claim`); an existing store at a native
-/// format whose seed record is stored is moved to it by the next writable open (`seed::mark_seeded_at_open`).
-pub const SEEDED_FORMAT_VERSION: u32 = 26;
+/// format whose seed record is stored is moved to it by the next writable open (`seed::mark_seeded_at_open`). Format
+/// 28 also means the manifest carries a validated source fingerprint context. A 26 manifest without it is never
+/// interpreted or upgraded: opening it refuses `shadow_reseed_required` before any mutation.
+pub const SEEDED_FORMAT_VERSION: u32 = 28;
 
 /// The earlier seeded-store numbers this build opens, each with the native format whose records such a store holds.
 /// A store at one of them is upgraded on its next writable open: the native steps from that records format to
 /// `FORMAT_VERSION` run and the number moves to `SEEDED_FORMAT_VERSION`, all in one exclusive write transaction
 /// (`upgrade_format_to` in `lib.rs`). A build that knows only the older number refuses the upgraded store
 /// (`format_unknown`, nothing written). 19 was the seeded number of the format-20 line.
-pub const OLDER_SEEDED_FORMATS: &[(u32, u32)] = &[(19, 20)];
+pub const OLDER_SEEDED_FORMATS: &[(u32, u32)] = &[(19, 20), (26, 25), (27, 25)];
 
 /// Every format version this build can open, ascending: the native line (1 to 9, then 12, 13, 14, 20 and
-/// `FORMAT_VERSION`), the older seeded number 19 (opened to upgrade it) and the seeded-store number. Addon exports list
+/// `FORMAT_VERSION`), older seeded numbers 19, 26 and 27 (validated before upgrade) and seeded number 28. Addon exports list
 /// these as `formatVersions`.
 pub const FORMAT_VERSIONS: &[u32] = &[
     1,
@@ -132,6 +134,8 @@ pub const FORMAT_VERSIONS: &[u32] = &[
     19,
     20,
     FORMAT_VERSION,
+    26,
+    27,
     SEEDED_FORMAT_VERSION,
 ];
 
@@ -159,9 +163,9 @@ pub fn needs_native_upgrade(version: u32) -> bool {
     !is_seeded(version) && version < FORMAT_VERSION
 }
 
-/// Whether the open upgrades a store at `version`: a native store older than this build's format, or a seeded store at
-/// an older seeded number (`OLDER_SEEDED_FORMATS`), which moves to `SEEDED_FORMAT_VERSION`. A store at
-/// `SEEDED_FORMAT_VERSION` is not upgraded, rewritten to the native number or refused.
+/// Whether native records need an upgrade. Historical seeded 19 has native records at 20; seeded 26/27
+/// already have native records at 25 and need only number promotion by `mark_seeded_at_open`.
+/// Current seeded 28 needs neither native-record migration nor a rewrite to the native number.
 pub fn needs_upgrade(version: u32) -> bool {
     records_format(version) < FORMAT_VERSION
 }

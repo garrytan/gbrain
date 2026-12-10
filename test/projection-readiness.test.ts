@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { readProjectionReadiness, readProjectionReadinessGeneration } from '../src/core/engine-sql/retrieval-coverage.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { __resetProjectionReadinessCacheForTests, probeProjectionReadiness } from '../src/core/search/projection-readiness.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -6,6 +9,13 @@ import { checkProjectionReadiness } from '../src/commands/doctor/checks/projecti
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 
 let engine: PGLiteEngine;
+type RawReadOptions = { timeoutMs?: number; jitOff?: boolean; prepare?: boolean };
+
+/** Keep recording and fault-injecting fixtures on the typed-read boundary. */
+const readinessBridge = (raw: (sql: string, params?: unknown[]) => Promise<unknown[]>) => ({
+  readProjectionReadinessGeneration: () => readProjectionReadinessGeneration(raw as EngineRawRead),
+  readProjectionReadiness: (scope: Parameters<typeof readProjectionReadiness>[1]) => readProjectionReadiness(raw as EngineRawRead, scope),
+});
 
 beforeAll(async () => {
   engine = new PGLiteEngine();
@@ -98,7 +108,7 @@ describe('canonical projection readiness', () => {
 
   test('probe errors and malformed results are unknown, without exposing error text', async () => {
     for (const executeRaw of [async () => { throw new Error('hidden-source database error'); }, async () => []]) {
-      const result = await probeProjectionReadiness({ executeRaw } as any);
+      const result = await probeProjectionReadiness(readinessBridge(executeRaw));
       expect(result.status).toBe('unknown');
       expect(result.ready).toBe(false);
       expect(JSON.stringify(result)).not.toContain('hidden-source');
@@ -107,12 +117,11 @@ describe('canonical projection readiness', () => {
 
   test('diagnostics issue one bound EXISTS and never mutate or repair', async () => {
     const calls: { sql: string; params: unknown[] }[] = [];
-    const result = await probeProjectionReadiness({
-      executeRaw: async (sql: string, params: unknown[]) => {
-        calls.push({ sql, params });
-        return [{ pending: true }];
-      },
-    } as any, { sourceId: "source-'quote", excludePrivate: true });
+    const raw: EngineRawRead = async <R = Record<string, unknown>>(sql: string, params?: unknown[], _opts?: RawReadOptions) => {
+      calls.push({ sql, params: params ?? [] });
+      return [{ pending: true }] as R[];
+    };
+    const result = await probeProjectionReadiness(readinessBridge(raw), { sourceId: "source-'quote", excludePrivate: true });
     expect(result.status).toBe('projection_pending');
     // Besides the probe, at most the cache's read-only generation read runs.
     const probes = calls.filter(call => call.sql.includes('ORDER BY p.source_id, p.page_kind, p.slug LIMIT 1'));
@@ -121,7 +130,10 @@ describe('canonical projection readiness', () => {
     expect(probes[0].sql).toContain('IS DISTINCT FROM');
     for (const call of calls) expect(call.sql).not.toMatch(/COUNT\(|UPDATE |INSERT |DELETE /);
     expect(probes[0].sql).not.toContain("source-'quote");
-    expect(probes[0].params).toEqual(["source-'quote"]);
+    expect(probes[0].params).toEqual([
+      '00000000-0000-0000-0000-000000000153', "source-'quote",
+      '00000000-0000-0000-0000-000000000153', "source-'quote",
+    ]);
   });
 
   test('doctor distinguishes ready, pending and unknown without returning identifiers', async () => {
@@ -132,7 +144,7 @@ describe('canonical projection readiness', () => {
     expect(pending.details).toEqual({ readiness: 'projection_pending', ready: false, pending: 1, failed: 0, sealable: 0, sealable_with_visual: 0,
       reimport: 0, ocr_required: 0, protected: 0, archived: 0, oldest_age_seconds: expect.any(Number), as_of: expect.any(String) });
     expect(JSON.stringify(pending)).not.toContain('source-a');
-    const unknown = await checkProjectionReadiness({ executeRaw: async () => { throw new Error('private connection'); } } as any);
+    const unknown = await checkProjectionReadiness(readinessBridge(async () => { throw new Error('private connection'); }) as BrainEngine);
     expect(unknown.status).toBe('warn');
     expect(unknown.details).toEqual({ readiness: 'unknown', ready: false });
     expect(JSON.stringify(unknown)).not.toContain('private connection');
@@ -147,11 +159,11 @@ describe('canonical projection readiness', () => {
 describe('projection readiness cache', () => {
   const counted = () => {
     let probes = 0;
-    const wrapped = { executeRaw: async (sql: string, params?: unknown[]) => {
+    const raw: EngineRawRead = async <R = Record<string, unknown>>(sql: string, params?: unknown[], _opts?: RawReadOptions) => {
       if (sql.includes('ORDER BY p.source_id, p.page_kind, p.slug LIMIT 1')) probes++;
-      return engine.executeRaw(sql, params);
-    } };
-    return { engine: wrapped as unknown as PGLiteEngine, probes: () => probes };
+      return engine.executeRaw<R>(sql, params);
+    };
+    return { engine: readinessBridge(raw), probes: () => probes };
   };
   beforeEach(() => { __resetProjectionReadinessCacheForTests(); });
 
@@ -203,10 +215,11 @@ describe('projection readiness cache', () => {
 
   test('an unknown answer is never reused, and GBRAIN_PROJECTION_READINESS_CACHE=0 always probes', async () => {
     let fail = true;
-    const flaky = { executeRaw: async (sql: string, params?: unknown[]) => {
+    const flakyRaw: EngineRawRead = async <R = Record<string, unknown>>(sql: string, params?: unknown[], _opts?: RawReadOptions) => {
       if (sql.includes('ORDER BY p.source_id, p.page_kind, p.slug LIMIT 1') && fail) throw new Error('transient');
-      return engine.executeRaw(sql, params);
-    } } as unknown as PGLiteEngine;
+      return engine.executeRaw<R>(sql, params);
+    };
+    const flaky = readinessBridge(flakyRaw);
     expect((await probeProjectionReadiness(flaky)).status).toBe('unknown');
     fail = false;
     expect((await probeProjectionReadiness(flaky)).status).toBe('ready');
@@ -220,11 +233,12 @@ describe('projection readiness cache', () => {
 
   test('nothing is cached while a transaction is in flight', async () => {
     let probes = 0;
-    const busy = { executeRaw: async (sql: string, params?: unknown[]) => {
+    const busyRaw: EngineRawRead = async <R = Record<string, unknown>>(sql: string, params?: unknown[], _opts?: RawReadOptions) => {
       if (sql.includes('ORDER BY p.source_id, p.page_kind, p.slug LIMIT 1')) probes++;
-      const rows = await engine.executeRaw<Record<string, unknown>>(sql, params);
-      return sql.includes('pg_current_snapshot') ? rows.map(row => ({ ...row, quiescent: false })) : rows;
-    } } as unknown as PGLiteEngine;
+      const rows = await engine.executeRaw<R>(sql, params);
+      return (sql.includes('pg_current_snapshot') ? rows.map(row => ({ ...row, quiescent: false })) : rows) as R[];
+    };
+    const busy = readinessBridge(busyRaw);
     await probeProjectionReadiness(busy);
     await probeProjectionReadiness(busy);
     expect(probes).toBe(2);
@@ -236,8 +250,12 @@ describe('a pending brain skips the by_design half (#8000)', () => {
     await engine.executeRaw(`INSERT INTO pages (source_id,slug,title,type,page_kind,compiled_truth,chunker_version,frontmatter)
       SELECT 'source-a', 'pending-' || i, 'Pending', 'concept', 'markdown', 'body', 999, '{}'::jsonb FROM generate_series(1, 300) AS i`);
     const captured: Array<{ sql: string; params?: unknown[] }> = [];
-    const recording = { executeRaw: (sql: string, params?: unknown[]) => { captured.push({ sql, params }); return engine.executeRaw(sql, params); } };
-    const result = await withEnv({ GBRAIN_PROJECTION_READINESS_CACHE: '0' }, () => probeProjectionReadiness(recording as never, { sourceId: 'source-a' }));
+    const recordingRaw: EngineRawRead = async <R = Record<string, unknown>>(sql: string, params?: unknown[], _opts?: RawReadOptions) => {
+      captured.push({ sql, params });
+      return engine.executeRaw<R>(sql, params);
+    };
+    const recording = readinessBridge(recordingRaw);
+    const result = await withEnv({ GBRAIN_PROJECTION_READINESS_CACHE: '0' }, () => probeProjectionReadiness(recording, { sourceId: 'source-a' }));
     expect(result.status).toBe('projection_pending');
     const probe = captured.find(call => call.sql.includes('IS DISTINCT FROM'))!;
     const plan = (await engine.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE, COSTS OFF) ${probe.sql}`, probe.params)).map(row => Object.values(row)[0]);

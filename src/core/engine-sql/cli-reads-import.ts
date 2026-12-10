@@ -1,3 +1,4 @@
+import type {StoredTimelineRow} from '../engine.ts';
 /**
  * The reads the CLI import and extract paths ran through `executeRaw` before they had typed members
  * (docs/research/rust-cli-executeraw-map.md, "Source lists and source rows", "Guest-source checks", "Extract reads").
@@ -22,6 +23,12 @@ export async function listGuestSourceIds(exec: LegacyUnscopedRead, sourceIds: re
     AND ${trustedSql(guestSourceSql('s.config', 's.id'))}`);
   const rows = await exec.executeRaw<{ id: string }>(text, params);
   return rows.map(row => row.id);
+}
+
+/** Whether any source is a guest source (guestSourceSql), read as `read_source` like search's read policy. */
+export async function hasGuestSource(exec: LegacyUnscopedRead): Promise<boolean> {
+  const [row] = await exec.executeRaw<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM sources read_source WHERE ${guestSourceSql('read_source.config', 'read_source.id')}) AS present`);
+  return row?.present !== false;
 }
 
 /** The guest flag of a brain whose schema is behind the guest-notes migration: the config record alone (guests/marker.ts withGuestSourceSql). */
@@ -154,4 +161,26 @@ function isUndefinedColumnError(err: unknown): boolean {
   const e = err as { code?: string; message?: string };
   if (e.code === '42703') return true;
   return typeof e.message === 'string' && /column .* does not exist/i.test(e.message);
+}
+
+export async function readDatabaseClock(exec: LegacyUnscopedRead): Promise<string> {
+  const [row] = await exec.executeRaw<{ at: string }>(
+    `SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`);
+  return row!.at;
+}
+
+export async function readRetainedSources(exec: LegacyUnscopedRead, sourceIds: readonly string[]): Promise<string[]> {
+  if (sourceIds.length === 0) return [];
+  const rows = await exec.executeRaw<{ id: string }>(
+    `SELECT id FROM sources WHERE id=ANY($1::text[]) AND EXISTS (SELECT 1 FROM persistence_source_bindings b
+       JOIN persistence_requests r ON r.worktree_id=b.worktree_id WHERE b.source_id=sources.id AND r.recovery IS NOT NULL)
+     ORDER BY id COLLATE "C"`, [[...sourceIds]]);
+  return rows.map(r => r.id);
+}
+
+export async function listStoredTimelineRows(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<StoredTimelineRow[]> {
+  return exec.executeRaw<StoredTimelineRow>(
+    `SELECT t.id, to_char(t.date, 'YYYY-MM-DD') AS date, t.source, t.summary, t.detail FROM timeline_entries t
+      JOIN pages p ON p.id = t.page_id
+      WHERE p.source_id = $1 AND p.slug = $2 AND t.event_page_id IS NULL`, [sourceId, slug]);
 }

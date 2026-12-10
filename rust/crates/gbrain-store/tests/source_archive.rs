@@ -240,6 +240,34 @@ fn deleting_a_source_removes_its_pages_holds_and_cursors_and_keeps_other_sources
 }
 
 #[test]
+fn deleting_a_source_removes_its_people_promotion_receipts_only() {
+    let b = brain("archive-delete-people-promotions");
+    for source in ["stale", "keeper"] {
+        b.insert_source(source, source, None, &Map::new()).unwrap();
+        assert!(
+            b.insert_people_promotion_receipt(&json!({
+                "id": format!("{source}-receipt"), "source_id": source,
+                "source_incarnation": "inc", "candidate_id": "candidate",
+                "digest": "digest", "mode": "create", "target_slug": "people/example", "plan": {}
+            }))
+            .unwrap()
+        );
+    }
+
+    assert!(b.delete_source_record("stale", false).unwrap());
+    assert_eq!(
+        b.read_people_promotion_receipt(&json!({ "id": "stale-receipt" }))
+            .unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        b.read_people_promotion_receipt(&json!({ "id": "keeper-receipt" }))
+            .unwrap()["source_id"],
+        "keeper"
+    );
+}
+
+#[test]
 fn an_oauth_client_of_the_source_refuses_its_delete_even_when_revoked() {
     let b = brain("archive-delete-client");
     b.insert_source("held", "held", None, &Map::new()).unwrap();

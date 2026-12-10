@@ -140,7 +140,7 @@ export function isQuotedFactSource(source: string | null | undefined): boolean {
  * The page the facts backstop names in `source_session` for each provenance it writes: `sync:<slug>` for a synced
  * page (commands/sync/finalize.ts) and `put_page:<slug>` for a written one (persistence/effect-facts.ts).
  */
-const BACKSTOP_SESSION_PREFIXES: ReadonlyArray<readonly [source: string, prefix: string]> = [['sync:import', 'sync:'], ['mcp:put_page', 'put_page:']];
+const BACKSTOP_SESSION_PREFIXES: readonly [readonly [source: string, prefix: string], readonly [source: string, prefix: string]] = [['sync:import', 'sync:'], ['mcp:put_page', 'put_page:']];
 
 /**
  * Of `ids`, the facts taken from a page whose type holds third-party text, in the fact's own source: the page that
@@ -150,27 +150,14 @@ const BACKSTOP_SESSION_PREFIXES: ReadonlyArray<readonly [source: string, prefix:
  * GST-4961: a fact whose every such page is a verified operator-authored meeting (operator-meetings.ts) is not among them;
  * one other quoted page, an engine without the reads that verify a meeting, or a failed verification keeps it.
  */
-export async function factsFromQuotedPages(engine: Pick<BrainEngine, 'executeRaw'> & Partial<MeetingReads>, ids: readonly number[]): Promise<ReadonlySet<number>> {
+export async function factsFromQuotedPages(engine: Pick<BrainEngine, 'listFactQuotedPageMatches'> & Partial<MeetingReads>, ids: readonly number[]): Promise<ReadonlySet<number>> {
   if (!ids.length) return new Set();
-  const [[syncSource, syncPrefix], [putSource, putPrefix]] = BACKSTOP_SESSION_PREFIXES;
-  const changedSql = `(COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true)))`;
-  const rows = await engine.executeRaw<{ id: number | string; page_id: number | string | null; source_id: string | null; slug: string | null; type: string | null; changed: boolean }>(
-    `SELECT f.id, m.page_id, m.source_id, m.slug, m.type, m.changed FROM facts f CROSS JOIN LATERAL (
-       SELECT p.id AS page_id, p.source_id, p.slug, p.type, ${changedSql} AS changed FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.type = ANY($2::text[])
-       UNION ALL
-       SELECT p.id, p.source_id, p.slug, p.type, ${changedSql} AS changed FROM derivation_inputs d JOIN pages p ON p.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
-         WHERE d.derived_table = 'facts' AND d.derived_id = f.id::text AND d.input_table = 'pages' AND p.type = ANY($2::text[])
-       UNION ALL
-       SELECT p.id, p.source_id, p.slug, p.type, ${changedSql} AS changed FROM pages p WHERE p.source_id = f.source_id AND p.type = ANY($2::text[]) AND p.slug = (CASE
-         WHEN f.source = $3::text AND left(f.source_session, length($4::text)) = $4::text THEN substr(f.source_session, length($4::text) + 1)
-         WHEN f.source = $5::text AND left(f.source_session, length($6::text)) = $6::text THEN substr(f.source_session, length($6::text) + 1) END)
-     ) m WHERE f.id = ANY($1::bigint[])`,
-    [[...new Set(ids.map(Number))], [...QUOTED_PAGE_TYPES], syncSource, syncPrefix, putSource, putPrefix]);
-  const quoted = new Set(rows.map(r => Number(r.id)));
-  const meetings = rows.filter(r => r.type === 'meeting' && r.changed === false && r.page_id !== null && r.page_id !== undefined);
+  const rows = await engine.listFactQuotedPageMatches({ ids, pageTypes: [...QUOTED_PAGE_TYPES], backstop: BACKSTOP_SESSION_PREFIXES });
+  const quoted = new Set(rows.map(r => r.id));
+  const meetings = rows.filter(r => r.type === 'meeting' && !r.changed);
   if (!meetings.length || !engine.readPageTrustRows || !engine.readPageSnapshotsBatch || !engine.readSourceRow) return quoted;
-  const verified = await loadOperatorMeetings(engine as MeetingReads, meetings.map(r => ({ type: r.type, page_id: Number(r.page_id), source_id: r.source_id, slug: r.slug })));
-  return new Set(rows.filter(r => r.type !== 'meeting' || r.changed !== false || r.page_id === null || r.page_id === undefined || !verified.ids.has(Number(r.page_id))).map(r => Number(r.id)));
+  const verified = await loadOperatorMeetings(engine as MeetingReads, meetings.map(r => ({ type: r.type, page_id: r.page_id, source_id: r.source_id, slug: r.slug })));
+  return new Set(rows.filter(r => r.type !== 'meeting' || r.changed || !verified.ids.has(r.page_id)).map(r => r.id));
 }
 
 /**
@@ -554,7 +541,7 @@ async function ownerTierFacts(engine: Pick<BrainEngine, 'executeRaw'>, ids: read
  * live-ingested fact, read from the database, not from the caller's row); any other comes back as it is.
  */
 export async function quoteFacts<T extends { id: number; fact: string; source?: string | null; collapsed_ids?: number[] }>(
-  engine: Pick<BrainEngine, 'executeRaw'>, facts: T[], untrusted = false): Promise<Array<T & { quoted?: 'transcript' }>> {
+  engine: Pick<BrainEngine, 'listFactQuotedPageMatches' | 'executeRaw'> & Partial<MeetingReads>, facts: T[], untrusted = false): Promise<Array<T & { quoted?: 'transcript' }>> {
   const [fromPages, owners] = await Promise.all([factsFromQuotedPages(engine, facts.flatMap(f => f.collapsed_ids ?? [f.id])),
     untrusted ? ownerTierFacts(engine, facts.map(f => f.id)) : null]);
   return facts.map(f => isQuotedFactSource(f.source) || (f.collapsed_ids ?? [f.id]).some(id => fromPages.has(Number(id))) || (owners !== null && !owners.has(Number(f.id)))

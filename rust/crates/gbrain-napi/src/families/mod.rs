@@ -214,3 +214,5 @@ mod list_reads;
 mod eval_harness_reads;
 // The legacy_slug_spellings doctor check's page scan (rust/docs/store/slug-spelling-repair.md).
 mod slug_spelling_repair;
+
+mod people_promotions;
