@@ -10,6 +10,94 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.833.0] - 2026-12-10
+
+**Hosted Codex and Claude Code connections can now keep bearer tokens out of harness config files by opting into `--headers-helper`, writing Codex `http_headers_helper` and Claude Code `headersHelper` backed by GBrain's mode-0600 store and automatic OAuth token refresh.**
+
+**Hardened thin-client launcher relative-path isolation, added safe `gbrain connect --replace` with pre-overwrite verification and atomic rollback, gated thin-CLI installs on bounded launcher `whoami`, and added `whoami_capabilities` to remote doctor.**
+
+**Added remote thin-client mode degradation notes to affected locked GBrain skills while keeping all calibrated BM25F prefixes unchanged.**
+
+<!-- public-surface: no-behavior-change: additive relay session and attach help summary; existing v1 relay commands and flags unchanged -->
+- Add Agent Relay v2 dual-era MCP session control server, live-tail SSE and long-poll event streaming, single-port `--surface both` coexistence with Relay v1, and deterministic `MockDriver`.
+
+<!-- behavior-change: remote_capabilities_v1_refusals_gst6066 -->
+**Remote capability discovery now matches exact HTTP callability across OAuth and legacy tokens, host-only thin-client commands emit structured Agent Operator v1 refusals, and thin clients route single-job control and read-only remote pings safely.**
+
+<!-- behavior-change: thin_client_cli_routing_gst6069 -->
+**Thin-client CLI installs can now run waiting digests, open-loop management, partial page edits, capability probes, formatted take searches, and query or token-budgeted recall directly over remote MCP without a local database.**
+
+**Replaced per-row LATERAL probes in the 7-day write-capacity query with a set-based grouped effects join, added a cross-process disk cache for capacity snapshots, and skipped the walk when `write_capacity_low` is muted.**
+
+<!-- public-surface: no-behavior-change: recall question parameter description clarifies additive prose page search with no CLI, flag, or schema breaking change -->
+**Fixed `recall({ question })` page search on factless brains, prevented catalog tool listings from suppressing proactive pointers, and routed `gbrain stats` through the live PGLite serve proxy.**
+
+**Hardened five locked GBrain skills and wired frontmatter `hardening_docs` into GBrain's skill loaders while keeping all calibrated BM25F prefixes unchanged.**
+
+**Fix persistence drift-classifier shadow gaps across read-only probes, concept synthesis, and batched writes.**
+
+**Stop `gbrain serve` Postgres pools from wedging when a background sync aborts at its deadline.**
+
+**Stop a Rust vector-search unit test from failing when other tests run at the same time.**
+
+### Added
+- Added opt-in `--headers-helper` on `gbrain connect <url> --harness codex|claude-code --credentials-file <file> --install`, storing the credential handoff under `~/.gbrain/headers-helper/<harness>-<name>/` (mode `0600`) with an isolated `renderAgentLauncher` launcher (mode `0700`) and emitting `http_headers_helper` in Codex `config.toml` or `headersHelper` in `~/.claude.json` with no inline bearer token.
+- Added engine-free `gbrain connect headers-helper` to read the mode-`0600` credential store, reuse or refresh expiring OAuth `client_credentials` tokens via `remote-token-cache.ts`, print only `{"Authorization":"Bearer <token>"}` on stdout, and keep secrets out of stderr and config files.
+- Extended `writeCodexHttpServerBlock` and `renderCodexHttpServerBlock` to validate and preserve Codex per-tool approvals across both inline `http_headers` and helper `http_headers_helper` modes, plus clean removal and inline-to-helper transitions.
+
+- Exported `GBRAIN_CALLER_CWD` from thin-client launchers before `cd <root>` so hostile caller `.env` files stay quarantined while relative CLI paths (`put --file`, `append --file`, `capture --file`, `publish`, `check-backlinks`, and `connect --credentials-file`) resolve through `src/core/caller-path.ts`.
+- Added `gbrain connect ... --install --replace` (plus `--no-verify` and `--timeout-ms`) for thin-CLI adapters (`grok-bot`, `openclaw`, `muse`) with owned-file SHA-256 verification, isolated staged candidate verification before modifying live config or token caches, atomic rollback on write failure, connection-namespaced `$GBRAIN_HOME/.gbrain/recall-cursors/` and lock-verified `shared-skills/` cleanup with crash-safe recovery, and host revocation guidance for the replaced client.
+- Added bounded post-install launcher verification via `<root>/bin/gbrain whoami --json` on thin-CLI `gbrain connect --install` runs without failing installation on corpus hygiene checks such as `orphan_ratio`.
+- Added the `whoami_capabilities` check to `src/core/doctor-remote.ts` to verify remote transport, surface `requester_scope_required` or empty `read_sources`, and report `available_operations` count without failing read-only grants or leaking credentials.
+
+- Documented thin-client remote transport detection (`gbrain whoami --json`), `$GBRAIN_HOME/.gbrain/` state isolation, and host-only `requires_local_engine` degradation across `webhook-transforms`, `daily-task-prep`, `brain-pdf`, `briefing`, `cold-start`, `company-brainify`, `conversation-archive`, `research-compendium`, `two-tier-extraction`, `voice-note-ingest`, and `perplexity-research`.
+- Kept all 20 locked skill BM25F frontmatter and first 4,096-byte body prefixes byte-identical by placing notes strictly past byte 4,096 or in companion `hardening.md` files (including a new `skills/company-brainify/hardening.md` to keep `company-brainify/SKILL.md` under 32 KB).
+
+- Unified the pre-advertisement callable-operations filter across HTTP `tools/list`, `whoami`, `gbrain://capabilities`, and `sharedSkillToolAccess` so `cliOnly` operations are excluded, attested-actor narrowing matches dispatch, and hidden-but-callable operations stay in `available_operations`.
+- Populated `available_operations`, `shared_skills`, `surface`, and `direct_write` on legacy bearer `whoami` responses to match OAuth `whoami`.
+- Routed `gbrain jobs submit`, `gbrain jobs cancel <id>`, and `gbrain jobs retry <id>` over thin-client MCP with explicit `--dry-run` zero-write support, `--follow` polling via `wait_job`, and upfront refusals for host-only flags and bulk selectors.
+
+- Exposed `gbrain edit <slug> --expected-revision <rev>` with inline `--edits`/`--section` and JSON-decoded `--edits-file`/`--section-file` (including `-` for stdin and relative paths resolved via `resolveCallerPath`), pre-RPC target validation, automatic `request_id` minting, write-wait replay, and exit-10 pending receipts; also wired `gbrain query --image` through `resolveCallerPath`.
+- Exposed `gbrain capabilities [--ops a,b] [--json]` through the shared operation CLI and thin-client router.
+- Extracted a pure engine-free human formatter in `src/commands/takes-format.ts` shared by local and thin-client `gbrain takes search`.
+
+### Changed
+- Updated `src/core/recall-cursor-state.ts` comments, `src/commands/config.ts` file-plane source output, `docs/guides/grok-bot.md`, and `docs/guides/hosted-harness-access.md` to reflect `$GBRAIN_HOME/.gbrain` state isolation, separate CLI runtime and `--root` paths, HTTPS endpoint requirements, and `--replace` rotation.
+
+### Fixed
+- Emitted structured Agent Operator v1 `requires_local_engine` refusals (`fix.actor = "host_admin"`, `fix.next = "tell_user_to_run"`) for host-only thin-client commands including `google`, `init` (including `--migrate-only` and hard-refusing `--force` inside harness launcher roots), `agent register`, `mcp`, `sync`, and `extraction-review`.
+- Clamped remote `submit_job` calls to the `default` queue and non-urgent priority `10` so remote admins cannot target unserviced queues or preempt host priority-0 maintenance, while keeping `REMOTE_JOB_NAMES` scoped to `sync`, `import`, `lint`, and `lint-fix`.
+- Changed default `gbrain remote ping` to a lightweight read-only `whoami` probe that succeeds on read-only grants and repo-less brains, with `--sync` opting into a remote `sync` job.
+
+- Routed `gbrain waiting` over remote `open_loops` without sending the local `ALL_SOURCES` sentinel, added deterministic client-side rendering for redacted payloads that omit `text`, and updated stale-data refusal hints on thin clients to direct host-side `gbrain sync`.
+- Routed `gbrain loops` (`list`, `show`, `done`, `drop`, and scoped `mute`/`unmute`) engine-free over remote MCP while refusing `loops drop sender` and sourceless `loops mute`/`unmute` with Agent Operator v1 `requires_local_engine` envelopes.
+- Rejected unsupported `--who`, `--holder`, and `--semantic` flags on thin-client `gbrain takes search` with clear usage errors instead of silently ignoring or downgrading them.
+- Removed the thin-client `recallNeedsLocalEngine` cliff so `gbrain recall --query` and `--budget-tokens` forward unchanged to remote `recall` without manufacturing `budget_policy`.
+
+- Rewrote `CAPACITY_PRINCIPAL_DAYS_SQL` in `src/core/engine-sql/persistence-housekeeping.ts` to pre-project narrow request and effect byte columns via `OFFSET 0` and aggregate `persistence_effects` once over the 7-day window instead of running per-row `LEFT JOIN LATERAL` index probes and spilling wide JSONB sorts to disk (reported by @onchito-walks in #11380).
+- Added an atomic `0600` cross-process shared snapshot cache (`capacity-snapshot.json` under `GBRAIN_HOME`, keyed by database identity hash and configured via `GBRAIN_CAPACITY_SHARED_TTL_MS` with a 5-minute default) in `src/cli/capacity-shared-cache.ts` so one-shot CLI invocations reuse fresh snapshots on both git-backed and repo-less brains and invalidate immediately when capacity config keys change.
+- Skipped running the 7-day capacity forecast walk on write receipts, sync receipts, `gbrain sync status`, and cycle output when `write_capacity_low` is muted while preserving degraded `write_capacity_backpressure` warnings via a lightweight counter-only check and keeping `gbrain doctor`, Prometheus metrics, and maintenance upkeep reading live numbers.
+
+- Ran the page-search arm when `recall` receives `question` without `query` or fact-only selectors (`entity`, `session_id`, `since`, `grep`, `supersessions`), respecting `budget_tokens`, `recall-inline-budget`, private-page filtering, eligibility, and literal prose handling so factless brains return ranked `results` instead of empty `facts` (GST-5929).
+- Excluded catalog, listing, and search tool results (`list_pages`, `find_pages`, `search`, `query`, `resolve_slugs`, and listing-shaped tool payloads) from prior-context slug suppression in the OpenClaw context engine while keeping suppression once a page is opened with `get_page` or `entity` or referenced in prior turns, and regenerated `plugins/gbrain-context-engine/index.js` (GST-5938).
+- Added `get_stats`, `find_conflicts`, and `entity_timeline` to the live PGLite `gbrain serve` read-through proxy for trusted unrestricted local CLI callers so `gbrain stats`, `gbrain conflicts`, and `gbrain entity-timeline` succeed cleanly beside an active MCP server instead of failing with `pglite_busy` while keeping untrusted and source-restricted grants refused (GST-5927).
+
+- Hardened `company-brainify` history purge (`HISTORY-PURGE.md`) to reject credential-bearing HTTP remote URLs before confirmation, verify committed `HEAD` paths, modes, and blob hashes via `git ls-tree`, bind the sole effective push URL against `pushInsteadOf` and separate `pushurl` overrides, and require a write freeze covering new ref creation through post-push verification.
+- Hardened `webhook-transforms` (`RUNNER.md` and `hardening.md`) to pass deterministic RFC 4122 `--request-id` values on `gbrain put`, run all GBrain subprocesses asynchronously off Node's HTTP event loop with bounded concurrency, schedule background reconciliation alongside the live HTTP listener, replace unbounded per-source JSONL ledger reads with per-event indexed state, and delete resolved `replay/` continuations alongside 14-day retention pruning.
+- Reconciled `webhook-transforms/SKILL.md` without altering a single byte of its locked 3,197-byte prefix by teaching `parseSkillFrontmatter`, `getSkillDetail`, and `gbrain bundled-skill` to surface confined `hardening_docs` companion overrides and explicitly superseding `_dead-letter/{timestamp}.md` in `hardening.md`.
+- Fixed `article-enrichment/SKILL.md` past byte 4,096 to hash the single-read snapshot itself and save with `--expected-revision` or `fcntl.flock` compare-and-replace while keeping the file under 16,384 bytes.
+- Updated `cold-start/hardening.md` ICS parsing to expand `RDATE` recurrences (counting `VALUE=PERIOD` as `recurring_skipped_complex`) and tightened `perplexity-research/hardening.md` to require `status == "completed"` with non-empty usable output text.
+
+- Skip mutation-path drift classification and shadow logging when read-only file-drift probes (`liveFileDrift`, `ConceptDriftSkips`, reconcile audits, and doctor checks) pass no write operation, ending repeated `op=put_page` `unclassified_fallback` shadow noise on `concepts/*` pages during dream cycles while keeping `#6643` pre-spend drift skips intact (GST-6170).
+- Return explicit non-hard-safety `true_divergence` reasons (`db_diverged_from_committed_head` and `conversion_or_crlf`) instead of `unclassified_fallback` when the working tree matches `HEAD` at `sources.last_commit` or holds CRLF conversion bytes, and avoid falsely skipping `db_only` concept pages in `synthesize_concepts` (GST-6170).
+- Evaluate `sync_lag_file_ahead` accurately in `persistence.drift_classifier_shadow` mode even while `persistence.fast_import_ahead` is off, keep shadow telemetry active alongside active switches, and route independent single-page batches (`batch:*` `add_timeline_entry` / `put_page` and `maintenance:*` `submit_job`), maintenance pre-admission drift checks, non-classified `source_changed` refusals, and post-prepare file changes through the single shared Layer 1 classifier (GST-6170).
+
+- Prevented the vendored Postgres driver from handing a connection with an active ordinary query to a queued `reserve()` or `begin()` caller in `onopen()`, and moved discarded reservations out of the `reserved` pool queue immediately so `checked_out` drops without waiting on socket close (GST-6165).
+- Threaded abort signals through `withReservedConnection`, `withBoundedReadSession`, managed sync git streaming (`hardenedGitStream`), lane begin/turn waits (`closeLaneRun` with abort), and persistence consumer group publishing so deadline aborts and `SIGTERM` cancel in-flight queries and release Postgres pool slots promptly (GST-6165).
+- Armed `runDrain` abandonment on caller signal aborts even without an explicit `deadlineAtMs`, skipped post-abort ghost counting and tail passes in `performManagedBranch`, wired `shutdownDelegatedSync()` before `engine.disconnect()` during `gbrain serve` shutdown, and coalesced `/admin/api/stats` into one abortable query (GST-6165).
+
+- Keep the vector-search unit test that checks the helper-thread budget from reading another test's helpers: cargo runs a crate's unit tests on parallel threads and the budget is process-global, so the test now waits until no other test can hold helper threads before it checks the budget is back to zero.
+
 ## [0.60.832.0] - 2026-12-10
 
 <!-- public-surface: no-behavior-change: additive relay grant and canary --v2 help summary; existing v1 relay commands and flags unchanged -->

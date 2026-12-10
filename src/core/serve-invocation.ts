@@ -16,7 +16,12 @@ export function isHttpServeInvocation(argv: string[] = process.argv.slice(2)): b
   } catch {
     rest = argv;
   }
-  return rest[0] === 'serve' && rest.includes('--http');
+  if (rest[0] === 'serve' && rest.includes('--http')) return true;
+  if (rest[0] === 'relay') {
+    const pos = rest.slice(1).filter((a) => !a.startsWith('-'));
+    if (pos[0] === 'serve' || (pos[0] === 'worker' && pos[1] === 'start')) return true;
+  }
+  return false;
 }
 
 /** cli.ts entrypoint: the process-cleanup handlers, log-pipe tolerant for `serve --http` only. */

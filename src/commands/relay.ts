@@ -46,6 +46,7 @@ import {
   runRelayV2Session,
   withRelayV1InitGuard,
 } from './relay-v2.ts';
+import { runRelayV2Worker } from './relay-v2-worker.ts';
 
 function readFlagValue(args: string[], flag: string): string | undefined {
   for (let i = 0; i < args.length; i++) {
@@ -149,6 +150,7 @@ Subcommands:
   grant <cmd>        Manage Agent Relay v2 cryptographic grants (create|list|revoke)
   session <cmd>      Control Agent Relay v2 sessions (capabilities|start|list|status|tail|steer|approve|stop|handoff|artifact)
   attach <id>        Attach to a live Agent Relay v2 SSE session event stream
+  worker <cmd>       Manage/run Agent Relay v2 ACP worker daemon (start|probe|repo)
   canary [--v2]      Run the release-SHA isolation canary (v1 or --v2 full-closure)
   catalog-refresh    Build & Ed25519-sign a per-age-band YouTube UULF watch catalog
   sync-decision      Ingest one GHome decisionSyncCommand / bobochangDecisionSyncCommand payload
@@ -843,6 +845,10 @@ export async function runRelayCommand(args: string[]): Promise<void> {
     await runRelayV2Attach(rest);
     return;
   }
+  if (sub === 'worker') {
+    await runRelayV2Worker(rest);
+    return;
+  }
   if (hasFlag(rest, '--help') || hasFlag(rest, '-h')) {
     await printRelayHelp();
     return;
@@ -879,9 +885,14 @@ export async function runRelayCommand(args: string[]): Promise<void> {
       '--behind-serve',
       '--funnel',
       '--label',
+      '--with-local-worker',
+      '--worker-uds',
+      '--worker-socket',
+      '--worker-secret-path',
+      '--experimental-acp-v2',
     ]);
     const V2_SERVE_ALLOWED_FLAGS = new Set([
-      '--v2', '--surface', '--behind-serve', '--funnel', '--require-canary', '--v2-db-path', '--mock-driver', '--seed-operator-token',
+      '--v2', '--surface', '--behind-serve', '--funnel', '--require-canary', '--v2-db-path', '--mock-driver', '--seed-operator-token', '--with-local-worker', '--worker-uds', '--worker-socket', '--worker-secret-path', '--experimental-acp-v2',
     ]);
     for (const arg of rest) {
       if (arg === '--') break;
