@@ -250,6 +250,9 @@ test/jobs-worker-startup-recovery.test.ts	work-handler recovery placement (struc
 test/large-pages-skill-guidance.test.ts	large-page guidance in shipped skills	3	readFileSync
 test/large-pages/segmented-writer-floor.test.ts	(file-level)	1	readFileSync
 test/link-source-check-repair.test.ts	regex literal drift guard (#4613)	1	readFileSync
+test/locked-skills-astra-audit-6161.test.ts	Finding 10: webhook-transforms/SKILL.md hardening_docs reconciliation (preserving <4 KB lock)	2	readFileSync
+test/locked-skills-astra-audit-6161.test.ts	Finding 11: article-enrichment/SKILL.md snapshot-self hash & locked compare-and-replace (<16,384 B, [0, 4096) locked)	1	readFileSync
+test/locked-skills-astra-audit-6161.test.ts	Findings 5–9: webhook-transforms/RUNNER.md & hardening.md	7	readFileSync
 test/locked-skills-hardening-security.test.ts	1. company-brainify: run-specific env isolation & 3-tuple push binding (CRITICAL)	1	readFileSync
 test/longmemeval-embed-cache.test.ts	EmbeddingCache — canonical hash	4	readFileSync
 test/loops-extract-wiring.test.ts	jobs.ts wiring	2	source-surface-helper
@@ -311,7 +314,7 @@ test/pglite-repair-command.serial.test.ts	gbrain pglite-repair — interactive c
 test/pglite-wal-repair.serial.test.ts	WAL auto-repair — real-brain regression (#223/#1670/#2575)	6	source-surface-helper
 test/physical-root-birth-tolerance-6501.test.ts	physical root birth drift (${kind})	5	readFileSync
 test/physical-root-birth-tolerance-6501.test.ts	samePhysicalBirth (#6501)	5	readFileSync
-test/postgres-driver-vendor.test.ts	vendored Postgres driver packaging	6	readFileSync
+test/postgres-driver-vendor.test.ts	vendored Postgres driver packaging	7	readFileSync
 test/postgres-engine.test.ts	postgres-engine / search date filtering	2	source-surface-helper
 test/postgres-engine.test.ts	postgres-engine / search path timeout isolation	7	source-surface-helper
 test/postgres15-sql-compat-7112.test.ts	#7112: shipped SQL parses on every supported Postgres (15+)	2	readFileSync

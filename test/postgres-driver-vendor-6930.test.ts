@@ -32,7 +32,7 @@ describe('vendored Postgres driver #6930 patch', () => {
     }
     const types = readFileSync(new URL('../vendor/postgres/types/index.d.ts', import.meta.url), 'utf8');
     expect(types).toContain('transaction_pipeline: number;');
-    expect(types).toContain('begin<T>(options: { mode?: string; first?: (statement: string) => boolean; early?: (statement: string) => boolean }');
+    expect(types).toContain('begin<T>(options: { mode?: string; first?: (statement: string) => boolean; early?: (statement: string) => boolean; signal?: AbortSignal }');
     expect(types).toContain('array_types: { rows: Array<[number, number]> | null } | null;');
   });
 });

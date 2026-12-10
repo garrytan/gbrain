@@ -88,8 +88,9 @@ Requires `PERPLEXITY_API_KEY` in environment.
   automatically (no manual edits to the command required).
 - **Key safety & HTTP error checks:** pass the bearer header via stdin
   (`-H @-`, never on `curl`'s command line), set `--max-time 60`, capture the
-  HTTP status code, and verify `HTTP 200` plus `.status == "completed"` (and
-  no `.error`) BEFORE parsing — never silently emit empty JSON on 4xx/5xx!
+  HTTP status code, and strictly require `HTTP 200`, `.status == "completed"`
+  (no `.error`, no missing/null status such as `{}`), and non-empty usable
+  `output_text` BEFORE emitting results — never silently emit empty JSON!
 
 ```bash
 # Set TOPIC, KNOWN, and BASELINE_DATE ("YYYY-MM-DD" or "none")
@@ -133,14 +134,19 @@ if [ "$HTTP_CODE" != "200" ]; then
 fi
 
 jq -e '
-  if .error or (.status and .status != "completed") then
-    error("Perplexity response not completed: " + (.status // "error"))
+  if (type != "object") or .error or (.status != "completed") then
+    error("Perplexity response not completed: " + ((if type == "object" then .status else null end // "missing_status") | tostring))
   else
-    {
-      text: ([.output[]? | select(.type == "message") | .content[]? | select(.type == "output_text") | .text] | join("\n")),
-      # Preserve exact provider result order so inline [1], [2] markers stay aligned (never unique_by(.url), which sorts alphabetically!)
-      citations: ([.output[]? | select(.type == "search_results") | .results[]? | {title, url, date}] | to_entries | map({index: (.key + 1), title: .value.title, url: .value.url, date: .value.date}))
-    }
+    ([.output[]? | select(.type == "message") | .content[]? | select(.type == "output_text") | .text | strings] | join("\n")) as $text |
+    if ($text | gsub("^\\s+|\\s+$"; "") | length) == 0 then
+      error("Perplexity response completed without usable text")
+    else
+      {
+        text: $text,
+        # Preserve exact provider result order so inline [1], [2] markers stay aligned (never unique_by(.url), which sorts alphabetically!)
+        citations: ([.output[]? | select(.type == "search_results") | .results[]? | {title, url, date}] | to_entries | map({index: (.key + 1), title: .value.title, url: .value.url, date: .value.date}))
+      }
+    end
   end
 ' "$TMP_BODY"
 ```

@@ -21,7 +21,8 @@ import { parseMarkdown, coerceFrontmatterString } from '../markdown.ts';
 import { loadAllSources } from '../sources-load.ts';
 import { loadSkillpackManifest } from './manifest-v1.ts';
 import { loadState, findEntry } from './state.ts';
-import { MAX_SKILL_MD_BYTES } from '../skill-catalog.ts';
+import { MAX_SKILL_MD_BYTES, loadConfinedHardeningDocs } from '../skill-catalog.ts';
+import { parseSkillFrontmatter } from '../skill-frontmatter.ts';
 import type { Action } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError, type OperationContext } from '../operations.ts';
@@ -268,12 +269,15 @@ export async function getResidentSkillDetail(
       `Skill ${name}'s SKILL.md in source ${sourceId} is larger than the ${MAX_SKILL_MD_BYTES}-byte limit and cannot be served. Tell the user so the pack's maintainer can shorten it.`);
   }
 
-  const body = readFileSync(realFile, 'utf-8');
+  const rawBody = readFileSync(realFile, 'utf-8');
+  const rawBytes = Buffer.byteLength(rawBody, 'utf8');
+  const parsed = parseSkillFrontmatter(rawBody);
+  const { appendedBody } = loadConfinedHardeningDocs(ctx, name, realFile, parsed?.hardening_docs, MAX_SKILL_MD_BYTES - rawBytes, MAX_SKILL_MD_BYTES);
   return {
     source_id: sourceId,
     pack_name: manifest.name,
     name,
     description: readSkillDescription(packRoot, skillDir),
-    body,
+    body: rawBody + appendedBody,
   };
 }

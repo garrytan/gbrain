@@ -524,13 +524,13 @@ export async function runDrain(input: DrainInput): Promise<SyncResult> {
     // #6706: the pass already sees the deadline through its signal; one that has not returned within the grace is abandoned like a
     // stalled pass (its signal aborted, its late result dropped), so the drain still reports before the caller's hard deadline.
     let graceTimer: ReturnType<typeof setTimeout> | undefined, onDeadline: (() => void) | undefined;
-    const expired = coop.signal ? new Promise<{ deadline: true }>(resolve => {
+    const expired = signal ? new Promise<{ deadline: true }>(resolve => {
       onDeadline = () => { graceTimer = setTimeout(() => { live = false; markPassAbandoned(passSignal); controller.abort(new DrainPassAbandoned('deadline')); resolve({ deadline: true }); }, input.deadlineGraceMs ?? DEADLINE_PASS_GRACE_MS); graceTimer.unref?.(); };
-      if (coop.signal!.aborted) onDeadline(); else coop.signal!.addEventListener('abort', onDeadline, { once: true });
+      if (signal.aborted) onDeadline(); else signal.addEventListener('abort', onDeadline, { once: true });
     }) : null;
     return Promise.race([running.then(result => ({ result })), stopped, ...(expired ? [expired] : [])]).finally(() => {
       live = false; if (timer) clearInterval(timer); timer = null; inPass = false;
-      clearTimeout(graceTimer); if (onDeadline) coop.signal?.removeEventListener('abort', onDeadline);
+      clearTimeout(graceTimer); if (onDeadline) signal?.removeEventListener('abort', onDeadline);
     });
   };
   const finish = (result: SyncResult, outcome: DrainOutcome, stopReason?: DrainStopReason, extra?: Partial<DrainReport>): SyncResult => {
@@ -555,7 +555,7 @@ export async function runDrain(input: DrainInput): Promise<SyncResult> {
         inPass = true;
         const governed = await governedPass();
         if ('stall' in governed) return finish(last ?? NO_PASS_RESULT, 'blocked', 'drain_stalled', { stall: governed.stall });
-        if ('deadline' in governed) return finish(last ?? NO_PASS_RESULT, 'resumable', 'deadline');
+        if ('deadline' in governed) return finish(last ?? NO_PASS_RESULT, 'resumable', abortStop(signal) === 'terminated' ? 'terminated' : 'deadline');
         result = governed.result;
         attempt = 0; capacity = null;
         // A cursor slice's counts are its run's so far; a pass result carries its own pass's (each resumed slice is a new pass_id).
@@ -864,12 +864,55 @@ export async function drainManagedSync(engine: BrainEngine, opts: SyncOpts, anno
       } });
   } finally {
     if (laneRun) {
-      // #6706: a caller deadline bounds lane teardown too; stats a late close would have added are simply left out of the report.
-      const left = opts.deadlineAtMs === undefined ? null : Math.max(0, opts.deadlineAtMs - Date.now());
-      const stats = left === null ? await closeLaneRun(laneRun)
-        : await Promise.race([closeLaneRun(laneRun), new Promise<undefined>(resolve => { const t: ReturnType<typeof setTimeout> = setTimeout(() => resolve(undefined), left); t.unref?.(); })]);
-      const lanes = result?.drain?.bulk?.lanes;
-      if (lanes && stats) Object.assign(lanes, { busy: stats.busy, apply_ms_per_page: stats.applyMsPerPage, turn_wait_share: stats.turnWaitShare });
+      // #6706 / GST-6165: a caller abort or deadline aborts in-flight lane waits and bounds lane teardown so open
+      // lane transactions release their Postgres pool slots instead of sitting for up to 90s.
+      const abortedAtEntry = opts.signal?.aborted === true || result?.drain?.stop_reason === 'deadline' || deadlinePassed(opts.deadlineAtMs);
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      let deadlineCtrl: AbortController | undefined;
+      if (!abortedAtEntry && opts.deadlineAtMs !== undefined) {
+        deadlineCtrl = new AbortController();
+        deadlineTimer = setTimeout(() => deadlineCtrl!.abort(new DOMException('deadline', 'AbortError')), Math.max(0, opts.deadlineAtMs - Date.now()));
+        deadlineTimer.unref?.();
+      }
+      const closeSignal = opts.signal && deadlineCtrl
+        ? AbortSignal.any([opts.signal, deadlineCtrl.signal])
+        : opts.signal ?? deadlineCtrl?.signal;
+      try {
+        const left = abortedAtEntry
+          ? Math.min(opts.deadlineAtMs === undefined ? 2_000 : Math.max(200, opts.deadlineAtMs - Date.now()), 2_000)
+          : opts.deadlineAtMs === undefined ? null : Math.max(200, opts.deadlineAtMs - Date.now() + 200);
+        const closing = closeLaneRun(laneRun, left ?? undefined, { abort: abortedAtEntry, signal: closeSignal, abortMaxMs: 2_000 });
+        const stats = left === null && !closeSignal ? await closing
+          : await new Promise<Awaited<typeof closing> | undefined>(resolve => {
+              let settled = false;
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const done = (v: Awaited<typeof closing> | undefined) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                closeSignal?.removeEventListener('abort', onAbortDuringClose);
+                resolve(v);
+              };
+              const arm = (ms: number) => {
+                clearTimeout(timer);
+                timer = setTimeout(() => done(undefined), Math.max(0, ms));
+                timer.unref?.();
+              };
+              const onAbortDuringClose = () => {
+                arm(opts.deadlineAtMs === undefined ? 2_000 : Math.min(2_000, Math.max(200, opts.deadlineAtMs - Date.now())));
+              };
+              if (left !== null) arm(left);
+              if (closeSignal) {
+                if (closeSignal.aborted) onAbortDuringClose();
+                else closeSignal.addEventListener('abort', onAbortDuringClose, { once: true });
+              }
+              closing.then(done, () => done(undefined));
+            });
+        const lanes = result?.drain?.bulk?.lanes;
+        if (lanes && stats) Object.assign(lanes, { busy: stats.busy, apply_ms_per_page: stats.applyMsPerPage, turn_wait_share: stats.turnWaitShare });
+      } finally {
+        clearTimeout(deadlineTimer);
+      }
     }
   }
   // #6340: on a live checkout HEAD moves while the run drains its pinned manifest. One bounded extra pass imports the commits

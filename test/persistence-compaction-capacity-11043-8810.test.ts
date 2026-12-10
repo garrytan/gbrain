@@ -36,6 +36,8 @@ interface PlanNode {
   Alias?: string;
   'Index Name'?: string;
   'Temp Written Blocks'?: number;
+  'Actual Loops'?: number;
+  'Subplan Name'?: string;
   Plans?: PlanNode[];
 }
 
@@ -348,6 +350,158 @@ for (const kind of testBackends()) {
         const forecast = await readCapacityForecast(engine, { light: true });
         expect(forecast.window_days).toBeGreaterThan(0);
       });
+
+      check('#11380 Postgres EXPLAIN on large 7-day window proves zero LATERAL per-row probes on persistence_effects and zero temp spill', async engine => {
+        const fixture = await requestFixture(engine);
+        const seedRow = await fixture.admit('large-window-seed');
+        await fixture.publish(seedRow);
+
+        // Seed 10,000 old rows + 15,000 rows inside the 7-day window across two principals + ~30,000 effects.
+        await engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw(
+            `INSERT INTO persistence_requests(
+               principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,digest,
+               intent,authority,outcome,intent_bytes,terminal_reservation,state,compacted,created_at,completed_at
+             )
+             SELECT 'local_cli',
+                    CASE WHEN g % 4 = 0 THEN 'alice-example-cli' ELSE $1 END,
+                    gen_random_uuid(),'put_page',$2,$3::uuid,'notes/'||g,'d',
+                    CASE WHEN g <= 10000 THEN NULL ELSE jsonb_build_object('body',repeat('x',300)) END,
+                    jsonb_build_object('version',1,'pad',repeat('a',200)),
+                    jsonb_build_object('slug','notes/'||g,'pad',repeat('b',150)),
+                    320,16384,'committed',g <= 10000,
+                    CASE WHEN g <= 10000 THEN now()-interval '30 days'+(g*interval '10 seconds')
+                         ELSE now()-interval '6 days 23 hours'+((g-10000)*interval '20 seconds') END,
+                    CASE WHEN g <= 10000 THEN now()-interval '30 days'+(g*interval '10 seconds')
+                         ELSE now()-interval '6 days 23 hours'+((g-10000)*interval '20 seconds') END
+             FROM generate_series(1, 25000) g`,
+            [seedRow.principal_id, fixture.sourceId, fixture.incarnation],
+          );
+          await tx.executeRaw(
+            `INSERT INTO persistence_effects(request_id,kind,state,revision,data)
+             SELECT r.id,k.kind,'committed',gen_random_uuid(),jsonb_build_object('slug',r.slug,'pad',repeat('e',120))
+             FROM persistence_requests r
+             CROSS JOIN (VALUES ('git'),('embed')) AS k(kind)
+             WHERE r.sequence % 3 != 0 OR k.kind = 'git'`,
+          );
+        });
+        await engine.executeRaw('ANALYZE persistence_requests');
+        await engine.executeRaw('ANALYZE persistence_effects');
+
+        expect(CAPACITY_PRINCIPAL_DAYS_SQL.toUpperCase()).not.toContain('LATERAL');
+
+        const capRoot = await engine.transaction(async tx => {
+          await tx.executeRaw("SET LOCAL work_mem = '4MB'");
+          const rows = await tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: PlanNode; 'Execution Time': number }> }>(
+            `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${CAPACITY_PRINCIPAL_DAYS_SQL}`,
+          );
+          return rows[0]!['QUERY PLAN'][0]!;
+        });
+
+        const capNodes = walkPlan(capRoot.Plan);
+        expect(capNodes.some(n => n['Index Name'] === 'persistence_requests_created')).toBe(true);
+        expect(capNodes.some(n => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'persistence_requests')).toBe(false);
+        expect(capNodes.some(n => typeof n['Subplan Name'] === 'string' && n['Subplan Name'].startsWith('SubPlan'))).toBe(false);
+        // Set-based join over persistence_effects: never a per-request probe loop (~15,000 loops).
+        const effectScans = capNodes.filter(n => n['Relation Name'] === 'persistence_effects');
+        expect(effectScans.length).toBeGreaterThan(0);
+        expect(Math.max(...effectScans.map(n => n['Actual Loops'] ?? 1))).toBeLessThanOrEqual(4);
+        expect(capNodes.every(n => (n['Temp Written Blocks'] ?? 0) === 0)).toBe(true);
+      });
     }
+
+    check('#11380 CAPACITY_PRINCIPAL_DAYS_SQL matches exact net/gross/recent semantics across compacted, multi-effect, zero-effect and clamped receipts', async engine => {
+      expect(CAPACITY_PRINCIPAL_DAYS_SQL.toUpperCase()).not.toContain('LATERAL');
+      const fixture = await requestFixture(engine);
+      const seedRow = await fixture.admit('sem-seed');
+      await fixture.publish(seedRow);
+      // Clear seed so only the synthetic rows below contribute.
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw('DELETE FROM persistence_effects');
+        await tx.executeRaw('DELETE FROM persistence_requests');
+      });
+
+      const principalA = 'alice-example-a';
+      const principalB = 'bob-example-b';
+      const reqZeroEffect = randomUUID();
+      const reqMultiEffect = randomUUID();
+      const reqCompacted = randomUUID();
+      const reqUnderReserved = randomUUID();
+      const reqMidWindow = randomUUID();
+      const reqOldOutside = randomUUID();
+      const reqOtherPrincipal = randomUUID();
+
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        for (const id of [principalA, principalB]) {
+          await tx.executeRaw(
+            'INSERT INTO persistence_counters(key,lifetime_ids,terminal_bytes) VALUES($1,10,100000) ON CONFLICT(key) DO NOTHING',
+            [`principal:oauth_client:${id}`],
+          );
+        }
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests(
+             id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,digest,
+             intent,authority,outcome,error_detail,client_request_id,intent_bytes,terminal_reservation,state,compacted,created_at,completed_at
+           ) VALUES
+             ($1::uuid,'oauth_client',$8,gen_random_uuid(),'put_page',$10,$11::uuid,'sem/zero','d','{"body":"big"}'::jsonb,'{"a":1}'::jsonb,'{"ok":true}'::jsonb,NULL,'cid-zero',100,16384,'committed',false,now()-interval '2 hours',now()-interval '2 hours'),
+             ($2::uuid,'oauth_client',$8,gen_random_uuid(),'put_page',$10,$11::uuid,'sem/multi','d','{"body":"big"}'::jsonb,'{"a":2}'::jsonb,'{"ok":true}'::jsonb,'{"code":"x"}'::jsonb,'cid-multi',100,16384,'committed',false,now()-interval '3 hours',now()-interval '3 hours'),
+             ($3::uuid,'oauth_client',$8,gen_random_uuid(),'put_page',$10,$11::uuid,'sem/compacted','d',NULL,'{"a":3}'::jsonb,NULL,NULL,NULL,0,8192,'committed',true,now()-interval '4 hours',now()-interval '4 hours'),
+             ($4::uuid,'oauth_client',$8,gen_random_uuid(),'put_page',$10,$11::uuid,'sem/clamped','d','{}'::jsonb,jsonb_build_object('pad', repeat('z', 2000)),NULL,NULL,NULL,10,500,'committed',false,now()-interval '5 hours',now()-interval '5 hours'),
+             ($5::uuid,'oauth_client',$8,gen_random_uuid(),'put_page',$10,$11::uuid,'sem/mid','d',NULL,'{"a":5}'::jsonb,'{"mid":1}'::jsonb,NULL,NULL,0,12000,'committed',true,now()-interval '3 days',now()-interval '3 days'),
+             ($6::uuid,'oauth_client',$8,gen_random_uuid(),'put_page',$10,$11::uuid,'sem/old','d',NULL,'{"a":6}'::jsonb,NULL,NULL,NULL,0,16384,'committed',true,now()-interval '9 days',now()-interval '9 days'),
+             ($7::uuid,'oauth_client',$9,gen_random_uuid(),'put_page',$10,$11::uuid,'sem/other','d','{}'::jsonb,'{"b":1}'::jsonb,NULL,NULL,'cid-b',10,16384,'committed',false,now()-interval '1 hour',now()-interval '1 hour')`,
+          [reqZeroEffect, reqMultiEffect, reqCompacted, reqUnderReserved, reqMidWindow, reqOldOutside, reqOtherPrincipal, principalA, principalB, fixture.sourceId, fixture.incarnation],
+        );
+        // 3 effects on reqMultiEffect, 1 effect on reqCompacted, 1 effect on reqMidWindow, 1 effect on reqOldOutside (excluded).
+        await tx.executeRaw(
+          `INSERT INTO persistence_effects(request_id,kind,state,revision,data) VALUES
+             ($1::uuid,'git','committed',gen_random_uuid(),'{"slug":"sem/multi"}'::jsonb),
+             ($1::uuid,'embed','committed',gen_random_uuid(),'{"chunks":4}'::jsonb),
+             ($1::uuid,'links','committed',gen_random_uuid(),'{"edges":2}'::jsonb),
+             ($2::uuid,'git','committed',gen_random_uuid(),'{"slug":"sem/compacted"}'::jsonb),
+             ($3::uuid,'git','committed',gen_random_uuid(),'{"slug":"sem/mid"}'::jsonb),
+             ($4::uuid,'git','committed',gen_random_uuid(),'{"slug":"sem/old"}'::jsonb)`,
+          [reqMultiEffect, reqCompacted, reqMidWindow, reqOldOutside],
+        );
+      });
+
+      // Compare rewritten CAPACITY_PRINCIPAL_DAYS_SQL row-for-row against an independent reference calculation inside one tx (identical now()).
+      const [actual, expected] = await engine.transaction(async tx => {
+        const a = await tx.executeRaw<Record<string, string>>(`SELECT * FROM (${CAPACITY_PRINCIPAL_DAYS_SQL}) t ORDER BY scope, day`);
+        const e = await tx.executeRaw<Record<string, string>>(`
+          SELECT 'principal:'||w.principal_kind||':'||w.principal_id AS scope,
+            to_char(w.created_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,
+            count(*)::text AS ids,
+            COALESCE(SUM(w.terminal_reservation),0)::text AS gross,
+            COALESCE(SUM(LEAST(w.terminal_reservation,
+              octet_length(w.authority::text)+COALESCE(octet_length(w.outcome::text),0)
+              +COALESCE(octet_length(w.error_detail::text),0)+COALESCE(octet_length(w.client_request_id),0)
+              +COALESCE((SELECT SUM(octet_length(pe.data::text)+octet_length(pe.kind)+1024) FROM persistence_effects pe WHERE pe.request_id=w.id),0)+1024)),0)::text AS net,
+            count(*) FILTER (WHERE w.created_at>now()-interval '1 day')::text AS recent_ids,
+            COALESCE(SUM(w.terminal_reservation) FILTER (WHERE w.created_at>now()-interval '1 day'),0)::text AS recent_gross,
+            COALESCE(SUM(LEAST(w.terminal_reservation,
+              octet_length(w.authority::text)+COALESCE(octet_length(w.outcome::text),0)
+              +COALESCE(octet_length(w.error_detail::text),0)+COALESCE(octet_length(w.client_request_id),0)
+              +COALESCE((SELECT SUM(octet_length(pe.data::text)+octet_length(pe.kind)+1024) FROM persistence_effects pe WHERE pe.request_id=w.id),0)+1024))
+              FILTER (WHERE w.created_at>now()-interval '1 day'),0)::text AS recent_net
+          FROM persistence_requests w
+          WHERE w.created_at>now()-interval '7 days'
+          GROUP BY 1,2
+          ORDER BY scope, day`);
+        return [a, e] as const;
+      });
+
+      expect(actual).toEqual(expected);
+      const sumField = (rows: Array<Record<string, string>>, scope: string, field: string) =>
+        rows.filter(r => r.scope === scope).reduce((n, r) => n + Number(r[field]), 0);
+      // Principal A: 5 rows inside 7d (old row excluded), 4 in last 24h; clamped row capped at 500 bytes.
+      expect(sumField(actual, `principal:oauth_client:${principalA}`, 'ids')).toBe(5);
+      expect(sumField(actual, `principal:oauth_client:${principalA}`, 'recent_ids')).toBe(4);
+      expect(sumField(actual, `principal:oauth_client:${principalA}`, 'gross')).toBe(16384 + 16384 + 8192 + 500 + 12000);
+      expect(sumField(actual, `principal:oauth_client:${principalB}`, 'ids')).toBe(1);
+    });
   });
 }

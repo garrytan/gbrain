@@ -182,17 +182,34 @@ export const BOUNDED_SESSION_SLACK_MS = 25;
  * or when the pool has no long-hold capacity left, `fn` gets `engine` itself; inside a session (a waiver run's,
  * sync-run.ts `waiveRun`), `fn` joins it.
  */
-export async function withBoundedReadSession<T>(engine: BrainEngine, fn: (engine: BrainEngine) => Promise<T>): Promise<T> {
-  if (engine.kind !== 'postgres' || sessionViews.has(engine)) return fn(engine);
+function signalBoundedEngine(engine: BrainEngine, signal: AbortSignal, forwardUnbounded: boolean): BrainEngine {
+  return registerEngineView(new Proxy(engine, { get: (target, key) => {
+    const value = Reflect.get(target, key, target);
+    if (key === 'executeRaw' && typeof value === 'function') {
+      return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number }) => {
+        if (!forwardUnbounded && opts?.timeoutMs === undefined) return value.call(target, sql, params, opts);
+        const activeSignal = opts?.signal && opts.signal !== signal ? AbortSignal.any([signal, opts.signal]) : signal;
+        return value.call(target, sql, params, { ...opts, signal: activeSignal });
+      };
+    }
+    return typeof value === 'function' ? value.bind(target) : value;
+  } }), viewedEngine(engine));
+}
+
+export async function withBoundedReadSession<T>(engine: BrainEngine, fn: (engine: BrainEngine) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+  const isPostgres = engine.kind === 'postgres';
+  const fallback = () => fn(signal ? signalBoundedEngine(engine, signal, !isPostgres) : engine);
+  if (!isPostgres || sessionViews.has(engine)) return fallback();
   let started = false;
   try {
     return await engine.withReservedConnection(async conn => {
       started = true;
-      const session = new BoundedReadSession(conn, engine);
+      const session = new BoundedReadSession(conn, engine, signal);
       try { return await fn(session.view); } finally { await session.close(); }
-    }, { route: 'ordinary' });
+    }, { route: 'ordinary', ...(signal ? { signal } : {}) });
   } catch (error) {
-    if (!started && error instanceof PoolCapacityError) return fn(engine);
+    if (!started && error instanceof PoolCapacityError) return fallback();
     throw error;
   }
 }
@@ -205,18 +222,22 @@ class BoundedReadSession {
   private closed = false;
   private generation = 0;
   private boundMs = 0;
-  constructor(private readonly conn: ReservedConnection, private readonly engine: BrainEngine) {
+  constructor(private readonly conn: ReservedConnection, private readonly engine: BrainEngine, private readonly signal?: AbortSignal) {
     this.view = registerEngineView(new Proxy(engine, { get: (target, key) => {
       if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number }) =>
-        opts?.timeoutMs === undefined ? target.executeRaw(sql, params, opts) : this.run(sql, params, opts.timeoutMs, 0);
+        opts?.timeoutMs === undefined ? target.executeRaw(sql, params, opts) : this.run(sql, params, opts.timeoutMs, 0, opts.signal);
       const value = Reflect.get(target, key, target);
       return typeof value === 'function' ? value.bind(target) : value;
     } }), viewedEngine(engine));
     sessionViews.add(this.view);
   }
 
-  private async run<T>(sql: string, params: unknown[] | undefined, timeoutMs: number, retries: number): Promise<T[]> {
-    if (this.closed || retries > 2) return this.engine.executeRaw<T>(sql, params, { timeoutMs });
+  private async run<T>(sql: string, params: unknown[] | undefined, timeoutMs: number, retries: number, signal?: AbortSignal): Promise<T[]> {
+    const activeSignal = signal && this.signal && signal !== this.signal
+      ? AbortSignal.any([this.signal, signal])
+      : signal ?? this.signal;
+    if (activeSignal?.aborted) throw new DOMException('aborted', 'AbortError');
+    if (this.closed || retries > 2) return this.engine.executeRaw<T>(sql, params, { timeoutMs, ...(activeSignal ? { signal: activeSignal } : {}) });
     const ms = Math.max(1, Math.ceil(timeoutMs));
     const generation = this.generation;
     const steps: Promise<unknown>[] = [];
@@ -229,17 +250,21 @@ class BoundedReadSession {
       steps.push(this.conn.executeRaw(`SET LOCAL statement_timeout = ${ms}`));
       this.boundMs = ms;
     }
-    const read = this.conn.executeRaw<T>(sql, params, { prepare: true });
+    const read = this.conn.executeRaw<T>(sql, params, { prepare: true, ...(activeSignal ? { signal: activeSignal } : {}) });
     const settled = await Promise.allSettled([...steps, read]);
     const failed = settled.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
     if (!failed) return (settled[settled.length - 1] as PromiseFulfilledResult<T[]>).value;
     if (this.generation === generation) {
       this.generation++;
       this.open = false;
-      void this.conn.executeRaw('ROLLBACK').catch(() => {});
+      if (!this.signal?.aborted) void this.conn.executeRaw('ROLLBACK').catch(() => {});
+    }
+    if (activeSignal?.aborted) {
+      if (this.signal?.aborted) this.closed = true;
+      throw new DOMException('aborted', 'AbortError');
     }
     if (isConnectionEnd(failed.reason)) this.closed = true;
-    else if ((failed.reason as { code?: unknown } | null)?.code === '25P02') return this.run(sql, params, timeoutMs, retries + 1);
+    else if ((failed.reason as { code?: unknown } | null)?.code === '25P02') return this.run(sql, params, timeoutMs, retries + 1, signal);
     throw failed.reason;
   }
 
@@ -247,6 +272,7 @@ class BoundedReadSession {
     this.closed = true;
     if (!this.open) return;
     this.open = false;
+    if (this.signal?.aborted) return;
     await this.conn.executeRaw('COMMIT').catch(() => {});
   }
 }
