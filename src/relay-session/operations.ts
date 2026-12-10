@@ -17,6 +17,7 @@ import {
   type RelayV2AgentEnvelope,
 } from './errors.ts';
 import { authorizeRelayV2Grant } from './grants.ts';
+import { enforceBoundSessionGrantIsolation } from './quarantine.ts';
 import { relayV2Sanitize } from './sanitize.ts';
 import type { RelayV2Store } from './store.ts';
 import {
@@ -232,6 +233,13 @@ function authorizeSessionAccess(
   const sess = store.getSession(sessionId);
   if (!sess) {
     return { ok: false, result: errResult(404, 'session_not_found', 'Session not found') };
+  }
+  if (grant.bound_session_id !== null || grant.taint_flags.includes('agent_in_session')) {
+    const iso = enforceBoundSessionGrantIsolation(grant, sess, surface, nowMs);
+    if (!iso.allowed) {
+      return { ok: false, result: errResult(iso.status, iso.status === 404 ? 'session_not_found' : 'forbidden', iso.reason) };
+    }
+    return { ok: true, session: sess };
   }
   const action =
     surface === 'read'

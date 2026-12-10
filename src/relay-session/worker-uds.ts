@@ -194,28 +194,41 @@ export function resolveWorkerUdsPath(opts: {
 
   const tag = createHash('sha256').update(canonicalPathOrParent(requestedPath), 'utf8').digest('hex').slice(0, 12);
   const bases = pickFallbackRuntimeBase(env, platform);
-  let lastDirErr: unknown = null;
+  const candidates: Array<{ dir: string; candidate: string; byteLen: number }> = [];
   for (const base of bases) {
     const dirCandidates = [join(base, `gbrain-${uid}`), join(base, `gbrain-${uid}-${tag.slice(0, 6)}`)];
     for (const dir of dirCandidates) {
       const candidate = join(dir, `w-${tag}.sock`);
       const byteLen = Buffer.byteLength(candidate, 'utf8');
-      if (byteLen > RELAY_V2_MAX_UDS_PATH_BYTES) continue;
-      if (opts.ensureDir) {
-        try {
-          ensureVerifiedUdsDir(dir, 'relay v2 fallback UDS directory');
-        } catch (err) {
-          lastDirErr = err;
-          continue;
-        }
+      if (byteLen <= RELAY_V2_MAX_UDS_PATH_BYTES) {
+        candidates.push({ dir, candidate, byteLen });
       }
-      return {
-        socketPath: candidate,
-        usedFallback: true,
-        requestedPath,
-        byteLength: byteLen,
-      };
     }
+  }
+  if (!opts.ensureDir) {
+    // Prefer an existing live socket among fallback candidates before defaulting to the first candidate.
+    for (const c of candidates) {
+      if (existsSync(c.candidate)) {
+        return { socketPath: c.candidate, usedFallback: true, requestedPath, byteLength: c.byteLen };
+      }
+    }
+  }
+  let lastDirErr: unknown = null;
+  for (const c of candidates) {
+    if (opts.ensureDir) {
+      try {
+        ensureVerifiedUdsDir(c.dir, 'relay v2 fallback UDS directory');
+      } catch (err) {
+        lastDirErr = err;
+        continue;
+      }
+    }
+    return {
+      socketPath: c.candidate,
+      usedFallback: true,
+      requestedPath,
+      byteLength: c.byteLen,
+    };
   }
   if (lastDirErr instanceof Error) throw lastDirErr;
 
