@@ -10,7 +10,7 @@
  */
 import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { configDir } from '../config.ts';
 import { bunSpawn } from '../spawn.ts';
 import { claudeUserMcpConfigPath, codexConfigPath } from '../bootstrap/host-specs.ts';
@@ -420,7 +420,8 @@ export function preflightRemoveHeadersHelperStore(
   const insideBase = target.startsWith(base.endsWith(sep) ? base : base + sep);
   if (!insideBase) {
     if (!existsSync(target)) return { action: 'already_absent' };
-    const owningHome = dirname(dirname(target));
+    const owningConfigDir = dirname(dirname(target));
+    const owningHome = basename(owningConfigDir) === '.gbrain' ? dirname(owningConfigDir) : owningConfigDir;
     throw new Error(
       `configuration_conflict: headers-helper store lives under another GBRAIN_HOME (${owningHome}); `
       + `re-run --remove with GBRAIN_HOME=${shellQuote(owningHome)} (or remove ${target} first) so credentials are not orphaned`,

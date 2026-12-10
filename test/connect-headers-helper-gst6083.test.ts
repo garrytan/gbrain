@@ -13,6 +13,7 @@ import {
 } from '../src/core/bootstrap/codex-toml.ts';
 import { CODEX_TOML_BLOCK_END } from '../src/core/bootstrap/host-specs.ts';
 import { writeCredentials, type HarnessCredentials } from '../src/core/harness/credentials.ts';
+import { tokenCacheKey, writeCachedToken } from '../src/core/remote-token-cache.ts';
 import {
   formatHeadersHelperOutput,
   headersHelperCredentialsPath,
@@ -361,9 +362,10 @@ describe('installHarnessConnection --headers-helper lifecycle (Codex & Claude Co
     expect(bakContent).not.toContain(TOKEN);
     expect(statSync(`${codexConfig}.bak`).mode & 0o777).toBe(0o600);
 
-    // Check 1 & 2 on the returned receipt
+    // Check 1 & 2 on the returned receipt (including owned --remove before installing new client_id)
     const exposedJoined = (helperRes.if_exposed.steps as string[]).join('\n');
     expect(exposedJoined).toContain('gbrain mcp admin revoke');
+    expect(exposedJoined).toContain('--remove');
     expect(exposedJoined).not.toContain('connect headers-helper --refresh');
     expect(exposedJoined).toContain('--install --headers-helper --fresh-token');
 
@@ -419,12 +421,31 @@ describe('installHarnessConnection --headers-helper lifecycle (Codex & Claude Co
     expect(rAfterWipe.token).toBe('gbrain_at_fresh_2');
     expect(rAfterWipe.token).not.toBe('gbrain_at_revoked_handoff_token');
 
-    // 6: Removing under a different GBRAIN_HOME while old store still exists refuses BEFORE mutating config.toml!
+    // Pass 2 red-team#2: ordinary reinstall with original handoff never overwrites a freshly exchanged cached token!
+    const cacheDirCodex = headersHelperTokenCacheDir(helperRes.helper_store_root);
+    const exchangedKey = tokenCacheKey(
+      { issuer_url: 'https://brain.example.com', mcp_url: 'https://brain.example.com/mcp', oauth_client_id: baseCreds().client_id },
+      SECRET,
+    );
+    writeCachedToken(exchangedKey, { access_token: 'gbrain_at_fresh_preserved', expires_at_ms: Date.now() + 600_000 }, cacheDirCodex);
+    await withEnv({ GBRAIN_HOME: ledgerHome }, () =>
+      installHarnessConnection(baseCreds({ expires_at: Math.floor(Date.now() / 1000) + 3600 }), {
+        harness: 'codex', configPath: codexConfig, credentialsFile: handoff, headersHelper: true,
+      }),
+    );
+    const resolvedAfterReinstall = await resolveHeadersHelperToken({
+      credentialsPath: headersHelperCredentialsPath(helperRes.helper_store_root),
+      tokenCacheDir: cacheDirCodex,
+    });
+    expect(resolvedAfterReinstall.token).toBe('gbrain_at_fresh_preserved');
+
+    // 6: Removing under a different GBRAIN_HOME while old store still exists refuses BEFORE mutating config.toml
+    // and prints the exact owning GBRAIN_HOME (NOT .gbrain)!
     const otherGbrainHome = temp();
     const configBeforeRemove = readFileSync(codexConfig, 'utf8');
     await expect(withEnv({ GBRAIN_HOME: otherGbrainHome }, () =>
       installHarnessConnection(baseCreds(), { harness: 'codex', configPath: codexConfig, remove: true }),
-    )).rejects.toThrow(/another GBRAIN_HOME/);
+    )).rejects.toThrow(new RegExp(`GBRAIN_HOME=${ledgerHome.replace(/[.*+?^$()|[\]\\]/g, '\\$&')}(?!\\/\\.gbrain)`));
     // Config and store must be 100% untouched after the preflight refusal!
     expect(readFileSync(codexConfig, 'utf8')).toBe(configBeforeRemove);
     expect(existsSync(helperRes.helper_store_root)).toBe(true);
