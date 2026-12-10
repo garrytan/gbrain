@@ -94,9 +94,9 @@ an arbitrary agent's memory.
 
 When `plugins.slots.contextEngine` is set to `gbrain-context-engine`, the
 plugin owns compaction by default using deterministic context folding. When
-OpenClaw triggers compaction (or when assembled messages exceed the turn's
-token budget), older finished tool outputs outside the last two tool-calling
-steps are replaced with compact labelled notes carrying the fold id, tool name,
+OpenClaw triggers compaction, older finished tool outputs outside the last two
+tool-calling steps are replaced in a single batch with compact labelled notes
+carrying the fold id, tool name,
 byte/line size, and first and last lines. Full payloads are kept in a bounded,
 owner-only per-session store under `~/.gbrain/context-folds/` (works on both
 Postgres and repo-less PGLite brains, survives gateway restarts, and isolates
