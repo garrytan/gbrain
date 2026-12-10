@@ -1,7 +1,7 @@
 /** Each first-day binding fails against the prior refusal and must return SQL-equivalent populated answers. */
 import { describe, expect } from 'bun:test';
 import { testBackends } from '../helpers/test-backends.ts';
-import { parityArms } from './harness.ts';
+import { createSource, parityArms } from './harness.ts';
 import { isCapabilityRefusal } from './arm-capabilities.ts';
 import { submitRememberMutation } from '../../src/core/persistence/memory-mutations.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
@@ -223,6 +223,21 @@ describe('engine parity: first-day fact bindings', () => {
     expect((await engine.readMemberPageWithdrawal({ ...q, owner: true }))?.subject).toBe(OWN);
     expect(await engine.readMemberPageWithdrawal({ ...q, sourceId: 'missing-source' })).toBeNull();
     return { hidden: null, ownerPrivatePage: owner, own: OWN };
+  });
+  parityTest('readMemberPageWithdrawal judges the owner by the owner read rule, which an owner-only source does not close', { methods: ['readMemberPageWithdrawal'] }, async (engine, backend) => {
+    engine = strictEngine(engine);
+    await createSource(engine, backend, 'vault', { owner_only: true });
+    await engine.putPage(PAGE, note, { sourceId: 'vault' });
+    const row = await engine.transaction(tx => tx.insertFacts([{ fact: CLAIM, source: 'chat', entity_slug: ENTITY, visibility: 'world', source_markdown_slug: PAGE, row_num: 1 } as never], { source_id: 'vault' }));
+    await engine.expireFactSuperseded(row.ids[0]!, null);
+    await engine.insertFactWithdrawal('vault', 'world', CLAIM, ENTITY, AT);
+    const q = { sourceId: 'vault', visibility: 'world', fact: CLAIM, entitySlug: ENTITY, page: OWN, owner: false, identity: ['member:alice-example'], satisfied: [] as string[] };
+    // A member's read keeps the owner-only rule: the backing row's page is closed to it.
+    expect(await engine.readMemberPageWithdrawal(q)).toBeNull();
+    // The owner read rule has no owner-only test: the owner reads the backing row, so the withdrawal applies.
+    const owner = await engine.readMemberPageWithdrawal({ ...q, owner: true });
+    expect(owner?.subject).toBe(ENTITY);
+    return { member: null, owner: owner?.subject };
   });
   parityTest('readReplacementTarget enforces source and private provenance with explicit own-page override', { methods: ['readReplacementTarget'] }, async (engine, backend) => {
     engine = strictEngine(engine);
