@@ -1,0 +1,340 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-served-nonowner-claims.serial.test.ts:
+(pass) remote writes a served client claims for a member credential > the owner runs multi-user and the client is a served client [0.29ms]
+(pass) remote writes a served client claims for a member credential > the honest claim of a member credential writes inside its grant; a frame with no record writes a page every member may read [262.79ms]
+(pass) remote writes a served client claims for a member credential > a member credential claimed with the owner's record, a wider identity or relaxed privacy is refused and writes nothing [10.24ms]
+(pass) remote writes a served client claims for a member credential > owner restricted reads cannot widen a claim but can narrow the stored grant [19.24ms]
+(pass) remote writes a served client claims for a member credential > a replaced member claim never promotes: it answers member_mismatch and the honest claim still works [20.22ms]
+(pass) remote writes a served client claims for a member credential > a forged member claim is refused everywhere and writes nothing [5.29ms]
+(pass) remote writes a served client claims for a member credential > a stale or forged caller snapshot never widens a served claim [19.14ms]
+(pass) remote writes a served client claims for a member credential > a claim of another OAuth client id is refused, and request_tools never sets another client's surface [10.38ms]
+(pass) remote writes a served client claims for a member credential > a claim for a deleted OAuth client or a revoked token is refused, nothing written [4.69ms]
+
+test/receipt-disabled-member-refusal.test.ts:
+  Setting up brain schema (v355)...
+(pass) receipt access for a credential bound to a disabled member > token: get and list refuse with the member_mismatch snapshot answer, cancel with the disabled-member refusal [34.54ms]
+(pass) receipt access for a credential bound to a disabled member > client: get and list refuse with the member_mismatch snapshot answer, cancel with the disabled-member refusal [15.97ms]
+
+test/authorization-boundaries.test.ts:
+(pass) operation authorization boundaries > scalar and empty-array remote grants reject an explicit foreign source [0.37ms]
+(pass) operation authorization boundaries > unqualified reads retain the scalar default and local explicit routing [0.08ms]
+  Setting up brain schema (v355)...
+(pass) operation authorization boundaries > forget_fact with a durable source-scoped remote grant > cannot expire a source-b/world fact [41.97ms]
+(pass) operation authorization boundaries > forget_fact with a durable source-scoped remote grant > cannot expire a source-a/private fact [12.91ms]
+(pass) operation authorization boundaries > forget_fact with a durable source-scoped remote grant > the same grant can withdraw a world-visible fact in its source [188.55ms]
+(pass) operation authorization boundaries > delegated registry contains no attachments or local-only operations [1.37ms]
+
+test/remote-admit-dispatchers.test.ts:
+(pass) (a) the frame kinds and the served call path > server-side code reads exactly these frame kinds (`t` values), each ruled [106.36ms]
+(pass) (a) the frame kinds and the served call path > the served frame switch handles exactly these kinds, each with this code [3.16ms]
+(pass) (a, b) the served call path: the remote refusal runs before the dispatcher or a held transaction > prepareCall decides local or remote and refuses, in this order, before anything else runs [3.25ms]
+(pass) (a, b) the served call path: the remote refusal runs before the dispatcher or a held transaction > the dispatcher and the held-transaction runner are reached only after that refusal, and never from another statement [1.85ms]
+(pass) (a, b) the served call path: the remote refusal runs before the dispatcher or a held transaction > a call in a held transaction is picked up by this branch of prepareCall [1.54ms]
+(pass) (b) held transactions: the dispatcher inside a transaction and the transaction begin > the held dispatcher picks its method by these branches only, and a plain member must be one the owner forwards [1.20ms]
+(pass) (b) held transactions: the dispatcher inside a transaction and the transaction begin > no member a remote caller may send is a store-returning member or a `brain.x` store method, so those held calls are for served owners only [0.21ms]
+(pass) (b) held transactions: the dispatcher inside a transaction and the transaction begin > the transaction begin takes no member: it opens a transaction on the connection's engine or a held parent, after these checks [1.87ms]
+(pass) (c) the follower capability > a connection follows only if the server offers it, the wire is the network and the credential is an owner token [1.92ms]
+(pass) (c) the follower capability > the follower session is built in one place, for the principal that authenticated, and its frames go to it from the `repl_*` cases only [1.66ms]
+(pass) (c) the follower capability > the replication store is reached directly through these members of the store only (the functions it calls are the next test) [1.55ms]
+(pass) (c) the follower capability > the functions the primary follower session reaches are these, and it calls nothing else that cannot be named [5.83ms]
+(pass) (c) the follower capability > the store is reached from the functions the primary follower session reaches through exactly these members, and handed on to exactly these [4.41ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the owner-side predicate admits a frame only in these steps (checking off, a local caller, a whole operation, a side write, a read) [0.30ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the owner-side predicate runs in one place, ahead of the owner's method lookup, for the v2 socket and for the served wire [6.41ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > after the owner-side check, a whole operation is run only from the operation table and a member only if the ROUTES table forwards it, under the member guards [1.14ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the owner check is on when the store, or with no store the environment, says multi-user; off, a v2 frame is not checked [0.21ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > a call is local or remote by these predicates: the frame mark, the credential's floor, and the owner floor [0.98ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the served remote refusal admits a frame only in these steps, so an unmarked owner is the one caller it is never asked about [0.40ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the principal kinds and which of them are remote by their credential [0.37ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the served client applies the same closed admission check before it serializes or sends a call [3.88ms]
+(pass) (d) the admission predicates: owner side, local versus remote, and every function that returns a refusal > the functions that decide a caller's admission are these, wherever they are called from [3522.01ms]
+(pass) (e) callbacks > a callback answer settles a pending call of this connection and names no member: it runs only these steps [0.82ms]
+(pass) (e) callbacks > a function or a transaction handle reaches a call only by these decoders, and a decoded function only writes a frame or waits for an answer [5.57ms]
+(pass) every place server-side code reaches the store or an engine member > these are all the calls that open a store, open a transaction, hand a frame to the dispatcher, or index the engine by a member name [6.55ms]
+(pass) the other door: the HTTP front's principal session > a principal session admits an MCP operation by its own declared scope, and a store member only if it reads or the grant writes [3.55ms]
+(pass) the transaction frame: its ops, its calls and the position a commit answers > a txn frame has these ops and no other branch: begin, commit, rollback [1.68ms]
+(pass) the transaction frame: its ops, its calls and the position a commit answers > the ops after begin: an open transaction of this connection is committed or rolled back, and any other op rolls it back [0.91ms]
+(pass) the transaction frame: its ops, its calls and the position a commit answers > the transaction frame calls exactly these functions: a new call, of a store or anything else, fails here [0.74ms]
+(pass) the transaction frame: its ops, its calls and the position a commit answers > a commit answers the position its own transaction committed at, never the log's newest [1.09ms]
+(pass) the commit position reads and the HTTP front with no store > the commit position is read by these calls only, each ruled, and `min_position` is read behind the remote refusal [6.78ms]
+(pass) the commit position reads and the HTTP front with no store > a front with no store admits only the credential bound to the brain's owner member; every other credential gets permission_denied [4.52ms]
+(pass) every access to a store or an engine member, per file > each server file reaches the store and the engine through exactly these accesses, each file ruled [13.14ms]
+(pass) every access to a store or an engine member, per file > the reach finder sees a store member through a cast, a bracket, a string key and an engine method name, and misses other names [0.31ms]
+(pass) every access to a store or an engine member, per file > the reach finder keeps unknown aliases unclassified instead of widening a receiver-name regex [0.13ms]
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [292.16ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: narrowed owner cannot overwrite a private page [245.49ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 token: an honest record-less call emits no replacement warning [190.63ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [165.71ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-3 token: group additions and removals refuse with and without a record [185.55ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) C3-10 token: omitted member cannot become the replacement owner [185.96ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R1 token: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [210.01ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-9 token: malformed member claims produce the typed authority refusal [200.04ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) C3-2 token: a stored private-source grant reads the private page it names [282.49ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) C3-3 token: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [233.42ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-5 token: a disabled member's credential answers member_mismatch with any claim on every arm [182.11ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M2 token: the credential's stored operation list governs served whole operations [154.97ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2A token: a double rebind around the store record never promotes a record-less frame to the owner [182.51ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2B token: a rebind to the owner followed by a disable never answers owner access [162.66ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2C token: a single rebind to the owner never accepts a forged owner record [176.09ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2D token: a double rebind never promotes a forged owner record [189.70ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2H token: a double rebind never runs a claimed plain record either [208.93ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2E token: a single rebind to the owner never promotes a record-less frame [173.08ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2F token: a mid-call demotion from the owner never keeps the owner's record [185.98ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[access-read-log] write failed; reads are unaffected (best-effort): The Rust engine's store is closed, so insertAccessReadLogRows did not run.
+[mu10-r4 rust] PASS
+(pass) M3-2G token: a rebind that returns inside the store record build never runs the call [198.90ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R2 token: a credential revoked between the claim check's two grant reads fails closed [182.75ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R3 token: a claimed ownerReads or hidePrivate wider than the store record refuses [187.08ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R4 token: a self-audience owner frame never carries owner reads [181.04ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R5 token: a stdio frame never yields owner reads [165.56ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R6 token: the store's remote policy governs the session when the claimed record omits it [171.31ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [163.65ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: narrowed owner cannot overwrite a private page [218.36ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-1 client: an honest record-less call emits no replacement warning [264.24ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [186.72ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-3 client: group additions and removals refuse with and without a record [189.53ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) C3-10 client: omitted member cannot become the replacement owner [175.15ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R1 client: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [216.25ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-9 client: malformed member claims produce the typed authority refusal [173.72ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) C3-2 client: a stored private-source grant reads the private page it names [235.88ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) C3-3 client: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [205.95ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) N3-5 client: a disabled member's credential answers member_mismatch with any claim on every arm [174.50ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M2 client: the credential's stored operation list governs served whole operations [164.42ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2A client: a double rebind around the store record never promotes a record-less frame to the owner [207.24ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2B client: a rebind to the owner followed by a disable never answers owner access [157.86ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2C client: a single rebind to the owner never accepts a forged owner record [189.40ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2D client: a double rebind never promotes a forged owner record [204.13ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2H client: a double rebind never runs a claimed plain record either [186.72ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2E client: a single rebind to the owner never promotes a record-less frame [173.62ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2F client: a mid-call demotion from the owner never keeps the owner's record [188.22ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M3-2G client: a rebind that returns inside the store record build never runs the call [176.71ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R2 client: a credential revoked between the claim check's two grant reads fails closed [181.18ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R3 client: a claimed ownerReads or hidePrivate wider than the store record refuses [189.61ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R4 client: a self-audience owner frame never carries owner reads [197.22ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R5 client: a stdio frame never yields owner reads [167.11ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R6 client: the store's remote policy governs the session when the claimed record omits it [169.14ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) M2-r3 client: a stored operation list that is not a string array grants nothing [160.05ms]
+[mu10-r4 pglite] PASS
+[mu10-r4 postgres] PASS
+[mu10-r4 rust] PASS
+(pass) R7 token: an attested actor frame accepts only its own member as its claimed audience [194.95ms]
+[rust-mu-config arm] : 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/page-mutation-reads.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+(pass) the reads a page write makes before admission > the members: a source local path, a stored page head (soft-deleted too) and a version file of its own page [295.60ms]
+(pass) the reads a page write makes before admission > readStoredPageHead answers the page id and body storage: inline for a stored body, segmented for a segmented page [157.25ms]
+(pass) the reads a page write makes before admission > a remote put_page of a page's own quoted read reads the stored head before admission [789.03ms]
+(pass) the reads a page write makes before admission > a trusted capture of a local file outside any source root commits as cli-file [408.00ms]
+(pass) the reads a page write makes before admission > a first write on an unclaimed rooted source refused by file drift keeps its automatic claim [570.59ms]
+(pass) the reads a page write makes before admission > a revert_version on an unclaimed rooted source is judged by the version file [650.09ms]
+[rust-mu-config arm] test/engine-parity/page-mutation-reads.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/stale-credential-binding.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+(pass) a disabled credential snapshot is still requester-scoped before an open read runs [290.52ms]
+(pass) a rebound credential snapshot cannot read as its former member [198.64ms]
+(pass) a rebound credential snapshot cannot validate readers as its replacement member [179.25ms]
+(pass) a rebind between dispatch identity and reader admission cannot name its replacement [184.12ms]
+(pass) a rebound labelled-only replacement cannot broaden a stale writer snapshot [171.68ms]
+[rust-mu-config arm] test/engine-parity/stale-credential-binding.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/nonowner-remote-writes.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+(pass) on the served arm the Rust engine is a served client of an owner whose store runs multi-user [51.46ms]
+(pass) a plain member's remote put_page writes where its readers reach and is refused elsewhere, alike on every arm [1249.94ms]
+(pass) a plain member's remote put_page into a source its grant does not name is refused and writes nothing, alike on every arm [280.79ms]
+(pass) request_tools persists only the caller's own OAuth client: a persist naming another client is refused and leaves it as it was, alike on every arm [300.85ms]
+N1 outcomes pglite: {"honest":"ok","malformed0":"permission_denied","malformed1":"permission_denied","malformed2":"permission_denied","malformed3":"permission_denied","malformed4":"permission_denied","disabled":"permission_denied","disabledToken":"permission_denied","removed":"permission_denied","removedToken":"permission_denied"}
+N1 pglite: PASS
+N1 outcomes postgres: {"honest":"ok","malformed0":"permission_denied","malformed1":"permission_denied","malformed2":"permission_denied","malformed3":"permission_denied","malformed4":"permission_denied","disabled":"permission_denied","disabledToken":"permission_denied","removed":"permission_denied","removedToken":"permission_denied"}
+N1 postgres: PASS
+N1 outcomes rust: {"honest":"ok","malformed0":"permission_denied","malformed1":"permission_denied","malformed2":"permission_denied","malformed3":"permission_denied","malformed4":"permission_denied","disabled":"permission_denied","disabledToken":"permission_denied","removed":"permission_denied","removedToken":"permission_denied"}
+N1 rust: PASS
+(pass) N1 remote claims reject disabled removed and malformed members before dispatch [276.63ms]
+[rust-mu-config arm] test/engine-parity/nonowner-remote-writes.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/publication-retry-limit.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=bc4ba9d7-fd08-46da-9c3b-2105d850968e operation=put_page source=default slug=notes/refused-example principal=local_cli elapsed_ms=1689; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=a88615df-c0b7-47fd-b60b-23c614f77c12 operation=put_page source=default slug=notes/refused-example principal=local_cli elapsed_ms=1625; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=89d52edf-e0d2-40ff-b898-8279747fcb0f operation=put_page source=default slug=notes/refused-example principal=local_cli elapsed_ms=1574; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) the publication retry limit > a write refused at publication ends failed and typed after the limit, and the next write in its source commits [5336.32ms]
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=0ee3a93e-6fbd-4c55-85b4-621187f8177d operation=put_page source=default slug=notes/mcp-refused-stdio principal=local_cli elapsed_ms=1691; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=ec567553-7142-4d41-a530-1e9253bd5f77 operation=put_page source=default slug=notes/mcp-refused-http principal=legacy_token elapsed_ms=1606; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=8b8f84d6-76b5-422c-baa5-41f9a50c7c75 operation=put_page source=default slug=notes/mcp-refused-stdio principal=local_cli elapsed_ms=1619; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=6116256b-e64b-4a30-87dc-63342bb1f66e operation=put_page source=default slug=notes/mcp-refused-http principal=legacy_token elapsed_ms=1586; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion yet (it needs the page_versions capability), so nothing ran. It was refused at publication on 3 claims, the limit (3); it is not claimed again." request_id=197f18b3-1b44-46a1-b98b-1568b10d2f24 operation=put_page source=default slug=notes/mcp-refused-stdio principal=local_cli elapsed_ms=1567; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) the publication retry limit > over MCP, put_page refused at publication answers the typed refusal in the tool result, on stdio and http [8504.78ms]
+(pass) the publication retry limit > a write refused once at publication commits on its next claim, and its count is forgotten [2702.37ms]
+[rust-mu-config arm] test/engine-parity/publication-retry-limit.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 123 pass
+ 0 fail
+ 939 expect() calls
+Ran 123 tests across 9 files. [58.53s]

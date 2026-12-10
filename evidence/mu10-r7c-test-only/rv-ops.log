@@ -1,0 +1,148 @@
+bun test v1.4.5 (a7733435c)
+
+test/mu10-r4-claims.test.ts:
+  Setting up brain schema (v355)...
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: a valid narrowed record remains narrow; unchanged calls do not warn [113.36ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: narrowed owner cannot overwrite a private page [106.36ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 token: an honest record-less call emits no replacement warning [60.40ms]
+[mu10-r4 pglite] PASS
+(pass) N3-2 token: explicit null/null binding succeeds but a forged owner record refuses [56.43ms]
+[mu10-r4 pglite] PASS
+(pass) N3-3 token: group additions and removals refuse with and without a record [63.29ms]
+[mu10-r4 pglite] PASS
+(pass) C3-10 token: omitted member cannot become the replacement owner [51.02ms]
+[mu10-r4 pglite] PASS
+(pass) R1 token: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [73.85ms]
+[mu10-r4 pglite] PASS
+(pass) N3-9 token: malformed member claims produce the typed authority refusal [58.98ms]
+[mu10-r4 pglite] PASS
+(pass) C3-2 token: a stored private-source grant reads the private page it names [111.79ms]
+[mu10-r4 pglite] PASS
+(pass) C3-3 token: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [69.94ms]
+[mu10-r4 pglite] PASS
+(pass) N3-5 token: a disabled member's credential answers member_mismatch with any claim on every arm [53.79ms]
+[mu10-r4 pglite] PASS
+(pass) M2 token: the credential's stored operation list governs served whole operations [49.86ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2A token: a double rebind around the store record never promotes a record-less frame to the owner [54.19ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2B token: a rebind to the owner followed by a disable never answers owner access [52.81ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2C token: a single rebind to the owner never accepts a forged owner record [54.71ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2D token: a double rebind never promotes a forged owner record [54.98ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2H token: a double rebind never runs a claimed plain record either [56.23ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2E token: a single rebind to the owner never promotes a record-less frame [54.19ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2F token: a mid-call demotion from the owner never keeps the owner's record [60.87ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2G token: a rebind that returns inside the store record build never runs the call [53.41ms]
+[mu10-r4 pglite] PASS
+(pass) R2 token: a credential revoked between the claim check's two grant reads fails closed [49.79ms]
+[mu10-r4 pglite] PASS
+(pass) R3 token: a claimed ownerReads or hidePrivate wider than the store record refuses [64.38ms]
+[mu10-r4 pglite] PASS
+(pass) R4 token: a self-audience owner frame never carries owner reads [59.25ms]
+[mu10-r4 pglite] PASS
+(pass) R5 token: a stdio frame never yields owner reads [54.38ms]
+[mu10-r4 pglite] PASS
+(pass) R6 token: the store's remote policy governs the session when the claimed record omits it [56.09ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: a valid narrowed record remains narrow; unchanged calls do not warn [53.18ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: narrowed owner cannot overwrite a private page [65.47ms]
+[mu10-r4 pglite] PASS
+(pass) N3-1 client: an honest record-less call emits no replacement warning [51.05ms]
+[mu10-r4 pglite] PASS
+(pass) N3-2 client: explicit null/null binding succeeds but a forged owner record refuses [56.18ms]
+[mu10-r4 pglite] PASS
+(pass) N3-3 client: group additions and removals refuse with and without a record [62.85ms]
+[mu10-r4 pglite] PASS
+(pass) C3-10 client: omitted member cannot become the replacement owner [50.64ms]
+[mu10-r4 pglite] PASS
+(pass) R1 client: a falsy non-boolean hidePrivate flag cannot disable private-page filtering [63.66ms]
+[mu10-r4 pglite] PASS
+(pass) N3-9 client: malformed member claims produce the typed authority refusal [54.30ms]
+[mu10-r4 pglite] PASS
+(pass) C3-2 client: a stored private-source grant reads the private page it names [77.71ms]
+[mu10-r4 pglite] PASS
+(pass) C3-3 client: stale receipt snapshots refuse existing receipts, missing IDs and empty lists [62.50ms]
+[mu10-r4 pglite] PASS
+(pass) N3-5 client: a disabled member's credential answers member_mismatch with any claim on every arm [51.59ms]
+[mu10-r4 pglite] PASS
+(pass) M2 client: the credential's stored operation list governs served whole operations [46.25ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2A client: a double rebind around the store record never promotes a record-less frame to the owner [51.99ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2B client: a rebind to the owner followed by a disable never answers owner access [51.22ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2C client: a single rebind to the owner never accepts a forged owner record [60.51ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2D client: a double rebind never promotes a forged owner record [57.29ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2H client: a double rebind never runs a claimed plain record either [51.67ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2E client: a single rebind to the owner never promotes a record-less frame [49.93ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2F client: a mid-call demotion from the owner never keeps the owner's record [54.71ms]
+[mu10-r4 pglite] PASS
+(pass) M3-2G client: a rebind that returns inside the store record build never runs the call [61.12ms]
+[mu10-r4 pglite] PASS
+(pass) R2 client: a credential revoked between the claim check's two grant reads fails closed [48.37ms]
+[mu10-r4 pglite] PASS
+(pass) R3 client: a claimed ownerReads or hidePrivate wider than the store record refuses [56.55ms]
+[mu10-r4 pglite] PASS
+(pass) R4 client: a self-audience owner frame never carries owner reads [54.02ms]
+[mu10-r4 pglite] PASS
+(pass) R5 client: a stdio frame never yields owner reads [51.31ms]
+[mu10-r4 pglite] PASS
+(pass) R6 client: the store's remote policy governs the session when the claimed record omits it [52.11ms]
+[mu10-r4 pglite] FAIL 630 |       if (row) row.allowed_operations = 'get_page';
+631 |       return row;
+632 |     }, async () => {
+633 |       let answered: unknown;
+634 |       try { await check(f, f.auth, null, 'list_skills', { schema_version: 2 }); answered = 'ran'; } catch (error) { answered = error; }
+635 |       expect(answered).toMatchObject({ code: 'permission_denied', reason: 'operation_not_granted' });
+                             ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:635:24)
+      at async patchAround (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:59:22)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:628:11)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:87:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:622:9)
+
+630 |       if (row) row.allowed_operations = 'get_page';
+631 |       return row;
+632 |     }, async () => {
+633 |       let answered: unknown;
+634 |       try { await check(f, f.auth, null, 'list_skills', { schema_version: 2 }); answered = 'ran'; } catch (error) { answered = error; }
+635 |       expect(answered).toMatchObject({ code: 'permission_denied', reason: 'operation_not_granted' });
+                             ^
+error: expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+
+      at <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:635:24)
+      at async patchAround (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:59:22)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:628:11)
+      at async onArms (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:87:17)
+      at async <anonymous> (/var/tmp/wt-mu10r4/test/mu10-r4-claims.test.ts:622:9)
+(fail) M2-r3 client: a stored operation list that is not a string array grants nothing [49.36ms]
+[mu10-r4 pglite] PASS
+(pass) R7 token: an attested actor frame accepts only its own member as its claimed audience [57.43ms]
+
+1 tests failed:
+(fail) M2-r3 client: a stored operation list that is not a string array grants nothing [49.36ms]
+
+ 51 pass
+ 1 fail
+ 145 expect() calls
+Ran 52 tests across 1 file. [5.32s]
