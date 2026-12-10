@@ -1,5 +1,5 @@
 import type { PageReadScope } from '../types.ts';
-import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
+import { TIMELINE_SEPARATOR } from '../page-window/separator.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
 import { safeChunksFilter, requiresSafeChunks, servedTextProjectionFilter } from './safe-chunks.ts';
 
