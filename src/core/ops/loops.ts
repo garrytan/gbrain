@@ -430,7 +430,15 @@ const open_loops: Operation = {
   handler: async (ctx, p) => {
     const trusted = ctx.remote === false;
     const nowMs = p.as_of === undefined ? Date.now() : Date.parse(String(p.as_of));
-    if (!Number.isFinite(nowMs)) {
+    // Date.parse rolls an impossible calendar day (e.g. Feb 29 of a non-leap
+    // year) into the next month; reject it by checking the date part round-trips.
+    const day = typeof p.as_of === 'string' ? /^\s*([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:T|\s|$)/i.exec(p.as_of) : null;
+    const rolled = day !== null && (() => {
+      const d = new Date(0);
+      d.setUTCFullYear(Number(day[1]), Number(day[2]) - 1, Number(day[3]));
+      return d.getUTCFullYear() !== Number(day[1]) || d.getUTCMonth() !== Number(day[2]) - 1 || d.getUTCDate() !== Number(day[3]);
+    })();
+    if (!Number.isFinite(nowMs) || rolled) {
       throw invalidParam(ctx, 'open_loops', 'as_of', `open_loops: as_of must be an ISO 8601 timestamp, got ${JSON.stringify(p.as_of)}`,
         { def: open_loops.params.as_of, example: '2026-04-03T09:00:00Z' });
     }
