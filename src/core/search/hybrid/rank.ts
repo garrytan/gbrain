@@ -49,7 +49,7 @@ export async function fuseArms(
   },
 ) {
   const { engine, query, opts, resolvedMode, resolvedCol, intentWeights, ctBoost, degraded } = req;
-  const temporalList = await resolveTemporalList(req, temporalBase, effectiveModality, queryEmbedding, unifiedDone ? 'embedding_multimodal' : resolvedCol.name);
+  const temporalList = await resolveTemporalList(req, temporalBase, effectiveModality, queryEmbedding, unifiedDone ? 'embedding_multimodal' : resolvedCol);
   // Merge all result lists via RRF (includes normalization + boost)
   // Skip boost for detail=high (temporal/event queries want natural ranking)
   //

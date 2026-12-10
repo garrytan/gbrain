@@ -479,12 +479,18 @@ export function matchCalendarDate(
   return best;
 }
 
+interface BoundedDateRange {
+  afterDate: string;
+  afterDateInclusive: boolean;
+  beforeDate: string;
+  beforeDateInclusive: boolean;
+}
+
 function intersectWithCallerBounds(
   window: DayRange,
   slackDays: number,
-  callerAfter?: string,
-  callerBefore?: string,
-): { afterDate: string; beforeDate: string } | null {
+  callerBounds: Pick<SearchOpts, 'afterDate' | 'afterDateInclusive' | 'beforeDate' | 'beforeDateInclusive'>,
+): BoundedDateRange | null {
   const winStartIso = `${addDays(window.start, -slackDays)}T00:00:00.000Z`;
   const winEndIso = `${addDays(window.end, slackDays)}T23:59:59.999Z`;
   const winStartMs = Date.parse(winStartIso);
@@ -492,26 +498,42 @@ function intersectWithCallerBounds(
 
   let afterDate = winStartIso;
   let afterMs = winStartMs;
-  if (callerAfter) {
-    const ms = Date.parse(callerAfter);
-    if (Number.isFinite(ms) && ms > afterMs) {
-      afterDate = callerAfter;
-      afterMs = ms;
+  let afterDateInclusive = true;
+  if (callerBounds.afterDate) {
+    const ms = Date.parse(callerBounds.afterDate);
+    const callerInc = Boolean(callerBounds.afterDateInclusive);
+    if (Number.isFinite(ms)) {
+      if (ms > afterMs) {
+        afterDate = callerBounds.afterDate;
+        afterMs = ms;
+        afterDateInclusive = callerInc;
+      } else if (ms === afterMs) {
+        afterDateInclusive = afterDateInclusive && callerInc;
+      }
     }
   }
 
   let beforeDate = winEndIso;
   let beforeMs = winEndMs;
-  if (callerBefore) {
-    const ms = Date.parse(callerBefore);
-    if (Number.isFinite(ms) && ms < beforeMs) {
-      beforeDate = callerBefore;
-      beforeMs = ms;
+  let beforeDateInclusive = true;
+  if (callerBounds.beforeDate) {
+    const ms = Date.parse(callerBounds.beforeDate);
+    const callerInc = Boolean(callerBounds.beforeDateInclusive);
+    if (Number.isFinite(ms)) {
+      if (ms < beforeMs) {
+        beforeDate = callerBounds.beforeDate;
+        beforeMs = ms;
+        beforeDateInclusive = callerInc;
+      } else if (ms === beforeMs) {
+        beforeDateInclusive = beforeDateInclusive && callerInc;
+      }
     }
   }
 
-  if (afterMs > beforeMs) return null;
-  return { afterDate, beforeDate };
+  if (afterMs > beforeMs || (afterMs === beforeMs && (!afterDateInclusive || !beforeDateInclusive))) {
+    return null;
+  }
+  return { afterDate, afterDateInclusive, beforeDate, beforeDateInclusive };
 }
 
 /**
@@ -522,7 +544,7 @@ function intersectWithCallerBounds(
 export async function fetchTemporalDateRescue(
   req: HybridRequest,
   parsed: ParsedCalendarQuery | null,
-  opts?: { earlyModality?: ModalityMode; queryEmbedding?: Float32Array | null; embeddingColumn?: string; vectorOnly?: boolean },
+  opts?: { earlyModality?: ModalityMode; queryEmbedding?: Float32Array | null; embeddingColumn?: SearchOpts['embeddingColumn']; vectorOnly?: boolean },
 ): Promise<SearchResult[]> {
   if (!parsed || opts?.earlyModality === 'image') return [];
   const { engine, searchOpts, operators, limit } = req;
@@ -530,10 +552,20 @@ export async function fetchTemporalDateRescue(
   const slackDays = parsed.specificity === 'day' ? 1 : 0;
 
   const boundedWindows = parsed.windows
-    .map(w => intersectWithCallerBounds(w, slackDays, searchOpts.afterDate, searchOpts.beforeDate))
-    .filter((w): w is { afterDate: string; beforeDate: string } => w !== null);
+    .map(w => intersectWithCallerBounds(w, slackDays, searchOpts))
+    .filter((w): w is BoundedDateRange => w !== null);
 
   if (boundedWindows.length === 0) return [];
+
+  // Strip response-level telemetry callbacks and recall probes so broad auxiliary
+  // date-rescue queries never falsely stamp the user's response as incomplete.
+  const rescueBaseOpts: SearchOpts = {
+    ...searchOpts,
+    onKeywordIncomplete: undefined,
+    onVectorPoolMeta: undefined,
+    recallProbes: false,
+    ...(searchOpts.cjkKeyword ? { cjkKeyword: { ...searchOpts.cjkKeyword, onMeta: undefined } } : {}),
+  };
 
   const tasks: Array<Promise<SearchResult[]>> = [];
   const runSafe = (work: Promise<SearchResult[]>): Promise<SearchResult[]> =>
@@ -546,14 +578,14 @@ export async function fetchTemporalDateRescue(
   if (!opts?.vectorOnly && parsed.hasResidualContentTerms) {
     for (const bw of boundedWindows) {
       const kwOpts: SearchOpts = {
-        ...searchOpts,
+        ...rescueBaseOpts,
         limit: rescueLimit,
         offset: 0,
         orFallback: true,
         afterDate: bw.afterDate,
-        afterDateInclusive: true,
+        afterDateInclusive: bw.afterDateInclusive,
         beforeDate: bw.beforeDate,
-        beforeDateInclusive: true,
+        beforeDateInclusive: bw.beforeDateInclusive,
       };
       tasks.push(runSafe(engine.searchKeyword(parsed.residualQuery, kwOpts)));
     }
@@ -563,7 +595,7 @@ export async function fetchTemporalDateRescue(
   if (!opts?.vectorOnly) {
     for (const tq of parsed.titleQueries) {
       const titleOpts: SearchOpts = {
-        ...searchOpts,
+        ...rescueBaseOpts,
         limit: rescueLimit,
         offset: 0,
         orFallback: false,
@@ -576,14 +608,14 @@ export async function fetchTemporalDateRescue(
   if (opts?.queryEmbedding) {
     for (const bw of boundedWindows) {
       const vecOpts: SearchOpts = {
-        ...searchOpts,
+        ...rescueBaseOpts,
         limit: rescueLimit,
         offset: 0,
-        ...(opts.embeddingColumn ? { embeddingColumn: opts.embeddingColumn } : {}),
+        ...(opts.embeddingColumn !== undefined ? { embeddingColumn: opts.embeddingColumn } : {}),
         afterDate: bw.afterDate,
-        afterDateInclusive: true,
+        afterDateInclusive: bw.afterDateInclusive,
         beforeDate: bw.beforeDate,
-        beforeDateInclusive: true,
+        beforeDateInclusive: bw.beforeDateInclusive,
       };
       tasks.push(runSafe(engine.searchVector(opts.queryEmbedding, vecOpts)));
     }
@@ -641,24 +673,54 @@ export function applyTemporalDateBoost(
   const reranked = opts?.reranked === true && results.some(r => Number.isFinite(r.rerank_score));
 
   if (reranked) {
-    let anyChanged = false;
-    const next = results.map(r => {
+    const effectiveRerankScore = (r: SearchResult): number => {
+      if (r.rank_score !== undefined && Number.isFinite(r.rank_score)) return r.rank_score;
+      const base = r.rerank_score!;
+      const fb = r.feedback_boost;
+      if (fb !== undefined && Number.isFinite(fb) && fb > 0) {
+        return base >= 0 ? base * fb : base / fb;
+      }
+      return base;
+    };
+
+    const boostedIndices = new Set<number>();
+    const next = results.map((r, idx) => {
       if (r.relational_pinned || !Number.isFinite(r.rerank_score)) return r;
       const match = matchCalendarDate(r, parsed);
       if (!match) return r;
-      anyChanged = true;
-      const base = r.rank_score ?? r.rerank_score!;
+      boostedIndices.add(idx);
+      const base = effectiveRerankScore(r);
       const boosted = base >= 0 ? base * match.boost : base / match.boost;
       return { ...r, temporal_date_boost: match.boost, rank_score: boosted };
     });
-    if (!anyChanged) return results;
+    if (boostedIndices.size === 0) return results;
+
+    // Preserve exact relative order among unboosted rows (keeps applyFeedbackStage
+    // and applyRankPriors ordering guarantees intact) while promoting boosted rows.
     const slots = next
-      .map((r, i) => i)
+      .map((_, i) => i)
       .filter(i => !next[i]!.relational_pinned && Number.isFinite(next[i]!.rerank_score));
-    const sorted = slots
-      .map(i => next[i]!)
-      .sort((a, b) => (b.rank_score ?? b.rerank_score!) - (a.rank_score ?? a.rerank_score!));
-    slots.forEach((slot, idx) => { next[slot] = sorted[idx]!; });
+    const seq: Array<{ row: SearchResult; orig: number }> = slots
+      .filter(i => !boostedIndices.has(i))
+      .map(i => ({ row: next[i]!, orig: i }));
+    const boostedOrder = slots
+      .filter(i => boostedIndices.has(i))
+      .sort((a, b) => (next[b]!.rank_score! - next[a]!.rank_score!) || (a - b));
+    for (const idx of boostedOrder) {
+      const row = next[idx]!;
+      const v = row.rank_score!;
+      let maxPos = seq.findIndex(item => item.orig > idx);
+      if (maxPos === -1) maxPos = seq.length;
+      let at = maxPos;
+      for (let j = 0; j < maxPos; j++) {
+        if (effectiveRerankScore(seq[j]!.row) < v) {
+          at = j;
+          break;
+        }
+      }
+      seq.splice(at, 0, { row, orig: idx });
+    }
+    slots.forEach((slot, pos) => { next[slot] = seq[pos]!.row; });
     return next;
   }
 
@@ -708,7 +770,7 @@ export async function resolveTemporalList(
   temporalBase: readonly SearchResult[],
   effectiveModality: ModalityMode,
   queryEmbedding: Float32Array | null,
-  embeddingColumn: string,
+  embeddingColumn: SearchOpts['embeddingColumn'],
 ): Promise<SearchResult[]> {
   if (effectiveModality === 'image') return [];
   const parsed = parseQueryCalendarDate(req.query);

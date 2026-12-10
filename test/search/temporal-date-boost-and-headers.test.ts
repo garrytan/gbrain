@@ -10,12 +10,13 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
 import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
-import type { SearchResult } from '../../src/core/types.ts';
+import type { SearchOpts, SearchResult } from '../../src/core/types.ts';
 import { formatSearchRow } from '../../src/cli/search-row-format.ts';
 import { parseFlags, renderRecallVerbResult, type RecallVerbResult } from '../../src/commands/recall.ts';
 import { contentChunkDate, formatChunkHeader } from '../../src/core/search/chunk-header.ts';
 import {
   applyTemporalDateBoost,
+  fetchTemporalDateRescue,
   matchCalendarDate,
   parseQueryCalendarDate,
   parseTitleCalendarDates,
@@ -412,6 +413,105 @@ describe('temporal-date-boost + recall headers: end-to-end PGLite retrieval regr
       excludePrivate: true,
     });
     expect(rows.some(r => r.slug === 'chat/session-dec04')).toBe(false);
+  });
+
+  test('honors exclusive --until day boundary and exclusive legacy afterDate boundary on temporal rescue', async () => {
+    // Seed a page dated 2023-12-04 whose title has NO date (so only date-bounded rescue can return it).
+    await addSession(
+      'chat/undated-title-dec04',
+      'Kayak Note',
+      'Sam paddled past blue herons in the morning.',
+      { date: '2023-12-04', dateSource: 'date', embedding: unitVec(1536, 5, 1.0) },
+    );
+    // --until 2023-12-03 becomes exclusive beforeDate 2023-12-04T00:00:00.000Z; must NOT return 2023-12-04.
+    const untilRows = await hybridSearch(engine, 'What was Sam doing on December 4, 2023?', {
+      limit: 5,
+      until: '2023-12-03',
+      excludePrivate: true,
+    });
+    expect(untilRows.some(r => r.slug === 'chat/undated-title-dec04')).toBe(false);
+
+    // Exclusive legacy afterDate at exact timestamp 2023-12-04T00:00:00.000Z must NOT include that exact row.
+    const afterRows = await hybridSearch(engine, 'What was Sam doing on December 4, 2023?', {
+      limit: 5,
+      afterDate: '2023-12-04T00:00:00.000Z',
+      afterDateInclusive: false,
+      excludePrivate: true,
+    });
+    expect(afterRows.some(r => r.slug === 'chat/undated-title-dec04')).toBe(false);
+  });
+
+  test('post-rerank applyTemporalDateBoost preserves feedback_boost ordering among unboosted rows', () => {
+    const baseRow = (overrides: Partial<SearchResult>): SearchResult => ({
+      page_id: 1,
+      slug: 'page',
+      title: 'Untitled',
+      type: 'note',
+      chunk_text: 'text',
+      chunk_id: 1,
+      chunk_index: 0,
+      chunk_source: 'timeline',
+      score: 0.5,
+      stale: false,
+      ...overrides,
+    });
+    const rows: SearchResult[] = [
+      // Feedback boosted unboosted-fb above unboosted-plain despite lower raw rerank_score.
+      baseRow({ page_id: 1, slug: 'unboosted-fb', rerank_score: 0.70, feedback_boost: 1.25 }),
+      baseRow({ page_id: 2, slug: 'unboosted-plain', rerank_score: 0.78 }),
+      baseRow({
+        page_id: 3,
+        slug: 'matched-dec04',
+        effective_date: '2023-12-04',
+        effective_date_source: 'date',
+        rerank_score: 0.40,
+      }),
+    ];
+    const out = applyTemporalDateBoost(rows, 'What happened on December 4, 2023?', { reranked: true });
+    // Unboosted-fb (eff 0.875) MUST stay ahead of unboosted-plain (0.78); matched-dec04 (0.40 * 1.35 = 0.54) stays 3rd.
+    expect(out.map(r => r.slug)).toEqual(['unboosted-fb', 'unboosted-plain', 'matched-dec04']);
+    expect(out[2]!.temporal_date_boost).toBeGreaterThan(1.0);
+  });
+
+  test('fetchTemporalDateRescue preserves ResolvedColumn descriptor and strips response telemetry callbacks', async () => {
+    const seenKwOpts: SearchOpts[] = [];
+    const seenTitleOpts: SearchOpts[] = [];
+    const seenVecOpts: SearchOpts[] = [];
+    const fakeDescriptor = { name: 'embedding_voyage_1024', dims: 1024, sqlType: 'halfvec' } as unknown as SearchOpts['embeddingColumn'];
+    const fakeReq = {
+      engine: {
+        searchKeyword: async (_q: string, o: SearchOpts) => { seenKwOpts.push(o); return []; },
+        searchTitles: async (_q: string, o: SearchOpts) => { seenTitleOpts.push(o); return []; },
+        searchVector: async (_v: Float32Array, o: SearchOpts) => { seenVecOpts.push(o); return []; },
+      },
+      query: 'What was Sam doing on December 4, 2023?',
+      limit: 5,
+      operators: null,
+      searchOpts: {
+        limit: 5,
+        embeddingColumn: fakeDescriptor,
+        onKeywordIncomplete: () => { throw new Error('must be stripped'); },
+        onVectorPoolMeta: () => { throw new Error('must be stripped'); },
+        recallProbes: true,
+        cjkKeyword: { enabled: true, onMeta: () => { throw new Error('must be stripped'); } },
+      },
+    } as unknown as Parameters<typeof fetchTemporalDateRescue>[0];
+    const parsed = parseQueryCalendarDate('What was Sam doing on December 4, 2023?');
+    await fetchTemporalDateRescue(fakeReq, parsed, {
+      earlyModality: 'text',
+      queryEmbedding: new Float32Array(4),
+      embeddingColumn: fakeDescriptor,
+    });
+    expect(seenKwOpts.length).toBeGreaterThan(0);
+    expect(seenTitleOpts.length).toBeGreaterThan(0);
+    expect(seenVecOpts.length).toBeGreaterThan(0);
+    for (const o of [...seenKwOpts, ...seenTitleOpts, ...seenVecOpts]) {
+      expect(o.onKeywordIncomplete).toBeUndefined();
+      expect(o.onVectorPoolMeta).toBeUndefined();
+      expect(o.recallProbes).toBe(false);
+      expect(o.cjkKeyword?.onMeta).toBeUndefined();
+    }
+    expect(seenVecOpts[0]!.embeddingColumn).toBe(fakeDescriptor);
   });
 
   test('hybrid + reranker path: passes [date | title] header to reranker on temporal queries and preserves rank', async () => {

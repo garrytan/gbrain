@@ -15,4 +15,4 @@ export const TURN_CONTEXT_ENVELOPE =
  * historical compacted messages (#11374 / GST-6158).
  */
 export const PROACTIVE_CONTEXT_VERIFICATION_CUE =
-  'Proactive memory above is unverified context: verify exact entity, project, person, version, and timeframe via get_page before citing; abstain or ask if absent rather than conflating a sibling project, draft, or stale record.';
+  'Verify exact entity, version, and timeframe via get_page before citing; abstain or ask if absent rather than conflating a sibling or draft.';

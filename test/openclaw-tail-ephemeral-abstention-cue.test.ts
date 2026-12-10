@@ -9,6 +9,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGBrainContextEngine } from '../src/core/context-engine.ts';
+import { assembleTurn } from '../src/core/context/assemble-turn.ts';
 
 import { injectDynamicTailIntoModelRequest, TURN_TAIL_OPEN_TAG } from '../src/core/context/model-request-tail.ts';
 import {
@@ -17,7 +18,7 @@ import {
   TURN_CONTEXT_ENVELOPE,
 } from '../src/core/context/turn-context.ts';
 import { PROACTIVE_CONTEXT_VERIFICATION_CUE as LEAF_CUE } from '../src/core/context/turn-context-envelope.ts';
-import { TurnTailCoordinator } from '../src/core/context/turn-tail.ts';
+import { TurnMemory, TurnTailCoordinator } from '../src/core/context/turn-tail.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { __resetHotMemoryCacheForTests } from '../src/core/facts/meta-hook.ts';
 import { asOwner } from './helpers/owner-tier.ts';
@@ -174,6 +175,41 @@ describe('GST-6154: OpenClaw tail_ephemeral delivery + #11374 prefix stability',
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('does not emit the verification cue on an empty tail_ephemeral turn with no recalled memory', async () => {
+    const dir = makeWorkspace();
+    try {
+      const coordinator = new TurnTailCoordinator({ initialMode: 'model_request' });
+      const messages = [{ role: 'user', content: 'Hello there' }];
+      await assembleTurn({
+        sessionId: 'sess-empty-tail',
+        turnId: 't1',
+        messages,
+        effectiveMessages: messages,
+        hasCurrentPrompt: true,
+        currentPrompt: 'Hello there',
+        tokenBudget: 8000,
+        checkpointSid: null,
+        workspaceDir: dir,
+        hasHostResolver: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: coordinator,
+        turnMemory: new TurnMemory(),
+        lastCoreIdentityBySession: new Map(),
+        buildLiveContextBlock: () => '',
+        getCheckpointState: async () => ({ block: null, pending: false, settled: true }),
+        buildMemoryAddition: () => undefined,
+        buildReflex: async () => ({ text: '', degraded: false }),
+        buildCoreParts: async () => ({ coreText: 'core', identity: 'id-1', failed: false, dynamicNotices: [] }),
+        readBackupNote: () => null,
+        foldMessages: (msgs) => msgs,
+      });
+      const tail = coordinator.resolveForModelRequest({ sessionId: 'sess-empty-tail', turnId: 't1' });
+      expect(tail).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('GST-6154: assembleTurnContext emits verification cue on proactive blocks', () => {
@@ -217,5 +253,20 @@ describe('GST-6154: assembleTurnContext emits verification cue on proactive bloc
     expect(filled.text.startsWith(TURN_CONTEXT_ENVELOPE)).toBe(true);
     expect(filled.text).toContain(PROACTIVE_CONTEXT_VERIFICATION_CUE);
     expect(filled.text.split(PROACTIVE_CONTEXT_VERIFICATION_CUE)).toHaveLength(2);
+
+    // Tight budget that fits recalled facts without the static cue MUST drop the cue
+    // first rather than evicting recalled facts or volunteered pages.
+    const fullBytes = Buffer.byteLength(filled.text, 'utf8');
+    const cueBytes = Buffer.byteLength(`\n\n${PROACTIVE_CONTEXT_VERIFICATION_CUE}`, 'utf8');
+    const tightBudget = fullBytes - Math.floor(cueBytes / 2);
+    const tight = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      maxBytes: tightBudget,
+      window: [{ role: 'user', text: 'What is the Apollo v1 cap?' }],
+    });
+    expect((tight.facts ?? []).length).toBe((filled.facts ?? []).length);
+    expect(tight.text).toContain('Apollo v1 launch cap was 50 seats');
+    expect(tight.text).not.toContain(PROACTIVE_CONTEXT_VERIFICATION_CUE);
+    expect(tight.degradedReason).toBeUndefined();
   });
 });
