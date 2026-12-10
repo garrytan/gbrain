@@ -13,13 +13,7 @@ import type { BrainEngine } from '../engine.ts';
 // Type-only (erased at compile time — mode.ts stays a runtime dynamic import
 // at each call site below): the loaded snapshot shape for _searchModeInput.
 import type { ResolveSearchModeInput } from './mode.ts';
-import type {
-  SearchResult,
-  PageReadPolicy,
-  SearchOpts,
-  HybridSearchMeta,
-  DegradedStageEntry,
-} from '../types.ts';
+import type { SearchResult, PageReadPolicy, SearchOpts, HybridSearchMeta, DegradedStageEntry, RrfAttribution } from '../types.ts';
 import { affectsRecall } from '../types.ts';
 export { resolveDateBoundary, resolveSearchDateBounds } from './date-bounds.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
@@ -33,17 +27,13 @@ import { applyAliasHop, isExcludedIdentity, type IdentityTierOpts } from './alia
 export { applyAliasHop, isExcludedIdentity, type IdentityTierOpts };
 import { dedupResults, segmentRegions } from './dedup.ts';
 import { accumulateRrf, type RrfEntry } from './rrf-page-fusion.ts';
-import type { RrfAttribution } from '../types.ts';
 import { isAmbiguousModalityQuery } from './query-intent.ts';
 import { isLiteralQueryOperators, literalQueryOperators, parseQueryOperatorsSafe, type ParsedQueryOperators } from './query-operators.ts';
 import { isTitlePhraseMatch, titleNameVariants } from './title-match.ts';
+import { applyTemporalDateBoostInPlace } from './temporal-date-boost.ts';
 import { applyGraphSignals, graphSignalPageIds } from './graph-signals.ts';
 import { applyAliasResolvedBoost, readAliasCanonicals } from './hybrid/alias-resolved.ts';
-import {
-  textArmsNonEmpty,
-  type VectorArm,
-  type FusionListEntry,
-} from './fusion-lists.ts';
+import { textArmsNonEmpty, type VectorArm, type FusionListEntry } from './fusion-lists.ts';
 import { type MetadataBoostGate } from './metadata-boost-gate.ts';
 import { enforceTokenBudget } from './token-budget.ts';
 import { semanticResultCacheAvailable } from './query-cache.ts';
@@ -653,6 +643,8 @@ export async function runPostFusionStages(
     }
   }
 
+  if (opts.query) applyTemporalDateBoostInPlace(results, opts.query, undefined, floorThreshold);
+
   // v0.40.4 — graph-signals stage (4th post-fusion stage). Runs AFTER
   // backlink/salience/recency so it stacks on top of metadata boosts;
   // shares the same floor-threshold so a weak hub gets the same
@@ -1142,21 +1134,21 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   const preModality = !keywordOnly && resolvedMode.subquery_fusion === 'max_rrf' && resolvedMode.expansion && Boolean(opts?.expandFn) && earlyModality !== 'image'
     ? await resolveModalityAndQueries(req) : undefined;
   const vectorSide = keywordOnly ? null : startVectorSide(req, mmProbe, preModality);
-  const { lexical, relationalList } = await runLexicalAndRelational(req, earlyModality, vectorSide, preModality?.queries);
+  const { lexical, relationalList, temporalBase } = await runLexicalAndRelational(req, earlyModality, vectorSide, preModality?.queries);
   const postFusionOpts = buildPostFusionOpts(req);
   if (!vectorSide) {
-    return timer.stage('post_fusion', () => searchWithoutEmbeddings(req, lexical, relationalList, postFusionOpts, providerProbe));
+    return timer.stage('post_fusion', () => searchWithoutEmbeddings(req, lexical, relationalList, postFusionOpts, providerProbe, temporalBase));
   }
 
   const { effectiveModality, vectorArms, queryEmbedding, imageQueryEmbedding, unifiedDone } = await joinVectorSide(req, vectorSide);
   if (queryEmbedding) opts?.onQueryEmbedding?.(queryEmbedding);
   if (vectorArms.length === 0) {
-    return timer.stage('post_fusion', () => searchVectorFallback(req, lexical, relationalList, postFusionOpts));
+    return timer.stage('post_fusion', () => searchVectorFallback(req, lexical, relationalList, postFusionOpts, temporalBase));
   }
 
   const { fused, relaxedDropped, keywordArmConfidence, metadataBoostGate, subqueryCandidates } = await timer.stage('fuse', () => fuseArms(req, {
     vectorArms, keywordResults: lexical.keywordResults, titleResults: lexical.titleResults,
-    subqueryKeywordArms: lexical.subqueryKeywordArms, relationalList,
+    subqueryKeywordArms: lexical.subqueryKeywordArms, relationalList, temporalBase,
     effectiveModality, queryEmbedding, imageQueryEmbedding, unifiedDone, postFusionOpts,
   }));
   const dedupOpts = await timer.stage('post_fusion', () => expandStructuralNeighbors(req, fused));

@@ -13,6 +13,7 @@ import type { SearchOpts, SearchResult } from '../../types.ts';
 import { type VectorArm, pushVectorList } from '../fusion-lists.ts';
 import { DEFAULT_MAX_SUBQUERY_ARMS, runSubqueryLexicalArms, subqueryIdForIndex, type SubqueryLexicalArm } from '../subquery-rrf.ts';
 import { buildRelationalArm } from '../relational-recall.ts';
+import { fetchTemporalDateRescue, parseQueryCalendarDate } from '../temporal-date-boost.ts';
 import { isAmbiguousModalityQuery } from '../query-intent.ts';
 import { isDbAccessFailure } from '../../pg-access-classify.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
@@ -357,8 +358,14 @@ export async function runLexicalAndRelational(
 ) {
   try {
     const lexical = await req.timer.stage('lexical', () => withUrgentSearchConnections(() => runLexicalArms(req, earlyModality, expandedQueries)));
-    const relationalList = await req.timer.stage('relational', () => withUrgentSearchConnections(() => buildRelationalList(req)));
-    return { lexical, relationalList };
+    const parsedCalendar = parseQueryCalendarDate(req.query);
+    const [relationalList, temporalBase] = await Promise.all([
+      req.timer.stage('relational', () => withUrgentSearchConnections(() => buildRelationalList(req))),
+      parsedCalendar
+        ? withUrgentSearchConnections(() => fetchTemporalDateRescue(req, parsedCalendar, { earlyModality }))
+        : Promise.resolve([] as SearchResult[]),
+    ]);
+    return { lexical, relationalList, temporalBase };
   } catch (err) {
     if (vectorSide) await Promise.allSettled([vectorSide.work]);
     throw err;
