@@ -16,7 +16,7 @@ import { countStaleFactEmbeddings } from '../src/core/facts/embedding-identity.t
 import { factWithdrawalSubjectSql, MEMBER_PAGE_PREFIX, SCOPE_PAGE_SLUG, withdrawalCoversFactSql } from '../src/core/access/member-facts.ts';
 import { readFactsEmbeddingDim } from '../src/core/embedding-dim-check.ts';
 import { FACT_WITHDRAWAL_STAMP_DEFERRED_SETTING } from '../src/core/facts/insert-guard-schema.ts';
-import { MIGRATIONS } from '../src/core/migrate.ts';
+import { MIGRATIONS, runMigrationSQL } from '../src/core/migrate.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const SOURCE = 'scope-withdrawal-embed';
@@ -141,7 +141,7 @@ for (const backend of testBackends()) describe(`scope-page withdrawal vs embeddi
 
   test('the migration expires only the active scope-page rows a memory/scope withdrawal covers, keeping last_write_*', async () => {
     const migration = MIGRATIONS.find(m => m.name === 'scope_page_withdrawal_guards');
-    expect(migration?.handler).toBeDefined();
+    expect(migration?.sql).toContain('memory/scope');
     const covered = 'a scope claim left active before the fix';
     const otherVisibility = 'a scope claim withdrawn only in private';
     const ordinary = 'an ordinary claim the scope page withdrawal must not reach';
@@ -153,6 +153,7 @@ for (const backend of testBackends()) describe(`scope-page withdrawal vs embeddi
     await withdraw('memory/scope', ordinary);
     const before = await state(coveredId);
     expect(before).toMatchObject({ covered: true, expired: false });
+    await runMigrationSQL(engine, migration!, migration!.sql);
     await migration!.handler!(engine);
     expect(await state(coveredId)).toMatchObject({ covered: true, expired: true, last_written_at: before.last_written_at });
     expect(await state(otherVisibilityId)).toMatchObject({ covered: false, expired: false });
