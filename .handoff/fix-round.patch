@@ -1,481 +1,814 @@
-diff --git a/changelog.d/vorflux-master-privacy-writes.md b/changelog.d/vorflux-master-privacy-writes.md
-index 904f4c082e..6dcd0022e4 100644
---- a/changelog.d/vorflux-master-privacy-writes.md
-+++ b/changelog.d/vorflux-master-privacy-writes.md
-@@ -2,7 +2,7 @@
+diff --git a/scripts/module-size-limits.tsv b/scripts/module-size-limits.tsv
+index 3efc166ec5..698c9d6dc7 100644
+--- a/scripts/module-size-limits.tsv
++++ b/scripts/module-size-limits.tsv
+@@ -60,4 +60,4 @@ src/commands/setup.ts	1559	ratchet	+9 GST-4377: --send-guard and --send-guard-al
+ src/mcp/dispatch.ts	1509	ratchet	+2 gbrain telemetry: the countOperation import and call for stdio and http tool calls (logic in core/telemetry/client.ts); new row: crossed the 1500 unlisted cap with GBRA-504 guest notes (+4): the guest attribution option threaded into dispatch (parsing and checks live in core/guests/admission.ts); next growth should peel the response-cap block into a sibling module; +3 GBRA-585: DispatchOpts.localSourceImplicit and its pass-through to the op context (placement logic in core/access/implicit-placement.ts); +1 #9669: the one-line param_not_on_surface check before validation (the refusal lives in mcp/hidden-tool-hint.ts); +1 owner-ipc hardening: the import of withRemoteCaller, which marks each handler remote or local (src/core/remote-caller.ts)
+ src/core/ops/facts.ts	1508	ratchet	+2 GST-5482: recall operator parse/filter wiring (logic in core/search/query-operators.ts and operator-errors.ts), re-summed at master efa0e59f merge; +2 C2: the context_pack include_rules param and its one-line wiring (logic in rules/section.ts rulesForPack); +2 lane 3 P1: the context_pack profile param and its one-line wiring (logic in profile/read.ts); +1 GST-3824 L1: context_pack carries policy_state (logic in core/policy/check.ts policyStateForPack) (re-summed at the master merge: 1503); +1 three-features PR 1 (GST-4183): the context_pack at_risk param (logic in core/household/at-risk.ts atRiskForPack)
+ src/shadow/seed-pieces.ts	1584	ratchet	+71 the piece seed asks the complete-read check of every table it reads, the finish-line read included (seed_reads_limited; table discovery, locks and the guarded finish-line read in seed-reads.ts): master 1470 + 71; +11 a ledger array with a NULL element stops the seed by name (null_array_element) with the UPDATE that fixes the row; +13 that repair names the whole ledger key (one revision only) and a multidimensional or bounded array gets a hand edit, no SQL; +19 a content_hash the seed does not quote keeps the named stop with a hand edit, and every hand edit asks for a flat array with no NULL element
+-src/core/persistence/page-edit.ts	1733	ratchet	+449 against master (233 lines over the 1500 new-file cap) in PR 11321: round-2 review fixes — the segmented citation scan classifies an oversized line's source incrementally instead of dropping its remainder (a source past the head was an old_text guessing oracle), resolves markdown-linked citations like the whole-body scan, and checks the 512-source cap after the final carry; a carry head cut inside or at its separator keeps the line's source attached (the TIMELINE_LINE_CUT_RE shape: dash optional, date possibly cut mid-way); assertEditCitationsStillReadable re-runs the segmented scan for a whole-body fallback publication (an always-loaded page skipped it); assertHiddenBlocksIntact counts every copy of a duplicated block instead of its first occurrence; the section mask walks the hidden ranges in one forward pass; the carbon fix batch — the citation target resolves as the link extractor does (page-relative hrefs, [[wikilinks]], slug normalization), writerCannotRead judges by the read policy the writer's own reads apply (not write visibility), and the citation guard and its 512-source bound apply only where a caller may be hidden from (the owner with no trust floor takes master's path)
++src/core/persistence/page-edit.ts	1738	ratchet	+454 against master (238 lines over the 1500 new-file cap) in PR 11321: round-2 review fixes — the segmented citation scan classifies an oversized line's source incrementally instead of dropping its remainder (a source past the head was an old_text guessing oracle), resolves markdown-linked citations like the whole-body scan, and checks the 512-source cap after the final carry; a carry head cut inside or at its separator keeps the line's source attached (the TIMELINE_LINE_CUT_RE shape: dash optional, date possibly cut mid-way); assertEditCitationsStillReadable re-runs the segmented scan for a whole-body fallback publication (an always-loaded page skipped it); assertHiddenBlocksIntact counts every copy of a duplicated block instead of its first occurrence; the section mask walks the hidden ranges in one forward pass; the carbon fix batch — the citation target resolves as the link extractor does (page-relative hrefs, [[wikilinks]], slug normalization), writerCannotRead judges by the read policy the writer's own reads apply (not write visibility), and the citation guard and its 512-source bound apply only where a caller may be hidden from (the owner with no trust floor takes master's path)
+diff --git a/src/core/link-extraction.ts b/src/core/link-extraction.ts
+index d9b37fa125..0c1120e415 100644
+--- a/src/core/link-extraction.ts
++++ b/src/core/link-extraction.ts
+@@ -218,6 +218,13 @@ const DIR_PATTERN = '(?:people|companies|meetings|concepts|deal|civic|project|pr
+  */
+ const ANY_DIR_SEGMENT = '[a-z0-9][a-z0-9_-]*';
  
- ### Fixed
- - A remote write whose caller snapshot names a member that its credential is no longer bound to is refused with `permission_denied`, now at publication too, not only at admission (tags, edits, deletes and other page writes). An honest snapshot of the same credential still writes, and so does an unbound token that claims no member.
--- `edit_page` from a remote writer no longer matches text inside a timeline citation of a page that writer cannot read, and a match that would span such a citation is refused with `edit_protected_span`. The hidden citation bytes stay exactly as stored, the receipt never shows them, and an edit that would merge a hidden citation into the line before it (declassifying it) is refused.
-+- `edit_page` from a remote writer no longer matches text inside a timeline citation of a page that writer cannot read, and a match that would span such a citation is refused with `edit_no_match`, exactly as a match on absent text answers (so the receipt reveals nothing about where hidden text sits). The hidden citation bytes stay exactly as stored, the receipt never shows them, and an edit that would merge a hidden citation into the line before it (declassifying it) is refused.
- - Citation checks now resolve markdown-linked citations (`[x](/notes/a.md)`, `[x](./a.md)`) to the page they point at, and hold a cited page to every rule the writer's own reads answer under: the effective trust floor (the stricter of the admission floor, the credential's current floor and the filter policy) and the re-derivation hold.
- - A page the edit cites that is revoked between preparation and publication refuses the publication, and a stored receipt's diff blanks the quoted text of citations the reader can no longer read; once the page has changed since the receipt's edit, the diff's text is withheld whole, because its stored line numbers no longer map onto the page.
- - On pages stored in segments, a remote edit is refused as a whole when the page cites a page the writer cannot read, and the segmented citation scan keeps its line state bounded on oversized lines.
-diff --git a/src/core/ops/get-page-body.ts b/src/core/ops/get-page-body.ts
-index bdd4a53f98..73410b5fe3 100644
---- a/src/core/ops/get-page-body.ts
-+++ b/src/core/ops/get-page-body.ts
-@@ -35,6 +35,7 @@
- import type { Page } from '../types.ts';
- import type { PageSnapshot } from '../page-state/types.ts';
- import { isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
-+import { remoteTargetHidden } from '../persistence/page-visibility.ts';
- import { remoteReadStrips } from '../remote-body.ts';
- import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
- import { federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
-@@ -525,6 +526,14 @@ export function partialBodyStrips(ctx: OperationContext, input: Pick<PartialRead
-   return async () => segmentedBodyStrips(ctx.engine, await openSegmentedBody(ctx.engine, { pageId: input.page.id, pin: { ...input.pin, revision: input.revision } }));
- }
- 
-+/** The tail-digest guard for get_page body:'none': the caller's own read policy decides whether a cited page in the
-+ * tail is withheld from it, the same check every other remote read of that page answers. A trusted local caller is
-+ * never guarded. */
-+function tailDigestCites(ctx: OperationContext, page: Pick<Page, 'source_id' | 'slug'>): { sourceId: string; slug: string; hidden: (slug: string) => Promise<boolean> } | undefined {
-+  if (ctx.remote === false) return undefined;
-+  return { sourceId: page.source_id, slug: page.slug, hidden: at => remoteTargetHidden(ctx.engine, true, page.source_id, at) };
-+}
++/**
++ * ANY_DIR_SEGMENT's case-tolerant twin for the markdown entity refs: a vault link may carry a mixed-case
++ * directory (`[Priv](Notes/Cited-Private.md)`); normalizeSlug folds the case when the caller resolves
++ * the candidate, so admitting the shape here is what lets the resolver reach the page at all.
++ */
++const REF_DIR_SEGMENT = '[a-zA-Z0-9][a-zA-Z0-9_-]*';
 +
  /**
-  * A segmented page's document and size (spec 7.2): read-view totals from the stored sums (the line count cached
-  * per revision), for a trusted caller the stored body size, and for `none` the tail digest; a markdown view's size
-@@ -544,7 +553,7 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput,
-   } else {
-     seg = await segmentedReadDocument(ctx.engine, body);
-     size = { total_bytes: seg.total, total_lines: await readViewLines(seg, revision), ...(seg.timelineByte >= 0 ? { timeline_byte_start: seg.timelineByte } : {}),
--      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false) : {}) };
-+      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false, tailDigestCites(ctx, page)) : {}) };
-   }
-   return { size, doc: {
-     total: seg.total, segmented: true, segments: seg,
-@@ -734,7 +743,7 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
-       total_bytes: whole.bytes.length, total_lines: totalLines(whole.bytes),
-       ...(whole.timelineByte >= 0 ? { timeline_byte_start: whole.timelineByte } : {}),
-       ...(markdown ? { sha256: sha256Hex(whole.bytes) } : {}),
--      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, ctx.remote !== false) : {}),
-+      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, ctx.remote !== false, tailDigestCites(ctx, page)) : {}),
-     };
-     doc = inlineDocument(whole);
-   }
+  * Match `[Name](path)` markdown links pointing at page-shaped paths.
+  * Accepts both filesystem-relative format (`[Name](../people/slug.md)`)
+@@ -226,16 +233,19 @@ const ANY_DIR_SEGMENT = '[a-z0-9][a-z0-9_-]*';
+  * Captures: name, slug (dir/name, possibly deeper).
+  *
+  * The regex permits an optional `../` prefix (any number) and an optional
+- * `.md` suffix so the same function works for both filesystem and DB content.
++ * `.md` suffix (any case) so the same function works for both filesystem and
++ * DB content; an angle-bracketed target (`[Rel](<notes/a.md>)`) and a
++ * `?query` or `#anchor` tail (`[Rel](notes/a.md?v=1)`) unwrap and strip the
++ * same way, so every markdown shape one vault writes resolves.
+  *
+- * #2576 (bug 2): the first segment is ANY_DIR_SEGMENT, not the DIR_PATTERN
++ * #2576 (bug 2): the first segment is a directory shape, not the DIR_PATTERN
+  * whitelist — `[Pointer](../ops/services/pointer-agent.md)` must produce a
+  * candidate for a brain that has an `ops/` directory. Nonexistent targets
+  * are dropped by the callers' existence checks, exactly as before.
+  */
+ const ENTITY_REF_RE = new RegExp(
+-  `\\[([^\\]]+)\\]\\((?:/|(?:\\.\\.\\/)*)(${ANY_DIR_SEGMENT}\\/[^)\\s#]+?)(?:\\.md)?(?:#[^)]*)?\\)`,
+-  'g',
++  `\\[([^\\]]+)\\]\\((?:/|(?:\\.\\.\\/)*)<?(${REF_DIR_SEGMENT}\\/[^)\\s#<>]+?)(?:\\.md)?(?:[?#][^)]*)?>?\\)`,
++  'gi',
+ );
+ 
+ /**
+@@ -317,7 +327,7 @@ const MARKDOWN_LABEL_WIKILINK_RE = /\[[^\]\n]*\[\[[^\]\n]+\]\][^\]\n]*\]\([^)\n]
+  * linking page's directory happens in extractPageLinks (this module has no
+  * page context here).
+  */
+-const SAME_DIR_MD_RE = /\[([^\]]+)\]\((?:((?:\.{1,2}\/)+)([^):#\s]+?)|([^)/:#\s]+?))\.md(?:#[^)]*)?\)/g;
++const SAME_DIR_MD_RE = /\[([^\]]+)\]\(<?(?:((?:\.{1,2}\/)+)([^):#\s<>]+?)|([^)/:#\s<>]+?))\.md(?:[?#][^)]*)?>?\)/gi;
+ 
+ /**
+  * A code-reference found in markdown prose. Created by extractCodeRefs and
+@@ -500,7 +510,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
+     let slug = stripEscapedPipeTail(match[2].trim());
+     if (!slug) continue;
+     if (slug.includes('://')) continue;
+-    if (slug.endsWith('.md')) slug = slug.slice(0, -3);
++    if (/\.md$/i.test(slug)) slug = slug.slice(0, -3);
+     const displayName = (match[3] || slug).trim();
+     const dir = slug.split('/')[0];
+     refs.push({ name: displayName, slug, dir, sourceId, index: match.index });
+@@ -517,7 +527,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
+     let slug = stripEscapedPipeTail(match[1].trim());
+     if (!slug) continue;
+     if (slug.includes('://')) continue;
+-    if (slug.endsWith('.md')) slug = slug.slice(0, -3);
++    if (/\.md$/i.test(slug)) slug = slug.slice(0, -3);
+     const displayName = (match[2] || slug).trim();
+     const dir = slug.split('/')[0];
+     refs.push({ name: displayName, slug, dir, index: match.index });
+@@ -550,7 +560,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
+     if (!slug) continue;
+     if (slug.includes('://')) continue;
+     if (slug.includes(':')) continue; // qualified-syntax token; 2a owns these
+-    if (slug.endsWith('.md')) slug = slug.slice(0, -3);
++    if (/\.md$/i.test(slug)) slug = slug.slice(0, -3);
+     const displayName = (match[2] || slug).trim();
+     const dir = slug.includes('/') ? slug.split('/')[0] : '';
+     refs.push({ name: displayName, slug, dir, needsResolution: true, index: match.index });
+@@ -624,7 +634,7 @@ function resolveSameDirSlug(pageSlug: string, ref: EntityRef): string {
+  * stay root-relative. Empty for a root-level page or any other link shape.
+  */
+ export function pageRelativeMarkdownSlugs(pageSlug: string, href: string): string[] {
+-  const target = href.trim().replace(/#.*$/, '');
++  const target = href.trim().replace(/^</, '').replace(/[?#].*$/, '').replace(/>$/, '');
+   if (!/\.md$/i.test(target) || /^[./]/.test(target)) return [];
+   const ref = extractEntityRefs(`[link](${href.trim()})`)[0];
+   if (!ref || ref.sameDir || ref.upLevels) return [];
+@@ -636,7 +646,7 @@ export function pageRelativeMarkdownSlugs(pageSlug: string, href: string): strin
+ 
+ /** The raw href of the pass-1 markdown link starting at `index` in `content`. */
+ function markdownHrefAt(content: string, index: number): string | null {
+-  const re = new RegExp(ENTITY_REF_RE.source, 'y');
++  const re = new RegExp(ENTITY_REF_RE.source, ENTITY_REF_RE.flags.replace('g', '') + 'y');
+   re.lastIndex = index;
+   const match = re.exec(content);
+   return match ? match[0].slice(match[0].indexOf('](') + 2, -1) : null;
+@@ -1180,7 +1190,7 @@ export function orientCanonicalAttendance<T extends LinkBatchInput>(row: T): T {
+ export function extractMarkdownLinks(content: string, positions = false): { name: string; relTarget: string; index?: number }[] {
+   const results: { name: string; relTarget: string; index?: number }[] = [];
+ 
+-  const mdPattern = /\[([^\]]+)\]\(([^)#]+\.md)(?:#[^)]*)?\)/g;
++  const mdPattern = /\[([^\]]+)\]\(<*([^)#<>\s]+\.md)(?:[?#][^)]*)?>*\)/gi;
+   let match;
+   while ((match = mdPattern.exec(content)) !== null) {
+     let target = match[2];
 diff --git a/src/core/ops/persistence.ts b/src/core/ops/persistence.ts
-index c47e0a035b..597f270a0c 100644
+index f1a110b602..7beaf9598b 100644
 --- a/src/core/ops/persistence.ts
 +++ b/src/core/ops/persistence.ts
-@@ -187,9 +187,11 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
-     const { serializePageToMarkdown } = await import('../markdown.ts');
-     try {
-       const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId });
--      if (!snapshot || snapshot.page.deleted_at) return new Set<string>();
-+      // A body that cannot be read back is all unknown: a soft-deleted page's snapshot reads as null while its
-+      // stored receipt still serves, so the diff's content is withheld instead of served unredacted.
-+      if (!snapshot || snapshot.page.deleted_at) { segmented = true; return new Set(['\u0000every-line-hidden']); }
-       if (isSegmentedPage(snapshot.page)) {
--        if (snapshot.page.id == null || snapshot.bodyGeneration == null) return new Set<string>();
-+        if (snapshot.page.id == null || snapshot.bodyGeneration == null) { segmented = true; return new Set(['\u0000every-line-hidden']); }
-         segmented = true;
-         return await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden);
-       }
-@@ -220,10 +222,13 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
-     else if (inHiddenBlock && /^\s+\S/.test(text)) { /* continuation of the hidden block */ }
-     else inHiddenBlock = false;
-     const hit = hiddenLines.has(text);
-+    const added = line.startsWith('+');
-     // A matched continuation line opens the block state, so the lines after it in the same block blank too (a
--    // removed line's old text no longer exists in the stored body, so only the state machine reaches it).
--    if (hit && !block?.source && /^\s+\S/.test(text)) inHiddenBlock = true;
--    out.push(inHiddenBlock || hit ? `${line.slice(0, 1)}[hidden]` : line);
-+    // removed line's old text no longer exists in the stored body, so only the state machine reaches it). An
-+    // added line is the caller's own text: it never blanks by matching, and a match on it never opens the
-+    // block state — either would answer a guessed hidden line byte for byte.
-+    if (hit && !added && !block?.source && /^\s+\S/.test(text)) inHiddenBlock = true;
-+    out.push(inHiddenBlock || (hit && !added) ? `${line.slice(0, 1)}[hidden]` : line);
+@@ -166,28 +166,32 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
+   // citation it carries, so a caller who can read them all — the owner, an allowed reader, a citation-free page's
+   // author — gets the diff unchanged, exactly as master serves it, whether or not the page changed since. A caller
+   // one quoted citation is hidden from keeps the fail-closed paths below.
+-  const diffCited = new Set(citationBlocks(diff).map(block => block.source).filter(Boolean));
++  // MUST 1 (carbon r2): the diff's own lines name every citation it quotes — read with the leading +/-/space
++  // marker stripped (content), or a removed dashed bullet ('-- **2025-06-18** | ...') or an added one would never
++  // match the citation grammar and the diff would read as citation-free.
++  const diffContent = diff.split('\n').map(content).filter((l): l is string => l !== null).join('\n');
++  const diffCited = new Set(citationBlocks(diffContent).map(block => block.source).filter(Boolean));
++  let diffHidden = false;
+   for (const source of diffCited) {
+-    if (await isHidden(source)) {
+-      // The ranges are the diff's new side only while the page still sits at the revision this request produced: any
+-      // later write (another edit, a tag change, a deletion) shifts the lines below it, so a stored hunk that opens
+-      // inside a hidden block would then check positions the block no longer occupies and quote its continuation
+-      // text. The page row records the request that wrote its current revision; when that is not this request — a
+-      // later edit, a write the journal did not stamp, or a body this read cannot attribute at all — the mapping is
+-      // untrustworthy, so the whole diff's content is withheld (fail closed; the receipt itself stays readable).
+-      const sameRevision = await (async (): Promise<'same' | 'changed'> => {
+-        try {
+-          const [page] = await ctx.engine.executeRaw<{ writer: string | null }>(
+-            'SELECT revision_write_request_id::text AS writer FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
+-          return page?.writer === String(row.id) ? 'same' : 'changed';
+-        } catch { // capability-refusal-ok: on every engine the fallback is the same fail-closed blank — a body whose writer cannot be read back is all unknown
+-          return 'changed';
+-        }
+-      })();
+-      if (sameRevision !== 'same') return blankContent(diff);
+-      break;
+-    }
++    if (await isHidden(source)) { diffHidden = true; break; }
    }
-   return out.join('\n');
- }
-diff --git a/src/core/page-body/tail-digest.ts b/src/core/page-body/tail-digest.ts
-index 76b9636290..880166ef46 100644
---- a/src/core/page-body/tail-digest.ts
-+++ b/src/core/page-body/tail-digest.ts
-@@ -1,13 +1,15 @@
- /**
-  * The append precondition's tail digest (Wave B, spec 6.1): sha256 of a region's last min(4096, region bytes) raw
-  * stored bytes. get_page body:'none' returns it (tail_sha256) and append_page's expected_tail_sha256 compares against
-- * it. A remote caller is never given, and cannot test, a tail holding protected or facts text: a hash of hidden text
-- * is a guessing oracle. Segmented pages: page-window/segmented.ts tailDigest; inline pages: here.
-+ * it. A remote caller is never given, and cannot test, a tail holding protected or facts text, or one whose citation
-+ * blocks name a page that caller cannot read: a hash of hidden text is a guessing oracle. Segmented pages:
-+ * page-window/segmented.ts tailDigest; inline pages: here.
-  */
- import { createHash } from 'node:crypto';
- import type { BrainEngine } from '../engine.ts';
- import { PROTECTED_PAIRS } from '../remote-body.ts';
- import { protectedRegions } from '../fence-scan.ts';
-+import { citationBlocks, hiddenCitations } from '../persistence/page-edit.ts';
- 
- export const APPEND_TAIL_BYTES = 4096;
- 
-@@ -19,6 +21,32 @@ export interface RegionTail {
-   guarded: boolean;
- }
- 
-+/** The caller's cannot-read predicate a tail digest is guarded with (the read policy, or a stored write's full rule). */
-+export type HiddenSlug = (slug: string) => Promise<boolean>;
-+
-+/**
-+ * Whether a citation block `hidden` hides reaches the last `APPEND_TAIL_BYTES` bytes of `text`. `partial` text is a
-+ * region's last rows: a leading indented line may continue a block that began before it, so it counts as hidden.
-+ * Only the sources of blocks that reach the window are resolved, so the check costs the tail, not the whole region.
-+ * The append refusal and the get_page body:'none' digest both guard with it: a hash of hidden tail text is a
-+ * guessing oracle.
-+ */
-+export async function tailCitesHidden(engine: BrainEngine, sourceId: string, slug: string, text: string, partial: boolean, hidden: HiddenSlug): Promise<boolean> {
-+  // `partial` text may be a leading continuation of a block whose bullet sits before it: that line holds no pipe of
-+  // its own, so the pipe test alone would read the tail as plain text and grade a guess of its hidden detail.
-+  if (!text.includes('|') && !partial) return false;
-+  const blocks = citationBlocks(text);
-+  const ends: number[] = [];
-+  for (let end = 0, i = 0; i < blocks.length; i++) { end += Buffer.byteLength(blocks[i]!.text, 'utf8') + 1; ends.push(end); }
-+  const from = Buffer.byteLength(text, 'utf8') - APPEND_TAIL_BYTES;
-+  const reaching = new Set(blocks.flatMap((block, index) =>
-+    ends[index]! > from && block.source ? [block.source] : []));
-+  if (!reaching.size && !(partial && blocks.length && /^\s+\S/.test(blocks[0]!.text) && ends[0]! > from)) return false;
-+  const sources = await hiddenCitations(engine, sourceId, text, hidden, { pageSlug: slug, only: reaching });
-+  return blocks.some((block, index) =>
-+    ends[index]! > from && (sources?.has(block.source) || (partial && index === 0 && /^\s+\S/.test(block.text))));
-+}
-+
- export const tailSha256 = (tail: RegionTail) => createHash('sha256').update(tail.bytes).digest('hex');
- 
- /** The tail of an inline region's raw text, guarded when a facts or takes fence (or an unclosed opener) reaches it. */
-@@ -36,9 +64,21 @@ export async function inlineRegions(engine: Pick<BrainEngine, 'executeRaw'>, pag
-   return { truth: row?.compiled_truth ?? '', timeline: row?.timeline ?? '' };
- }
- 
--/** get_page body:'none' for an inline page: the digest of its last non-empty region's tail, as tailDigest reports a segmented page's. */
--export async function inlineTailDigest(engine: Pick<BrainEngine, 'executeRaw'>, pageId: number, remote: boolean): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
-+/** get_page body:'none' for an inline page: the digest of its last non-empty region's tail, as tailDigest reports a
-+ * segmented page's. `cites` (the caller's source, slug and cannot-read predicate) withholds the digest when a
-+ * citation block reaching the tail names a page the caller cannot read, or when that check cannot run: a hash of
-+ * hidden text is a guessing oracle there too. */
-+export async function inlineTailDigest(engine: BrainEngine, pageId: number, remote: boolean,
-+  cites?: { sourceId: string; slug: string; hidden: HiddenSlug }): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
-   const { truth, timeline } = await inlineRegions(engine, pageId);
-+  const text = timeline ? timeline : truth;
-   const tail = timeline ? inlineRegionTail(timeline, 'timeline') : inlineRegionTail(truth, 'truth');
-+  if (remote && cites) {
++  // The ranges are the diff's new side only while the page still sits at the revision this request produced: any
++  // later write (another edit, a tag change, a deletion) shifts the lines below it, so a stored hunk that opens
++  // inside a hidden block would then check positions the block no longer occupies and quote its continuation
++  // text. The page row records the request that wrote its current revision; when that is not this request — a
++  // later edit, a write the journal did not stamp, or a body this read cannot attribute at all — the mapping is
++  // untrustworthy, so the whole diff's content is withheld (fail closed; the receipt itself stays readable).
++  const sameRevision = await (async (): Promise<'same' | 'changed'> => {
 +    try {
-+      if (await tailCitesHidden(engine, cites.sourceId, cites.slug, text, false, cites.hidden)) return {};
-+    } catch { // silent-read-ok: a citation check that cannot run withholds the digest instead of grading a guess
-+      return {};
++      const [page] = await ctx.engine.executeRaw<{ writer: string | null }>(
++        'SELECT revision_write_request_id::text AS writer FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
++      return page?.writer === String(row.id) ? 'same' : 'changed';
++    } catch { // capability-refusal-ok: on every engine the fallback is the same fail-closed blank — a body whose writer cannot be read back is all unknown
++      return 'changed';
 +    }
-+  }
-   return remote && tail.guarded ? {} : { tail_sha256: tailSha256(tail), tail_region: tail.region };
- }
-diff --git a/src/core/page-window/segmented.ts b/src/core/page-window/segmented.ts
-index 929ec1d3b0..8d619361b9 100644
---- a/src/core/page-window/segmented.ts
-+++ b/src/core/page-window/segmented.ts
-@@ -35,6 +35,7 @@ import { withoutBody } from '../page-body/page-shape.ts';
- import { ledgerApplies } from '../page-body/segment-ledger.ts';
- import { openSegmentedBody, projectedLayout, projectedOutline, projectedUnits, readBodyRange, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
- import { remoteReadStrips } from '../remote-body.ts';
-+import { tailCitesHidden, type HiddenSlug } from '../page-body/tail-digest.ts';
- import { TIMELINE_SEPARATOR, spanHoldsChunk } from './document.ts';
- import { DATE, sliceWindow, slabWindow, windowAround, windowForBytes, windowFrom, type DocumentSlab, type OutlineEntry, type PageOutline, type WindowSlice } from './window.ts';
- 
-@@ -366,23 +367,33 @@ export async function readViewLines(doc: SegmentedDocument, revision: string): P
- 
- /**
-  * sha256 of the raw last min(4096, region bytes) of the last non-empty region (the append precondition). A remote
-- * caller gets it only when those rows hold no protected or facts region: a hash of hidden text is a guessing oracle.
-+ * caller gets it only when those rows hold no protected or facts region and, when `cites` is given, no citation
-+ * block reaching the window names a page the caller cannot read (or the check cannot run): a hash of hidden text
-+ * is a guessing oracle.
-  */
--export async function tailDigest(engine: BrainEngine, body: SegmentedBody, remote: boolean): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
-+export async function tailDigest(engine: BrainEngine, body: SegmentedBody, remote: boolean,
-+  cites?: { slug: string; hidden: HiddenSlug }): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
-   segmentedReadWork.units += body.rows.length;
-   const region = body.rows.some(r => r.region === 'timeline' && r.byteLen > 0) ? 'timeline' : 'truth';
-   const rows = body.rows.filter(r => r.region === region);
-   const tail: typeof rows = [];
-   for (let i = rows.length - 1, bytes = 0; i >= 0 && bytes < TAIL_BYTES; i--) { tail.unshift(rows[i]!); bytes += rows[i]!.byteLen; }
-   if (!tail.length) return {};
-+  const texts = await engine.readSegmentTexts(body.sourceId, tail.map(r => r.sha256));
-+  const raw = Buffer.concat(tail.map(r => texts.get(Buffer.from(r.sha256).toString('hex')) ?? new Uint8Array()));
-   if (remote) {
-     const [guarded] = await engine.executeRaw<{ n: unknown }>(`SELECT count(*) AS n FROM page_body_manifest WHERE page_id=$1 AND occurrence_id=ANY($2::bigint[])
-       AND staging_id IS NULL AND gen_from<=$3 AND (gen_to IS NULL OR gen_to>$3) AND (protected_regions <> '[]'::jsonb OR facts_slots <> '[]'::jsonb)`,
-     [body.pageId, tail.map(r => r.occurrenceId), body.generation]);
-     if (Number(guarded?.n ?? 1) > 0) return {};
-+    if (cites) {
-+      try {
-+        if (await tailCitesHidden(engine, body.sourceId, cites.slug, Buffer.from(raw).toString('utf8'), true, cites.hidden)) return {};
-+      } catch { // silent-read-ok: a citation check that cannot run withholds the digest instead of grading a guess
-+        return {};
-+      }
++  })();
++  const stale = sameRevision !== 'same';
++  if (diffHidden && stale) return blankContent(diff);
+   let segmented = false;
+   const hiddenLines = await (async (): Promise<ReadonlySet<string>> => {
+     const { hiddenCitationLineTexts, segmentedHiddenCitationLineTexts } = await import('../persistence/page-edit.ts');
+@@ -209,6 +213,26 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
+       return new Set(['\u0000every-line-hidden']);
+     }
+   })();
++  // A stale hunk that opens inside an indented continuation block — its bullet sits outside the hunk, so no diff
++  // line names the cited page and the stored body may no longer carry the block — quotes hidden bytes nothing
++  // else can account for; that hunk's content is withheld (MUST 1 carbon r2).
++  const midBlockHunks = (text: string): boolean => {
++    const lines = text.split('\n');
++    let hunkHasBullet = false;
++    let midBlock = false;
++    let inHeader = true;
++    for (const line of lines) {
++      if (line.startsWith('@@')) { hunkHasBullet = false; inHeader = false; continue; }
++      const body = content(line);
++      if (inHeader || body === null) continue;
++      if (citationBlocks(body)[0]?.source) hunkHasBullet = true;
++      else if (/^\s+\S/.test(body) && !hunkHasBullet) midBlock = true;
 +    }
-   }
--  const texts = await engine.readSegmentTexts(body.sourceId, tail.map(r => r.sha256));
--  const raw = Buffer.concat(tail.map(r => texts.get(Buffer.from(r.sha256).toString('hex')) ?? new Uint8Array()));
-   segmentedReadWork.bytes += raw.length;
-   return { tail_sha256: createHash('sha256').update(raw.subarray(Math.max(0, raw.length - TAIL_BYTES))).digest('hex'), tail_region: region };
- }
-diff --git a/src/core/persistence/authority.ts b/src/core/persistence/authority.ts
-index e2f3fe0b8b..c4aa4f364d 100644
---- a/src/core/persistence/authority.ts
-+++ b/src/core/persistence/authority.ts
-@@ -123,7 +123,7 @@ async function assertSnapshotMemberLive(ctx: OperationContext): Promise<void> {
- /** The member the credential's stored binding names (access_tokens.member_id, oauth_clients.member_id), or null when unbound. */
- async function storedBindingMember(engine: AuthorityEngine, principal: WriteAuthority['principal']): Promise<string | null> {
-   const [row] = await engine.executeRaw<{ member_id: string | null }>(principal.kind === 'legacy_token'
--    ? 'SELECT member_id FROM access_tokens WHERE id::text = $1'
-+    ? 'SELECT member_id FROM access_tokens WHERE id = $1::uuid'
-     : 'SELECT member_id FROM oauth_clients WHERE client_id = $1', [principal.id]);
-   return row?.member_id ?? null;
- }
-@@ -132,11 +132,12 @@ async function storedBindingMember(engine: AuthorityEngine, principal: WriteAuth
-  * A stored request must still name the member its credential's stored binding names now. Admission checked the caller
-  * snapshot (`assertSnapshotMemberLive`); publication and receipt reads re-resolve the credential's binding and refuse a
-  * request admitted under a member the credential was rebound away from (docs/designs/GIT_CANONICAL_MEMORY.md: live
-- * authorization inside the publication transaction). A request that claimed no member is not compared, and the
-- * binding, not the live member identity, is the thing compared: a disabled member keeps its binding, so its stored
-- * write is still refused by the page-visibility checks with the refusals they have always given, and a credential
-- * whose binding is gone entirely reads as nobody there — its stored write is refused by those checks too, not with
-- * this one's code. Only a credential whose binding now names a different member is refused here.
-+ * authorization inside the publication transaction). The binding, not the live member identity, is the thing
-+ * compared: a disabled member keeps its binding, so its stored write is still refused by the page-visibility checks
-+ * with the refusals they have always given (page_not_found, readable_by_invalid), and a credential whose binding is
-+ * gone entirely reads as nobody there — its stored write is refused by those checks too, not with this one's code. A
-+ * request that claimed no member is refused once its credential binds (the same rule admission applies to the
-+ * snapshot), and only a credential whose binding now names a different member is refused with this one's code.
-  */
- async function assertStoredMemberLive(engine: AuthorityEngine, a: WriteAuthority): Promise<void> {
-   if (a.admissionMember === undefined || (a.principal.kind !== 'legacy_token' && a.principal.kind !== 'oauth_client')) return;
-diff --git a/src/core/persistence/page-append.ts b/src/core/persistence/page-append.ts
-index 9635e967ad..a1b93597a4 100644
---- a/src/core/persistence/page-append.ts
-+++ b/src/core/persistence/page-append.ts
-@@ -51,10 +51,10 @@ import { buildSegmentedProjection } from '../page-body/projection.ts';
- import { segmentWriteScope } from '../page-body/ingest.ts';
- import { spliceSegmentedBody, splicePage, type BodyReplacement, type SplicePage } from '../page-body/splice.ts';
- import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
--import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, type RegionTail } from '../page-body/tail-digest.ts';
-+import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, tailCitesHidden, type HiddenSlug, type RegionTail } from '../page-body/tail-digest.ts';
- import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
- import { pageIdentityError } from './page-identity.ts';
--import { assertSegmentedCitationsReadable, citationBlocks, hiddenCitations, writerCannotRead } from './page-edit.ts';
-+import { assertSegmentedCitationsReadable, writerCannotRead } from './page-edit.ts';
- import { readEntryState } from '../page-body/entry-state.ts';
- import { remoteTargetHidden } from './page-visibility.ts';
- import { remoteLinkHint } from './page-advisories.ts';
-@@ -217,29 +217,6 @@ async function storedAppendHidden(engine: BrainEngine, error: OperationError, so
- const targetRegion = (region: AppendRegion, hasTimeline: boolean): 'truth' | 'timeline' => region === 'auto' ? (hasTimeline ? 'timeline' : 'truth') : region;
- const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
- 
--type HiddenSlug = (slug: string) => Promise<boolean>;
--
--/**
-- * Whether a citation block `hidden` hides reaches the last `APPEND_TAIL_BYTES` bytes of `text`. `partial` text is a
-- * region's last rows: a leading indented line may continue a block that began before it, so it counts as hidden.
-- * Only the sources of blocks that reach the window are resolved, so the check costs the tail, not the whole region.
-- */
--async function tailCitesHidden(engine: BrainEngine, sourceId: string, slug: string, text: string, partial: boolean, hidden: HiddenSlug): Promise<boolean> {
--  // `partial` text may be a leading continuation of a block whose bullet sits before it: that line holds no pipe of
--  // its own, so the pipe test alone would read the tail as plain text and grade a guess of its hidden detail.
--  if (!text.includes('|') && !partial) return false;
--  const blocks = citationBlocks(text);
--  const ends: number[] = [];
--  for (let end = 0, i = 0; i < blocks.length; i++) { end += Buffer.byteLength(blocks[i]!.text, 'utf8') + 1; ends.push(end); }
--  const from = Buffer.byteLength(text, 'utf8') - APPEND_TAIL_BYTES;
--  const reaching = new Set(blocks.flatMap((block, index) =>
--    ends[index]! > from && block.source ? [block.source] : []));
--  if (!reaching.size && !(partial && blocks.length && /^\s+\S/.test(blocks[0]!.text) && ends[0]! > from)) return false;
--  const sources = await hiddenCitations(engine, sourceId, text, hidden, { pageSlug: slug, only: reaching });
--  return blocks.some((block, index) =>
--    ends[index]! > from && (sources?.has(block.source) || (partial && index === 0 && /^\s+\S/.test(block.text))));
--}
--
- /** The tail of a segmented region: its last rows' raw text, guarded when one of those rows holds a protected or facts region or `hidden` text. */
- async function segmentedRegionTail(engine: BrainEngine, sourceId: string, slug: string, page: Pick<SplicePage, 'id' | 'generation'>, region: 'truth' | 'timeline', hidden?: HiddenSlug): Promise<RegionTail> {
-   const rows = await engine.executeRaw<{ sha256: Uint8Array; byte_len: number; cut_kind: string; guarded: boolean; entry_state: unknown }>
++    return midBlock;
++  };
++  if (stale && !diffHidden && (hiddenLines.size > 0 || midBlockHunks(diff))) return blankContent(diff);
++  // A citation-free diff over a body with no hidden lines serves unchanged — master's bytes for the owner and
++  // for allowed readers, stale or not.
+   if (diffCited.size === 0 && !segmented && hiddenLines.size === 0) return diff;
+   if (segmented && hiddenLines.size > 0) {
+     return blankContent(diff);
 diff --git a/src/core/persistence/page-edit.ts b/src/core/persistence/page-edit.ts
-index b9ba7d0c87..5d78eada32 100644
+index 1ee74fa052..40cfa9c376 100644
 --- a/src/core/persistence/page-edit.ts
 +++ b/src/core/persistence/page-edit.ts
-@@ -1575,7 +1575,12 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
-       } else cut = { source: seeded, scanned: seeded.length, depth: walked.depth };
+@@ -32,14 +32,13 @@ import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
+ import { stageBatchBytes } from '../page-body/limits.ts';
+ import { readEntryState } from '../page-body/entry-state.ts';
+ import { hiddenBefore, openSegmentedBody, projectedLayout, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
+-import { storedOwnerSpeaksForItself, storedWriterReadsHeld, writerReadPolicySql } from './page-visibility.ts';
+-import { TIMELINE_LINE_CUT_RE, TIMELINE_LINE_CUT_RE_CN, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
+-import { findTimelineSourceDelimiter, pageRelativeMarkdownSlugs, resolveMarkdownLinkSlug, unwrapWikilink } from '../link-extraction.ts';
++import { storedOwnerSpeaksForItself, storedWriterReadsHeld, writerReadPolicyForReads } from './page-visibility.ts';
++import { TIMELINE_LINE_CUT_RE, TIMELINE_LINE_CUT_RE_CN, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, TIMELINE_LINE_SEP_RE, TIMELINE_LINE_SEP_RE_CN } from '../timeline-citations.ts';
++import { extractBodyLinks, findTimelineSourceDelimiter, unwrapWikilink, type SlugResolver } from '../link-extraction.ts';
+ import { normalizeSlug } from '../utils.ts';
+ import { admitsTrust, isTrustTier, type TrustTier } from '../trust/tier.ts';
+ import { FILTER_POLICY_FLOOR, loadTrustReadConfig, strictestFloor } from '../eligibility/policy.ts';
+ import { rederiveHiddenSql } from '../eligibility/sql.ts';
+-import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
+ import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
+ import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
+ import { HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
+@@ -337,13 +336,30 @@ export function citationBlocks(body: string): Array<{ source: string; text: stri
+  * resolveSlugWithAlias, whose own missing-page rule answers a name that names no page.
+  */
+ export async function resolveCitationTarget(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string): Promise<string> {
+-  const href = /\]\(([^)]+)\)/.exec(source)?.[1];
+-  if (pageSlug && href !== undefined) {
+-    for (const candidate of pageRelativeMarkdownSlugs(pageSlug, href)) {
+-      const [live] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`, [sourceId, candidate]);
+-      if (live) return candidate;
++  // MUST 4 (carbon r2): the link extractor's own resolution — extractBodyLinks over the citation line, its five
++  // entityRef passes plus the markdown-ref block's page-relative and root-relative resolution — so a citation
++  // resolves exactly as the same link on the page does, every shape the extractor admits (mixed-case and .MD
++  // targets, angle brackets, ?query tails, .md and display-pipe and source-qualified wikilinks). No second grammar
++  // here: only the extractor and its resolvers. A candidate that is not a live page falls to the missing-page rule
++  // downstream, exactly as a dangling citation always has.
++  if (pageSlug) {
++    const matches = async (name: string): Promise<string[]> =>
++      (await engine.executeRaw<{ slug: string }>(
++        `SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (slug=$2 OR slug LIKE '%/' || $2) LIMIT 8`,
++        [sourceId, name])).map(r => String(r.slug));
++    const resolver: SlugResolver = {
++      resolve: async name => (await matches(name))[0] ?? null,
++      resolveBasenameMatches: matches,
++    };
++    const { links } = await extractBodyLinks(pageSlug, source, 'note', resolver);
++    for (const { candidate } of links) {
++      if (candidate.targetSourceId !== undefined && candidate.targetSourceId !== sourceId) continue;
++      const [live] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`,
++        [sourceId, candidate.targetSlug]);
++      if (live) return candidate.targetSlug;
+     }
+-    return resolveMarkdownLinkSlug(pageSlug, href) ?? normalizeSlug(unwrapWikilink(source));
++    const first = links.find(l => l.candidate.targetSourceId === undefined || l.candidate.targetSourceId === sourceId);
++    if (first) return first.candidate.targetSlug;
+   }
+   return normalizeSlug(unwrapWikilink(source));
+ }
+@@ -409,15 +425,17 @@ export const MAX_CITED_SOURCES_CHECKED = 512;
+  * the caller's own reads treat a dangling citation; a check that fails throws. */
+ export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority): (slug: string) => Promise<boolean> {
+   let floorOnce: Promise<TrustTier | undefined> | undefined;
+-  let policyOnce: Promise<string> | undefined;
++  let policyOnce: Promise<(pageAlias: string) => string> | undefined;
+   const effectiveFloor = () => floorOnce ??= (async () => {
+     const config = await loadTrustReadConfig(engine);
+     const live = await liveCredentialFloor(engine, authority.principal);
+     return strictestFloor(isTrustTier(authority.minTrust) ? authority.minTrust : undefined, live,
+       config.mode === 'filter' ? FILTER_POLICY_FLOOR : undefined);
+   })();
+-  const readPolicy = () => policyOnce ??= (async () =>
+-    writerReadPolicySql(engine, authority, 'pages', await resolveExcludePrivatePages(engine, true)))();
++  // MUST 5 (carbon r2): the writer's own READ policy, with every widening a get_page of its credential gets
++  // (writerReadPolicyForReads) — the owner's privacy relaxation, lineage and owner_reads_restricted opt-in, the
++  // credential's private-pages grant — recomputed ALS-free so a background publication judges by its writer's reads.
++  const readPolicy = () => policyOnce ??= writerReadPolicyForReads(engine, authority);
+   const missing = (error: unknown): boolean => {
+     if (error instanceof OperationError && error.code === 'page_not_found') return true;
+     throw error;
+@@ -427,7 +445,7 @@ export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority)
+       `SELECT trust_tier, ${rederiveHiddenSql('pages', 'p')} AS readable FROM pages p WHERE p.source_id=$1 AND p.slug=$2`,
+       [authority.sourceId, slug]);
+     if (!row) return false; // a name no live page row answers as visible, exactly as the caller's own reads treat a dangling citation
+-    const [hidden] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT (${await readPolicy()}) LIMIT 1`,
++    const [hidden] = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT (${(await readPolicy())('pages')}) LIMIT 1`,
+       [authority.sourceId, slug]);
+     if (hidden) return true;
+     if (row.readable === false) return true;
+@@ -436,18 +454,6 @@ export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority)
+   })().catch(missing);
+ }
+ 
+-/** Whether the citation guard can refuse this writer at all: the owner speaking for itself reads the whole brain
+- * (GST-2059: the owner's own agents read private pages too), so with no effective trust floor no cited page is
+- * hidden from it and its edits take master's path — no citation refusal and no source bound. Every other remote
+- * caller, and the owner under a floor, keeps the guard and its bound. */
+-async function citationGuardApplies(engine: BrainEngine, authority: WriteAuthority): Promise<boolean> {
+-  if (!await storedOwnerSpeaksForItself(engine, authority)) return true;
+-  const config = await loadTrustReadConfig(engine);
+-  const live = await liveCredentialFloor(engine, authority.principal);
+-  return strictestFloor(isTrustTier(authority.minTrust) ? authority.minTrust : undefined, live,
+-    config.mode === 'filter' ? FILTER_POLICY_FLOOR : undefined) !== undefined;
+-}
+-
+ /** The current per-credential read floor of a legacy token or OAuth client (none for any other principal). */
+ async function liveCredentialFloor(engine: BrainEngine, principal: WriteAuthority['principal']): Promise<TrustTier | undefined> {
+   const sql = principal.kind === 'legacy_token'
+@@ -458,15 +464,14 @@ async function liveCredentialFloor(engine: BrainEngine, principal: WriteAuthorit
+   return isTrustTier(row?.min_trust) ? row.min_trust : undefined;
+ }
+ 
+-/** The citation sources in a page body the stored remote writer cannot read (none for a trusted local writer, and
+- * none for a caller the guard cannot hide a cited page from — the owner with no trust floor, which takes master's
+- * path). A page citing more than MAX_CITED_SOURCES_CHECKED distinct pages refuses the remote edit whole, so the
+- * check stays bounded. */
++/** The citation sources in a page body the stored remote writer cannot read (none for a trusted local writer). The
++ * guard judges every remote caller — the owner included — by its own read policy, so a cited page its get_page
++ * refuses hides the citation; only the 512-source bound is skipped for the owner speaking for itself (master's
++ * path: no bound), so its per-citation check stays complete. */
+ export async function hiddenCitationSources(engine: BrainEngine, authority: WriteAuthority, body: string, pageSlug?: string): Promise<ReadonlySet<string> | undefined> {
+   if (!authority.remote) return undefined;
+-  if (!(await citationGuardApplies(engine, authority))) return undefined;
+   const distinct = new Set(citationBlocks(body).map(block => block.source).filter(Boolean));
+-  if (distinct.size > MAX_CITED_SOURCES_CHECKED) {
++  if (distinct.size > MAX_CITED_SOURCES_CHECKED && !(await storedOwnerSpeaksForItself(engine, authority))) {
+     throw editError('edit_citation_limit', `This page cites ${distinct.size} distinct pages, over the ${MAX_CITED_SOURCES_CHECKED} one edit of this connection can check.`,
+       'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+   }
+@@ -1567,7 +1572,7 @@ export async function assertSegmentedCitationsReadable(engine: BrainEngine, auth
+  * no page-sized line is ever held or re-read, and the scan's transient line state stays bounded. More than
+  * MAX_CITED_SOURCES_CHECKED distinct sources refuses the edit whole, as the whole-body scan refuses it. */
+ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>): Promise<Set<string>> {
+-  if (!(await citationGuardApplies(engine, authority))) return new Set(); // the owner with no trust floor: master's path
++  const ownerCapExempt = await storedOwnerSpeaksForItself(engine, authority); // master's path: the per-citation check still runs
+   const sources = new Set<string>();
+   let decoder = new TextDecoder('utf-8');
+   let carry = '';
+@@ -1602,24 +1607,24 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
+     // at a line start as that regex anchors it — still opens a cut line. Without this the remainder would start
+     // mid-header, no line would match the bullet, and its source would be dropped unscanned.
+     const cutOpen = TIMELINE_LINE_CUT_RE.test(line) || TIMELINE_LINE_CUT_RE_CN.test(line);
+-    if (cutOpen && !/[|\-–—][ \t]*$/.test(line)) {
+-      const pipe = remainder.indexOf('|');
+-      if (pipe < 0) {
+-        throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
+-          'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+-      }
+-      const seeded = remainder.slice(pipe + 1, pipe + 1 + SOURCE_MAX_CHARS);
+-      let depth = 0;
+-      const walked = delimiterAt(seeded, 0, depth);
++    if (cutOpen) {
++      // MUST 3 (carbon r2): the head cut inside a bullet header — every prefix of the TIMELINE_LINE_RE shape,
++      // including before the year's first digit and inside a date hyphen, opens the cut. The source begins at the
++      // remainder's start when the header is complete through its closing bold (EN) or day unit (CN) — a trailing
++      // hyphen before the closing bold is a date hyphen, never a separator — else past the remainder's next pipe.
++      const tooLong = () => editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
++        'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
++      const atSeparator = TIMELINE_LINE_SEP_RE.test(line) || TIMELINE_LINE_SEP_RE_CN.test(line);
++      const pipe = atSeparator ? -1 : remainder.indexOf('|');
++      if (!atSeparator && pipe < 0) throw tooLong();
++      const from = atSeparator ? 0 : pipe + 1;
++      const seeded = remainder.slice(from, from + SOURCE_MAX_CHARS).replace(/^[|\-–—\s]+/, '');
++      const walked = delimiterAt(seeded, 0, 0);
+       if (walked.at >= 0) { const source = seeded.slice(0, walked.at).trim(); if (source) sources.add(source); }
+-      else if (remainder.length - pipe - 1 > SOURCE_MAX_CHARS) {
+-        throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
+-          'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+-      } else cut = { source: seeded, scanned: seeded.length, depth: walked.depth };
++      else if (remainder.length - from > SOURCE_MAX_CHARS) throw tooLong();
++      else cut = { source: seeded, scanned: seeded.length, depth: walked.depth };
        return;
      }
--    if (rest === '' || findTimelineSourceDelimiter(rest) >= 0) return; // no bullet, no pipe, or the source is already named
-+    // A dated bullet whose separator the head cut right at (the regex needs a character past the separator, and
-+    // the mid-header marker above needs a pipe-free line): the source is entirely in the remainder, so the
-+    // seeding path below keeps it attached instead of dropping the line's bytes unscanned.
-+    const separatorCut = rest === '' && /^[ \t]*-[ \t]*(?:\*\*\d{4}(?:-\d{2}){0,2}\*\*|(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}日?(?:\*\*)?)[ \t]*[|\-–—]+[ \t]*$/.test(line);
-+    if (rest === '' && !separatorCut) return; // no bullet, no pipe, or the source is already named
-+    if (findTimelineSourceDelimiter(rest) >= 0) return; // the source is already named
+-    // A dated bullet whose separator the head cut right at (the line ends with it) keeps its source entirely in the
+-    // remainder: the seeding path below attaches it instead of dropping the line's bytes unscanned.
+     if (rest === '' && !cutOpen) return; // no bullet, or the source is already named in the head
+     if (findTimelineSourceDelimiter(rest) >= 0) return; // the source is already named
      // The line's bytes past the head belong to its rest: seed the source with them (capped), so a delimiter between
-     // the head and the row's end is still found and no window of the line is ever skipped.
-     let depth = 0;
-diff --git a/test/hidden-citation-segmented-and-caps.test.ts b/test/hidden-citation-segmented-and-caps.test.ts
-index 43496f2711..d8b7cc1f50 100644
---- a/test/hidden-citation-segmented-and-caps.test.ts
-+++ b/test/hidden-citation-segmented-and-caps.test.ts
-@@ -376,4 +376,50 @@ for (const kind of testBackends()) {
-       expect(aliases).toBe(0);
-     });
-   }, 180_000);
-+
-+  test(`a segmented scan still classifies a citation bullet cut exactly after its pipe (${kind})`, async () => {
-+    await fixture(kind, async () => {
-+      // The 4096-char carry head ends right after the bullet's pipe: the full line regex needs a character past
-+      // the separator and the mid-header marker needs a pipe-free line, so only a separator-cut branch keeps the
-+      // remainder (the source's bytes) attached. Without it the whole-page citation guard never fires and a
-+      // writer who cannot read the cited page edits (and probes) the hidden bytes.
-+      await addMember(engine, 'capped-reader');
-+      const readerToken = await mintLegacyToken(engine, { name: 'pipe-cut-reader', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
-+      await bindCredential(engine, { kind: 'token', id: readerToken.id }, { member: 'capped-reader' });
-+      const revision = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
-+      await engine.putPage(CITED, { type: 'note', title: 'Hidden', compiled_truth: 'Private synthetic content.', timeline: '', frontmatter: { readable_by: ['capped-owner', 'capped-reader'] } }, { sourceId: 'default', expectedRevision: revision });
-+      const slug = 'notes/pipe-cut-boundary';
-+      const line = 'a'.repeat(4078) + '- **2024-01-01** |' + ` ${CITED} — hidden-summary ` + 'x'.repeat(MiB);
-+      const truth = `Intro line\n${line}`;
-+      const meta = { type: 'note', title: slug, frontmatter: {} };
-+      const staged = await prepareSegmentedBody(engine, { slug, sourceId: 'default', live: null, ...meta, tags: [],
-+        truth: stringRegion(truth), timeline: stringRegion(''), hasTimeline: false, flags: { fence_trust: 'trusted', timeline_fence_trust: 'trusted' },
-+        declaredBytes: Buffer.byteLength(truth), owner: { kind: 'import', principalKind: 'test', principalId: 'test', baseRevision: null },
-+        chunking: { quarantined: false, corpusGeneration: null, tier: 'none' } });
-+      await engine.transaction(tx => applySegmentedBody(tx, { slug, sourceId: 'default', pageId: null, prepared: staged, meta, promotion: false, retireMaxRows: 10_000 }));
-+      const remote = (a: Record<string, unknown>) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
-+      const editCall = async (a: Record<string, unknown>) => {
-+        const out = await dispatchToolCall(engine, 'edit_page', { slug, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision, edits: [{ old_text: 'Intro line', new_text: 'Intro edited' }], within: { byte_start: 0, byte_end: 32 }, request_id: crypto.randomUUID() }, remote(a));
-+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
-+      };
-+      const readerAuth = { token: readerToken.token, principal: { kind: 'legacy_token', id: readerToken.id }, member: { id: 'capped-reader', groups: [] }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
-+      const refused = await editCall(auth);
-+      console.log(`PIPE_CUT_${kind}`, JSON.stringify({ refused: [refused.isError, refused.body.code] }));
-+      expect([refused.isError, refused.body.code]).toEqual([true, 'edit_protected_span']);
-+      const allowed = await editCall(readerAuth);
-+      expect([allowed.isError, allowed.body.code]).toEqual([false, undefined]);
-+    });
-+  }, 300_000);
-+
-+  test(`get_page body:'none' withholds a segmented tail digest its hidden citation guards (${kind})`, async () => {
-+    await fixture(kind, async () => {
-+      // The segmented digest path carries the same withholding rule as the inline one.
-+      const slug = 'notes/segmented-tail-hidden';
-+      const truth = `Intro.\n${'filler line\n'.repeat(120_000)}**2026-12-01** | ${CITED} — hidden-summary\n  tail-continuation`;
-+      await createSegmentedPage(engine, { slug, truth, meta: { type: 'note', title: 'Segmented tail', frontmatter: {} } });
-+      const out = await call('get_page', { slug, body: 'none' });
-+      expect(out.isError).toBe(false);
-+      expect(out.body.tail_sha256).toBeUndefined();
-+    });
-+  }, 180_000);
+@@ -1674,13 +1679,13 @@ async function segmentedCitationSources(engine: BrainEngine, authority: WriteAut
+     carry = lines.pop() ?? '';
+     carryStep();
+     scan(lines.join('\n'));
+-    if (sources.size > MAX_CITED_SOURCES_CHECKED) {
++    if (sources.size > MAX_CITED_SOURCES_CHECKED && !ownerCapExempt) {
+       throw editError('edit_citation_limit', `This page cites more than ${MAX_CITED_SOURCES_CHECKED} distinct pages, over the limit one edit of this connection can check.`,
+         'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+     }
+   }
+   scan(carry + decoder.decode());
+-  if (sources.size > MAX_CITED_SOURCES_CHECKED) {
++  if (sources.size > MAX_CITED_SOURCES_CHECKED && !ownerCapExempt) {
+     throw editError('edit_citation_limit', `This page cites more than ${MAX_CITED_SOURCES_CHECKED} distinct pages, over the limit one edit of this connection can check.`,
+       'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+   }
+diff --git a/src/core/persistence/page-visibility.ts b/src/core/persistence/page-visibility.ts
+index bd3a4d6571..563d39602e 100644
+--- a/src/core/persistence/page-visibility.ts
++++ b/src/core/persistence/page-visibility.ts
+@@ -1,7 +1,9 @@
+ import { OperationError, opError } from '../ops/contract.ts';
+ import { admitsTrust, isTrustTier, type TrustTier } from '../trust/tier.ts';
++import { remotePrivacyRelaxed, requestRemotePolicy, type FolderCoverage } from '../search/private-visibility.ts';
+ import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
+ import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
++import { audienceMemberIds } from '../access/members.ts';
+ import { hostFix } from '../ops/op-fix.ts';
+ import { parseMarkdown } from '../markdown.ts';
+ import { folderAccessForAll, memberIdentityFor, resolveAudienceIdentities } from '../access/caller.ts';
+@@ -126,6 +128,36 @@ export async function writerReadPolicy(engine: FenceEngine, authority: WriteAuth
+   return { identities, satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage, owner, labelledOnly, privateReadableSources };
  }
-diff --git a/test/write-authority-revocation.test.ts b/test/write-authority-revocation.test.ts
-index daee1d57a9..38a4d97b1c 100644
---- a/test/write-authority-revocation.test.ts
-+++ b/test/write-authority-revocation.test.ts
-@@ -605,4 +605,103 @@ for (const kind of testBackends()) {
-       expect(diff).toContain('[hidden]');
-     });
-   }, 180_000);
+ 
++/**
++ * MUST 5 (carbon r2): the read policy the writer's own get_page applies, as a page-alias predicate, recomputed
++ * ALS-free for a stored authority. It is the ONE shared helper for every stored-writer read judgment (the citation
++ * guard, the digest guard, the receipt-diff redaction): the flags remoteCallerAccess gives a read — the owner's
++ * privacy relaxation (hidePrivate false for the owner), the owner's lineage and access.owner_reads_restricted
++ * opt-in, an audience's member pages, the credential's private-pages grant — recomputed from the engine and the
++ * authority, never from the ambient caller record, so a background publication judges by its writer's reads. No
++ * resolveExcludePrivatePages call: it reads the ambient caller record, which a worker context does not hold.
++ */
++export async function writerReadPolicyForReads(engine: BrainEngine, authority: WriteAuthority): Promise<(pageAlias: string) => string> {
++  const [relaxed, remotePolicy] = await Promise.all([remotePrivacyRelaxed(engine), requestRemotePolicy(engine)]);
++  const identities = await writerIdentities(engine, authority);
++  const flat = identities.flat();
++  const owner = await storedOwnerSpeaksForItself(engine, authority);
++  const lineage = flat.some(p => p.startsWith('member:')) && (owner || remotePolicy.membersReadLineage === true);
++  const ownerReadsRestricted = owner && lineage && remotePolicy.ownerReadsRestricted === true;
++  const audienceKindMembers = owner && lineage ? await audienceMemberIds(engine) : [];
++  const folder = remotePolicy.restricted ? await folderAccessForAll(engine, identities) : { satisfiedRuleIds: [] as string[], folderCoverage: [] as FolderCoverage[] };
++  const labelledOnly = !owner && remotePolicy.restricted && await anyLabelledOnlyMember(engine) && await labelledOnlyFor(engine, identities);
++  const privateReadableSources = await credentialPrivateSources(engine, authority.principal);
++  const base = currentCallerAccess();
++  const access = {
++    ...base, identity: flat, audience: null, audienceIdentities: [], actor: null,
++    satisfiedRuleIds: folder.satisfiedRuleIds, folderCoverage: folder.folderCoverage,
++    privateReadableSources, hidePrivate: !relaxed && !owner, owner, lineage, ownerReadsRestricted,
++    audienceKindMembers, labelledOnly, restricted: remotePolicy.restricted, remotePolicy,
++  };
++  return (pageAlias: string) => withCallerAccess(access, () => privatePagesFilterForCaller(pageAlias));
++}
 +
-+  test(`a receipt's diff never blanks an added line by matching a hidden citation line (${kind})`, async () => {
-+    await fixture(kind, async () => {
-+      // The caller's own added text is echoed: blanking it by a match would answer a guess of a hidden line
-+      // byte for byte (confirm/deny), the same oracle class the tail-digest refusal closes.
-+      const CAROL = 'carol-plus-example';
-+      await addMember(engine, CAROL);
-+      const auth = await memberAuth(CAROL);
-+      const CITED = 'notes/j-cited-secret';
-+      const TARGET = 'notes/j-edit-target';
-+      const citedBody = 'A substantive cited secret page body worth quoting.';
-+      const citedPage = { type: 'note', title: 'J cited secret', timeline: '', compiled_truth: citedBody, frontmatter: { readable_by: [CAROL] } };
-+      await engine.putPage(CITED, citedPage, { sourceId: 'default' });
-+      const block = [`**2026-12-01** | ${CITED} — ${citedBody}`, '  continuation-secret-line', '  continuation-two'].join('\n');
-+      await engine.putPage(TARGET, { type: 'note', title: 'J edit target', timeline: '', compiled_truth: `Intro.\n${block}\nOutro.`, frontmatter: {} }, { sourceId: 'default' });
-+      const remote = (a: Auth) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
-+      const call = async (a: Auth, name: string, params: Record<string, unknown>) => {
-+        const out = await dispatchToolCall(engine, name, params, remote(a));
-+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
-+      };
-+      // The edit's added line is exactly the block's continuation line, which the caller may read today.
-+      const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
-+      const committed = await call(auth, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [{ old_text: 'Intro.', new_text: '  continuation-secret-line' }], request_id: randomUUID() });
-+      expect(committed.isError).toBe(false);
-+      const requestId = String(committed.body.request_id);
-+      // The cited page is revoked: the stored block's lines blank, but the caller's own added line is echoed.
-+      const revoked = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
-+      await engine.putPage(CITED, { ...citedPage, frontmatter: { readable_by: ['nobody-example'] } }, { sourceId: 'default', expectedRevision: revoked });
-+      const after = await call(auth, 'get_write_request', { request_id: requestId });
-+      expect(after.isError).toBe(false);
-+      const diff = String((after.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
-+      expect(diff).toContain('+  continuation-secret-line');
-+      expect(diff).toContain('[hidden]');
-+    });
-+  }, 180_000);
+ /** The private-pages sources the stored credential's own grant opens (GBRA-156), re-resolved live from its row, so a
+  * stored writer's read policy widens exactly as its own token-verified reads do. A credential row that cannot be
+  * read grants nothing. */
+diff --git a/src/core/timeline-citations.ts b/src/core/timeline-citations.ts
+index fa771695a6..1ee5dcd35d 100644
+--- a/src/core/timeline-citations.ts
++++ b/src/core/timeline-citations.ts
+@@ -20,16 +20,24 @@ export const TIMELINE_LINE_RE_CN = /^\s*(?:-\s*)?(?:\*\*)?(\d{4})年(\d{1,2})月
+ export const isDatedTimelineLine = (line: string): boolean => TIMELINE_LINE_RE.test(line) || TIMELINE_LINE_RE_CN.test(line);
+ 
+ /**
+- * A cut line's head: a prefix of a line the matching TIMELINE_LINE_RE admits, cut inside or at its separator —
+- * the same optional dash and the same date, bold and separator shape, with the date possibly cut mid-way and the
+- * source still wholly in the unread remainder. Two forms: a line-start prefix (anchored, as the full-line regex
+- * admits the finished line; only a line that still holds the opening `**` matches, so plain text never opens one)
+- * and a dated bullet's tail at a line's end (unanchored, dash required, pipe-free — text before the bullet, as
+- * the whole-line grammar never admits but the conservative cut scan always has). Kept in sync with the full-line
+- * regexes by test/timeline-line-shape.test.ts.
++ * A cut line's head: a prefix of a line the matching TIMELINE_LINE_RE admits, cut before or at its separator.
++ * Two forms: a line-start prefix (anchored, as the full-line regex admits the finished line — every optional part
++ * optional, so a cut before the year's first digit or inside a date hyphen still opens) and a dated bullet's tail
++ * at a line's end (unanchored, dash required, pipe-free — text before the bullet, conservative as the cut scan has
++ * always been). Kept in sync with the full-line regexes by test/timeline-line-shape.test.ts: every prefix
++ * 1..sourceStart of an admitted line matches.
+  */
+-export const TIMELINE_LINE_CUT_RE = /^(?:\s*(?:-\s*)?\*\*\d{1,4}(?:-\d{0,2}){0,2}\*{0,2}\s*[|\-–—]*\s*)$|[ \t]*-[ \t]*\*\*\d{1,4}(?:-\d{2}){0,2}(?:\*{0,2}[ \t]*[|\-–—]*[ \t]*$|[^|]*)$/;
+-export const TIMELINE_LINE_CUT_RE_CN = /^(?:\s*(?:-\s*)?(?:\*\*)?\d{1,4}(?:年\d{0,2})?(?:月\d{0,2})?日?(?:\*\*)?\s*[|\-–—]*\s*)$|\d{1,4}年(?:\d{1,2}月)?(?:\d{1,2}日?)?[^|]*$/;
++export const TIMELINE_LINE_CUT_RE = /^(?:\s*(?:-\s*)?\*{0,2}\d{0,4}(?:-\d{0,2}){0,2}\*{0,2}\s*[|\-–—]*\s*)$|[ \t]*-[ \t]*\*\*\d{1,4}(?:-\d{2}){0,2}[^|]*$/;
++export const TIMELINE_LINE_CUT_RE_CN = /^(?:\s*(?:-\s*)?(?:\*\*)?\d{0,4}(?:年\d{0,2})?(?:月\d{0,2})?日?(?:\*\*)?\s*[|\-–—]*\s*)$|\d{1,4}年(?:\d{1,2}月)?(?:\d{1,2}日?)?[^|]*$/;
 +
-+  test(`a receipt's diff is withheld whole once the edited page is soft-deleted (${kind})`, async () => {
-+    await fixture(kind, async () => {
-+      // A soft delete does not restamp the page's writing request, so the receipt still reads as its own — and a
-+      // deleted page's snapshot reads as null, which must withhold the diff, not serve it unredacted.
-+      const CAROL = 'carol-deleted-example';
-+      await addMember(engine, CAROL);
-+      const auth = await memberAuth(CAROL);
-+      const CITED = 'notes/k-cited-secret';
-+      const TARGET = 'notes/k-edit-target';
-+      const citedBody = 'A substantive cited secret page body worth quoting.';
-+      const citedPage = { type: 'note', title: 'K cited secret', timeline: '', compiled_truth: citedBody, frontmatter: { readable_by: [CAROL] } };
-+      await engine.putPage(CITED, citedPage, { sourceId: 'default' });
-+      await engine.putPage(TARGET, { type: 'note', title: 'K edit target', timeline: '', compiled_truth: `Intro line.\n**2026-12-01** | ${CITED} — ${citedBody}\nClosing line.`, frontmatter: {} }, { sourceId: 'default' });
-+      const remote = (a: Auth) => ({ remote: true, transport: 'http', auth: a, sourceId: 'default', takesHoldersAllowList: ['world'] }) as never;
-+      const call = async (a: Auth, name: string, params: Record<string, unknown>) => {
-+        const out = await dispatchToolCall(engine, name, params, remote(a));
-+        return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, unknown> };
-+      };
-+      const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
-+      const committed = await call(auth, 'edit_page', { slug: TARGET, expected_revision: revision, edits: [{ old_text: citedBody, new_text: 'Edited replacement text.' }], request_id: randomUUID() });
-+      expect(committed.isError).toBe(false);
-+      const requestId = String(committed.body.request_id);
-+      const before = await call(auth, 'get_write_request', { request_id: requestId });
-+      expect(String((before.body.outcome as Record<string, unknown> | undefined)?.diff ?? '')).toContain(citedBody);
-+      // The citation is revoked and the edited page is soft-deleted; the receipt must not serve the quoted text.
-+      const revoked = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
-+      await engine.putPage(CITED, { ...citedPage, frontmatter: { readable_by: ['nobody-example'] } }, { sourceId: 'default', expectedRevision: revoked });
-+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id = 'default' AND slug = $1`, [TARGET]);
-+      const after = await call(auth, 'get_write_request', { request_id: requestId });
-+      expect(after.isError).toBe(false);
-+      const diff = String((after.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
-+      expect(diff).not.toContain(citedBody);
-+      expect(diff).toContain('[hidden]');
-+    });
-+  }, 180_000);
-+
-+  test(`get_page body:'none' withholds a tail digest the tail's hidden citation guards (${kind})`, async () => {
-+    await fixture(kind, async () => {
-+      // The append precondition grades guesses against get_page's tail_sha256; a tail that cites a page the
-+      // caller cannot read is withheld there exactly as the append refusal withholds it.
-+      const CAROL = 'carol-tail-example';
-+      const DANA = 'dana-tail-example';
-+      await addMember(engine, CAROL);
-+      await addMember(engine, DANA);
-+      const CITED = 'notes/l-cited-secret';
-+      const TARGET = 'notes/l-tail-target';
-+      const citedBody = 'A substantive cited secret tail body worth hashing.';
-+      await engine.putPage(CITED, { type: 'note', title: 'L cited secret', timeline: '', compiled_truth: citedBody, frontmatter: { readable_by: [DANA] } }, { sourceId: 'default' });
-+      await engine.putPage(TARGET, { type: 'note', title: 'L tail target', timeline: '',
-+        compiled_truth: `Intro.\n${'filler line\n'.repeat(400)}**2026-12-01** | ${CITED} — ${citedBody}\n  tail-continuation`, frontmatter: {} }, { sourceId: 'default' });
-+      // The digest is read through the op handler directly, as the read-privacy tests do.
-+      const { operations } = await import('../src/core/ops/get-page-body.ts');
-+      const getPage = operations.find(o => o.name === 'get_page')!;
-+      const get = async (a: Auth, params: Record<string, unknown>) =>
-+        await getPage.handler({ engine, config, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: true, transport: 'http', sourceId: 'default', auth: a, takesHoldersAllowList: ['world'] } as unknown as OperationContext, params) as Record<string, unknown>;
-+      // The unlisted reader gets no digest: the tail cites a page she cannot read.
-+      const denied = await get(await memberAuth(CAROL), { slug: TARGET, body: 'none' });
-+      expect(denied.tail_sha256).toBeUndefined();
-+      // A reader who can read the cited page keeps the digest.
-+      const allowed = await get(await memberAuth(DANA), { slug: TARGET, body: 'none' });
-+      expect(String(allowed.tail_sha256)).toMatch(/^[0-9a-f]{64}$/);
-+    });
-+  }, 180_000);
++/**
++ * A cut line's head whose header is COMPLETE through its closing bold (EN) or its day unit (CN): the source
++ * begins at the remainder's start, separators and spaces stripped. A trailing hyphen before the closing bold is
++ * a date hyphen, not a separator — the EN form requires the closing `**`, the CN form the `日` unit, so a cut
++ * inside a date never lands here.
++ */
++export const TIMELINE_LINE_SEP_RE = /\*\*\d{1,4}(?:-\d{0,2}){0,2}\*\*\s*[|\-–—]*[ \t]*$/;
++export const TIMELINE_LINE_SEP_RE_CN = /日(?:\*\*)?\s*[|\-–—]*[ \t]*$/;
+ 
+ /**
+  * #6226: paired Markdown emphasis (`**x**`, `__x__`, `*x*`, `_x_`) unwraps to
+diff --git a/test/carbon-fixbatch.test.ts b/test/carbon-fixbatch.test.ts
+index f5da1f2bf6..df9423c8e9 100644
+--- a/test/carbon-fixbatch.test.ts
++++ b/test/carbon-fixbatch.test.ts
+@@ -189,8 +189,13 @@ for (const kind of testBackends()) {
+       await fixture(kind, async () => {
+         const member = await memberAuth('fix-member');
+         const canaries = [
+-          ['dashless', ' '.repeat(4081) + `**2024-01-01** | ${CITED} — TOP_SECRET_DASHLESS_CANARY `],
+-          ['dashed', ' '.repeat(4090) + `- **2024-01-01** | ${CITED} — TOP_SECRET_DASHED_CANARY `],
++          ['hyphen-year', ' '.repeat(4089) + `**2024-01-01** | ${CITED} — CANARY_HYPHEN_YEAR `],
++          ['hyphen-month', ' '.repeat(4086) + `**2024-01-01** | ${CITED} — CANARY_HYPHEN_MONTH `],
++          ['dashed-hyphen', ' '.repeat(4087) + `- **2024-01-01** | ${CITED} — CANARY_DASHED_HYPHEN `],
++          ['open-stars', ' '.repeat(4094) + `**2024-01-01** | ${CITED} — CANARY_OPEN_STARS `],
++          ['dash-stars', ' '.repeat(4092) + `- **2024-01-01** | ${CITED} — CANARY_DASH_STARS `],
++          ['spaces-only', ' '.repeat(4096) + `- **2024-01-01** | ${CITED} — CANARY_4096_SPACES `],
++          ['cn-stars', ' '.repeat(4094) + `**2024年1月2日** | ${CITED} — CANARY_CN_STARS `],
+         ] as const;
+         for (const [name, line] of canaries) {
+           const slug = `notes/cut-${name}`;
+@@ -216,15 +221,31 @@ for (const kind of testBackends()) {
+         await engine.putPage('notes/cited-private', { type: 'note', title: 'Mixed', compiled_truth: 'MIXED private.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default' });
+         const revisionCited = (await engine.readPageSnapshot(CITED, { sourceId: 'default' }))!.revision;
+         await engine.putPage(CITED, { type: 'note', title: 'Hidden', compiled_truth: 'Private synthetic content.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default', expectedRevision: revisionCited });
++        // All nine link shapes the carbon r2 reviewer listed, each with its own canary.
++        const shapes = [
++          ['[[notes/cited-private.md]]', 'WIKILINK_MD_TAIL_CANARY'],
++          ['[[notes/cited-private.md|Hidden]]', 'WIKILINK_MD_PIPE_CANARY'],
++          ['[[default:notes/cited-private]]', 'WIKILINK_QUALIFIED_CANARY'],
++          ['[Rel](<notes/rel-private.md>)', 'ANGLE_BRACKET_CANARY'],
++          ['[Priv](Notes/Cited-Private.md)', 'MIXED_CASE_MD_CANARY'],
++          ['[Rel](notes/rel-private.MD)', 'UPPER_MD_CANARY'],
++          ['[Priv](/notes/cited-private.MD)', 'ABSOLUTE_UPPER_MD_CANARY'],
++          ['[Priv](./cited-private.MD)', 'SAMEDIR_UPPER_MD_CANARY'],
++          ['[Rel](notes/rel-private.md?v=1)', 'QUERY_STRING_CANARY'],
++        ] as const;
++        await engine.putPage('teams/eng/cited-private', { type: 'note', title: 'Same-dir', compiled_truth: 'SAME-DIR private.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default' });
+         const truth = [
+           `**2025-06-18** | [Rel](notes/rel-private.md) — REL_MD_SECRET_CANARY`,
+           `**2025-06-18** | [[${CITED}]] — WIKILINK_SECRET_CANARY`,
+           `**2025-06-18** | Notes/Cited-Private — MIXED_CASE_SECRET_CANARY`,
++          ...shapes.map(([shape, canary]) => `**2025-06-18** | ${shape} — ${canary}`),
+         ].join('\n');
+         await engine.putPage('teams/eng/parent', { type: 'note', title: 'Parent', timeline: '', compiled_truth: `Intro line.\n${truth}`, frontmatter: {} }, { sourceId: 'default' });
+         const member = await memberAuth('fix-member');
+         // None of the hidden summaries matches as old_text: each citation block is zero-view for this writer.
+-        for (const canary of ['REL_MD_SECRET_CANARY', 'WIKILINK_SECRET_CANARY', 'MIXED_CASE_SECRET_CANARY']) {
++        const canaries = ['REL_MD_SECRET_CANARY', 'WIKILINK_SECRET_CANARY', 'MIXED_CASE_SECRET_CANARY',
++          ...shapes.map(([, canary]) => canary)];
++        for (const canary of canaries) {
+           const revision = (await engine.readPageSnapshot('teams/eng/parent', { sourceId: 'default' }))!.revision;
+           const probe = await call(member, 'edit_page', { slug: 'teams/eng/parent', expected_revision: revision, edits: [{ old_text: canary, new_text: 'guessed' }], request_id: randomUUID() });
+           expect([probe.isError, probe.code, canary]).toEqual([true, 'edit_no_match', canary]);
+@@ -301,6 +322,209 @@ for (const kind of testBackends()) {
+   });
  }
+ 
++
++/** Re-grant or revoke a cited page's readers through its frontmatter (the row's readers set is derived from
++ * there), then wait (bounded) until the derived row shows the intended set twice: a putPage-based change rides the
++ * pending-write queue under write_through=false and can publish after a newer state, so this path never queues. */
++async function setReaders(slug: string, readers: string[]): Promise<void> {
++  const want = readers.map(r => `member:${r}`).sort().join(',');
++  const read = async (): Promise<string | null> => {
++    const row = (await engine.executeRaw<{ page_readers: string[] | string | null }>(
++      'SELECT page_readers FROM pages WHERE source_id=\'default\' AND slug=$1', [slug]))[0];
++    const value = row?.page_readers;
++    if (value == null) return null;
++    const list = typeof value === 'string' ? value.replace(/^\{|\}$/g, '').split(',').filter(Boolean) : [...value];
++    return list.sort().join(',');
++  };
++  for (let i = 0; i < 60; i++) {
++    await engine.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(frontmatter, '{readable_by}', $1::text::jsonb), page_readers = $2::text[] WHERE source_id='default' AND slug=$3`,
++      [JSON.stringify(readers), readers.map(r => `member:${r}`), slug]);
++    const first = await read();
++    await new Promise(resolve => setTimeout(resolve, 150));
++    const second = await read();
++    if (first === want && second === want) return;
++  }
++  throw new Error(`readers never settled on ${slug}: expected ${want}`);
++}
++
++/** Drive the background persistence consumer until `requestId` leaves the pending states (MUST 6: the publication path). */
++async function publishAndWait(requestId: string): Promise<string> {
++  const { startPersistenceConsumer, stopPersistenceConsumer } = await import('../src/core/persistence/service.ts');
++  startPersistenceConsumer(engine, { engine: engine.kind === 'pglite' ? 'pglite' : 'postgres', embedding_disabled: true } as never);
++  try {
++    for (let i = 0; i < 150; i++) {
++      const [row] = await engine.executeRaw<{ state: string }>(`SELECT state FROM persistence_requests WHERE request_id=$1::uuid`, [requestId]);
++      if (row && !['pending', 'preparing', 'admitted'].includes(row.state)) return row.state;
++      await new Promise(resolve => setTimeout(resolve, 100));
++    }
++    return 'timeout';
++  } finally {
++    await stopPersistenceConsumer(engine);
++  }
++}
++
++for (const kind of testBackends()) {
++  describe(`carbon r2 fix batch (${kind})`, () => {
++
++    test(`a receipt never leaks revoked citation bytes removed or quoted mid-block (MUST 1) (${kind})`, async () => {
++      await fixture(kind, async () => {
++        const member = await memberAuth('fix-member');
++        // Repro (1): the edit removes a two-line citation block; after revocation the receipt must not quote it.
++        await engine.putPage('notes/revocable-a', { type: 'note', title: 'A', compiled_truth: 'A body.', timeline: '', frontmatter: { readable_by: ['fix-owner', 'fix-member'] } }, { sourceId: 'default' });
++        await engine.putPage('notes/receipt-leak-a', { type: 'note', title: 'LA', timeline: '', compiled_truth: 'Intro\n- **2025-06-18** | notes/revocable-a — REVOKED_REMOVED_SECRET_CANARY\n  indented REVOKED_CONT_SECRET_CANARY\nOutro', frontmatter: {} }, { sourceId: 'default' });
++        let revision = (await engine.readPageSnapshot('notes/receipt-leak-a', { sourceId: 'default' }))!.revision;
++        const removed = await call(member, 'edit_page', { slug: 'notes/receipt-leak-a', expected_revision: revision, edits: [{ old_text: '- **2025-06-18** | notes/revocable-a — REVOKED_REMOVED_SECRET_CANARY\n  indented REVOKED_CONT_SECRET_CANARY', new_text: 'Cleaned line' }], request_id: randomUUID() });
++        expect([removed.isError, 'repro1 commit']).toEqual([false, 'repro1 commit']);
++        const revokedA = (await engine.readPageSnapshot('notes/revocable-a', { sourceId: 'default' }))!.revision;
++        await engine.putPage('notes/revocable-a', { type: 'note', title: 'A', compiled_truth: 'A body.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default', expectedRevision: revokedA });
++        const receiptA = await call(member, 'get_write_request', { request_id: String(removed.body.request_id) });
++        expect(receiptA.isError).toBe(false);
++        const diffA = String((receiptA.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
++        expect(diffA).not.toContain('REVOKED_REMOVED_SECRET_CANARY');
++        expect(diffA).not.toContain('REVOKED_CONT_SECRET_CANARY');
++        // Repro (2): a later edit makes the first receipt stale while its hunk quotes a mid-block continuation.
++        await engine.putPage('notes/revocable-b', { type: 'note', title: 'B', compiled_truth: 'B body.', timeline: '', frontmatter: { readable_by: ['fix-owner', 'fix-member'] } }, { sourceId: 'default' });
++        await engine.putPage('notes/receipt-leak-b', { type: 'note', title: 'LB', timeline: '', compiled_truth: '- **2025-06-18** | notes/revocable-b — Top summary\n  c1\n  c2\n  c3\n  cont REVOKED_MIDBLOCK_HUNK_CANARY\n  c5\nFooter target', frontmatter: {} }, { sourceId: 'default' });
++        revision = (await engine.readPageSnapshot('notes/receipt-leak-b', { sourceId: 'default' }))!.revision;
++        const first = await call(member, 'edit_page', { slug: 'notes/receipt-leak-b', expected_revision: revision, edits: [{ old_text: 'Footer target', new_text: 'Footer v2' }], request_id: randomUUID() });
++        expect([first.isError, 'repro2 commit']).toEqual([false, 'repro2 commit']);
++        const revokedB = (await engine.readPageSnapshot('notes/revocable-b', { sourceId: 'default' }))!.revision;
++        await engine.putPage('notes/revocable-b', { type: 'note', title: 'B', compiled_truth: 'B body.', timeline: '', frontmatter: { readable_by: ['fix-owner'] } }, { sourceId: 'default', expectedRevision: revokedB });
++        const ownerForStale = await memberAuth('fix-owner');
++        revision = (await engine.readPageSnapshot('notes/receipt-leak-b', { sourceId: 'default' }))!.revision;
++        const second = await call(ownerForStale, 'edit_page', { slug: 'notes/receipt-leak-b', expected_revision: revision, edits: [{ old_text: '- **2025-06-18** | notes/revocable-b — Top summary\n  c1\n  c2\n  c3\n  cont REVOKED_MIDBLOCK_HUNK_CANARY\n  c5\nFooter v2', new_text: 'Header\nFooter v2' }], request_id: randomUUID() });
++        expect(second.isError).toBe(false);
++        const receiptB = await call(member, 'get_write_request', { request_id: String(first.body.request_id) });
++        expect(receiptB.isError).toBe(false);
++        const diffB = String((receiptB.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
++        expect(diffB).not.toContain('REVOKED_MIDBLOCK_HUNK_CANARY');
++      });
++    }, 300_000);
++
++    test(`the citation guard covers pages the owner's own reads refuse (MUST 2) (${kind})`, async () => {
++      await fixture(kind, async () => {
++        const owner = await memberAuth('fix-owner');
++        // Repro (1): under the opt-in, another member's personal memory page stays closed to the owner.
++        await engine.setConfig('access.owner_reads_restricted', '1');
++        __resetPrivateVisibilityCacheForTests();
++        await addMember(engine, 'reader-example');
++        await engine.putPage('memory/members/reader-example', { type: 'note', title: 'MM', compiled_truth: 'Member memory.', timeline: '', frontmatter: { readable_by: ['reader-example'] } }, { sourceId: 'default' });
++        await engine.putPage('notes/cites-mm', { type: 'note', title: 'CitesMM', timeline: '', compiled_truth: 'Top\n- **2025-06-18** | memory/members/reader-example — MEMBER_MEMORY_SECRET_CANARY\nBottom', frontmatter: {} }, { sourceId: 'default' });
++        const refusedRead = await call(owner, 'get_page', { slug: 'memory/members/reader-example' });
++        expect([refusedRead.isError, refusedRead.code]).toEqual([true, 'page_not_found']);
++        const revision = (await engine.readPageSnapshot('notes/cites-mm', { sourceId: 'default' }))!.revision;
++        const probe = await call(owner, 'edit_page', { slug: 'notes/cites-mm', expected_revision: revision, edits: [{ old_text: 'MEMBER_MEMORY_SECRET_CANARY', new_text: 'guessed' }], request_id: randomUUID() });
++        expect([probe.isError, probe.code]).toEqual([true, 'edit_no_match']);
++        await engine.setConfig('access.owner_reads_restricted', '0');
++        __resetPrivateVisibilityCacheForTests();
++        // Repro (2): with the opt-in off (default), a readers-list page omitting the owner stays closed to it.
++        await engine.putPage('notes/reader-only', { type: 'note', title: 'RO', compiled_truth: 'Reader only.', timeline: '', frontmatter: { readable_by: ['reader-example'] } }, { sourceId: 'default' });
++        await engine.putPage('notes/cites-ro-owner', { type: 'note', title: 'CitesRO', timeline: '', compiled_truth: 'Top\n- **2025-06-18** | notes/reader-only — OWNER_REFUSED_SUMMARY_CANARY\nBottom', frontmatter: {} }, { sourceId: 'default' });
++        const refusedRo = await call(owner, 'get_page', { slug: 'notes/reader-only' });
++        expect([refusedRo.isError, refusedRo.code]).toEqual([true, 'page_not_found']);
++        const roRevision = (await engine.readPageSnapshot('notes/cites-ro-owner', { sourceId: 'default' }))!.revision;
++        const roProbe = await call(owner, 'edit_page', { slug: 'notes/cites-ro-owner', expected_revision: roRevision, edits: [{ old_text: 'OWNER_REFUSED_SUMMARY_CANARY', new_text: 'guessed' }], request_id: randomUUID() });
++        expect([roProbe.isError, roProbe.code]).toEqual([true, 'edit_no_match']);
++      });
++    }, 300_000);
++
++    test(`the owner's appends, receipts and floored edits stay master's bytes (MUST 5) (${kind})`, async () => {
++      await fixture(kind, async () => {
++        const owner = await memberAuth('fix-owner');
++        await addMember(engine, 'reader-example');
++        // Byte case (1): a visibility-private cited page; the owner appends both shapes and master commits both.
++        await engine.putPage('notes/cited-private', { type: 'note', title: 'Priv', compiled_truth: 'Private cited.', timeline: '', frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
++        for (const [slug, segmented] of [['notes/priv-owner-inline', false], ['notes/priv-seg', true]] as const) {
++          const bullet = `**2025-06-18** | notes/cited-private — priv-summary`;
++          const truth = segmented
++            ? `Intro line\n${'q'.repeat(MiB + 8192 - Buffer.byteLength(bullet) - 66)}\n${bullet}\n${'q'.repeat(64)}`
++            : `Intro.\n${'filler line\n'.repeat(400)}${bullet}\n  tail-continuation`;
++          if (segmented) await forcedCutPageTailCited(slug, bullet);
++          else await engine.putPage(slug, { type: 'note', title: slug, timeline: '', compiled_truth: truth, frontmatter: {} }, { sourceId: 'default' });
++          const digest = await tailSha(owner, slug);
++          expect(String(digest)).toMatch(/^[0-9a-f]{64}$/);
++          const appended = await call(owner, 'append_page', { slug, text: 'owner append', region: 'truth', expected_tail_sha256: digest, request_id: randomUUID() });
++          expect([appended.isError, `${slug} append`]).toEqual([false, `${slug} append`]);
++        }
++        // Byte case (2): the opt-in on, a readers-list page the owner reads; the owner's append commits.
++        await engine.setConfig('access.owner_reads_restricted', '1');
++        __resetPrivateVisibilityCacheForTests();
++        await engine.putPage('notes/cited-ro', { type: 'note', title: 'CRO', compiled_truth: 'Cited RO.', timeline: '', frontmatter: { readable_by: ['reader-example'] } }, { sourceId: 'default' });
++        await engine.putPage('notes/ro-inline', { type: 'note', title: 'RO-inline', timeline: '', compiled_truth: `Intro.\n${'filler line\n'.repeat(400)}**2025-06-18** | notes/cited-ro — ro-summary\n  tail-continuation`, frontmatter: {} }, { sourceId: 'default' });
++        const roDigest = await tailSha(owner, 'notes/ro-inline');
++        expect(String(roDigest)).toMatch(/^[0-9a-f]{64}$/);
++        const roAppend = await call(owner, 'append_page', { slug: 'notes/ro-inline', text: 'owner ro append', region: 'truth', expected_tail_sha256: roDigest, request_id: randomUUID() });
++        expect([roAppend.isError, 'ro append']).toEqual([false, 'ro append']);
++        // Byte case (3): two edits, then the first receipt keeps master's real diff (citation lines visible).
++        let revision = (await engine.readPageSnapshot('notes/ro-inline', { sourceId: 'default' }))!.revision;
++        const roFirst = await call(owner, 'edit_page', { slug: 'notes/ro-inline', expected_revision: revision, edits: [{ old_text: 'ro-summary', new_text: 'ro-summary v2' }], request_id: randomUUID() });
++        expect(roFirst.isError).toBe(false);
++        revision = (await engine.readPageSnapshot('notes/ro-inline', { sourceId: 'default' }))!.revision;
++        const roSecond = await call(owner, 'edit_page', { slug: 'notes/ro-inline', expected_revision: revision, edits: [{ old_text: 'Intro.', new_text: 'Top ro v2' }], request_id: randomUUID() });
++        expect(roSecond.isError).toBe(false);
++        const roReceipt = await call(owner, 'get_write_request', { request_id: String(roFirst.body.request_id) });
++        expect(roReceipt.isError).toBe(false);
++        const roDiff = String((roReceipt.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
++        expect(roDiff).toContain('ro-summary v2');
++        expect(roDiff).not.toContain('[hidden]');
++        await engine.setConfig('access.owner_reads_restricted', '0');
++        __resetPrivateVisibilityCacheForTests();
++        // Byte case (4): under the filter policy the owner reads the cited page; its edit commits.
++        await engine.setConfig('trust.read_policy', 'filter');
++        const privRevision = (await engine.readPageSnapshot('notes/priv-owner-inline', { sourceId: 'default' }))!.revision;
++        const filterEdit = await call(owner, 'edit_page', { slug: 'notes/priv-owner-inline', expected_revision: privRevision, edits: [{ old_text: 'priv-summary', new_text: 'priv-summary v2' }], request_id: randomUUID() });
++        expect([filterEdit.isError, 'filter edit']).toEqual([false, 'filter edit']);
++        await engine.setConfig('trust.read_policy', 'label');
++      });
++    }, 300_000);
++
++    test(`link-shaped citations stay hidden on segmented admission, publication and the receipt (MUST 6) (${kind})`, async () => {
++      await fixture(kind, async () => {
++        const member = await memberAuth('fix-member');
++        await engine.putPage('notes/cited-private', { type: 'note', title: 'Priv', compiled_truth: 'Private cited.', timeline: '', frontmatter: { readable_by: ['fix-owner', 'fix-member'] } }, { sourceId: 'default' });
++        const bullet = `**2025-06-18** | [[notes/cited-private.md]] — LINKSHAPE_ADMIT_CANARY`;
++        // (a) The segmented admission guard (page-edit.ts assertSegmentedCitationsReadable) refuses while the
++        // cited page is unreadable at admission.
++        await forcedCutPageTailCited('notes/linkshape-seg', bullet);
++        const rev = (await engine.readPageSnapshot('notes/linkshape-seg', { sourceId: 'default' }))!.revision;
++        await setReaders('notes/cited-private', ['fix-owner']);
++        const admission = await call(member, 'edit_page', { slug: 'notes/linkshape-seg', expected_revision: rev, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
++        expect([admission.isError, admission.code]).toEqual([true, 'edit_protected_span']);
++        // (b) The publication re-check (assertEditCitationsStillReadable) refuses a citation revoked after
++        // admission: the consumer publishes and the write ends failed.
++        await setReaders('notes/cited-private', ['fix-owner', 'fix-member']);
++        const rev2 = (await engine.readPageSnapshot('notes/linkshape-seg', { sourceId: 'default' }))!.revision;
++        const pending = await call(member, 'edit_page', { slug: 'notes/linkshape-seg', expected_revision: rev2, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
++        expect(pending.isError).toBe(false);
++        await setReaders('notes/cited-private', ['fix-owner']);
++        // The publication re-check (page-edit.ts assertEditCitationsStillReadable) exactly as the consumer runs
++        // it: on the stored row, inside a transaction. A citation revoked after admission refuses the publication.
++        const { assertEditCitationsStillReadable } = await import('../src/core/persistence/page-edit.ts');
++        const { getWriteRequest } = await import('../src/core/persistence/journal.ts');
++        const pendingRow = await getWriteRequest(engine, member.principal, String(pending.body.request_id));
++        expect(pendingRow).not.toBeNull();
++        let pubRefusal: string | null = null;
++        try { await engine.transaction(tx => assertEditCitationsStillReadable(tx, pendingRow!, undefined)); }
++        catch (error) { pubRefusal = (error as { code?: string }).code ?? String(error); }
++        expect([pubRefusal, 'publication refused']).toEqual(['permission_denied', 'publication refused']);
++        // (c) The receipt's stored diff (persistence.ts redactHiddenCitationDiff) blanks a citation revoked
++        // after a committed edit quoted it.
++        await setReaders('notes/cited-private', ['fix-owner', 'fix-member']);
++        const rev3 = (await engine.readPageSnapshot('notes/linkshape-seg', { sourceId: 'default' }))!.revision;
++        const quoted = await call(member, 'edit_page', { slug: 'notes/linkshape-seg', expected_revision: rev3, edits: [{ old_text: 'Intro line', new_text: 'Intro line edited' }], within: { byte_start: 0, byte_end: 5000 }, request_id: randomUUID() });
++        expect(quoted.isError).toBe(false);
++        await publishAndWait(String(quoted.body.request_id));
++        await setReaders('notes/cited-private', ['fix-owner']);
++        const receipt = await call(member, 'get_write_request', { request_id: String(quoted.body.request_id) });
++        expect(receipt.isError).toBe(false);
++        const diff = String((receipt.body.outcome as Record<string, unknown> | undefined)?.diff ?? '');
++        expect(diff).not.toContain('LINKSHAPE_ADMIT_CANARY');
++      });
++    }, 300_000);
++  });
++}
++
++
+ /** Master's diff for the MUST 5 repro, byte-exact: pinned from a run of master d2a98f77cf (the PR's Testing
+  * section records the master-against-fixed byte-identity run). */
+ export const MASTER_PLAIN_DIFF = '--- a/notes/plain.md\n+++ b/notes/plain.md\n@@ -4,4 +4,5 @@\n ---\n \n - Milk\n+- Bread\n - Eggs\n';
+diff --git a/test/timeline-line-shape.test.ts b/test/timeline-line-shape.test.ts
+index 22acdc902b..b8fbc976ce 100644
+--- a/test/timeline-line-shape.test.ts
++++ b/test/timeline-line-shape.test.ts
+@@ -1,8 +1,9 @@
+ /**
+  * The cut-line prefix regexes (TIMELINE_LINE_CUT_RE / _CN) stay in sync with the full-line regexes
+- * (TIMELINE_LINE_RE / _CN): every prefix of a line the full-line regex admits, cut before or at its
+- * separator, opens a cut line, and no other line does. If the full-line grammar ever changes shape, this
+- * pin fails until the cut companions move with it. Hermetic; no database.
++ * (TIMELINE_LINE_RE / _CN): EVERY prefix of a line the full-line regex admits, cut at any point before its
++ * source, opens a cut line — including a cut before the year's first digit and inside a date hyphen (NOTE 3,
++ * carbon r2) — and a line the full-line regexes never admit opens none at any such prefix. If the full-line
++ * grammar ever changes shape, this pin fails until the cut companions move with it. Hermetic; no database.
+  */
+ import { describe, test, expect } from 'bun:test';
+ import { TIMELINE_LINE_CUT_RE, TIMELINE_LINE_CUT_RE_CN, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../src/core/timeline-citations.ts';
+@@ -22,10 +23,10 @@ const NOT_ADMITTED = [
+   '- Milk\n- Eggs',
+   '**2024-01-01** no separator yet but text follows the date: not a cut inside the header',
+   'see **2024-01-01** for context',
+-  '-',
+-  '   - ',
+   '**bold text that never becomes a date',
+ ];
++// A bare '-' or '- ' head opens a cut by design now (the pre-digit admission MUST 3 demands), so no fixture here
++// may reduce to one.
+ // Not in NOT_ADMITTED: `a - **2024-01-01** | …` — a dated bullet's tail at a line's end opens a cut even mid-line
+ // (the unanchored second alternative of TIMELINE_LINE_CUT_RE): the finished-line grammar never admits it, but the
+ // cut scan stays conservative there, pinned by the segmented carry-boundary test.
+@@ -38,31 +39,26 @@ function sourceStart(line: string): number {
+ }
+ 
+ describe('timeline cut-line prefix regexes', () => {
+-  test('every prefix of an admitted line, cut before or at its separator, opens a cut line', () => {
++  test('every prefix of an admitted line, cut before its source, opens a cut line (NOTE 3)', () => {
+     for (const line of ADMITTED) {
+       const full = TIMELINE_LINE_RE.test(line) || TIMELINE_LINE_RE_CN.test(line);
+       expect(full, `fixture must be admitted: ${JSON.stringify(line)}`).toBe(true);
+-      // Every cut point inside the header (up to the first source character) must match the cut regexes.
+-      let opened = 0;
+       for (let cut = 1; cut <= sourceStart(line); cut++) {
+         const head = line.slice(0, cut);
+-        if (TIMELINE_LINE_CUT_RE.test(head) || TIMELINE_LINE_CUT_RE_CN.test(head)) opened++;
++        expect(TIMELINE_LINE_CUT_RE.test(head) || TIMELINE_LINE_CUT_RE_CN.test(head),
++          `prefix ${cut} of ${JSON.stringify(line)} must open a cut`).toBe(true);
+       }
+-      expect(opened, `some prefix of ${JSON.stringify(line)} must open a cut`).toBeGreaterThan(0);
+-      // The whole header (cut exactly at the separator's end, before the source) always opens one.
+-      const header = line.slice(0, sourceStart(line));
+-      expect(TIMELINE_LINE_CUT_RE.test(header) || TIMELINE_LINE_CUT_RE_CN.test(header),
+-        `header prefix of ${JSON.stringify(line)}`).toBe(true);
+     }
+   });
+ 
+   test('a line the full-line regexes never admit opens no cut', () => {
+     for (const line of NOT_ADMITTED) {
+       expect(TIMELINE_LINE_RE.test(line) || TIMELINE_LINE_RE_CN.test(line), `fixture must not be admitted: ${JSON.stringify(line)}`).toBe(false);
+-      const end = Math.min(sourceStart(line), line.length);
+-      for (let cut = 1; cut <= end; cut++) {
++      for (let cut = 1; cut <= sourceStart(line); cut++) {
+         const head = line.slice(0, cut);
+-        if (/^\s*(?:-\s*)?\*{0,2}\d/.test(head)) continue; // a partial date header legitimately opens one
++        // A head that is itself a (partial) bullet-header skeleton legitimately opens one (MUST 3).
++        if (/^\s*(?:-\s*)?\*{0,2}\d{0,4}(?:-\d{0,2}){0,2}\*{0,2}\s*[|\-–—]*\s*$/.test(head)
++          || /[ \t]-[ \t]*\*{0,2}\d{0,4}(?:-\d{0,2}){0,2}\*{0,2}[ \t]*[|\-–—]*[ \t]*$/.test(head)) continue;
+         expect(TIMELINE_LINE_CUT_RE.test(head) || TIMELINE_LINE_CUT_RE_CN.test(head),
+           `non-citation prefix must not open a cut: ${JSON.stringify(head)}`).toBe(false);
+       }
