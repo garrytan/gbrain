@@ -25,7 +25,7 @@ use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::sources::read_source;
 use crate::trust::fingerprint::WithdrawalMatcher;
-use crate::trust::withdrawals::withdrawal_hash_under;
+use crate::trust::withdrawals::{withdrawal_hash_exactly, withdrawal_hash_under};
 
 /// `readStaleFactEmbeddingCensus(opts)` and the scan fields of the other two members.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -128,21 +128,24 @@ fn embedding_withdrawn(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
     // `withdrawals_of` also accepts stored locale/v2 compatibility hashes for the write guard;
     // using it here would make a fact ineligible when master would embed it.
     let hashes = WithdrawalMatcher::load(read)?.hashes(&row.fact);
-    let subjects: Vec<&str> = match row
+    // A member-page fact: its page's own withdrawals alone, never `*` (GST-2346).
+    if let Some(slug) = row
         .source_markdown_slug
         .as_deref()
         .filter(|slug| slug.starts_with("memory/members/"))
     {
-        Some(slug) => vec![slug],
-        None => std::iter::once("*")
-            .chain(row.entity_slug.as_deref())
-            .collect(),
-    };
-    for hash in &hashes {
-        for subject in &subjects {
-            if withdrawal_hash_under(read, &row.source_id, &row.visibility, Some(subject), hash)? {
+        for hash in &hashes {
+            if withdrawal_hash_exactly(read, &row.source_id, &row.visibility, slug, hash)? {
                 return Ok(true);
             }
+        }
+        return Ok(false);
+    }
+    // Any other fact: `*` or its entity (`withdrawal_hash_under` reads `*` with the subject).
+    let subject = row.entity_slug.as_deref().unwrap_or("*");
+    for hash in &hashes {
+        if withdrawal_hash_under(read, &row.source_id, &row.visibility, Some(subject), hash)? {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -504,6 +507,62 @@ mod tests {
             ]
         );
         assert_eq!(flags(1.0), vec![(withdrawn.to_string(), json!(false))]);
+    }
+
+    /// GST-2346: a fact on a member page is covered by its page's own withdrawals alone, so a `*`
+    /// withdrawal of the same claim leaves it embeddable (`w.subject = ANY(ARRAY[source_markdown_slug])`).
+    #[test]
+    fn a_member_page_fact_is_withdrawn_only_by_its_own_page() {
+        let s = store();
+        s.upsert_source(&SourceInput {
+            id: "default".into(),
+            ..SourceInput::default()
+        })
+        .unwrap();
+        s.set_config("embedding_model", "m1").unwrap();
+        s.set_config("embedding_dimensions", "2").unwrap();
+        let page = "memory/members/alice-example";
+        // `insertFacts` writes `source_markdown_slug` (`insertFact` does not).
+        let id = s
+            .insert_facts(
+                &serde_json::from_value::<crate::facts::InsertFactsArgs>(json!({
+                    "sourceId": "default",
+                    "rows": [{ "fact": "a member fact", "visibility": "private", "source": "chat",
+                        "source_markdown_slug": page }],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_u64()
+            .unwrap();
+        let scan = StaleFactQuery {
+            source_id: "default".into(),
+            model: "m1".into(),
+            dims: 2.0,
+            after_id: "0".into(),
+            last_id: id.to_string(),
+            limit: 10.0,
+        };
+        let not_withdrawn =
+            || s.list_stale_fact_embedding_batch(&scan).unwrap()[0]["not_withdrawn"].clone();
+        assert!(
+            s.insert_fact_withdrawal("default", "private", "a member fact", "*", None)
+                .unwrap()
+        );
+        assert_eq!(not_withdrawn(), json!(true));
+        assert_eq!(
+            s.read_stale_fact_embedding_census(&scan).unwrap()["count"],
+            json!(1)
+        );
+        assert!(
+            s.insert_fact_withdrawal("default", "private", "a member fact", page, None)
+                .unwrap()
+        );
+        assert_eq!(not_withdrawn(), json!(false));
+        assert_eq!(
+            s.read_stale_fact_embedding_census(&scan).unwrap()["count"],
+            json!(0)
+        );
     }
 
     #[test]
