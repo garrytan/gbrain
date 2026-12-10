@@ -35,6 +35,7 @@ import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { computeContentHash } from '../ingestion/types.ts';
+import { contentHash } from '../utils.ts';
 import { serializeMarkdown } from '../markdown.ts';
 import { digest } from '../persistence/digest.ts';
 import { maintenancePreflight, submitDatabaseMaintenanceIntent, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
@@ -79,6 +80,7 @@ export function buildChronicleEvent(ev: ChronicleEventProposal, ctx: {
   const when = ev.when || ctx.effectiveDate || ctx.isoDay(new Date(0).toISOString(), ctx.tz);
   const day = ctx.isoDay(when, ctx.tz);
   const hash = computeContentHash(`${who.join(',')}|${ev.what}|${ctx.depthSlug}`).slice(0, 8);
+  // Key order matters to the content hash: keep it in step with EVENT_OBJECT_KEYS / EVENT_FRONTMATTER_KEYS (#11370).
   const event = { when, who, what: ev.what, where: ev.where ?? null, kind: ctx.normalizeKind(ev.kind), depth: ctx.depthSlug };
   return {
     slug: `life/events/${day}-${hash}`,
@@ -91,6 +93,47 @@ export function buildChronicleEvent(ev: ChronicleEventProposal, ctx: {
 
 type TargetVerdict = { write: true; restore: boolean; expectedRevision: string | null } | { write: false; reason: 'operator_deleted' | 'operator_edited' };
 
+/** Key order of the `event` object and of the event frontmatter as `buildEvent` writes them (#11370). */
+const EVENT_OBJECT_KEYS = ['when', 'who', 'what', 'where', 'kind', 'depth'] as const;
+const EVENT_FRONTMATTER_KEYS = ['event', 'event_date', 'captured_via', 'visibility', 'chronicle_depth_hash'] as const;
+
+function inKeyOrder(value: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of keys) if (key in value) out[key] = value[key];
+  for (const key of Object.keys(value)) if (!(key in out)) out[key] = value[key];
+  return out;
+}
+
+/**
+ * #11370: the content hash an event page had when `writeEventPage` wrote it, recomputed from the page as stored now.
+ * The content hash is order-sensitive and jsonb reorders frontmatter keys, so a writer that reads an event page back
+ * and rewrites it unchanged (a provenance re-stamp, a reserved-key sweep, any put_page round trip) stores the same
+ * content under a different hash, often without the parser-reserved `type` key writeEventPage put in the frontmatter.
+ * The ledger owns the as-written hash, so the page read as operator-edited and every re-judge of its depth page was
+ * held `no_proof`. Rebuilding the written layout recognizes it again; a real content edit still hashes differently.
+ * Null when the body cannot be read inline (a segmented page).
+ */
+export function eventHashAsWritten(snapshot: PageSnapshot): string | null {
+  try {
+    const page = snapshot.page;
+    const stored: Record<string, unknown> = { ...(page.frontmatter ?? {}) };
+    delete stored.type;
+    const event = stored.event;
+    if (event && typeof event === 'object' && !Array.isArray(event)) stored.event = inKeyOrder(event as Record<string, unknown>, EVENT_OBJECT_KEYS);
+    return contentHash({ type: page.type, title: page.title, compiled_truth: page.compiled_truth, timeline: page.timeline,
+      frontmatter: { type: page.type, ...inKeyOrder(stored, EVENT_FRONTMATTER_KEYS) }, tags: snapshot.tags });
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the chronicle ledger owns this event page: its stored hash, or its as-written hash (#11370). */
+function ownsEventPage(snapshot: PageSnapshot, owned: Set<string>): boolean {
+  if (owned.has(String(snapshot.page.content_hash ?? ''))) return true;
+  const asWritten = eventHashAsWritten(snapshot);
+  return asWritten !== null && owned.has(asWritten);
+}
+
 /** Whether an event slug may be written: absent, owned and live, or retired by a verified chronicle retirement (restored). */
 async function judgeTarget(db: BrainEngine, sourceId: string, existing: PageSnapshot | null, owned: Set<string>): Promise<TargetVerdict> {
   if (!existing) return { write: true, restore: false, expectedRevision: null };
@@ -99,7 +142,7 @@ async function judgeTarget(db: BrainEngine, sourceId: string, existing: PageSnap
       ? { write: true, restore: true, expectedRevision: existing.revision }
       : { write: false, reason: 'operator_deleted' };
   }
-  return owned.has(String(existing.page.content_hash ?? ''))
+  return ownsEventPage(existing, owned)
     ? { write: true, restore: false, expectedRevision: existing.revision }
     : { write: false, reason: 'operator_edited' };
 }
@@ -261,7 +304,7 @@ export async function prepareChronicleMutation(engine: BrainEngine, row: WriteRe
     if (reason) throw supersededError(reason);
     const target = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
     if (retire) {
-      if (!target || target.page.deleted_at || !owned.has(String(target.page.content_hash ?? ''))) throw supersededError('event_changed');
+      if (!target || target.page.deleted_at || !ownsEventPage(target, owned)) throw supersededError('event_changed');
       return;
     }
     const verdict = await judgeTarget(tx, row.source_id, target, owned);
