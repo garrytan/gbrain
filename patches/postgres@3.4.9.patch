@@ -1,5 +1,5 @@
 diff --git a/cjs/src/connection.js b/cjs/src/connection.js
-index 07f6716..820e544 100644
+index 07f6716..3dd8474 100644
 --- a/cjs/src/connection.js
 +++ b/cjs/src/connection.js
 @@ -20,6 +20,7 @@ const Sync = b().S().end()
@@ -716,7 +716,7 @@ index 07f6716..820e544 100644
 +          options.onrecovered && options.onrecovered({ connection: id, cause })
 +        } catch (_) {}
 +      }
-+      if (!reserving)
++      if (!reserving && (query || terminated))
 +        return
 +    }
 +
@@ -1135,7 +1135,7 @@ index 07f6716..820e544 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c..d6837ad 100644
+index f09c61c..af06d9f 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
 @@ -27,6 +27,7 @@ const largeObject = require('./large.js')
@@ -1195,7 +1195,7 @@ index f09c61c..d6837ad 100644
    Object.assign(sql, {
      get parameters() { return options.parameters },
      largeObject: largeObject.bind(null, sql),
-@@ -200,58 +238,248 @@ function Postgres(a, b) {
+@@ -200,58 +238,269 @@ function Postgres(a, b) {
      return await sql`select pg_notify(${ channel }, ${ '' + payload })`
    }
  
@@ -1241,6 +1241,7 @@ index f09c61c..d6837ad 100644
 +      if (c.reserved !== reservation)
 +        return
 +      c.reserved = null
++      c.queue !== ended && move(c, ended)
 +      reservation.reject(Errors.generic('CONNECTION_CLOSED', 'Connection was discarded'))
 +      c.terminate()
 +    }
@@ -1410,29 +1411,48 @@ index f09c61c..d6837ad 100644
 +      && (sql.options.transaction_pipeline > sql.options.max_pipeline || sql.options.max_pipeline > 0)
 +      ? options.early
 +      : null
++    const signal = typeof options === 'object' && options ? options.signal : null
++    if (signal && signal.aborted)
++      throw Errors.generic('57014', 'canceling statement due to user request')
 +    typeof options === 'object' && (options = options.mode || '')
      let savepoints = 0
        , connection
        , prepare = null
+-
 +      , opening = null
 +      , firstSeen = false
 +      , held = false
 +      , written
- 
++      , entered = false
++      , onAbort
++
++    const begun = sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
++    if (signal) {
++      onAbort = () => {
++        if (!connection) {
++          begun.cancel().catch(() => {})
++        } else if (!entered && connection.reserved) {
++          connection.reserved.discard()
++        }
++      }
++      if (signal.aborted) onAbort()
++      else signal.addEventListener('abort', onAbort, { once: true })
++    }
      try {
 -      await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
 -      return await Promise.race([
 -        scope(connection, fn),
 -        new Promise((_, reject) => connection.onclose = reject)
 -      ])
-+      const begun = sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
 +      if (!first && !early) {
 +        await begun
++        entered = true
 +        return await raceClose(scope(connection, fn))
 +      }
 +      await Promise.race([new Promise(resolve => written = resolve), begun])
 +      opening = begun.then(() => { opening = null })
 +      opening.catch(() => { /* each held statement rejects with BEGIN's error */ })
++      entered = true
 +      const ran = raceClose(scope(connection, fn))
 +      const [opened, result] = await Promise.allSettled([begun, ran])
 +      if (opened.status === 'rejected')
@@ -1442,8 +1462,10 @@ index f09c61c..d6837ad 100644
 +      return result.value
      } catch (error) {
        throw error
-     }
- 
++    } finally {
++      signal && onAbort && signal.removeEventListener('abort', onAbort)
++    }
++
 +    // GBrain (#7358): the close handler leaves the connection when the transaction settles; left in place, it kept the
 +    // transaction's result reachable from the pooled connection until its next transaction.
 +    async function raceClose(ran) {
@@ -1454,8 +1476,8 @@ index f09c61c..d6837ad 100644
 +      } finally {
 +        c.onclose === onclose && (c.onclose = null)
 +      }
-+    }
-+
+     }
+ 
      async function scope(c, fn, name) {
 +      const reservation = c.reserved
 +      if (!reservation)
@@ -1468,7 +1490,7 @@ index f09c61c..d6837ad 100644
        let uncaughtError
          , result
  
-@@ -281,6 +509,8 @@ function Postgres(a, b) {
+@@ -281,6 +530,8 @@ function Postgres(a, b) {
        return result
  
        function savepoint(name, fn) {
@@ -1477,7 +1499,7 @@ index f09c61c..d6837ad 100644
          if (name && Array.isArray(name.raw))
            return savepoint(sql => sql.apply(sql, arguments))
  
-@@ -290,18 +520,33 @@ function Postgres(a, b) {
+@@ -290,18 +541,33 @@ function Postgres(a, b) {
  
        function handler(q) {
          q.catch(e => uncaughtError || (uncaughtError = e))
@@ -1517,10 +1539,13 @@ index f09c61c..d6837ad 100644
      }
    }
  
-@@ -330,8 +575,10 @@ function Postgres(a, b) {
+@@ -330,13 +596,18 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
++    if (query.cancelled)
++      return
++
 +    // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
 +    // connection and the rest close through idle_timeout instead of each being touched in turn.
      if (open.length)
@@ -1529,7 +1554,13 @@ index f09c61c..d6837ad 100644
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -351,7 +598,7 @@ function Postgres(a, b) {
+ 
+-    busy.length
++    busy.length && !(query.options && query.options.onexecute)
+       ? go(busy.shift(), query)
+       : queries.push(query)
+   }
+@@ -351,7 +622,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -1538,7 +1569,7 @@ index f09c61c..d6837ad 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +609,25 @@ function Postgres(a, b) {
+@@ -362,6 +633,25 @@ function Postgres(a, b) {
      })
    }
  
@@ -1564,7 +1595,7 @@ index f09c61c..d6837ad 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,7 +664,14 @@ function Postgres(a, b) {
+@@ -398,35 +688,143 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -1580,7 +1611,30 @@ index f09c61c..d6837ad 100644
      if (queries.length === 0)
        return move(c, open)
  
-@@ -418,15 +691,105 @@ function Postgres(a, b) {
+     let max = Math.ceil(queries.length / (connecting.length + 1))
+       , ready = true
++      , executed = false
+ 
+     while (ready && queries.length && max-- > 0) {
++      if (queries.peek().cancelled) {
++        queries.shift()
++        continue
++      }
++      if (executed && (queries.peek().reserve || queries.peek().options && queries.peek().options.onexecute))
++        break
+       const query = queries.shift()
+       if (query.reserve)
+         return query.reserve(c)
+ 
++      executed = true
+       ready = c.execute(query)
+     }
+ 
++    if (!executed)
++      return move(c, open)
++
+     ready
+       ? move(c, busy)
        : move(c, full)
    }
  
@@ -1687,7 +1741,7 @@ index f09c61c..d6837ad 100644
  function parseOptions(a, b) {
    if (a && a.shared)
      return a
-@@ -440,19 +803,29 @@ function parseOptions(a, b) {
+@@ -440,19 +838,29 @@ function parseOptions(a, b) {
        , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
  
    o.no_prepare && (o.prepare = false)
@@ -1721,7 +1775,7 @@ index f09c61c..d6837ad 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -468,6 +841,9 @@ function parseOptions(a, b) {
+@@ -468,6 +876,9 @@ function parseOptions(a, b) {
      path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
      database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
      user            : user,
@@ -1731,7 +1785,7 @@ index f09c61c..d6837ad 100644
      pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
      ...Object.entries(defaults).reduce(
        (acc, [k, d]) => {
-@@ -484,18 +860,26 @@ function parseOptions(a, b) {
+@@ -484,18 +895,26 @@ function parseOptions(a, b) {
      connection      : {
        application_name: env.PGAPPNAME || 'postgres.js',
        ...o.connection,
@@ -1843,7 +1897,7 @@ index 0578284..e80a868 100644
  
    return '$' + (types.push(
 diff --git a/src/connection.js b/src/connection.js
-index 1b1cccd..7322e4e 100644
+index 1b1cccd..b4eb1c5 100644
 --- a/src/connection.js
 +++ b/src/connection.js
 @@ -20,6 +20,7 @@ const Sync = b().S().end()
@@ -2560,7 +2614,7 @@ index 1b1cccd..7322e4e 100644
 +          options.onrecovered && options.onrecovered({ connection: id, cause })
 +        } catch (_) {}
 +      }
-+      if (!reserving)
++      if (!reserving && (query || terminated))
 +        return
 +    }
 +
@@ -2979,7 +3033,7 @@ index 1b1cccd..7322e4e 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/src/index.js b/src/index.js
-index c7fba3d..4c878d2 100644
+index c7fba3d..a22b137 100644
 --- a/src/index.js
 +++ b/src/index.js
 @@ -27,6 +27,7 @@ import largeObject from './large.js'
@@ -3039,7 +3093,7 @@ index c7fba3d..4c878d2 100644
    Object.assign(sql, {
      get parameters() { return options.parameters },
      largeObject: largeObject.bind(null, sql),
-@@ -200,58 +238,248 @@ function Postgres(a, b) {
+@@ -200,58 +238,269 @@ function Postgres(a, b) {
      return await sql`select pg_notify(${ channel }, ${ '' + payload })`
    }
  
@@ -3085,6 +3139,7 @@ index c7fba3d..4c878d2 100644
 +      if (c.reserved !== reservation)
 +        return
 +      c.reserved = null
++      c.queue !== ended && move(c, ended)
 +      reservation.reject(Errors.generic('CONNECTION_CLOSED', 'Connection was discarded'))
 +      c.terminate()
 +    }
@@ -3254,29 +3309,48 @@ index c7fba3d..4c878d2 100644
 +      && (sql.options.transaction_pipeline > sql.options.max_pipeline || sql.options.max_pipeline > 0)
 +      ? options.early
 +      : null
++    const signal = typeof options === 'object' && options ? options.signal : null
++    if (signal && signal.aborted)
++      throw Errors.generic('57014', 'canceling statement due to user request')
 +    typeof options === 'object' && (options = options.mode || '')
      let savepoints = 0
        , connection
        , prepare = null
+-
 +      , opening = null
 +      , firstSeen = false
 +      , held = false
 +      , written
- 
++      , entered = false
++      , onAbort
++
++    const begun = sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
++    if (signal) {
++      onAbort = () => {
++        if (!connection) {
++          begun.cancel().catch(() => {})
++        } else if (!entered && connection.reserved) {
++          connection.reserved.discard()
++        }
++      }
++      if (signal.aborted) onAbort()
++      else signal.addEventListener('abort', onAbort, { once: true })
++    }
      try {
 -      await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
 -      return await Promise.race([
 -        scope(connection, fn),
 -        new Promise((_, reject) => connection.onclose = reject)
 -      ])
-+      const begun = sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
 +      if (!first && !early) {
 +        await begun
++        entered = true
 +        return await raceClose(scope(connection, fn))
 +      }
 +      await Promise.race([new Promise(resolve => written = resolve), begun])
 +      opening = begun.then(() => { opening = null })
 +      opening.catch(() => { /* each held statement rejects with BEGIN's error */ })
++      entered = true
 +      const ran = raceClose(scope(connection, fn))
 +      const [opened, result] = await Promise.allSettled([begun, ran])
 +      if (opened.status === 'rejected')
@@ -3286,8 +3360,10 @@ index c7fba3d..4c878d2 100644
 +      return result.value
      } catch (error) {
        throw error
-     }
- 
++    } finally {
++      signal && onAbort && signal.removeEventListener('abort', onAbort)
++    }
++
 +    // GBrain (#7358): the close handler leaves the connection when the transaction settles; left in place, it kept the
 +    // transaction's result reachable from the pooled connection until its next transaction.
 +    async function raceClose(ran) {
@@ -3298,8 +3374,8 @@ index c7fba3d..4c878d2 100644
 +      } finally {
 +        c.onclose === onclose && (c.onclose = null)
 +      }
-+    }
-+
+     }
+ 
      async function scope(c, fn, name) {
 +      const reservation = c.reserved
 +      if (!reservation)
@@ -3312,7 +3388,7 @@ index c7fba3d..4c878d2 100644
        let uncaughtError
          , result
  
-@@ -281,6 +509,8 @@ function Postgres(a, b) {
+@@ -281,6 +530,8 @@ function Postgres(a, b) {
        return result
  
        function savepoint(name, fn) {
@@ -3321,7 +3397,7 @@ index c7fba3d..4c878d2 100644
          if (name && Array.isArray(name.raw))
            return savepoint(sql => sql.apply(sql, arguments))
  
-@@ -290,18 +520,33 @@ function Postgres(a, b) {
+@@ -290,18 +541,33 @@ function Postgres(a, b) {
  
        function handler(q) {
          q.catch(e => uncaughtError || (uncaughtError = e))
@@ -3361,10 +3437,13 @@ index c7fba3d..4c878d2 100644
      }
    }
  
-@@ -330,8 +575,10 @@ function Postgres(a, b) {
+@@ -330,13 +596,18 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
++    if (query.cancelled)
++      return
++
 +    // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
 +    // connection and the rest close through idle_timeout instead of each being touched in turn.
      if (open.length)
@@ -3373,7 +3452,13 @@ index c7fba3d..4c878d2 100644
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -351,7 +598,7 @@ function Postgres(a, b) {
+ 
+-    busy.length
++    busy.length && !(query.options && query.options.onexecute)
+       ? go(busy.shift(), query)
+       : queries.push(query)
+   }
+@@ -351,7 +622,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -3382,7 +3467,7 @@ index c7fba3d..4c878d2 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +609,25 @@ function Postgres(a, b) {
+@@ -362,6 +633,25 @@ function Postgres(a, b) {
      })
    }
  
@@ -3408,7 +3493,7 @@ index c7fba3d..4c878d2 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,7 +664,14 @@ function Postgres(a, b) {
+@@ -398,35 +688,143 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -3424,7 +3509,30 @@ index c7fba3d..4c878d2 100644
      if (queries.length === 0)
        return move(c, open)
  
-@@ -418,15 +691,105 @@ function Postgres(a, b) {
+     let max = Math.ceil(queries.length / (connecting.length + 1))
+       , ready = true
++      , executed = false
+ 
+     while (ready && queries.length && max-- > 0) {
++      if (queries.peek().cancelled) {
++        queries.shift()
++        continue
++      }
++      if (executed && (queries.peek().reserve || queries.peek().options && queries.peek().options.onexecute))
++        break
+       const query = queries.shift()
+       if (query.reserve)
+         return query.reserve(c)
+ 
++      executed = true
+       ready = c.execute(query)
+     }
+ 
++    if (!executed)
++      return move(c, open)
++
+     ready
+       ? move(c, busy)
        : move(c, full)
    }
  
@@ -3531,7 +3639,7 @@ index c7fba3d..4c878d2 100644
  function parseOptions(a, b) {
    if (a && a.shared)
      return a
-@@ -440,19 +803,29 @@ function parseOptions(a, b) {
+@@ -440,19 +838,29 @@ function parseOptions(a, b) {
        , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
  
    o.no_prepare && (o.prepare = false)
@@ -3565,7 +3673,7 @@ index c7fba3d..4c878d2 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -468,6 +841,9 @@ function parseOptions(a, b) {
+@@ -468,6 +876,9 @@ function parseOptions(a, b) {
      path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
      database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
      user            : user,
@@ -3575,7 +3683,7 @@ index c7fba3d..4c878d2 100644
      pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
      ...Object.entries(defaults).reduce(
        (acc, [k, d]) => {
-@@ -484,18 +860,26 @@ function parseOptions(a, b) {
+@@ -484,18 +895,26 @@ function parseOptions(a, b) {
      connection      : {
        application_name: env.PGAPPNAME || 'postgres.js',
        ...o.connection,
@@ -3687,7 +3795,7 @@ index 7c7c2b9..d462498 100644
  
    return '$' + (types.push(
 diff --git a/types/index.d.ts b/types/index.d.ts
-index 13c3432..df27f55 100644
+index 13c3432..bd3824a 100644
 --- a/types/index.d.ts
 +++ b/types/index.d.ts
 @@ -44,7 +44,12 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
@@ -3821,7 +3929,7 @@ index 13c3432..df27f55 100644
 +     * GBrain (GBRA-156): on any pool that pipelines inside a transaction, every statement `early` accepts, in order, is
 +     * sent behind BEGIN before BEGIN's answer; the first it refuses, and every later one, waits. The same rule applies.
 +     */
-+    begin<T>(options: { mode?: string; first?: (statement: string) => boolean; early?: (statement: string) => boolean }, cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
++    begin<T>(options: { mode?: string; first?: (statement: string) => boolean; early?: (statement: string) => boolean; signal?: AbortSignal }, cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
  
 -    reserve(): Promise<ReservedSql<TTypes>>
 +    reserve(options?: { signal?: AbortSignal }): Promise<ReservedSql<TTypes>>

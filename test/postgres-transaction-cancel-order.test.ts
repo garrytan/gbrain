@@ -19,9 +19,9 @@ function fixture(mode: 'reply' | 'fail' | 'hang' = 'reply') {
     execute(q: any) { active = q; q.active = true; q.state = { pid: 1, secret: 0 }; events.push('execute'); ready.resolve(); return true; },
     terminate() { events.push('terminate'); active?.reject(Object.assign(new Error('destroyed'), { code: 'CONNECTION_DESTROYED' })); },
   };
-  const own = new Function('Queue', 'Errors', 'move', 'reserved', 'full', 'onopen', ownSource + '\nreturn own;')(
+  const own = new Function('Queue', 'Errors', 'move', 'reserved', 'full', 'ended', 'onopen', ownSource + '\nreturn own;')(
     Queue, { generic: (code: string, message: string) => Object.assign(new Error(message), { code }) },
-    () => {}, {}, {}, () => events.push('release'),
+    () => {}, {}, {}, {}, () => events.push('release'),
   );
   const reservation = own(c);
   const handle: any = {
