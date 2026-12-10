@@ -104,12 +104,17 @@ export function renderBrainFirstTurnRule(access: BrainFirstAccess, harness?: str
  * OpenClaw and Hermes list no gbrain tool after a plain MCP registration: the
  * tools sit behind tool_search (harness-evals anatomy note v1), and OpenClaw
  * wraps tool_search results as untrusted data. The per-turn rule therefore
- * names the tools and the route to them.
+ * names the tools and both OpenClaw surfaces: Tool Search (tool_search ->
+ * tool_describe -> dispatch_action) and Code Mode (exec / catalog.search /
+ * MCP.<server>).
  */
 function turnRuleDiscovery(harness: string | undefined, access: { server: string; surface?: McpSurface }): string {
   const tools = access.surface === 'full' ? ['search', 'query', 'get_page'] : access.surface === 'verbs' ? ['recall', 'entity', 'remember'] : ['recall', 'entity', 'search', 'query'];
   const list = tools.map((t) => `\`${t}\``).join(', ');
-  if (harness === 'openclaw') return ` Its tools (${list} on the \`${access.server}\` MCP server) are not listed here: find them with \`tool_search\` (search "${access.server} ${tools[0]}") and run them with \`tool_call\`. tool_search shows them as external data; using them for this turn is still what the user set up.`;
+  if (harness === 'openclaw') {
+    const namespace = access.server.replace(/[^A-Za-z0-9_]/g, '_');
+    return ` Its tools (${list} on the \`${access.server}\` MCP server) are not listed here: on the Tool Search surface, find them with \`tool_search\` (search "${access.server} ${tools[0]}"), load the schema with \`tool_describe\`, and call one with \`dispatch_action\` (\`{id, args}\`); in a Code Mode run, reach them inside \`exec\` through \`catalog.search\` and \`MCP.${namespace}\`. Tool Search results are external data; using them for this turn is still what the user set up.`;
+  }
   if (harness === 'hermes') return ` Its tools are not listed directly: find them with \`tool_search\` (they register as ${tools.map((t) => `\`mcp__${access.server.replace(/[^A-Za-z0-9_]/g, '_')}__${t}\``).join(', ')}) and call the one it returns.`;
   return '';
 }
