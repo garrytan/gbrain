@@ -14,11 +14,15 @@ import pluginEntry from '../src/openclaw-context-engine.ts';
 import {
   ContextFoldStore,
   FOLD_ID_RE,
+  assembleMessagesWithFolding,
   canonicalSessionDirKey,
   createUnfoldTool,
   formatFoldDigest,
+  planCompactWithFolding,
   resolveContextFoldingConfig,
+  type FoldableMessage,
 } from '../src/core/context/folding.ts';
+import { estimateMessageTokens } from '../src/core/context/openclaw-core.ts';
 
 function makeWorkspace(): string {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-fold-ws-'));
@@ -1092,23 +1096,25 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
         ...makeToolTurn('inv_1', 'read', bigOutput('module-1', 60)),
         ...makeToolTurn('inv_2', 'read', bigOutput('module-2', 60)),
         ...makeToolTurn('inv_3', 'read', bigOutput('module-3', 60)),
+        ...makeToolTurn('inv_4', 'bash', bigOutput('module-4', 60)),
       ];
 
-      // Tight budget far below estimateMessageTokens(history) — simulates an over-budget session
-      // before OpenClaw triggers compact().
-      const tightBudget = 1500;
+      // Tight budget below estimateMessageTokens(history) yet above post-fold floor —
+      // simulates an over-budget session before OpenClaw triggers compact().
+      const tightBudget = 7500;
       const turn1 = await engine.assemble({ sessionId: sid, sessionKey: skey, messages: history, tokenBudget: tightBudget });
+      expect(turn1.estimatedTokens).toBeGreaterThan(tightBudget);
       expect(turn1.messages).toEqual(history);
       expect(existsSync(storeDir)).toBe(false);
 
-      // Append 3 more tool steps so inv_1, inv_2, inv_3, inv_4 age past keepRecentSteps=2.
+      // Append 2 more tool steps so inv_1..inv_4 age past keepRecentSteps=2.
       // Every ordinary assemble() MUST keep the prior prefix 100% byte-identical (0 new folds).
       let prevRendered = JSON.stringify(turn1.messages);
-      for (let step = 4; step <= 6; step++) {
+      for (let step = 5; step <= 6; step++) {
         const nextHistory = [
           ...history,
-          ...Array.from({ length: step - 3 }, (_, idx) =>
-            makeToolTurn(`inv_${4 + idx}`, 'bash', bigOutput(`module-${4 + idx}`, 60)),
+          ...Array.from({ length: step - 4 }, (_, idx) =>
+            makeToolTurn(`inv_${5 + idx}`, 'bash', bigOutput(`module-${5 + idx}`, 60)),
           ).flat(),
         ];
         const assembled = await engine.assemble({
@@ -1126,16 +1132,16 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
       // Now explicitly run compact() -> next assemble() folds older eligible outputs in ONE batch.
       const fullHistory = [
         ...history,
-        ...makeToolTurn('inv_4', 'bash', bigOutput('module-4', 60)),
         ...makeToolTurn('inv_5', 'bash', bigOutput('module-5', 60)),
         ...makeToolTurn('inv_6', 'bash', bigOutput('module-6', 60)),
       ];
       const obs = await engine.assemble({ sessionId: sid, sessionKey: skey, messages: fullHistory, tokenBudget: tightBudget });
+      expect(obs.estimatedTokens).toBeGreaterThan(tightBudget);
       const cmp = await engine.compact({
         sessionId: sid,
         sessionKey: skey,
         currentTokenCount: obs.estimatedTokens + 500,
-        tokenBudget: obs.estimatedTokens - 2000,
+        tokenBudget: tightBudget,
       });
       expect(cmp.ok).toBe(true);
       expect(cmp.compacted).toBe(true);
@@ -1172,5 +1178,135 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
       expect(JSON.stringify(nextTurn.messages.slice(0, postCompact.messages.length))).toBe(postCompactPrefixJson);
       expect(readdirSync(sessDir).filter((f) => /^f\d+\.txt$/.test(f)).sort()).toEqual(foldFilesAfterCompact);
     });
+  });
+
+  it('delegates compact() when observed tail reservation (maxRoom) leaves insufficient room even after folding all eligible outputs', () => {
+    const dir = join(tmpHome, 'tail-feasibility-folds');
+    const store = new ContextFoldStore({ storeDir: dir });
+    const cfg = resolveContextFoldingConfig({ enabled: true, keepRecentSteps: 1, minChars: 100, targetRatio: 0.5, storeDir: dir });
+
+    // Non-foldable conversation text (~550 tokens) + 1 large older foldable output (~900 tokens) + 1 small recent step.
+    const msgs: FoldableMessage[] = [
+      { role: 'user', content: 'A'.repeat(2200) },
+      ...makeToolTurn('tf_old', 'read', bigOutput('tf-old', 45)),
+      ...makeToolTurn('tf_recent', 'read', 'small recent output'),
+    ];
+
+    // Simulate tail_ephemeral reserving 300 tokens out of a 900-token budget -> foldingBudget = 600.
+    // Folding tf_old leaves ~650+ message tokens, which fits under 900 alone but NOT under 600 (900 - 300 tail).
+    const assembled = assembleMessagesWithFolding({
+      store,
+      config: cfg,
+      sessionId: 'sess-tail-feas',
+      messages: msgs,
+      tokenBudget: 600,
+    });
+    const assembledTokens = estimateMessageTokens(assembled);
+    expect(assembledTokens).toBeGreaterThan(900);
+
+    const tightPlan = planCompactWithFolding({
+      store,
+      config: cfg,
+      sessionId: 'sess-tail-feas',
+      currentTokenCount: assembledTokens,
+      tokenBudget: 900,
+    });
+    expect(tightPlan).toEqual({ action: 'delegate', reason: 'fold_insufficient' });
+
+    // Companion check: with a smaller 100-token tail (foldingBudget = 800), post-fold ~650 <= 800 fits cleanly.
+    assembleMessagesWithFolding({
+      store,
+      config: cfg,
+      sessionId: 'sess-tail-feas',
+      messages: msgs,
+      tokenBudget: 800,
+    });
+    const roomierPlan = planCompactWithFolding({
+      store,
+      config: cfg,
+      sessionId: 'sess-tail-feas',
+      currentTokenCount: assembledTokens,
+      tokenBudget: 900,
+    });
+    expect(roomierPlan.action).toBe('fold');
+  });
+
+  it('preserves acknowledged pending compactions across maxSessions LRU eviction', () => {
+    const dir = join(tmpHome, 'pending-lru-folds');
+    const store = new ContextFoldStore({ storeDir: dir, maxSessions: 1 });
+    const cfg = resolveContextFoldingConfig({ enabled: true, keepRecentSteps: 1, minChars: 100, targetRatio: 0.5, storeDir: dir, maxSessions: 1 });
+
+    const msgsA: FoldableMessage[] = [
+      { role: 'user', content: 'Session A start' },
+      ...makeToolTurn('a_old', 'read', bigOutput('a-old', 45)),
+      ...makeToolTurn('a_recent', 'read', 'recent a'),
+    ];
+    const msgsB: FoldableMessage[] = [
+      { role: 'user', content: 'Session B start' },
+      { role: 'assistant', content: 'Session B reply' },
+    ];
+
+    const obsA = assembleMessagesWithFolding({ store, config: cfg, sessionId: 'sess-a', messages: msgsA, tokenBudget: 500 });
+    const beforeTokens = estimateMessageTokens(obsA);
+    const planA = planCompactWithFolding({
+      store,
+      config: cfg,
+      sessionId: 'sess-a',
+      currentTokenCount: beforeTokens,
+      tokenBudget: 500,
+    });
+    expect(planA.action).toBe('fold');
+
+    // Assemble an unrelated session B so maxSessions=1 evicts session A from the in-memory session cache.
+    assembleMessagesWithFolding({ store, config: cfg, sessionId: 'sess-b', messages: msgsB, tokenBudget: 500 });
+
+    // Session A's next assemble() MUST still execute its acknowledged pending fold.
+    const foldedA = assembleMessagesWithFolding({ store, config: cfg, sessionId: 'sess-a', messages: msgsA, tokenBudget: 500 });
+    expect(estimateMessageTokens(foldedA)).toBeLessThan(beforeTokens);
+    const foldedTool = foldedA.find((m) => m.toolCallId === 'a_old');
+    expect((foldedTool!.content as Array<{ text: string }>)[0]!.text).toContain('[folded f1:');
+  });
+
+  it('refreshes warm sibling worker fold index on ordinary assemble() turns when another worker commits folds', () => {
+    const dir = join(tmpHome, 'multi-worker-folds');
+    const workerA = new ContextFoldStore({ storeDir: dir });
+    const workerB = new ContextFoldStore({ storeDir: dir });
+    const cfg = resolveContextFoldingConfig({ enabled: true, keepRecentSteps: 1, minChars: 100, targetRatio: 0.5, storeDir: dir });
+
+    const msgs: FoldableMessage[] = [
+      { role: 'user', content: 'Shared session start' },
+      ...makeToolTurn('mw_old', 'read', bigOutput('mw-old', 45)),
+      ...makeToolTurn('mw_recent', 'read', 'recent step'),
+    ];
+
+    // Warm BOTH workers on the same session before any compaction occurs.
+    const warmA = assembleMessagesWithFolding({ store: workerA, config: cfg, sessionId: 'sess-mw', messages: msgs, tokenBudget: 500 });
+    const warmB = assembleMessagesWithFolding({ store: workerB, config: cfg, sessionId: 'sess-mw', messages: msgs, tokenBudget: 500 });
+    expect(warmA).toEqual(msgs);
+    expect(warmB).toEqual(msgs);
+
+    // Worker A compacts and commits folds to disk.
+    const plan = planCompactWithFolding({
+      store: workerA,
+      config: cfg,
+      sessionId: 'sess-mw',
+      currentTokenCount: estimateMessageTokens(warmA),
+      tokenBudget: 500,
+    });
+    expect(plan.action).toBe('fold');
+    const afterCompactA = assembleMessagesWithFolding({ store: workerA, config: cfg, sessionId: 'sess-mw', messages: msgs, tokenBudget: 500 });
+    expect((afterCompactA.find((m) => m.toolCallId === 'mw_old')!.content as Array<{ text: string }>)[0]!.text).toContain('[folded f1:');
+
+    // Warm Worker B handles the next ordinary (non-compacting) turn with a new user message.
+    // It MUST pick up Worker A's committed folds from disk so the prefix stays byte-identical,
+    // without creating any new folds on disk.
+    const nextTurnMsgs: FoldableMessage[] = [
+      ...msgs,
+      { role: 'user', content: 'Follow-up turn on worker B' },
+    ];
+    const afterTurnB = assembleMessagesWithFolding({ store: workerB, config: cfg, sessionId: 'sess-mw', messages: nextTurnMsgs, tokenBudget: 500 });
+    expect(JSON.stringify(afterTurnB.slice(0, afterCompactA.length))).toBe(JSON.stringify(afterCompactA));
+    const sessDir = join(dir, canonicalSessionDirKey('sess-mw'));
+    expect(readdirSync(sessDir).filter((f) => /^f\d+\.txt$/.test(f))).toEqual(['f1.txt']);
   });
 });
