@@ -117,8 +117,9 @@ export const concurrentWriteSkipLine = (n: number) =>
   `Skipped ${n} page(s) another writer changed during this run (the page or a link target); their links and watermark were kept, so they stay stale. Run \`gbrain extract --stale\` to finish them.`;
 
 export async function applyAttendanceDelta(tx: Pick<BrainEngine, 'executeRaw' | 'addLinksBatch'>,
-  origin: { id: string; slug: string; source_id: string; type: string }, remove: string[], additions: LinkBatchInput[]) {
-  if (origin.type !== 'meeting' || remove.length > 512 || additions.length > 256
+  origin: { id: string; slug: string; source_id: string; type: string; legacy_meeting?: boolean }, remove: string[], additions: LinkBatchInput[]) {
+  const validOrigin = origin.type === 'meeting' || (origin.type === 'note' && origin.legacy_meeting === true);
+  if (!validOrigin || remove.length > 512 || additions.length > 256
     || additions.some(row => row.link_type !== 'attended' || row.to_slug !== origin.slug
       || row.to_source_id !== origin.source_id || row.from_source_id !== origin.source_id
       || row.origin_slug !== origin.slug || row.origin_source_id !== origin.source_id
