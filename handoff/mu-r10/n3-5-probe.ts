@@ -1,0 +1,10 @@
+import { applyPageEdits } from '/var/tmp/wt-mu14b/src/core/persistence/page-edit.ts';
+const HIDDEN_SRC = 'meetings/private-huddle';
+const HIDDEN_BULLET = `- **2025-06-19** | ${HIDDEN_SRC} — hidden huddle summary`;
+const HIDDEN_DETAIL = '  hidden huddle detail';
+const BEFORE = '- **2025-06-18** | notes/open — public control';
+const AFTER = '- **2025-06-20** | notes/open — after control';
+const page: any = { slug: 'notes/tribune', type: 'note', title: 'Tribune', compiled_truth: 'Public prose.', timeline: [BEFORE, HIDDEN_BULLET, HIDDEN_DETAIL, AFTER].join('\n'), frontmatter: {} };
+const out = applyPageEdits(page, [], true, [{ old_text: 'public control\n- **2025-06-20** | notes/open', new_text: 'public edited\n- **2025-06-21** | notes/open' } as any], undefined, undefined, undefined, new Set([HIDDEN_SRC]));
+console.log(JSON.stringify(out.content.split('<!-- timeline -->')[1]));
+console.log(JSON.stringify(out.after.split('<!-- timeline -->')[1]));

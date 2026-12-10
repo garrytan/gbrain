@@ -1,0 +1,67 @@
+diff --git a/src/core/persistence/page-edit.ts b/src/core/persistence/page-edit.ts
+index 4ef50f8ffb..d2ba93ce67 100644
+--- a/src/core/persistence/page-edit.ts
++++ b/src/core/persistence/page-edit.ts
+@@ -546,10 +546,20 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
+       const firstSeg = nextSegments[cross.first.index]!, lastSeg = nextSegments[cross.last.index]!;
+       const localA = at - cross.first.start;
+       const localB = at + edit.old_text.length - cross.last.start;
+-      applied.push({ start: cross.last.canonical, oldLen: localB, newLen: 0 });
+-      nextSegments[cross.last.index] = text(lastSeg.canonical.slice(localB));
+-      applied.push({ start: cross.first.canonical + localA, oldLen: firstSeg.canonical.length - localA, newLen: edit.new_text.length });
+-      nextSegments[cross.first.index] = text(firstSeg.canonical.slice(0, localA) + edit.new_text);
++      // A match that ends mid-line leaves the rest of that line as the right piece's head. Kept there, it would follow
++      // the hidden block's last line with no line break and change that block's text (restoreSourceBlocks would then
++      // store the block twice). The head joins the replacement instead, as the member's view shows it, and the hidden
++      // blocks follow on their own lines.
++      const middle = join(nextSegments.slice(cross.first.index + 1, cross.last.index), 'canonical');
++      const rest = lastSeg.canonical.slice(localB);
++      const lineEnd = rest.indexOf('\n');
++      const head = middle.endsWith('\n') ? '' : rest.slice(0, lineEnd < 0 ? rest.length : lineEnd);
++      const moved = head && !middle.startsWith('\n') ? `${head}\n` : head;
++      const right = head && moved !== head && lineEnd >= 0 ? rest.slice(lineEnd + 1) : rest.slice(head.length);
++      applied.push({ start: cross.last.canonical, oldLen: lastSeg.canonical.length - right.length, newLen: 0 });
++      nextSegments[cross.last.index] = text(right);
++      applied.push({ start: cross.first.canonical + localA, oldLen: firstSeg.canonical.length - localA, newLen: edit.new_text.length + moved.length });
++      nextSegments[cross.first.index] = text(firstSeg.canonical.slice(0, localA) + edit.new_text + moved);
+     }
+     segments = nextSegments;
+   });
+diff --git a/test/engine-parity/hidden-edit-boundaries.test.ts b/test/engine-parity/hidden-edit-boundaries.test.ts
+index 5065c3b815..715ba15683 100644
+--- a/test/engine-parity/hidden-edit-boundaries.test.ts
++++ b/test/engine-parity/hidden-edit-boundaries.test.ts
+@@ -145,6 +145,33 @@ parityTest('an edit whose old_text runs across a hidden citation bullet applies
+   return { storedTimeline: (stored.timeline ?? '').includes(SECRET), viewInserted: after.content.includes('inserted between') };
+ });
+ 
++parityTest('an edit across a hidden citation bullet that ends mid-line keeps the rest of that line and one copy of the block', {
++  methods: ['putPage', 'getPage'],
++}, async engine => {
++  await seed(engine);
++  const auth = await memberAuth(engine);
++  const read = await call(engine, 'get_page', { slug: SLUG, include_content: true }, auth);
++  expect(read.isError).toBe(false);
++  const body = JSON.parse(read.json) as { revision: string; content: string };
++  // old_text starts inside the bullet before the hidden one and ends inside the bullet after it.
++  const out = await call(engine, 'edit_page', { slug: SLUG, source_id: SOURCE, expected_revision: body.revision,
++    edits: [{ old_text: 'public control\n- **2025-06-20** | notes/open', new_text: 'public edited\n- **2025-06-21** | notes/open' }] }, auth);
++  expect({ isError: out.isError, text: out.text.slice(0, 400) }).toEqual({ isError: false, text: expect.any(String) });
++  const stored = (await engine.getPage(SLUG, {})) as Page;
++  const timeline = stored.timeline ?? '';
++  const edited = ['- **2025-06-18** | notes/open — public edited', '- **2025-06-21** | notes/open — after control'];
++  // The rest of the edited line stays whole, and the hidden block's text is stored once, unchanged, on its own lines.
++  expect({ lines: timeline.split('\n').filter(Boolean), hiddenCopies: timeline.split(HIDDEN_BULLET).length - 1 })
++    .toEqual({ lines: [...edited, HIDDEN_BULLET, HIDDEN_DETAIL], hiddenCopies: 1 });
++  // The member's view after the edit is the text the member asked for.
++  const reread = await call(engine, 'get_page', { slug: SLUG, include_content: true }, auth);
++  expect(reread.isError).toBe(false);
++  const after = JSON.parse(reread.json) as { content: string };
++  expect(after.content).toContain(`${edited[0]}\n${edited[1]}`);
++  expect(after.content).not.toContain(SECRET);
++  return { lines: timeline.split('\n').filter(Boolean).length, hiddenCopies: timeline.split(HIDDEN_BULLET).length - 1 };
++});
++
+ parityTest('old_text inside a hidden citation block refuses like an unknown old_text', {
+   methods: ['putPage'],
+ }, async engine => {
