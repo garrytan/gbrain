@@ -16,7 +16,8 @@ import { validateEmbedFactsOptions, type EmbedFactsOptions } from './embed-facts
 import { AUDIT_ROW_SOURCES } from './facts/audit-sources.ts';
 import { resolveMaxChunkTokens } from './embedding-input-limit.ts';
 import { estimateTokens } from './chunkers/token-estimate.ts';
-import { eligibleFactEmbedding, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX } from './facts/embedding-identity.ts';
+import { eligibleFactEmbedding, eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX } from './facts/embedding-identity.ts';
+import { factFingerprintsLateralSql } from './facts/withdrawal-join-sql.ts';
 
 export interface EmbedFactsOpts extends EmbedFactsOptions {
   signal?: AbortSignal;
@@ -51,6 +52,7 @@ interface PendingFact {
 }
 
 const eligible = `f.source_id = $1 AND ${eligibleFactEmbedding} AND ${staleFactEmbedding}`;
+const eligibleScan = `f.source_id = $1 AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding} AND ${notWithdrawnEmbeddingFactSql('fp')}`;
 
 /** #7211: the stderr line a fact run prints when it skipped facts over the embedding input limit. */
 export function refusedFactsLine(result: Pick<EmbedFactsResult, 'refused_oversized' | 'refused_samples' | 'refused_fix'>): string | null {
@@ -93,7 +95,7 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
   const params = [opts.sourceId, [...AUDIT_ROW_SOURCES], model, dims];
   const census = async () => {
     const [row] = await engine.executeRaw<{ count: string; last_id: string }>(
-      `SELECT count(*)::text AS count, COALESCE(max(f.id),0)::text AS last_id FROM facts f WHERE ${eligible}`, params);
+      `SELECT count(*)::text AS count, COALESCE(max(f.id),0)::text AS last_id FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE ${eligibleScan}`, params);
     return { count: Number(row.count), lastId: row.last_id };
   };
   const initial = await census();
@@ -151,8 +153,8 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
     if (budgetStop()) { result.stopped = 'time_budget'; break; }
     if (signal.aborted) { result.stopped = 'aborted'; result.failures++; break; }
     const batch = await engine.executeRaw<PendingFact>(
-      `SELECT f.id::text, f.fact, f.xmin::text AS version FROM facts f
-       WHERE ${eligible} AND f.id > $5::bigint AND f.id <= $6::bigint
+      `SELECT f.id::text, f.fact, f.xmin::text AS version FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
+       WHERE ${eligibleScan} AND f.id > $5::bigint AND f.id <= $6::bigint
        ORDER BY f.id LIMIT $7`, [...params, afterId, initial.lastId, Math.min(batchSize, maxFacts - result.attempted)]);
     if (!batch.length) break;
     const lastId = batch[batch.length - 1].id;
