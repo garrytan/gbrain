@@ -9,12 +9,19 @@ import { FACTS_DRAIN_PAGE_LIMIT } from '../../facts/reconcile-watermark.ts';
 
 type Member<K extends keyof Part7FactsMembers> = Part7FactsMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 const integer = (member: string, value: number) => { if (!Number.isSafeInteger(value)) refuseMember(member, 'an id that is not a safe integer'); };
+/** A fact id as the SQL arms read it: a number, or a string of plain decimal digits (no exponent, space, hex or fraction). */
+const factId = (member: string, id: number | string): number => {
+  if (typeof id === 'string' && !/^-?(0|[1-9][0-9]*)$/.test(id)) refuseMember(member, 'a fact id that is not plain decimal digits');
+  const value = Number(id);
+  integer(member, value);
+  return value;
+};
 const guarded = <T>(fn: () => Promise<T>): Promise<T> => { throwIfRequestAborted(); return fn(); };
 
 export const clearConversationPageFacts: Member<'clearConversationPageFacts'> = (brain, sourceId, slug, windows) => guarded(() => storeCall({ member: 'clearConversationPageFacts', sourceId }, () => brain.clearConversationPageFacts({ sourceId, slug, windows: windows ? { keys: [...windows.keys], keep: windows.keep, unanchored: windows.unanchored } : null })));
 export const deleteConversationOutcomeRows: Member<'deleteConversationOutcomeRows'> = (brain, sourceId, slug) => guarded(() => storeCall({ member: 'deleteConversationOutcomeRows', sourceId }, () => brain.deleteConversationOutcomeRows({ sourceId, slug })));
-export const expireAndDetachFact: Member<'expireAndDetachFact'> = (brain, sourceId, id) => { integer('expireAndDetachFact', Number(id)); return guarded(() => storeCall({ member: 'expireAndDetachFact', sourceId }, () => brain.expireAndDetachFact({ sourceId, id: Number(id) }))); };
-export const expireFactInPlace: Member<'expireFactInPlace'> = (brain, sourceId, id) => { integer('expireFactInPlace', Number(id)); return guarded(() => storeCall({ member: 'expireFactInPlace', sourceId }, () => brain.expireFactInPlace({ sourceId, id: Number(id) }))); };
+export const expireAndDetachFact: Member<'expireAndDetachFact'> = (brain, sourceId, id) => { const factRow = factId('expireAndDetachFact', id); return guarded(() => storeCall({ member: 'expireAndDetachFact', sourceId }, () => brain.expireAndDetachFact({ sourceId, id: factRow }))); };
+export const expireFactInPlace: Member<'expireFactInPlace'> = (brain, sourceId, id) => { const factRow = factId('expireFactInPlace', id); return guarded(() => storeCall({ member: 'expireFactInPlace', sourceId }, () => brain.expireFactInPlace({ sourceId, id: factRow }))); };
 export const expireFactsByIds: Member<'expireFactsByIds'> = (brain, sourceId, ids) => { ids.forEach(id => integer('expireFactsByIds', id)); return guarded(() => storeCall({ member: 'expireFactsByIds', sourceId }, () => brain.expireFactsByIds({ sourceId, ids: [...ids] }))); };
 export const factsOrAliasesMayMatch: Member<'factsOrAliasesMayMatch'> = (brain, sourceId, tokens, aliases) => guarded(() => storeCall({ member: 'factsOrAliasesMayMatch', sourceId }, () => brain.factsOrAliasesMayMatch({ sourceId, slugTokens: [...tokens], aliasNorms: [...aliases] })));
 export const readStaleFactEmbeddingCensus: Member<'readStaleFactEmbeddingCensus'> = (brain, query) => guarded(() => storeCall({ member: 'readStaleFactEmbeddingCensus', sourceId: query.sourceId }, () => brain.readStaleFactEmbeddingCensus({ ...query })));
@@ -29,9 +36,9 @@ export const placeRelinkedFact: Member<'placeRelinkedFact'> = (brain, sourceId, 
 // The scan's date-typed columns: the store sends timestamptz values as ISO text, while PGLite hands a `Date` back.
 const SCAN_UNFENCED_FACT_DATES = ['valid_from', 'valid_until', 'expired_at'] as const;
 export const scanUnfencedFactRows: Member<'scanUnfencedFactRows'> = (brain, sourceId) => guarded(() => storeCall({ member: 'scanUnfencedFactRows', sourceId }, async () => (await brain.scanUnfencedFactRows({ sourceId })).map((row: UnfencedFactScanRow) => withDates(row, SCAN_UNFENCED_FACT_DATES))));
-export const setFactSupersededBy: Member<'setFactSupersededBy'> = (brain, sourceId, id, supersededBy) => { integer('setFactSupersededBy', Number(id)); return guarded(() => storeCall({ member: 'setFactSupersededBy', sourceId }, () => brain.setFactSupersededBy({ sourceId, id: Number(id), supersededBy }))); };
+export const setFactSupersededBy: Member<'setFactSupersededBy'> = (brain, sourceId, id, supersededBy) => { const factRow = factId('setFactSupersededBy', id); return guarded(() => storeCall({ member: 'setFactSupersededBy', sourceId }, () => brain.setFactSupersededBy({ sourceId, id: factRow, supersededBy }))); };
 export const stampConversationSourceWindows: Member<'stampConversationSourceWindows'> = (brain, pairs) => { pairs.forEach(pair => integer('stampConversationSourceWindows', pair.id)); return guarded(() => storeCall({ member: 'stampConversationSourceWindows' }, () => brain.stampConversationSourceWindows({ pairs: pairs.map(pair => ({ id: pair.id, w: pair.w ?? null })) }))); };
-export const updateFenceFactCells: Member<'updateFenceFactCells'> = (brain, sourceId, id, cells) => { integer('updateFenceFactCells', Number(id)); return guarded(() => storeCall({ member: 'updateFenceFactCells', sourceId }, () => brain.updateFenceFactCells({ sourceId, id: Number(id), ...cells }))); };
+export const updateFenceFactCells: Member<'updateFenceFactCells'> = (brain, sourceId, id, cells) => { const factRow = factId('updateFenceFactCells', id); return guarded(() => storeCall({ member: 'updateFenceFactCells', sourceId }, () => brain.updateFenceFactCells({ sourceId, id: factRow, ...cells }))); };
 export const adoptFactIntoFence: Member<'adoptFactIntoFence'> = (brain, sourceId, id, rowNum, slug, fact) => guarded(() => storeCall({ member: 'adoptFactIntoFence', sourceId }, () => brain.adoptFactIntoFence({ sourceId, id, rowNum, slug, fact })));
 export const clearFenceHoldRows: Member<'clearFenceHoldRows'> = (brain, key) => guarded(() => storeCall({ member: 'clearFenceHoldRows', sourceId: key.sourceId }, () => brain.clearFenceHoldRows(key)));
 export const moveKeptFactRows: Member<'moveKeptFactRows'> = (brain, sourceId, slug, ids, claimed) => guarded(() => storeCall({ member: 'moveKeptFactRows', sourceId }, () => brain.moveKeptFactRows(sourceId, slug, [...ids], [...claimed])));

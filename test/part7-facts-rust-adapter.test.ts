@@ -92,3 +92,26 @@ test('facts adapters preserve object and positional N-API payload shapes', async
     { member: 'readStaleFactEmbeddingCensus', args: [{ ...embedding, afterId: '0', lastId: '0', limit: 0 }] },
   ]);
 });
+
+test('fact id members refuse a string id that is not plain decimal digits, before any native call', async () => {
+  const calls: unknown[] = [];
+  const brain = new Proxy({}, { get: (_target, member) => (...nativeArgs: unknown[]) => {
+    calls.push([member, nativeArgs]);
+    return Promise.resolve([]);
+  } }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const members: Array<[keyof typeof adapters, (id: string) => unknown[]]> = [
+    ['expireAndDetachFact', id => ['src', id]],
+    ['expireFactInPlace', id => ['src', id]],
+    ['setFactSupersededBy', id => ['src', id, 2]],
+    ['updateFenceFactCells', id => ['src', id, cells]],
+  ];
+  for (const [name, args] of members) {
+    for (const id of ['1e2', ' 1', '0x10', '1.0', '', '01', '9007199254740993']) {
+      const error = await Promise.resolve().then(() => (adapters[name] as Adapter)(brain, ...args(id))).then(() => null, e => e);
+      expect({ name, id, code: (error as { code?: unknown } | null)?.code }).toEqual({ name, id, code: 'engine_capability_missing' });
+    }
+  }
+  expect(calls).toEqual([]);
+  await (adapters.expireAndDetachFact as Adapter)(brain, 'src', '100');
+  expect(calls).toEqual([['expireAndDetachFact', [{ sourceId: 'src', id: 100 }]]]);
+});
