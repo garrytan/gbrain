@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 344,
+    "count": 345,
     "gaps": [
       17,
       18,
@@ -17,11 +17,13 @@
       "CONTENT_CHUNKS_OCCURRENCE_GENERATION_INDEX": "b4f73db97ad878ef7256128ddef83fd11e2e08fd215e389d9e921a0daf04853d",
       "CONTENT_CHUNKS_OCCURRENCE_INDEX": "7b692ba777b30399ab5a3b100eb40b3b9d1b3fb2322dc4dc808ba8a4d667912c",
       "EXEMPT_RE": "e8b623114f4f77fc3abcfc479abec1442dbf41bc607e046d124b44572d59953c",
+      "EXPIRE_COVERED_SCOPE_FACTS_SQL": "b4c9661472cb8bdf752ffb4748ba1fa30a639b1f41bf47057dd5fb01e1959109",
       "FACTS_SUPERSEDED_BY_INDEX": "555c2b267989359a078de0f82cea830584bc0a268be6796bf526c0a9bed45905",
       "FACT_PURGES_ALL_SUBJECTS_INDEX": "99e2eb6c24134b539cb4cfd6e5ff66a724463525d09e9ba1fdde3c13f5787b6c",
       "FACT_PURGES_SUBJECT_INDEX": "f4fba07082f2e26da3fa51b0b689f3fe78a3d09afd20c1924dbc2fbe6b1560f1",
       "FACT_RELINK_TABLE_SQL": "1fdde4b99d0077365274096f294be64a992961c7b4544af794224de238b03630",
       "FACT_UNLINKED_INDEX_SQL": "87dcf23c3fa570d93bfb214b6bbb024faa9ff9bff227aa78869a29580be03298",
+      "FACT_WITHDRAWAL_STAMP_SETTING": "d04899b16d40981a42009741e68f5f0818c427fa9de24e1c84b5def770d1ab26",
       "FTS_CJK_BOUNDARY_REGEX": "e8605bc0f2c6f3ecd2b451cbc8a4fe27ae0974d048f0bea655533cf37e0ff88d",
       "FTS_INPUT_FUNCTION_SQL": "66e1b0698e456974839b80fa07d18a530048633a4f0e31ec9633ef0449d3eb58",
       "INGEST_LOG_MARKED_INDEX": "1099f19af7873878974239a9a6f1a627827221eebd75aea01896246e0809e91c",
@@ -119,9 +121,10 @@
       "textRebuildDuration": "72e388f0ffa80b1892a314ec7690ed196259ec396ddda3c729662cc17313ed45",
       "verifyProjectionStatistics": "0d231b04ecfbc5a4109d6fca9567bf4e8c9e9db6c3fbbb35212e026579ed6f67",
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
-      "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
+      "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59",
+      "withdrawalCoversRowSql": "4bdae58820fb2e5f4b3aedc511f085f4f2e67bc53ecfeb7f163a547cefdb1a5d"
     },
-    "latest": 349,
+    "latest": 350,
     "records": [
       {
         "handler": {
@@ -2276,8 +2279,8 @@
         "idempotent": true,
         "name": "durable_fact_withdrawals",
         "sql": {
-          "length": 4814,
-          "sha256": "b8a0ffcde1c3e87b62905a3484441f3f1e9c62e1fcfe5c35c69c50f3c40826c5"
+          "length": 5007,
+          "sha256": "9c1e9eb4c371b0c39da7cb7b331c6b3eb54c52441bd07bbd38da981d744395ed"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -2589,8 +2592,8 @@
         "idempotent": true,
         "name": "fact_withdrawal_subject",
         "sql": {
-          "length": 4786,
-          "sha256": "d079b6bf4b69a408ed990c1c3e6d4d59e8804816d8d40cad7d91e65886901d94"
+          "length": 4979,
+          "sha256": "96ef412555082d859f13d57f599a20fd71775d64b355d4904f7e29752c114523"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -2673,8 +2676,8 @@
         "idempotent": true,
         "name": "fact_withdrawal_normalized_fingerprint",
         "sql": {
-          "length": 5530,
-          "sha256": "d70fbb448e12f7dc25da530569d7dc31c163ac95de547642eb6b70038d8ddb73"
+          "length": 5723,
+          "sha256": "66176b8945fe4031a3033e480f95a0e1ae931fb7d51f34637c76f3771629eea1"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -4271,8 +4274,8 @@
         "idempotent": true,
         "name": "set_based_fact_insert_guards",
         "sql": {
-          "length": 13786,
-          "sha256": "5e7c0747a36bb19892fb1a47f0277e5aea1c69e44856704948e625d9f808330b"
+          "length": 14170,
+          "sha256": "b6270c32ed9ea500342bb3d71da6c8d582bcd0e7ed061a83b8b5ccb6817252fb"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -4579,8 +4582,8 @@
         "idempotent": true,
         "name": "outcome_markers_skip_purge_guard",
         "sql": {
-          "length": 7762,
-          "sha256": "197b0509578b229426ccff05a2cd9f8762fd38a5810f7b1f81633b45fd4b1b99"
+          "length": 8146,
+          "sha256": "21aedc9fc8a387aed8570db5285c3572375e1ad9325b5031464d3abc96d7a675"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -5030,8 +5033,8 @@
         "idempotent": true,
         "name": "member_page_withdrawal_scope",
         "sql": {
-          "length": 10333,
-          "sha256": "74a59e84662d5fc399f8527d82cd37b3a4e35fbefc02136d017d1782fee3e025"
+          "length": 10910,
+          "sha256": "e178708a3523ddc69660605aaa001701e1427217cf3f8fb74c99dc59fe5b2a8c"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -5763,6 +5766,28 @@
         "transaction": false,
         "verify": "absent",
         "version": 349
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "EXPIRE_COVERED_SCOPE_FACTS_SQL",
+            "FACT_WITHDRAWAL_STAMP_SETTING",
+            "failClosedLedgerGuards",
+            "withdrawalCoversRowSql"
+          ],
+          "sha256": "f8a556662e00b003c6ec7de1571b25b1b07b3a3af843e2919c372e2655d811b7"
+        },
+        "idempotent": true,
+        "name": "scope_page_withdrawal_guards",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 350
       }
     ],
     "versions": [
@@ -6109,7 +6134,8 @@
       346,
       347,
       348,
-      349
+      349,
+      350
     ]
   },
   "normalizer": "migrations-record-v1"

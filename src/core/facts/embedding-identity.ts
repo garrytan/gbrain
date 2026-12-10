@@ -3,11 +3,11 @@ import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { EMBED_MAX_CHARS } from '../ai/embed-batch-plan.ts';
 import { estimateTokens } from '../chunkers/token-estimate.ts';
 import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
+import { withdrawalCoversRowSql } from './withdrawal-schema.ts';
 
-// GST-2346: the withdrawal subjects that cover a fact (access/member-facts.ts withdrawalCoversFactSql): a fact on a member
-// page is covered by its page's own withdrawals alone.
-const WITHDRAWAL_SUBJECTS = "CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN ARRAY[f.source_markdown_slug] ELSE ARRAY['*', f.entity_slug] END";
-const WITHDRAWAL_SUBJECT_PREDICATE = `w.subject = ANY(${WITHDRAWAL_SUBJECTS})`;
+// The canonical rule for whether a withdrawal covers a fact (access/member-facts.ts withdrawalCoversFactSql), so a claim
+// forgotten on the scope page or on an unbacked name key is never sent to the embedding provider again.
+const WITHDRAWAL_SUBJECT_PREDICATE = withdrawalCoversRowSql('w', 'f');
 
 export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_by IS NULL
   AND (f.valid_until IS NULL OR f.valid_until>now())
