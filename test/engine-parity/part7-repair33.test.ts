@@ -12,7 +12,7 @@ import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { archiveSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, selected } = parityArms(testBackends());
 const request = '00000000-0000-4000-8000-000000000001';
 const reached = new Set<string>();
 
@@ -34,9 +34,8 @@ async function strict<T>(backend: string, name: string, body: () => Promise<T>):
 }
 
 afterAll(() => {
-  // Only the arms this run enabled: CI never sets DATABASE_URL and GBRAIN_TEST_RUST_ARM=1 in one job
-  // (part7-exact21.test.ts's pattern), so an unconditional check would never run there.
-  for (const backend of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])]) {
+  // Exactly the arms parityArms opened for this file (a Postgres-only selection has no PGLite arm).
+  for (const backend of selected()) {
     for (const name of [
       'replayPagePurges', 'restoreArchivedSource', 'writeReasonPurgeTombstones', 'expireCapturedFacts',
       'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts', 'replaceOpCheckpointAtVersion',
