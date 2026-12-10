@@ -145,6 +145,9 @@ export function verifyFenceBInTx(
   if (!(Date.parse(session.lease_expires_at) >= params.nowMs)) {
     return { ok: false, status: 409, code: 'lease_expired', message: 'Session lease has expired' };
   }
+  if (session.status === 'reconciling' && session.stop_requested_at === null) {
+    return { ok: false, status: 409, code: 'session_reconciling', message: 'Session is reconciling; pause mutations until reconcile settles' };
+  }
   if (
     session.status !== 'starting' &&
     session.status !== 'running' &&
@@ -701,8 +704,8 @@ export function applyFenceBAckInTx(
       .run(
         'cmd_' + randomUUID().replace(/-/g, ''),
         ctx.sessionId,
-        fb.session.owner_principal_id,
-        fb.session.grant_id,
+        ctx.cmd.principal_id,
+        ctx.cmd.grant_id,
         fb.handoff.to_target_id,
         stageIdem,
         sha256Hex(stageIdem),
@@ -869,8 +872,8 @@ export function applyFenceCAckInTx(
       .run(
         'cmd_' + randomUUID().replace(/-/g, ''),
         ctx.sessionId,
-        fc.session.owner_principal_id,
-        fc.session.grant_id,
+        ctx.cmd.principal_id,
+        ctx.cmd.grant_id,
         fc.handoff.to_target_id,
         actIdem,
         sha256Hex(actIdem),

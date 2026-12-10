@@ -348,18 +348,20 @@ export function sweepRelayV2Once(
     // 3. Expired leased commands (attempt_expires_at <= nowIso).
     const staleLeased = store
       .prepareStatement(
-        "SELECT command_id, session_id, target_id, kind, COALESCE(json_extract(payload_json, '$.mode'), '') AS mode FROM relay_v2_commands WHERE status = 'leased' AND attempt_expires_at IS NOT NULL AND attempt_expires_at <= ?",
+        "SELECT command_id, session_id, target_id, kind, idempotency_key, COALESCE(json_extract(payload_json, '$.mode'), '') AS mode, COALESCE(json_extract(payload_json, '$.reason'), '') AS reason FROM relay_v2_commands WHERE status = 'leased' AND attempt_expires_at IS NOT NULL AND attempt_expires_at <= ?",
       )
-      .all(nowIso) as Array<{ command_id: string; session_id: string; target_id: string; kind: string; mode: string }>;
+      .all(nowIso) as Array<{ command_id: string; session_id: string; target_id: string; kind: string; idempotency_key: string; mode: string; reason: string }>;
 
     for (const cmd of staleLeased) {
       const isDurableStop = cmd.kind === 'stop' && cmd.mode !== 'interrupt_turn';
+      const isUnverifiedForkFenceStop =
+        isDurableStop && (cmd.idempotency_key.startsWith('fence_stop:') || cmd.reason === 'forked_while_source_unverified');
       if (isDurableStop || cmd.kind === 'handoff_abort' || cmd.kind === 'reconcile') {
         const sess = store.getSession(cmd.session_id);
         const ineligible =
           !sess ||
           (cmd.kind === 'reconcile' && sess.status !== 'reconciling') ||
-          (isDurableStop && (sess.status === 'completed' || sess.status === 'failed' || sess.status === 'cancelled'));
+          (isDurableStop && (sess.status === 'completed' || sess.status === 'failed' || (sess.status === 'cancelled' && !isUnverifiedForkFenceStop)));
         if (ineligible) {
           store
             .prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'control_command_obsolete', updated_at = ? WHERE command_id = ? AND status = 'leased'")

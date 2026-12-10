@@ -530,7 +530,7 @@ export class RelayV2WorkerServer {
         });
         if (!fb.ok) {
           sessionResults.push({ session_id: sid, accepted: false, fenced_reason: fb.code });
-          killSessionIds.push(sid);
+          if (fb.code !== 'session_reconciling') killSessionIds.push(sid);
           continue;
         }
         store
@@ -725,7 +725,9 @@ export class RelayV2WorkerServer {
           store.prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'status_not_reconciling', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
           continue;
         }
-        if (cmd.kind === 'stop' && !isInterruptTurn && RELAY_V2_TERMINAL_SESSION_STATUSES.includes(sess.status)) {
+        const isUnverifiedForkFenceStop =
+          cmd.kind === 'stop' && !isInterruptTurn && (cmd.idempotency_key.startsWith('fence_stop:') || cmd.payload.reason === 'forked_while_source_unverified');
+        if (cmd.kind === 'stop' && !isInterruptTurn && RELAY_V2_TERMINAL_SESSION_STATUSES.includes(sess.status) && !(sess.status === 'cancelled' && isUnverifiedForkFenceStop)) {
           store.prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'session_already_terminal', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
           continue;
         }
@@ -762,6 +764,7 @@ export class RelayV2WorkerServer {
             const aprRow = aprId ? (store.prepareStatement('SELECT delivery_status, worker_incarnation_id FROM relay_v2_approvals WHERE approval_id = ? AND session_id = ?').get(aprId, sess.session_id) as { delivery_status: string; worker_incarnation_id: string } | null) : null;
             if (!aprRow || aprRow.delivery_status !== 'queued' || aprRow.worker_incarnation_id !== workerIncarnationId) {
               store.prepareStatement("UPDATE relay_v2_commands SET status = 'cancelled', error_code = 'approval_invalidated', updated_at = ? WHERE command_id = ? AND status = 'queued'").run(nowIso, cmd.command_id);
+              invalidateAprIfNeeded(cmd.kind, cmd.command_id);
               continue;
             }
           }
@@ -991,13 +994,11 @@ export class RelayV2WorkerServer {
           if (typeof parsed.status !== 'string') {
             return { ok: false as const, status: 400 as const, code: 'invalid_state_event', message: 'session.state event requires status string' };
           }
+          if (simulatedStatus === 'handing_off' && (parsed.status === 'running' || parsed.status === 'idle')) {
+            continue;
+          }
           if (!isAllowedWorkerStateTransition(simulatedStatus, parsed.status)) {
-            return {
-              ok: false as const,
-              status: 409 as const,
-              code: 'invalid_state_transition',
-              message: `Worker cannot transition session from ${simulatedStatus} to ${parsed.status}`,
-            };
+            return { ok: false as const, status: 409 as const, code: 'invalid_state_transition', message: `Worker cannot transition session from ${simulatedStatus} to ${parsed.status}` };
           }
           simulatedStatus = parsed.status;
         }
@@ -1067,27 +1068,17 @@ export class RelayV2WorkerServer {
       normalizedExpiresAt = new Date(Math.min(parsedExpMs, nowMs + 24 * 3_600_000)).toISOString();
     }
     const store = this.opts.store;
-    const aprSanOpts = store.getSanitizeOptsForSession(sessionId);
-    for (const [fName, fVal] of [['native_request_id', nativeRequestId], ['turn_id', body.turn_id], ['item_id', body.item_id]] as const) {
-      if (typeof fVal === 'string' && fVal.length > 0) {
-        const s = relayV2Sanitize(fVal, aprSanOpts);
-        if (!s.ok || String(s.value) !== fVal) {
-          return jsonResp(422, renderRelayV2Error(relaySecretBlockedError(`approval ${fName} blocked`), defaultRelayV2RenderContext('http')));
-        }
-      }
-    }
-
     try {
       const txOut = store.runInImmediateTx(() => {
-        const fb = verifyFenceBInTx(store, {
-          grantId: grant.grant_id,
-          targetId,
-          workerIncarnationId,
-          sessionId,
-          leaseEpoch,
-          nowMs,
-        });
+        const fb = verifyFenceBInTx(store, { grantId: grant.grant_id, targetId, workerIncarnationId, sessionId, leaseEpoch, nowMs });
         if (!fb.ok) return fb;
+        const aprSanOpts = store.getSanitizeOptsForSession(sessionId);
+        for (const [fName, fVal] of [['native_request_id', nativeRequestId], ['turn_id', body.turn_id], ['item_id', body.item_id]] as const) {
+          if (typeof fVal === 'string' && fVal.length > 0) {
+            const s = relayV2Sanitize(fVal, aprSanOpts);
+            if (!s.ok || String(s.value) !== fVal) throw relaySecretBlockedError(`approval ${fName} blocked`);
+          }
+        }
         const created = createSessionApproval(store, {
           session_id: sessionId,
           lease_epoch: leaseEpoch,
@@ -1333,6 +1324,16 @@ export class RelayV2WorkerServer {
     }
 
     const store = this.opts.store;
+    const nowMs = this.now();
+    const preAck = store.runInReadTx(() => {
+      const fa = verifyFenceAWithIncarnationInTx(store, grant.grant_id, targetId, workerIncarnationId, nowMs);
+      if (!fa.ok) return fa;
+      const cRow = store.prepareStatement('SELECT session_id, target_id FROM relay_v2_commands WHERE command_id = ?').get(commandId) as { session_id: string; target_id: string } | null;
+      if (!cRow) return { ok: false as const, status: 404 as const, code: 'command_not_found', message: 'Command not found' };
+      if (cRow.target_id !== targetId || cRow.session_id !== sessionId) return { ok: false as const, status: 409 as const, code: 'command_binding_mismatch', message: 'Command does not match session/target' };
+      return { ok: true as const };
+    });
+    if (!preAck.ok) return jsonResp(preAck.status, { error: preAck.code, code: preAck.code, message: preAck.message });
     const sanOpts = store.getSanitizeOptsForSession(sessionId);
     let cleanReceipt: Record<string, unknown> | null = null;
     if (body.native_receipt !== undefined && body.native_receipt !== null) {
@@ -1360,7 +1361,6 @@ export class RelayV2WorkerServer {
       cleanReconcileBody = { ...body, reconcile_result: recSan.value };
     }
 
-    const nowMs = this.now();
     const nowIso = new Date(nowMs).toISOString();
     const rawErrorCode = asNonEmptyString(body.error_code, 128);
     let errorCode: string | null = rawErrorCode;

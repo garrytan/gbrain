@@ -453,6 +453,7 @@ export class AcpStdioSession {
   private lastConfirmedPromptTurnId: string | null = null;
   private fencedKilled = false;
   private closed = false;
+  private exited = false;
   private exitCode: number | null = null;
   private exitSignal: NodeJS.Signals | null = null;
   private readonly exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
@@ -478,7 +479,8 @@ export class AcpStdioSession {
     });
     this.exitPromise = new Promise((resolve) => {
       this.child.once('error', (err) => {
-        if (this.closed) return;
+        this.exited = true;
+        if (this.closed) { resolve({ code: null, signal: null }); return; }
         this.closed = true;
         for (const [id, p] of this.pendingRpc) {
           clearTimeout(p.timer);
@@ -494,6 +496,7 @@ export class AcpStdioSession {
         resolve({ code: null, signal: null });
       });
       this.child.once('exit', (code, signal) => {
+        this.exited = true;
         this.closed = true;
         this.exitCode = code;
         this.exitSignal = signal;
@@ -579,7 +582,7 @@ export class AcpStdioSession {
   }
 
   async stopGraceful(graceMs = 2_000): Promise<{ stopped: boolean; exitCode: number | null; signal: NodeJS.Signals | null }> {
-    if (this.closed) {
+    if (this.exited) {
       return { stopped: true, exitCode: this.exitCode, signal: this.exitSignal };
     }
     if (this.nativeSessionId) {
@@ -615,7 +618,7 @@ export class AcpStdioSession {
       } catch { // silent-read-ok: process group already fully exited
       }
     }
-    return { stopped: this.closed, exitCode: this.exitCode, signal: this.exitSignal };
+    return { stopped: this.exited, exitCode: this.exitCode, signal: this.exitSignal };
   }
 
   async initializeAndOpen(): Promise<{
@@ -770,6 +773,7 @@ export class AcpStdioSession {
       const isTimeout = err instanceof AcpRpcTimeoutError;
       if (isTimeout) {
         this.turnUncertain = true;
+        this.cancelPendingPermissions();
         if (this.isAlive && this.nativeSessionId) {
           try {
             this.writeJsonRpc({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.nativeSessionId } });
@@ -910,13 +914,18 @@ export class AcpStdioSession {
     };
   }
 
+  private cancelPendingPermissions(): void {
+    for (const [reqId, pending] of this.pendingPermissions) {
+      this.pendingPermissions.delete(reqId);
+      try { this.writeJsonRpc({ jsonrpc: '2.0', id: pending.rpcId, result: { outcome: { outcome: 'cancelled' } } }); } catch { // silent-read-ok: stdin may already be closed
+      }
+    }
+  }
+
   async interruptTurn(timeoutMs = 5_000): Promise<boolean> {
     if (!this.nativeSessionId || !this.isAlive) return false;
-    this.writeJsonRpc({
-      jsonrpc: '2.0',
-      method: 'session/cancel',
-      params: { sessionId: this.nativeSessionId },
-    });
+    this.cancelPendingPermissions();
+    this.writeJsonRpc({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.nativeSessionId } });
     const deadline = Date.now() + timeoutMs;
     while (this.activePromptRpcId !== null && this.isAlive && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 20));

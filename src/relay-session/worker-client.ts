@@ -771,11 +771,8 @@ export class RelayV2WorkerDaemon {
     };
     const acceptedIds: string[] = [];
     for (const s of data.sessions ?? []) {
-      if (s.accepted) {
-        acceptedIds.push(s.session_id);
-      } else {
-        this.selfFence.markFenced(s.session_id, s.fenced_reason ?? 'core_fenced');
-      }
+      if (s.accepted) acceptedIds.push(s.session_id);
+      else if (s.fenced_reason !== 'session_reconciling') this.selfFence.markFenced(s.session_id, s.fenced_reason ?? 'core_fenced');
     }
     for (const killSid of data.kill_session_ids ?? []) {
       this.selfFence.markFenced(killSid, 'core_kill_instruction');
@@ -1303,15 +1300,12 @@ export class RelayV2WorkerDaemon {
       if (resumeText.trim().length > 0) {
         const res = await managed.acp.steer(resumeText, 'auto');
         if (res.delivery_state !== 'applied' || !res.confirmed) {
+          const outcome = res.delivery_state === 'outcome_unknown' ? 'outcome_unknown' : 'rejected';
           await this.opts.rpc.ack({
-            target_id: this.targetId,
-            worker_incarnation_id: this.workerIncarnationId,
-            session_id: cmd.session_id,
-            lease_epoch: cmd.expected_epoch,
-            command_id: cmd.command_id,
-            attempt_token: cmd.attempt_token,
-            outcome: 'rejected',
-            error_code: res.error ?? 'resume_steer_unconfirmed',
+            target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,
+            session_id: cmd.session_id, lease_epoch: cmd.expected_epoch,
+            command_id: cmd.command_id, attempt_token: cmd.attempt_token,
+            outcome, error_code: res.error ?? 'resume_steer_unconfirmed',
           });
           return;
         }
@@ -1395,7 +1389,7 @@ export class RelayV2WorkerDaemon {
             managed.pendingEvents.length = 0;
             break;
           }
-          if (res.status === 429 || res.status >= 500) {
+          if (res.status === 429 || res.status >= 500 || (res.status === 409 && code === 'session_reconciling')) {
             managed.pendingEvents.unshift(...batch);
             this.scheduleEventFlushRetry(managed, 500);
             break;

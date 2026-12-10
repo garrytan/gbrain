@@ -235,8 +235,8 @@ export class RelayV2Store {
       const parsed = JSON.parse(row.allowed_workspace_roots_json) as unknown;
       const roots = Array.isArray(parsed) ? parsed.filter((r): r is string => typeof r === 'string' && r.length > 0) : [];
       return roots.length > 0 ? { ...base, allowedWorkspaceRoots: [...(base.allowedWorkspaceRoots ?? []), ...roots] } : base;
-    } catch { // silent-read-ok: malformed allowed_workspace_roots_json falls back to default sanitizer opts
-      return this.defaultSanitizeOpts;
+    } catch { // silent-read-ok: malformed allowed_workspace_roots_json falls back to session sanitizer opts
+      return base;
     }
   }
 

@@ -1247,6 +1247,14 @@ describe('Relay v2 PR 3: 4 Transactional Fences (A/B/C/D), Non-Persistent Quaran
       expect(res.outcome_unknown_commands.length).toBe(1);
       expect(res.requeued_stop_commands.length).toBe(1);
       expect(res.expired_approvals).toBe(1);
+      const expAprRow = store
+        .prepareStatement("SELECT status, delivery_status, resolved_at FROM relay_v2_approvals WHERE session_id = ? AND native_request_id = 'nat_exp'")
+        .get(s1.session.session_id) as { status: string; delivery_status: string; resolved_at: string | null };
+      expect(expAprRow.status).toBe('expired');
+      expect(expAprRow.delivery_status).toBe('none');
+      expect(expAprRow.resolved_at).not.toBeNull();
+      const expEvents = store.readSessionEvents(s1.session.session_id, { afterSeq: 0, limit: 50 }).events;
+      expect(expEvents.some((e) => e.kind === 'approval.resolved' && e.payload_json && String(e.payload_json).includes('"expired"'))).toBe(true);
 
       const steerRow = mapCommandRow(
         store.prepareStatement('SELECT * FROM relay_v2_commands WHERE command_id = ?').get('cmd_steer_exp') as Record<string, unknown>,
@@ -1635,6 +1643,10 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
       await waitFor(() => {
         const read = store.readSessionEvents(sid, { afterSeq: 0, limit: 200 });
         return read.events.some((e) => e.payload_json && String((JSON.parse(e.payload_json) as any)?.text ?? '').includes('PERM_DECISION:allow_once'));
+      }, 6_000);
+      await waitFor(() => {
+        const r = store.prepareStatement('SELECT status, delivery_status, resolved_at FROM relay_v2_approvals WHERE approval_id = ?').get(pendingAppr!.approval_id) as { status: string; delivery_status: string; resolved_at: string | null } | null;
+        return r?.delivery_status === 'delivered' && r?.status === 'approved' && r?.resolved_at !== null;
       }, 6_000);
 
       // 3. Stop session -> transitions stopping -> cancelled and kills live child PID!
@@ -2092,7 +2104,8 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
         await acpSess.stopGraceful(500);
       }
 
-      // 6e. handleApprovals rejects credential-bearing native_request_id with 422; handleAck rejects credential-bearing remote_ref_name with 422!
+      // 6e. handleApprovals rejects credential-bearing native_request_id with 422 on an active owned session; handleAck rejects credential-bearing remote_ref_name with 422 on an owned command!
+      store.prepareStatement("UPDATE relay_v2_sessions SET status = 'idle' WHERE session_id = ?").run(sid);
       const badAprId = 'nr_' + RELAY_V2_TOKEN_PREFIX + 'cafebabe'.repeat(8);
       const badAprRes = await rpc.submitApproval({
         target_id: 'r147-target',
@@ -2111,7 +2124,7 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
         worker_incarnation_id: 'inc_r147_v2',
         session_id: sid,
         lease_epoch: 1,
-        command_id: 'cmd_nonexistent',
+        command_id: aprCmd2.command_id,
         attempt_token: 'att_x',
         outcome: 'applied',
         remote_ref_name: 'refs/heads/' + RELAY_V2_TOKEN_PREFIX + '11223344'.repeat(8),
@@ -2427,6 +2440,194 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
       mkdirSync(rootB, { recursive: true });
       store.prepareStatement('UPDATE relay_v2_targets SET allowed_workspace_roots_json = ? WHERE target_id = ?').run(JSON.stringify([rootB]), 'owner-host-1');
       expect(store.getSanitizeOptsForSession(steerSess.session_id).allowedWorkspaceRoots).toContain(rootB);
+
+      // 11. approve ACK outcome_unknown preserves status & resolved_at, invalidates delivery_status, and moves session to reconciling
+      store.prepareStatement("UPDATE relay_v2_sessions SET status = 'idle' WHERE session_id = ?").run(steerSess.session_id);
+      store.prepareStatement("UPDATE relay_v2_approvals SET delivery_command_id = 'cmd_apr_unk_p6' WHERE approval_id = 'apr_res_exp_p5'").run();
+      store.prepareStatement(
+        "INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, attempt_token, attempt_expires_at, created_at, updated_at, expires_at) VALUES ('cmd_apr_unk_p6', ?, 'alice-example', ?, 'owner-host-1', 'approve', 'idem_apr_unk_p6', ?, 1, ?, 'leased', 'att_apr_unk_p6', ?, ?, ?, ?)",
+      ).run(steerSess.session_id, ctrl.grant.grant_id, 'e'.repeat(64), JSON.stringify({ approval_id: 'apr_res_exp_p5', decision: 'approve' }), new Date(nowMs + 60_000).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs + 120_000).toISOString());
+      const aprUnkAck = await rpc.ack({
+        target_id: 'owner-host-1',
+        worker_incarnation_id: 'winc_p3_2',
+        session_id: steerSess.session_id,
+        lease_epoch: 1,
+        command_id: 'cmd_apr_unk_p6',
+        attempt_token: 'att_apr_unk_p6',
+        outcome: 'outcome_unknown',
+      });
+      expect(aprUnkAck.status).toBe(200);
+      const aprAfterUnk = store.prepareStatement("SELECT status, delivery_status, resolved_at FROM relay_v2_approvals WHERE approval_id = 'apr_res_exp_p5'").get() as { status: string; delivery_status: string; resolved_at: string };
+      expect(aprAfterUnk.status).toBe('approved');
+      expect(aprAfterUnk.delivery_status).toBe('invalidated');
+      expect(aprAfterUnk.resolved_at).toBe(resExpAt);
+      expect(store.getSession(steerSess.session_id)?.status).toBe('reconciling');
+
+      // 12. Live reconciling session heartbeat returns session_reconciling WITHOUT adding to kill_session_ids
+      const hbRec = await rpc.heartbeat({
+        target_id: 'owner-host-1',
+        worker_incarnation_id: 'winc_p3_2',
+        sessions: [{ session_id: steerSess.session_id, lease_epoch: 1 }],
+        command_leases: [],
+      });
+      expect(hbRec.status).toBe(200);
+      const hbRecSess = (hbRec.data.sessions as Array<{ session_id: string; accepted: boolean; fenced_reason?: string }>).find((s) => s.session_id === steerSess.session_id);
+      expect(hbRecSess?.accepted).toBe(false);
+      expect(hbRecSess?.fenced_reason).toBe('session_reconciling');
+      expect((hbRec.data.kill_session_ids as string[]) ?? []).not.toContain(steerSess.session_id);
+
+      // 13. handing_off session preserves message.complete WAL events when batch carries observational session.state: idle
+      store.prepareStatement("UPDATE relay_v2_sessions SET status = 'handing_off' WHERE session_id = ?").run(steerSess.session_id);
+      const hoEvRes = await rpc.pushEvents({
+        target_id: 'owner-host-1',
+        worker_incarnation_id: 'winc_p3_2',
+        session_id: steerSess.session_id,
+        lease_epoch: 1,
+        events: [
+          { event_id: 'ev_ho_msg_p6', ts: new Date(nowMs).toISOString(), kind: 'message.complete', payload: { text: 'preserved during handoff' } },
+          { event_id: 'ev_ho_idle_p6', ts: new Date(nowMs).toISOString(), kind: 'session.state', payload: { status: 'idle' } },
+        ],
+      });
+      expect(hoEvRes.status).toBe(200);
+      expect(store.getSession(steerSess.session_id)?.status).toBe('handing_off');
+      expect(store.readSessionEvents(steerSess.session_id, { afterSeq: 0, limit: 200 }).events.some((e) => e.event_id === 'ev_ho_msg_p6')).toBe(true);
+
+      // 14. Cross-target workspace-root & command-ID oracle resistance on /worker/approvals and /worker/ack
+      const foreignWg = issueRelayV2Grant(store, {
+        principal_id: 'bob-example',
+        label: 'foreign-b',
+        role: 'worker',
+        bound_target_id: 'foreign-host-b',
+        max_isolation_level: 'same_uid_advisory',
+        worker_trust_tier: 'owner_only',
+        allowed_harnesses: ['codex'],
+        require_route: 'loopback',
+        now: new Date(nowMs),
+      });
+      const foreignRpc = new RelayV2WorkerRpcClient({ mode: 'http', baseUrl: server.workerBaseUrl, bearerToken: foreignWg.token! });
+      await foreignRpc.register({
+        target_id: 'foreign-host-b',
+        worker_incarnation_id: 'winc_foreign_b',
+        label: 'Foreign',
+        kind: 'local_host',
+        isolation_level: 'same_uid_advisory',
+        trust_tier: 'owner_only',
+        can_enforce_approvals: false,
+        transport: 'worker_pull',
+        allowed_workspace_roots: [dir],
+        drivers: [{ driver_id: 'acp-stdio:codex', harness_id: 'codex', available: true }],
+        harnesses: ['codex'],
+      });
+      const oracleAppr = await foreignRpc.submitApproval({
+        target_id: 'foreign-host-b',
+        worker_incarnation_id: 'winc_foreign_b',
+        session_id: steerSess.session_id,
+        lease_epoch: 1,
+        native_request_id: join(rootB, 'probe.txt'),
+        action_kind: 'command',
+        action: { argv: ['ls'], cwd_rel: '.', env_keys: [] },
+      });
+      expect(oracleAppr.status).toBe(409);
+      const oracleAck = await foreignRpc.ack({
+        target_id: 'foreign-host-b',
+        worker_incarnation_id: 'winc_foreign_b',
+        session_id: steerSess.session_id,
+        lease_epoch: 1,
+        command_id: 'cmd_apr_unk_p6',
+        attempt_token: 'att_apr_unk_p6',
+        outcome: 'applied',
+        remote_ref_name: join(rootB, 'probe.txt'),
+      });
+      expect(oracleAck.status).toBe(409);
+
+      // 15. Unverified-fork fence_stop is delivered on pull and re-queued by sweeper even though source status='cancelled'
+      const { session: forkSess } = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'Fork Fence Stop',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio:codex',
+        lease_owner_target_id: 'owner-host-1',
+        workspace_handle: 'repo-p3',
+        idempotency_key: 'idem_fork_stop_p6',
+        request_hash: 'a'.repeat(64),
+        lease_expires_at: new Date(nowMs + 60_000).toISOString(),
+        expires_at: new Date(nowMs + 86_400_000).toISOString(),
+        now: new Date(nowMs),
+      });
+      store.prepareStatement("UPDATE relay_v2_sessions SET status = 'cancelled', stop_reason = 'forked_while_source_unverified' WHERE session_id = ?").run(forkSess.session_id);
+      store.prepareStatement(
+        "INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at) VALUES ('cmd_fence_stop_p6', ?, 'alice-example', ?, 'owner-host-1', 'stop', ?, ?, 1, ?, 'queued', ?, ?, ?)",
+      ).run(forkSess.session_id, ctrl.grant.grant_id, `fence_stop:${forkSess.session_id}:idem1`, 'a'.repeat(64), JSON.stringify({ mode: 'stop_session', reason: 'forked_while_source_unverified' }), new Date(nowMs).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs + 86_400_000).toISOString());
+      const pullFork = await rpc.pull({ target_id: 'owner-host-1', worker_incarnation_id: 'winc_p3_2', wait_ms: 0 });
+      const leasedFence = (pullFork.data.commands ?? []).find((c) => c.command_id === 'cmd_fence_stop_p6');
+      expect(leasedFence).toBeDefined();
+      // Expire its attempt lease -> sweeper must re-queue fence_stop (never cancel as obsolete)
+      store.prepareStatement("UPDATE relay_v2_commands SET attempt_expires_at = ? WHERE command_id = 'cmd_fence_stop_p6'").run(new Date(nowMs - 1_000).toISOString());
+      const swFork = sweepRelayV2Once(store, { now: new Date(nowMs) });
+      expect(swFork.requeued_stop_commands).toContain('cmd_fence_stop_p6');
+      const pullFork2 = await rpc.pull({ target_id: 'owner-host-1', worker_incarnation_id: 'winc_p3_2', wait_ms: 0 });
+      const leasedFence2 = (pullFork2.data.commands ?? []).find((c) => c.command_id === 'cmd_fence_stop_p6');
+      expect(leasedFence2).toBeDefined();
+      const ackFork = await rpc.ack({
+        target_id: 'owner-host-1',
+        worker_incarnation_id: 'winc_p3_2',
+        session_id: forkSess.session_id,
+        lease_epoch: 1,
+        command_id: 'cmd_fence_stop_p6',
+        attempt_token: leasedFence2!.attempt_token,
+        outcome: 'applied',
+        stop_confirmed: true,
+      });
+      expect(ackFork.status).toBe(200);
+
+      // 16. Handoff stage/activate inherit initiating grant (not original session start grant)
+      const secondCtrl = issueRelayV2Grant(store, {
+        principal_id: 'carol-example',
+        label: 'ctrl-2',
+        role: 'controller',
+        require_route: 'loopback',
+        now: new Date(nowMs),
+      });
+      const { session: hoSess } = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'Handoff Grant Propagation',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio:codex',
+        lease_owner_target_id: 'owner-host-1',
+        workspace_handle: 'repo-p3',
+        idempotency_key: 'idem_ho_grant_p6',
+        request_hash: 'b'.repeat(64),
+        lease_expires_at: new Date(nowMs + 60_000).toISOString(),
+        expires_at: new Date(nowMs + 86_400_000).toISOString(),
+        now: new Date(nowMs),
+      });
+      store.prepareStatement("UPDATE relay_v2_sessions SET status = 'handing_off' WHERE session_id = ?").run(hoSess.session_id);
+      store.prepareStatement(
+        "INSERT INTO relay_v2_handoffs (handoff_id, session_id, idempotency_key, request_hash, from_target_id, to_target_id, from_epoch, to_epoch, to_harness_id, to_driver_id, strategy, phase, created_at, updated_at, export_deadline_at) VALUES ('ho_grant_p6', ?, 'idem_ho_p6', ?, 'owner-host-1', 'foreign-host-b', 1, 2, 'codex', 'acp-stdio:codex', 'patch_bundle', 'exporting', ?, ?, ?)",
+      ).run(hoSess.session_id, 'b'.repeat(64), new Date(nowMs).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs + 60_000).toISOString());
+      store.prepareStatement(
+        "INSERT INTO relay_v2_commands (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, attempt_token, attempt_expires_at, created_at, updated_at, expires_at) VALUES ('cmd_ho_exp_p6', ?, 'carol-example', ?, 'owner-host-1', 'handoff_export', 'idem_ho_exp_p6', ?, 1, ?, 'leased', 'att_ho_exp_p6', ?, ?, ?, ?)",
+      ).run(hoSess.session_id, secondCtrl.grant.grant_id, 'b'.repeat(64), JSON.stringify({ handoff_id: 'ho_grant_p6' }), new Date(nowMs + 60_000).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs).toISOString(), new Date(nowMs + 120_000).toISOString());
+      const hoExpAck = await rpc.ack({
+        target_id: 'owner-host-1',
+        worker_incarnation_id: 'winc_p3_2',
+        session_id: hoSess.session_id,
+        lease_epoch: 1,
+        command_id: 'cmd_ho_exp_p6',
+        attempt_token: 'att_ho_exp_p6',
+        outcome: 'applied',
+        source_quiesced: true,
+        bundle_artifact_ref: 'art_bundle_p6',
+        transcript_artifact_ref: 'art_tx_p6',
+        manifest_sha256: 'c'.repeat(64),
+        resolved_transport: 'patch_bundle',
+      });
+      expect(hoExpAck.status).toBe(200);
+      const stageCmdRow = store.prepareStatement("SELECT principal_id, grant_id FROM relay_v2_commands WHERE session_id = ? AND kind = 'handoff_stage'").get(hoSess.session_id) as { principal_id: string; grant_id: string };
+      expect(stageCmdRow.principal_id).toBe('carol-example');
+      expect(stageCmdRow.grant_id).toBe(secondCtrl.grant.grant_id);
     } finally {
       await server.stop();
       store.close();
