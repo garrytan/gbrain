@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/access-writes.test.ts:
+  Setting up brain schema (v349)...
+(pass) remote writes under member read access (pglite, repo-less) > an unlisted member and an unbound token get the canonical page_not_found on every mutating op, and the page is unchanged [317.01ms]
+(pass) remote writes under member read access (pglite, repo-less) > under GBRAIN_REMOTE_PRIVATE_PAGES=1 an unlisted member is still refused [42.12ms]
+(pass) remote writes under member read access (pglite, repo-less) > a listed member writes its own page through the same ops [440.69ms]
+(pass) remote writes under member read access (pglite, repo-less) > a malformed readable_by is refused before anything is written, naming the entry and the corrected form [7.98ms]
+[persistence] phase=preparation reason=readable_by_invalid message="readable_by would leave this page unreadable by this connection." request_id=97cfd248-23eb-4f36-85a3-6d882aadc574 operation=edit_page source=aw-team slug=notes/alice-ledger principal=legacy_token elapsed_ms=54; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=readable_by_invalid message="This write removes readable_by from a page that names readers." request_id=1ded5b0f-900f-4656-96e5-38e60d414d44 operation=put_page source=aw-team slug=notes/alice-new principal=legacy_token elapsed_ms=33; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) remote writes under member read access (pglite, repo-less) > a remote write cannot lock its writer out or drop readable_by [177.08ms]
+(pass) remote writes under member read access (pglite, repo-less) > publication re-resolves the writer: a stored write whose member is disabled before commit is refused, and a hatch does not relax it [55.29ms]
+(pass) remote writes under member read access (pglite, repo-less) > a member satisfying a folder rule writes pages under it through the durable write path; an unlisted member is still refused [289.07ms]
+(pass) remote writes under member read access (pglite, repo-less) > remove_link on an edge of a page the caller cannot read answers exactly as for a missing page and removes nothing [33.68ms]
+(pass) remote writes under member read access (pglite, repo-less) > the remote links effect skips a page the writer cannot read exactly as a missing one, under a privacy hatch too [684.36ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) remote writes under member read access (pglite, repo-less) > a stdio server bound to a member through mcp.stdio_member writes that member's pages; unbound it is refused [151.11ms]
+(pass) remote writes under member read access (pglite, repo-less) > GST-363: a stdio server started with --stdio-member writes as that member, ahead of config, and stamps it on the stored write [87.57ms]
+(pass) remote writes under member read access (pglite, repo-less) > under a privacy hatch the links effect resolves a stdio writer bound to a reader as that member: its mention edge is kept [113.43ms]
+[facts] keyless: automatic fact extraction off — memory comes from agent-authored `## Facts` fences and the `remember` verb. One optional key enables automatic extraction (OpenAI or Anthropic).
+(pass) remote writes under member read access (pglite, repo-less) > extract_facts treats a restricted source_slug exactly like a missing one [18.26ms]
+
+ 13 pass
+ 0 fail
+ 137 expect() calls
+Ran 13 tests across 1 file. [4.79s]

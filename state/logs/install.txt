@@ -1,0 +1,6 @@
+bun install v1.4.5 (a7733435c)
+warn: Slow filesystem detected. If /home/ubuntu/.bun/install/cache is a network drive, consider setting $BUN_INSTALL_CACHE_DIR to a local folder.
+
++ @gskills/core@https://github.com/garrytan/gskills/releases/download/v1.0.0/gskills-core-1.0.0.tgz
+
+1 package installed [835.00ms]

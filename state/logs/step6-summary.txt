@@ -1,0 +1,38 @@
+typecheck rc=0
+check:regen-all rc=0
+check:module-size rc=0
+check:function-size rc=0
+check:engine-raw-sql-ratchet rc=0
+check:engine-sql-ratchet rc=0
+check:engine-dynamic-import rc=0
+check:jsonb rc=0
+check:jsonb-params rc=0
+check:getpage-scope rc=0
+check:test-placeholders rc=0
+check:core-world-reads rc=0
+check:test-names rc=0
+master-preserved rc=0
+== s6-hidden-citation-review-m1-pglite:  11 pass  0 fail 
+== s6-hidden-citation-review-m1-pg:  22 pass  0 fail 
+== s6-carbon-fixbatch-pglite:  30 pass  0 fail 
+== s6-carbon-fixbatch-pg:  60 pass  0 fail 
+== s6-hidden-citation-segmented-and-caps-pglite:  11 pass  0 fail 
+== s6-hidden-citation-segmented-and-caps-pg:  22 pass  0 fail 
+== s6-edit-hidden-citations-pglite:  9 pass  0 fail 
+== s6-edit-hidden-citations-pg:  17 pass  0 fail 
+== s6-hidden-citation-links-and-floors-pglite:  11 pass  0 fail 
+== s6-hidden-citation-links-and-floors-pg:  22 pass  0 fail 
+== s6-write-authority-revocation-pglite:  15 pass  0 fail 
+== s6-write-authority-revocation-pg:  30 pass  0 fail 
+== s6-access-writes-pglite:  13 pass  0 fail 
+== s6-access-writes-pg:  26 pass  0 fail 
+== s6-append-revocation-queue-pglite:  1 pass  0 fail 
+== s6-append-revocation-queue-pg:  2 pass  0 fail 
+== s6-engine-landing-members-pglite:  68 pass  0 fail 
+== s6-engine-landing-members-pg:  68 pass  0 fail 
+== s6-stale-member-rebind-writes-pglite:  2 pass  0 fail 
+== s6-stale-member-rebind-writes-pg:  4 pass  0 fail 
+== s6-timeline-line-shape-pglite:  5 pass  0 fail 
+== s6-timeline-line-shape-pg:  5 pass  0 fail 
+== s6-edit-page-pglite:  23 pass  0 fail 
+== s6-edit-page-pg:  23 pass  0 fail 

@@ -1,0 +1,69 @@
+Grok door e2e (real binary, keyless-first)	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083460/job/149589970236	
+Heavy tests	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083460/job/149590059551	
+Hermes door e2e (credentialed, real binary, loud-fail)	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083460/job/149589969647	
+Native-only result (full CI not run)	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590324724	
+Plugin doors (codex + claude, install tier)	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083460/job/149590071351	
+Real-agent door e2e (live claude + codex when keyed)	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083460/job/149590062291	
+TLC and guard mutants (${{ matrix.spec }})	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083407/job/149590884642	
+TLC nightly configs (${{ matrix.spec }})	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083407/job/149589967615	
+admin-browser	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590207035	
+brainbench	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590207708	
+changes	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083486/job/149589968625	
+coverage-report	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590208232	
+digest	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669349865/job/149590925581	
+full-ci dispatch	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083260/job/149590033731	
+macOS 26 typecheck	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083486/job/149589969508	
+macOS 26 validation	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083486/job/149590023355	
+gitleaks	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149589978016	
+unit-suite-not-run	pass	11s	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590205289	
+welcome-comment	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669077437/job/149589948982	
+persistence-validation / dynamic-ci	pass	10s	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590204511	
+native-locks	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590324704	
+security-regressions	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590325367	
+persistence-validation / Managed-sync convergence (${{ matrix.modes }}) / Bun ${{ matrix.bun }}	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590456733	
+dynamic-ci	pass	9s	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590204163	
+persistence-validation / save-pg-arms-weights	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590209826	
+Rust master preserved (advisory)	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669083324/job/149589965346	
+notify	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669349865/job/149590924545	
+slow-brainbench-e2e	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590207189	
+enumeration and census tests (2/2)	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590321597	
+shared-skills-compatibility	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590207515	
+persistence-validation / Reconciliation crashes / ${{ matrix.engine }} / Bun ${{ matrix.bun }}	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590207179	
+serial-tests	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590207336	
+persistence-validation / ${{ matrix.engine }} / Bun ${{ matrix.bun }}	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590207155	
+save-shard-weights	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590208541	
+persistence-validation / prepare-pg-arms-weights	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590207880	
+persistence-validation / PgBouncer, RLS and pool capacity / Bun ${{ matrix.bun }}	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590207658	
+persistence-validation / Read latency / ${{ matrix.engine }} / Bun ${{ matrix.bun }}	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590207674	
+persistence-validation / Unit-lane PostgreSQL arms ${{ matrix.shard }}/40 / Bun ${{ matrix.bun }}	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590208616	
+test (${{ join(matrix.shards, ', ') }})	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590206842	
+slow-entity-resolve-perf	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590207260	
+reused-full-suite	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590205858	
+dependency-audit	pass	25s	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149589978204	
+enumeration and census tests (1/2)	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590321519	
+verify	pass	2m12s	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149589977406	
+race-hunt	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590075779	
+plan	pass	6s	https://github.com/garrytan/gbrain/actions/runs/48669083340/job/149589966188	
+dynamic-ci	pass	6s	https://github.com/garrytan/gbrain/actions/runs/48669083340/job/149589965581	
+opencode door e2e (${{ matrix.lane }})	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083460/job/149590057473	
+dynamic-ci	pass	4s	https://github.com/garrytan/gbrain/actions/runs/48669083407/job/149589966002	
+README quick start (clean HOME)	pass	52s	https://github.com/garrytan/gbrain/actions/runs/48669083390/job/149589966055	
+opencode door canary (latest, keyless, non-gating)	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083460/job/149590034987	
+contributor-gate	pass	5s	https://github.com/garrytan/gbrain/actions/runs/48669077437/job/149589946586	
+Rust master preserved (base)	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669076652/job/149589941074	
+changes	pass	19s	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149589977826	
+Builds and runs with no Rust installed	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669083243/job/149589968005	
+Build the Linux addon once	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669083243/job/149589968203	
+macos-scope	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149589979921	
+doc-deletion-guard	pass	17s	https://github.com/garrytan/gbrain/actions/runs/48669083241/job/149589965737	
+semgrep-full	skipping	0	https://github.com/garrytan/gbrain/actions/runs/48669083643/job/149589969764	
+keyless	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669083505/job/149589966808	
+persistence-validation / Crash robot / pglite / Bun 1.4.4	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590454380	
+persistence-validation / Crash robot / postgres / Bun 1.4.4	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590454177	
+rust-addon-required	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669083236/job/149589965182	
+scale pglite 10000	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669083340/job/149590631058	
+scale postgres 10000	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669083340/job/149590630955	
+scope	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669083243/job/149589967538	
+semgrep	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669083643/job/149589967079	
+stress-changed-tests / Stress plan	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149590321731	
+typecheck	pending	0	https://github.com/garrytan/gbrain/actions/runs/48669085372/job/149589978056	

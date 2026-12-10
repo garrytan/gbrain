@@ -1,0 +1,7 @@
+COLLECT: reader=specialist-batched findings=2 sha256=ca6a207486282deeeb6d48f757c84982c06b80f0986dce5eae582cb5b3020a33 merged=/var/tmp/w11321/ship/r2d/p1/merged.jsonl
+COLLECT_VERDICT: reader=specialist-batched declared=2 parsed=2 agrees=yes
+rc=0
+READER: specialist-batched stage=specialists state=collected title="ship p1 specialist-batched" sha256=823d8402a915e125c39b41254a07a87c64af4ab4d2c4f7434dd21d792ce51d8a bytes=5096 chunks=1 path=ship-r2d-p1-specialist-batched
+rc=0
+FETCH_SWEEP: clean stage=specialists attempt=1 found=0
+rc=0

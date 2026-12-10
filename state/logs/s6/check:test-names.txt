@@ -1,0 +1,1 @@
+$ bash scripts/check-test-real-names.sh

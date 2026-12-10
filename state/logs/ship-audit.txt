@@ -1,0 +1,13 @@
+CONTEXT: diff=/var/tmp/w11321/ship/r2c/diff.patch bytes=601482 files=45 commits=68 log=/var/tmp/w11321/ship/r2c/commits.txt
+TODOS: bytes=2442 hits=1 file=/var/tmp/w11321/ship/r2c/todos.md (Steps 8.2 and 14 read this file, never TODOS.md whole)
+COVERAGE_MAP: plugins/gbrain-context-engine/index.js changed_tests=6 referencing_tests=2174
+COVERAGE_MAP: src/core/engine-sql/remote-links.ts changed_tests=2 referencing_tests=8
+COVERAGE_MAP: src/core/link-extraction.ts changed_tests=1 referencing_tests=76
+COVERAGE_MAP: src/core/ops/context.ts changed_tests=8 referencing_tests=1610
+COVERAGE_MAP: src/core/ops/contract.ts changed_tests=4 referencing_tests=1941
+COVERAGE_MAP: src/core/ops/get-page-body.ts changed_tests=1 referencing_tests=3
+COVERAGE_MAP: src/core/ops/persistence.ts changed_tests=12 referencing_tests=2761
+COVERAGE_MAP: src/core/page-body/tail-digest.ts changed_tests=2 referencing_tests=2
+Coverage: deterministic (each of 19 changed runtime files has a changed test naming it; no audit reader); map=/var/tmp/w11321/ship/r2c/coverage.txt
+Plan completion audit: not run (no plan is bound to this branch and no docs/designs/ file matches). Fix: add "Plan: <path>" to the PR body, or run /autoplan.
+READER: coverage=none plan=none

@@ -1,0 +1,4 @@
+$ bash scripts/check-jsonb-pattern.sh
+OK: no JSON.stringify(x)::jsonb interpolation pattern in src/
+OK: max_stalled defaults are 5 in all schema sources
+check-jsonb-params: clean (no positional $N::jsonb + JSON.stringify double-encodes)

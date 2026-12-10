@@ -1,0 +1,180 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-fixbatch.test.ts:
+  Setting up brain schema (v349)...
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/forced-cut-read no longer has the expected sha256, so nothing was appended." request_id=22fb9b78-94f5-4e32-9307-8756ef96ce2d operation=append_page source=default slug=notes/forced-cut-read principal=legacy_token elapsed_ms=286; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > get_page body:'none' withholds a forced-cut tail digest whose hidden citation opens before the window (pglite) [6932.51ms]
+(pass) carbon fix batch (pglite) > the digest guard uses the full read policy: floors, re-derivation holds and the filter policy withhold it (pglite) [13321.35ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=b7cfb5c9-989f-4fe0-823d-0c79b1af26e4 operation=edit_page source=default slug=notes/cut-hyphen-year principal=legacy_token elapsed_ms=114; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=88ab721f-2950-429d-8d70-dddfcb182b07 operation=edit_page source=default slug=notes/cut-hyphen-month principal=legacy_token elapsed_ms=64; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=639776e2-7a69-4fdc-9f63-8fb6a79928a5 operation=edit_page source=default slug=notes/cut-dashed-hyphen principal=legacy_token elapsed_ms=46; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=91665cf8-e910-4b5b-91ca-720ef5677219 operation=edit_page source=default slug=notes/cut-open-stars principal=legacy_token elapsed_ms=39; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=b578365e-e48a-4775-9137-780a0c0d9df6 operation=edit_page source=default slug=notes/cut-dash-stars principal=legacy_token elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=244cb966-0fd2-4d9b-826f-ff3c2906e43c operation=edit_page source=default slug=notes/cut-spaces-only principal=legacy_token elapsed_ms=30; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=98adb309-c146-40e3-b1b8-ccb2845266e7 operation=edit_page source=default slug=notes/cut-cn-stars principal=legacy_token elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=e67dc40c-2b5e-4b42-b17e-cffa420827d9 operation=edit_page source=default slug=notes/cut-cn-no-ri principal=legacy_token elapsed_ms=20; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=cebcb750-1b18-4af8-b268-3ec2d8d4f5db operation=edit_page source=default slug=notes/cut-en-nbsp-4096 principal=legacy_token elapsed_ms=20; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=5117dadd-6b7b-4cbb-a530-0bd56386d5bb operation=edit_page source=default slug=notes/cut-cn-fwsp-pipe principal=legacy_token elapsed_ms=19; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a segmented scan classifies a cut citation line with no dash or a cut year (pglite) [18686.82ms]
+(pass) carbon fix batch (pglite) > a citation's target resolves like a link: page-relative hrefs, wikilinks and mixed case (pglite) [788.92ms]
+(pass) carbon fix batch (pglite) > the owner's receipt diff after a later edit is master's real diff, not blanked (pglite) [402.46ms]
+(pass) carbon fix batch (pglite) > the citation guard judges by the caller's read policy and bounds only hidable callers (pglite) [965.21ms]
+(pass) carbon fix batch (pglite) > a citation's mixed-case basename resolves and no crowd of public pages pushes its target out (pglite) [413.36ms]
+(pass) carbon fix batch (pglite) > an owner's stale receipt over plain indented markdown is master's bytes, not blanked (MUST A) (pglite) [349.35ms]
+(pass) carbon fix batch (pglite) > an owner's stale receipt over plain indented SEGMENTED markdown is master's bytes (MUST A) (pglite) [3850.46ms]
+(pass) carbon fix batch (pglite) > a revoked reader's stale segmented receipt stays blanked over its archived base (MUST A) (pglite) [4238.72ms]
+(pass) carbon fix batch (pglite) > a writer's own citation cannot probe whether a slug exists (Capy) (pglite) [483.50ms]
+(pass) carbon fix batch (pglite) > a missing cited slug and an unreadable one answer the same through every on-behalf-of form (carbon r7 MUST 2) (pglite) [307.97ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=f32ea389-5580-4566-a2ee-eaa2204fa033 operation=edit_page source=default slug=notes/sep-later-row-0 principal=legacy_token elapsed_ms=118; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=ab7929cf-6436-4fc9-8c52-7bbb92de806d operation=edit_page source=default slug=notes/sep-later-row-1 principal=legacy_token elapsed_ms=63; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=f9652e24-f1c3-4ed3-9554-dd39952c445a operation=edit_page source=default slug=notes/sep-later-row-2 principal=legacy_token elapsed_ms=51; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=721e33d7-6001-4486-869a-d5cad58369fa operation=edit_page source=default slug=notes/sep-split-row principal=legacy_token elapsed_ms=51; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a separator arriving on a later row never begins the source it seeds (carbon r8 MUST 1) (pglite) [16331.93ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/alias-parent no longer has the expected sha256, so nothing was appended." request_id=265b41ef-9701-48f0-9a39-1b6736479b60 operation=append_page source=default slug=notes/alias-parent principal=legacy_token elapsed_ms=97; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a bare alias of a hidden page is a citation, never a label (Capy 01M9G10Y20CPJ7P8C9703J1GZS) (pglite) [551.57ms]
+(pass) carbon fix batch (pglite) > the bare-name oracle stays exactly as ruled: folder and link probes answer missing == unreadable, only a bare probe differs (Capy 01M9G10Y20CPJ7P8C9703J1GZT) (pglite) [296.49ms]
+(pass) carbon fix batch (pglite) > the publication gate never reads the ambient caller's grant, and the writer's own read grades keep its grant (Capy 01M9G10Y20CPJ7P8C9703J1GZV) (pglite) [300.01ms]
+(pass) carbon fix batch (pglite) > the publication gate never inherits the ambient caller's privacy, owner or folder-coverage fields (carbon r11 MUST 1, GZV) (pglite) [149.69ms]
+(pass) carbon fix batch (pglite) > the writer read policy renders the same text and rows under any ambient caller record (carbon r11 MUST 1, GZV) (pglite) [126.99ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=82dc7507-df18-4662-bb4a-77d9a69a210d operation=edit_page source=default slug=notes/cut-dash-head principal=legacy_token elapsed_ms=108; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=a02f515a-a1e3-4c47-8df8-22dcfd6d9c47 operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=152; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=981a2199-c2c9-4d8c-ad55-3edf11363950 operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=55; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a delimiter at the head boundary and on a row boundary still names its source (Capy) (pglite) [9879.65ms]
+(pass) carbon fix batch (pglite) > ordinary long prose with a short year token does not open a cut (Capy) (pglite) [551.36ms]
+(pass) carbon fix batch (pglite) > the floorless owner's segmented edit keeps master's result on unclassifiable prose (Capy) (pglite) [561.23ms]
+(pass) carbon fix batch (pglite) > pipe-free CJK prose that names a year and a page refuses no edit (carbon r7 MUST 1) (pglite) [373.78ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=c41274ca-9714-4770-b8a3-1e52254f6936 operation=edit_page source=default slug=notes/rowpipe-header principal=legacy_token elapsed_ms=117; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=c5563580-1efd-46c7-9598-be2b1131d8b7 operation=edit_page source=default slug=notes/rowpipe-header principal=legacy_token elapsed_ms=51; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a cut-open header whose pipe lands on a later row still guards the citation it names (carbon r7 MUST 1) (pglite) [3443.89ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=3b5ab9ae-cd54-4c41-ad5d-0818d145ce07 operation=edit_page source=default slug=notes/owner-drop-window principal=legacy_token elapsed_ms=108; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=5bb663af-7bb6-4e26-922b-8486db233731 operation=edit_page source=default slug=notes/owner-drop-window principal=legacy_token elapsed_ms=42; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > the floorless owner's scan never drops cut-line bytes past the 8 KB window (Capy) (pglite) [523.40ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=678dcd25-bcec-4e2a-a45c-b932d9025724 operation=edit_page source=default slug=notes/cut-postdash-indent principal=legacy_token elapsed_ms=92; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (pglite) > a post-dash indent classifies in one pass, not past the prepare budget (carbon r4) (pglite) [2576.30ms]
+(pass) carbon fix batch (pglite) > a stored on_behalf_of writer's read policy mirrors its own reads (MUST B) (pglite) [310.77ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/forced-cut-read no longer has the expected sha256, so nothing was appended." request_id=a8d32f3b-3533-4c66-81a4-f912e3e8e704 operation=append_page source=default slug=notes/forced-cut-read principal=legacy_token elapsed_ms=55; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > get_page body:'none' withholds a forced-cut tail digest whose hidden citation opens before the window (postgres) [11394.86ms]
+[access-read-log] write failed; reads are unaffected (best-effort): No database connection: instance connection pool was torn down (socket reaped or mid-process disconnect). Fix: Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the digest guard uses the full read policy: floors, re-derivation holds and the filter policy withhold it (postgres) [17920.03ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=6fe57e47-127e-4740-b135-d48f7b4b0b35 operation=edit_page source=default slug=notes/cut-hyphen-year principal=legacy_token elapsed_ms=55; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=00829220-527c-42c1-9c1a-d5af91b4db58 operation=edit_page source=default slug=notes/cut-hyphen-month principal=legacy_token elapsed_ms=35; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=c91bfbb5-cffc-4ad2-9ea7-b7baeb03dd7b operation=edit_page source=default slug=notes/cut-dashed-hyphen principal=legacy_token elapsed_ms=36; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=b17c8078-eceb-4cfc-8f41-5ee9389babb7 operation=edit_page source=default slug=notes/cut-open-stars principal=legacy_token elapsed_ms=32; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=a60b5ea4-104e-45d9-9177-13dc6fb0fd17 operation=edit_page source=default slug=notes/cut-dash-stars principal=legacy_token elapsed_ms=35; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=6b9df2c7-cef6-420e-b4b6-a4b8c7f78acc operation=edit_page source=default slug=notes/cut-spaces-only principal=legacy_token elapsed_ms=32; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=cc4db9f0-7478-4027-bbbf-621938413e27 operation=edit_page source=default slug=notes/cut-cn-stars principal=legacy_token elapsed_ms=23; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=b0458aa6-f863-4fd7-b75b-e9f63d400e5f operation=edit_page source=default slug=notes/cut-cn-no-ri principal=legacy_token elapsed_ms=25; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=3ab259cf-bb93-457a-86f0-bdbb96251476 operation=edit_page source=default slug=notes/cut-en-nbsp-4096 principal=legacy_token elapsed_ms=25; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=e3d14827-0d4e-4905-ba3c-e6b7cdb1a13e operation=edit_page source=default slug=notes/cut-cn-fwsp-pipe principal=legacy_token elapsed_ms=31; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a segmented scan classifies a cut citation line with no dash or a cut year (postgres) [23218.95ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a citation's target resolves like a link: page-relative hrefs, wikilinks and mixed case (postgres) [5723.63ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the owner's receipt diff after a later edit is master's real diff, not blanked (postgres) [5039.67ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the citation guard judges by the caller's read policy and bounds only hidable callers (postgres) [5905.29ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a citation's mixed-case basename resolves and no crowd of public pages pushes its target out (postgres) [5361.88ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > an owner's stale receipt over plain indented markdown is master's bytes, not blanked (MUST A) (postgres) [4800.75ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > an owner's stale receipt over plain indented SEGMENTED markdown is master's bytes (MUST A) (postgres) [8442.53ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a revoked reader's stale segmented receipt stays blanked over its archived base (MUST A) (postgres) [8609.68ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a writer's own citation cannot probe whether a slug exists (Capy) (postgres) [5081.54ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a missing cited slug and an unreadable one answer the same through every on-behalf-of form (carbon r7 MUST 2) (postgres) [4961.03ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=6b26acf3-3249-4753-b220-ffaf43d54b9e operation=edit_page source=default slug=notes/sep-later-row-0 principal=legacy_token elapsed_ms=58; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=251173b7-c0dd-404b-a092-29726ac18562 operation=edit_page source=default slug=notes/sep-later-row-1 principal=legacy_token elapsed_ms=37; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=553c5b62-20dc-407a-8838-d9efc41ace73 operation=edit_page source=default slug=notes/sep-later-row-2 principal=legacy_token elapsed_ms=39; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=6f524e9b-c8ed-4053-b486-f644f78ece44 operation=edit_page source=default slug=notes/sep-split-row principal=legacy_token elapsed_ms=44; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a separator arriving on a later row never begins the source it seeds (carbon r8 MUST 1) (postgres) [20704.91ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/alias-parent no longer has the expected sha256, so nothing was appended." request_id=72567826-0091-4e1c-bdf7-46b67b25a006 operation=append_page source=default slug=notes/alias-parent principal=legacy_token elapsed_ms=34; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a bare alias of a hidden page is a citation, never a label (Capy 01M9G10Y20CPJ7P8C9703J1GZS) (postgres) [5149.09ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the bare-name oracle stays exactly as ruled: folder and link probes answer missing == unreadable, only a bare probe differs (Capy 01M9G10Y20CPJ7P8C9703J1GZT) (postgres) [5104.77ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the publication gate never reads the ambient caller's grant, and the writer's own read grades keep its grant (Capy 01M9G10Y20CPJ7P8C9703J1GZV) (postgres) [4959.58ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the publication gate never inherits the ambient caller's privacy, owner or folder-coverage fields (carbon r11 MUST 1, GZV) (postgres) [4994.47ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the writer read policy renders the same text and rows under any ambient caller record (carbon r11 MUST 1, GZV) (postgres) [5054.84ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=82986a60-52f8-468f-b65a-7ec1ccc73a82 operation=edit_page source=default slug=notes/cut-dash-head principal=legacy_token elapsed_ms=42; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=155361aa-2c53-46b2-bf5b-989197db668b operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=120; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=cf243fc9-bbc5-4f05-893f-34f233e4accd operation=edit_page source=default slug=notes/cut-dash-row principal=legacy_token elapsed_ms=43; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a delimiter at the head boundary and on a row boundary still names its source (Capy) (postgres) [14526.51ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > ordinary long prose with a short year token does not open a cut (Capy) (postgres) [5209.72ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > the floorless owner's segmented edit keeps master's result on unclassifiable prose (Capy) (postgres) [5358.82ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > pipe-free CJK prose that names a year and a page refuses no edit (carbon r7 MUST 1) (postgres) [5123.71ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=fd0b777a-62f7-4799-a5d4-f183fe826394 operation=edit_page source=default slug=notes/rowpipe-header principal=legacy_token elapsed_ms=53; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=11fd3727-bc03-4940-85a0-e32b8b92c70b operation=edit_page source=default slug=notes/rowpipe-header principal=legacy_token elapsed_ms=31; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a cut-open header whose pipe lands on a later row still guards the citation it names (carbon r7 MUST 1) (postgres) [8158.20ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=2e8c5a7f-cd21-4119-8946-937d0bda131b operation=edit_page source=default slug=notes/owner-drop-window principal=legacy_token elapsed_ms=46; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="This page holds a citation line too long for this connection to classify, so it cannot be edited here." request_id=6ed1c957-9997-43d3-8d43-5ac8b0161b1c operation=edit_page source=default slug=notes/owner-drop-window principal=legacy_token elapsed_ms=25; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > the floorless owner's scan never drops cut-line bytes past the 8 KB window (Capy) (postgres) [5159.03ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=4d360400-0b8c-4a57-bc1b-a0f5b0b61ae0 operation=edit_page source=default slug=notes/cut-postdash-indent principal=legacy_token elapsed_ms=52; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon fix batch (postgres) > a post-dash indent classifies in one pass, not past the prepare budget (carbon r4) (postgres) [7426.57ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon fix batch (postgres) > a stored on_behalf_of writer's read policy mirrors its own reads (MUST B) (postgres) [5068.52ms]
+(pass) carbon r2 fix batch (pglite) > a receipt never leaks revoked citation bytes removed or quoted mid-block (MUST 1) (pglite) [719.17ms]
+(pass) carbon r2 fix batch (pglite) > the citation guard covers pages the owner's own reads refuse (MUST 2) (pglite) [164.74ms]
+(pass) carbon r2 fix batch (pglite) > the owner's appends, receipts and floored edits stay master's bytes (MUST 5) (pglite) [4515.55ms]
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=4884202b-4b85-4fbd-99c4-d4523187e96d operation=edit_page source=default slug=notes/linkshape-seg principal=legacy_token elapsed_ms=124; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon r2 fix batch (pglite) > link-shaped citations stay hidden on segmented admission, publication and the receipt (MUST 6) (pglite) [4890.40ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon r2 fix batch (postgres) > a receipt never leaks revoked citation bytes removed or quoted mid-block (MUST 1) (postgres) [5321.92ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon r2 fix batch (postgres) > the citation guard covers pages the owner's own reads refuse (MUST 2) (postgres) [4951.52ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) carbon r2 fix batch (postgres) > the owner's appends, receipts and floored edits stay master's bytes (MUST 5) (postgres) [8866.61ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+[persistence] phase=preparation reason=edit_protected_span message="This page cites a page this connection cannot read, so it cannot be edited here." request_id=2146a17b-9826-4125-9b85-7001ba7a4ddb operation=edit_page source=default slug=notes/linkshape-seg principal=legacy_token elapsed_ms=54; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) carbon r2 fix batch (postgres) > link-shaped citations stay hidden on segmented admission, publication and the receipt (MUST 6) (postgres) [9393.78ms]
+
+ 60 pass
+ 0 fail
+ 420 expect() calls
+Ran 60 tests across 1 file. [336.19s]

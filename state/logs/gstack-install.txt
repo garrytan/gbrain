@@ -1,0 +1,5 @@
+GIT: current at 42cdafbb6
+BUN: ok (1.4.5 >= 1.4.2 at /home/ubuntu/.bun/bin/bun)
+export GSTACK_HOST=vorflux
+export GSTACK_PREGATE_CI_CARRY=1
+VORFLUX_INSTALL: ok git=current bun=ok

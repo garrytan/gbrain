@@ -1,0 +1,13 @@
+typecheck rc=0
+check:regen-all rc=0
+check:module-size rc=0
+check:function-size rc=0
+check:engine-raw-sql-ratchet rc=0
+check:engine-sql-ratchet rc=0
+check:silent-read-catches rc=0
+check:page-body-readers rc=0
+check:tool-reference rc=0
+check:jsonb rc=0
+check:jsonb-params rc=0
+check:getpage-scope rc=0
+check:engine-dynamic-import rc=0

@@ -1,0 +1,195 @@
+{
+ "version": 1,
+ "pass": "p1",
+ "out": "/var/tmp/w11321/ship/r2d/p1",
+ "ledger": "/var/tmp/w11321/ship/r2d/p1/review-ledger.jsonl",
+ "merged": "/var/tmp/w11321/ship/r2d/p1/merged.jsonl",
+ "base": "master",
+ "diff_base": "44449de19fb06f641d89fefd1d9263d39ec7dbe2",
+ "stack": "node",
+ "test_fw": "unknown",
+ "learnings": null,
+ "checklist_root": "/code/garrytan/gstack",
+ "next": "full",
+ "plan_lines": [
+  "REVIEW_CLASS: code (code: plugins/gbrain-context-engine/index.js; risk: security line: plugins/gbrain-context-engine/index.js; risk: data path: src/core/ops/persistence.ts)",
+  "REVIEW_DEPTH: full runtime_lines=1589 rules=81dbe6d226e4212a reasons=risk:security,risk:data,runtime=1589 codes=none",
+  "GATE_SCAN: tagged=0 head=10bad665d1bc699215e86f6e9e4681f01d431ee2",
+  "REVIEW_BASE: origin/master 44449de19fb0",
+  "TARGETED: classes=none rules=28a7f7bb37a3f1bd brief=11e787e14e2e0f793358c8486a66dac20358dde9a875fc139d63a6d909143892 targeted_patch_id=bc11325733909cd959c446e460c5cbfb8b436d9a",
+  "REVIEW_EXCLUDE: patterns=1/6 excluded=3 bytes=87847 kept=5 content=docs:3 source=origin/master@44449de19fb0 digest=2c93be950e7aaf3100fcc4f10b86388dee7be5471506a87778d02d6ccc3c6949 unmatched=rust/docs/**,rust/crates/gbrain-store/tests/fixtures/english_stem.tsv,rust/crates/gbrain-store/tests/fixtures/ts_parse.json,rust/crates/gbrain-store/tests/fixtures/tsearch.json",
+  "REVIEW_EXCLUDE_KEPT: named-by-code docs/guides/memory-boundaries.md",
+  "REVIEW_EXCLUDE_KEPT: named-by-code docs/guides/write-refusals.md",
+  "REVIEW_EXCLUDE_KEPT: named-by-code docs/mcp/TOOL_REFERENCE.md",
+  "REVIEW_EXCLUDE_KEPT: named-by-code docs/protocol/MEMORY_VERBS_v1.md",
+  "REVIEW_EXCLUDE_KEPT: named-by-code test/fixtures/goldens/exports/types.json",
+  "REVIEW_EXCLUDE_REFERENCE: docs/ is named by .github/nightly-known-red.tsv, .github/workflows/apple-helper.yml, .github/workflows/ci-health.yml (+2149 more); the files stay excluded, so readers see that code without the files it reads (REVIEW_EXCLUDE_REFERENCE)",
+  "READERS: default (fetch rule only)",
+  "REVIEW_MODE: panel panel=all reader_model=lane platform=off",
+  "REVIEW_PLAN: class=code pass=1 next=full dispatches=4 numbers=yes(2) fingerprint=843dac00f62dc52f reason=\"pass 1 reviews the whole diff\"",
+  "NEXT: full (pass 1 reviews the whole diff)",
+  "PASS_COUNT: finished=0 next_pass=1 (after pass 1 finishes, plan again with --pass 1 --last full)",
+  "DISPATCH: specialist batched effort=medium checklists=testing,security,state-machines",
+  "DIFF_CMD: batched git diff <diff-base> -- . ':(top,exclude,glob)docs/**'",
+  "DIFF_KEEP: batched git diff <diff-base> -- ':(top,literal)docs/guides/memory-boundaries.md' ':(top,literal)docs/guides/write-refusals.md' ':(top,literal)docs/mcp/TOOL_REFERENCE.md' ':(top,literal)docs/protocol/MEMORY_VERBS_v1.md'",
+  "DISPATCH: red-team red-team effort=full",
+  "DIFF_CMD: red-team git diff <diff-base> -- . ':(top,exclude,glob)docs/**'",
+  "DIFF_KEEP: red-team git diff <diff-base> -- ':(top,literal)docs/guides/memory-boundaries.md' ':(top,literal)docs/guides/write-refusals.md' ':(top,literal)docs/mcp/TOOL_REFERENCE.md' ':(top,literal)docs/protocol/MEMORY_VERBS_v1.md'",
+  "DISPATCH: adversarial-native adversarial effort=full",
+  "DIFF_CMD: adversarial git diff <diff-base> -- . ':(top,exclude,glob)docs/**'",
+  "DIFF_KEEP: adversarial git diff <diff-base> -- ':(top,literal)docs/guides/memory-boundaries.md' ':(top,literal)docs/guides/write-refusals.md' ':(top,literal)docs/mcp/TOOL_REFERENCE.md' ':(top,literal)docs/protocol/MEMORY_VERBS_v1.md'",
+  "DISPATCH: outside-voice outside-voice effort=host",
+  "DIFF_CMD: outside-voice git diff <diff-base> -- . ':(top,exclude,glob)docs/**'",
+  "DIFF_KEEP: outside-voice git diff <diff-base> -- ':(top,literal)docs/guides/memory-boundaries.md' ':(top,literal)docs/guides/write-refusals.md' ':(top,literal)docs/mcp/TOOL_REFERENCE.md' ':(top,literal)docs/protocol/MEMORY_VERBS_v1.md'",
+  "SKIP: maintainability, performance, simplification (lean ensemble: read only when forced)",
+  "AUDIT_EFFORT: light (coverage, plan-completion and docs audits, decision-trail reviewers, watchers; reviewers above run at their effort=)"
+ ],
+ "readers": [
+  {
+   "reader": "specialist-batched",
+   "stage": "specialists",
+   "title": "ship p1 specialist-batched",
+   "state": "collected",
+   "role": "specialist-batched",
+   "effort": "medium",
+   "exclude": "-- . ':(top,exclude,glob)docs/**'",
+   "checklists": [
+    "testing",
+    "security",
+    "state-machines"
+   ],
+   "policy_exclude": "':(top,exclude,glob)docs/**'",
+   "keep": [
+    ":(top,literal)docs/guides/memory-boundaries.md",
+    ":(top,literal)docs/guides/write-refusals.md",
+    ":(top,literal)docs/mcp/TOOL_REFERENCE.md",
+    ":(top,literal)docs/protocol/MEMORY_VERBS_v1.md"
+   ],
+   "file": "/var/tmp/w11321/ship/r2d/p1/briefs/specialist-batched.prompt.md",
+   "sha256": "823d8402a915e125c39b41254a07a87c64af4ab4d2c4f7434dd21d792ce51d8a",
+   "bytes": 5096,
+   "chunks": 1,
+   "tree": "e63c945911bf5d0c0f5445b473cf52634ed99a05 /code/garrytan/gbrain",
+   "state_at": "2026-12-10T23:45:50.474Z",
+   "path": "ship-r2d-p1-specialist-batched"
+  },
+  {
+   "reader": "red-team",
+   "stage": "red-team",
+   "title": "ship p1 red-team",
+   "state": "planned",
+   "role": "red-team",
+   "effort": "full",
+   "exclude": "-- . ':(top,exclude,glob)docs/**'",
+   "policy_exclude": "':(top,exclude,glob)docs/**'",
+   "keep": [
+    ":(top,literal)docs/guides/memory-boundaries.md",
+    ":(top,literal)docs/guides/write-refusals.md",
+    ":(top,literal)docs/mcp/TOOL_REFERENCE.md",
+    ":(top,literal)docs/protocol/MEMORY_VERBS_v1.md"
+   ]
+  },
+  {
+   "reader": "adversarial-native",
+   "stage": "voices",
+   "title": "ship p1 adversarial-native",
+   "state": "planned",
+   "role": "adversarial-native",
+   "effort": "full",
+   "exclude": "-- . ':(top,exclude,glob)docs/**'",
+   "policy_exclude": "':(top,exclude,glob)docs/**'",
+   "keep": [
+    ":(top,literal)docs/guides/memory-boundaries.md",
+    ":(top,literal)docs/guides/write-refusals.md",
+    ":(top,literal)docs/mcp/TOOL_REFERENCE.md",
+    ":(top,literal)docs/protocol/MEMORY_VERBS_v1.md"
+   ]
+  },
+  {
+   "reader": "outside-voice",
+   "stage": "voices",
+   "title": "ship p1 outside-voice",
+   "state": "planned",
+   "role": "outside-voice",
+   "effort": "host",
+   "exclude": "-- . ':(top,exclude,glob)docs/**'",
+   "policy_exclude": "':(top,exclude,glob)docs/**'",
+   "keep": [
+    ":(top,literal)docs/guides/memory-boundaries.md",
+    ":(top,literal)docs/guides/write-refusals.md",
+    ":(top,literal)docs/mcp/TOOL_REFERENCE.md",
+    ":(top,literal)docs/protocol/MEMORY_VERBS_v1.md"
+   ]
+  }
+ ],
+ "review_exclude": {
+  "state": "active",
+  "source": "origin/master@44449de19fb0",
+  "patterns": [
+   "docs/**",
+   "rust/docs/**",
+   "test/fixtures/goldens/**",
+   "rust/crates/gbrain-store/tests/fixtures/english_stem.tsv",
+   "rust/crates/gbrain-store/tests/fixtures/ts_parse.json",
+   "rust/crates/gbrain-store/tests/fixtures/tsearch.json"
+  ],
+  "applied": [
+   "docs/**"
+  ],
+  "unmatched": [
+   "rust/docs/**",
+   "rust/crates/gbrain-store/tests/fixtures/english_stem.tsv",
+   "rust/crates/gbrain-store/tests/fixtures/ts_parse.json",
+   "rust/crates/gbrain-store/tests/fixtures/tsearch.json"
+  ],
+  "excluded": 3,
+  "excluded_bytes": 87847,
+  "kept": 5,
+  "gate_tagged": [],
+  "patterns_sha256": "e4a9dfe0e9af98e9f3fb4f2d9d13b8844a380f3ea2b8fd4d1cd94f6e4c57b297",
+  "list_sha256": "6231f42e9576ad763c1831670e03c3bf656e74a80100eaf237d2ca56e062757b",
+  "digest": "2c93be950e7aaf3100fcc4f10b86388dee7be5471506a87778d02d6ccc3c6949",
+  "specs": [
+   ":(top,exclude,glob)docs/**"
+  ],
+  "keep": [
+   ":(top,literal)docs/guides/memory-boundaries.md",
+   ":(top,literal)docs/guides/write-refusals.md",
+   ":(top,literal)docs/mcp/TOOL_REFERENCE.md",
+   ":(top,literal)docs/protocol/MEMORY_VERBS_v1.md"
+  ],
+  "excerpt": [],
+  "content": {
+   "binary": 0,
+   "data": 0,
+   "docs": 3,
+   "log": 0,
+   "declared": 0,
+   "vendored": 0,
+   "built": 0
+  }
+ },
+ "disclosure": "Excluded by base policy origin/master@44449de19fb0 (selection 2c93be950e7aaf3100fcc4f10b86388dee7be5471506a87778d02d6ccc3c6949): 3 files, 87847 bytes on this branch matching docs/**. They are not in your diff; do not report on their absence. Kept despite a match: 5 files (listed in the plan).",
+ "fetch_policy": {
+  "forbid_fetch": [],
+  "forbid_paths": [],
+  "brief_note": null,
+  "digest": "480a259fda90",
+  "base_entries": 0,
+  "head_added": []
+ },
+ "sweeps": {
+  "specialists": {
+   "attempt": 1,
+   "start": {
+    "at": "2026-12-10T23:40:40.108Z",
+    "file": "/var/tmp/w11321/ship/r2d/p1/sweep/specialists-1-start.json"
+   },
+   "end": {
+    "at": "2026-12-10T23:45:50.966Z",
+    "verdict": "clean",
+    "found": []
+   }
+  }
+ }
+}

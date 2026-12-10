@@ -1,0 +1,42 @@
+bun test v1.4.5 (a7733435c)
+
+test/capacity-shared-cache-11380.test.ts:
+  Setting up brain schema (v349)...
+(pass) #11380 cross-process shared capacity cache & mute skip > capacitySharedTtlMs parses GBRAIN_CAPACITY_SHARED_TTL_MS and falls back safely [0.70ms]
+  Setting up brain schema (v349)...
+(pass) #11380 cross-process shared capacity cache & mute skip > shared disk cache reuses snapshots across independent file-backed repo-less PGLite opens with mode 0600 and honors TTL/invalidation [1924.39ms]
+(pass) #11380 cross-process shared capacity cache & mute skip > shared cache isolates brains, hides database URLs/passwords, ignores unknown/corrupt files, and preserves newer writes [5.82ms]
+(pass) #11380 cross-process shared capacity cache & mute skip > muting write_capacity_low skips the DB capacity walk on receipts and sync status while doctor still reads live [100.05ms]
+(pass) #11380 cross-process shared capacity cache & mute skip > one-shot CLI subprocesses populate 0600 capacity-snapshot.json on a repo-less brain and skip the walk when muted [13147.55ms]
+
+test/access-room.test.ts:
+  Setting up brain schema (v349)...
+(pass) room-aware results (pglite, repo-less) > rule 1: a room never refuses, shortens, reorders or fails a read, whatever the room or the caller [1767.79ms]
+(pass) room-aware results (pglite, repo-less) > rule 2: with no room the answer carries no room key, mark or notice [44.02ms]
+(pass) room-aware results (pglite, repo-less) > the owner reads everything; each item says whether the room could have read it, and why not [36.46ms]
+(pass) room-aware results (pglite, repo-less) > readable: true means exactly what an on_behalf_of read of the same room returns [1135.50ms]
+(pass) room-aware results (pglite, repo-less) > injected argument text naming a smaller room changes nothing but the notice [33.33ms]
+(pass) room-aware results (pglite, repo-less) > who may ask: the owner needs no may_act_for, a member needs it, an unbound connection gets no marks [20.46ms]
+(pass) room-aware results (pglite, repo-less) > rule 3: the owner's room exemption never lets an on_behalf_of read through [1.13ms]
+(pass) room-aware results (pglite, repo-less) > the room argument never reaches a handler: a write with one succeeds, stores nothing of it and marks its own fact [183.88ms]
+(pass) room-aware results (pglite, repo-less) > the audit row counts what entered the room and never names it [9.47ms]
+(pass) room-aware results (pglite, repo-less) > remember and put_page mark their own result; a write the room cannot judge is unknown and never stamped degraded [381.48ms]
+(pass) room-aware results (pglite, repo-less) > a think answer is marked at the strictest class of all its evidence, and the evidence never leaves the process [22.34ms]
+(pass) room-aware results (pglite, repo-less) > think through dispatch carries its evidence to the marks [105.87ms]
+(pass) room-aware results (pglite, repo-less) > think's graph pages keep their own source, so a same-slug page elsewhere never stands in for one the room cannot read [95.62ms]
+(pass) room-aware results (pglite, repo-less) > the trusted local CLI marks the owner view; with no owner it is unbound and the fix names gbrain access owner set [6.67ms]
+(pass) room-aware results (pglite, repo-less) > a client that reached no marking brain marks every item unknown and writes no audit row [0.23ms]
+[gbrain] content-sanity warn: notes/wide-owner-plan (295289 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) room-aware results (pglite, repo-less) > rule 1 at the response cap: marks that would push a read over the cap are dropped, never the read [313.82ms]
+(pass) room-aware results (pglite, repo-less) > saved facts in a search answer are marked too, in _meta.retrieval and in the block the model reads [46.48ms]
+(pass) room-aware results (pglite, repo-less) > rule 1 at the deadline: when marking cannot finish in time the read goes out whole, on time, with the degraded stamp [98.81ms]
+(pass) room-aware results (pglite, repo-less) > a room never borrows the caller's private-pages grant: a private page stays above a one-member room [10.87ms]
+(pass) room-aware results (pglite, repo-less) > a link, a timeline row and an entity card are judged on every page that gates them, not only the one they hang on [155.52ms]
+(pass) room-aware results (pglite, repo-less) > a page in the owner's personal source is above any room holding someone else, and readable to the owner alone [21.38ms]
+(pass) room-aware results (pglite, repo-less) > if marking itself throws, the read still goes out whole, flagged mark_failed [0.25ms]
+(pass) room-aware results (pglite, repo-less) > whoami advertises room support [6.32ms]
+
+ 28 pass
+ 0 fail
+ 382 expect() calls
+Ran 28 tests across 2 files. [24.18s]

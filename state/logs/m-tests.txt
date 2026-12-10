@@ -1,0 +1,77 @@
+bun test v1.4.5 (a7733435c)
+
+test/export-surface-normalization.test.ts:
+(pass) export spelling preservation never hides changed member or catalog types [5.02ms]
+(pass) export spelling preservation keeps equivalent optional and field-order spelling [1.26ms]
+(pass) export spelling preservation keeps equivalent array and optional-intersection syntax [1.45ms]
+(pass) export spelling preservation does not erase a changed alias target [1.14ms]
+(pass) export spelling preservation keeps observed private member inventory [0.13ms]
+(pass) export spelling preservation only restores independently verified private moves [0.08ms]
+(pass) private move verification rejects comment-only facade helpers [0.42ms]
+(pass) private move verification rejects type-only facade helpers [0.57ms]
+(pass) compiler source overrides support virtual files without leaking to another host [0.58ms]
+(pass) export capture sourceOverrides does not treat comments as the restored private helper [13051.15ms]
+(pass) export normalization preserves punctuation inside literal types [0.24ms]
+(pass) export capture preserves optional-union syntax inside literal types [777.14ms]
+(pass) export capture preserves literal replacement metacharacters [715.30ms]
+(pass) export capture rejects unknown explicit subpath filters [0.28ms]
+(pass) import qualifier normalization preserves literal contents and union spelling [0.21ms]
+(pass) import qualifier normalization preserves interpolated template literals [0.10ms]
+(pass) canonical type spelling treats nested Array syntax as equivalent [0.32ms]
+(pass) canonical type spelling preserves call overload order [0.32ms]
+(pass) canonical type spelling preserves construct overload order [0.16ms]
+(pass) canonical type spelling only sorts distinct ordinary properties [0.42ms]
+(pass) checker-path method comparison rejects a narrowed facade parameter [281.47ms]
+(pass) checker-path method comparison preserves rest and optional parameter contracts [259.05ms]
+
+test/scripts/sharding.test.ts:
+(pass) computeMedian > returns 0 on empty input [0.12ms]
+(pass) computeMedian > single value is itself [0.03ms]
+(pass) computeMedian > odd count: middle value [0.06ms]
+(pass) computeMedian > even count: mean of middle two [0.03ms]
+(pass) partition — happy path > balances 4 known-weight files across 2 shards [0.30ms]
+(pass) partition — happy path > LPT prefers heavy-first assignment [0.10ms]
+(pass) partition — fallback semantics > missing weights default to corpus p75 (missing files skew heavy) [0.07ms]
+(pass) partition — fallback semantics > computeQuantile: nearest-rank p75 on a skewed corpus [0.03ms]
+(pass) partition — fallback semantics > explicit fallback override beats median [0.05ms]
+(pass) partition — fallback semantics > zero-weight files are valid (just always go to current min shard) [0.03ms]
+(pass) partition — invariants > every input file lands in exactly one shard (full coverage) [0.18ms]
+(pass) partition — invariants > deterministic — same input always produces same output [0.13ms]
+(pass) partition — invariants > N=1 trivial: everything in one shard [0.06ms]
+(pass) partition — invariants > empty file list returns N empty shards [0.03ms]
+(pass) partition — invariants > invalid shard count throws RangeError [0.08ms]
+(pass) partition — invariants > invalid fallbackWeight throws RangeError [0.05ms]
+(pass) partition — balance quality > synthetic skewed corpus produces imbalance ratio ≤ 1.5 [0.29ms]
+(pass) partition — balance quality > imbalance ratio of 1.0 when weights are perfectly divisible [0.07ms]
+(pass) partition — spread > time-only packing can put two of the files in one group of shards [0.09ms]
+(pass) partition — spread > puts one file in each group before any group gets a second [0.22ms]
+(pass) partition — spread > a last group smaller than groupSize still takes its turn [0.11ms]
+(pass) partition — spread > without spread files the partition is unchanged [0.06ms]
+(pass) partition — spread > rejects a group size that is not a positive integer [0.04ms]
+(pass) partition — spread > isolates export-surface compiler tests from other memory-heavy unit files across runner pairs [0.44ms]
+warning: weights missing at /tmp/definitely-does-not-exist-weights.json; using uniform fallback weights
+(pass) loadWeights > missing file → empty map (fail-soft) [0.14ms]
+(pass) loadWeights > malformed JSON → throws WeightsLoadError [0.38ms]
+(pass) loadWeights > array JSON → throws (wrong shape) [0.16ms]
+(pass) loadWeights > negative weight → throws (semantic invalid) [0.14ms]
+(pass) loadWeights > non-number weight → throws (semantic invalid) [0.20ms]
+(pass) loadWeights > valid weights JSON round-trips [0.11ms]
+(pass) distributes a fully zero-weight corpus instead of concentrating it in shard 1 [0.06ms]
+(pass) sharding CLI stdout flush (#5669) > delivers every selected path when the reader is slow [107.98ms]
+(pass) sharding CLI stdout flush (#5669) > delivers every selected path through a shell pipe whose reader starts late [1012.47ms]
+(pass) predictedWeight / --sum > sums mined weights and gives unknown files the p75 fallback [0.40ms]
+(pass) predictedWeight / --sum > empty weights predict 1ms per file, matching partition's floor [0.05ms]
+(pass) predictedWeight / --sum > the CLI prints the line for the file list on stdin and refuses positional shard arguments [24.46ms]
+(pass) unitShards > names the signal when scripts/test-shard.sh is killed, as a bun test timeout does [2.10ms]
+
+test/scripts/unit-shard-budget.test.ts:
+(pass) unit shard budget > the unit jobs' timeouts are UNIT_JOB_TIMEOUT_MS or longer [11.58ms]
+warning: weights missing at /code/garrytan/gbrain/.context/shard-weights/test-weights.json; using uniform fallback weights
+(pass) unit shard budget > every unit shard's mined weight fits the job twice over, after setup, with a minute to spare [3565.45ms]
+warning: weights missing at /code/garrytan/gbrain/.context/shard-weights/test-weights.json; using uniform fallback weights
+(pass) unit shard budget > no test.yml runner holds more than its share of the memory-heavy files [3508.95ms]
+
+ 62 pass
+ 0 fail
+ 173 expect() calls
+Ran 62 tests across 3 files. [23.57s]

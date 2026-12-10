@@ -1,0 +1,37 @@
+check:module-size rc=0
+check:function-size rc=0
+check:engine-raw-sql-ratchet rc=0
+check:engine-sql-ratchet rc=0
+check:silent-read-catches rc=0
+check:page-body-readers rc=0
+check:tool-reference rc=0
+check:jsonb rc=0
+check:jsonb-params rc=0
+check:getpage-scope rc=0
+check:engine-dynamic-import rc=0
+cap run 1 rc=0  5 pass  0 fail 
+cap run 2 rc=0  5 pass  0 fail 
+cap run 3 rc=0  5 pass  0 fail 
+cap run 4 rc=0  5 pass  0 fail 
+cap run 5 rc=0  5 pass  0 fail 
+== m3-master-tests-pglite:  125 pass  0 fail 
+== m3-master-tests-pg:  127 pass  0 fail 
+rc pglite=0 pg=0
+== m3-hidden-citation-review-m1-pglite:  11 pass  0 fail 
+== m3-hidden-citation-review-m1-pg:  22 pass  0 fail 
+rc pglite=0 pg=0
+== m3-access-writes-pglite:  13 pass  0 fail 
+== m3-access-writes-pg:  26 pass  0 fail 
+rc pglite=0 pg=0
+== m3-append-revocation-queue-pglite:  1 pass  0 fail 
+== m3-append-revocation-queue-pg:  2 pass  0 fail 
+rc pglite=0 pg=0
+== m3-write-authority-revocation-pglite:  15 pass  0 fail 
+== m3-write-authority-revocation-pg:  30 pass  0 fail 
+rc pglite=0 pg=0
+== m3-edit-hidden-citations-pglite:  9 pass  0 fail 
+== m3-edit-hidden-citations-pg:  17 pass  0 fail 
+rc pglite=0 pg=0
+== m3-carbon-fixbatch-pglite:  30 pass  0 fail 
+== m3-carbon-fixbatch-pg:  60 pass  0 fail 
+rc pglite=0 pg=0

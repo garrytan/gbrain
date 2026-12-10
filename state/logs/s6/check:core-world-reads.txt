@@ -1,0 +1,2 @@
+$ bun scripts/check-core-world-reads.ts
+check-core-world-reads: ok (load_config 108, process_env 599, fs_import 606, module_collection 269, spawn_import 123, process_global 57, als_store 63)

@@ -1,0 +1,7 @@
+Auto-merging docs/mcp/TOOL_REFERENCE.md
+Auto-merging scripts/engine-raw-sql-baseline.tsv
+Auto-merging scripts/page-body-readers-baseline.tsv
+Auto-merging scripts/silent-read-catches-baseline.tsv
+Auto-merging scripts/tool-reference-notes.json
+Auto-merging test/postgres-unit-arms.txt
+Automatic merge went well; stopped before committing as requested

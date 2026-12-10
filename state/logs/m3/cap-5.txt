@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/capacity-shared-cache-11380.test.ts:
+  Setting up brain schema (v349)...
+(pass) #11380 cross-process shared capacity cache & mute skip > capacitySharedTtlMs parses GBRAIN_CAPACITY_SHARED_TTL_MS and falls back safely [0.66ms]
+  Setting up brain schema (v349)...
+(pass) #11380 cross-process shared capacity cache & mute skip > shared disk cache reuses snapshots across independent file-backed repo-less PGLite opens with mode 0600 and honors TTL/invalidation [1909.20ms]
+(pass) #11380 cross-process shared capacity cache & mute skip > shared cache isolates brains, hides database URLs/passwords, ignores unknown/corrupt files, and preserves newer writes [2.86ms]
+(pass) #11380 cross-process shared capacity cache & mute skip > muting write_capacity_low skips the DB capacity walk on receipts and sync status while doctor still reads live [93.97ms]
+(pass) #11380 cross-process shared capacity cache & mute skip > one-shot CLI subprocesses populate 0600 capacity-snapshot.json on a repo-less brain and skip the walk when muted [12518.65ms]
+
+ 5 pass
+ 0 fail
+ 91 expect() calls
+Ran 5 tests across 1 file. [16.78s]

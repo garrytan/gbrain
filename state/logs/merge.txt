@@ -1,0 +1,9 @@
+Merge made by the 'ort' strategy.
+ changelog.d/fix-sharding-export-surface-oom.md |  5 +++++
+ scripts/sharding.ts                            |  2 ++
+ test/export-surface-normalization.test.ts      | 12 +++++++----
+ test/helpers/export-surface.ts                 | 23 +++++++++++++++++---
+ test/scripts/sharding.test.ts                  | 30 ++++++++++++++++++++++++++
+ test/scripts/unit-shard-budget.test.ts         |  2 ++
+ 6 files changed, 67 insertions(+), 7 deletions(-)
+ create mode 100644 changelog.d/fix-sharding-export-surface-oom.md

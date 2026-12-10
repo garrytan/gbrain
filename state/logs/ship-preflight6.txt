@@ -1,0 +1,14 @@
+BRANCH: vorflux/master-privacy-writes base=master
+STATUS: modified=0 untracked=0 (uncommitted changes ship with this run)
+DIFF: 45 files changed, 5435 insertions(+), 147 deletions(-); commits=69; over 200 lines: recommend /plan-eng-review or /autoplan
+PR: #11321
+CARRY: refused (QUEUE_RECEIPT_MISSING)
+PR_REVIEW_HISTORY: pr=#11321 rounds=0 cap=2 full=0 scoped=0 fix_checks=0 rechecks=0 runs=0 stubs=0 heads_reviewed=0 first_full=none last_full=none source=pr-body
+PR_REVIEW_FLAGS: --prior-rounds 0 --prior-full 0
+PR_REVIEW_ROUTE: first (no full review round on this PR yet)
+SCOPE: frontend=false
+MERGE: skipped (queue_mode stamp-at-merge: the slot stamp merges the base; docs/ship-policy.md#ship-before-ready)
+DISTRIBUTION: no new artifact paths
+POLICY: bump=patch queue_mode=stamp-at-merge review_scope=frozen history=merge-only (binds Steps 12-16 and history)
+RUNTIME_LINES: 1589 (gstack-ship-budget check --runtime-lines at the Step 9 and 12 boundaries)
+NEXT: Step 4: confirm the test framework, then rerun with --tests-only --lane <label>=<command> per suite (Step 5)

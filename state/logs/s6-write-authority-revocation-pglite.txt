@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/write-authority-revocation.test.ts:
+  Setting up brain schema (v349)...
+(pass) A: a credential rebound between admission and locked publication must refuse the queued request (pglite) [246.13ms]
+(pass) A2: an oauth client rebound between admission and locked publication must refuse the queued request (pglite) [125.83ms]
+(pass) A3: a credential unbound between admission and locked publication must refuse the queued request (pglite) [108.15ms]
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=1baedd86-d9cf-4d5f-9b93-cb36adbbbc93 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=246; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=8dce29ef-948e-48b2-906d-502c11e879ad operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=63; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=tail_changed message="The truth tail of page notes/b-append-target no longer has the expected sha256, so nothing was appended." request_id=3f565a73-7671-4287-9bf9-a420c4e24096 operation=append_page source=default slug=notes/b-append-target principal=legacy_token elapsed_ms=43; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) B: tail_changed detail recomputation answers under the stored request's own write authority (pglite) [527.76ms]
+(pass) C: a cited page revoked between edit preparation and publication refuses publication and hides the retained diff (pglite) [197.02ms]
+REDACTED_DIFF_pglite {"blanked":true}
+(pass) a committed receipt's diff blanks a citation revoked after the edit (pglite) [340.76ms]
+(pass) a stored receipt's diff blanks a citation hidden by a later floor raise (pglite) [357.74ms]
+[gbrain] content-sanity warn: notes/f-edit-target (1440211 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) a segmented receipt's diff blanks a hunk that opens inside a hidden citation (pglite) [2144.27ms]
+DRIFT_DIFF_pglite {"blankedB":true,"blankedB4":true}
+(pass) a receipt's diff blanks a revoked citation even when an admission-hidden block shifts its lines (pglite) [450.59ms]
+(pass) an inline receipt's diff blanks a hunk that opens below a hidden citation's bullet (pglite) [333.23ms]
+(pass) an inline receipt's diff blanks a hunk that opens inside a block after an earlier hunk shrank the body (pglite) [310.69ms]
+(pass) an earlier receipt's diff still blanks after a later edit moved the block's lines (pglite) [450.62ms]
+(pass) a receipt's diff never blanks an added line by matching a hidden citation line (pglite) [285.44ms]
+(pass) a receipt's diff is withheld whole once the edited page's snapshot cannot be read back (pglite) [303.10ms]
+(pass) get_page body:'none' withholds a tail digest the tail's hidden citation guards (pglite) [129.92ms]
+
+ 15 pass
+ 0 fail
+ 86 expect() calls
+Ran 15 tests across 1 file. [8.50s]

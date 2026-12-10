@@ -1,0 +1,36 @@
+REVIEW_CLASS: code (code: plugins/gbrain-context-engine/index.js; risk: security line: plugins/gbrain-context-engine/index.js; risk: data path: src/core/ops/persistence.ts)
+REVIEW_DEPTH: full runtime_lines=1589 rules=81dbe6d226e4212a reasons=risk:security,risk:data,runtime=1589 codes=none
+GATE_SCAN: tagged=0 head=10bad665d1bc699215e86f6e9e4681f01d431ee2
+REVIEW_BASE: origin/master 44449de19fb0
+TARGETED: classes=none rules=28a7f7bb37a3f1bd brief=11e787e14e2e0f793358c8486a66dac20358dde9a875fc139d63a6d909143892 targeted_patch_id=bc11325733909cd959c446e460c5cbfb8b436d9a
+REVIEW_EXCLUDE: patterns=1/6 excluded=3 bytes=87847 kept=5 content=docs:3 source=origin/master@44449de19fb0 digest=2c93be950e7aaf3100fcc4f10b86388dee7be5471506a87778d02d6ccc3c6949 unmatched=rust/docs/**,rust/crates/gbrain-store/tests/fixtures/english_stem.tsv,rust/crates/gbrain-store/tests/fixtures/ts_parse.json,rust/crates/gbrain-store/tests/fixtures/tsearch.json
+REVIEW_EXCLUDE_KEPT: named-by-code docs/guides/memory-boundaries.md
+REVIEW_EXCLUDE_KEPT: named-by-code docs/guides/write-refusals.md
+REVIEW_EXCLUDE_KEPT: named-by-code docs/mcp/TOOL_REFERENCE.md
+REVIEW_EXCLUDE_KEPT: named-by-code docs/protocol/MEMORY_VERBS_v1.md
+REVIEW_EXCLUDE_KEPT: named-by-code test/fixtures/goldens/exports/types.json
+REVIEW_EXCLUDE_REFERENCE: docs/ is named by .github/nightly-known-red.tsv, .github/workflows/apple-helper.yml, .github/workflows/ci-health.yml (+2149 more); the files stay excluded, so readers see that code without the files it reads (REVIEW_EXCLUDE_REFERENCE)
+READERS: default (fetch rule only)
+REVIEW_MODE: panel panel=all reader_model=lane platform=off
+REVIEW_PLAN: class=code pass=1 next=full dispatches=4 numbers=yes(2) fingerprint=843dac00f62dc52f reason="pass 1 reviews the whole diff"
+NEXT: full (pass 1 reviews the whole diff)
+PASS_COUNT: finished=0 next_pass=1 (after pass 1 finishes, plan again with --pass 1 --last full)
+DISPATCH: specialist batched effort=medium checklists=testing,security,state-machines
+DIFF_CMD: batched git diff <diff-base> -- . ':(top,exclude,glob)docs/**'
+DIFF_KEEP: batched git diff <diff-base> -- ':(top,literal)docs/guides/memory-boundaries.md' ':(top,literal)docs/guides/write-refusals.md' ':(top,literal)docs/mcp/TOOL_REFERENCE.md' ':(top,literal)docs/protocol/MEMORY_VERBS_v1.md'
+DISPATCH: red-team red-team effort=full
+DIFF_CMD: red-team git diff <diff-base> -- . ':(top,exclude,glob)docs/**'
+DIFF_KEEP: red-team git diff <diff-base> -- ':(top,literal)docs/guides/memory-boundaries.md' ':(top,literal)docs/guides/write-refusals.md' ':(top,literal)docs/mcp/TOOL_REFERENCE.md' ':(top,literal)docs/protocol/MEMORY_VERBS_v1.md'
+DISPATCH: adversarial-native adversarial effort=full
+DIFF_CMD: adversarial git diff <diff-base> -- . ':(top,exclude,glob)docs/**'
+DIFF_KEEP: adversarial git diff <diff-base> -- ':(top,literal)docs/guides/memory-boundaries.md' ':(top,literal)docs/guides/write-refusals.md' ':(top,literal)docs/mcp/TOOL_REFERENCE.md' ':(top,literal)docs/protocol/MEMORY_VERBS_v1.md'
+DISPATCH: outside-voice outside-voice effort=host
+DIFF_CMD: outside-voice git diff <diff-base> -- . ':(top,exclude,glob)docs/**'
+DIFF_KEEP: outside-voice git diff <diff-base> -- ':(top,literal)docs/guides/memory-boundaries.md' ':(top,literal)docs/guides/write-refusals.md' ':(top,literal)docs/mcp/TOOL_REFERENCE.md' ':(top,literal)docs/protocol/MEMORY_VERBS_v1.md'
+SKIP: maintainability, performance, simplification (lean ensemble: read only when forced)
+AUDIT_EFFORT: light (coverage, plan-completion and docs audits, decision-trail reviewers, watchers; reviewers above run at their effort=)
+MANIFEST: file=/var/tmp/w11321/ship/r2d/p1/pass-manifest.json pass=p1 readers=4 first=0 specialists=1 red-team=1 voices=2
+READER: specialist-batched stage=specialists state=rendered title="ship p1 specialist-batched" sha256=823d8402a915e125c39b41254a07a87c64af4ab4d2c4f7434dd21d792ce51d8a bytes=5096 chunks=1
+READER: red-team stage=red-team state=planned title="ship p1 red-team"
+READER: adversarial-native stage=voices state=planned title="ship p1 adversarial-native"
+READER: outside-voice stage=voices state=planned title="ship p1 outside-voice"

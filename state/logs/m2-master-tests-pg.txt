@@ -1,0 +1,101 @@
+bun test v1.4.5 (a7733435c)
+
+test/wave6-page-slice-and-loops.test.ts:
+(pass) #11359 readGrep matches substrings crossing a long-line piece boundary > matches across piece split inside one line, never across a newline [5.78ms]
+(pass) #11360 get_page context parameter description matches both CLI rejection and MCP appliesWith ignore > description documents CLI/direct rejection and MCP ignore without grep, matching runtime behavior [0.65ms]
+(pass) #11361 readGrep keeps shorter inner fence markers from splitting fenced paragraphs > pipe-prefixed lines inside a longer code fence stay one paragraph while unfenced rows split [0.43ms]
+  Setting up brain schema (v349)...
+(pass) #11362 known_names rejects cursor ordinals beyond the current roster length > valid first page completes; out-of-range cursor ordinal with matching scope+digest fails with invalid_params [35.14ms]
+  Setting up brain schema (v349)...
+(pass) #11364 open_loops refuses impossible as_of calendar days > valid ISO timestamps normalize to UTC; impossible dates, bad times, and non-ISO spellings throw invalid_params [10.28ms]
+
+test/upload-part-cutter.test.ts:
+(pass) cutUploadPart > measures the full request frame: escapes cost 6 or 2 bytes, astral characters 4 [0.26ms]
+(pass) cutUploadPart > the cut is the longest code-point prefix that fits, for every cap across escape-heavy text [51.23ms]
+(pass) cutUploadPart > a cap that lands inside an astral character cuts before it, never between its surrogates [1.10ms]
+(pass) cutUploadPart > successive cuts reassemble the exact text and bytes, every part within the frame [2.20ms]
+(pass) cutUploadPart > the whole text when it fits; a refusal naming the cap when not one character fits [0.24ms]
+(pass) uploadPageBody > parts fit the advertised frame and the committed body is byte-identical [1.93ms]
+(pass) uploadPageBody > a reply lost after the part landed resumes at get_page_upload next_part, without resending it [1.23ms]
+(pass) uploadPageBody > a part dropped before it landed is sent again [1.01ms]
+(pass) uploadPageBody > a refused part aborts the session and rethrows; nothing is committed [0.56ms]
+(pass) uploadPageBody > a resumed session skips the bytes the brain already holds [1.07ms]
+(pass) uploadPageBody > forwards content_origin to commit_page_upload when supplied [1.08ms]
+(pass) uploadPageBody > runPutFile forwards --content-origin onto commit_page_upload on chunked thin-client upload [79.61ms]
+(pass) local oversized put --file refuses --content-origin fail-closed > runPutFile fails closed when local file exceeds PAGE_MAX_BYTES with --content-origin [2.51ms]
+
+test/wave7-graduation-resume-tombstone.test.ts:
+  Setting up brain schema (v349)...
+(pass) #11387 migrate --resume repairs missing tombstone on graduated manifest > writes missing tombstone, clears doctor graduation_interrupted, and stays idempotent [45.18ms]
+(pass) #11387 migrate --resume repairs missing tombstone on graduated manifest > refuses with graduation_split_brain instead of clobbering an unexpected file at dataDir [15.60ms]
+(pass) #11387 migrate --resume repairs missing tombstone on graduated manifest > does not recreate dataDir when the retained .graduated directory was already removed [35.74ms]
+(pass) #11387 migrate --resume repairs missing tombstone on graduated manifest > refuses to write tombstone and omits --resume from status when target is not authoritative for the run [12.97ms]
+
+test/wave7-git-gap-and-doctor.test.ts:
+  Setting up brain schema (v349)...
+(pass) #11390 git-gap census counts rederive-hidden live pages in live_pages > one rederive-hidden live page reports live_pages=1, pages=0, rederive_hidden=1 in JSON and text [111.57ms]
+(pass) #11392 graphCoverageEntry does not suppress readable brain_score on census error > emits brain_score when getHealth succeeds and entity census SQL throws [1.60ms]
+(pass) #11392 graphCoverageEntry does not suppress readable brain_score on census error > emits graph_coverage when entity census succeeds and getHealth throws [0.34ms]
+
+test/wave6-doctor-fail-closed.test.ts:
+  Setting up brain schema (v349)...
+(pass) #11366 folderAccessEntry fails closed when policy source inventory cannot be read > empty inventory stays not_applicable; unreadable inventory warns with check_errored on all 4 checks [3.95ms]
+  Setting up brain schema (v349)...
+(pass) #11367 checkBrainstormHealth warns on unreadable tracking or calibration queries > rejected search.track_retrieval read warns and names search.track_retrieval while unset stays ok [82.55ms]
+(pass) #11367 checkBrainstormHealth warns on unreadable tracking or calibration queries > non-missing-table calibration_profiles error warns while 42P01 missing relation stays ok [46.46ms]
+
+test/wave7-shadow-seed-and-status.test.ts:
+(pass) #11393 --skip-disk-check skips planning store open > first store open matches skipDiskCheck=%s [36.90ms]
+(pass) #11393 --skip-disk-check skips planning store open > first store open matches skipDiskCheck=%s [0.67ms]
+(pass) #11396 shadow status next command after interrupted retirement > advises confirmed --reseed --yes for interrupted retirement and matches seed refusal [10.62ms]
+(pass) #11396 shadow status next command after interrupted retirement > keeps plain seed suggestion for a resumable partial seed and non-retiring orphaned marker [20.11ms]
+
+test/wave6-worker-claim-readback.test.ts:
+  Setting up brain schema (v349)...
+[worker] claim hit a connection error; recovered committed job 1 (claim-readback-job): simulated lost claim reply
+⚠ Waiting-TTL is now active: 0 queued job(s) currently exceed their TTL and will be cancelled after a 60min grace window. Tune: gbrain config set minions.ttl_waiting_hours.<name> <hours|0>.
+Minion worker stopped.
+(pass) #11354 worker recovers committed claim after lost database reply > worker runs a committed claim once under its original lock token after CONNECTION_STUCK [127.33ms]
+(pass) #11354 worker recovers committed claim after lost database reply > claim readback respects queue, token, lease extension, expiry, second connection drop, and non-connection errors [10.35ms]
+
+test/wave6-chronicle-event-ownership.test.ts:
+  Setting up brain schema (v349)...
+(pass) #11370 chronicle event ownership survives normalizing rewrites > managed brain: published event has no reserved type key and survives put_page round-trip rewrite [2334.60ms]
+  Setting up brain schema (v349)...
+(pass) #11370 chronicle event ownership survives normalizing rewrites > unmanaged brain (classic persistence) > control: clean event has no reserved type key and re-judges without a hold [185.40ms]
+(pass) #11370 chronicle event ownership survives normalizing rewrites > unmanaged brain (classic persistence) > normalizing rewrite (JSONB reorder + trust_tier) keeps event owned [140.62ms]
+(pass) #11370 chronicle event ownership survives normalizing rewrites > unmanaged brain (classic persistence) > legacy pre-fix event (frontmatter.type stripped + trust_tier added) keeps event owned [142.31ms]
+(pass) #11370 chronicle event ownership survives normalizing rewrites > unmanaged brain (classic persistence) > real operator edit to event body stays protected [127.84ms]
+(pass) #11370 chronicle event ownership survives normalizing rewrites > unmanaged brain (classic persistence) > readEventItems still recognizes a normalized event so a re-judge can retire it [156.17ms]
+(pass) #11370 chronicle event ownership survives normalizing rewrites > unmanaged brain (classic persistence) > verifiedChronicleRetirement strips reserved retirement stamps when checking pre-ledger retired events [92.14ms]
+(pass) #11370 chronicle event ownership survives normalizing rewrites > eventHashesAsWritten and ownsEventPage do not touch body getters on segmented pages [0.26ms]
+(pass) #11370 chronicle event ownership survives normalizing rewrites > eventHashesAsWritten ignores prototype property names via Object.hasOwn [0.13ms]
+
+test/brain-first-turn-rule.test.ts:
+(pass) per-turn rule: text and decision > names the tools of the recorded access [0.12ms]
+(pass) per-turn rule: text and decision > a recorded install turns it on with its access; no record, a decline or the opt-out turns it off [0.88ms]
+(pass) per-turn rule: Claude Code and Codex user-prompt hook > with a block installed, every turn carries the rule even when serve has no context to add [2.92ms]
+(pass) per-turn rule: Claude Code and Codex user-prompt hook > codex reads its own ledger entry [0.91ms]
+(pass) per-turn rule: Claude Code and Codex user-prompt hook > no block, a declined block, GBRAIN_AGENT_INSTRUCTIONS=0 or the null seam: stdout stays empty [1.20ms]
+(pass) per-turn rule: turns no person typed (#9163) > a task notification or teammate message gets no rule; a typed turn keeps it [0.76ms]
+(pass) per-turn rule: turns no person typed (#9163) > the turn-rule lane skips them too [0.61ms]
+(pass) per-turn rule names the tools where tool_search hides them > OpenClaw: names the gbrain tools and the tool_search → tool_describe → dispatch_action route, plus Code Mode; Hermes: names mcp__<server>__<tool> [0.11ms]
+(pass) per-turn rule: Hermes pre_llm_call hook in config.yaml > the command echoes Hermes's {"context": ...} wire shape on its own: no shell, no gbrain process [0.10ms]
+(pass) per-turn rule: Hermes pre_llm_call hook in config.yaml > a flow-style config.yaml, or an allowlist gbrain cannot read, gets the entry printed and both files left as they are [2.26ms]
+(pass) per-turn rule: Hermes pre_llm_call hook in config.yaml > appends a marked hook after the user's text, approves exactly that command, keeps on a re-run, and removal undoes both [1.76ms]
+(pass) per-turn rule: Hermes pre_llm_call hook in config.yaml > the approval waits for Hermes's allowlist flock, so an approval Hermes records at the same moment survives [829.16ms]
+(pass) per-turn rule: Hermes pre_llm_call hook in config.yaml > a flock Hermes holds past the wait refuses loudly and leaves the allowlist untouched [3025.55ms]
+(pass) per-turn rule: Hermes pre_llm_call hook in config.yaml > new rule text rewrites the block in place and moves the approval to the new command [6.35ms]
+(pass) per-turn rule: Hermes pre_llm_call hook in config.yaml > prints the entry instead of editing: a hooks: section of the user's, no Hermes home, damaged markers [0.40ms]
+(pass) per-turn rule: Hermes pre_llm_call hook in config.yaml > doctor sees the printed entry once it is pasted into the user's hooks: section, and only that exact command [1.63ms]
+(pass) per-turn rule: Hermes pre_llm_call hook in config.yaml > dry-run writes nothing [0.21ms]
+(pass) per-turn rule: OpenClaw before_prompt_build plugin > writes a self-contained hook-only plugin and installs it with the openclaw CLI; a re-run keeps it [2.35ms]
+(pass) per-turn rule: OpenClaw before_prompt_build plugin > a re-run with an unchanged plugin OpenClaw already loads, enables and allows runs no openclaw command [3.46ms]
+(pass) per-turn rule: OpenClaw before_prompt_build plugin > internal turns (heartbeat, cron, exec completion) get the rule without the reply sentence; every other turn keeps it [0.79ms]
+(pass) per-turn rule: OpenClaw before_prompt_build plugin > no openclaw on PATH or a failed command: the plugin is written and the remaining commands are printed [0.57ms]
+(pass) per-turn rule: OpenClaw before_prompt_build plugin > dry-run writes and runs nothing; removal uninstalls and deletes the directory and its empty parent [0.99ms]
+(pass) per-turn rule: OpenClaw before_prompt_build plugin > a --workspace run leaves the gateway-shared plugin when it names another server, and never removes it [0.79ms]
+(pass) per-turn rule: OpenClaw before_prompt_build plugin > a plugin an older gbrain wrote (no recorded access): a same-server --workspace run rewrites it; another server or an unreadable rule is left [1.45ms]
+(pass) per-turn rule: OpenClaw before_prompt_build plugin > removal keeps the directory OpenClaw still loads when the uninstall fails or openclaw is not on PATH [0.57ms]
+
+test/wave6-concept-provenance-beliefs.test.ts:

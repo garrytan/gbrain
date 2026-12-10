@@ -1,0 +1,44 @@
+bun test v1.4.5 (a7733435c)
+
+test/capacity-shared-cache-11380.test.ts:
+  Setting up brain schema (v349)...
+(pass) #11380 cross-process shared capacity cache & mute skip > capacitySharedTtlMs parses GBRAIN_CAPACITY_SHARED_TTL_MS and falls back safely [0.68ms]
+  Setting up brain schema (v349)...
+(pass) #11380 cross-process shared capacity cache & mute skip > shared disk cache reuses snapshots across independent file-backed repo-less PGLite opens with mode 0600 and honors TTL/invalidation [1930.27ms]
+(pass) #11380 cross-process shared capacity cache & mute skip > shared cache isolates brains, hides database URLs/passwords, ignores unknown/corrupt files, and preserves newer writes [2.64ms]
+(pass) #11380 cross-process shared capacity cache & mute skip > muting write_capacity_low skips the DB capacity walk on receipts and sync status while doctor still reads live [97.26ms]
+(pass) #11380 cross-process shared capacity cache & mute skip > one-shot CLI subprocesses populate 0600 capacity-snapshot.json on a repo-less brain and skip the walk when muted [13283.02ms]
+
+test/access-owner-protected-sections-gst3058.test.ts:
+  Setting up brain schema (v349)...
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > fixture control: the local CLI reads every protected row and take, and neither client carries a holders list [22.85ms]
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > get_page: owner-bound callers read the private and held Facts rows; no other caller does [324.33ms]
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > traverse_graph hops: owner-bound callers read the edge context the evidence page holds; no other caller does [243.05ms]
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > traverse_graph attendee read is unchanged: owner-bound callers read the edge context, no other caller does [189.80ms]
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > takes: an owner-bound caller with no holders list reads every holder, an explicit list stays honoured, every other caller reads world takes [143.12ms]
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > a holders list still applies to graph hops: an owner credential with one reads no edge context cut from a takes fence [218.13ms]
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > owner credentials round-trip a page holding private rows and takes through put_page, with or without a holders list [247.07ms]
+[import] WARNING: notes/edit-unboundw-example shares content_hash with notes/edit-bobw-example (0e059e9e) but not its frontmatter.id. Indexing both.
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > a member or unbound writer editing the page keeps the private rows it cannot read, as on master [299.90ms]
+[gbrain] content-sanity warn: notes/big-example (337052 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > windowed reads: the read view is the same text for every caller, the local CLI included; the markdown view carries the private rows for the owner as for the local CLI [611.36ms]
+[gbrain] content-sanity warn: notes/seg-example (1179218 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > segmented pages: the owner with no holders list pages the round-trip markdown the local CLI pages; every other caller reads it as before [804.64ms]
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > the owner client reads an inline page with its private rows, puts it back unchanged, and every private row is stored exactly once [80.55ms]
+[gbrain] content-sanity warn: notes/seg-rt-example (1179218 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] WARNING: notes/seg-rt-example shares content_hash with notes/seg-example (ab170bd0) but not its frontmatter.id. Indexing both.
+[gbrain] content-sanity warn: notes/seg-rt-example (1179144 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > an owner token with a holders list reads a segmented page's markdown without the private row, puts it back, and the row is still stored [1655.06ms]
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > room marks: in a room the owner's credential reads get_page as before this change and a page showing held rows is marked; the local CLI's --room marks private rows and takes; a page with neither stays readable [219.57ms]
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > room marks: a member in the same room reads and is marked as before [34.50ms]
+[gbrain] content-sanity warn: notes/seg-room-example (1179218 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] WARNING: notes/seg-room-example shares content_hash with notes/seg-example (ab170bd0) but not its frontmatter.id. Indexing both.
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > room marks on a segmented page and fetch_page: in a room the owner client's markdown view is master's, the local CLI's is not readable for the room, a member's is as before, and fetch is never marked readable [563.44ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > an owner client's agent job reads as before this change: search, query, get_page and traverse_graph give it what a member token reads, plus the held rows an owner read on master [711.97ms]
+(pass) GST-3058 owner-bound remote callers read protected page parts (pglite) > in a declared room the owner reads world takes and gated hop text, as before this change; with no room it reads the widened result; a member is unchanged [362.85ms]
+
+ 22 pass
+ 0 fail
+ 491 expect() calls
+Ran 22 tests across 2 files. [27.07s]

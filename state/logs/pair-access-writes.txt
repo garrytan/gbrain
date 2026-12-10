@@ -1,0 +1,36 @@
+bun test v1.4.5 (a7733435c)
+
+test/access-writes.test.ts:
+  Setting up brain schema (v349)...
+(pass) remote writes under member read access (pglite, repo-less) > an unlisted member and an unbound token get the canonical page_not_found on every mutating op, and the page is unchanged [317.52ms]
+(pass) remote writes under member read access (pglite, repo-less) > under GBRAIN_REMOTE_PRIVATE_PAGES=1 an unlisted member is still refused [39.55ms]
+(pass) remote writes under member read access (pglite, repo-less) > a listed member writes its own page through the same ops [446.33ms]
+(pass) remote writes under member read access (pglite, repo-less) > a malformed readable_by is refused before anything is written, naming the entry and the corrected form [8.33ms]
+[persistence] phase=preparation reason=readable_by_invalid message="readable_by would leave this page unreadable by this connection." request_id=1aa09878-d564-4f20-bb72-8f85063d99c7 operation=edit_page source=aw-team slug=notes/alice-ledger principal=legacy_token elapsed_ms=53; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=readable_by_invalid message="This write removes readable_by from a page that names readers." request_id=57d7e1df-e480-46c4-867b-44354b6f17a0 operation=put_page source=aw-team slug=notes/alice-new principal=legacy_token elapsed_ms=35; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) remote writes under member read access (pglite, repo-less) > a remote write cannot lock its writer out or drop readable_by [178.72ms]
+(pass) remote writes under member read access (pglite, repo-less) > publication re-resolves the writer: a stored write whose member is disabled before commit is refused, and a hatch does not relax it [54.90ms]
+(pass) remote writes under member read access (pglite, repo-less) > a member satisfying a folder rule writes pages under it through the durable write path; an unlisted member is still refused [287.92ms]
+(pass) remote writes under member read access (pglite, repo-less) > remove_link on an edge of a page the caller cannot read answers exactly as for a missing page and removes nothing [33.22ms]
+(pass) remote writes under member read access (pglite, repo-less) > the remote links effect skips a page the writer cannot read exactly as a missing one, under a privacy hatch too [696.70ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) remote writes under member read access (pglite, repo-less) > a stdio server bound to a member through mcp.stdio_member writes that member's pages; unbound it is refused [148.06ms]
+(pass) remote writes under member read access (pglite, repo-less) > GST-363: a stdio server started with --stdio-member writes as that member, ahead of config, and stamps it on the stored write [88.25ms]
+(pass) remote writes under member read access (pglite, repo-less) > under a privacy hatch the links effect resolves a stdio writer bound to a reader as that member: its mention edge is kept [113.84ms]
+[facts] keyless: automatic fact extraction off — memory comes from agent-authored `## Facts` fences and the `remember` verb. One optional key enables automatic extraction (OpenAI or Anthropic).
+(pass) remote writes under member read access (pglite, repo-less) > extract_facts treats a restricted source_slug exactly like a missing one [18.57ms]
+
+test/capacity-shared-cache-11380.test.ts:
+  Setting up brain schema (v349)...
+(pass) #11380 cross-process shared capacity cache & mute skip > capacitySharedTtlMs parses GBRAIN_CAPACITY_SHARED_TTL_MS and falls back safely [0.55ms]
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+  Setting up brain schema (v349)...
+(pass) #11380 cross-process shared capacity cache & mute skip > shared disk cache reuses snapshots across independent file-backed repo-less PGLite opens with mode 0600 and honors TTL/invalidation [1899.62ms]
+(pass) #11380 cross-process shared capacity cache & mute skip > shared cache isolates brains, hides database URLs/passwords, ignores unknown/corrupt files, and preserves newer writes [2.94ms]
+(pass) #11380 cross-process shared capacity cache & mute skip > muting write_capacity_low skips the DB capacity walk on receipts and sync status while doctor still reads live [77.95ms]
+(pass) #11380 cross-process shared capacity cache & mute skip > one-shot CLI subprocesses populate 0600 capacity-snapshot.json on a repo-less brain and skip the walk when muted [15236.27ms]
+
+ 18 pass
+ 0 fail
+ 228 expect() calls
+Ran 18 tests across 2 files. [23.77s]

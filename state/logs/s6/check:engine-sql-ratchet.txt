@@ -1,0 +1,2 @@
+$ bun scripts/check-engine-sql-ratchet.ts
+check-engine-sql-ratchet: ok (54 baseline methods, 15 migrated domains)

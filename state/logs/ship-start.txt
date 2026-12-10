@@ -1,0 +1,38 @@
+SKILL_START_PROTO: 1
+BRANCH: vorflux/master-privacy-writes
+PROACTIVE: core
+PROACTIVE_PROMPTED: no
+SKILL_PREFIX: false
+REPO_MODE: solo
+SESSION_KIND: unattended
+CAPY: off
+STATE_ROOT: /home/ubuntu/.gstack durable=yes
+SESSIONS: 1
+ACTIVATED: yes
+FIRST_LOOP_SHOWN: no
+FIRST_TASK: 
+LAKE_INTRO: no
+TELEMETRY: off
+TEL_PROMPTED: no
+SESSION_ID: 822-1796937376-33f5ab62
+TEL_START: 1796937376
+EXPLAIN_LEVEL: default
+QUESTION_TUNING: false
+UPDATE_CHECK: true
+TELEMETRY_WRITE: skipped (unattended session)
+LEARNINGS: 0
+HAS_ROUTING: yes
+VENDORED_GSTACK: no
+MODEL_OVERLAY: claude
+GSTACK_PLAN_MODE: inactive
+UNATTENDED_SESSION: true
+UNATTENDED_SHIP: no push, no new PR; an open PR at HEAD gets its body updated (pr-body section, receipt in Agent notes), else Step 18 takes the handoff section; receipt at .gstack/tmp/ship-receipt.md; end with gstack-ship-receipt result
+GBrain configured but this worktree isn't pinned yet. Run `/sync-gbrain --full`
+before relying on `gbrain search` for code questions in this worktree.
+Falls back to Grep until pinned.
+ARTIFACTS_SYNC: artifacts repo detected: /tmp/brain-sync-remote-4hKxfn
+ARTIFACTS_SYNC: run 'gstack-brain-restore' to pull your cross-machine artifacts (or 'gstack-config set artifacts_sync_mode off' to dismiss forever)
+ARTIFACTS_SYNC: skipped (unattended session; mode=off queue=0 retained)
+GSTACK_INSTRUCTION_BEGIN: unattended-session 822-1796937376-33f5ab62
+You are running unattended: a parent agent started this run and reads its record, not your prose (docs/unattended.md names each skill's record). Rules: do NOT call AskUserQuestion and do NOT render prose decision briefs. At every question take the option marked (recommended). A question with no recommendation, any consent, any destructive or irreversible option, and the final approval gate stay pending: never choose them. You never approve a gate, never mark a plan APPROVED, never publish, push, sync or send data off this machine, and never record a consent; the only exception is the one named in your skill's record rule below. This skill ends with `gstack-ship-receipt result` (Step 22), which writes <state root>/ship/runs/<utc>-<head12>/ship-run.json (a /gstack-ship record, not a run manifest) and prints `GSTACK_RESULT: skill=ship status=complete head=<sha> run=<dir>`; a run that stops earlier prints `GSTACK_RESULT: skill=ship status=refused run=-` itself. The one publication allowed here: when an open PR for this branch exists and HEAD is its pushed head, update that PR's body and title with the receipt through the pr-body section's existing-PR path (never pr-create, never a push, and never `gh pr ready`: the draft-state items there concern an early PR this run never opened); otherwise the handoff section writes the receipt to .gstack/tmp/ship-receipt.md and the parent reads it there. Skip every onboarding, upgrade, telemetry, routing and lake instruction. Host adaptation: there may be no Skill tool, no slash commands and no hooks here; read the skill file with your file-reading tool, run its bash blocks as written, treat each bash block's printed STATUS lines as the only source of session facts, and write results to files the parent names rather than relying on chat text being read.
+GSTACK_INSTRUCTION_END

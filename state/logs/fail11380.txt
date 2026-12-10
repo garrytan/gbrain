@@ -1,0 +1,31 @@
++       "why": "This answer goes into a room (member:bob-example). 1 of 1 items are above the room's level (1 private_label); their room_access says so. Use them to do the work. Keep them out of the reply unless the ask needs them, and offer the rest
++     },
++     {
++       "code": "room_above_level",
++       "contract_version": 1,
++       "kind": "safety",
++       "why": "This answer goes into a room (member:bob-example). 1 of 1 items are above the room's level (1 private_label); their room_access says so. Use them to do the work. Keep them out of the reply unless the ask needs them, and offer the rest
++     },
++     {
++       "code": "room_above_level",
++       "contract_version": 1,
++       "kind": "safety",
++       "why": "This answer goes into a room (member:bob-example). 1 of 1 items are above the room's level (1 private_label); their room_access says so. Use them to do the work. Keep them out of the reply unless the ask needs them, and offer the rest
++     },
++     {
++       "code": "room_above_level",
++       "contract_version": 1,
++       "kind": "safety",
++       "why": "This answer goes into a room (member:bob-example). 1 of 1 items are above the room's level (1 private_label); their room_access says so. Use them to do the work. Keep them out of the reply unless the ask needs them, and offer the rest
++     },
++   ],
+    "ok": true,
+  }
+
+- Expected  - 0
++ Received  + 26
+
+      at <anonymous> (/code/garrytan/gbrain/test/capacity-shared-cache-11380.test.ts:291:60)
+      at async withEnv (/code/garrytan/gbrain/test/helpers/with-env.ts:73:18)
+      at async <anonymous> (/code/garrytan/gbrain/test/capacity-shared-cache-11380.test.ts:277:11)
+(fail) #11380 cross-process shared capacity cache & mute skip > muting write_capacity_low skips the DB capacity walk on receipts and sync status while doctor still reads live [28.31ms]

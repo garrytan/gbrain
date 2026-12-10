@@ -1,0 +1,18 @@
+bun test v1.4.5 (a7733435c)
+
+test/stale-member-rebind-writes.test.ts:
+  Setting up brain schema (v349)...
+(pass) stale member snapshot cannot add tags after a credential rebind (pglite) [686.27ms]
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) stale member snapshot cannot add tags after a credential rebind (postgres) [5266.33ms]
+(pass) an honest unbound credential snapshot still writes (pglite) [207.35ms]
+[access-read-log] write failed; reads are unaffected (best-effort): No database connection: instance connection pool was torn down (socket reaped or mid-process disconnect). Fix: Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.
+  Setting up brain schema (v349)...
+  344 migration(s) applied
+(pass) an honest unbound credential snapshot still writes (postgres) [4960.31ms]
+
+ 4 pass
+ 0 fail
+ 18 expect() calls
+Ran 4 tests across 1 file. [13.31s]

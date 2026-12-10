@@ -1,0 +1,17 @@
+test/ai/recipe-minimax.test.ts
+test/brain-first-turn-rule.test.ts
+test/git-gap-rederive-hidden.test.ts
+test/relay-v2-native-drivers.test.ts
+test/relay-v2-worker-acp.test.ts
+test/upload-part-cutter.test.ts
+test/wave6-chronicle-event-ownership.test.ts
+test/wave6-concept-provenance-beliefs.test.ts
+test/wave6-doctor-fail-closed.test.ts
+test/wave6-links-and-paging.test.ts
+test/wave6-page-slice-and-loops.test.ts
+test/wave6-worker-claim-readback.test.ts
+test/wave7-facts-checkpoints.test.ts
+test/wave7-git-gap-and-doctor.test.ts
+test/wave7-graduation-resume-tombstone.test.ts
+test/wave7-migrations-online-and-holds.test.ts
+test/wave7-shadow-seed-and-status.test.ts

@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/stale-member-rebind-writes.test.ts:
+  Setting up brain schema (v349)...
+(pass) stale member snapshot cannot add tags after a credential rebind (pglite) [696.66ms]
+(pass) an honest unbound credential snapshot still writes (pglite) [236.12ms]
+
+ 2 pass
+ 0 fail
+ 9 expect() calls
+Ran 2 tests across 1 file. [3.14s]

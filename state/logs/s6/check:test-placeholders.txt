@@ -1,0 +1,2 @@
+$ node scripts/check-test-placeholders.mjs
+check-test-placeholders: OK (7891 test files, 6 allowlisted placeholder site(s))

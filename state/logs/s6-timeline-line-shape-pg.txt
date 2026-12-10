@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/timeline-line-shape.test.ts:
+(pass) timeline cut-line prefix regexes > every prefix of an admitted line, cut before its source, opens a cut line (NOTE 3) [0.75ms]
+(pass) timeline cut-line prefix regexes > a line the full-line regexes never admit opens no cut [0.44ms]
+(pass) timeline cut-line prefix regexes > the separator oracle fires exactly from the header's proven completion to the source (MUST 3, carbon r3) [0.53ms]
+(pass) timeline cut-line prefix regexes > collapsing the head changes no oracle answer (carbon r4) [2.11ms]
+(pass) timeline cut-line prefix regexes > the oracles answer the pathological indents in one pass, through the scan's own wiring (carbon r4) [0.20ms]
+
+ 5 pass
+ 0 fail
+ 811 expect() calls
+Ran 5 tests across 1 file. [101.00ms]

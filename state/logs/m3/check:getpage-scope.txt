@@ -1,0 +1,2 @@
+$ node scripts/check-getpage-scoped-write.mjs
+check-getpage-scoped-write: clean (no unscoped getPage in write-path files)

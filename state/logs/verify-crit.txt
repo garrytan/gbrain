@@ -1,0 +1,2 @@
+{"pre":"- **2026-01-01** ","head":"","whole":"notes/secret"}
+{"pre":"- 2026年1月1日 ","head":"","whole":"notes/secret"}

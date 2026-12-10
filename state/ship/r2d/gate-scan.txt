@@ -1,0 +1,48 @@
+gstack-gate-diff: local master is behind origin/master; base is origin/master
+gstack-gate-diff: unmatched: changelog.d/vorflux-master-privacy-writes.md
+gstack-gate-diff: unmatched: docs/architecture/key-files/core-persistence-continued-2.md
+gstack-gate-diff: unmatched: docs/architecture/key-files/core-persistence.md
+gstack-gate-diff: unmatched: docs/architecture/key-files/core-services-2-page-window.md
+gstack-gate-diff: unmatched: docs/guides/memory-boundaries.md
+gstack-gate-diff: unmatched: docs/guides/write-refusals.md
+gstack-gate-diff: unmatched: docs/mcp/TOOL_REFERENCE.md
+gstack-gate-diff: unmatched: docs/protocol/MEMORY_VERBS_v1.md
+gstack-gate-diff: unmatched: plugins/gbrain-context-engine/index.js
+gstack-gate-diff: unmatched: scripts/engine-raw-sql-baseline.tsv
+gstack-gate-diff: unmatched: scripts/module-size-limits.tsv
+gstack-gate-diff: unmatched: scripts/page-body-readers-baseline.tsv
+gstack-gate-diff: unmatched: scripts/silent-read-catches-baseline.tsv
+gstack-gate-diff: unmatched: scripts/tool-reference-notes.json
+gstack-gate-diff: unmatched: src/core/engine-sql/remote-links.ts
+gstack-gate-diff: unmatched: src/core/link-extraction.ts
+gstack-gate-diff: unmatched: src/core/ops/context.ts
+gstack-gate-diff: unmatched: src/core/ops/contract.ts
+gstack-gate-diff: unmatched: src/core/ops/get-page-body.ts
+gstack-gate-diff: unmatched: src/core/ops/persistence.ts
+gstack-gate-diff: unmatched: src/core/page-body/tail-digest.ts
+gstack-gate-diff: unmatched: src/core/page-window/segmented.ts
+gstack-gate-diff: unmatched: src/core/persistence/authority.ts
+gstack-gate-diff: unmatched: src/core/persistence/model.ts
+gstack-gate-diff: unmatched: src/core/persistence/page-append.ts
+gstack-gate-diff: unmatched: src/core/persistence/page-edit.ts
+gstack-gate-diff: unmatched: src/core/persistence/page-mutations.ts
+gstack-gate-diff: unmatched: src/core/persistence/page-prepare.ts
+gstack-gate-diff: unmatched: src/core/persistence/page-visibility.ts
+gstack-gate-diff: unmatched: src/core/persistence/segmented-citation-lines.ts
+gstack-gate-diff: unmatched: src/core/timeline-citations.ts
+gstack-gate-diff: unmatched: src/mcp/dispatch.ts
+GATE_SUMMARY: listed=18 eligible=2 inspected=2 unread=0 tagged={} unmatched=32 coverage=RH-1,RH-3,RH-4,RH-12,RH-13,RH-14,RH-15,RH-16 languages_unlisted=none candidate=44449de19fb0+e63c945911bf artifact=/home/ubuntu/.gstack/projects/garrytan-gbrain/gate-diff/44449de19fb0+e63c945911bf.jsonl
+[c5765311bea3] untagged test/access-writes.test.ts @@ -216,7 +216,11 @@ for (const kind of testBackends()) {
+  -        await expect(authorizeStoredRequest(engine, row)).rejects.toMatchObject({ code: 'page_not_found' });
+  +        // An unbind is a rebind to nobody: the stored request names a member the credential no longer binds, so
+  +        // publication refuses it with the stale-writer refusal (permission_denied, this PR) before the page
+  +        // visibility checks ever answer — a disabled member keeps its binding and stays on the page_not_found path
+  +        // above, but an unbound credential would slip past page visibility alone (assertStoredMemberLive).
+  +        await expect(authorizeStoredRequest(engine, row)).rejects.toMatchObject({ code: 'permission_denied', message: expect.stringContaining('no longer bound to') });
+  citation: none
+[be0d8d4b4e52] untagged test/engine-landing-members.test.ts @@ -514,11 +514,11 @@ describe('owned links', () => {
+  -    const owner = { identities: [['member:owner']], satisfiedRuleIds: [], folderCoverage: [], owner: true, labelledOnly: false };
+  -    const held = (identity: string) => ({ identities: [[identity]], satisfiedRuleIds: [], folderCoverage: [], owner: false, labelledOnly: false });
+  +    const owner = { identities: [['member:owner']], satisfiedRuleIds: [], folderCoverage: [], owner: true, labelledOnly: false, privateReadableSources: [] };
+  +    const held = (identity: string) => ({ identities: [[identity]], satisfiedRuleIds: [], folderCoverage: [], owner: false, labelledOnly: false, privateReadableSources: [] });
+  citation: none
