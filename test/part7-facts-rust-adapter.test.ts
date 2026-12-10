@@ -5,6 +5,7 @@
  */
 import { expect, test } from 'bun:test';
 import * as adapters from '../src/core/rust-engine/store-members/part7-facts.ts';
+import * as repairAdapters from '../src/core/rust-engine/store-members/repair-applies.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 
 type Adapter = (brain: Record<string, (...args: unknown[]) => Promise<unknown>>, ...args: unknown[]) => Promise<unknown>;
@@ -127,3 +128,28 @@ test('updateFenceFactCells sends only the permitted cells; extra properties cann
   await (adapters.updateFenceFactCells as Adapter)(brain, 'src', 1, row);
   expect(calls).toEqual([['updateFenceFactCells', [{ sourceId: 'src', id: 1, ...cells }]]]);
 });
+
+// The five repair writes the gbrain repair applies close: a repair cancelled while it waited for the writer must
+// change no fact, as the SQL arms' abort-refusing executor guarantees.
+const REPAIR_INVOCATIONS: Array<[keyof typeof repairAdapters, unknown[]]> = [
+  ['supersedeDuplicateFacts', ['src', [1, 2], 1, 'world', 'fp']],
+  ['linkStruckDuplicateFacts', ['src', [2], 1]],
+  ['restoreExtractorFact', ['src', 1, 1, '2026-01-01T00:00:00.000Z']],
+  ['moveFactClaimDates', ['src', [{ id: 1, valid_from: null, date: '2026-01-01' }]]],
+  ['detachFenceRowFacts', ['src', 'people/a', 1]],
+];
+for (const [name, args] of REPAIR_INVOCATIONS) {
+  test(`${name} pre-abort dispatches no native store call`, async () => {
+    const calls: unknown[][] = [];
+    const brain = new Proxy({}, { get: (_target, member) => (...nativeArgs: unknown[]) => {
+      calls.push([member, nativeArgs]);
+      return Promise.resolve([]);
+    } }) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const result = await withRequestSignal(aborted(), async () => (repairAdapters[name] as Adapter)(brain, ...args)).then(() => null, error => error);
+    expect((result as Error | null)?.name).toBe('AbortError');
+    expect(calls).toEqual([]);
+    // Without a fired signal the same call reaches the store.
+    await (repairAdapters[name] as Adapter)(brain, ...args);
+    expect(calls.map(call => call[0])).toEqual([name]);
+  });
+}
