@@ -140,14 +140,12 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listArchivedSourceRows',
   'countSourcePages',
   'listFactsForRelevance',
-  'listFactQuotedPageMatches',
   'readGraduationGateRow',
   'readAccessStoreConfig',
   'listRekeyLosers',
   'readSiblingGroupRows',
   'readIdentitySiblingCandidates',
   'findExactSlug',
-  'readRetirementHop',
   'readFeedbackStatus',
   'listAccessMemberRows',
   'isAccessStateUnreadable',
@@ -179,11 +177,9 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'nextLivePageAfter',
   'readDerivationPurgeState',
   'readDatabaseClock',
-  'hasStoredVectors', 'listEmbeddingStores', 'readChunkVectorColumn', 'readEmbeddingIdentity', 'readFreshContentDatabase', 'readContentSetupSource',
   'hasSegmentStorage', 'listRevivalPages',
   'readSyncAdmissionSettingRow',
   'listActiveFactsForEntity', 'readFactSubject',
-  'selectClaimableEffect', 'readMirrorGateRows', 'probeNoopEmbeddingSettle', 'readNoopEmbeddingCandidates', 'maxFenceRowNum', 'readStoredPageTier',
   'listFenceHoldRows',
   'readFactPreimages', 'listFactIdsBySourcePrefix',
   'readRemirrorEffects',
@@ -259,10 +255,49 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readAdmissionSource', 'readEntityOpenLoops', 'readHealthMemoClock', 'readMaxTimelineEntryId',
   'readMemoryProposal', 'readOpCheckpointKeys', 'readPendingProposalSummary', 'readSourceState',
   'sampleEffectiveDateSources', 'sampleEffectiveDates', 'sharedSkillPackTablePresent', 'storedTimelineRowsByPageIds',
-  // The write-time chronicle decision's reads (engine-sql/chronicle-ledger.ts) and the backfill page batch
-  // (engine-sql/chronicle-reads.ts): SELECTs over the chronicle ledger rows, pages and reservations.
   'readChronicleBackfillBatch', 'readChronicleRow', 'hasPendingAutoChronicleRow', 'countRecentChronicleReservations', 'readPageTruthLead',
-  'listQuarantinedSlugs', 'readReasonPurgeTombstones', 'readSyncDispatchRow', 'isSourceClaimed', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readStoredPageHead', 'readPageDatabaseOnlyReason', 'listMentionSourceIds', 'readPageStampTimes', 'readPageFileOrigin', 'readSourceLocalPath',
+  'readSourceLocalPath', 'countPageVersionRows', 'probeNoopEmbeddingSettle', 'readNoopEmbeddingCandidates',
+
+
+  'listQuarantinedSlugs',
+  'readReasonPurgeTombstones',
+  'readSyncDispatchRow',
+  'isSourceClaimed',
+  'readSourceMaxPageId',
+  'listFileClaimCandidates',
+  'readStoredPageHead',
+  'readPageDatabaseOnlyReason',
+  'listMentionSourceIds',
+  'readPageStampTimes',
+  'readStoredPageTier',
+  'readRetirementHop',
+  'findPagesByTitles',
+  'probeTargetRows',
+  'readFreshContentDatabase',
+  'readContentSetupSource',
+  'hasGuestSource',
+  'readExactSnippetChunks',
+  'listExactRescanChunks',
+  'hasStoredVectors',
+  'listEmbeddingStores',
+  'readChunkVectorColumn',
+  'readEmbeddingIdentity',
+  'resolveFrozenHits',
+  'readPageFileOrigin',
+  'maxFenceRowNum',
+  'readClaimWithdrawal',
+  'listLexicalContestCandidates',
+  'listRestatedPrivateCopies',
+  'readPendingWriteReceipt',
+  'listFactsToRetireFromPage',
+  'readMemberPageWithdrawal',
+  'readFactVisibility',
+  'readReplacementTarget',
+  'readFactForForget',
+  'readPeoplePromotionReceipt',
+  'listPendingPeoplePromotions',
+  'selectClaimableEffect',
+  'readMirrorGateRows',
 ]);
 
 const page = 'getPage for that slug and source';
@@ -277,16 +312,6 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
-  // The write-time chronicle decision's writes (engine-sql/chronicle-ledger.ts) and the chronicle executor's store
-  // (engine-sql/chronicle-executor.ts), served from the store's chronicle rows.
-  upsertChronicleRow: 'readChronicleRow for that page, content hash and extractor version',
-  reserveChronicleJudgeSlot: 'countRecentChronicleReservations',
-  pruneChronicleReservations: 'nothing: it deletes only reservations older than 48 hours, so running it again deletes nothing more',
-  insertConfigIfAbsent: 'readStoredConfigValue for that key',
-  chronicleStore: 'a SELECT of the rows the call writes',
-  recordNotifierSyncerHost: 'readNotifierStatusRows for that source',
-  pruneSatisfiedWantedMarkers: 'readNotifierStatusRows for that source',
-  admitJob: 'listWaitingByQueue for that queue; an idempotent submission coalesces onto the row a first attempt inserted',
   readWriteWatermarkRow: 'readWriteWatermarkRow for that source',
   readLedgerSource: 'readLedgerSource for that source',
   readSharedSkillCatalogIdentity: 'readPersistenceBrainId and readSharedSkillServingEpoch; the secret creation is idempotent, so retry only after those reads answer',
@@ -556,13 +581,6 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   completeEffectRow: 'readRequestEffects for that request',
   failEffectRow: 'readRequestEffects for that request',
   lockEffectGuard: 'nothing: the lock is released when the call ends, so running it again repeats no write',
-  lockNoopEmbeddingWindow: 'nothing: the lock is released when the call ends, so running it again repeats no write',
-  advanceEffectRow: 'readRequestEffects for that request',
-  retryEffectRow: 'readRequestEffects for that request',
-  retryBusyEffectRow: 'readRequestEffects for that request',
-  requeueEffectRow: 'readRequestEffects for that request',
-  parkEffectRow: 'readRequestEffects for that request',
-  settleNoopEmbeddingRows: 'readNoopEmbeddingCandidates',
   deleteProjectionJob: 'hasDrainableProjectionJob',
   clearUnkeptChunkVectors: 'readChunkKeepState',
   setProjectionChunkerVersion: 'readProjectionHead',
@@ -647,6 +665,9 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   // The write-side members (engine-sql/open-loops.ts, timeline-reads.ts, write-misc.ts).
   upsertOpenLoop: 'listOpenLoops for that loop\'s source', closeOpenLoop: 'listOpenLoops for that loop\'s source',
   deleteTimelineRows: 'storedTimelineRowsByPageIds for the pages the call named', attachSourcePath: 'readSourceState for that source',
+  upsertChronicleRow: 'readChronicleRow for that page, content hash and extractor version',
+  reserveChronicleJudgeSlot: 'countRecentChronicleReservations',
+  chronicleStore: 'a SELECT of the rows the call writes',
   expireMemoryProposals: 'listMemoryProposalRows for that source', purgeMemoryProposals: 'listMemoryProposalRows for that source',
   // The applied-capture purge (engine-sql/op-checkpoint.ts).
   purgeStaleAppliedCaptures: 'nothing: a purge removes only records past the retention, so running it again removes nothing more',
@@ -694,13 +715,34 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   lockApprovedFacts: 'nothing: the lock writes nothing (the store serializes its writers), so running it again repeats no write',
   expireApprovedFacts: 'operator inspection required',
   replaceVersionChangeReasons: 'operator inspection required',
+
+  insertConfigIfAbsent: 'readStoredConfigValue for that key',
+  setTakeSupersededBy: 'operator inspection required',
+  pruneHoldingPageVersions: 'getVersions for that slug: a rerun that committed deletes nothing more, so the kept count is the newest LARGE_PAGE_VERSIONS_KEPT either way',
   supersedeDuplicateFacts: 'operator inspection required',
   linkStruckDuplicateFacts: 'operator inspection required',
   restoreExtractorFact: 'operator inspection required',
   moveFactClaimDates: 'operator inspection required',
   detachFenceRowFacts: 'operator inspection required',
-  setTakeSupersededBy: 'operator inspection required',
-  pruneHoldingPageVersions: 'getVersions for that slug: a rerun that committed deletes nothing more, so the kept count is the newest LARGE_PAGE_VERSIONS_KEPT either way',
+  recordNotifierSyncerHost: 'readNotifierStatusRows for that source',
+  pruneSatisfiedWantedMarkers: 'readNotifierStatusRows for that source',
+  advanceEffectRow: 'readRequestEffects for that request',
+  retryEffectRow: 'readRequestEffects for that request',
+  retryBusyEffectRow: 'readRequestEffects for that request',
+  requeueEffectRow: 'readRequestEffects for that request',
+  parkEffectRow: 'readRequestEffects for that request',
+  admitJob: 'listWaitingByQueue for that queue; an idempotent submission coalesces onto the row a first attempt inserted',
+  pruneChronicleReservations: 'nothing: it deletes only reservations older than 48 hours, so running it again deletes nothing more',
+
+  bumpPageRetrievals: 'getPage for each affected page; retrieval counts are additive, so do not repeat an uncertain increment',
+
+
+  insertPeoplePromotionReceipt: 'operator inspection required',
+  patchPeoplePromotionReceipt: 'operator inspection required',
+  acquirePeoplePromotionLease: 'operator inspection required',
+  releasePeoplePromotionLease: 'operator inspection required',
+  settleNoopEmbeddingRows: 'operator inspection required',
+  lockNoopEmbeddingWindow: 'operator inspection required',
 };
 
 /**
@@ -721,8 +763,10 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   'settleFactsReconcile', 'selectFactsReconcileDrain',
   'expireFactsOfGonePages',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'expireApprovedFacts', 'replaceVersionChangeReasons',
-  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
-  'detachFenceRowFacts', 'setTakeSupersededBy',
+
+  'insertPeoplePromotionReceipt', 'patchPeoplePromotionReceipt',
+  'acquirePeoplePromotionLease', 'releasePeoplePromotionLease',
+  'settleNoopEmbeddingRows', 'lockNoopEmbeddingWindow',
 ]);
 
 /**
@@ -765,22 +809,3 @@ export function membersWaitingFor(write: string): ReadonlySet<string> {
   const named = read.match(MEMBER_TOKEN) ?? [];
   return new Set(named.length === 0 ? [write] : named);
 }
-
-// Receipt reads confirm writes whose owner reply was lost.
-for (const member of ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions']) {
-  (OWNER_IPC_LOCAL_ONLY_READS as Set<string>).add(member);
-}
-Object.assign(OWNER_IPC_CONFIRMING_READS, {
-  insertPeoplePromotionReceipt: 'readPeoplePromotionReceipt',
-  patchPeoplePromotionReceipt: 'readPeoplePromotionReceipt',
-  acquirePeoplePromotionLease: 'readPeoplePromotionReceipt; do not retry a lease before its holder expires',
-  releasePeoplePromotionLease: 'readPeoplePromotionReceipt; a lease release is conditional on its holder',
-});
-
-// These C1a reads remain local-only over owner IPC; adding service does not grant remote authority.
-for (const member of ['findPagesByTitles', 'probeTargetRows', 'hasGuestSource', 'readExactSnippetChunks', 'listExactRescanChunks', 'resolveFrozenHits']) {
-  (OWNER_IPC_LOCAL_ONLY_READS as Set<string>).add(member);
-}
-Object.assign(OWNER_IPC_CONFIRMING_READS, {
-  bumpPageRetrievals: 'getPage for each affected page; retrieval counts are additive, so do not repeat an uncertain increment',
-});

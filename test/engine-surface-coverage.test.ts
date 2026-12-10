@@ -245,7 +245,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // engine-sql/facts-trust.ts and version-prune.ts, Rust adapters in store-members/facts-remember.ts,
   // facts-write-path.ts, facts-trust.ts, facts-trust-reads.ts and versions.ts.
   'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies',
-  'readPendingWriteReceipt', 'lockSourceShared', 'listFactsToRetireFromPage',
+  'readPendingWriteReceipt', 'listFactsToRetireFromPage',
   'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget', 'readFactForForget',
   'pruneHoldingPageVersions', 'countPageVersionRows',
 ];
