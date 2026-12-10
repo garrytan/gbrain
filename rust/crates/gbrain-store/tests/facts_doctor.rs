@@ -884,3 +884,62 @@ fn embedding_coverage_leaves_out_a_claim_withdrawn_after_it_was_saved() {
         .unwrap();
     assert_eq!(cov(), 2);
 }
+
+/// The backfill's withdrawal check is forget's rule (`withdrawalCoversRowSql`): a scope-page (`memory/scope`) claim its
+/// scope-page withdrawal covers, and a claim on an unbacked name key a withdrawal under another subject covers, leave the
+/// stale count; a member-page claim leaves it only for its own page's withdrawal.
+#[test]
+fn stale_embeddings_leave_out_a_claim_forget_covers_on_the_scope_page_or_an_unbacked_name_key() {
+    let b = brain("doctor-stale-withdrawal-reach");
+    let stale = || {
+        b.count_stale_fact_embeddings(&CoverageQuery {
+            source_id: Some("default".into()),
+            model: "m1".into(),
+            dims: 1536.0,
+        })
+        .unwrap()["count"]
+            .as_u64()
+            .unwrap()
+    };
+    let world = |fact_text: &str, extra: Value| {
+        let mut input = json!({ "fact": fact_text, "visibility": "world" });
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        fact(&b, "default", input)
+    };
+    world("scope", json!({ "source_markdown_slug": "memory/scope" }));
+    world(
+        "scope other",
+        json!({ "source_markdown_slug": "memory/scope" }),
+    );
+    world("ghost", json!({ "entity_slug": "ghost-example" }));
+    world(
+        "member",
+        json!({ "source_markdown_slug": "memory/members/alice-example" }),
+    );
+    assert_eq!(stale(), 4);
+    for (claim, subject) in [
+        ("scope", "memory/scope"),
+        ("scope other", "people/bob-example"),
+        ("ghost", "people/someone-else-example"),
+        ("member", "*"),
+        ("member", "memory/scope"),
+    ] {
+        b.insert_fact_withdrawal("default", "world", claim, subject, None)
+            .unwrap();
+    }
+    // the scope claim and the unbacked name key leave; the scope claim forgotten about another subject and the member
+    // claim (not its own page) stay
+    assert_eq!(stale(), 2);
+    b.insert_fact_withdrawal(
+        "default",
+        "world",
+        "member",
+        "memory/members/alice-example",
+        None,
+    )
+    .unwrap();
+    assert_eq!(stale(), 1);
+}
