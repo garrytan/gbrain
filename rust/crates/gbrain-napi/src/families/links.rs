@@ -35,11 +35,12 @@ impl Brain {
         &self,
         env: &'env Env,
         links: Value,
+        refresh: Option<Value>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
             let links: Vec<gbrain_store::links::LinkBatchInput> =
                 required(links, "addLinksBatch links")?;
-            s.add_links_batch(&links)
+            s.add_links_batch_with_refresh(&links, &arg(refresh, "relationship refresh")?)
         })
     }
 

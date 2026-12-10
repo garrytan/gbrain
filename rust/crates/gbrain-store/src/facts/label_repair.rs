@@ -14,7 +14,8 @@ use crate::chunks::segmented;
 use crate::error::Result;
 use crate::links::no_nul;
 use crate::pages::read_page;
-use crate::trust::withdrawals::withdrawn_claim;
+use crate::trust::fingerprint::WithdrawalMatcher;
+use crate::trust::withdrawals::withdrawn_claim_with_matcher;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -104,6 +105,7 @@ impl Store {
         let op = "listLabelFactCandidates";
         check(op, a)?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let held = loop_fact_ids(&*read, op)?;
         let sources: BTreeSet<&str> = a.source_ids.iter().map(String::as_str).collect();
         let mut out = Vec::new();
@@ -151,8 +153,9 @@ impl Store {
                     entity_slug: f.entity_slug.clone(),
                     visibility: f.visibility.clone(),
                     superseded: f.superseded_by.is_some(),
-                    withdrawn: withdrawn_claim(
+                    withdrawn: withdrawn_claim_with_matcher(
                         &*read,
+                        &matcher,
                         source,
                         &f.visibility,
                         &f.fact,

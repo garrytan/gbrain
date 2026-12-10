@@ -10,12 +10,13 @@
 //! `track_counts` off. Each row has the keys and the value kinds of the SQL read's JSON.
 
 use super::TrustTier;
+use super::fingerprint::WithdrawalMatcher;
 use crate::Store;
 use crate::env::iso;
 use crate::error::Result;
 use crate::facts::{
-    FactRecord, OwnerOnlySources, PrivacyPolicy, entity_rows, fact_fingerprint, page_hidden_with,
-    page_rows, read_fact, real,
+    FactRecord, OwnerOnlySources, PrivacyPolicy, entity_rows, page_hidden_with, page_rows,
+    read_fact, real,
 };
 use crate::kv::KvRead;
 use crate::link_queries::link_temporal::transitions_owned_by;
@@ -74,10 +75,10 @@ fn opt_iso(us: Option<i64>) -> Value {
 /// fact's source, and the fingerprint (from `known` when the text hash is there).
 fn fact_row(read: &dyn KvRead, f: &FactRecord, known: &BTreeMap<String, String>) -> Result<Value> {
     let th = text_hash(&f.fact);
-    let fp = known
-        .get(&th)
-        .cloned()
-        .unwrap_or_else(|| fact_fingerprint(&f.fact));
+    let fp = match known.get(&th) {
+        Some(fp) => fp.clone(),
+        None => WithdrawalMatcher::load(read)?.current(&f.fact),
+    };
     let entity_page_id = match &f.entity_slug {
         Some(slug) => read_page(read, &f.source_id, slug)?.map(|p| p.id),
         None => None,
@@ -94,12 +95,12 @@ fn fact_row(read: &dyn KvRead, f: &FactRecord, known: &BTreeMap<String, String>)
     }))
 }
 
-fn take_row(k: &TakeRecord, known: &BTreeMap<String, String>) -> Value {
+fn take_row(m: &WithdrawalMatcher, k: &TakeRecord, known: &BTreeMap<String, String>) -> Value {
     let th = text_hash(&k.claim);
     let claim_fp = known
         .get(&th)
         .cloned()
-        .unwrap_or_else(|| fact_fingerprint(&k.claim));
+        .unwrap_or_else(|| m.current(&k.claim));
     json!({
         "id": k.id, "page_id": k.page_id, "row_num": k.row_num, "claim": k.claim, "th": th,
         "claim_fp": claim_fp, "kind": k.kind, "holder": k.holder, "weight": real_out(k.weight),
@@ -236,12 +237,16 @@ impl Store {
                 }));
             }
         }
+        let matcher = WithdrawalMatcher::load(read)?;
         Ok(BeliefStateRows {
             pages,
             counts: None,
             facts,
             entity_pages: None,
-            takes: takes.iter().map(|k| take_row(k, &q.known_fp)).collect(),
+            takes: takes
+                .iter()
+                .map(|k| take_row(&matcher, k, &q.known_fp))
+                .collect(),
             links: links.values().map(link_row).collect(),
             transitions: transitions
                 .iter()

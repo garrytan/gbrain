@@ -52,7 +52,7 @@ from the source, fact and page records the other families write
   `readRemoteForgetTier`. `expired_at` comes back as an ISO string, which the TypeScript member turns into a `Date`.
   The engines' `lock` (`FOR UPDATE`) changes nothing in the store: its transactions are serial.
 - A copy of fact `u` is another active fact (no `expired_at`, `valid_until` unset or later than now) of `u`'s source
-  and visibility whose claim has `u`'s fingerprint (`gbrain_fact_fingerprint`). `readLinkedFactCopies` keeps copies
+  and visibility whose claim has `u`'s current hash under the validated fingerprint context. `readLinkedFactCopies` keeps copies
   that name a non-null entity other than `u`'s, only `world` ones with `worldOnly`, and with `remoteFloor` only ones the
   floor of `readRemoteForgetTier` does not hide; ordered by id, at most five. `hasHiddenFactCopy` looks at every copy
   when `u` names no entity or an unbacked one, else at copies on `u`'s entity, and answers whether the floor hides one.
@@ -77,7 +77,7 @@ from the source, fact and page records the other families write
 - `readFactWithdrawalClaim` reads the fact when it belongs to the source, is not an extraction outcome marker (an audit
   row source with the fixed marker text, `outcomeMarkerSql`), is `world`, or `private` on `memberPage`, or `worldOnly`
   is false, and, with `remoteFloor`, passes the floor of `readRemoteForgetTier`. `fact_hash` is
-  `gbrain_fact_fingerprint(fact)`; `subject` is the slug of its owned memory page (a member page or the scope page),
+  the current hash of `fact` under the validated fingerprint context; `subject` is the slug of its owned memory page (a member page or the scope page),
   else `*` for no entity or an unbacked one, else the entity (`factWithdrawalSubjectSql`).
   With `lock`, PGLite and Postgres add `FOR UPDATE` (`recordFactWithdrawal` locks the claim it changes); the store
   takes no row lock, because it serializes writes and the withdrawal's `Store::write` is the lock.

@@ -11,7 +11,15 @@ use crate::keys;
 use crate::kv::scan_prefix;
 use crate::purge_version_bodies::PurgeVersionBodyQuery;
 use crate::seed::SeedRow;
-use crate::test_support::store;
+use crate::test_support::store as test_store;
+
+fn configured_native_store() -> Store {
+    let store = test_store();
+    store
+        .configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
+    store
+}
 
 const SEED: &str = "seed-1";
 const REV: &str = "11111111-1111-4111-8111-111111111111";
@@ -34,7 +42,7 @@ fn row(pairs: &[(&str, &str)]) -> SeedRow {
 }
 
 fn seeded() -> Store {
-    let s = store();
+    let s = configured_native_store();
     let page = row(&[
         ("id", "7"),
         ("source_id", "default"),
@@ -215,7 +223,7 @@ fn a_file_upsert_keeps_the_postgres_digits_of_the_metadata_it_does_not_set() {
 
 #[test]
 fn token_setup_reads_keep_the_postgres_digits_of_the_other_permissions() {
-    let s = store();
+    let s = configured_native_store();
     let token = row(&[
         ("id", "t1"),
         ("name", "laptop"),
@@ -241,7 +249,7 @@ fn token_setup_reads_keep_the_postgres_digits_of_the_other_permissions() {
 
 #[test]
 fn a_source_config_update_stores_the_new_integer_beside_the_kept_digits() {
-    let s = store();
+    let s = configured_native_store();
     let source = row(&[
         ("id", "notes"),
         ("name", "notes"),
@@ -272,7 +280,7 @@ fn a_source_config_update_stores_the_new_integer_beside_the_kept_digits() {
 
 #[test]
 fn a_source_row_whose_config_changes_only_in_lost_digits_is_imported_again() {
-    let s = store();
+    let s = configured_native_store();
     let source = |config: &str| {
         row(&[
             ("id", "notes"),
@@ -303,7 +311,7 @@ fn a_source_row_whose_config_changes_only_in_lost_digits_is_imported_again() {
 fn a_native_whole_number_past_2_to_the_32_reads_back_without_a_decimal_point() {
     // A native putPage sends an integer past 2^32 as an f64; serde stores it as `4815162342.0`.
     use crate::pages::{PageInput, PutPageOptions, read_page};
-    let s = store();
+    let s = configured_native_store();
     let mut fm = serde_json::Map::new();
     fm.insert("id".into(), serde_json::json!(4815162342.0_f64));
     let input = PageInput {
@@ -330,7 +338,7 @@ fn a_native_whole_number_past_2_to_the_32_reads_back_without_a_decimal_point() {
 
 #[test]
 fn the_rename_identity_reads_agree_on_a_seeded_integer_id() {
-    let s = store();
+    let s = configured_native_store();
     let page = row(&[
         ("id", "8"),
         ("source_id", "default"),
@@ -362,7 +370,7 @@ fn the_rename_identity_reads_agree_on_a_seeded_integer_id() {
 fn a_lower_tier_write_that_changes_only_kept_digits_lowers_the_trust_tier() {
     use crate::pages::{PageInput, PutPageOptions, read_page};
     use crate::write_trust::WRITE_TRUST_TIER;
-    let s = store();
+    let s = configured_native_store();
     let page = row(&[
         ("id", "8"),
         ("source_id", "default"),
@@ -414,7 +422,7 @@ fn a_lower_tier_write_that_changes_only_kept_digits_lowers_the_trust_tier() {
 
 #[test]
 fn an_atom_whose_seeded_origin_slug_is_a_kept_integer_is_hidden_when_the_origin_is_private() {
-    let s = store();
+    let s = configured_native_store();
     let page = |id: &str, slug: &str, page_type: &str, frontmatter: &str| {
         row(&[
             ("id", id),
@@ -458,7 +466,7 @@ fn an_atom_whose_seeded_origin_slug_is_a_kept_integer_is_hidden_when_the_origin_
 fn a_dream_stamp_that_merges_a_new_number_replaces_the_digits_the_old_one_kept() {
     // `frontmatter || '{"score": 1}'`: the key takes the merged `1`, not the stored 1.0000000000000001
     // an `f64` cannot tell from it; the keys the merge does not name keep every digit.
-    let s = store();
+    let s = configured_native_store();
     let page = row(&[
         ("id", "9"),
         ("source_id", "default"),
@@ -556,6 +564,8 @@ fn the_text_scan_keeps_an_all_zero_fraction_after_a_reopen() {
     let kv = mem_kv();
     {
         let s = Store::open_kv(kv.clone(), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+        s.configure_seed_fingerprint_context(SEED, "native-v1")
+            .unwrap();
         let page = row(&[
             ("id", "7"),
             ("source_id", "default"),

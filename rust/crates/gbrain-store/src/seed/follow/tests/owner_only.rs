@@ -539,6 +539,8 @@ fn row_mark(table: &str, id: u64) -> Vec<u8> {
 
 /// A store this build seeded, holding the marks of rows 5 and 7 of `table`, the latter also spelled `'007'`.
 fn seeded_with_row_marks(s: &Store, table: &str) {
+    s.configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
     assert!(s.seed_owner_only_held(SEED).unwrap());
     s.import_relation_with_digests(
         SEED,

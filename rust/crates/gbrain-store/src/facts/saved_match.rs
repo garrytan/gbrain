@@ -193,6 +193,7 @@ impl Store {
         let trust = TrustPolicy::parse(q.min_trust.as_deref(), false)?;
         let now = self.env.now_micros();
         let read = self.read()?;
+        let matcher = crate::trust::fingerprint::WithdrawalMatcher::load(&*read)?;
         let sources: BTreeSet<&str> = q.sources.iter().map(String::as_str).collect();
         let mut found: Vec<Candidate> = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
@@ -258,7 +259,7 @@ impl Store {
             if *pool > POOL_CAP {
                 continue;
             }
-            out.push(row_json(c, need, *pool));
+            out.push(row_json(&matcher, c, need, *pool));
         }
         Ok(out)
     }
@@ -276,6 +277,7 @@ impl Store {
         let trust = TrustPolicy::parse(q.min_trust.as_deref(), false)?;
         let now = self.env.now_micros();
         let read = self.read()?;
+        let matcher = crate::trust::fingerprint::WithdrawalMatcher::load(&*read)?;
         let mut found = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
         for row in source_rows(&*read, &q.source_id)? {
@@ -304,7 +306,7 @@ impl Store {
         Ok(found
             .iter()
             .take(NEWEST_FACTS_WINDOW)
-            .map(newest_row_json)
+            .map(|r| newest_row_json(&matcher, r))
             .collect())
     }
 
@@ -351,7 +353,7 @@ pub struct HeadStemRow {
 }
 
 /// One `readEntityNewestFacts` row: the fact columns, then `savedFactCollapseColumns`.
-fn newest_row_json(row: &FactRecord) -> Value {
+fn newest_row_json(m: &crate::trust::fingerprint::WithdrawalMatcher, row: &FactRecord) -> Value {
     json!({
         "id": row.id,
         "fact": row.fact,
@@ -363,12 +365,17 @@ fn newest_row_json(row: &FactRecord) -> Value {
         "visibility": row.visibility,
         "created_at": iso(row.created_at_us),
         "attributed_to": row.attributed_to,
-        "fact_fingerprint": super::fact_fingerprint(&row.fact),
+        "fact_fingerprint": m.current(&row.fact),
     })
 }
 
 /// One row as the SQL returns it: the match columns, `savedFactCollapseColumns`, then the scores.
-fn row_json(c: &Candidate, need: usize, pool_rank: usize) -> Value {
+fn row_json(
+    m: &crate::trust::fingerprint::WithdrawalMatcher,
+    c: &Candidate,
+    need: usize,
+    pool_rank: usize,
+) -> Value {
     let row = &c.row;
     json!({
         "id": row.id,
@@ -383,7 +390,7 @@ fn row_json(c: &Candidate, need: usize, pool_rank: usize) -> Value {
         "visibility": row.visibility,
         "created_at": iso(row.created_at_us),
         "attributed_to": row.attributed_to,
-        "fact_fingerprint": super::fact_fingerprint(&row.fact),
+        "fact_fingerprint": m.current(&row.fact),
         "matched": c.matched,
         "need": need,
         "cue": c.cue,
