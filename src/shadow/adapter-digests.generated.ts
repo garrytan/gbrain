@@ -415,7 +415,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-visibility.ts", "63f855053421c14bf9b94e692e675644a30b88f1c446f0d1d11c2542ce54d33e"],
 
-  ["store-members/pages.ts", "9bc09bf5eaef8194b0e1fab0acf3be583251804d83d7767958a9e27490e8cda8"],
+  ["store-members/pages.ts", "af3a614db3a13880d89edd72683dce05202fd87d945c7ff060bd476f96f0a175"],
 
   ["store-members/persistence-admission.ts", "26229901938b1899e7320a221b6ead98f1494bae771d959ad770b3302e0c6a4b"],
 

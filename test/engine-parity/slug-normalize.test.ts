@@ -661,6 +661,30 @@ describe('engine parity: slug normal form', () => {
     return result;
   });
 
+  parityTest('a rejected revision check by a capital spelling reports the revision at the key validateSlug chose: the scope\'s exact row, else the normal form', { methods: ['putPage'] }, async (engine, backend) => {
+    const stored = 'Notes/Cap-Rev';
+    const lower = 'notes/cap-rev';
+    await storeCapitalRow(engine, backend, stored, 'seed-cap-rev', '90099');
+    const storedRev = (await engine.transaction(tx => withStoredSlug(stored, () =>
+      tx.putPage(stored, { type: 'note', title: 'Cap', compiled_truth: 'Held.', timeline: '' })))).knowledge_revision;
+    const twinRev = (await engine.putPage(lower, { type: 'note', title: 'Lower', compiled_truth: 'Lower.', timeline: '' })).knowledge_revision;
+    const reported = async (scoped: boolean) => {
+      try {
+        await engine.transaction(tx => {
+          const put = () => tx.putPage(stored, { type: 'note', title: 'Cap', compiled_truth: 'Stale.', timeline: '' }, { expectedRevision: randomUUID() });
+          return scoped ? withStoredSlug(stored, put) : put();
+        });
+        return 'ok';
+      } catch (error) {
+        const current = (error as { currentRevision?: unknown }).currentRevision;
+        return current === storedRev ? 'stored row' : current === twinRev ? 'normal-form row' : `other: ${String(current)}`;
+      }
+    };
+    const result = { revisions: typeof storedRev === 'string' && storedRev !== twinRev, scoped: await reported(true), unscoped: await reported(false) };
+    expect(result).toEqual({ revisions: true, scoped: 'stored row', unscoped: 'normal-form row' });
+    return result;
+  });
+
   parityTest('the Exa company clue reads the sensitivity tags of the company row stored under a capital spelling, not its twin', { methods: ['putPage', 'addTag', 'removeTag', 'addLink', 'getTags', 'getLinks', 'listEntityKeyRows'] }, async (engine, backend) => {
     const stored = 'Companies/Cap-Family';
     const lower = 'companies/cap-family';
