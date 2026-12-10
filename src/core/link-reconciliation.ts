@@ -1,8 +1,10 @@
+import { dirname, join } from 'node:path';
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
-import { extractPageLinks, unwrapWikilink, resolvedLinkCandidate, WIKILINK_BASENAME_LINK_TYPE,
+import { extractPageLinks, extractMarkdownLinks, stripCodeBlocks, buildBasenameIndex, queryBasenameIndex,
+  unwrapWikilink, resolvedLinkCandidate, WIKILINK_BASENAME_LINK_TYPE,
   isCrossSourceLinksEnabled, type LinkCandidate, type LinkExtractionPack, type PageLinksResult, type SlugResolver } from './link-extraction.ts';
 import { fetchSource, isSourceFederated, parseSourceConfig } from './sources-load.ts';
-import { parseMarkdown } from './markdown.ts';
+import { parseMarkdownHead } from './markdown.ts';
 import { isValidSourceId } from './source-id.ts';
 import { slugifyPath } from './sync.ts';
 import { buildSourceLocalReferenceIndex } from './source-local-reference-index.ts';
@@ -220,16 +222,66 @@ export async function reconcileSourceLinks(
   }
 }
 
+function resolveFileBodySlug(fileDir: string, relTarget: string, allSlugs: Set<string>): string | null {
+  const targetNoExt = relTarget.endsWith('.md') ? relTarget.slice(0, -3) : relTarget;
+  const hit = (candidate: string): string | null => {
+    if (allSlugs.has(candidate)) return candidate;
+    const slugified = slugifyPath(candidate);
+    if (slugified !== candidate && allSlugs.has(slugified)) return slugified;
+    return null;
+  };
+  if (targetNoExt.startsWith('/')) return hit(targetNoExt.slice(1));
+  const s1 = hit(join(fileDir, targetNoExt));
+  if (s1) return s1;
+  const parts = fileDir.split('/').filter(Boolean);
+  for (let strip = 1; strip <= parts.length; strip++) {
+    const ancestor = parts.slice(0, parts.length - strip).join('/');
+    const candidate = hit(ancestor ? join(ancestor, targetNoExt) : targetNoExt);
+    if (candidate) return candidate;
+  }
+  return null;
+}
+
+function explicitBodyMarkdownTargets(
+  slug: string,
+  bodyContent: string,
+  sourceSlugs: Set<string>,
+  globalBasename: boolean,
+): Set<string> {
+  const targets = new Set<string>();
+  const fileDir = dirname(`${slug}.md`);
+  const scanContent = stripCodeBlocks(bodyContent, { onHtmlComment: () => {} });
+  let basenameIndex: Map<string, string[]> | undefined;
+  for (const { relTarget } of extractMarkdownLinks(scanContent, false)) {
+    const direct = resolveFileBodySlug(fileDir, relTarget, sourceSlugs);
+    if (direct !== null) {
+      if (direct !== slug) targets.add(direct);
+      continue;
+    }
+    if (!globalBasename) continue;
+    const targetNoExt = relTarget.endsWith('.md') ? relTarget.slice(0, -3) : relTarget;
+    const basename = targetNoExt.includes('/')
+      ? targetNoExt.slice(targetNoExt.lastIndexOf('/') + 1)
+      : targetNoExt;
+    basenameIndex ??= buildBasenameIndex(sourceSlugs);
+    for (const matched of queryBasenameIndex(basenameIndex, basename)) {
+      if (matched !== slug) targets.add(matched);
+    }
+  }
+  return targets;
+}
+
 export async function replaceFileLinks(engine: BrainEngine, slug: string, sourceId: string,
   links: LinkBatchInput[], includeFrontmatter: boolean,
   snapshot: NonNullable<Awaited<ReturnType<BrainEngine['readPageSnapshot']>>>,
   ownership: Awaited<ReturnType<typeof fileLinkOwnership>>, content: string,
   opts: { pack: LinkExtractionPack | null; globalBasename: boolean }): Promise<number | null | undefined> {
   const { metadata, resolver, resolve } = ownership;
-  const parsed = parseMarkdown(content, `${slug}.md`, { activePack: opts.pack?.page_types ? { page_types: opts.pack.page_types } : undefined });
+  const head = parseMarkdownHead(content, { activePack: opts.pack?.page_types ? { page_types: opts.pack.page_types } : undefined });
+  const bodyContent = head.body;
   const dbRetired = isRetiredPageFrontmatter(snapshot.page.frontmatter);
-  const effectiveFrontmatter = dbRetired ? snapshot.page.frontmatter : parsed.frontmatter;
-  const extracted = await extractPageLinks(slug, content, effectiveFrontmatter, snapshot.page.type, resolver,
+  const effectiveFrontmatter = dbRetired ? snapshot.page.frontmatter : head.frontmatter;
+  const extracted = await extractPageLinks(slug, bodyContent, effectiveFrontmatter, snapshot.page.type, resolver,
     { ...opts, skipFrontmatter: !includeFrontmatter, targetType: (targetSlug, targetSourceId) => {
       const result = resolve(slug, { targetSlug, targetSourceId, linkType: '', context: '' });
       return result.ok ? metadata.get(`${result.toSourceId}\0${targetSlug}`)?.type : undefined;
@@ -239,15 +291,30 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
     || (candidate.linkType === 'attended' && candidate.fromSlug && candidate.targetSlug === slug));
   const retiredMentionRows: LinkBatchInput[] = [];
   if (dbRetired) {
-    for (const candidate of extracted.candidates) {
-      if ((candidate.linkType !== 'mentions' && candidate.linkType !== WIKILINK_BASENAME_LINK_TYPE)
-        || (candidate.fromSlug && candidate.fromSlug !== slug)) continue;
-      if (candidate.linkSource !== 'markdown' && candidate.linkSource !== 'wikilink-resolved') continue;
-      if (!candidate.authoredRef || candidate.targetSlug === slug) continue;
-      const resolved = resolve(slug, candidate);
-      if (!resolved.ok || resolved.fromSourceId !== sourceId || resolved.fromSlug !== slug) continue;
-      if (!metadata.has(`${resolved.toSourceId}\0${candidate.targetSlug}`)) continue;
-      retiredMentionRows.push(resolvedLinkCandidate(candidate, slug, sourceId, resolved));
+    const reversedBodyAttendance = links.filter(link => link.link_type === 'attended'
+      && link.to_slug === slug && link.origin_slug === slug
+      && link.link_source !== 'frontmatter'
+      && link.from_slug !== slug
+      && metadata.has(`${sourceId}\0${link.from_slug}`));
+    if (reversedBodyAttendance.length > 0) {
+      const sourceSlugs = new Set<string>();
+      for (const row of metadata.values()) {
+        if (row.source_id === sourceId) sourceSlugs.add(row.slug);
+      }
+      const explicitTargets = explicitBodyMarkdownTargets(slug, bodyContent, sourceSlugs, opts.globalBasename);
+      for (const link of reversedBodyAttendance) {
+        if (!explicitTargets.has(link.from_slug)) continue;
+        retiredMentionRows.push({
+          from_slug: slug,
+          to_slug: link.from_slug,
+          from_source_id: sourceId,
+          to_source_id: sourceId,
+          origin_source_id: sourceId,
+          link_type: link.link_source === 'wikilink-resolved' ? WIKILINK_BASENAME_LINK_TYPE : 'mentions',
+          link_source: link.link_source ?? 'markdown',
+          context: link.context,
+        });
+      }
     }
   }
   if (!ownership.origins.has(slug) && !attendance.length && !retiredMentionRows.length

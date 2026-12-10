@@ -116,7 +116,7 @@ describe(`extract timeline --from-meetings on a managed brain (#6273, ${database
       const request = (intentRows: unknown) => ({ id: 'x', request_id: 'x', slug: 'people/alice-example', source_id: 'default', page_id: page!.id, operation: 'submit_job',
         authority: { remote: false }, intent: { kind: 'managed_maintenance_meeting_timeline', expected_revision: null, rows: intentRows } }) as never;
       for (const forged of [[], Array.from({ length: 201 }, () => good), [{ ...good, source: 'manual' }], [{ ...good, date: '2026-04-20T00:00:00Z' }],
-        [{ ...good, summary: '  ' }], [{ ...good, meeting_id: 'x' }], [{ ...good, meeting_content_hash: 123 }], [{ ...good, meeting_content_hash: '   ' }]]) {
+        [{ ...good, summary: '  ' }], [{ ...good, meeting_id: 'x' }], [{ ...good, meeting_content_hash: 123 }], [{ ...good, meeting_content_hash: '   ' }], [{ ...good, via: 'body' }]]) {
         await expect(prepareMeetingTimeline(engine, request(forged))).rejects.toMatchObject({ code: 'invalid_params' });
       }
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
