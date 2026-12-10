@@ -790,6 +790,19 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
 ]);
 
 /**
+ * Operator-inspection writes whose rows a served read member still shows. Their advice stays the operator wording
+ * (no member verifies the lost response), but while one of them runs the owner holds back that read, as master did
+ * when the read was their confirming read, so it never answers "not there" for a write that is about to commit.
+ */
+const OWNER_IPC_OPERATOR_HELD_READS: Readonly<Record<string, readonly string[]>> = {
+  insertPeoplePromotionReceipt: ['readPeoplePromotionReceipt'],
+  patchPeoplePromotionReceipt: ['readPeoplePromotionReceipt'],
+  acquirePeoplePromotionLease: ['readPeoplePromotionReceipt'],
+  releasePeoplePromotionLease: ['readPeoplePromotionReceipt'],
+  settleNoopEmbeddingRows: ['readNoopEmbeddingCandidates'],
+};
+
+/**
  * The read that confirms each whole operation (whole-op.ts) a client sends as one request. Kept apart from
  * OWNER_IPC_CONFIRMING_READS, whose keys are exactly the forwarded BrainEngine writes.
  */
@@ -822,8 +835,9 @@ const MEMBER_TOKEN = /\b[a-z]+[A-Z]\w*\b/g;
  */
 export function membersWaitingFor(write: string): ReadonlySet<string> {
   // Operator-only Own-33 advice names no Rust member to hold back. The operator must wait for the earlier owner call
-  // to end before inspecting the durable store, rather than issue a pretend confirming read over IPC.
-  if (OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.has(write)) return new Set();
+  // to end before inspecting the durable store, rather than issue a pretend confirming read over IPC. A few of these
+  // writes still have a served read that shows their row; that read keeps the hold it had on master.
+  if (OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.has(write)) return new Set(OWNER_IPC_OPERATOR_HELD_READS[write] ?? []);
   const read = OWNER_IPC_CONFIRMING_READS[write] ?? OWNER_IPC_WHOLE_OP_CONFIRMING_READS[write];
   if (read === undefined || read.startsWith('nothing:')) return new Set();
   const named = read.match(MEMBER_TOKEN) ?? [];

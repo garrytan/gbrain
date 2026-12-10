@@ -83,6 +83,13 @@ describe('the confirming read for each forwarded write', () => {
     expect(confirmingReadAdvice('lockPageKeys')).toContain('there is nothing: the lock is released');
   });
 
+  const OPERATOR_HELD_READS: Record<string, string[]> = {
+    insertPeoplePromotionReceipt: ['readPeoplePromotionReceipt'],
+    patchPeoplePromotionReceipt: ['readPeoplePromotionReceipt'],
+    acquirePeoplePromotionLease: ['readPeoplePromotionReceipt'],
+    releasePeoplePromotionLease: ['readPeoplePromotionReceipt'],
+    settleNoopEmbeddingRows: ['readNoopEmbeddingCandidates'],
+  };
   test('Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry', () => {
     expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size).toBe(48);
     for (const member of OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED) {
@@ -94,7 +101,9 @@ describe('the confirming read for each forwarded write', () => {
       expect(advice).toContain('Wait until the earlier owner call has ended before an operator inspects the durable store state');
       expect(advice).not.toContain('The owner answers that read');
       expect(advice).not.toContain('rerun it only if it did not');
-      expect([...membersWaitingFor(member)]).toEqual([]);
+      // Only the five writes whose row a served read still shows hold that read back (as on master); every other
+      // operator-inspection write holds nothing.
+      expect([...membersWaitingFor(member)]).toEqual(OPERATOR_HELD_READS[member] ?? []);
     }
   });
 
