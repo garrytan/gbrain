@@ -243,6 +243,12 @@ export const DOMAIN_OF: Record<string, string> = {
   // Conversation-labels and redacted-facts repair members: exact master SQL/binds pinned by test/part7b-74-b-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-b.test.ts.
   ...Object.fromEntries(['countLabelFacts', 'expireFactWithNote', 'expirePageFactsBySource', 'hasActiveAuditMarker', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'listUnexpiredFactIds', 'readMaxFactRowNum', 'lockFactRows', 'listProjectedFenceRows', 'listRedactedFactCandidates', 'restoreRedactedFactTexts'].map((member) => [member, 'out-of-scope:part7b-74-b-caller-raw-sql (conversation-labels and redacted-facts repair callers; exact master SQL/binds pinned by test/part7b-74-b-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-b.test.ts)'])),
   // part7b-74-c1
+  readGenerationItemsByIds: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  listUnmatchedGenerationRows: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  listRestorableGenerationRows: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  readHeldGenerationProposal: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  readLastFinishedJobAt: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  readOldestSyncHoldAt: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
   // part7b-74-c2
   // part7b-76
   'advanceEffectRow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',

@@ -553,13 +553,12 @@ async function reportFences(ctx: OperationContext, scope: RepairScope, result: R
     // An --expect apply replays the approved set only; re-check the selection for what the preview listed as held.
     if (opts.expect) for (const [reason, count] of Object.entries(await heldInScope(ctx.engine, scope, opts, result))) remaining[reason] = (remaining[reason] ?? 0) + count;
   } else if (result.affected) remaining.pending_repair = result.affected;
-  const [oldest] = await ctx.engine.executeRaw<{ held_at: string | null }>(`SELECT min(completed_keys->0->>'held_at') AS held_at FROM op_checkpoints
-    WHERE op='sync-hold' AND completed_keys->0->>'code'='invalid_fence' AND completed_keys->0->>'source_id'=ANY($1::text[])`, [scope.source_ids]).catch(() => [{ held_at: null }]);
+  const oldest = await ctx.engine.readOldestSyncHoldAt('invalid_fence', scope.source_ids).catch(() => null);
   const llmRepairs = repairedByTier.llm;
   const spent = typeof result.cost.llm_usd === 'number' ? result.cost.llm_usd : 0;
   const verification: FenceRepairVerification = { candidates: result.affected + Object.values(result.residuals).reduce((a, b) => a + b, 0) - (result.residuals.already_clean ?? 0),
     repaired_by_tier: repairedByTier, held_by_reason: Object.fromEntries(Object.entries(remaining).filter(([reason]) => reason !== 'pending_repair')),
-    oldest_hold_at: oldest?.held_at ?? null, llm_repairs: llmRepairs, llm_usd_per_repair: llmRepairs ? spent / llmRepairs : null, partial: result.scan?.partial ?? false };
+    oldest_hold_at: oldest, llm_repairs: llmRepairs, llm_usd_per_repair: llmRepairs ? spent / llmRepairs : null, partial: result.scan?.partial ?? false };
   return { repaired, remaining, verification: verification as unknown as Record<string, unknown> };
 }
 

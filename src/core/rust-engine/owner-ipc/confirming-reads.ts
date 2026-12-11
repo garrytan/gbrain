@@ -24,6 +24,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // The conversation-labels and redacted-facts preview reads: SELECTs over facts and pages, the same local scope.
   'countLabelFacts', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'hasActiveAuditMarker', 'listRedactedFactCandidates', 'listProjectedFenceRows', 'listUnexpiredFactIds', 'readMaxFactRowNum',
   // part7b-74-c1
+  'readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt',
   // part7b-74-c2
   // part7b-76
   'readDreamJobStatus',
