@@ -144,10 +144,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readGraduationGateRow',
   'readAccessStoreConfig',
   'listRekeyLosers',
-  'readSiblingGroupRows',
-  'readIdentitySiblingCandidates',
   'findExactSlug',
-  'readRetirementHop',
   'readFeedbackStatus',
   'listAccessMemberRows',
   'isAccessStateUnreadable',
@@ -159,11 +156,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readCallerPageAccess',
   'readPageHiddenFromCaller',
   'isFactWithdrawn',
-  'readPrivateOnlySlugs',
-  'listWantedPages',
   'relationExists',
   'probeIdleWork',
-  'scanExactBatch',
   'planFactPurgeTakes',
   'hasSharedSkillPack',
   'resolveChainAnchorRows',
@@ -224,7 +218,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // The import path's source, resolver, guest, privacy-label and writer-state reads: SELECTs only.
   'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listSourceRecords', 'listActiveSourceConfigs', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow', 'ownsSchemaTables', 'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'readWriterAdminState', 'readSourceRow',
   // Typed reads that land ahead of their callers (Rust engine landing parts), as main classes them.
-  'readPageOrigin', 'readPageIndexingState', 'readWriteVisibilityProbe', 'listSlugAliases', 'readPageTrustRows', 'readOwnerOnlySourcesPresent', 'readOwnerOnlySourceConfig', 'readSourceRow', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'listGuestSourceIds', 'readWriterAdminState', 'readWorktreeManifest', 'readReflexLiveKeys', 'readReflexPages', 'readStoredConfigValue', 'readSegmentedEmbedPage', 'hasUnsealedPages', 'readPageEmbeddingBudget', 'readEmbeddingCompletion', 'readLinkContextMatches', 'readLinkContextOriginPages', 'readRowTrustRows', 'listHeldFenceCells', 'readFenceOverlayRows', 'readLiveStoredBody', 'countFactFingerprintLeftovers', 'loadPurgeTarget', 'listDerivedRows', 'listRequestsHoldingStagings', 'countPurgeProbe', 'listPurgeProbeItems', 'listPageGitEffectsForStrip', 'listPageChangeReasons', 'listRequestsRecordingReasons', 'listSegmentedPageBodies', 'listSegmentedVersionBodies', 'probePurgeDerivations', 'listBeliefEventsForPurgeProbe', 'listFactContextsForPurgeProbe', 'listPageSourcePathsForPurge', 'listNearestFactsForPurge', 'countLegacyDerivedPages', 'listPageProseHits', 'readPurgeReceiptSourcePath', 'countPagePurgeTombstones', 'readDeletePageRequest', 'listPurgeEffects', 'countPurgeFingerprintResidue', 'countPurgeVersionsCarryingClaim', 'countPurgeReviewRows', 'listPurgeStreamSlugs', 'findPurgeBlockedPublication', 'listSegmentedVersionsForPurge', 'listPurgedPageRevisions', 'listFactProvenance', 'listSlotRows', 'isFactPurged', 'readSourcePurgeFlags', 'listPurgedTakeRows', 'listWriteGateReceiptsFor', 'listWriteGateHoldRows', 'getWriteGateHoldRow', 'getTrustProposal', 'listTrustProposals', 'listLiveChunksByIds', 'listLiveTakesByIds', 'readWriterSlugFence', 'readOwnedLinks', 'readLinkTargetPages', 'readJournalLimitRows', 'readSourcePurgeEpoch', 'hasPersistenceTable', 'listManagedRootBindings', 'readWriteRequest', 'readWriteRequestsByRequestIds', 'readWriteRequestById', 'readOAuthClientWriteGrant', 'readAccessTokenWriteGrant', 'readCounterRows', 'readAdmissionRate', 'readOwnerHostBinding', 'readSourceMembership', 'findTopologyChanges', 'readNotifierStatusRows', 'hasNotifierCoverage', 'readRequestEffects', 'readCapacityForecastInputs', 'readSegmentedGateEvidence', 'readChunkKeepState', 'hasDrainableProjectionJob', 'readChunkRowsFingerprint', 'listStaleChunkVectors', 'countPendingTextChunks', 'readProjectionHead', 'isDeferredReplacementHeld', 'readLiveMember', 'readFolderAccess', 'readMayActFor', 'readAudiencePrincipals', 'readAccessMembers', 'readLinkedMember', 'readOauthClient', 'readScopeSourceConfigs', 'readLivePageIdBySlug', 'findTakeId', 'getLatestCalibrationProfile', 'listCorePageRows', 'listTrustScanRows', 'countUnscannedTrustRows', 'readTrustScanCursor', 'listClaimPendingSourceIds', 'readTrustScanCeilings', 'readBeliefHistoryRows', 'listVisibleBeliefLifetimes', 'readOpenBeliefLifetimes', 'readBeliefStateRows', 'readBeliefFactsById', 'hasBeliefEvents', 'listPageRefsByIds', 'listPageTrustTiersByKey', 'lockLivePagesByKey', 'listValidTimeIdentities', 'pickValidTimeEdition', 'listAmendmentsNotApplied', 'readPageVersionEdition', 'readCursorEdition', 'pageAwaitsRederive',
+  'readPageOrigin', 'readPageIndexingState', 'readWriteVisibilityProbe', 'listSlugAliases', 'readPageTrustRows', 'readOwnerOnlySourcesPresent', 'readOwnerOnlySourceConfig', 'readSourceRow', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'listGuestSourceIds', 'readWriterAdminState', 'readWorktreeManifest', 'readReflexLiveKeys', 'readReflexPages', 'readStoredConfigValue', 'readSegmentedEmbedPage', 'hasUnsealedPages', 'readPageEmbeddingBudget', 'readEmbeddingCompletion', 'readLinkContextMatches', 'readLinkContextOriginPages', 'readRowTrustRows', 'listHeldFenceCells', 'readFenceOverlayRows', 'readLiveStoredBody', 'countFactFingerprintLeftovers', 'loadPurgeTarget', 'listDerivedRows', 'listRequestsHoldingStagings', 'countPurgeProbe', 'listPurgeProbeItems', 'listPageGitEffectsForStrip', 'listPageChangeReasons', 'listRequestsRecordingReasons', 'listSegmentedPageBodies', 'listSegmentedVersionBodies', 'probePurgeDerivations', 'listBeliefEventsForPurgeProbe', 'listFactContextsForPurgeProbe', 'listPageSourcePathsForPurge', 'listNearestFactsForPurge', 'countLegacyDerivedPages', 'listPageProseHits', 'readPurgeReceiptSourcePath', 'countPagePurgeTombstones', 'readDeletePageRequest', 'listPurgeEffects', 'countPurgeFingerprintResidue', 'countPurgeVersionsCarryingClaim', 'countPurgeReviewRows', 'listPurgeStreamSlugs', 'findPurgeBlockedPublication', 'listSegmentedVersionsForPurge', 'listPurgedPageRevisions', 'listFactProvenance', 'listSlotRows', 'isFactPurged', 'readSourcePurgeFlags', 'listPurgedTakeRows', 'listWriteGateReceiptsFor', 'listWriteGateHoldRows', 'getWriteGateHoldRow', 'getTrustProposal', 'listTrustProposals', 'listLiveChunksByIds', 'listLiveTakesByIds', 'readWriterSlugFence', 'readOwnedLinks', 'readLinkTargetPages', 'readJournalLimitRows', 'readSourcePurgeEpoch', 'hasPersistenceTable', 'listManagedRootBindings', 'readWriteRequest', 'readWriteRequestsByRequestIds', 'readWriteRequestById', 'readOAuthClientWriteGrant', 'readAccessTokenWriteGrant', 'readCounterRows', 'readAdmissionRate', 'readOwnerHostBinding', 'readSourceMembership', 'findTopologyChanges', 'readNotifierStatusRows', 'hasNotifierCoverage', 'readRequestEffects', 'readCapacityForecastInputs', 'readSegmentedGateEvidence', 'readChunkKeepState', 'hasDrainableProjectionJob', 'readChunkRowsFingerprint', 'listStaleChunkVectors', 'countPendingTextChunks', 'readProjectionHead', 'isDeferredReplacementHeld', 'readFolderAccess', 'readMayActFor', 'readAudiencePrincipals', 'readAccessMembers', 'readLinkedMember', 'readOauthClient', 'readScopeSourceConfigs', 'readLivePageIdBySlug', 'findTakeId', 'getLatestCalibrationProfile', 'listCorePageRows', 'listTrustScanRows', 'countUnscannedTrustRows', 'readTrustScanCursor', 'listClaimPendingSourceIds', 'readTrustScanCeilings', 'readBeliefHistoryRows', 'listVisibleBeliefLifetimes', 'readOpenBeliefLifetimes', 'readBeliefStateRows', 'readBeliefFactsById', 'hasBeliefEvents', 'listPageRefsByIds', 'listPageTrustTiersByKey', 'lockLivePagesByKey', 'listValidTimeIdentities', 'pickValidTimeEdition', 'listAmendmentsNotApplied', 'readPageVersionEdition', 'readCursorEdition', 'pageAwaitsRederive',
   'readStoredBodyBytes', 'readPageBodySizes', 'readFieldUsageSamples', 'listFiles', 'getCodeTraversalCache',
   'listSegmentedPages', 'hasWithdrawnFenceClaim',
   // N3: the alias, export, body-manifest, trust-tier, withdrawal-discovery, belief-coverage, search-vector and queue-health reads:
@@ -685,7 +679,10 @@ Object.assign(OWNER_IPC_CONFIRMING_READS, {
 });
 
 // These C1a reads remain local-only over owner IPC; adding service does not grant remote authority.
-for (const member of ['findPagesByTitles', 'probeTargetRows', 'hasGuestSource', 'readExactSnippetChunks', 'listExactRescanChunks', 'resolveFrozenHits']) {
+// (findPagesByTitles, readExactSnippetChunks, listExactRescanChunks and resolveFrozenHits moved to the remote set in
+// Part 6b: they carry a caller's page scope, so a remote caller may send them; probeTargetRows and hasGuestSource
+// stay local-only.)
+for (const member of ['probeTargetRows', 'hasGuestSource']) {
   (OWNER_IPC_LOCAL_ONLY_READS as Set<string>).add(member);
 }
 Object.assign(OWNER_IPC_CONFIRMING_READS, {

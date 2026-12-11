@@ -19,8 +19,8 @@ import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { hasPendingMigrations } from '../../src/core/migrate.ts';
-import { chunk } from './chunk-fixtures.ts';
 import { loadRustArmAddon } from './rust-arm.ts';
+import { chunk } from './chunk-fixtures.ts';
 import { openRustEngine } from '../../src/core/rust-engine.ts';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,6 +36,10 @@ import { withEngineScope } from '../../src/core/engine-scope.ts';
 const { parityTest, arms, resetArm } = parityArms(testBackends());
 import { rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
+import { storeNativeCached } from '../../src/core/rust-engine/store-members/private-provenance.ts';
+
+const rustStoreOf = (engine: unknown): object =>
+  (engine as unknown as { openStore(member: string): object }).openStore('listFactsByEntity');
 
 /** A page whose compiled truth holds the claim in a facts fence, the only body the withdrawal overlay rewrites. */
 const page = (title: string) =>
@@ -166,9 +170,13 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
   // A reader-only caller on a restricted NATIVE store still reads through every family that serves its form: the
   // store's rulebook is its own, so nothing fails closed here. A typed refusal inside these reads is the bug (the
   // member read the brain as a seeded copy), so it is caught and named, never counted as a pass.
-  parityTest('a reader-only caller on a restricted native brain reads through the title, wanted-page, snippet and fact families', { methods: ['insertAccessMember', 'putPage', 'sealChunks', 'insertFacts', 'findPagesByTitles', 'listWantedPages', 'readExactSnippetChunks', 'listFactsByEntity'] }, async (engine, backend) => {
+  parityTest('a reader-only caller on a restricted native brain reads through the title, wanted-page, snippet and fact families', { methods: ['insertAccessMember', 'putPage', 'putPage', 'sealChunks', 'insertFacts', 'findPagesByTitles', 'listWantedPages', 'readExactSnippetChunks', 'listFactsByEntity'] }, async (engine) => {
     await engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+    // A visible page and three hidden shapes: readable_by names a reader the caller is not, visibility private, and a
+    // folder-ruled page (the rule is applied on every arm, the page stamped by the restamp the apply runs).
     await engine.putPage('notes/plan', page('Plan'));
+    await engine.putPage('notes/hidden-reader', { type: 'note', title: 'Hidden Reader', compiled_truth: 'hidden reader body', timeline: '', frontmatter: { readable_by: ['member:alice-example'] } });
+    await engine.putPage('notes/hidden-private', { type: 'note', title: 'Hidden Private', compiled_truth: 'hidden private body', timeline: '', frontmatter: { visibility: 'private' } });
     await engine.sealChunks('notes/plan', [chunk(0, 'the plan of the partner retreat')]);
     await engine.insertFacts([{ fact: 'the partner retreat plan is ready', row_num: 1, source: 'test', source_markdown_slug: 'notes/plan', entity_slug: 'notes/plan', visibility: 'world' } as never], { source_id: 'default' });
     const mustServe = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
@@ -176,19 +184,24 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     };
     const bob = await memberRecord(engine, 'bob-example');
     expect(bob.restricted).toBe(true);
-    const titles = await mustServe('findPagesByTitles', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.findPagesByTitles(['plan'], ['default'], ['note'], { excludePrivate: true }))));
+    // This arm's real page id (a snippet key names a page by its database id), read through the typed snapshot member.
+    const snap = await engine.readPageSnapshot('notes/plan', {});
+    const planId = Number((snap?.page as { id: number } | undefined)?.id);
+    const titles = await mustServe('findPagesByTitles', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.findPagesByTitles(['plan', 'hidden reader', 'hidden private'], ['default'], ['note'], { excludePrivate: true }))));
     const wanted = await mustServe('listWantedPages', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.listWantedPages({ sourceId: 'default', limit: 10, offset: 0, excludePrivate: true }))));
-    const snippets = await mustServe('readExactSnippetChunks', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.readExactSnippetChunks([{ pageId: 1, chunkIndex: 0, snippet: 'the plan' }], { excludePrivate: true }))));
+    const snippets = await mustServe('readExactSnippetChunks', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.readExactSnippetChunks([{ pageId: planId, chunkIndex: 0, snippet: 'the plan' }], { excludePrivate: true }))));
     const facts = await mustServe('listFactsByEntity', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.listFactsByEntity('default', 'notes/plan', { excludePrivate: true } as never))));
     expect(titles.map(t => t.slug)).toEqual(['notes/plan']);
-    // The wanted-page and snippet reads carry no fixture of their own here (a wanted link needs a missing target,
-    // a snippet key names a stored chunk): serving the reader's empty answer is the contract this case pins.
     expect(wanted?.total).toBe(0);
-    expect(Array.isArray(snippets)).toBe(true);
-    expect(facts.length).toBeGreaterThan(0);
-    // The snippet key names a page by its database id, which differs per arm: the read's serving (never refusing) is
-    // what this case pins, so the count stays out of the cross-arm comparison.
-    return { titles: titles.map(t => t.slug), wanted: wanted?.total ?? null, facts: facts.length };
+    expect(snippets.length).toBe(1);
+    expect(facts.length).toBe(1);
+    // Normalized cross-arm observables: every family's answer, the hidden shapes excluded, the visible page present.
+    return {
+      titles: titles.map(t => t.slug),
+      wanted: wanted?.total ?? null,
+      snippets: snippets.map(s => String((s as Record<string, unknown>).chunk_text ?? '')),
+      facts: facts.map(f => String((f as Record<string, unknown>).fact ?? '')),
+    };
   });
 
   // A failed seed-id read fails closed for that call only: the next call on the same handle re-reads it, so a
@@ -226,7 +239,10 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     const arm = arms().find((a) => a.backend === 'rust');
     const pgArm = arms().find((a) => a.backend === 'pglite');
     if (!arm || !pgArm) return; // the Rust arm is off: this case reads the store directly
-    // A reader record captured on the SQL engine (the way a remote request captures it on the primary).
+    // A reader record captured on the SQL engine (the way a remote request captures it on the primary),
+    // self-contained: the pg arm resets and seeds its own member first.
+    await resetArm(pgArm);
+    await pgArm.engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
     const record = await memberRecord(pgArm.engine, 'bob-example');
     expect(record.restricted).toBe(true);
     // A fresh Rust store that a seed claimed: its own storedSeedId answers with the seed, the shape a copy has.
@@ -254,6 +270,103 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     for (const outcome of outcomes) expect(outcome).toContain('engine_capability_missing:folder_rules_unseeded');
     await seeded.disconnect();
   }, 120_000);
+
+  // The access-only evaluators (the retirement hop's member-access form, the page-visibility guards) judge a
+  // caller record's text by hand, so they need the same seeded-copy refusal the policy tiers have: a restricted
+  // record replayed onto a seeded copy must refuse by name, never leak the row it would show.
+  test('a seeded copy refuses the access-only evaluators a restricted record reaches', async () => {
+    const arm = arms().find((a) => a.backend === 'rust');
+    const pgArm = arms().find((a) => a.backend === 'pglite');
+    if (!arm || !pgArm) return;
+    await resetArm(arm);
+    await resetArm(pgArm);
+    await pgArm.engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+    const record = await memberRecord(pgArm.engine, 'bob-example');
+    expect(record.restricted).toBe(true);
+    const addon = await loadRustArmAddon();
+    const dir = mkdtempSync(join(tmpdir(), 'p6b-seeded-evaluators-'));
+    const seeded = openRustEngine({ addon, databasePath: dir });
+    await seeded.connect({ engine: 'pglite', database_path: dir } as never);
+    await seeded.initSchema();
+    const seededStore = (seeded as unknown as { openStore(member: string): { brain: { configureSeedFingerprintContext(id: string, context: string): Promise<unknown>; importRelation(id: string, rel: string, rows: unknown[]): Promise<unknown>; storedSeedId(): Promise<string | null> } } }).openStore('importRelation').brain;
+    await seededStore.configureSeedFingerprintContext('seed-evaluators', 'native-v1');
+    await seededStore.importRelation('seed-evaluators', 'pages', []);
+    expect(await seededStore.storedSeedId()).toBe('seed-evaluators');
+    await seeded.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+    await seeded.putPage('partners/retired', page('Retired'));
+    await seeded.putPage('partners/ruled', page('Ruled'));
+    const refuse = async (what: string, run: () => Promise<unknown>): Promise<string> => {
+      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      try { const out = await run(); return `${what} served: ${JSON.stringify(out).slice(0, 80)}`; }
+      catch (e) { return `${what}: ${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
+    };
+    const outcomes = [
+      await refuse('readRetirementHop', () => withEngineScope(seeded, () => withCallerAccess(record, () => seeded.readRetirementHop('default', 'partners/retired', 'member_access')))),
+      await refuse('readPageHiddenFromCaller', () => withEngineScope(seeded, () => withCallerAccess(record, () => seeded.readPageHiddenFromCaller('default', 'partners/ruled', { policy: 'access' })))),
+      await refuse('readCallerPageAccess', () => withEngineScope(seeded, () => withCallerAccess(record, () => seeded.readCallerPageAccess([{ source_id: 'default', slug: 'partners/ruled' }], { policy: 'access' })))),
+    ];
+    for (const outcome of outcomes) expect(outcome).toContain('engine_capability_missing:folder_rules_unseeded');
+    await seeded.disconnect();
+  }, 120_000);
+
+  // A handle that was native stays native only until a seed writes to it: any seed transition (a fingerprint context,
+  // an import, a hold, a replace) flips the cached flag, so a restricted record replayed after the seeding refuses.
+  test('a native handle that a seed claims afterwards stops serving the restricted record', async () => {
+    const arm = arms().find((a) => a.backend === 'rust');
+    const pgArm = arms().find((a) => a.backend === 'pglite');
+    if (!arm || !pgArm) return;
+    await resetArm(arm);
+    // A hand-built reader record (self-contained: no other case's seeding, no engine-scope schema note), the same
+    // form the reader-only canonical judges by.
+    const record = { identity: ['member:bob-example'], privateReadableSources: [], hidePrivate: true, restricted: true } as never;
+    const refuse = async (run: () => Promise<unknown>): Promise<string> => {
+      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      try { await run(); return 'served'; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
+    };
+    const read = () => withEngineScope(arm.engine, () => withCallerAccess(record, () => arm.engine.findPagesByTitles(['plan'], ['default'], ['note'], { excludePrivate: true })));
+    const before = await refuse(read);
+    expect(before).toBe('served');
+    // The handle's store takes a seed (the shadow child's write path): configure + import claim it.
+    // Through the store handle the members use (its wrapper methods mark the seed transition), never the raw brain.
+    const store = (arm.engine as unknown as { openStore(member: string): { configureSeedFingerprintContext(id: string, context: string): Promise<unknown>; importRelation(id: string, rel: string, rows: unknown[]): Promise<unknown> } }).openStore('importRelation');
+    await store.configureSeedFingerprintContext('seed-late', 'native-v1');
+    await store.importRelation('seed-late', 'pages', []);
+    // After the seeding the same record must refuse: the store is a copy now, whatever it answered before.
+    const after = await refuse(read);
+    expect(after).toBe('engine_capability_missing:folder_rules_unseeded');
+  }, 120_000);
+
+  // A widened fact policy refuses by name: the fact tier's canonical must not skip a caller it cannot express
+  // (mutant M11), so each widened record refuses before any fact row reads.
+  test('a widened fact policy refuses by name, never skipping the canonical check', async () => {
+    const arm = arms().find((a) => a.backend === 'rust');
+    if (!arm) return;
+    await resetArm(arm);
+    await arm.engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+    await arm.engine.putPage('notes/plan', page('Plan'));
+    const nativeStore = await storeNativeCached(rustStoreOf(arm.engine) as never);
+    const refuse = async (run: () => Promise<unknown>): Promise<string> => {
+      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      try { await run(); return 'served'; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
+    };
+    // A labelled-only caller: the fact policy renders the labelled-only conjunct, wider than the reader canonical.
+    const labelled = { restricted: true, nativeStore };
+    const widened: Array<[string, Record<string, unknown>]> = [
+      ['labelled-only', { ...labelled, identity: ['member:bob-example'], labelledOnly: true, hidePrivate: true }],
+      ['audience', { ...labelled, identity: [], audience: ['member:bob-example', 'member:eve-example'], audienceIdentities: [['member:bob-example'], ['member:eve-example']], hidePrivate: true }],
+      ['owner', { ...labelled, identity: ['member:bob-example'], owner: true, ownerReadsRestricted: true, lineage: true, hidePrivate: true }],
+      ['folder-rule-satisfied', { ...labelled, identity: ['member:bob-example'], satisfiedRuleIds: ['default:rule-x'], folderCoverage: [{ source_id: 'default', prefix: 'notes/' }], hidePrivate: true }],
+    ];
+    for (const [kind, access] of widened) {
+      const outcome = await refuse(() => withEngineScope(arm.engine, () => withCallerAccess(access as never, () => arm.engine.listFactsByEntity('default', 'notes/plan', { excludePrivate: true } as never))));
+      // The exact widened-policy refusal: a caller the fact canonical cannot express is refused before any row.
+      expect(outcome.startsWith(`engine_capability_missing:${'excludePrivate for a caller whose member pages, grants or lineage widen the policy'}`) || outcome.includes('excludePrivate for a caller whose member pages, grants or lineage widen the policy')).toBe(true);
+      expect({ kind, refused: outcome !== 'served' }).toEqual({ kind, refused: true });
+    }
+    // The reader-only form still serves: the refusal above is the widened-policy one, never the record-tier one.
+    const reader = await refuse(() => withEngineScope(arm.engine, () => withCallerAccess({ ...labelled, identity: ['member:bob-example'], hidePrivate: true }, () => arm.engine.listFactsByEntity('default', 'notes/plan', { excludePrivate: true } as never))));
+    expect(reader).toBe('served');
+  }, 60_000);
 
   // The parity cases this file runs must compare on the Rust arm exactly as they do today: a case that starts
   // refusing instead of comparing (or the reverse) changes these counts, and the change is the regression, not a

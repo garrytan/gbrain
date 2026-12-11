@@ -4,11 +4,16 @@ import { callerAccessAllowedSql, currentCallerAccess, privatePagesFilterFragment
 import { ownerOnlyPageSql } from '../../access/owner-only.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { refuseUnmodelledLineage, storePagePolicy, storePageTextPolicy, type StorePrivacyPolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storeNativeCached, storePagePolicy, storePageTextPolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 async function callerPolicy(brain: StoreBrain, member: string, part: PagePolicyPart): Promise<StorePrivacyPolicy> {
   if (part === 'read') return (await storePagePolicy(brain, member, true, { callerReaders: true }))!;
   const access = currentCallerAccess();
+  // The same seeded-copy refusal the policy tiers make: an access-only caller is restricted and its store is a copy,
+  // so its guard fails closed by name instead of judging the copy's empty rulebook.
+  if (access.restricted !== false && brain !== null && brain !== undefined && (await storeNativeCached(brain)) !== true) {
+    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+  }
   const readers = { identity:[...access.identity], privateReadableSources:[...access.privateReadableSources] };
   const text = callerAccessAllowedSql('p');
   const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
@@ -37,8 +42,8 @@ export const readCallerPageAccess: StoreMember<[pages: readonly { source_id: str
   };
 
 export const readPageWorldVisible: StoreMember<[sourceId:string,slug:string],boolean> = async (brain,sourceId,slug) => {
-  const policy = withCallerAccess({restricted:true,identity:[],privateReadableSources:[]}, () =>
-    storePageTextPolicy('readPageWorldVisible', () => privatePagesFilterFragment('p'), {callerReaders:true}));
+  const policy = await withCallerAccess({restricted:true,identity:[],privateReadableSources:[]}, async () =>
+    storePageTextPolicy('readPageWorldVisible', () => privatePagesFilterFragment('p'), {callerReaders:true, nativeStore: await storeNativeCached(brain)}));
   await refuseUnmodelledLineage(brain, 'readPageWorldVisible', policy, {slug});
   const rows = await storeCall({member:'readPageWorldVisible',sourceId,slug}, () => brain.readCallerPageAccess([{sourceId,slug}],policy)) as CallerPageAccessRow[];
   return rows.some(row => row.source_id === sourceId && row.slug === slug && row.readable === true);

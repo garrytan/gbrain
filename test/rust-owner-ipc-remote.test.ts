@@ -109,6 +109,7 @@ describe('a client of the owner, for a remote caller', () => {
     ran.length = 0;
     expect(OWNER_IPC_REMOTE_READS.has('readDoctorSources')).toBe(false);
     expect(await refusal(withRemoteCaller(true, () => client.readDoctorSources!('all_ids')))).toMatchObject({ code: 'engine_capability_missing' });
+
     expect(ran).toEqual([]);
   });
 
@@ -216,6 +217,16 @@ describe('a real Rust owner and client', () => {
       expect(owner.ownerRole).toBe('owner');
       expect(client.ownerRole).toBe('client');
 
+      // Part 6b access reads a remote caller needs: whoami resolves the caller's member binding through
+      // readLiveMember, and a reader-only read (findPagesByTitles) carries the caller's page scope. Both must serve
+      // on the client; a client that refuses them breaks every remote whoami (carbon MUST 3).
+      const token = await owner.insertAccessToken({ name: 'ipc-member', token_hash: 'x'.repeat(64), scopes: ['read'], permissions: {}, source_grant: 'federated', source_id: 'default', federated_read: ['default'], allowed_operations: null, takes_holders: ['world'] } as never);
+      await owner.insertAccessMember({ id: 'ipc-member-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: token.id } as never);
+      await owner.putPage('ipc/plan', { type: 'note', title: 'Plan', compiled_truth: 'plan body', timeline: '', frontmatter: {} }, { sourceId: 'default' } as never);
+      const whoami = await withRemoteCaller(true, () => client.readLiveMember!('legacy_token', token.id));
+      expect(whoami).toEqual({ id: 'ipc-member-example', groups: [] });
+      const titles = await withRemoteCaller(true, () => client.findPagesByTitles!(['plan'], ['default'], ['note'], { excludePrivate: true }));
+      expect(titles.map(t => t.slug)).toEqual(['ipc/plan']);
       const page = await owner.putPage('ipc/live', {
         type: 'note', title: 'Owner transport', compiled_truth: 'body', timeline: '',
         effective_date: new Date('2026-12-09T12:00:00.000Z'), frontmatter: { status: 'live' },

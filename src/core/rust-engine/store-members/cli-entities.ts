@@ -48,6 +48,7 @@ export const findExactSlug: StoreMember<[sourceId: string, slugs: readonly strin
 export const readRetirementHop: StoreMember<[sourceId: string, slug: string, privacy: RetirementPrivacy], RetirementHopRow | null> =
   async (brain, sourceId, slug, privacy) => {
     const policy = await retirementHopPolicy(brain, privacy);
+    await refuseUnmodelledLineage(brain, 'readRetirementHop', policy, { slug });
     return storeCall({ member: 'readRetirementHop', slug, sourceId }, () => brain.readRetirementHop(sourceId, slug, policy ?? null));
   };
 

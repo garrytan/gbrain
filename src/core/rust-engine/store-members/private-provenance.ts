@@ -68,6 +68,8 @@ export interface StorePrivacyPolicy {
   satisfiedRuleIds?: string[];
   /** The prefixes the caller record reads as nobody (`CallerAccess.folderCoverage`). */
   folderCoverage?: Array<{ source_id: string; prefix: string }>;
+  /** A caller record's audience of several entries (privacy.rs `audience`): each entry must meet the page's readers. */
+  audience?: readonly (readonly string[])[];
   /** The policy is a caller record's rendering: its own coverage replaces the store's live pending prefixes. */
   callerRecord?: boolean;
 }
@@ -211,6 +213,13 @@ export async function callerTiers(brain: StoreBrain, excludePrivate: unknown, ti
  * failure never pins the store as a copy.
  */
 const NATIVE_FLAG = Symbol.for('gbrain.rust-engine.nativeStore');
+/**
+ * A seed transition (a fingerprint context bound, an import, a hold, a relation replace): the store is a copy from
+ * here on, so its cached native flag flips to seeded and every caller policy that reaches it after refuses.
+ */
+export function markStoreSeeded(handle: object): void {
+  (handle as object & { [NATIVE_FLAG]?: Promise<boolean> })[NATIVE_FLAG] = Promise.resolve(false);
+}
 export async function storeNativeCached(brain: StoreBrain): Promise<boolean> {
   const handle = brain as StoreBrain & { [NATIVE_FLAG]?: Promise<boolean> };
   const cached = handle[NATIVE_FLAG];
@@ -279,6 +288,11 @@ export async function retirementHopPolicy(brain: StoreBrain | null | undefined, 
   const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
   if (text === baseline) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, baseline, 'p') };
   const access = currentCallerAccess();
+  // The same seeded-copy refusal the policy tiers make: an access-only caller is restricted and its store is a copy,
+  // so its evaluator fails closed by name instead of judging the copy's empty rulebook.
+  if (access.restricted !== false && brain !== null && brain !== undefined && (await storeNativeCached(brain)) !== true) {
+    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+  }
   const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
   // The access-only canonical keeps the record's remote policy (readSchemaVersion picks the owner-only form), so a
   // caller whose record carries one renders the form the canonical judges by.

@@ -24,9 +24,9 @@
  * Product gaps found while authoring (the store refuses these with `engine_capability_missing` today; the last test
  * pins the refusals so a store that starts serving them fails loudly and gains real assertions). readPageSnapshot and
  * searchKeywordPages take `excludePrivate` and judge a caller's record; the operation bodies after them still refuse:
- *  - page, search and list reads refuse: the get_page op stops at its first raw-SQL statement after the snapshot, the
- *    search op at `readProjectionReadiness` (whose caller tier serves reader identities only), and the list_pages op
- *    at `listColumnsOnly`, which the listPages adapter refuses;
+ *  - page and list reads refuse: the get_page op stops at its first raw-SQL statement after the snapshot, and the
+ *    list_pages op at `listColumnsOnly`, which the listPages adapter refuses. The search op's keyword member
+ *    (`searchKeywordPages`) serves a caller's record; the op body after it stops at its first raw-SQL statement.
  *  - writes refuse: put_page and remember run the persistence admission path (src/core/persistence/journal.ts
  *    admitWrite), which is raw SQL the Rust engine refuses; so no remote write runs end to end on Rust yet;
  *  - an attested read's hot-memory hop (memory_recall) refuses on the same raw-SQL path (the actor resolution itself
@@ -489,7 +489,15 @@ describe('remote MCP access on a Rust engine', () => {
     // and a folder-ruled page all answer nothing for this member. Positive control: alice's timeline on the page
     // that names her carries the entry's canary on the SQL engine (the Rust engine's get_timeline with entries
     // still stops at its readRowTrustRows gap), so the deny assertions below are real on the SQL arm, never vacuous.
-    await pg.addTimelineEntry(ALICE_PAGE.slug, { date: '2026-01-01', summary: `${ALICE_PAGE.canary} entry` }, { sourceId: SRC_A });
+    // A timeline entry on every denied page, on BOTH engines: the denials below are real (each engine's privacy
+    // filter drops an entry that exists), never vacuous, and the canary would show if a filter broke.
+    for (const page of [ALICE_PAGE, PRIVATE_PAGE, RULED]) {
+      await pg.addTimelineEntry(page.slug, { date: '2026-01-01', summary: `${page.canary} entry` }, { sourceId: SRC_A });
+      await rust.addTimelineEntry(page.slug, { date: '2026-01-01', summary: `${page.canary} entry` }, { sourceId: SRC_A });
+    }
+    await pg.addTimelineEntry(OPEN.slug, { date: '2026-01-01', summary: `${OPEN.canary} entry` }, { sourceId: SRC_A });
+    await rust.addTimelineEntry(OPEN.slug, { date: '2026-01-01', summary: `${OPEN.canary} entry` }, { sourceId: SRC_A });
+    // Positive control: alice reads the timeline of the page that names her, and sees her entry's canary.
     const pgAliceTimeline = await call(pg, 'get_timeline', { slug: ALICE_PAGE.slug }, { transport: 'http', auth: httpAuth('pglite', 'alice') });
     expect(text(pgAliceTimeline)).toContain(ALICE_PAGE.canary);
     const bobDenies: Array<[typeof ALICE_PAGE, string]> = [[ALICE_PAGE, 'readable_by'], [PRIVATE_PAGE, 'private'], [RULED, 'folder_ruled']];
@@ -500,8 +508,9 @@ describe('remote MCP access on a Rust engine', () => {
       const pgOut = await call(pg, 'get_timeline', { slug: page.slug }, { transport: 'http', auth: httpAuth('pglite', 'bob') });
       expect({ kind, canary: text(pgOut).includes(page.canary) }).toEqual({ kind, canary: false });
       expect({ kind, canary: text(rustOut).includes(page.canary) }).toEqual({ kind, canary: false });
-      // Byte-identical when both engines answer; where the Rust engine stops, the exact named stop is pinned and
-      // counted, so a change in either direction (a new answer, a different gap) fails this test.
+      // Byte-identical when both engines answer (an empty timeline is: stampRowTrust on zero rows stays empty, so a
+      // denied read never reaches the readRowTrustRows gap); where the Rust engine stops, the exact named stop is
+      // pinned and counted, so a change in either direction fails this test.
       if (codeOf(rustOut) === '') {
         expect(strip(body(rustOut))).toEqual(strip(body(pgOut)));
         identical++;
@@ -511,9 +520,8 @@ describe('remote MCP access on a Rust engine', () => {
         rustStops[kind] = (rustStops[kind] ?? 0) + 1;
       }
     }
-    // The pinned tally for the three deny reads: all three compare byte-identical today (each engine's empty
-    // timeline answer). The readRowTrustRows gap would stop a read with entries to stamp; if it ever bites one
-    // of these, the stop moves into rustStops and this line goes red, naming the change.
+    // The pinned tally for the three deny reads: all three compare byte-identical (each engine's empty answer to a
+    // denied page with a live entry). If the gap ever stops one, the stop moves into rustStops and this goes red.
     expect({ identical, rustStops }).toEqual({ identical: 3, rustStops: {} });
     // The Rust store refuses the same remote read today: the snapshot itself serves (the record is judged), and the
     // get_page op then stops at its first raw-SQL statement (the product gap in the header comment).
@@ -528,8 +536,8 @@ describe('remote MCP access on a Rust engine', () => {
     // assertions. The refusals are the product's own typed ones (see the header comment for the product-code origin
     // of each):
     //  - reads: get_page stops at its first raw-SQL statement after the snapshot (which serves the caller record),
-    //    search stops at readProjectionReadiness, and list_pages at the listColumnsOnly option the listPages adapter
-    //    refuses;
+    //    and list_pages at the listColumnsOnly option the listPages adapter refuses. The search op's keyword member
+    //    serves a caller's record (its page policy judges the caller); the op body stops at its first raw-SQL call.
     //  - writes: the persistence admission path (src/core/persistence/journal.ts) is raw SQL, which the Rust engine
     //    refuses, so put_page and remember never run end to end (remember's refusal is classified `unavailable`).
     const caller = { transport: 'http', auth: httpAuth('rust', 'bob') };
