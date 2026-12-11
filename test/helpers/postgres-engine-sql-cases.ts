@@ -224,6 +224,7 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-74
   // part7b-74-a1
   // part7b-74-a2
+  ...Object.fromEntries(['listDuplicateFactRows', 'listExtractorFactsForClassification', 'listFactsOnValidDay', 'listUnwithdrawnFacts', 'listOntologyFactCandidates', 'readLivePageByPath', 'hasDatabaseOnlyClaim', 'readSourceCloneRow', 'listLiveDuplicateRows', 'listCommittedRestorePages', 'readFactRestorePage'].map(member => [member, 'out-of-scope:part7b-74-a2-caller-raw-sql (7b group a2 members that replaced repair callers\' executeRaw statements; exact master SQL/binds pinned by test/part7b-74-a2-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a2.test.ts)'])),
   // part7b-74-b
   // part7b-74-c1
   // part7b-74-c2
