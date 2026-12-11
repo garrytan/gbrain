@@ -312,7 +312,10 @@ impl Store {
             let mut newest: Option<GradeRecord> = None;
             for bytes in raw {
                 let r: GradeRecord = serde_json::from_slice(&bytes)?;
-                if newest.as_ref().is_none_or(|cur| r.graded_at_us > cur.graded_at_us) {
+                if newest
+                    .as_ref()
+                    .is_none_or(|cur| r.graded_at_us > cur.graded_at_us)
+                {
                     newest = Some(r);
                 }
             }
@@ -451,9 +454,19 @@ mod tests {
         newer.graded_at = Some("2026-02-01T00:00:00Z".into());
         store.insert_take_grade(&older).unwrap();
         store.insert_take_grade(&newer).unwrap();
-        store.insert_take_grade(&input(9, "a", "incorrect", 0.2)).unwrap();
+        store
+            .insert_take_grade(&input(9, "a", "incorrect", 0.2))
+            .unwrap();
         let rows = store.read_latest_take_grades(&[9, 7, 7, 11]).unwrap();
-        let verdicts: Vec<_> = rows.iter().map(|r| (r["take_id"].as_i64().unwrap(), r["verdict"].as_str().unwrap())).collect();
+        let verdicts: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r["take_id"].as_i64().unwrap(),
+                    r["verdict"].as_str().unwrap(),
+                )
+            })
+            .collect();
         assert_eq!(verdicts, vec![(7, "correct"), (9, "incorrect")]);
         assert_eq!(rows[0]["confidence"], json!(0.97));
         assert_eq!(rows[0]["graded_at"], json!("2026-02-01T00:00:00.000000Z"));
