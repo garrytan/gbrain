@@ -273,6 +273,69 @@ for (const backend of testBackends()) describe(`[${backend}] #11404: purge-delet
       },
     });
   }, 120_000);
+
+  test('refuses explicit owner purge when a live twin records the same absent overlong origin under a case or Unicode NFD/NFC alias', async () => {
+    const nfcOverlong = 'notes/Caf\u00e9-' + '漢'.repeat(88) + '.md';
+    const nfdCaseAlias = 'Notes/cafe\u0301-' + '漢'.repeat(88) + '.MD';
+    const victimSlug = 'notes/cjk-alias-victim-11404';
+    const survivorSlug = 'notes/cjk-alias-survivor-11404';
+    await managedBrain(async ({ engine, ctx }) => {
+      const victimSnap = await engine.readPageSnapshot(victimSlug, { sourceId: 'default', includeDeleted: true });
+      let caught: unknown;
+      try {
+        await operationsByName.delete_page!.handler(ctx, {
+          request_id: randomUUID(),
+          slug: victimSlug,
+          expected_revision: victimSnap!.revision,
+          purge: true,
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(OperationError);
+      expect((caught as OperationError).code).toBe('source_changed');
+      expect((caught as OperationError).message).toContain('shared with another live page');
+
+      const purges = await engine.executeRaw(
+        `SELECT 1 FROM page_purges WHERE source_id = 'default'`,
+      );
+      expect(purges).toEqual([]);
+
+      // Retention purge removes the tombstone DB-only while leaving the differently-spelled live twin untouched.
+      const res = await purgeDeletedPagesCoordinated(engine, 72, { allowBulkPurge: true });
+      expect(res.blocked).toEqual([]);
+      expect(res.count).toBe(1);
+      expect(res.slugs).toEqual([victimSlug]);
+
+      const remaining = await engine.executeRaw<{ slug: string }>(
+        `SELECT slug FROM pages WHERE source_id = 'default' AND slug IN ($1, $2)`,
+        [survivorSlug, victimSlug],
+      );
+      expect(remaining.map(r => r.slug)).toEqual([survivorSlug]);
+    }, {
+      databaseUrl,
+      setup: async ({ engine, root }) => {
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        await engine.putPage(survivorSlug, {
+          type: 'note',
+          title: 'APFS Alias Survivor',
+          compiled_truth: 'Shared APFS alias body that must not be tombstoned.',
+          timeline: '',
+          source_path: nfdCaseAlias,
+        }, { sourceId: 'default' });
+        await engine.putPage(victimSlug, {
+          type: 'note',
+          title: 'APFS Alias Victim',
+          compiled_truth: 'Shared APFS alias body that must not be tombstoned.',
+          timeline: '',
+        }, { sourceId: 'default' });
+        await engine.executeRaw(
+          `UPDATE pages SET deleted_at = now() - interval '96 hours', source_path = $1 WHERE source_id = 'default' AND slug = $2`,
+          [nfcOverlong, victimSlug],
+        );
+      },
+    });
+  }, 120_000);
 });
 
 describe('#11404: isHeadPathAbsent fail-closed git check', () => {
