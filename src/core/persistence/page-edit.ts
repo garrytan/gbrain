@@ -371,10 +371,10 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
   const masked = [...flat.matchAll(/\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+/g)].map(m => [m.index, m.index + m[0].length] as const);
   const unmasked = (link: { pass: number; index: number }) => link.pass !== 5 || !masked.some(([from, to]) => link.index >= from && link.index < to);
   if (pageSlug) {
-    // A1, Capy 01M9HSNQR6YM4JG8BW2A7F6JFQ, carbon r16 MUST 1: the line's distinct link targets, self-links included,
+    // A1, Capy 01M9HSNQR6YM4JG8BW2A7F6JFQ, carbon r16/r17 MUST 1: the line's distinct link spellings, self-links included,
     // read with no database lookup, are charged before any lookup resolves them; every lookup below runs once per key.
-    const keys = await citationTargetKeys(sourceId, pageSlug, flat, unmasked);
-    if (budget) await chargeTargets(budget, keys);
+    const { pages, spellings } = await citationTargetKeys(sourceId, pageSlug, flat, unmasked);
+    if (budget) await chargeTargets(budget, spellings);
     // MUST 4 (carbon r3): the extractor's own basename resolution, not a narrower probe. The real resolver keys
     // every live slug's raw, lowercased and slugified tail (link-extraction.ts buildBasenameIndex), so a name the
     // href did not lowercase still matches — slugs are stored in normalizeSlug form, so the one normal form of the
@@ -411,7 +411,7 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
     }
     // Capy 01M9J0RX82574JJWDCZRCVPJWN: the extractor drops a self-link, which cites this page itself, anchored or not:
     // judged as that page, never handed to the bare fallback, where many links read as one name and an anchor did not.
-    if (keys.has(`${sourceId}\0${normalizeSlug(pageSlug)}`)) targets.push({ slug: normalizeSlug(pageSlug), sourceId });
+    if (pages.has(`${sourceId}\0${normalizeSlug(pageSlug)}`)) targets.push({ slug: normalizeSlug(pageSlug), sourceId });
     if (targets.length) return targets;
   }
   // Carbon r14 MUST 1: an external URL or a link to one names no page here, so it leaves the bare fallback with its

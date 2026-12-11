@@ -151,17 +151,30 @@ function spellings(slug: string, n: number): string[] {
 const fillers = Array.from({ length: 511 }, (_, i) => `[[m/${i}]]`);
 
 test('verify-1: an #anchor is not a target of its own; two anchors on one page charge one target', async () => {
-  const keys = async (text: string) => [...await citationTargetKeys('default', 'notes/self', text, () => true)];
+  const keys = async (text: string) => [...(await citationTargetKeys('default', 'notes/self', text, () => true)).pages];
+  const spelled = async (text: string) => [...(await citationTargetKeys('default', 'notes/self', text, () => true)).spellings];
   expect({
     wikilinks: await keys('[[p#a]] [[p#b]]'),
     markdown: await keys('[x](base.md#s1) [y](base.md#s2) [z](base.md)'),
     self: await keys('[[notes/self#s0]] [[notes/self#s1]] [[notes/self]]'),
     distinct: await keys('[[p#a]] [[q#a]]'),
+    cased: await keys('[[m/p]] [[M/p]] [[m/P]]'),
   }).toEqual({
     wikilinks: ['default\0p'],
     markdown: ['default\0notes/base'],
     self: ['default\0notes/self'],
     distinct: ['default\0p', 'default\0q'],
+    cased: ['default\0m/p'],
+  });
+  // carbon r17 MUST 1: the charged keys are spellings; an anchor still adds none, a letter-case spelling adds one.
+  expect({
+    anchored: await spelled('[[m/p#a]] [[m/p#b]] [[m/p]]'),
+    markdown: await spelled('[x](base.md#s1) [y](Base.md#s2) [z](BASE.MD)'),
+    cased: await spelled('[[m/p]] [[M/p]] [[m/P]] [[m/p#a]]'),
+  }).toEqual({
+    anchored: ['default\0m/p'],
+    markdown: ['default\0notes/base'],
+    cased: ['default\0m/p', 'default\0M/p', 'default\0m/P'],
   });
 });
 
