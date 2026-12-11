@@ -28,16 +28,25 @@ import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { writeSeedRecord } from '../../src/shadow/seed.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
 import { wrapShadowSibling } from '../../src/shadow/state.ts';
-import { completeWriteRow, insertPublicationEffects, lockPersistenceCounters } from '../../src/core/engine-sql/persistence-journal.ts';
+import { WRITE_BAR_CAP, WRITE_BAR_FLOOR } from '../../src/shadow/write-bar.ts';
+import { completeWriteRow, insertPublicationEffects, lockPersistenceCounters, lockWriteRequest } from '../../src/core/engine-sql/persistence-journal.ts';
+import { declarePersistence } from '../../src/core/engine-sql/persistence-declaration.ts';
+import { publicationJournalStatements, sqlPublicationJournalStore } from '../../src/core/engine-sql/publication-journal.ts';
+import { removeTimelineRows, updateTimelineDetails } from '../../src/core/engine-sql/timeline.ts';
+import { deleteTakeRows } from '../../src/core/engine-sql/takes.ts';
+import { deleteStalePageWriteGateReceipts } from '../../src/core/engine-sql/trust-write-gate.ts';
+import { writeOpCheckpointRecords } from '../../src/core/engine-sql/op-checkpoint.ts';
+import { writeSyncPassRow } from '../../src/core/engine-sql/sync-hold-store.ts';
+import { advanceSyncCheckpoint } from '../../src/core/engine-sql/sources.ts';
 import { sqlWrites } from '../../src/shadow/sql-writes.ts';
 import { sealImportedPage } from '../../src/core/engine-sql/write-guards.ts';
 import { renderFragment } from '../../src/core/engine-sql/fragment.ts';
 import { pageSearchVectorSql } from '../../src/core/fts-language.ts';
-import { bookkeepingStatements, createWriteSampler, JOURNAL_MEMBER_STATEMENTS, PUT_PAGE_OPTIONS, readPreimage } from '../../src/shadow/write-capture.ts';
+import { bookkeepingStatements, createWriteSampler, JOURNAL_MEMBER_STATEMENTS, noComparedWrites, PUT_PAGE_OPTIONS, readPreimage } from '../../src/shadow/write-capture.ts';
 import { completeEffectRow, lockEffectGuard } from '../../src/core/engine-sql/persistence-effect-worker.ts';
 import { setEffectTransactionLimits } from '../../src/core/engine-sql/remote-links.ts';
-import { declarePersistence } from '../../src/core/engine-sql/persistence-declaration.ts';
 import { lockEffectClaimRow } from '../../src/core/engine-sql/embedding-install.ts';
+import { replaceWantedLinkRows } from '../../src/core/engine-sql/wanted-links.ts';
 import { captureReader } from '../../src/shadow/pg-capture.ts';
 import { createWriteComparer } from '../../src/shadow/write-compare-child.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../../src/core/rust-engine.ts';
@@ -715,8 +724,13 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       }
       expect(status.write_comparisons).toMatchObject({ state: 'measured', sample_rate: 1, comparable: 1, unexplained_difference: 0, capability_missing: 1, capability_missing_by_family: { tags: 1 } });
       const row = row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] });
-      expect(row.state).toBe('fail'); // 1 of 1,000 comparable: the pass rule is unchanged
-      expect(row.detail).toContain('1 of 1000 comparable');
+      // 1 compared write is short of the brain's own bar. This brain has no qualifying-write history, so the bar is the
+      // floor: min(cap, max(floor, window x 0)). The pass rule is unchanged.
+      expect(row.state).toBe('fail');
+      expect(row.detail).toContain(`1 of ${WRITE_BAR_FLOOR} compared writes`);
+      expect(row.detail).toContain(`bar ${WRITE_BAR_FLOOR} = min(${WRITE_BAR_CAP}, max(${WRITE_BAR_FLOOR}, `);
+      expect(row.detail).toContain('write_bar_not_reached: 1 write was compared, but the call history counts only 0 qualifying writes of the epoch');
+      expect(row.detail).not.toContain('write_bar_unreachable');
       expect(row.detail).toContain(WRITE_COVERAGE_LIMIT);
       expect(row.detail).toContain(WRITE_COVERAGE_NAMED); // the owner's wording, verbatim, names every write type left uncompared
       expect(row.detail).toContain('sampled so far: tags 1');
@@ -971,9 +985,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       ];
       const tally = await tallyOf(events);
       expect(tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: reasons.length, capability_missing: 1 });
-      const row = row5({ write_comparisons: { state: 'measured', sample_rate: 1, comparable: tally.comparable, unexplained_difference: tally.unexplained_difference, uncomparable: tally.uncomparable, capability_missing: tally.capability_missing, capability_missing_by_family: tally.capability_missing_by_family } as ShadowStatus['write_comparisons'] });
+      const row = row5({ write_comparisons: { state: 'measured', sample_rate: 1, comparable: tally.comparable, unexplained_difference: tally.unexplained_difference, uncomparable: tally.uncomparable, capability_missing: tally.capability_missing, capability_missing_by_family: tally.capability_missing_by_family, qualifying_writes: { by_day: {}, first_seen: null } } as ShadowStatus['write_comparisons'] });
+      // The trunk's criterion 5 reads its bar from the write history (write-bar.ts): with no writes counted it is the 100 floor.
       expect(row.state).toBe('fail');
-      expect(row.detail).toContain('0 of 1000 comparable');
+      expect(row.detail).toContain('0 of 100 compared writes');
     });
 
     test('samples the pipe refused are counted uncomparable on the next one (a full queue is never comparable)', async () => {
@@ -1291,7 +1306,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
 
     test('a write that names more pages than a copy can hold is refused before anything is read, and still goes through', async () => {
       await ctx.reset();
-      const links = Array.from({ length: 30 }, (_, i) => ({ from_slug: `people/m${i}-example`, to_slug: `people/n${i}-example`, link_type: 'knows' }));
+      const links = Array.from({ length: 30 }, (_, i) => ({ from_slug: `people/m${i}-example`, to_slug: `people/n${i}-example`, link_type: 'knows' })); // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
       // On Postgres the capture compares only a write that changed a row (a batch naming no page that exists is zero_effect, whatever its size): the 60 pages exist there.
       if (ctx.kind === 'postgres') for (let i = 0; i < 30; i++) { await primary().putPage(`people/m${i}-example`, page(`M${i} Example`)); await primary().putPage(`people/n${i}-example`, page(`N${i} Example`)); }
       const watch = watchPreimage(primary());
@@ -1935,7 +1950,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     test('the journal members the sampler treats as bookkeeping send only the statements it judged: each typed member, on both dialects, sends exactly its mapped statements and nothing else', async () => {
       const record = async (dialect: 'postgres' | 'pglite', run: (exec: never) => Promise<unknown>) => {
         const sent: string[] = [];
-        await run({ dialect, executeRaw: async (sql: string) => { sent.push(sql); return []; } } as never);
+        await run({ dialect, executeRaw: async (sql: string) => { sent.push(sql); return []; }, run: async (fragment: never) => { sent.push(renderFragment(fragment).text); return { rows: [] }; } } as never);
         return sent;
       };
       const [ensure, lockSql] = JOURNAL_MEMBER_STATEMENTS.get('lockPersistenceCounters')!;
@@ -1950,6 +1965,37 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       for (const dialect of ['postgres', 'pglite'] as const) {
         expect(await record(dialect, (exec) => insertPublicationEffects(exec, { requestId: '00000000-0000-4000-8000-000000000000', revision: null, sourceId: 'default', sourceIncarnation: '00000000-0000-4000-8000-000000000001', worktreeId: null, effects: [{ kind: 'links', data: {} }] } as never))).toEqual([effects[0]!]);
       }
+      const declarations = JOURNAL_MEMBER_STATEMENTS.get('declarePersistence')!;
+      const [lockRequest] = JOURNAL_MEMBER_STATEMENTS.get('lockWriteRequest')!;
+      for (const dialect of ['postgres', 'pglite'] as const) {
+        const declared = [
+          ...await record(dialect, (exec) => declarePersistence(exec)),
+          ...await record(dialect, (exec) => declarePersistence(exec, { lockTimeout: '1s', statementTimeout: '5s' })),
+          ...await record(dialect, (exec) => declarePersistence(exec, { lockTimeout: '1s', statementTimeout: '5s', idleInTransaction: '1s' })),
+        ];
+        expect(declared).toEqual([...declarations]);
+        expect(await record(dialect, (exec) => lockWriteRequest(exec, '00000000-0000-4000-8000-000000000000'))).toEqual([lockRequest!]);
+        // A page publication's own writes after its page write: each sends exactly its mapped statements.
+        const only = (name: string) => [...JOURNAL_MEMBER_STATEMENTS.get(name)!];
+        expect(await record(dialect, (exec) => removeTimelineRows(exec, 1, []))).toEqual(only('removeTimelineRows'));
+        expect(await record(dialect, (exec) => updateTimelineDetails(exec, 1, []))).toEqual(only('updateTimelineDetails'));
+        expect(await record(dialect, (exec) => deleteTakeRows(exec, 1, []))).toEqual(only('deleteTakeRows'));
+        expect(await record(dialect, (exec) => deleteStalePageWriteGateReceipts(exec, 'default', 'x', null))).toEqual(only('deleteStalePageWriteGateReceipts'));
+        expect(await record(dialect, (exec) => writeOpCheckpointRecords(exec, 'op', [{ fingerprint: 'f', record: {} }]))).toEqual(only('writeOpCheckpointRecords'));
+        const passRows = [
+          ...await record(dialect, (exec) => writeSyncPassRow(exec, 'default', 'i', {}, {})),
+          ...await record(dialect, (exec) => writeSyncPassRow(exec, 'default', 'i', {}, { clock: true })),
+          ...await record(dialect, (exec) => writeSyncPassRow(exec, 'default', 'i', {}, { onlyOpen: true })),
+          ...await record(dialect, (exec) => writeSyncPassRow(exec, 'default', 'i', {}, { onlyOpen: true, clock: true })),
+        ];
+        expect(passRows).toEqual(only('writeSyncPassRow'));
+        expect(await record(dialect, (exec) => advanceSyncCheckpoint(exec, { sourceId: 'default', incarnation: 'i', commit: 'c', from: null, acceptAtCommit: false, slugMode: 'm', keepPinnedSlugMode: false } as never))).toEqual(only('advanceSyncCheckpoint'));
+        // The links effect's wanted rows after its addLinksBatch: the delete alone when no target is missing, then the insert when one is.
+        const wanted = { producer: 'body', ref_kind: 'slug', target_source_id: 'default', target_ref: 'people/missing-example', link_type: 'mentions', context: 'x' };
+        expect(await record(dialect, (exec) => replaceWantedLinkRows(exec, { pageId: 1, sourceId: 'default' }, { rows: [], producers: ['body'] } as never))).toEqual([only('replaceWantedLinkRows')[0]!]);
+        expect(await record(dialect, (exec) => replaceWantedLinkRows(exec, { pageId: 1, sourceId: 'default' }, { rows: [wanted], producers: ['body'] } as never))).toEqual(only('replaceWantedLinkRows'));
+      }
+      for (const [name, sqls] of JOURNAL_MEMBER_STATEMENTS) expect([name, noComparedWrites(sqls)]).toEqual([name, true]);
       // The links effect's transaction: its completion writes persistence_effects only; the others lock rows or set transaction-local settings and write nothing.
       const [completeEffect] = JOURNAL_MEMBER_STATEMENTS.get('completeEffectRow')!;
       const [limits] = JOURNAL_MEMBER_STATEMENTS.get('setEffectTransactionLimits')!;
@@ -1968,8 +2014,24 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       }
       for (const name of ['setEffectTransactionLimits', 'declarePersistence', 'lockEffectGuard', 'lockEffectClaimRow']) expect(JOURNAL_MEMBER_STATEMENTS.get(name)!.flatMap((sql) => sqlWrites(sql))).toEqual([]); // they write nothing
       expect(sqlWrites(completeEffect!).map((w) => (w as { relation?: string }).relation)).toEqual(['persistence_effects']);
-      expect([...JOURNAL_MEMBER_STATEMENTS.keys()].sort()).toEqual(['completeEffectRow', 'completeWriteRow', 'declarePersistence', 'insertPublicationEffects', 'lockEffectClaimRow', 'lockEffectGuard', 'lockPersistenceCounters', 'setEffectTransactionLimits']); // upsertWriteGateReceipt is not bookkeeping: it stays an ordinary write; deleteOwnedLinks deletes links, a real write
+      expect(JOURNAL_MEMBER_STATEMENTS.get('replaceWantedLinkRows')!.flatMap((sql) => sqlWrites(sql)).map((w) => (w as { relation?: string }).relation)).toEqual(['wanted_links', 'wanted_links']); // the effect's wanted rows only
+      expect([...JOURNAL_MEMBER_STATEMENTS.keys()].sort()).toEqual(['advanceSyncCheckpoint', 'completeEffectRow', 'completeWriteRow', 'declarePersistence', 'deleteStalePageWriteGateReceipts', 'deleteTakeRows', 'insertPublicationEffects', 'lockEffectClaimRow', 'lockEffectGuard', 'lockPersistenceCounters', 'lockWriteRequest', 'publicationJournalStore', 'removeTimelineRows', 'replaceWantedLinkRows', 'setEffectTransactionLimits', 'updateTimelineDetails', 'writeOpCheckpointRecords', 'writeSyncPassRow']); // upsertWriteGateReceipt is not bookkeeping: it stays an ordinary write
     }, 30_000);
+
+    test('the publication journal store is judged by every statement it can send: each method is driven, each statement is read-only or bookkeeping, and a statement that writes a compared table makes it an ordinary write', () => {
+      const sqls = publicationJournalStatements();
+      expect(sqls).not.toBeNull();
+      expect(JOURNAL_MEMBER_STATEMENTS.get('publicationJournalStore')).toEqual(sqls!);
+      const store = sqlPublicationJournalStore({ executeRaw: async () => [] } as never);
+      expect(sqls!.length).toBeGreaterThanOrEqual(Object.keys(store).length); // one statement per method at least (recordRecovery and the staging pair have more)
+      for (const sql of sqls!) expect(noComparedWrites([sql])).toBe(true);
+      expect(sqls!.some((sql) => /UPDATE persistence_requests/.test(sql))).toBe(true); // the counter can find a write
+      expect(noComparedWrites([...sqls!, 'UPDATE pages SET title = title'])).toBe(false);
+      expect(noComparedWrites([...sqls!, "INSERT INTO links (from_page_id) VALUES (1)"])).toBe(false);
+      expect(noComparedWrites([])).toBe(false);
+      for (const sql of JOURNAL_MEMBER_STATEMENTS.get('declarePersistence')!) expect(noComparedWrites([sql])).toBe(true);
+      expect(noComparedWrites(JOURNAL_MEMBER_STATEMENTS.get('lockWriteRequest')!)).toBe(true);
+    });
 
     test('insertPublicationEffects is bookkeeping only while its statement writes persistence_effects and nothing else: a statement that writes another table is an ordinary write', () => {
       const [effects] = JOURNAL_MEMBER_STATEMENTS.get('insertPublicationEffects')!;
@@ -2257,6 +2319,20 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       await sampleOf(inbox, 'addLinksBatch');
       expect(verdictsOf(inbox, 'addLinksBatch')).toEqual(PGX ? [COMPARED] : [['uncomparable', 'in_transaction']]); // bookkeeping the capture skips: compared
     }, 120_000);
+
+    test('the typed wanted-link write after a link write is bookkeeping: replaceWantedLinkRows after addLinksBatch never books the link sample in_transaction_later_write (in_transaction on PGLite, compared on Postgres)', async () => {
+      await ctx.reset(); await fillSeedFixture(primary());
+      const origin = await primary().getPage('people/alice-example');
+      const batch = [{ from_slug: 'people/alice-example', to_slug: 'companies/acme-example', link_type: 'mentions', context: 'x' }];
+      const { inbox, wrapped } = await rig({ random: () => 0 });
+      await wrapped.transaction(async (tx) => {
+        await tx.addLinksBatch(batch);
+        await tx.replaceWantedLinkRows({ pageId: Number(origin!.id), sourceId: 'default' }, { producers: ['body'], rows: [] });
+      });
+      await sampleOf(inbox, 'addLinksBatch');
+      // The Rust brain runs the links effect's wanted rows through this member; it is bookkeeping (JOURNAL_MEMBER_STATEMENTS), so the sample keeps the transaction's own verdict, never `in_transaction_later_write`: PGLite books it in_transaction, and the Postgres capture skips the bookkeeping and compares the link write.
+      expect(verdictsOf(inbox, 'addLinksBatch')).toEqual(PGX ? [COMPARED] : [['uncomparable', 'in_transaction']]);
+    }, 60_000);
 
     test('a callback that throws at once, after starting a sampled link write behind a slow call, rolls it back: nothing commits, and the write was booked in_transaction at its call (rolled_back on Postgres)', async () => {
       for (const viaLane of ctx.kind === 'postgres' ? [true, false] : [false]) {
@@ -2648,7 +2724,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
       expect(await proc.exited, err).toBe(0);
       const said = JSON.parse(out.trim().split('\n').at(-1)!) as { sent: number; refused: number };
-      await until(() => existsSync(done), (readerSleep + 30) * 1000); // the child outlives its parent: it reads what the pipe holds, then counts what it was never sent
+      await until(() => existsSync(done), (readerSleep + 30) * 1000); // the child outlives its parent: it reads what the pipe holds, then counts what it was never sent // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
       const t = readWriteTally(home, readEpoch(home)!.epoch_id)!;
       // `cut`: the pipe holds a prefix of the stream, so at most its LAST line can be cut short (seen on macOS, whose pipe takes part of a write); the child reads that line, cannot parse it and settles it
       // `line_unreadable` (src/shadow/child.ts), so it is neither received whole nor lost in the pipe, and it is still counted.

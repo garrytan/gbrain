@@ -42,7 +42,7 @@ const STATE = { version: SHADOW_STATE_VERSION, enabled: true, started_at: 'state
 const RESULT = { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} };
 const store = (): FollowStore => ({
   replaceRelationRows: async () => RESULT, replaceInterval: async () => RESULT, relationDigest: async () => ({ rows: 0, digest: '' }),
-  relationEntries: async () => [], allocatorCheck: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
+  relationEntries: async () => [], allocatorCheck: async () => [], allocatorAdvance: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
   seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never,
   // A store that holds no settings: the commit compares them with the digest the serving process's check read (`NO_HELD`).
   brain: { listConfigKeys: async () => [], getConfigValues: async () => [] } as never,
@@ -537,11 +537,13 @@ function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityP
   let reads = 0;
   const tables = o.tables ?? ['pages', 'tags'];
   const tx = {
+    // The writer evidence read is the one statement that names uncovered_roles (writer-observations.ts EVIDENCE_SQL).
     executeRaw: async (q: string, params: unknown[]) => params?.[0] === 'config'
       ? [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }, { name: 'value', type: 'text', category: 'S', collatable: true, generated: false }] // the settings table's columns
       : q.includes('FROM "config"') ? (o.config ?? []).map(([key, value]) => ({ k0: key, c0: key, c1: value })) // the settings rows (none unless given)
-      : params?.length === 5
-      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0 }]
+      : q.includes('AS uncovered_roles')
+      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0,
+        old_counter_last_seen: null, unclaimed_writer_last_seen: null, coverage_gap_last_seen: null }]
       : (params?.[0] === WRITER_HOOK_TRIGGER ? (o.hooked ?? tables) : tables).map((name) => ({ name })),
   };
   const answer = (q: string, p: unknown[] = []): Rows[] => {

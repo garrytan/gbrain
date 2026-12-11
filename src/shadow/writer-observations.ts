@@ -33,8 +33,17 @@ VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (host_id, application_name) DO UPDATE SET last_seen = now(), process_kind = EXCLUDED.process_kind, gbrain_version = EXCLUDED.gbrain_version, write_protocol = EXCLUDED.write_protocol
 WHERE engine_writer_observations.last_seen < now() - interval '${OBSERVATION_REFRESH_MS / 1000} seconds'`;
 
-/** The write-comparison protocol this build speaks: 2 keeps the per-session obligation of write samples (shadow/write-compare.ts). An observed writer with NULL or less wrote under an older build. */
-export const WRITE_PROTOCOL = 2;
+/**
+ * The write protocol this build records on its row. Each level keeps the ones below it:
+ *   2 keeps the per-session obligation of write samples (shadow/write-compare.ts); a writer with NULL or less is a legacy writer (criterion 11).
+ *   3 also counts the warm single-write transaction's writes on the write meter (wrapper.ts `laneConnection`, write-bar.ts); a writer
+ *     with NULL or less may have made writes criterion 5's W never saw (`old_counter_last_seen`).
+ */
+export const WRITE_PROTOCOL = 3;
+/** The lowest protocol that keeps the write-sample obligation: a writer below it counts in `legacy_write_writers`. */
+export const WRITE_SAMPLE_PROTOCOL = 2;
+/** The lowest protocol whose write meter counts every qualifying write: a writer below it moves `old_counter_last_seen`. */
+export const WRITE_COUNT_PROTOCOL = 3;
 
 /**
  * The eligibility read, one read-only statement: hosts that claimed writes in the window; on a hooked (Postgres)
@@ -49,7 +58,15 @@ export const WRITE_PROTOCOL = 2;
  * inherited rights count, so a member of pg_write_all_data is judged as itself. A brain table counts as unhooked
  * unless its hook is enabled for ordinary writes, statement-level, unconditional, on all four events and calls gbrain_note_writer().
  * A process claim resolves a session only while the claim is inside the window too: an expired claim cannot hide a current writer.
- * $1 window start, $2 hooks expected, $3 evidence tables, $4 trigger name, $5 where legacy writers count from (the window start, or the epoch start less the refresh slack, whichever is later).
+ * $1 window start, $2 hooks expected, $3 evidence tables, $4 trigger name, $5 where legacy writers count from (the window start, or the epoch start less the refresh slack, whichever is later),
+ * $6 where the old-counter time counts from (the write bar's longest window). `old_counter_last_seen` is the last time a writer below
+ * WRITE_COUNT_PROTOCOL was seen writing: its own row, or on a hooked primary any writing session under its connection name, which the
+ * trigger records for every write, the warm transaction's included (a process that writes only there notes no row of its own).
+ * `unclaimed_writer_last_seen` is the last time since $6 that a writing session was seen that no row of WRITE_COUNT_PROTOCOL or above
+ * claimed since $6 and no row below it names (a named old writer moves `old_counter_last_seen` instead), and `coverage_gap_last_seen`
+ * the newest coverage gap the trigger recorded since $6. Neither names a build, so its writes may be uncounted whenever they happened.
+ * Criterion 11 counts both for 7 days only; criterion 5 holds the bar closed for its whole window (a session time plus the refresh
+ * slack, a gap time as recorded).
  */
 const EVIDENCE_SQL = `WITH brain AS (
   SELECT c.oid, c.relowner FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -60,7 +77,16 @@ const EVIDENCE_SQL = `WITH brain AS (
 )
 SELECT
   (SELECT count(DISTINCT host_id) FROM engine_writer_observations WHERE last_seen >= $1::timestamptz)::int AS hosts,
-  (SELECT count(*) FROM engine_writer_observations WHERE last_seen >= $5::timestamptz AND (write_protocol IS NULL OR write_protocol < ${WRITE_PROTOCOL}))::int AS legacy_write_writers,
+  (SELECT count(*) FROM engine_writer_observations WHERE last_seen >= $5::timestamptz AND (write_protocol IS NULL OR write_protocol < ${WRITE_SAMPLE_PROTOCOL}))::int AS legacy_write_writers,
+  GREATEST(
+    (SELECT max(last_seen) FROM engine_writer_observations WHERE last_seen >= $6::timestamptz AND (write_protocol IS NULL OR write_protocol < ${WRITE_COUNT_PROTOCOL})),
+    CASE WHEN $2::boolean THEN (SELECT max(s.last_seen) FROM engine_writer_sessions s WHERE s.last_seen >= $6::timestamptz
+      AND EXISTS (SELECT 1 FROM engine_writer_observations o WHERE o.application_name = s.application_name AND (o.write_protocol IS NULL OR o.write_protocol < ${WRITE_COUNT_PROTOCOL}))) END
+  ) AS old_counter_last_seen,
+  CASE WHEN $2::boolean THEN (SELECT max(s.last_seen) FROM engine_writer_sessions s WHERE s.last_seen >= $6::timestamptz
+    AND NOT EXISTS (SELECT 1 FROM engine_writer_observations o WHERE o.application_name = s.application_name AND o.write_protocol >= ${WRITE_COUNT_PROTOCOL} AND o.last_seen >= $6::timestamptz)
+    AND NOT EXISTS (SELECT 1 FROM engine_writer_observations o WHERE o.application_name = s.application_name AND (o.write_protocol IS NULL OR o.write_protocol < ${WRITE_COUNT_PROTOCOL}))) END AS unclaimed_writer_last_seen,
+  (SELECT max(created_at) FROM engine_writer_coverage_gaps WHERE created_at >= $6::timestamptz) AS coverage_gap_last_seen,
   CASE WHEN $2::boolean THEN (SELECT count(*) FROM (SELECT DISTINCT s.application_name, s.client_addr FROM engine_writer_sessions s
     WHERE s.last_seen >= $1::timestamptz AND NOT EXISTS (SELECT 1 FROM engine_writer_observations o WHERE o.application_name = s.application_name AND o.last_seen >= $1::timestamptz)) u)::int ELSE 0 END AS unresolved,
   (SELECT count(*) FROM engine_writer_coverage_gaps WHERE created_at >= $1::timestamptz)::int AS gaps,
@@ -74,14 +100,20 @@ SELECT
         WHERE e.name = 'engine_writer_coverage_gaps' AND has_table_privilege(r.oid, e.oid, 'INSERT')
           AND (NOT e.relrowsecurity OR r.rolsuper OR r.rolbypassrls OR (pg_has_role(r.oid, e.relowner, 'USAGE') AND NOT e.relforcerowsecurity))))::int ELSE 0 END AS uncovered_roles`;
 
-export interface WriterEvidence { hosts: number; unresolved: number; gaps: number; unhooked: number; uncovered_roles: number; legacy_write_writers: number }
+export interface WriterEvidence { hosts: number; unresolved: number; gaps: number; unhooked: number; uncovered_roles: number; legacy_write_writers: number; old_counter_last_seen: string | null; unclaimed_writer_last_seen: string | null; coverage_gap_last_seen: string | null }
 
 /** The eligibility read: one read-only SELECT. Throws what the engine throws; the caller turns that into an omission. */
-export async function readWriterEvidence(engine: BrainEngine, since: Date, hooksExpected: boolean, trigger: string, evidenceTables: readonly string[], legacySince: Date = since): Promise<WriterEvidence> {
-  const [row] = await engine.executeRaw<Record<keyof WriterEvidence, unknown>>(EVIDENCE_SQL, [since.toISOString(), hooksExpected, [...evidenceTables], trigger, legacySince.toISOString()]);
+export async function readWriterEvidence(engine: BrainEngine, since: Date, hooksExpected: boolean, trigger: string, evidenceTables: readonly string[], legacySince: Date = since, counterSince: Date = since): Promise<WriterEvidence> {
+  const [row] = await engine.executeRaw<Record<keyof WriterEvidence, unknown>>(EVIDENCE_SQL, [since.toISOString(), hooksExpected, [...evidenceTables], trigger, legacySince.toISOString(), counterSince.toISOString()]);
+  const ts = (v: unknown): string | null => {
+    if (v === null || v === undefined) return null;
+    const ms = v instanceof Date ? v.getTime() : typeof v === 'string' ? Date.parse(v) : Number.NaN;
+    if (!Number.isFinite(ms)) throw Object.assign(new Error('writer evidence: bad time'), { code: 'writer_evidence_malformed' });
+    return new Date(ms).toISOString();
+  };
   const n = (v: unknown): number => { const x = typeof v === 'number' || typeof v === 'bigint' || (typeof v === 'string' && /^\d+$/.test(v)) ? Number(v) : Number.NaN; if (!Number.isInteger(x) || x < 0) throw Object.assign(new Error('writer evidence: bad count'), { code: 'writer_evidence_malformed' }); return x; };
   if (!row) throw Object.assign(new Error('writer evidence: no row'), { code: 'writer_evidence_malformed' });
-  return { hosts: n(row.hosts), unresolved: n(row.unresolved), gaps: n(row.gaps), unhooked: n(row.unhooked), uncovered_roles: n(row.uncovered_roles), legacy_write_writers: n(row.legacy_write_writers) };
+  return { hosts: n(row.hosts), unresolved: n(row.unresolved), gaps: n(row.gaps), unhooked: n(row.unhooked), uncovered_roles: n(row.uncovered_roles), legacy_write_writers: n(row.legacy_write_writers), old_counter_last_seen: ts(row.old_counter_last_seen), unclaimed_writer_last_seen: ts(row.unclaimed_writer_last_seen), coverage_gap_last_seen: ts(row.coverage_gap_last_seen) };
 }
 
 export interface WriterIdentity {

@@ -244,7 +244,7 @@ async function openRustStore(
   // The first one must find the seed the child read before it opened, the seed its evidence epoch names.
   const guard = storeGuard(shadowDir, { waitMs: deps.admissionWaitMs, pollMs: deps.admissionPollMs, expectSeedId: startSeedId });
   try {
-    const open = deps.openEngine ?? ((addon, store, admit, verifyStore) => openRustEngine({ addon, databasePath: store, admit, verifyStore }) as unknown as ShadowEngine);
+    const open = deps.openEngine ?? ((addon, store, admit, verifyStore) => openRustEngine({ addon, databasePath: store, seeded: true, admit, verifyStore }) as unknown as ShadowEngine);
     const storePath = join(shadowDir, 'store');
     engine = open(load.addon, storePath, guard.admit, guard.verifyStore);
     // A connect that never returns would keep the exit deadline (armed after input ends) from ever starting; a child with a deadline gives up on it.
@@ -423,15 +423,30 @@ function privateRead(args: unknown): boolean {
  * Appends a flush's rows and returns, when the append fails, its private relation_dirty rows for the next flush. Such a
  * row is written at once and is the only row that holds its privacy check open (no rerun says it again). Only these rows
  * are kept: written twice, a kept row adds one more open check (fail closed), while a compared row written twice would
- * count twice toward the read minimum. Every other row of a failed append is lost, as before.
+ * count twice toward the read minimum. Every other row of a failed append is lost, as before, but the loss is no longer
+ * silent: `fail` is told (the child writes a `ledger_append_failed` fault, which criterion 9 counts) once per day whose
+ * failed write holds a row not already reported by an earlier failure (`reported` are the rows kept from one). A shadow
+ * directory that is gone (`stop --delete`) loses its rows with it: nothing is kept or reported for evidence that no longer exists.
  */
-function appendHoldingPrivateDirty(shadowDir: string, rows: readonly ShadowLedgerRow[]): ShadowLedgerRow[] {
+function appendHoldingPrivateDirty(shadowDir: string, rows: readonly ShadowLedgerRow[], reported: ReadonlySet<ShadowLedgerRow>, fail: (day: string, count: number, error: unknown) => void): ShadowLedgerRow[] {
   const held: ShadowLedgerRow[] = [];
   for (const day of new Set(rows.map((r) => r.ts.slice(0, 10)))) { // one day file at a time: a day that takes no write never costs another day its rows, nor writes a written day twice
     const dayRows = rows.filter((r) => r.ts.slice(0, 10) === day);
-    try { appendLedgerRows(shadowDir, dayRows); } catch { held.push(...dayRows.filter((r) => r.private_read === true && r.reason === 'relation_dirty')); }
+    try { appendLedgerRows(shadowDir, dayRows); } catch (error) {
+      if (!existsSync(shadowDir)) continue;
+      if (dayRows.some((r) => !reported.has(r))) fail(day, dayRows.length, error);
+      held.push(...dayRows.filter((r) => r.private_read === true && r.reason === 'relation_dirty'));
+    }
   }
   return held.slice(-SHADOW_PRIVATE_DIRTY_HOLD_ROWS);
+}
+
+/** The `fail` callback of appendHoldingPrivateDirty: writes one `ledger_append_failed` fault (criterion 9 counts it). */
+function ledgerAppendFault(shadowDir: string, now: () => number, curEpoch: () => string | null): (day: string, count: number, error: unknown) => void {
+  return (day, count, error) => {
+    const code = (error as { code?: unknown } | null)?.code;
+    try { appendFault(shadowDir, { ts: new Date(now()).toISOString(), kind: 'ledger_append_failed', detail: `day=${day} rows=${count}${typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? ` code=${code}` : ''}`, ...(curEpoch() ? { epoch_id: curEpoch()! } : {}) }); } catch { /* disk: the rows are lost either way */ }
+  };
 }
 
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
@@ -492,7 +507,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const flush = (force: boolean): void => {
     if (!force && rows.length < 50 && now() - lastFlush < 2_000) return;
     lastFlush = now();
-    held = appendHoldingPrivateDirty(shadowDir, [...held.splice(0), ...rows.splice(0)]);
+    held = appendHoldingPrivateDirty(shadowDir, [...held, ...rows.splice(0)], new Set(held), ledgerAppendFault(shadowDir, now, curEpoch)); // `held` rows already reported once
     try {
       summary.updated_at = new Date(now()).toISOString();
       writeSummaryFile(shadowDir, summary);
