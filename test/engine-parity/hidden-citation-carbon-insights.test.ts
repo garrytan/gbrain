@@ -21,7 +21,8 @@ import { importFromContent } from '../../src/core/import-file.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
-import { parityArms } from './harness.ts';
+import { MultiuserStopError, parityArms } from './harness.ts';
+import { rustServedRequested } from './rust-arm.ts';
 import { FIXTURE_OWNER } from './bound-key.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -89,9 +90,17 @@ const OPEN_A = 'notes/rowan-contradiction-open-a';
 const OPEN_B = 'notes/rowan-contradiction-open-b';
 const SECRET = /zqcontrasecret/;
 
+/**
+ * The served Rust lane: listLiveChunksByIds is not an owner IPC hand read (a frozen list), so find_contradictions refuses
+ * for a remote caller of a served client (the local caller still forwards it), at ea86d8eef1 too. It fails closed; the case stops there.
+ */
+const LIVE_CHUNKS_SERVED_STOP = { code: 'engine_capability_missing', message: 'listLiveChunksByIds cannot run from a second process',
+  owner: 'Rust served lane L3 (owner IPC hand read for listLiveChunksByIds; pre-existing)', due: '2027-01-15', served: true } as const;
+
 parityTest('find_contradictions never returns a side that holds a hidden citation bullet or a chunk cut from one', {
   methods: ['putPage', 'writeContradictionsRun', 'loadContradictionsTrend', 'getChunkPage'],
-}, async engine => {
+  rustMultiuserStop: LIVE_CHUNKS_SERVED_STOP,
+}, async (engine, backend) => {
   const alice = await seedHidden(engine);
   // An oversized hidden bullet (its continuation chunks hold only hidden words), then an oversized public bullet whose continuation stays visible.
   await importFromContent(engine, LEDGER, `---\ntitle: Rowan ledger\ntype: note\nreadable_by: [${ALICE}, ${FIXTURE_OWNER}]\n---\n\nPublic intro zqcontraintro.\n\n`
@@ -123,6 +132,12 @@ parityTest('find_contradictions never returns a side that holds a hidden citatio
     source_tier_breakdown: {}, report_json: { per_query: [{ query: 'q', contradictions: findings }] } } as never);
   const remote = await ask(engine, 'find_contradictions', {}, alice);
   const local = await ask(engine, 'find_contradictions', {});
+  if (backend === 'rust' && rustServedRequested() && remote.code === LIVE_CHUNKS_SERVED_STOP.code) {
+    // The remote refusal carries no side text; the local caller still reads every finding.
+    expect({ remoteLeaks: SECRET.test(JSON.stringify(remote)), local: local.contradictions.map((f: { axis: string }) => f.axis).sort() })
+      .toEqual({ remoteLeaks: false, local: ['bullet figure', 'continuation figure', 'open figure', 'publictail figure'] });
+    throw new MultiuserStopError(remote.code, String(remote.message));
+  }
   const axes = (body: { contradictions: Array<{ axis: string }> }) => body.contradictions.map(f => f.axis).sort();
   const seen = { remote: axes(remote), remoteLeaks: SECRET.test(JSON.stringify(remote)), local: axes(local), localHasSecret: SECRET.test(JSON.stringify(local)) };
   expect(seen).toEqual({ remote: ['open figure', 'publictail figure'], remoteLeaks: false,

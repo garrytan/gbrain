@@ -9,7 +9,7 @@
  * V3 and the --as rows: the operator's local preview `--as <member>` (src/cli/as-preview.ts, run here in process the
  * way src/cli/main.ts runs it) must show exactly what that member sees, for get_page, search and query too.
  */
-import { afterEach, expect } from 'bun:test';
+import { afterEach, expect, spyOn } from 'bun:test';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
@@ -23,6 +23,7 @@ import { FIXTURE_OWNER } from './bound-key.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { N23, n23Seed } from '../helpers/hidden-citation-n23.ts';
 import { openAsPreview } from '../../src/cli/as-preview.ts';
+import * as volunteerEvents from '../../src/core/context/volunteer-events.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -60,8 +61,15 @@ parityTest('V1: volunteer_context gives a remote member a pointer synopsis witho
   methods: ['putPage'],
 }, async engine => {
   const bob = await setup(engine);
-  const remote = view(await call(engine, 'volunteer_context', { window: N23.POINTER_WINDOW }, bob));
-  const local = view(await call(engine, 'volunteer_context', { window: N23.POINTER_WINDOW }));
+  // The op also logs volunteer events (insertVolunteerEvents), a telemetry write a served client does not forward for a
+  // remote caller (pre-existing; test/engine-parity/served-remote-entity-context.test.ts). The op drops that refusal
+  // silently, and this case checks the synopsis, so the log is a no-op on every arm.
+  const events = spyOn(volunteerEvents, 'logVolunteerEventsFireAndForget').mockImplementation(() => {});
+  let remote: ReturnType<typeof view>, local: ReturnType<typeof view>;
+  try {
+    remote = view(await call(engine, 'volunteer_context', { window: N23.POINTER_WINDOW }, bob));
+    local = view(await call(engine, 'volunteer_context', { window: N23.POINTER_WINDOW }));
+  } finally { events.mockRestore(); }
   // The pointer is still there (its public bullet is a synopsis candidate too); the trusted local caller reads the hidden one.
   expect({ remote, local }).toEqual({ remote: { secret: false, open: true, added: false, date: false }, local: { secret: true, open: false, added: false, date: true } });
   return { remote, local };
