@@ -179,7 +179,7 @@ getPage	pages	yes	420	yes	yes	yes	serves
 readPageSnapshot	pages	yes	175	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	21	no	yes	yes	serves
-putPage	pages	yes	1785	yes	yes	yes	serves
+putPage	pages	yes	1789	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -802,7 +802,7 @@ installSegmentedVectors	segmented_body	yes	2	no	yes	yes	serves
 listLiveEmbedSegments	segmented_body	yes	1	no	yes	yes	serves
 listSegmentChunkRows	segmented_body	yes	1	no	yes	yes	serves
 listInlineVersionTexts	versions	yes	2	no	yes	yes	serves
-createVersion	versions	yes	110	no	yes	yes	serves
+createVersion	versions	yes	111	no	yes	yes	serves
 getVersions	versions	yes	47	no	yes	yes	serves
 readLatestVersionId	versions	yes	1	no	yes	yes	serves
 readLatestVersionIdAtTier	versions	yes	1	no	yes	yes	serves
@@ -1514,8 +1514,8 @@ nextLivePageAfter	cli_reads_ops	yes	2	no	yes	yes	serves
 listExactIdentityCandidates	cli_reads_ops	yes	9	no	yes	yes	serves
 rankEntities	cli_reads_ops	yes	4	no	yes	yes	serves
 readRankCoverage	cli_reads_ops	yes	1	no	yes	yes	serves
-readExactSnippetChunks	cli_reads_ops	yes	2	no	yes	yes	serves
-listExactRescanChunks	cli_reads_ops	yes	2	no	yes	yes	serves
+readExactSnippetChunks	cli_reads_ops	yes	3	no	yes	yes	serves
+listExactRescanChunks	cli_reads_ops	yes	3	no	yes	yes	serves
 listHeldFenceCells	cli_reads_ops	yes	5	no	yes	yes	serves
 readFenceOverlayRows	cli_reads_ops	yes	8	no	yes	yes	serves
 listFenceRowTrust	cli_reads_ops	yes	4	no	yes	yes	serves
@@ -2406,12 +2406,12 @@ readPageIndexingState	write_guards	yes	1	no	yes	yes	serves
 readSourceMaxPageId	write_guards	yes	2	no	yes	yes	serves
 listFileClaimCandidates	write_guards	yes	2	no	yes	yes	serves
 readPageHiddenFromCaller	page_visibility	yes	6	no	yes	yes	serves
-readAnyPageHiddenFromCaller	page_visibility	yes	6	no	yes	yes	serves
 readPageWorldVisible	page_visibility	yes	2	no	yes	yes	serves
 readCallerPageAccess	page_visibility	yes	4	no	yes	yes	serves
 readWriteVisibilityProbe	page_visibility	yes	15	no	yes	yes	serves
 readPagePrivacyHidden	page_visibility	yes	3	no	yes	yes	serves
 readWriterSlugFence	page_visibility	yes	3	no	yes	yes	serves
+readAnyPageHiddenFromCaller	page_visibility	yes	6	no	yes	yes	serves
 readPrivateOnlySlugs	page_visibility	yes	2	no	yes	yes	serves
 setEffectTransactionLimits	remote_links	yes	1	no	yes	yes	serves
 readOwnedLinks	remote_links	yes	1	no	yes	yes	serves
@@ -2577,9 +2577,9 @@ acknowledgeSharedSkillDeliveryBatch	shared_skill_members	yes	3	no	yes	yes	serves
 readBriefMeetingPages	brief_reads	yes	1	no	yes	yes	serves
 readBriefEmailAliasPages	brief_reads	yes	1	no	yes	yes	serves
 readBriefWorldFacts	brief_reads	yes	6	no	yes	yes	serves
-readBriefEditPage	brief_reads	yes	2	no	yes	yes	serves
+readBriefEditPage	brief_reads	yes	3	no	yes	yes	serves
 readBriefTimelineEntry	brief_reads	yes	2	no	yes	yes	serves
-readBriefPageVersions	brief_reads	yes	2	no	yes	yes	serves
+readBriefPageVersions	brief_reads	yes	3	no	yes	yes	serves
 readReflexLiveKeys	reflex_reads	yes	4	no	yes	yes	serves
 readReflexPages	reflex_reads	yes	6	no	yes	yes	serves
 readBriefEntityPages	reflex_reads	yes	4	no	yes	yes	serves

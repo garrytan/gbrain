@@ -401,6 +401,7 @@ test/engine-parity/hidden-citation-chunks.test.ts
 test/engine-parity/hidden-citation-keyword-count.test.ts
 test/engine-parity/hidden-citation-keyword-match.test.ts
 test/engine-parity/hidden-citation-segment-fallback.test.ts
+test/engine-parity/hidden-citation-surfaces.test.ts
 test/engine-parity/hidden-edit-boundaries.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
 test/engine-parity/hidden-refusals-2.test.ts
