@@ -414,6 +414,15 @@ export function currentCallerAccess(): CallerAccess {
   return callerAccessStore.getStore() ?? { identity: [], audience: null, audienceIdentities: [], actor: null, satisfiedRuleIds: [], folderCoverage: [], privateReadableSources: [], privateFactSources: [], hidePrivate: !processPrivacyRelaxed(), owner: false, lineage: false, ownerReadsRestricted: false, audienceKindMembers: [], labelledOnly: false, applyRemoteReadPolicy: false, restricted: true, remotePolicy: null };
 }
 
+/**
+ * Whether a read applies the hidden-citation filter: every caller except the trusted local one. A remote caller always
+ * does; a local operator's `--as <member>` preview does too (the context or its caller access applies the remote read
+ * policy), so the preview shows what that member sees. Fails closed: an unset `remote` counts as remote.
+ */
+export function appliesHiddenCitationPolicy(ctx: { remote?: boolean; applyRemoteReadPolicy?: boolean }): boolean {
+  return ctx.remote !== false || ctx.applyRemoteReadPolicy === true || currentCallerAccess().applyRemoteReadPolicy === true;
+}
+
 /** Runs `fn` under `access` merged over the current record; an invalid identity or source id empties that set (fail closed). */
 export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T): T {
   const base = currentCallerAccess();
