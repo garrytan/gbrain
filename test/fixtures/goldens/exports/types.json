@@ -3575,6 +3575,7 @@
           "until?: string | undefined",
           "useCache?: boolean | undefined",
           "vectorLegacyGuard?: boolean | undefined",
+          "visibleKeyword?: VisibleKeyword | undefined",
           "walkDepth?: number | undefined",
           "where?: FrontmatterWhere | undefined"
         ],
@@ -12246,6 +12247,7 @@
           "auto_packing?: \"off\" | \"cap_only\" | \"breadth_capped\" | \"depth_first\" | undefined",
           "budget_tokens?: number | undefined",
           "caller?: { remote?: boolean; sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; minTrust?: TrustTier; } | undefined",
+          "confirmedCites?: ConfirmedSegmentCites | undefined",
           "detail?: \"low\" | \"medium\" | \"high\" | undefined",
           "hits: FrozenHit[]",
           "query?: string | undefined",
@@ -12315,6 +12317,7 @@
       {
         "kind": "interface",
         "members": [
+          "confirmedCites?: ConfirmedSegmentCites | undefined",
           "liveHits?: boolean | undefined",
           "longPages?: LongPageSelection | undefined",
           "query?: string | undefined",
@@ -12964,6 +12967,7 @@
           "until?: string | undefined",
           "useCache?: boolean | undefined",
           "vectorLegacyGuard?: boolean | undefined",
+          "visibleKeyword?: VisibleKeyword | undefined",
           "walkDepth?: number | undefined",
           "where?: FrontmatterWhere | undefined"
         ],
@@ -15011,6 +15015,7 @@
           "until?: string | undefined",
           "useCache?: boolean | undefined",
           "vectorLegacyGuard?: boolean | undefined",
+          "visibleKeyword?: VisibleKeyword | undefined",
           "walkDepth?: number | undefined",
           "where?: FrontmatterWhere | undefined"
         ],
