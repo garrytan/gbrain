@@ -403,8 +403,8 @@ const synthesize: Operation = {
       takesHoldersAllowList: readHolders(ctx),
       ...(scope.sourceId !== undefined ? { sourceId: scope.sourceId } : {}),
       ...(scope.sourceIds !== undefined ? { allowedSources: scope.sourceIds } : {}),
-      // Fail-closed: only a context that explicitly says local gets local.
-      remote: ctx.remote !== false,
+      // Fail-closed: only a context that explicitly says local gets local; a `--as <member>` preview reads as the member.
+      remote: (await import('./search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx),
       // #3734: activate takes' vector retrieval arm for the synthesize verb.
       embedQuestion: (q) => embedQueryWithPrefix(ctx.engine, q),
     });

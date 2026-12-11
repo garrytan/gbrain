@@ -27,6 +27,7 @@ import { embedQueryWithPrefix } from '../search/query-prefix.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { keepRoomEvidence } from '../access/room.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 
 /** Result pages whose takes D2 checks: the page a get_page read returned, or the first distinct pages of a search/query. */
 const HIDDEN_TAKES_PAGE_CAP = 3;
@@ -360,7 +361,8 @@ const think: Operation = {
       takesHoldersAllowList: readHolders(ctx),
       ...thinkScope,
       excludePrivate: (await readPolicyOpts(ctx)).excludePrivate,
-      remote: ctx.remote !== false, // fail-closed: anything not strictly false is untrusted (CLAUDE.md invariant)
+      // fail-closed: anything not strictly false is untrusted (CLAUDE.md invariant), as is a `--as <member>` preview
+      remote: appliesHiddenCitationPolicy(ctx),
     }).catch((e: unknown) => { throw thinkModelError(ctx, e); });
     result.answer = result.answer.replace(' or pass `client`', ' on the brain host');
     // A6: the fallback cause is a provider error line, host posture an HTTP caller is never told.
