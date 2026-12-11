@@ -12,12 +12,13 @@ import { ensureSubqueryCoveragePool, subqueryMaxRrfFusion, type SubqueryLexicalA
 import { type HybridRequest, applyIdentityBoosts, emitHybridMeta } from './request.ts';
 import type { KeywordArmConfidenceDecision } from '../arm-confidence.ts';
 import { type MetadataBoostGateDecision, decideMetadataBoosts, lexicalArmsVoted } from '../metadata-boost-gate.ts';
-import { startCosineReScore } from '../cosine-rescore.ts';
+import { cosineSimilarity, startCosineReScore } from '../cosine-rescore.ts';
 import { type PostFusionOpts, RRF_K, resolveWalkDedupCap, rrfFusionWeighted, runPostFusionStages, stampContentFlags, stampUnverifiedExtractions, textVectorArmNonEmpty } from '../hybrid.ts';
 import { type RelationalEvidenceSlotDecision, ensureRelationalEvidenceSlot } from '../relational-recall.ts';
 import { type RelationalRerankPinDecision, pinRelationalRows } from '../relational-rerank-pin.ts';
 import { applyFeedbackStage } from '../feedback-boost.ts';
 import { capPerSession } from '../diverse-pool.ts';
+import { sessionPrefix } from '../graph-signals.ts';
 import { collapseResults, prefetchPageFacts } from '../collapse.ts';
 import { readGeneratedPages } from '../provenance-demotion.ts';
 import { applyPostCollapseStubPriors, applyRankPriors, postCollapseStubPriorForRow } from '../rank-priors.ts';
@@ -26,6 +27,9 @@ import type { RerankMeta } from '../../ai/gateway.ts';
 import { applyEvidenceGate, recordRerankReceipts, startRerankShadow } from '../decide-stage.ts';
 import { rerankEgressDenied } from '../decide-retrieval.ts';
 import type { SearchResult } from '../../types.ts';
+import type { ChunkWindowOpts, ChunkWindowPage, ChunkWindowRequest } from '../chunk-windows.ts';
+import { dedupConversationChunks } from '../dedup.ts';
+import { RARE_LEX_MAX_CANDIDATES, RARE_LEX_STRICT_THRESHOLD, selectRareLexRerankCandidates } from '../keyword-or-rarity.ts';
 import { type AliasHopLookup, aliasHopCanonicals, applyAliasHopLookup } from '../alias-hop.ts';
 import { type IdentityLookups, type RerankGateMeta, prepareRerankGate, readIdentityLookups } from './rerank-gate.ts';
 import { effectiveRrfK } from '../intent-weights.ts';
@@ -33,10 +37,14 @@ import { enforceTokenBudget } from '../token-budget.ts';
 import { expandAnchors, hydrateChunks } from '../two-pass.ts';
 import { filterExcludedRows } from '../query-operators.ts';
 import { isRelationalQuery } from '../relational-plan.ts';
-import { pushDegraded, stampBudgetStage } from './degraded.ts';
+import { isTimeoutError, pushDegraded, stampBudgetStage } from './degraded.ts';
 import { requiresSafeChunks } from '../safe-chunks.ts';
 import { stampEvidence } from '../evidence.ts';
 import { applyTemporalDateBoost, resolveTemporalList } from '../temporal-date-boost.ts';
+import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
+import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-timeout-cache.ts';
+import { hasCJK } from '../../cjk.ts';
+import { isDatetimeInputError } from '../../utils.ts';
 
 /** RRF over every role-tagged arm, cosine rescore, then the post-fusion boosts. */
 export async function fuseArms(
@@ -90,6 +98,12 @@ export async function fuseArms(
   // evidence, which still beats noise-shaped OR matches (adjudicated vs the
   // stricter original-list-only reading).
   const vectorArmNonEmpty = textVectorArmNonEmpty(vectorArms);
+  const strictKeywordRows = keywordResults.filter((r) => !r.keyword_relaxed);
+  const strictKeywordCount = strictKeywordRows.length;
+  const strictKeywordPageKeys = new Set(strictKeywordRows.map(pageKeyOf));
+  const relaxedKeywordCandidates = vectorArmNonEmpty
+    ? keywordResults.filter((r) => r.keyword_relaxed === true)
+    : [];
   const keywordFusionList = vectorArmNonEmpty
     ? keywordResults.filter((r) => !r.keyword_relaxed)
     : keywordResults;
@@ -231,7 +245,16 @@ export async function fuseArms(
     fused.sort((a, b) => b.score - a.score);
   });
   trace?.observe('fused', fused);
-  return { fused, relaxedDropped, keywordArmConfidence, metadataBoostGate, subqueryCandidates };
+  return {
+    fused,
+    relaxedDropped,
+    strictKeywordCount,
+    strictKeywordPageKeys,
+    relaxedKeywordCandidates,
+    keywordArmConfidence,
+    metadataBoostGate,
+    subqueryCandidates,
+  };
 }
 
 /** A2 two-pass structural expansion (default off); grows `fused` in place and returns the dedup options. */
@@ -367,15 +390,317 @@ export function postCollapseStubPrior(req: HybridRequest, row: SearchResult): nu
   return req.resolvedMode.rank_priors ? postCollapseStubPriorForRow(row, req.query, rankPriorsCtx(req)) : 1;
 }
 
+const RERANKER_LIMIT_TRACK_CAP = 50;
+const CONVERSATION_SIBLING_MAX_PAGES = 20;
+const CONVERSATION_SIBLING_CHUNKS_PER_PAGE = 6;
+const CONVERSATION_SIBLING_MAX_DISPLACE = 8;
+
+function pageKeyOf(r: Pick<SearchResult, 'slug' | 'source_id'>): string {
+  return `${r.source_id ?? 'default'}:${r.slug}`;
+}
+
+/**
+ * Resolve effective reranker options for a hybrid request (GST-6233 B1):
+ * when the caller did not pin an explicit `opts.reranker.topNIn`, expand
+ * `topNIn` to track `req.limit` up to 50 so larger limit calls rerank their
+ * full return window instead of hard-clipping at balanced's default 25.
+ */
+export function resolveEffectiveRerankerOpts(
+  req: Pick<HybridRequest, 'opts' | 'resolvedMode' | 'limit'>,
+) {
+  const { opts, resolvedMode } = req;
+  const baseRerankerOpts = opts?.reranker ?? {
+    enabled: resolvedMode.reranker_enabled,
+    topNIn: resolvedMode.reranker_top_n_in,
+    topNOut: resolvedMode.reranker_top_n_out,
+    model: resolvedMode.reranker_model,
+    timeoutMs: resolvedMode.reranker_timeout_ms,
+  };
+  const baseTopNIn = baseRerankerOpts.topNIn ?? resolvedMode.reranker_top_n_in;
+  const limitTrackedTopNIn = opts?.reranker?.topNIn === undefined
+    ? Math.max(baseTopNIn, Math.min(Math.max(0, req.limit), RERANKER_LIMIT_TRACK_CAP))
+    : baseTopNIn;
+  const effectiveTopNIn = Math.max(limitTrackedTopNIn, resolvedMode.diverse_pool_depth);
+  return effectiveTopNIn !== baseRerankerOpts.topNIn
+    ? { ...baseRerankerOpts, topNIn: effectiveTopNIn }
+    : baseRerankerOpts;
+}
+
+/**
+ * Bounded sibling-chunk expansion for multi-chunk `type === 'conversation'`
+ * pages in the top fused pool (GST-6233 B2). Uses one batched, visibility-safe
+ * `getChunkWindows` read (<= 6 chunks/page) and scores siblings in JS against
+ * `queryEmbedding` to surface up to 1 best sibling per conversation page.
+ */
+async function expandConversationSiblings(
+  req: HybridRequest,
+  deduped: readonly SearchResult[],
+  topNIn: number,
+  queryEmbedding: Float32Array | null,
+  embeddingColumn: string,
+): Promise<SearchResult[]> {
+  if (!queryEmbedding || topNIn < 2 || req.opts?.language || req.opts?.symbolKind) return [];
+  const head = deduped.slice(0, topNIn);
+  const existingChunkIds = new Map<number, Set<number>>();
+  for (const r of head) {
+    if (!Number.isSafeInteger(r.page_id) || r.page_id <= 0) continue;
+    let ids = existingChunkIds.get(r.page_id);
+    if (!ids) { ids = new Set(); existingChunkIds.set(r.page_id, ids); }
+    ids.add(r.chunk_id);
+  }
+  const primaryByPageId = new Map<number, { row: SearchResult; rank: number }>();
+  const requests: ChunkWindowRequest[] = [];
+  for (let rank = 0; rank < head.length && requests.length < CONVERSATION_SIBLING_MAX_PAGES; rank++) {
+    const r = head[rank]!;
+    if (r.type !== 'conversation' || !Number.isSafeInteger(r.page_id) || r.page_id <= 0) continue;
+    if (primaryByPageId.has(r.page_id)) continue;
+    if ((existingChunkIds.get(r.page_id)?.size ?? 0) >= 2) continue;
+    primaryByPageId.set(r.page_id, { row: r, rank });
+    const hitIdx = Number.isSafeInteger(r.chunk_index) && r.chunk_index >= 0 ? r.chunk_index : 0;
+    const from_index = hitIdx < CONVERSATION_SIBLING_CHUNKS_PER_PAGE ? 0 : hitIdx - 3;
+    requests.push({
+      page_id: r.page_id,
+      from_index,
+      to_index: from_index + CONVERSATION_SIBLING_CHUNKS_PER_PAGE - 1,
+      priority: rank,
+    });
+  }
+  if (requests.length === 0) return [];
+
+  const chunkWindowOpts: ChunkWindowOpts = {
+    ...(req.searchOpts.sourceIds && req.searchOpts.sourceIds.length > 0
+      ? { sourceIds: req.searchOpts.sourceIds }
+      : req.searchOpts.sourceId
+        ? { sourceId: req.searchOpts.sourceId }
+        : {}),
+    ...(req.searchOpts.excludePrivate ? { excludePrivate: true } : {}),
+    ...(requiresSafeChunks(req.searchOpts) ? { requireSafeChunks: true } : {}),
+    chunkSources: req.searchOpts.detail === 'low' ? ['compiled_truth'] : ['compiled_truth', 'timeline', 'fenced_code'],
+    maxRows: requests.length * CONVERSATION_SIBLING_CHUNKS_PER_PAGE,
+  };
+
+  let pages: ChunkWindowPage[];
+  try {
+    pages = await req.engine.getChunkWindows(requests, chunkWindowOpts);
+  // capability-refusal-ok: fail-closed fallback keeps already-authorized primary chunks when Rust engine refuses excludePrivate on getChunkWindows
+  } catch { // silent-read-ok: optional sibling expansion degrades fail-closed to 1 chunk/page
+    return [];
+  }
+
+  const candidatesByPage = new Map<number, SearchResult[]>();
+  const siblingChunkIds: number[] = [];
+  for (const page of pages) {
+    if (page.type !== 'conversation') continue;
+    const entry = primaryByPageId.get(page.page_id);
+    if (!entry) continue;
+    const primary = entry.row;
+    if ((primary.source_id ?? 'default') !== page.source_id || primary.slug !== page.slug) continue;
+    const existing = existingChunkIds.get(page.page_id);
+    const rawCandidates: SearchResult[] = [];
+    for (const chunk of page.chunks) {
+      if (chunk.id === primary.chunk_id || existing?.has(chunk.id) || !chunk.chunk_text) continue;
+      rawCandidates.push({
+        ...primary,
+        chunk_id: chunk.id,
+        chunk_index: chunk.chunk_index,
+        chunk_text: chunk.chunk_text,
+        chunk_source: chunk.chunk_source as SearchResult['chunk_source'],
+        rerank_score: undefined,
+        rerank_score_kind: undefined,
+        reranker_delta: undefined,
+        keyword_hit: undefined,
+        keyword_relaxed: undefined,
+        keyword_fill: undefined,
+        matched_alias: undefined,
+      });
+    }
+    const allowed = filterExcludedRows(rawCandidates, req.operators);
+    if (allowed.length === 0) continue;
+    candidatesByPage.set(page.page_id, allowed);
+    for (const c of allowed) siblingChunkIds.push(c.chunk_id);
+  }
+  if (siblingChunkIds.length === 0) return [];
+
+  let embeddings: Map<number, Float32Array>;
+  try {
+    embeddings = await req.engine.getEmbeddingsByChunkIds(siblingChunkIds, embeddingColumn);
+  } catch (err) { // silent-read-ok: optional sibling cosine scoring degrades cleanly to 1 chunk/page on transient read error
+    rethrowCapabilityRefusal(err);
+    return [];
+  }
+
+  const scored: Array<{ row: SearchResult; cosine: number; primaryRank: number }> = [];
+  for (const [pageId, candidates] of candidatesByPage) {
+    const primaryRank = primaryByPageId.get(pageId)!.rank;
+    let best: { row: SearchResult; cosine: number } | undefined;
+    for (const c of candidates) {
+      const emb = embeddings.get(c.chunk_id);
+      if (!emb) continue;
+      const cos = cosineSimilarity(queryEmbedding, emb);
+      if (!best || cos > best.cosine || (cos === best.cosine && c.chunk_index < best.row.chunk_index)) {
+        best = { row: { ...c, cosine: cos }, cosine: cos };
+      }
+    }
+    if (best) scored.push({ row: best.row, cosine: best.cosine, primaryRank });
+  }
+  scored.sort((a, b) => b.cosine - a.cosine || a.primaryRank - b.primaryRank);
+  return scored.map((s) => s.row);
+}
+
+/**
+ * Bounded rare-term lexical candidate retrieval for the reranker tail pool
+ * when strict keyword hits are scarce (< 5) (GST-6233 B3). Never votes in RRF:
+ * when strict == 0 reuses already-fetched rarity-ranked relaxed rows; when
+ * 1 <= strict < 5 runs one visibility-safe `orFill` keyword read.
+ */
+async function fetchRareLexCandidates(
+  req: HybridRequest,
+  strictKeywordCount: number,
+  strictKeywordPageKeys: ReadonlySet<string>,
+  relaxedKeywordCandidates: readonly SearchResult[],
+): Promise<readonly SearchResult[]> {
+  if (
+    req.offset > 0 ||
+    req.searchOpts.orFallback === false ||
+    hasCJK(req.query) ||
+    req.query.trim().split(/\s+/).length < 2 ||
+    strictKeywordCount >= RARE_LEX_STRICT_THRESHOLD
+  ) {
+    return [];
+  }
+  if (relaxedKeywordCandidates.length > 0) return relaxedKeywordCandidates;
+  if (strictKeywordCount === 0) return [];
+  if (req.operators?.hasExclusions && !req.operators.compiledOrFallbackQuery) return [];
+  const baseOpts = { ...req.searchOpts, ...(req.opts?.useCache === false ? {} : { keywordTimeoutCache: true }) };
+  try {
+    const raw = req.operators?.hasExclusions
+      ? filterExcludedRows(
+          await req.engine.searchKeyword(req.operators.compiledOrFallbackQuery!, { ...baseOpts, orFallback: false }),
+          req.operators,
+        ).map((r) => ({ ...r, keyword_relaxed: true as const }))
+      : filterExcludedRows(
+          await req.engine.searchKeyword(req.lexicalQuery ?? req.query, { ...baseOpts, orFill: true }),
+          req.operators,
+        );
+    return strictKeywordPageKeys.size > 0
+      ? raw.filter((r) => !strictKeywordPageKeys.has(pageKeyOf(r)))
+      : raw;
+  } catch (err: unknown) {
+    if (isDatetimeInputError(err)) throw err;
+    rethrowCapabilityRefusal(err);
+    const reason = isTimeoutError(err) || isKeywordSkippedAfterTimeout(err) ? 'timeout' : 'provider_error';
+    pushDegraded(req.degraded, 'keyword_candidates_incomplete', reason);
+    return [];
+  }
+}
+
+/**
+ * Assemble the reranker input pool (head <= topNIn + preserved tail) by
+ * slotting bounded rare-term lexical candidates (<= 6) and top-cosine
+ * conversation sibling chunks (up to 2 chunks/page) into free or bounded
+ * tail slots without duplicating pages across head and tail.
+ */
+function sessionKeyOf(r: Pick<SearchResult, 'slug' | 'source_id'>): string {
+  return `${r.source_id ?? 'default'}:${sessionPrefix(r.slug) ?? r.slug}`;
+}
+
+function assembleRerankPool(
+  deduped: SearchResult[],
+  topNIn: number,
+  siblingRows: readonly SearchResult[],
+  relaxedPool: readonly SearchResult[],
+  allowEgress: (row: SearchResult) => boolean,
+  capSessions: boolean,
+): SearchResult[] {
+  if (topNIn <= 0 || (siblingRows.length === 0 && relaxedPool.length === 0)) return deduped;
+
+  const headSlice = deduped.slice(0, topNIn);
+  const headKeys = new Set(headSlice.map(pageKeyOf));
+  const seenSessions = capSessions ? new Set(headSlice.map(sessionKeyOf)) : null;
+  const tailByChunkId = new Map<number, SearchResult>();
+  for (const r of deduped.slice(topNIn)) tailByChunkId.set(r.chunk_id, r);
+
+  const freeAfterPrimary = Math.max(0, topNIn - deduped.length);
+  const maxRareDisplace = Math.min(RARE_LEX_MAX_CANDIDATES, Math.floor(topNIn / 4));
+  const rareBudget = Math.min(RARE_LEX_MAX_CANDIDATES, freeAfterPrimary + maxRareDisplace);
+  const sessionSafeRelaxed = seenSessions
+    ? relaxedPool.filter((r) => {
+        const sk = sessionKeyOf(r);
+        if (seenSessions.has(sk)) return false;
+        seenSessions.add(sk);
+        return true;
+      })
+    : relaxedPool;
+  const rawRare = selectRareLexRerankCandidates({
+    relaxedCandidates: sessionSafeRelaxed,
+    existingPageKeys: headKeys,
+    maxCandidates: rareBudget,
+  });
+  const rareRows = rawRare
+    .map((r) => tailByChunkId.get(r.chunk_id) ?? r)
+    .filter(allowEgress);
+
+  const freeAfterRare = Math.max(0, topNIn - deduped.length - rareRows.length);
+  const siblingBudget = Math.max(
+    freeAfterRare,
+    Math.min(CONVERSATION_SIBLING_MAX_DISPLACE, Math.floor(Math.max(0, topNIn - rareRows.length) / 5)),
+  );
+  const targetSiblings = Math.min(siblingRows.length, siblingBudget);
+  if (rareRows.length === 0 && targetSiblings === 0) return deduped;
+
+  const keptPrimaryCount = Math.min(deduped.length, Math.max(0, topNIn - rareRows.length - targetSiblings));
+  const keptPrimaries = deduped.slice(0, keptPrimaryCount);
+  const keptPrimaryKeys = new Set(keptPrimaries.map(pageKeyOf));
+  const remainingForSiblings = Math.max(0, topNIn - keptPrimaries.length - rareRows.length);
+  const admittedSiblings = siblingRows
+    .filter((s) => keptPrimaryKeys.has(pageKeyOf(s)))
+    .slice(0, remainingForSiblings);
+  const extraPrimaries = Math.min(
+    deduped.length - keptPrimaryCount,
+    Math.max(0, topNIn - keptPrimaries.length - admittedSiblings.length - rareRows.length),
+  );
+  const finalPrimaries = extraPrimaries > 0
+    ? deduped.slice(0, keptPrimaryCount + extraPrimaries)
+    : keptPrimaries;
+
+  if (admittedSiblings.length === 0 && rareRows.length === 0) return deduped;
+
+  const head = [...finalPrimaries, ...admittedSiblings, ...rareRows];
+  const headChunkIds = new Set(head.map((r) => r.chunk_id));
+  const rarePageKeys = new Set(rareRows.map(pageKeyOf));
+  const tail = deduped
+    .slice(finalPrimaries.length)
+    .filter((r) => !headChunkIds.has(r.chunk_id) && !rarePageKeys.has(pageKeyOf(r)));
+  return [...head, ...tail];
+}
+
 /** Cross-encoder rerank (fail-open), then the relational-row pin; the W3 rerank gate grades the same candidates. */
 export async function rerankAndPin(
   req: HybridRequest,
   deduped: SearchResult[],
   relationalList: SearchResult[],
   effectiveModality: ModalityMode,
-  { exactLookupOpts, multimodal, subqueryCandidates }: { exactLookupOpts: ExactLookupOpts; multimodal: boolean; subqueryCandidates?: Map<string, string[]> },
+  {
+    exactLookupOpts,
+    multimodal,
+    subqueryCandidates,
+    strictKeywordCount = RARE_LEX_STRICT_THRESHOLD,
+    strictKeywordPageKeys = new Set<string>(),
+    relaxedKeywordCandidates = [],
+    queryEmbedding = null,
+    embeddingColumn = req.resolvedCol.name,
+  }: {
+    exactLookupOpts: ExactLookupOpts;
+    multimodal: boolean;
+    subqueryCandidates?: Map<string, string[]>;
+    strictKeywordCount?: number;
+    strictKeywordPageKeys?: ReadonlySet<string>;
+    relaxedKeywordCandidates?: readonly SearchResult[];
+    queryEmbedding?: Float32Array | null;
+    embeddingColumn?: string;
+  },
 ) {
-  const { engine, query, opts, resolvedMode, degraded } = req;
+  const { engine, query, resolvedMode, degraded } = req;
   // v0.35.0.0+: cross-encoder reranker. Slots between dedup and slice so the
   // reranker sees the full candidate pool (its own topNIn caps how many
   // get sent upstream). Fail-open: any error returns deduped unchanged.
@@ -384,37 +709,21 @@ export async function rerankAndPin(
   // from the resolved mode bundle (tokenmax → enabled, others → disabled).
   // The resolved mode's fields already participate in knobsHash, so cache
   // rows naturally segregate by reranker config.
-  const baseRerankerOpts = opts?.reranker ?? {
-    enabled: resolvedMode.reranker_enabled,
-    topNIn: resolvedMode.reranker_top_n_in,
-    topNOut: resolvedMode.reranker_top_n_out,
-    model: resolvedMode.reranker_model,
-    timeoutMs: resolvedMode.reranker_timeout_ms,
-  };
-  // Session-diverse pool (diverse-pool.ts): the reranker reads at least N rows.
-  const rerankerOpts = resolvedMode.diverse_pool_depth > baseRerankerOpts.topNIn
-    ? { ...baseRerankerOpts, topNIn: resolvedMode.diverse_pool_depth } : baseRerankerOpts;
+  const rerankerOpts = resolveEffectiveRerankerOpts(req);
   if (resolvedMode.subquery_fusion === 'max_rrf' && subqueryCandidates && subqueryCandidates.size > 1) {
     deduped = ensureSubqueryCoveragePool(deduped, subqueryCandidates, rerankerOpts.enabled ? rerankerOpts.topNIn : req.limit);
   }
 
-  // is stamped `reranker_skipped` (ranking-only — never shortens the cache TTL
-  // or turns an empty result into a degraded miss), and a success-shaped
-  // pass-through (#4648: provider answered 200 with an empty/malformed result
-  // set) is stamped `rerank_passthrough`, so --explain, telemetry and eval rows
-  // can tell "reranked" from "fell through in RRF order" — never stderr.
-  // System One S1 (search/decide-stage.ts): Jev shadow scoring starts in
-  // parallel; `on` mode writes receipts. Both are no-ops when the slot is off.
   const s1 = req.decide?.policies.rerank;
   req.decide?.budget.anchor();
-  const s1Shadow = startRerankShadow(req.decide, query, deduped.slice(0, rerankerOpts.enabled ? rerankerOpts.topNIn : resolvedMode.reranker_top_n_in), rerankerOpts.timeoutMs ?? resolvedMode.reranker_timeout_ms);
   let s1Failure: string | undefined;
   let s1Meta: RerankMeta | undefined;
+  const rerankModel = rerankerOpts.model ?? resolvedMode.reranker_model;
   // Owner decision: the Jev reranker never receives a candidate from a source in
   // decide.egress.deny_sources; such a query keeps fused order (egress_denied).
-  const egressDenied = rerankerOpts.enabled && rerankEgressDenied(req.modeInput.decide, rerankerOpts.model ?? resolvedMode.reranker_model, deduped.slice(0, rerankerOpts.topNIn));
+  const egressDenied = rerankerOpts.enabled && rerankEgressDenied(req.modeInput.decide, rerankModel, deduped.slice(0, rerankerOpts.topNIn));
   if (egressDenied) { s1Failure = 'egress_denied'; pushDegraded(degraded, 'reranker_skipped', 'egress_denied'); }
-  // The identity tiers' reads run alongside the reranker call; sizeReturnPool
+  // The identity tiers' reads run alongside pre-rerank reads and the reranker call; sizeReturnPool
   // applies them after it. W3 rerank gate (no-op under `off`): grades a
   // read-only view of `deduped` with the same reads. The reranker's input is unchanged.
   const identityPending = readIdentityLookups(req, exactLookupOpts);
@@ -423,8 +732,31 @@ export async function rerankAndPin(
   // otherwise be an unhandled rejection (the process exits); the no-op catches keep it for the awaits below.
   identityPending.catch(() => undefined); // silent-read-ok: marks the rejection handled only; the same promise is awaited below and rethrows there
   gatePending.catch(() => undefined); // silent-read-ok: marks the rejection handled only; the same promise is awaited below and rethrows there
+
+  let rerankInput = deduped;
+  if (rerankerOpts.enabled && !egressDenied && effectiveModality !== 'image' && deduped.length > 0) {
+    const [siblingRows, relaxedPool] = await Promise.all([
+      expandConversationSiblings(req, deduped, rerankerOpts.topNIn, queryEmbedding, embeddingColumn),
+      fetchRareLexCandidates(req, strictKeywordCount, strictKeywordPageKeys, relaxedKeywordCandidates),
+    ]);
+    rerankInput = assembleRerankPool(
+      deduped,
+      rerankerOpts.topNIn,
+      siblingRows,
+      relaxedPool,
+      (row) => !rerankEgressDenied(req.modeInput.decide, rerankModel, [row]),
+      resolvedMode.diverse_pool_depth > 0,
+    );
+    if (rerankInput !== deduped && resolvedMode.subquery_fusion === 'max_rrf' && subqueryCandidates && subqueryCandidates.size > 1) {
+      rerankInput = ensureSubqueryCoveragePool(rerankInput, subqueryCandidates, rerankerOpts.topNIn);
+    }
+  }
+
+  // System One S1 (search/decide-stage.ts): Jev shadow scoring starts in
+  // parallel; `on` mode writes receipts. Both are no-ops when the slot is off.
+  const s1Shadow = startRerankShadow(req.decide, query, rerankInput.slice(0, rerankerOpts.enabled ? rerankerOpts.topNIn : resolvedMode.reranker_top_n_in), rerankerOpts.timeoutMs ?? resolvedMode.reranker_timeout_ms);
   const reranked = rerankerOpts.enabled && !egressDenied
-    ? await applyReranker(query, deduped, {
+    ? await applyReranker(query, rerankInput, {
         ...(rerankerOpts as any),
         ...(s1?.effective === 'on' ? { timeoutMs: Math.max(1, Math.min(rerankerOpts.timeoutMs ?? resolvedMode.reranker_timeout_ms, req.decide!.budget.remaining())) } : {}),
         onSkip: (reason: RerankSkipReason) => { s1Failure = reason; pushDegraded(degraded, 'reranker_skipped', reason); },
@@ -436,14 +768,19 @@ export async function rerankAndPin(
         },
         onMeta: (m: RerankMeta) => { s1Meta = m; req.rerankMeta = { model_resolved: m.model_resolved }; },
       })
-    : deduped;
+    : rerankInput;
+  const didRerank = reranked !== rerankInput;
   const gate = await gatePending;
   const rerankGate: RerankGateMeta | undefined = gate.meta?.eligible
     ? { ...gate.meta, provider_called: s1Failure !== 'no_key' }
     : gate.meta;
   if (s1 && rerankerOpts.enabled) recordRerankReceipts(req.decide, query, reranked.slice(0, rerankerOpts.topNIn).filter((r) => s1Failure !== undefined || r.rerank_score !== undefined), s1Meta, s1Failure);
   if (s1Shadow) await s1Shadow(reranked);
-  const ordered = await applyFeedbackStage(engine, reranked, { reranked: reranked !== deduped });
+  // Fail-open keeps original `deduped` untouched; on rerank success, immediately
+  // collapse multi-chunk conversation pages back to their single highest-reranked
+  // chunk before feedback, relational pinning, temporal date boost, and budget.
+  const postRerank = didRerank ? dedupConversationChunks(reranked) : deduped;
+  const ordered = await applyFeedbackStage(engine, postRerank, { reranked: didRerank });
 
   // Ranker wave (R1 receipt) — relational-arm rows bypass reranker DEMOTION:
   // re-pinned above the reranked text rows in fused order, bounded by
@@ -452,13 +789,13 @@ export async function rerankAndPin(
   // order already carries the arm) and never for image modality (the arm is
   // not fused there). Contract + tie policy: relational-rerank-pin.ts.
   let relationalRerankPin: RelationalRerankPinDecision | undefined;
-  const rerankPinned = reranked !== deduped && effectiveModality !== 'image'
+  const rerankPinned = didRerank && effectiveModality !== 'image'
     ? pinRelationalRows(ordered, relationalList, { max: resolvedMode.relational_rerank_pin, fusedOrder: deduped, onPin: (d) => { relationalRerankPin = d; } })
     : ordered;
   const identityLookups = await identityPending;
   recordFullQueryAliasHits(req, identityLookups.alias);
   const prioritized = prioritize(req, rerankPinned);
-  const temporalOrdered = reranked !== deduped && effectiveModality !== 'image'
+  const temporalOrdered = didRerank && effectiveModality !== 'image'
     ? applyTemporalDateBoost(prioritized, query, { reranked: true })
     : prioritized;
   return { rerankPinned: temporalOrdered, relationalRerankPin, rerankGate, identityLookups };

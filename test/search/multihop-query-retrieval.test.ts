@@ -1,0 +1,826 @@
+/**
+ * GST-6233 (GST-6139 Step A) — zero-LLM query-time retrieval bugfixes:
+ *   B1: Default reranker topNIn tracks caller limit up to 50 (instead of clipping at 25).
+ *   B2: Multi-chunk type='conversation' pages fetch bounded sibling chunks through
+ *       authorized getChunkWindows, score in JS against queryEmbedding, pass up to
+ *       2 chunks/page into applyReranker, and collapse back to the single
+ *       highest-reranked chunk per conversation page before temporal boost & budget.
+ *   B3: When reranker is enabled and strict keyword hits < 5, bounded rare-term
+ *       lexical candidates (<= 6) enter reserved tail slots of the reranker input
+ *       pool without voting in RRF (preserving #3617's LongMemEval invariant).
+ *   Visibility parity: strict remote=true / excludePrivate / requireSafeChunks /
+ *       quarantine / archived-source / cross-source isolation and fail-closed
+ *       capability-refusal handling on sibling reads.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { hybridSearch } from '../../src/core/search/hybrid.ts';
+import { dedupConversationChunks } from '../../src/core/search/dedup.ts';
+import { selectRareLexRerankCandidates } from '../../src/core/search/keyword-or-rarity.ts';
+import { resolveEffectiveRerankerOpts } from '../../src/core/search/hybrid/rank.ts';
+import { knobsHash, resolveSearchMode } from '../../src/core/search/mode.ts';
+import {
+  configureGateway,
+  resetGateway,
+  __setRerankTransportForTests,
+  type RerankInput,
+  type RerankResult,
+} from '../../src/core/ai/gateway.ts';
+import type { HybridSearchMeta, SearchOpts, SearchResult } from '../../src/core/types.ts';
+import { installFixtureChunks } from '../helpers/page-projection.ts';
+
+const DIM = 1536;
+
+/** Unit vector with weight `primary` on dim `d0` and residual on `d1`. */
+function vec2(d0: number, primary: number, d1: number): Float32Array {
+  const v = new Float32Array(DIM);
+  v[d0] = primary;
+  v[d1] = Math.sqrt(Math.max(0, 1 - primary * primary));
+  return v;
+}
+
+function basis(dim: number): Float32Array {
+  const v = new Float32Array(DIM);
+  v[dim] = 1;
+  return v;
+}
+
+describe('GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite)', () => {
+  let engine: PGLiteEngine;
+
+  beforeAll(async () => {
+    configureGateway({
+      embedding_model: 'openai:text-embedding-3-large',
+      embedding_dimensions: DIM,
+      env: { OPENAI_API_KEY: 'sk-test-step-a', VOYAGE_API_KEY: 'pa-test-step-a' },
+    });
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  }, 60_000);
+
+  beforeEach(async () => {
+    await engine.executeRaw('DELETE FROM pages');
+    await engine.executeRaw("DELETE FROM sources WHERE id <> 'default'");
+    await engine.executeRaw("UPDATE sources SET archived = false WHERE id = 'default'");
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE 'search.%'");
+    configureGateway({
+      embedding_model: 'openai:text-embedding-3-large',
+      embedding_dimensions: DIM,
+      env: { OPENAI_API_KEY: 'sk-test-step-a', VOYAGE_API_KEY: 'pa-test-step-a' },
+    });
+    __setRerankTransportForTests(null);
+  });
+
+  afterEach(() => {
+    __setRerankTransportForTests(null);
+    resetGateway();
+  });
+
+  afterAll(async () => {
+    __setRerankTransportForTests(null);
+    resetGateway();
+    await engine.disconnect();
+  });
+
+  async function seedPage(
+    slug: string,
+    opts: {
+      type?: 'conversation' | 'note';
+      title?: string;
+      sourceId?: string;
+      frontmatter?: Record<string, unknown>;
+      effectiveDate?: string;
+      effectiveDateSource?: string;
+      chunks: Array<{ text: string; embedding: Float32Array; chunk_source?: 'compiled_truth' | 'timeline' }>;
+    },
+  ) {
+    const sourceId = opts.sourceId ?? 'default';
+    const type = opts.type ?? 'conversation';
+    const title = opts.title ?? slug;
+    const body = opts.chunks.map((c) => c.text).join('\n\n');
+    await engine.putPage(slug, {
+      type,
+      title,
+      compiled_truth: body,
+      timeline: '',
+      frontmatter: opts.frontmatter ?? {},
+    }, { sourceId });
+    if (opts.effectiveDate) {
+      await engine.executeRaw(
+        `UPDATE pages SET effective_date = $1::text::timestamptz, effective_date_source = $2
+         WHERE slug = $3 AND source_id = $4`,
+        [opts.effectiveDate, opts.effectiveDateSource ?? 'date', slug, sourceId],
+      );
+    }
+    await installFixtureChunks(
+      engine,
+      slug,
+      opts.chunks.map((c, idx) => ({
+        chunk_index: idx,
+        chunk_text: c.text,
+        chunk_source: c.chunk_source ?? 'compiled_truth',
+        embedding: c.embedding,
+      })),
+      { sourceId },
+    );
+  }
+
+  describe('B1: default reranker topNIn tracks caller limit (capped at 50)', () => {
+    test('limit: 40 expands default balanced topNIn from 25 to 40, limit: 80 caps at 50, limit: 10 keeps 25', async () => {
+      // Seed 55 distinct notes with strictly descending cosine similarity to basis(0).
+      for (let i = 0; i < 55; i++) {
+        const cos = 0.99 - i * 0.012;
+        const marker = i === 29 ? 'target rank thirty gold answer' : `generic filler document ${i}`;
+        await seedPage(`notes/item-${String(i).padStart(2, '0')}`, {
+          type: 'note',
+          title: `Item ${i}`,
+          chunks: [{ text: marker, embedding: vec2(0, cos, 100 + i) }],
+        });
+      }
+
+      const seenDocCounts: number[] = [];
+      let receivedDocs: string[] = [];
+      __setRerankTransportForTests(async (_url, init) => {
+        const payload = JSON.parse(init.body as string) as { documents: string[] };
+        seenDocCounts.push(payload.documents.length);
+        receivedDocs = payload.documents;
+        const results = payload.documents.map((doc, index) => ({
+          index,
+          relevance_score: doc.includes('target rank thirty gold answer') ? 0.99 : 0.1 - index * 0.001,
+        }));
+        results.sort((a, b) => b.relevance_score - a.relevance_score);
+        return new Response(JSON.stringify({ results }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      const queryEmbedFn = async () => basis(0);
+
+      // limit: 40 -> default topNIn expands to 40 and promotes rank-30 gold to #1
+      const res40 = await hybridSearch(engine, 'obscure nonmatching phrasing', {
+        limit: 40,
+        expansion: false,
+        queryEmbedFn,
+      });
+      expect(seenDocCounts[0]).toBe(40);
+      expect(receivedDocs.some((d) => d.includes('target rank thirty gold answer'))).toBe(true);
+      expect(res40[0]?.slug).toBe('notes/item-29');
+
+      // limit: 80 -> capped at 50
+      await hybridSearch(engine, 'obscure nonmatching phrasing', {
+        limit: 80,
+        expansion: false,
+        queryEmbedFn,
+      });
+      expect(seenDocCounts[1]).toBe(50);
+
+      // limit: 10 -> stays at balanced floor 25
+      await hybridSearch(engine, 'obscure nonmatching phrasing', {
+        limit: 10,
+        expansion: false,
+        queryEmbedFn,
+      });
+      expect(seenDocCounts[2]).toBe(25);
+    }, 60_000);
+  });
+
+  describe('B2: 2-chunk conversation sibling pre-rerank + 1-chunk post-rerank dedup', () => {
+    test('multi-chunk conversation page: chunk 1 outscores chunk 0 at rerank and survives as the single post-rerank chunk', async () => {
+      // Reproduce conv-49:q028:
+      // chat/session-11 has chunk 0 (higher vector cosine 0.98, wrong topic)
+      // and chunk 1 (lower vector cosine 0.90, exact answer "journal and creative writing").
+      await seedPage('chat/session-11', {
+        type: 'conversation',
+        title: 'Session 11 - Alice and Bob',
+        chunks: [
+          { text: 'Alice: My knee hurts after running and I worked on landscape painting today.', embedding: vec2(1, 0.98, 200) },
+          { text: 'Alice: I started keeping a daily journal and creative writing notebook every evening.', embedding: vec2(1, 0.90, 201) },
+        ],
+      });
+      await seedPage('chat/session-06', {
+        type: 'conversation',
+        title: 'Session 06 - Alice and Bob',
+        chunks: [
+          { text: 'Alice: I love sketching portraits in charcoal at the studio.', embedding: vec2(1, 0.85, 202) },
+        ],
+      });
+
+      let rerankDocs: string[] = [];
+      const out = await hybridSearch(engine, 'What writing hobbies did Alice mention?', {
+        limit: 10,
+        expansion: false,
+        queryEmbedFn: async () => basis(1),
+        reranker: {
+          enabled: true,
+          topNIn: 25,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => {
+            rerankDocs = input.documents;
+            return input.documents
+              .map((doc, index) => ({
+                index,
+                relevanceScore: doc.includes('journal and creative writing')
+                  ? 0.96
+                  : doc.includes('sketching portraits')
+                    ? 0.55
+                    : 0.15,
+              }))
+              .sort((a, b) => b.relevanceScore - a.relevanceScore);
+          },
+        },
+      });
+
+      // Pre-rerank: BOTH chunks of chat/session-11 entered applyReranker.
+      expect(rerankDocs.some((d) => d.includes('landscape painting'))).toBe(true);
+      expect(rerankDocs.some((d) => d.includes('journal and creative writing'))).toBe(true);
+
+      // Post-rerank: collapsed to the SINGLE highest-reranked chunk for chat/session-11 (chunk 1).
+      const s11Rows = out.filter((r) => r.slug === 'chat/session-11');
+      expect(s11Rows).toHaveLength(1);
+      expect(s11Rows[0]!.chunk_index).toBe(1);
+      expect(s11Rows[0]!.chunk_text).toContain('journal and creative writing');
+      expect(out[0]!.slug).toBe('chat/session-11');
+      expect(out[1]!.slug).toBe('chat/session-06');
+    }, 60_000);
+
+    test('bounded sibling read (<= 6 chunks/page) picks highest-cosine sibling so at most 2 chunks/page reach reranker', async () => {
+      // 8 chunks on one conversation page: chunk 0 is primary (0.98), chunk 4 is best sibling within [0..5] (0.92),
+      // chunks 1,2,3,5 have lower cosines, and chunks 6,7 are beyond the 6-chunk cap.
+      const chunks = [
+        { text: 'Turn 0 primary greeting about weekend plans', embedding: vec2(2, 0.98, 210) },
+        { text: 'Turn 1 filler weather chat', embedding: vec2(2, 0.40, 211) },
+        { text: 'Turn 2 filler commute chat', embedding: vec2(2, 0.45, 212) },
+        { text: 'Turn 3 filler lunch chat', embedding: vec2(2, 0.50, 213) },
+        { text: 'Turn 4 best sibling about ceramic kiln glazing', embedding: vec2(2, 0.92, 214) },
+        { text: 'Turn 5 filler movie chat', embedding: vec2(2, 0.35, 215) },
+        { text: 'Turn 6 beyond six chunk cap', embedding: vec2(2, 0.95, 216) },
+        { text: 'Turn 7 beyond six chunk cap', embedding: vec2(2, 0.94, 217) },
+      ];
+      await seedPage('chat/long-session', { type: 'conversation', title: 'Long Session', chunks });
+
+      let rerankDocs: string[] = [];
+      const out = await hybridSearch(engine, 'pottery technique', {
+        limit: 10,
+        expansion: false,
+        queryEmbedFn: async () => basis(2),
+        reranker: {
+          enabled: true,
+          topNIn: 25,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => {
+            rerankDocs = input.documents;
+            return input.documents
+              .map((doc, index) => ({
+                index,
+                relevanceScore: doc.includes('ceramic kiln glazing') ? 0.95 : 0.2,
+              }))
+              .sort((a, b) => b.relevanceScore - a.relevanceScore);
+          },
+        },
+      });
+
+      // Exactly 2 chunks (chunk 0 + highest-cosine bounded sibling chunk 4) reached the reranker.
+      expect(rerankDocs).toHaveLength(2);
+      expect(rerankDocs.some((d) => d.includes('Turn 0 primary'))).toBe(true);
+      expect(rerankDocs.some((d) => d.includes('Turn 4 best sibling'))).toBe(true);
+      expect(rerankDocs.some((d) => d.includes('Turn 6 beyond'))).toBe(false);
+
+      // Post-rerank collapsed to 1 chunk (Turn 4).
+      expect(out).toHaveLength(1);
+      expect(out[0]!.chunk_index).toBe(4);
+    }, 60_000);
+
+    test('fail-open when reranker errors: sibling chunks do NOT leak into unreranked output', async () => {
+      await seedPage('chat/fail-open-session', {
+        type: 'conversation',
+        title: 'Fail Open Session',
+        chunks: [
+          { text: 'Primary chunk zero', embedding: vec2(3, 0.98, 220) },
+          { text: 'Sibling chunk one', embedding: vec2(3, 0.90, 221) },
+        ],
+      });
+
+      const out = await hybridSearch(engine, 'unrelated query', {
+        limit: 10,
+        expansion: false,
+        queryEmbedFn: async () => basis(3),
+        reranker: {
+          enabled: true,
+          topNIn: 25,
+          topNOut: null,
+          rerankerFn: async () => { throw new Error('simulated upstream timeout'); },
+        },
+      });
+
+      expect(out).toHaveLength(1);
+      expect(out[0]!.chunk_index).toBe(0);
+    }, 60_000);
+  });
+
+  describe('B3: rare-term lexical tail admission without RRF distortion (#3617 guard)', () => {
+    test('strict.length === 0: rare-term candidate never votes in RRF when reranker off, but enters reranker tail when enabled', async () => {
+      // Seed 30 conversation distractors with high vector cosine to basis(4) and common word "house".
+      for (let i = 0; i < 30; i++) {
+        const cos = 0.98 - i * 0.01;
+        await seedPage(`chat/distractor-${String(i).padStart(2, '0')}`, {
+          type: 'conversation',
+          title: `Distractor ${i}`,
+          chunks: [{ text: `Alice and Bob talked about their house renovations item ${i}.`, embedding: vec2(4, cos, 300 + i) }],
+        });
+      }
+      // Rare-term gold page sits way below vector top-25 (cosine 0.20) with rare term "floodinsurance"
+      // and NO chunk holds both "house" and "floodinsurance" strictly -> strict.length === 0.
+      await seedPage('chat/rare-insurance', {
+        type: 'conversation',
+        title: 'Flood Policy Session',
+        chunks: [{ text: 'Bob signed up for coastal floodinsurance coverage after the storm.', embedding: vec2(4, 0.20, 350) }],
+      });
+
+      const query = 'house floodinsurance';
+      const queryEmbedFn = async () => basis(4);
+
+      // 1) Reranker OFF -> #3617 invariant: relaxed rows NEVER vote in RRF, meta.relaxed_dropped > 0,
+      //    and chat/rare-insurance stays out of the top-25 fused ranking.
+      let metaOff: HybridSearchMeta | undefined;
+      const offRes = await hybridSearch(engine, query, {
+        limit: 10,
+        expansion: false,
+        queryEmbedFn,
+        reranker: { enabled: false, topNIn: 25, topNOut: null },
+        onMeta: (m) => { metaOff = m; },
+      });
+      expect(metaOff?.relaxed_dropped ?? 0).toBeGreaterThan(0);
+      expect(offRes.every((r) => r.keyword_relaxed === undefined)).toBe(true);
+      expect(offRes.some((r) => r.slug === 'chat/rare-insurance')).toBe(false);
+
+      // 2) Reranker ON (topNIn = 25) -> rare-term candidate enters reserved tail slot of rerankInput
+      //    without voting in RRF, so Voyage promotes it to #1 while RRF scores stay unaltered.
+      let metaOn: HybridSearchMeta | undefined;
+      let rerankInputCount = 0;
+      const onRes = await hybridSearch(engine, query, {
+        limit: 10,
+        expansion: false,
+        queryEmbedFn,
+        onMeta: (m) => { metaOn = m; },
+        reranker: {
+          enabled: true,
+          topNIn: 25,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => {
+            rerankInputCount = input.documents.length;
+            return input.documents
+              .map((doc, index) => ({
+                index,
+                relevanceScore: doc.includes('floodinsurance') ? 0.97 : 0.3 - index * 0.005,
+              }))
+              .sort((a, b) => b.relevanceScore - a.relevanceScore);
+          },
+        },
+      });
+      expect(metaOn?.relaxed_dropped ?? 0).toBeGreaterThan(0);
+      expect(rerankInputCount).toBe(25);
+      expect(onRes[0]?.slug).toBe('chat/rare-insurance');
+      // Non-rare top vector distractor keeps the exact same RRF score as when reranker was off.
+      const d0Off = offRes.find((r) => r.slug === 'chat/distractor-00')!;
+      const d0On = onRes.find((r) => r.slug === 'chat/distractor-00')!;
+      expect(d0On.score).toBeCloseTo(d0Off.score, 6);
+    }, 60_000);
+
+    test('1 <= strict.length < 5: scarce strict matches still admit rare-term candidate into reranker tail without voting in RRF', async () => {
+      // 30 distractors with high vector cosine; 2 of them match both "author" and "novel" strictly (strict.length = 2 < 5).
+      for (let i = 0; i < 30; i++) {
+        const cos = 0.98 - i * 0.01;
+        const text = i < 2
+          ? `Alice recommended an author novel book club pick ${i}.`
+          : `Alice talked about routine weekend plans ${i}.`;
+        await seedPage(`chat/book-distractor-${String(i).padStart(2, '0')}`, {
+          type: 'conversation',
+          title: `Book Distractor ${i}`,
+          chunks: [{ text, embedding: vec2(5, cos, 400 + i) }],
+        });
+      }
+      // Gold page has rare term "hobbitshire" (only 1 page in corpus) and low vector cosine (outside top-25).
+      await seedPage('chat/rare-author', {
+        type: 'conversation',
+        title: 'Fantasy Reading Session',
+        chunks: [{ text: 'Bob reread the hobbitshire trilogy last winter.', embedding: vec2(5, 0.15, 450) }],
+      });
+
+      const out = await hybridSearch(engine, 'author novel hobbitshire', {
+        limit: 10,
+        expansion: false,
+        queryEmbedFn: async () => basis(5),
+        reranker: {
+          enabled: true,
+          topNIn: 25,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> =>
+            input.documents
+              .map((doc, index) => ({
+                index,
+                relevanceScore: doc.includes('hobbitshire') ? 0.96 : 0.25 - index * 0.005,
+              }))
+              .sort((a, b) => b.relevanceScore - a.relevanceScore),
+        },
+      });
+
+      expect(out[0]?.slug).toBe('chat/rare-author');
+    }, 60_000);
+
+    test('rare-term admission is capped at <= 6 candidates', async () => {
+      // 30 vector distractors + 10 rare-term pages outside top-25.
+      for (let i = 0; i < 30; i++) {
+        const cos = 0.98 - i * 0.01;
+        await seedPage(`chat/cap-vec-${String(i).padStart(2, '0')}`, {
+          type: 'conversation',
+          title: `Vec ${i}`,
+          chunks: [{ text: `Ordinary vector topic entry ${i}`, embedding: vec2(6, cos, 500 + i) }],
+        });
+      }
+      for (let i = 0; i < 10; i++) {
+        await seedPage(`chat/cap-rare-${String(i).padStart(2, '0')}`, {
+          type: 'conversation',
+          title: `Rare ${i}`,
+          chunks: [{ text: `Unique rarequokka marker entry ${i}`, embedding: vec2(6, 0.10, 560 + i) }],
+        });
+      }
+
+      let rareInRerank = 0;
+      await hybridSearch(engine, 'topic rarequokka', {
+        limit: 10,
+        expansion: false,
+        queryEmbedFn: async () => basis(6),
+        reranker: {
+          enabled: true,
+          topNIn: 25,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => {
+            rareInRerank = input.documents.filter((d) => d.includes('rarequokka')).length;
+            return input.documents.map((_, index) => ({ index, relevanceScore: 1 - index * 0.01 }));
+          },
+        },
+      });
+
+      expect(rareInRerank).toBeGreaterThan(0);
+      expect(rareInRerank).toBeLessThanOrEqual(6);
+    }, 60_000);
+  });
+
+  describe('Visibility parity on sibling reads (remote=true / private / quarantine / archived / safe-chunks / source scope)', () => {
+    test('excludePrivate + requireSafeChunks never leaks private, quarantined, archived-source, unsealed, or cross-source sibling chunks', async () => {
+      // Create a second active source and a source that will be archived after seeding.
+      await engine.executeRaw(`INSERT INTO sources (id, name, archived) VALUES ('source-b', 'Source B', false) ON CONFLICT (id) DO NOTHING`);
+      await engine.executeRaw(`INSERT INTO sources (id, name, archived) VALUES ('source-archived', 'Archived', false) ON CONFLICT (id) DO NOTHING`);
+
+      // 1) Visible multi-chunk conversation in default source.
+      await seedPage('chat/shared-session', {
+        type: 'conversation',
+        title: 'Shared Session',
+        sourceId: 'default',
+        chunks: [
+          { text: 'Visible chunk zero about hiking trails', embedding: vec2(7, 0.98, 600) },
+          { text: 'Visible chunk one about alpine gear checklist', embedding: vec2(7, 0.91, 601) },
+        ],
+      });
+
+      // 2) Same slug in source-b with secret sibling chunk.
+      await seedPage('chat/shared-session', {
+        type: 'conversation',
+        title: 'Source B Session',
+        sourceId: 'source-b',
+        chunks: [
+          { text: 'SOURCEB_SECRET_CHUNK_ZERO', embedding: vec2(7, 0.97, 602) },
+          { text: 'SOURCEB_SECRET_CHUNK_ONE', embedding: vec2(7, 0.96, 603) },
+        ],
+      });
+
+      // 3) Private conversation page in default source.
+      await seedPage('chat/private-session', {
+        type: 'conversation',
+        title: 'Private Session',
+        frontmatter: { visibility: 'private' },
+        chunks: [
+          { text: 'PRIVATE_SECRET_CHUNK_ZERO', embedding: vec2(7, 0.99, 604) },
+          { text: 'PRIVATE_SECRET_CHUNK_ONE', embedding: vec2(7, 0.98, 605) },
+        ],
+      });
+
+      // 4) Quarantined conversation page in default source.
+      await seedPage('chat/quarantined-session', {
+        type: 'conversation',
+        title: 'Quarantined Session',
+        frontmatter: { quarantine: true },
+        chunks: [
+          { text: 'QUARANTINE_SECRET_CHUNK_ZERO', embedding: vec2(7, 0.99, 606) },
+          { text: 'QUARANTINE_SECRET_CHUNK_ONE', embedding: vec2(7, 0.98, 607) },
+        ],
+      });
+
+      // 5) Archived-source conversation page (archived immediately after seeding).
+      await seedPage('chat/archived-session', {
+        type: 'conversation',
+        title: 'Archived Session',
+        sourceId: 'source-archived',
+        chunks: [
+          { text: 'ARCHIVED_SECRET_CHUNK_ZERO', embedding: vec2(7, 0.99, 608) },
+          { text: 'ARCHIVED_SECRET_CHUNK_ONE', embedding: vec2(7, 0.98, 609) },
+        ],
+      });
+      await engine.executeRaw(`UPDATE sources SET archived = true WHERE id = 'source-archived'`);
+
+      // 6) Unsealed (below safe-chunk fence) conversation page in default source.
+      await seedPage('chat/unsealed-session', {
+        type: 'conversation',
+        title: 'Unsealed Session',
+        chunks: [
+          { text: 'UNSEALED_SECRET_CHUNK_ZERO', embedding: vec2(7, 0.99, 610) },
+          { text: 'UNSEALED_SECRET_CHUNK_ONE', embedding: vec2(7, 0.98, 611) },
+        ],
+      });
+      await engine.executeRaw(`UPDATE pages SET chunker_version = 1 WHERE slug = 'chat/unsealed-session'`);
+
+      let rerankDocs: string[] = [];
+      const out = await hybridSearch(engine, 'alpine gear checklist', {
+        limit: 10,
+        sourceId: 'default',
+        excludePrivate: true,
+        requireSafeChunks: true,
+        expansion: false,
+        queryEmbedFn: async () => basis(7),
+        reranker: {
+          enabled: true,
+          topNIn: 25,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => {
+            rerankDocs = input.documents;
+            return input.documents
+              .map((doc, index) => ({
+                index,
+                relevanceScore: doc.includes('alpine gear checklist') ? 0.95 : 0.2,
+              }))
+              .sort((a, b) => b.relevanceScore - a.relevanceScore);
+          },
+        },
+      });
+
+      const allText = [...rerankDocs, ...out.map((r) => r.chunk_text)].join('\n');
+      expect(allText).not.toContain('SOURCEB_SECRET');
+      expect(allText).not.toContain('PRIVATE_SECRET');
+      expect(allText).not.toContain('QUARANTINE_SECRET');
+      expect(allText).not.toContain('ARCHIVED_SECRET');
+      expect(allText).not.toContain('UNSEALED_SECRET');
+
+      // Legitimate visible sibling STILL promoted cleanly under remote=true!
+      expect(out).toHaveLength(1);
+      expect(out[0]!.slug).toBe('chat/shared-session');
+      expect(out[0]!.chunk_index).toBe(1);
+      expect(out[0]!.chunk_text).toContain('alpine gear checklist');
+    }, 60_000);
+
+    test('capability refusal on getChunkWindows fails closed without crashing search or leaking siblings', async () => {
+      await seedPage('chat/rust-cap-session', {
+        type: 'conversation',
+        title: 'Rust Cap Session',
+        chunks: [
+          { text: 'Primary authorized chunk zero', embedding: vec2(8, 0.98, 620) },
+          { text: 'Sibling chunk one', embedding: vec2(8, 0.90, 621) },
+        ],
+      });
+
+      const wrapped = new Proxy(engine, {
+        get(target, prop, receiver) {
+          if (prop === 'getChunkWindows') {
+            return async () => {
+              const err = Object.assign(new Error('getChunkWindows refuses excludePrivate'), { code: 'engine_capability_missing' });
+              throw err;
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+
+      let rerankDocs: string[] = [];
+      const out = await hybridSearch(wrapped, 'authorized topic', {
+        limit: 10,
+        excludePrivate: true,
+        requireSafeChunks: true,
+        expansion: false,
+        queryEmbedFn: async () => basis(8),
+        reranker: {
+          enabled: true,
+          topNIn: 25,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => {
+            rerankDocs = input.documents;
+            return input.documents.map((_, index) => ({ index, relevanceScore: 0.9 - index * 0.1 }));
+          },
+        },
+      });
+
+      expect(rerankDocs).toHaveLength(1);
+      expect(rerankDocs[0]).toContain('Primary authorized chunk zero');
+      expect(out).toHaveLength(1);
+      expect(out[0]!.chunk_index).toBe(0);
+    }, 60_000);
+
+    test('negative query operator (-term) filters excluded sibling chunks before rerank', async () => {
+      await seedPage('chat/op-session', {
+        type: 'conversation',
+        title: 'Operator Session',
+        chunks: [
+          { text: 'Alice talked about alpine camping gear.', embedding: vec2(9, 0.98, 630) },
+          { text: 'Alice mentioned embargoed details in this turn.', embedding: vec2(9, 0.92, 631) },
+        ],
+      });
+
+      let rerankDocs: string[] = [];
+      const out = await hybridSearch(engine, 'alpine camping -embargoed', {
+        limit: 10,
+        expansion: false,
+        queryEmbedFn: async () => basis(9),
+        reranker: {
+          enabled: true,
+          topNIn: 25,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => {
+            rerankDocs = input.documents;
+            return input.documents.map((_, index) => ({ index, relevanceScore: 0.9 - index * 0.1 }));
+          },
+        },
+      });
+
+      expect(rerankDocs.some((d) => d.includes('embargoed'))).toBe(false);
+      expect(out).toHaveLength(1);
+      expect(out[0]!.chunk_index).toBe(0);
+    }, 60_000);
+
+    test('post-rerank 1-chunk/conversation collapse runs BEFORE enforceTokenBudget and preserves room for next session', async () => {
+      // Each chunk is ~107 tokens (char/4 + title); tokenBudget=240 fits 2 chunks (~214 tok)
+      // but cannot fit 3 chunks (~321 tok). If session-1 kept both its winning chunk (0.98)
+      // and distracting chunk (0.95) into enforceTokenBudget, budget-s2 (0.80) would be dropped.
+      const pad = 'word '.repeat(75);
+      await seedPage('chat/budget-s1', {
+        type: 'conversation',
+        title: 'Budget Session 1',
+        chunks: [
+          { text: `Primary distracting turn ${pad}`, embedding: vec2(10, 0.98, 640) },
+          { text: `Winning answer turn about astronomy ${pad}`, embedding: vec2(10, 0.90, 641) },
+        ],
+      });
+      await seedPage('chat/budget-s2', {
+        type: 'conversation',
+        title: 'Budget Session 2',
+        chunks: [
+          { text: `Second session answer turn about telescopes ${pad}`, embedding: vec2(10, 0.85, 642) },
+        ],
+      });
+
+      let rerankDocCount = 0;
+      const out = await hybridSearch(engine, 'astronomy and telescopes', {
+        limit: 10,
+        tokenBudget: 240,
+        expansion: false,
+        queryEmbedFn: async () => basis(10),
+        reranker: {
+          enabled: true,
+          topNIn: 25,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => {
+            rerankDocCount = input.documents.length;
+            return input.documents
+              .map((doc, index) => ({
+                index,
+                relevanceScore: doc.includes('Winning answer turn')
+                  ? 0.98
+                  : doc.includes('Primary distracting turn')
+                    ? 0.95
+                    : 0.80,
+              }))
+              .sort((a, b) => b.relevanceScore - a.relevanceScore);
+          },
+        },
+      });
+
+      expect(rerankDocCount).toBe(3);
+      // Because post-rerank dedup dropped 'Primary distracting turn' (0.95) BEFORE enforceTokenBudget,
+      // BOTH chat/budget-s1 (chunk 1) AND chat/budget-s2 fit inside the 240-token budget!
+      expect(out.map((r) => `${r.slug}#${r.chunk_index}`)).toEqual(['chat/budget-s1#1', 'chat/budget-s2#0']);
+    }, 60_000);
+
+    test('strict.length >= 5 suppresses B3 rare-term tail admission', async () => {
+      // 30 vector pages; first 6 match "alpha beta" strictly (strict.length = 6 >= 5).
+      for (let i = 0; i < 30; i++) {
+        const cos = 0.98 - i * 0.01;
+        const text = i < 6
+          ? `alpha beta strict hit number ${i}`
+          : `ordinary filler document ${i}`;
+        await seedPage(`chat/strict6-${String(i).padStart(2, '0')}`, {
+          type: 'conversation',
+          title: `Strict ${i}`,
+          chunks: [{ text, embedding: vec2(11, cos, 650 + i) }],
+        });
+      }
+      // Low-cosine page holding only "alpha" (not "beta") sits past vector top-25.
+      await seedPage('chat/strict6-relaxed-only', {
+        type: 'conversation',
+        title: 'Relaxed Only',
+        chunks: [{ text: 'alpha unmatched rare companion', embedding: vec2(11, 0.10, 699) }],
+      });
+
+      let rerankDocs: string[] = [];
+      await hybridSearch(engine, 'alpha beta', {
+        limit: 10,
+        expansion: false,
+        queryEmbedFn: async () => basis(11),
+        reranker: {
+          enabled: true,
+          topNIn: 25,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => {
+            rerankDocs = input.documents;
+            return input.documents.map((_, index) => ({ index, relevanceScore: 1 - index * 0.01 }));
+          },
+        },
+      });
+
+      expect(rerankDocs.some((d) => d.includes('alpha unmatched rare companion'))).toBe(false);
+    }, 60_000);
+  });
+});
+
+describe('GST-6233 Step A — pure helper invariants (B1, B2, B3, cache key)', () => {
+  test('resolveEffectiveRerankerOpts tracks req.limit up to 50 when topNIn is unset and honors explicit overrides', () => {
+    const balanced = resolveSearchMode({ mode: 'balanced' });
+    expect(resolveEffectiveRerankerOpts({ opts: undefined, resolvedMode: balanced, limit: 40 }).topNIn).toBe(40);
+    expect(resolveEffectiveRerankerOpts({ opts: undefined, resolvedMode: balanced, limit: 80 }).topNIn).toBe(50);
+    expect(resolveEffectiveRerankerOpts({ opts: undefined, resolvedMode: balanced, limit: 10 }).topNIn).toBe(25);
+    expect(
+      resolveEffectiveRerankerOpts({
+        opts: { reranker: { enabled: true, topNIn: 15, topNOut: null } },
+        resolvedMode: balanced,
+        limit: 40,
+      }).topNIn,
+    ).toBe(15);
+    const diverse = resolveSearchMode({ mode: 'balanced', overrides: { diverse_pool_depth: 60 } });
+    expect(resolveEffectiveRerankerOpts({ opts: undefined, resolvedMode: diverse, limit: 40 }).topNIn).toBe(60);
+  });
+
+  test('knobsHash distinguishes limit: 10 vs limit: 40 so cached results never cross-serve across topNIn expansion', () => {
+    const h10 = knobsHash(resolveSearchMode({ mode: 'balanced', perCall: { searchLimit: 10 } }));
+    const h40 = knobsHash(resolveSearchMode({ mode: 'balanced', perCall: { searchLimit: 40 } }));
+    expect(h10).not.toBe(h40);
+  });
+
+  test('dedupConversationChunks collapses duplicate conversation chunks by composite (source_id, slug) and leaves notes untouched', () => {
+    const row = (slug: string, type: 'conversation' | 'note', chunk_index: number, source_id = 'default'): SearchResult => ({
+      slug,
+      page_id: 1,
+      title: slug,
+      type,
+      source_id,
+      chunk_id: chunk_index + 1,
+      chunk_index,
+      chunk_text: `${slug}#${chunk_index}`,
+      chunk_source: 'compiled_truth',
+      score: 1,
+      stale: false,
+    });
+    const out = dedupConversationChunks([
+      row('chat/s1', 'conversation', 1, 'default'),
+      row('notes/n1', 'note', 0, 'default'),
+      row('chat/s1', 'conversation', 0, 'default'),
+      row('chat/s1', 'conversation', 0, 'source-b'),
+      row('notes/n1', 'note', 1, 'default'),
+    ]);
+    expect(out.map((r) => `${r.source_id}:${r.slug}#${r.chunk_index}`)).toEqual([
+      'default:chat/s1#1',
+      'default:notes/n1#0',
+      'source-b:chat/s1#0',
+      'default:notes/n1#1',
+    ]);
+  });
+
+  test('selectRareLexRerankCandidates skips existing keys, ignores non-relaxed rows, deduplicates across sources, and caps at 6', () => {
+    const candidates = Array.from({ length: 10 }, (_, i) => ({
+      slug: `chat/r-${i}`,
+      source_id: 'default',
+      keyword_relaxed: i !== 1,
+    }));
+    candidates.push({ slug: 'chat/r-0', source_id: 'default', keyword_relaxed: true });
+    const picked = selectRareLexRerankCandidates({
+      relaxedCandidates: candidates,
+      existingPageKeys: new Set(['default:chat/r-0']),
+    });
+    expect(picked.map((r) => r.slug)).toEqual([
+      'chat/r-2',
+      'chat/r-3',
+      'chat/r-4',
+      'chat/r-5',
+      'chat/r-6',
+      'chat/r-7',
+    ]);
+  });
+});
