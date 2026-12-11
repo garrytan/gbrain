@@ -6,7 +6,7 @@
  */
 import type { GeneratedPageRow, PageTwinRow } from '../../engine-sql/search-reads.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
+import { CALLER_RECORD, callerTiers, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 export const slugsEndingIn: StoreMember<[sourceId: string, word: string], string[]> = (brain, sourceId, word) =>
   storeCall({ member: 'slugsEndingIn', sourceId }, () => brain.slugsEndingIn(sourceId, word));
@@ -24,7 +24,7 @@ export const livePageIdsAt: StoreMember<[refs: Array<{ slug: string; source_id: 
  */
 export const readPageTwinCandidates: StoreMember<[slug: string, opts?: { sourceIds?: readonly string[]; excludePrivate?: boolean }], PageTwinRow[]> =
   async (brain, slug, opts) => {
-    const excludePrivate = storePagePolicy('readPageTwinCandidates', opts?.excludePrivate, CALLER_RECORD);
+    const excludePrivate = await storePagePolicy(brain, 'readPageTwinCandidates', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
     await refuseUnmodelledLineage(brain, 'readPageTwinCandidates', excludePrivate, { slug });
     return storeCall({ member: 'readPageTwinCandidates', slug }, () => brain.readPageTwinCandidates({
       slug,

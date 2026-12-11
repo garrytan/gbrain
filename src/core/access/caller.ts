@@ -293,6 +293,7 @@ export async function resolveAudienceIdentities(engine: AudienceEngine, caller: 
  * GBRA-108 design 1: a read or write whose bound member, or any member of its audience, is labelled-only reads only
  * pages that name it (labelledOnly); never the owner.
  */
+
 export async function remoteCallerAccess(engine: BrainEngine, auth: AuthInfo | undefined, privateSources: readonly string[] | undefined, transport?: string, audience?: readonly AudiencePrincipal[] | null, stdioMember?: string, readOnly = false): Promise<Partial<CallerAccess>> {
   const [relaxed, remotePolicy] = await Promise.all([remotePrivacyRelaxed(engine), requestRemotePolicy(engine)]);
   const restricted = remotePolicy.restricted;

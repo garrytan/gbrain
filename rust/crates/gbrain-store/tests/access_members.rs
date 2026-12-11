@@ -346,3 +346,61 @@ fn read_access_groups_lists_each_group_with_its_members_in_byte_order() {
         ])
     );
 }
+
+// hasLabelledOnlyMember and readAudiencePrincipals (the labelled-only gate and the audience resolution of
+// access/labelled-only.ts and access/caller.ts): each guard is one a revert of the native check turns red (a
+// disabled or removed member still carries the labelled-only grant; an audience names only enabled members and
+// existing groups; an empty list reads nothing).
+
+#[test]
+fn the_labelled_only_read_counts_every_member_row_and_stays_once_set() {
+    let dir = TempDir::new("labelled-only");
+    let store = open(&dir);
+    assert!(!store.has_labelled_only_member().unwrap());
+    add(&store, "alice-example", None, &[]);
+    assert!(!store.has_labelled_only_member().unwrap());
+    store
+        .set_access_member_labelled_only("alice-example", true)
+        .unwrap();
+    assert!(store.has_labelled_only_member().unwrap());
+    store
+        .set_access_member_disabled("alice-example", true)
+        .unwrap();
+    assert!(store.has_labelled_only_member().unwrap());
+    store.tombstone_access_member("alice-example").unwrap();
+    assert!(store.has_labelled_only_member().unwrap());
+}
+
+#[test]
+fn audience_principals_read_the_enabled_members_and_the_existing_groups() {
+    let dir = TempDir::new("audience");
+    let store = open(&dir);
+    add(&store, "alice-example", None, &["g-b", "g-a"]);
+    add(&store, "bob-example", None, &[]);
+    add(&store, "carol-example", None, &[]);
+    // A group that exists but was not requested reads as no group at all.
+    add(&store, "unrequested-holder", None, &["g-unrequested"]);
+    store
+        .set_access_member_disabled("bob-example", true)
+        .unwrap();
+    store.tombstone_access_member("carol-example").unwrap();
+
+    let empty = store.read_audience_principals(&[], &[]).unwrap();
+    assert_eq!(empty, json!({ "members": [], "groups": [] }));
+
+    let out = store
+        .read_audience_principals(
+            &[
+                "alice-example".into(),
+                "bob-example".into(),
+                "carol-example".into(),
+                "nobody".into(),
+            ],
+            &["g-a".into(), "g-b".into(), "no-such-group".into()],
+        )
+        .unwrap();
+    assert_eq!(
+        out,
+        json!({ "members": [ { "id": "alice-example", "groups": ["g-a", "g-b"] } ], "groups": ["g-a", "g-b"] })
+    );
+}

@@ -17,6 +17,8 @@ import type { OntologyReadOpts } from '../../types.ts';
 import { isNovelDimension, normalizeDimension, valueHash } from '../../chronicle/ontology.ts';
 import { ensureWellFormed } from '../../text-safe.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import type { StoreBrain } from '../store.ts';
+import { refuseUnmodelledLineage } from './private-provenance.ts';
 import { storePrivacyPolicy } from './private-provenance.ts';
 import { privateFactFilterForReader } from '../../search/private-visibility.ts';
 import { withDates } from '../store-codec.ts';
@@ -73,15 +75,17 @@ function scopeOf(o: { sourceId?: string; sourceIds?: string[] }): string[] | und
 }
 
 /** The page gates, private-provenance policy, visibility list and confidence floor getOntology and findOntologyConflicts share. */
-function readFilters(member: string, o: OntologyReadOpts): Record<string, unknown> {
+async function readFilters(brain: StoreBrain, member: string, o: OntologyReadOpts): Promise<Record<string, unknown>> {
+  const excludePrivate = await storePrivacyPolicy(brain, member, o.excludePrivate, () => privateFactFilterForReader('facts'), { callerReaders: true });
+  await refuseUnmodelledLineage(brain, member, excludePrivate);
   return {
     sourceIds: scopeOf(o),
     minConfidence: floor(o.minConfidence ?? 0),
     visibility: o.visibility == null ? undefined : [...o.visibility],
     excludeDiary: o.excludeDiary === true,
     // pglite-engine.ts getOntology / findOntologyConflicts: `privateFactFilterForReader('facts')`. A caller with a
-    // reader identity and a private-readable grant is served (`callerReaders`).
-    excludePrivate: storePrivacyPolicy(member, o.excludePrivate, () => privateFactFilterForReader('facts'), { callerReaders: true }),
+    // reader identity and a private-readable grant is served (`callerReaders`). Resolved once above, reused here.
+    excludePrivate,
   };
 }
 
@@ -112,8 +116,9 @@ export const getOntology: Member<'getOntology'> = async (brain, entitySlug, opts
   const member = 'getOntology';
   const o = takeOptions(member, opts, ['asof', 'minConfidence', 'includeQuarantined', 'visibility', 'excludeDiary',
     'excludePrivate', ...SCOPE], IGNORED) as OntologyReadOpts;
+  const filters = await readFilters(brain, member, o);
   const rows: Record<string, unknown>[] = await storeCall({ member }, () => brain.getOntology({
-    ...readFilters(member, o),
+    ...filters,
     entitySlug: ensureWellFormed(entitySlug),
     asof: optTime(member, 'asof', o.asof),
     includeQuarantined: o.includeQuarantined === true,
@@ -127,9 +132,10 @@ export const discoverOntologyDimensions: Member<'discoverOntologyDimensions'> = 
   return storeCall({ member }, () => brain.discoverOntologyDimensions({ sourceIds: scopeOf(o) }));
 };
 
-export const findOntologyConflicts: Member<'findOntologyConflicts'> = (brain, opts) => {
+export const findOntologyConflicts: Member<'findOntologyConflicts'> = async (brain, opts) => {
   const member = 'findOntologyConflicts';
   const o = takeOptions(member, opts, ['minConfidence', 'visibility', 'excludeDiary', 'excludePrivate', ...SCOPE],
     IGNORED) as OntologyReadOpts;
-  return storeCall({ member }, () => brain.findOntologyConflicts(readFilters(member, o)));
+  const filters = await readFilters(brain, member, o);
+  return await storeCall({ member }, () => brain.findOntologyConflicts(filters));
 };

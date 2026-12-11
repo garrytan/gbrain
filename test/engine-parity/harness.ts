@@ -295,8 +295,17 @@ export async function enableBeliefCoverage(engine: BrainEngine, backend: ParityB
  */
 export async function restrictFolder(engine: BrainEngine, backend: ParityBackend, sourceId: string, prefix: string, kind: 'rule' | 'pending'): Promise<void> {
   switch (backend) {
-    case 'rust':
-      throw new Error('restrictFolder: the Rust store has no folder access rules; a case reaching this fixture on the Rust arm must stop on a typed refusal first');
+    case 'rust': {
+      // The store's own writes (no BrainEngine member writes rules): the same rule row the SQL arms insert.
+      const brain = (engine as RustEngine).openStore('restrictFolder').brain;
+      await brain.putAccessPolicyState(sourceId);
+      if (kind === 'rule') {
+        await brain.putAccessRule({ source_id: sourceId, rule_id: 'parity-rule', prefix, readable_by: ['member:parity'], revision: 1 });
+      } else {
+        await brain.putAccessPendingCoverage({ source_id: sourceId, prefix, reason: 'pending' });
+      }
+      return;
+    }
     case 'pglite':
     case 'postgres':
       await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
@@ -341,6 +350,8 @@ export interface ParitySuite {
   parityTest<T>(name: string, opts: ParityCaseOpts, scenario: ParityScenario<T>): void;
   /** The open arms (valid inside tests). */
   arms(): readonly ParityArm[];
+  /** Reset one arm's brain (its engine and directory) for a direct store read. */
+  resetArm(arm: ParityArm): Promise<void>;
   /** The backends this file registered arms for (fixed at registration; valid in a file's own afterAll). */
   selected(): readonly ParityBackend[];
 }
@@ -359,6 +370,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   const selected: ParityBackend[] = [...backends, ...(rustArmRequested() ? ['rust' as const] : [])];
   const testFile = callerTestFile(new Error().stack);
   const tally: RustTally = { compared: 0, refused: 0, diverged: 0 };
+  if (rustArmRequested()) PARITY_TALLIES.set(callerTestFile(new Error().stack), tally);
   const sqlTally = {
     pglite: { served: 0, refused: 0, skipped: 0 },
     postgres: { served: 0, refused: 0, skipped: 0 },
@@ -448,8 +460,24 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
     }, opts.timeout ?? 60_000);
   }
 
-  return { parityTest, arms: () => arms, selected: () => selected };
+  return { parityTest, arms: () => arms, resetArm, selected: () => selected };
 }
+
+/**
+ * The Rust arm's running tally for the parity file that called `parityArms` (`compared`, `refused`, `diverged`): a
+ * file's trailing test pins the counts so a case that silently starts refusing (or comparing) where it did not fails
+ * instead of still exiting 0.
+ */
+export function rustArmTally(file: string): RustTally {
+  const tally = PARITY_TALLIES.get(file);
+  if (!tally) throw new Error(`rustArmTally: no tally for ${file}; call it after the parity cases of that file registered`);
+  return tally;
+}
+/**
+ * The per-file tallies, keyed by the parity file's path, so a file can pin its own counts. `parityArms` records one
+ * when it registers the Rust arm.
+ */
+const PARITY_TALLIES = new Map<string, RustTally>();
 
 /** `test/engine-parity/x.test.ts`, the parity file that called `parityArms` (read off the stack), as a divergence row names it. */
 function callerTestFile(stack: string | undefined): string {

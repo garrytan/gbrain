@@ -73,8 +73,8 @@ describe('protected fence text and the search members', () => {
     },
   );
 
-  // The Rust store does not serve these three under `excludePrivate` yet: each case stops on the typed refusal there (so
-  // no secret can come out), and on both SQL engines the secret stays out.
+  // The Rust store does not serve `searchKeywordChunks` or `getChunkWindows` under `excludePrivate` yet: those cases
+  // stop on the typed refusal there (so no secret can come out), and on both SQL engines the secret stays out.
   const noLeak = async (engine: BrainEngine, backend: ParityBackend, read: (q: string) => Promise<unknown[]>) => {
     await defaultPut(engine, backend);
     const leaked = await served(backend, async () => leaks([...await read('heron'), ...await read(FENCED_WORD)]));
@@ -88,10 +88,26 @@ describe('protected fence text and the search members', () => {
     (engine, backend) => noLeak(engine, backend, (q) => engine.searchKeywordChunks(q, { limit: 20, excludePrivate: true })),
   );
 
+  // The Rust store serves searchKeywordPages under `excludePrivate`, as it does searchKeyword, so this case ends on an
+  // answer there and not on a refusal. Like the searchKeyword case it seeds a sealed control page through the typed put,
+  // which is also what puts `putPage` among the calls the Rust arm records.
   parityTest(
     'searchKeywordPages under excludePrivate never returns the fenced secret of a default-put page',
     { methods: ['putPage', 'searchKeywordPages'] },
-    (engine, backend) => noLeak(engine, backend, (q) => engine.searchKeywordPages(q, { limit: 20, excludePrivate: true }, { limit: 20 })),
+    async (engine, backend) => {
+      await seedPage(engine, {
+        slug: CLEAN,
+        input: { type: 'note', title: 'Heron Field Notes', compiled_truth: 'heron field notes', timeline: '' },
+        chunks: [chunk(0, 'heron field notes')],
+      });
+      await defaultPut(engine, backend);
+      const search = (q: string) => served(backend, () => engine.searchKeywordPages(q, { limit: 20, excludePrivate: true }, { limit: 20 }));
+      const byPage = await search('heron');
+      const bySecret = await search(FENCED_WORD);
+      expect({ byPage: leaks(byPage), bySecret: leaks(bySecret) }).toEqual({ byPage: false, bySecret: false });
+      expect(byPage.map((r) => r.slug)).toEqual([CLEAN]);
+      return { byPage: byPage.map((r) => r.slug), bySecret: bySecret.map((r) => r.slug) };
+    },
   );
 
   // The Rust store serves searchTitles under `excludePrivate`, as it does searchKeyword, so this case ends on an answer

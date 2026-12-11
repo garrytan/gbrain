@@ -83,7 +83,7 @@ function chainTextGate(opts: ChainHopOpts): 'body' | 'takes' | undefined {
  */
 async function rankingScope(brain: StoreBrain, member: string, opts: PageReadPolicy | undefined): Promise<Record<string, unknown>> {
   const options = takeOptions(member, opts, SCOPE_KEYS, [...UNREAD_BY_FILTER, 'excludePrivate', ...HYBRID_BAG_KEYS]);
-  const excludePrivate = storePagePolicy(member, opts?.excludePrivate);
+  const excludePrivate = await storePagePolicy(brain, member, opts?.excludePrivate);
   await refuseUnmodelledLineage(brain, member, excludePrivate);
   return { ...scopeOf(options), scoped: !!opts, ...(excludePrivate ? { excludePrivate } : {}) };
 }
