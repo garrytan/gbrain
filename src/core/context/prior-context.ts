@@ -97,6 +97,8 @@ const SHELL_PARTIAL_GET_FLAG_RE = /(?:^|\s)--(?:grep|section|lines|bytes|around[
 const SHELL_PARTIAL_GET_BODY_RE = /(?:^|\s)--body(?:=|\s+)['"]?(?:none|outline|window|grep|section)['"]?(?:\s|$)/i;
 const SHELL_KNOWN_AS_OF_FLAG_RE = /(?:^|\s)--known[-_]as[-_]of(?:=|\s|$)/i;
 const SHELL_LINE_ANCHOR_RE = /#line=[1-9]\d*(?:-[1-9]\d*)?(?:['"\s]|$)/;
+const SHELL_PAGE_READ_CMD_RE = /(?:^|[;&|()\s])(?:\S+\/)?gbrain\s+get(?:\s|$)/i;
+const SHELL_PIPE_CLIP_RE = /\|\s*(?:head|tail|sed|cut|grep|rg|awk)(?:\s|$)/i;
 const CLI_PARTIAL_HEADER_RE = /^\[gbrain\] (?:partial page[:( ]|grep |section )/;
 const CLI_GREP_BLOCK_RE = /^-- lines \d+-\d+ \(match at \d+/;
 
@@ -295,11 +297,12 @@ function getShellCommand(rawArgs: unknown): string | null {
 }
 
 function isShellPageReadCommand(cmd: string): boolean {
-  return /\bgbrain\b/.test(cmd) && /\bget\b/.test(cmd);
+  return SHELL_PAGE_READ_CMD_RE.test(cmd);
 }
 
 function isPartialShellGetCommand(cmd: string): boolean {
   if (!isShellPageReadCommand(cmd)) return false;
+  if (SHELL_PIPE_CLIP_RE.test(cmd)) return true;
   if (SHELL_PARTIAL_GET_BODY_RE.test(cmd)) return true;
   // Historical reads (`--known-as-of`) set aside current-page selectors and return the full recorded page.
   if (SHELL_KNOWN_AS_OF_FLAG_RE.test(cmd)) return false;

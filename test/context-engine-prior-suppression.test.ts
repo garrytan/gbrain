@@ -679,6 +679,20 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
         ],
       },
       {
+        label: 'shell gbrain get piped into head -5 (clipped stdout with YAML frontmatter)',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_sh_pipe', name: 'bash', arguments: { command: `gbrain get ${TARGET_SLUG} | head -5` } }] },
+          { role: 'toolResult', toolCallId: 'p_sh_pipe', toolName: 'bash', content: `---\ntitle: ${TARGET_TITLE}\n---\nfirst lines` },
+        ],
+      },
+      {
+        label: 'compound shell command gbrain list && kubectl get (TSV catalog must not match gbrain get)',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_sh_comp', name: 'bash', arguments: { command: 'gbrain list && kubectl get pods' } }] },
+          { role: 'toolResult', toolCallId: 'p_sh_comp', toolName: 'bash', content: `${TARGET_SLUG}\treference\t2026-04-01\t${TARGET_TITLE}` },
+        ],
+      },
+      {
         label: 'fetch returning quarantined empty body (metadata.quarantined.body_omitted)',
         prior: [
           { role: 'assistant', content: [{ type: 'toolCall', id: 'p_f_quar', name: 'fetch', arguments: { id: TARGET_SLUG } }] },

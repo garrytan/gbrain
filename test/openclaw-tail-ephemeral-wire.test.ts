@@ -2095,6 +2095,14 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
         const fallbackRes = await fallbackFactory({ workspaceDir: ws }).assemble({ sessionId: 's-def-fb', sessionKey: 'agent:main:main', messages: [], prompt: 'Check tasks' });
         expect(fallbackRes.systemPromptAddition).toContain('Default mode task');
 
+        // Manifest must omit JSON-schema "default" on promptCacheMode (matching contextFolding) so OpenClaw hosts
+        // do not materialize a pluginConfig default that would shadow file-plane `context.prompt_cache_mode = legacy`.
+        const rootManifest = JSON.parse(readFileSync(join(import.meta.dir, '..', 'openclaw.plugin.json'), 'utf8')) as {
+          configSchema: { properties: { promptCacheMode: { default?: unknown; description: string } } };
+        };
+        expect(rootManifest.configSchema.properties.promptCacheMode.default).toBeUndefined();
+        expect(rootManifest.configSchema.properties.promptCacheMode.description).toContain('tail_ephemeral (default');
+
         // 3. Explicit legacy opt-out disables tail hooks even when allowModelRequest + allowConversationAccess are granted.
         const optOutHooks: string[] = [];
         let optOutFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
