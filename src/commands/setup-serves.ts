@@ -103,8 +103,8 @@ export const PGLITE_SEVERAL_NOTE = 'PGLite lets one process at a time open this 
  * GST-4043: a gbrain child on the brain setup was run against (chosenBrainEnv: an explicit --brain, else what the harness
  * resolves); a thin client ignores the variable, where an explicit --brain refuses.
  */
-function child(launcher: string, args: string[], env: Record<string, string> = {}): { ok: boolean; stdout: string; stderr: string } {
-  const r = bunSpawnSync([launcher, ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, ...chosenBrainEnv(), ...env } });
+function child(launcher: string, args: string[], env: Record<string, string> = {}, timeoutMs?: number): { ok: boolean; stdout: string; stderr: string } {
+  const r = bunSpawnSync([launcher, ...args], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, ...chosenBrainEnv(), ...env }, ...(timeoutMs ? { timeout: timeoutMs } : {}) });
   return { ok: r.exitCode === 0, stdout: r.stdout?.toString() ?? '', stderr: r.stderr?.toString() ?? '' };
 }
 
@@ -125,8 +125,8 @@ export function servesRoster(flags: ServesFlags, harness: string): string[] | Op
 }
 
 /** The brain's serves view through a child, or the child's error when it cannot read the brain. */
-export function readServesStatus(launcher: string): { status: ServesStatus } | { error: string } {
-  const r = child(launcher, ['access', 'serves', '--json', '--no-open-pages']);
+export function readServesStatus(launcher: string, opts?: { timeoutMs?: number }): { status: ServesStatus } | { error: string } {
+  const r = child(launcher, ['access', 'serves', '--json', '--no-open-pages'], {}, opts?.timeoutMs);
   const status = r.ok ? parsed<ServesStatus>(r.stdout) : null;
   return status && 'serves' in status ? { status } : { error: (r.stderr || r.stdout).trim() || 'gbrain access serves --json printed nothing' };
 }

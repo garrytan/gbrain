@@ -61,6 +61,9 @@ export interface CliHelpFlag {
   name: string;
   type: 'boolean' | 'string' | 'number' | 'enum';
   values?: readonly string[];
+  /** `number` only: when either bound is set, the value must be an integer within [min, max]. */
+  min?: number;
+  max?: number;
   desc: string;
   /** Effects the flag authorizes or triggers (e.g. `--yes` on paid work). */
   consent?: readonly Effect[];

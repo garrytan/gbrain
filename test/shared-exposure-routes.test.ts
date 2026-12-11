@@ -7,7 +7,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 
 const CODE = 'unscoped_multi_user_token';
@@ -81,6 +81,23 @@ describe('harness-side routes', () => {
     expect(r.stderr).toContain(CODE);
     expect(r.stdout).not.toContain(`[${CODE}]`);
   }, 60_000);
+
+  test('skillpack scaffold stays silent on a one-person brain for both --harness and workspace routes (#10306)', async () => {
+    const b = box();
+    const bin = join(b.root, 'gbrain');
+    writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${join(import.meta.dir, '..', 'src', 'cli.ts')}' "$@"\n`);
+    chmodSync(bin, 0o755);
+    const envWithBin = { ...b.env, PATH: `${b.root}${delimiter}${process.env.PATH ?? ''}` };
+    expect((await runCli(['init', '--pglite', '--no-embedding', '--non-interactive'], { env: envWithBin, cwd: b.root, timeoutMs: 120_000 })).exitCode).toBe(0);
+    const ws = join(b.home, '.openclaw', 'workspace');
+    mkdirSync(ws, { recursive: true });
+    const harnessRun = await runCli(['skillpack', 'scaffold', '--harness', 'openclaw', '--workspace', ws, '--dry-run', '--json'], { env: envWithBin, cwd: b.root });
+    expect(harnessRun.stderr).not.toContain(CODE);
+    expect(harnessRun.stdout).not.toContain(`[${CODE}]`);
+    const wsRun = await runCli(['skillpack', 'scaffold', 'book-mirror', '--workspace', ws, '--dry-run', '--json'], { env: envWithBin, cwd: b.root });
+    expect(wsRun.stderr).not.toContain(CODE);
+    expect(wsRun.stdout).not.toContain(`[${CODE}]`);
+  }, 120_000);
 
   test('connect --harness hermes adds warnings to its receipt; --harness claude-code does not', async () => {
     const b = box();
