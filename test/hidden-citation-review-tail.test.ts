@@ -1,5 +1,5 @@
 /** A remote tail digest cannot reveal a private citation continued across segments. */
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -18,6 +18,9 @@ import { remoteTargetHidden } from '../src/core/persistence/page-visibility.ts';
 import { storedWriterCallerAccess } from '../src/core/persistence/page-visibility.ts';
 import { prepareAppendMutation } from '../src/core/persistence/page-append.ts';
 import { createSegmentedPage } from './helpers/segmented-page.ts';
+import { setTokenMinTrust } from '../src/core/trust/min-trust.ts';
+import { linkMember } from '../src/core/access/actor.ts';
+import { openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
 
 const OWNER = 'tail-owner', READER = 'tail-reader', UNLISTED = 'tail-unlisted';
 const HIDDEN = 'notes/tail-private-source';
@@ -102,6 +105,29 @@ for (const kind of testBackends()) {
     const access = await storedWriterCallerAccess(engine, authority);
     const guarded = await withCallerAccess(access, () => hiddenCitationTailGuarded(engine, 'default', `- **2026-12-01** | ${HIDDEN} — hidden\n`));
     expect(guarded).toBe(false);
+  }, 180_000);
+
+  // A queued write is judged by the visibility the accepted request had: the credential's trust floor (min_trust) is
+  // part of it for a legacy token and for an attested actor speaking through one, as for an OAuth client.
+  test(`keeps a legacy token's trust floor, for itself and for an attested actor, when a queued write rebuilds its access (${kind})`, async () => {
+    const citation = `- **2026-12-01** | ${HIDDEN} — hidden\n`;
+    const writer = await mintLegacyToken(engine, { name: 'tail floored owner', scopes: ['write'], takesHolders: ['world'] });
+    await bindCredential(engine, { kind: 'token', id: writer.id }, { member: OWNER });
+    // An attest credential is bound to no member; it speaks for the reader, who may read the cited page.
+    const attester = await mintLegacyToken(engine, { name: 'tail floored attester', scopes: ['write'], takesHolders: ['world'] });
+    await bindCredential(engine, { kind: 'token', id: attester.id }, { attestActor: 'qm', attestOps: ['memory_write'] });
+    await linkMember(engine, READER, 'qm', 'U0TAILREADER');
+    const authority = { version: 1 as const, principal: { kind: 'legacy_token' as const, id: writer.id }, remote: true,
+      sourceId: 'default', sourceIncarnation: 'test', scopes: ['write'], operations: null, slugPrefixes: null };
+    const attested = { ...authority, principal: { kind: 'legacy_token' as const, id: attester.id },
+      actingFor: { system: 'qm', external_id: 'U0TAILREADER', member: READER }, attestedOp: 'memory_write' };
+    const guarded = async (a: typeof authority) => withCallerAccess(await storedWriterCallerAccess(engine, a), () => hiddenCitationTailGuarded(engine, 'default', citation));
+    // Without a floor both callers read the cited page (its readers are the owner and the reader).
+    expect([await guarded(authority), await guarded(attested)]).toEqual([false, false]);
+    for (const id of [writer.id, attester.id]) await setTokenMinTrust(engine, id, 'user_confirmed');
+    expect((await storedWriterCallerAccess(engine, authority)).minTrust).toBe('user_confirmed');
+    expect((await storedWriterCallerAccess(engine, attested)).minTrust).toBe('user_confirmed');
+    expect([await guarded(authority), await guarded(attested)]).toEqual([true, true]);
   }, 180_000);
 
   test(`accepts an owner append precondition after a hidden citation begins before the segmented tail (${kind})`, async () => {
@@ -201,3 +227,26 @@ for (const kind of testBackends()) {
     await expect(prepareAppendMutation(engine, row as never, { engine: kind, embedding_disabled: true } as never)).rejects.toMatchObject({ code: 'tail_changed' });
   }, 180_000);
 }
+
+// The Rust engine reads a legacy token's trust floor the queued-write access check needs, like the SQL engines: the live
+// row's value, and nothing once the token is revoked or missing.
+describe.skipIf(!rustArmRequested())('rust', () => {
+  test('reads a legacy token\'s trust floor while the token is active, and none once it is revoked or missing', async () => {
+    const rust = await openRustBrain();
+    try {
+      const engine = rust.engine as unknown as BrainEngine;
+      // The Rust engine mints no token through raw SQL; its typed insert writes the rows.
+      const insert = (row: Record<string, unknown>) => (engine as unknown as { insertAccessToken(r: Record<string, unknown>): Promise<{ id: string }> }).insertAccessToken(row);
+      const open = await insert({ name: 'rust open', token_hash: 'rust-open-hash' });
+      const floored = await insert({ name: 'rust floored', token_hash: 'rust-floored-hash', min_trust: 'tool_observed' });
+      const revoked = await insert({ name: 'rust revoked', token_hash: 'rust-revoked-hash', min_trust: 'tool_observed', revoked_at: new Date() });
+      expect(await engine.readActiveAccessTokenGrant(open.id, 'min_trust')).toEqual({ value: null });
+      expect(await engine.readActiveAccessTokenGrant(floored.id, 'min_trust')).toEqual({ value: 'tool_observed' });
+      expect(await engine.readActiveAccessTokenGrant(revoked.id, 'min_trust')).toBeNull();
+      expect(await engine.readActiveAccessTokenGrant(randomUUID(), 'min_trust')).toBeNull();
+    } finally {
+      await rust.engine.disconnect();
+      removeBrainDir(rust.dir);
+    }
+  }, 180_000);
+});

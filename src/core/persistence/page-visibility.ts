@@ -15,7 +15,7 @@ import type { BrainEngine } from '../engine.ts';
 import { readConfigMap, type ConfigReader } from '../config-values.ts';
 import { noGrantFloorReads } from '../source-resolver.ts';
 import { hasScope } from '../scope.ts';
-import { storedMinTrust } from '../trust/tier.ts';
+import { storedMinTrust, type TrustTier } from '../trust/tier.ts';
 import { viewedEngine } from './switches.ts';
 import { ownerOnlyPresentSql, ownerOnlySourceSql, ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { renderWriterReadPolicy, type WriterReadPolicy } from '../engine-sql/remote-links.ts';
@@ -364,21 +364,33 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
  */
 export async function storedWriterCallerAccess(engine: BrainEngine, authority: WriteAuthority) {
   if (!authority.remote) return {};
+  // The connection's trust floor, read live so a floor raised after the write was queued still holds: an OAuth client's
+  // row or a legacy token's row, as the request read it. It also holds over an attested actor's record, as dispatch adds
+  // it there. A revoked or missing token takes the strictest floor; a failed read throws, since dropping the floor would
+  // let a citation check pass text the floor hides.
+  const minTrust = await storedPrincipalMinTrust(engine, authority.principal);
+  const floor = minTrust ? { minTrust } : {};
   if (authority.actingFor && !Array.isArray(authority.actingFor)) {
     const actor = parseStoredActor(authority.actingFor);
-    if (!actor) return {};
+    if (!actor) return floor;
     const identity = await storedActorIdentity(engine, authority.principal, actor, authority.attestedOp);
-    return attestedCallerAccess(engine, actor, identity);
+    return { ...(await attestedCallerAccess(engine, actor, identity)), ...floor };
   }
   const principal = authority.principal.kind === 'oauth_client' || authority.principal.kind === 'legacy_token'
     ? { kind: authority.principal.kind, id: authority.principal.id } : undefined;
-  // The connection's trust floor, read live so a floor raised after the write was queued still holds (an OAuth client's
-  // row; a legacy token has no typed read of it, so its queued write's citation check applies the brain-wide floor only).
-  // A failed read throws: dropping the floor instead would let the check pass a citation the floor hides.
-  const minTrust = principal?.kind === 'oauth_client' ? storedMinTrust((await engine.readOauthClient(principal.id))?.min_trust) : undefined;
-  return remoteCallerAccess(engine, principal ? { token: '', clientId: principal.id, principal, scopes: [], ...(minTrust ? { minTrust } : {}) } : undefined, [],
+  return remoteCallerAccess(engine, principal ? { token: '', clientId: principal.id, principal, scopes: [], ...floor } : undefined, [],
     authority.principal.kind === 'local_stdio' ? 'stdio' : 'http', authority.actingFor as AudiencePrincipal[] | undefined,
     authority.stdioMember);
+}
+
+const TOKEN_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function storedPrincipalMinTrust(engine: BrainEngine, principal: WriteAuthority['principal']): Promise<TrustTier | undefined> {
+  if (principal.kind === 'oauth_client') return storedMinTrust((await engine.readOauthClient(principal.id))?.min_trust);
+  if (principal.kind !== 'legacy_token') return undefined;
+  // An id that is not a UUID names no token row (the read would fail its cast): the strictest floor, as for a missing row.
+  const row = TOKEN_ID_RE.test(principal.id) ? await engine.readActiveAccessTokenGrant(principal.id, 'min_trust') : null;
+  return row ? storedMinTrust(row.value) : 'user_confirmed';
 }
 
 /**

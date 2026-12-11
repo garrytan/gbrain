@@ -24,6 +24,7 @@ export const CREDENTIAL_SQL = {
     `,
   token_private_pages: 'SELECT private_pages FROM access_tokens WHERE id = $1::uuid AND revoked_at IS NULL',
   token_permissions: 'SELECT permissions FROM access_tokens WHERE id = $1::uuid AND revoked_at IS NULL',
+  token_min_trust: 'SELECT min_trust FROM access_tokens WHERE id = $1::uuid AND revoked_at IS NULL',
   token_live: 'SELECT 1 FROM access_tokens WHERE id::text = $1 AND revoked_at IS NULL',
   client_live: 'SELECT 1 FROM oauth_clients WHERE client_id = $1 AND deleted_at IS NULL',
   client_columns_preflight: `
@@ -289,10 +290,10 @@ export async function readTokenLifetimeClampedClients(tx: Raw): Promise<string[]
   return rows.map(r => r.client_id);
 }
 
-export type ActiveTokenGrantField = 'private_pages' | 'permissions';
+export type ActiveTokenGrantField = 'private_pages' | 'permissions' | 'min_trust';
 
 export async function readActiveAccessTokenGrant(tx: Raw, id: string, field: ActiveTokenGrantField): Promise<{ value: unknown } | null> {
-  const [row] = await tx.executeRaw<Record<string, unknown>>(field === 'private_pages' ? CREDENTIAL_SQL.token_private_pages : CREDENTIAL_SQL.token_permissions, [id]);
+  const [row] = await tx.executeRaw<Record<string, unknown>>(CREDENTIAL_SQL[`token_${field}`], [id]);
   return row ? { value: row[field] } : null;
 }
 
