@@ -26,6 +26,7 @@ import { admitWrite, admitWriteGroupInTransaction, claimNextWrite, getWriteReque
 import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
 import { cancelWriteRequest } from '../src/core/persistence/control.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { operations } from '../src/core/operations.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
@@ -269,20 +270,26 @@ for (const kind of testBackends()) {
     const putPage = operations.find(o => o.name === 'put_page')!;
     const content = (title: string) => `---\ntype: note\ntitle: ${title}\n---\n\nA body queued behind another claim and published on replay.`;
     const results: Record<string, unknown> = {};
-    for (const [name, auth, expected] of [['token', tokenAuth, ALICE], ['oauth', clientAuth, null]] as const) {
-      const ctx = remoteCtx(auth as never);
-      // Another claim holds the head of the queue, so a wait_ms=0 put_page is accepted and left queued.
-      const { row: blocker } = await admitPending('put_page', `notes/blocker-${name}`, { content: content('Blocker') }, tokenAuth);
-      const slug = `notes/queued-now-${name}`;
-      const requestId = randomUUID();
-      const pending = await putPage.handler(ctx, { slug, content: content(slug), request_id: requestId, wait_ms: 0 }).then(() => 'committed', (e: { code?: string }) => e.code);
-      const [stored] = await engine.executeRaw<{ authority: Record<string, unknown> }>("SELECT authority FROM persistence_requests WHERE slug = $1 AND state = 'queued'", [slug]);
-      await engine.executeRaw("UPDATE persistence_requests SET state='cancelled', completed_at=now() WHERE id=$1::uuid", [blocker.id]);
-      const replays = await Promise.all([1, 2].map(() => putPage.handler(ctx, { slug, content: content(slug), request_id: requestId }).then(() => 'committed', (e: { code?: string }) => e.code)));
-      const landed = await engine.readPageSnapshot(slug, { sourceId: 'default' });
-      results[name] = { pending, recordedMember: stored?.authority.admissionMember, replays, landed: landed !== null };
-      expect(results[name]).toEqual({ pending: 'write_pending', recordedMember: expected, replays: ['committed', 'committed'], landed: true });
-    }
+    try {
+      for (const [name, auth, expected] of [['token', tokenAuth, ALICE], ['oauth', clientAuth, null]] as const) {
+        const ctx = remoteCtx(auth as never);
+        // put_page starts this process's persistence consumer, which claims and publishes queued rows in the background.
+        // Stop it before the blocker is admitted, so the blocker claimed next is this test's own claim (on Postgres the
+        // consumer left by the previous pass could otherwise take it first, and claimNextWrite would find nothing).
+        await disposePersistenceConsumer(engine);
+        // Another claim holds the head of the queue, so a wait_ms=0 put_page is accepted and left queued.
+        const { row: blocker } = await admitPending('put_page', `notes/blocker-${name}`, { content: content('Blocker') }, tokenAuth);
+        const slug = `notes/queued-now-${name}`;
+        const requestId = randomUUID();
+        const pending = await putPage.handler(ctx, { slug, content: content(slug), request_id: requestId, wait_ms: 0 }).then(() => 'committed', (e: { code?: string }) => e.code);
+        const [stored] = await engine.executeRaw<{ authority: Record<string, unknown> }>("SELECT authority FROM persistence_requests WHERE slug = $1 AND state = 'queued'", [slug]);
+        await engine.executeRaw("UPDATE persistence_requests SET state='cancelled', completed_at=now() WHERE id=$1::uuid", [blocker.id]);
+        const replays = await Promise.all([1, 2].map(() => putPage.handler(ctx, { slug, content: content(slug), request_id: requestId }).then(() => 'committed', (e: { code?: string }) => e.code)));
+        const landed = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+        results[name] = { pending, recordedMember: stored?.authority.admissionMember, replays, landed: landed !== null };
+        expect(results[name]).toEqual({ pending: 'write_pending', recordedMember: expected, replays: ['committed', 'committed'], landed: true });
+      }
+    } finally { await disposePersistenceConsumer(engine); }
   }), 180_000);
 
   // The same rebind for an OAuth client credential (the second principal kind): publication refuses it exactly as a
