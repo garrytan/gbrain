@@ -115,3 +115,32 @@ parityTest('the trusted local caller keeps keyword_zero for an absent word only,
   expect(out).toEqual({ 'search hidden': false, 'search absent': true, 'query hidden': false, 'query absent': true });
   return out;
 });
+
+parityTest('a remote member reads no alias that only a hidden bullet declares (fanout, notices), and still reads the public one', {
+  methods: ['putPage'],
+}, async engine => {
+  const alice = await seed(engine);
+  const seen: Record<string, boolean> = {};
+  for (const tool of ['search', 'query']) {
+    const remote = await call(engine, tool, { query: 'Rowan Oracle Account' }, alice);
+    seen[`${tool} remote hidden alias`] = remote.includes(HIDDEN_CODE);
+    seen[`${tool} remote public alias`] = remote.includes(PUBLIC_CODE);
+  }
+  seen['search local hidden alias'] = (await call(engine, 'search', { query: 'Rowan Oracle Account' })).includes(HIDDEN_CODE);
+  expect(seen).toEqual({
+    'search remote hidden alias': false, 'search remote public alias': true,
+    'query remote hidden alias': false, 'query remote public alias': true,
+    'search local hidden alias': true,
+  });
+  return seen;
+});
+
+parityTest('a single-word query or search for a hidden word answers a remote member with the whole reply an absent word gets (the grade included)', {
+  methods: ['putPage', 'matchTextsToWebsearch'],
+}, async engine => {
+  const alice = await seed(engine);
+  // The query op's grade (`crag`) was read off the unfiltered rows: a hidden word graded weak, an absent word graded empty.
+  const { differs, replies } = await oracleDiffs(engine, alice, [['search', 'search', w => ({ query: w })], ['query', 'query', w => ({ query: w })]], call);
+  expect(differs).toEqual([]);
+  return replies;
+});
