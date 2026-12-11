@@ -5,6 +5,7 @@
 mod common;
 
 use common::TempDir;
+use gbrain_store::error::STORE_CORRUPT;
 use gbrain_store::link_queries::{
     ChainHopOptions, DerivedItem, FanoutOptions, GraphScope, LinkSourcesOptions, OrphanOptions,
     PageRef, RemoveBySourceOptions,
@@ -13,12 +14,13 @@ use gbrain_store::links::{AddLinkOptions, LinkScope};
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::redb_kv::RedbKv;
 use gbrain_store::sources::SourceInput;
-use gbrain_store::{OpenOptions, Store, SystemEnv};
+use gbrain_store::{Kv, OpenOptions, Store, SystemEnv, keys};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 struct Brain {
     _dir: TempDir,
+    kv: Arc<RedbKv>,
     store: Store,
 }
 
@@ -26,8 +28,13 @@ impl Brain {
     fn new(name: &str) -> Self {
         let dir = TempDir::new(name);
         let kv = Arc::new(RedbKv::open_path(&dir.path().join("records.redb")).unwrap());
-        let store = Store::open_kv(kv, Arc::new(SystemEnv), OpenOptions::default()).unwrap();
-        Brain { _dir: dir, store }
+        let store =
+            Store::open_kv(kv.clone(), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+        Brain {
+            _dir: dir,
+            kv,
+            store,
+        }
     }
 
     fn source(&self, id: &str) {
@@ -679,6 +686,33 @@ fn relational_fanout_walks_typed_edges() {
         )
         .unwrap();
     assert!(scoped.is_empty());
+}
+
+/// A page record whose id key is gone (an old or damaged store) is a corrupt record, not a program
+/// bug: the walk refuses with `store_corrupt` instead of panicking.
+#[test]
+fn relational_fanout_refuses_a_seed_whose_id_key_is_missing() {
+    let b = Brain::new("lq-fanout-dangling");
+    let (seed, _) = b.page("seed", "default", "note");
+    b.page("inv-a", "default", "note");
+    b.link("seed", "inv-a", "invested_in", "markdown");
+
+    let mut tx = b.kv.begin_write().unwrap();
+    tx.delete(&keys::page_id(seed)).unwrap();
+    tx.commit().unwrap();
+
+    let options = FanoutOptions {
+        link_types: Some(vec!["invested_in".into()]),
+        direction: Some("out".into()),
+        depth: 1,
+        limit: 50,
+        ..FanoutOptions::default()
+    };
+    let error = b
+        .store
+        .relational_fanout(&["seed".into()], &options)
+        .expect_err("a seed page with no id key is refused");
+    assert_eq!(error.code, STORE_CORRUPT);
 }
 
 #[test]
