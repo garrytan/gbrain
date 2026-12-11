@@ -291,7 +291,8 @@ describe('(a, b) the served call path: the remote refusal runs before the dispat
   test('a call in a held transaction is picked up by this branch of prepareCall', () => {
     const held = prepare().find(s => s.startsWith('if (frame.txn !== undefined)'))!;
     // Reason: a held call is dispatched on the transaction's handle by runInTransaction (section b), after the refusal above.
-    expect(held).toBe("if (frame.txn !== undefined) { let claim: MemberClaim | null; try { claim = frameMemberClaim(member, frame.claim); } catch (error) { replyDirect(id, member, error); return; } const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined; if (principal!.kind === 'member_token' && await grantMoved(side.engine, token!, prepared, opts.verify, member)) { replyDirect(id, member, servedAuthRefused('grant_moved', member)); return; } void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn), { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim, memberKey: principal!.kind === 'member_token' }); return; }");
+    // The frame's stored_slug goes with it only as a claim, which runInTransaction checks (served/stored-slug-claim.ts).
+    expect(held).toBe("if (frame.txn !== undefined) { let claim: MemberClaim | null; try { claim = frameMemberClaim(member, frame.claim); } catch (error) { replyDirect(id, member, error); return; } const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined; if (principal!.kind === 'member_token' && await grantMoved(side.engine, token!, prepared, opts.verify, member)) { replyDirect(id, member, servedAuthRefused('grant_moved', member)); return; } void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn), { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim, memberKey: principal!.kind === 'member_token', ...(typeof frame.stored_slug === 'string' ? { storedSlug: frame.stored_slug } : {}) }); return; }");
   });
 });
 
@@ -720,6 +721,7 @@ describe('every place server-side code reaches the store or an engine member', (
       'served/store-returning.ts | servedConnectionOf | [SERVED_CONNECTION] on engine': 'a symbol-keyed registry of connections; not a member name',
       'served/store-returning.ts | unregisterServedBrain | [SERVED_BRAIN] on engine': 'a symbol-keyed registry of the stores a served owner call returned; not a member name',
       'served/store-returning.ts | unregisterServedConnection | [SERVED_CONNECTION] on engine': 'a symbol-keyed registry of connections; not a member name',
+      'served/stored-slug-claim.ts | storedSlugClaimHolds | withRemoteCaller': 'the stored-slug claim check reads its page as the frame\'s caller: the remote mark it runs under is the frame\'s own, never a widening',
     };
     expectRuled(found, reasons);
     // The owner's dynamic engine lookups are those of the served-owner whole operations SERVED_STORE_KEYS and SERVED_STORE_CALL (a member
@@ -1015,6 +1017,10 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
   "served/store-returning.ts": {
     reason: "symbol-keyed registries of the stores a served owner call returned; not member names",
     reach: ['engine[?] x4'],
+  },
+  "served/stored-slug-claim.ts": {
+    reason: "the owner's stored-slug claim check reads one page snapshot per claimed source, only for a listed write member, inside the caller's member claim, remote mark and access record (EMBER-mu-1c N1 + CARBON-1)",
+    reach: ['reader.readPageSnapshot x2'],
   },
 };
 
