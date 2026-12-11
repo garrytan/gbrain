@@ -197,24 +197,29 @@ type CitedHidden = (slug: string) => Promise<boolean>;
 
 /**
  * The tail of a segmented region: its last rows' raw text, guarded when one of those rows holds a protected or facts
- * region, or (D8, given `hidden`) a citation block of a page that reader cannot read.
+ * region, or (D8, given `hidden`) the region holds a citation block of a page that reader cannot read. That check reads
+ * the whole region, like an inline region's and like the remote tail digest (N3-7): a hidden block that starts in an
+ * earlier segment can run on into the last 4 KiB, so the last rows alone cannot say the tail is clear. A missing
+ * segment text throws.
  */
 async function segmentedRegionTail(engine: BrainEngine, sourceId: string, page: Pick<SplicePage, 'id' | 'generation'>, region: 'truth' | 'timeline',
   hidden?: CitedHidden): Promise<RegionTail> {
   const rows = await engine.executeRaw<{ sha256: Uint8Array; byte_len: number; guarded: boolean }>(`SELECT sha256, byte_len,
       (protected_regions <> '[]'::jsonb OR facts_slots <> '[]'::jsonb) AS guarded FROM page_body_manifest
     WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$2) AND region=$3 AND byte_len > 0
-    ORDER BY seq DESC LIMIT 8`, [page.id, page.generation, region]);
+    ORDER BY seq DESC${hidden ? '' : ' LIMIT 8'}`, [page.id, page.generation, region]);
   const tail: typeof rows = [];
   for (let i = 0, bytes = 0; i < rows.length && bytes < APPEND_TAIL_BYTES; i++) { tail.unshift(rows[i]!); bytes += Number(rows[i]!.byte_len); }
   if (!tail.length) return { region, bytes: new Uint8Array(), guarded: false };
-  const texts = await engine.readSegmentTexts(sourceId, tail.map(r => r.sha256));
-  const raw = Buffer.concat(tail.map(r => {
+  const read = hidden ? [...rows].reverse() : tail;
+  const texts = await engine.readSegmentTexts(sourceId, read.map(r => r.sha256));
+  const textOf = (r: typeof rows[number]) => {
     const text = texts.get(Buffer.from(r.sha256).toString('hex'));
     if (!text) throw new Error(`Segment text ${Buffer.from(r.sha256).toString('hex')} of page ${page.id} is missing.`);
     return text;
-  }));
-  const guarded = tail.some(r => r.guarded) || (!!hidden && await regionHoldsHiddenCitation(engine, sourceId, raw.toString('utf8'), hidden));
+  };
+  const raw = Buffer.concat(tail.map(textOf));
+  const guarded = tail.some(r => r.guarded) || (!!hidden && await regionHoldsHiddenCitation(engine, sourceId, Buffer.concat(read.map(textOf)).toString('utf8'), hidden));
   return { region, bytes: raw.subarray(Math.max(0, raw.length - APPEND_TAIL_BYTES)), guarded };
 }
 
@@ -234,13 +239,16 @@ async function regionTail(engine: BrainEngine, snapshot: PageSnapshot, region: A
   return tail;
 }
 
-/** Does this region text cite a page `hidden` names? (Never refuses an append on a read error.) */
+/**
+ * Does this region text cite a page `hidden` names? Fails closed: when the check cannot run, the region counts as
+ * holding one, so its tail stays guarded (a remote expected-tail append answers tail_changed with no tail digest).
+ */
 async function regionHoldsHiddenCitation(engine: BrainEngine, sourceId: string, text: string, hidden: CitedHidden): Promise<boolean> {
   try {
     const { hiddenSourceSlugs } = await import('../timeline-source-blocks.ts');
     return (await hiddenSourceSlugs(engine, sourceId, [text], hidden)).size > 0;
   } catch {
-    return false;
+    return true;
   }
 }
 
