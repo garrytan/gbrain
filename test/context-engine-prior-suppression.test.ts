@@ -623,6 +623,20 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
           { role: 'toolResult', toolCallId: 'p_err', toolName: 'get_page', isError: true, content: `page_not_found: ${TARGET_SLUG}` },
         ],
       },
+      {
+        label: 'foreign mcp__kv__get returning catalog listing (toolResult)',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_kv_get', name: 'mcp__kv__get', arguments: { key: 'index' } }] },
+          { role: 'toolResult', toolCallId: 'p_kv_get', toolName: 'mcp__kv__get', content: JSON.stringify({ pages: [{ slug: TARGET_SLUG, title: TARGET_TITLE }] }) },
+        ],
+      },
+      {
+        label: 'foreign mcp__kv__get returning catalog listing (Anthropic tool_result block)',
+        prior: [
+          { role: 'assistant', content: [{ type: 'tool_use', id: 'p_kv_blk', name: 'mcp__kv__get', input: { key: 'index' } }] },
+          { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'p_kv_blk', content: JSON.stringify({ pages: [{ slug: TARGET_SLUG, title: TARGET_TITLE }] }) }] },
+        ],
+      },
     ];
 
     for (const c of partialCases) {

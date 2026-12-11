@@ -21,6 +21,12 @@ interface ToolCallMeta {
   args: unknown;
 }
 
+interface ParsedToolPayload {
+  core: string;
+  jsonObj: Record<string, unknown> | null;
+  jsonParsed: { ok: true; value: unknown } | { ok: false } | null;
+}
+
 const CATALOG_TOOL_NAMES = new Set([
   'list_pages',
   'find_pages',
@@ -43,7 +49,6 @@ const CATALOG_TOOL_NAMES = new Set([
 
 const PAGE_READ_TOOL_NAMES = new Set([
   'get_page',
-  'get',
   'fetch',
 ]);
 
@@ -225,6 +230,17 @@ function parseJsonIgnoringGbrainTrailer(core: string): { ok: true; value: unknow
   return { ok: false };
 }
 
+function parseToolPayload(text: string): ParsedToolPayload {
+  const core = stripGbrainNoticeTrailer(text);
+  if (!core) return { core: '', jsonObj: null, jsonParsed: null };
+  if (core.startsWith('{') || core.startsWith('[')) {
+    const jsonParsed = parseJsonIgnoringGbrainTrailer(core);
+    const jsonObj = jsonParsed.ok && isRecord(jsonParsed.value) ? jsonParsed.value : null;
+    return { core, jsonObj, jsonParsed };
+  }
+  return { core, jsonObj: null, jsonParsed: null };
+}
+
 function collectToolCallsByCallId(messages: readonly PriorContextMessage[]): Map<string, ToolCallMeta> {
   const byId = new Map<string, ToolCallMeta>();
   for (const m of messages) {
@@ -268,7 +284,7 @@ function isPartialShellGetCommand(cmd: string): boolean {
 function isPartialPageCall(normToolName: string | null, rawArgs: unknown): boolean {
   const args = parseToolCallArgs(rawArgs);
   if (!args) return false;
-  if (normToolName === 'get_page' || normToolName === 'get') {
+  if (normToolName === 'get_page') {
     if (
       hasNonEmptyArg(args.grep) ||
       hasNonEmptyArg(args.section) ||
@@ -378,6 +394,12 @@ function isPartialCliPageText(core: string): boolean {
   return last !== first && CLI_PARTIAL_HEADER_RE.test(last);
 }
 
+function isPartialPayloadParsed(parsed: ParsedToolPayload): boolean {
+  if (!parsed.core) return false;
+  if (parsed.jsonObj) return isPartialPageRecord(parsed.jsonObj);
+  return isPartialCliPageText(parsed.core);
+}
+
 /**
  * Detect partial, filtered, sliced, or truncated page-read payloads (JSON
  * `get_page` grep/section/window/outline/none responses, truncated `fetch`
@@ -385,22 +407,11 @@ function isPartialCliPageText(core: string): boolean {
  * `[gbrain ...]` notice trailers in linear time.
  */
 export function isPartialPagePayload(text: string): boolean {
-  const core = stripGbrainNoticeTrailer(text);
-  if (!core) return false;
-  if (core.startsWith('{')) {
-    const parsedResult = parseJsonIgnoringGbrainTrailer(core);
-    if (parsedResult.ok && isRecord(parsedResult.value)) {
-      return isPartialPageRecord(parsedResult.value);
-    }
-  }
-  return isPartialCliPageText(core);
+  return isPartialPayloadParsed(parseToolPayload(text));
 }
 
-function isToolErrorJsonPayload(text: string): boolean {
-  const core = stripGbrainNoticeTrailer(text);
-  if (!core.startsWith('{')) return false;
-  const parsedResult = parseJsonIgnoringGbrainTrailer(core);
-  return parsedResult.ok && isRecord(parsedResult.value) && 'error' in parsedResult.value && !hasPageBodyField(parsedResult.value);
+function isToolErrorParsed(parsed: ParsedToolPayload): boolean {
+  return parsed.jsonObj !== null && 'error' in parsed.jsonObj && !hasPageBodyField(parsed.jsonObj);
 }
 
 function isCatalogEntry(item: unknown): boolean {
@@ -409,30 +420,23 @@ function isCatalogEntry(item: unknown): boolean {
   return typeof item.slug === 'string' && !hasPageBodyField(item);
 }
 
-/**
- * Fallback shape check for unnamed / shell-wrapped tool results: returns true
- * when a tool output is a catalog listing (JSON array/wrapper of slug metadata
- * without page bodies, or TSV `gbrain list` output).
- */
-export function isCatalogToolPayload(text: string): boolean {
-  const core = stripGbrainNoticeTrailer(text);
-  if (!core) return false;
-  const parsedResult = parseJsonIgnoringGbrainTrailer(core);
-  if (parsedResult.ok) {
-    const parsed = parsedResult.value;
-    if (Array.isArray(parsed)) {
-      return parsed.length > 0 && parsed.every((item) => isRecord(item) && typeof item.slug === 'string' && !hasPageBodyField(item));
+function isCatalogPayloadParsed(parsed: ParsedToolPayload): boolean {
+  if (!parsed.core) return false;
+  if (parsed.jsonParsed?.ok) {
+    const value = parsed.jsonParsed.value;
+    if (Array.isArray(value)) {
+      return value.length > 0 && value.every((item) => isRecord(item) && typeof item.slug === 'string' && !hasPageBodyField(item));
     }
-    if (isRecord(parsed)) {
-      if (hasPageBodyField(parsed)) return false;
+    if (parsed.jsonObj) {
+      if (hasPageBodyField(parsed.jsonObj)) return false;
       for (const key of CATALOG_WRAPPER_KEYS) {
-        const val = parsed[key];
+        const val = parsed.jsonObj[key];
         if (Array.isArray(val) && val.length > 0 && val.every(isCatalogEntry)) return true;
       }
       return false;
     }
   }
-  const rawLines = core.split(/\r?\n/);
+  const rawLines = parsed.core.split(/\r?\n/);
   let matchedTsv = 0;
   for (let i = 0; i < rawLines.length; i++) {
     const line = rawLines[i]!.trim();
@@ -455,21 +459,23 @@ export function isCatalogToolPayload(text: string): boolean {
   return matchedTsv > 0;
 }
 
-function isOpenedPagePayload(text: string): boolean {
-  const core = stripGbrainNoticeTrailer(text);
-  if (!core) return false;
-  if (core.startsWith('{')) {
-    const parsedResult = parseJsonIgnoringGbrainTrailer(core);
-    return (
-      parsedResult.ok &&
-      isRecord(parsedResult.value) &&
-      !isPartialPageRecord(parsedResult.value) &&
-      hasPageBodyField(parsedResult.value)
-    );
+/**
+ * Fallback shape check for unnamed / shell-wrapped tool results: returns true
+ * when a tool output is a catalog listing (JSON array/wrapper of slug metadata
+ * without page bodies, or TSV `gbrain list` output).
+ */
+export function isCatalogToolPayload(text: string): boolean {
+  return isCatalogPayloadParsed(parseToolPayload(text));
+}
+
+function isOpenedPageParsed(parsed: ParsedToolPayload): boolean {
+  if (!parsed.core) return false;
+  if (parsed.core.startsWith('{')) {
+    return parsed.jsonObj !== null && !isPartialPageRecord(parsed.jsonObj) && hasPageBodyField(parsed.jsonObj);
   }
-  if (isPartialCliPageText(core)) return false;
+  if (isPartialCliPageText(parsed.core)) return false;
   // Plain markdown page body opened via shell (e.g. `gbrain get <slug>`) starts with YAML frontmatter.
-  return /^---\r?\n[\s\S]+?\r?\n---(?:\r?\n|$)/.test(core);
+  return /^---\r?\n[\s\S]+?\r?\n---(?:\r?\n|$)/.test(parsed.core);
 }
 
 function shouldIncludeToolResult(
@@ -483,10 +489,10 @@ function shouldIncludeToolResult(
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
   if (norm && FULL_OPEN_TOOL_NAMES.has(norm)) return true;
   if (isPartialPageCall(norm, rawToolArgs)) return false;
-  const payloadText = getPayloadText();
-  if (isPartialPagePayload(payloadText)) return false;
-  if (norm && PAGE_READ_TOOL_NAMES.has(norm)) return !isToolErrorJsonPayload(payloadText);
-  return !isCatalogToolPayload(payloadText);
+  const parsed = parseToolPayload(getPayloadText());
+  if (isPartialPayloadParsed(parsed)) return false;
+  if (norm && PAGE_READ_TOOL_NAMES.has(norm)) return !isToolErrorParsed(parsed);
+  return !isCatalogPayloadParsed(parsed);
 }
 
 function shouldIncludeToolResultBlock(
@@ -500,10 +506,10 @@ function shouldIncludeToolResultBlock(
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
   if (norm && FULL_OPEN_TOOL_NAMES.has(norm)) return true;
   if (isPartialPageCall(norm, rawToolArgs)) return false;
-  const payloadText = getPayloadText();
-  if (isPartialPagePayload(payloadText)) return false;
-  if (norm && PAGE_READ_TOOL_NAMES.has(norm)) return !isToolErrorJsonPayload(payloadText);
-  return (!norm || SHELL_TOOL_NAMES.has(norm)) && isOpenedPagePayload(payloadText);
+  const parsed = parseToolPayload(getPayloadText());
+  if (isPartialPayloadParsed(parsed)) return false;
+  if (norm && PAGE_READ_TOOL_NAMES.has(norm)) return !isToolErrorParsed(parsed);
+  return (!norm || SHELL_TOOL_NAMES.has(norm)) && isOpenedPageParsed(parsed);
 }
 
 /**
