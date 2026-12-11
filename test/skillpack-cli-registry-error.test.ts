@@ -66,6 +66,16 @@ describe('#9066: skillpack CLI handles HTTP 404 registry cleanly', () => {
       expect(signedJsonRes.stdout).not.toContain('secret-pass-value');
       expect(signedJsonRes.stdout).not.toContain('signed-token-xyz');
       expect(signedJsonRes.stdout).not.toContain('frag-secret');
+
+      // skillpack registry --url <url> --json must emit ONLY one valid JSON document on stdout (no plain-text prefix).
+      const regJsonRes = await runCli(['skillpack', 'registry', '--url', signed.toString(), '--json'], home);
+      expect(regJsonRes.status).toBe(2);
+      const regPayload = JSON.parse(regJsonRes.stdout);
+      expect(regPayload.ok).toBe(false);
+      expect(regPayload.error).toBe('registry_not_found');
+      expect(regPayload.registry_url).toBe(`http://127.0.0.1:${server.port}/private/registry.json`);
+      expect(regJsonRes.stdout).not.toContain('secret-pass-value');
+      expect(regJsonRes.stdout).not.toContain('signed-token-xyz');
     } finally {
       server.stop(true);
       rmSync(home, { recursive: true, force: true });

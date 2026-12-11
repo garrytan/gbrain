@@ -115,7 +115,7 @@ function currentHeadBranch(root: string): string | null {
 
 function gitAncestry(root: string, ancestor: string, descendant: string): 'yes' | 'no' | 'unknown' {
   try {
-    git(root, ['merge-base', '--is-ancestor', ancestor, descendant]);
+    git(root, ['--no-replace-objects', 'merge-base', '--is-ancestor', ancestor, descendant]);
     return 'yes';
   } catch (error) {
     return (error as { status?: unknown }).status === 1 ? 'no' : 'unknown';

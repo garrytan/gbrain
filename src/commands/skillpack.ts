@@ -832,8 +832,10 @@ async function cmdRegistry(args: string[]): Promise<void> {
     fs.mkdirSync(require('path').dirname(cfgPath), { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n');
     fs.renameSync(tmp, cfgPath);
-    const { redactRegistryUrl: redactSetUrl } = await import('../core/skillpack/registry-client.ts');
-    console.log(`Set skillpack.registry_url = ${redactSetUrl(setUrl)}`);
+    if (!json) {
+      const { redactRegistryUrl: redactSetUrl } = await import('../core/skillpack/registry-client.ts');
+      console.log(`Set skillpack.registry_url = ${redactSetUrl(setUrl)}`);
+    }
   }
 
   const { loadRegistry, redactRegistryUrl, resolveRegistryUrl } = await import('../core/skillpack/registry-client.ts');

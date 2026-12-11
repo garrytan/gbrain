@@ -282,12 +282,33 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
           await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 });
 
           expect(git(root, 'rev-parse', ':skillpack.json')).toBe(stagedBlob);
+          // Bundle commit is atomic: unaffected skills/delta/SKILL.md must NOT have been committed either.
+          expect(git(root, 'ls-tree', '-r', '--name-only', 'HEAD')).not.toContain('skills/delta/SKILL.md');
           const [eff] = await engine.executeRaw<{ state: string; error_code: string | null; data: { parked?: Array<{ error_code?: string }> } }>(
             "SELECT state, error_code, data FROM persistence_effects WHERE kind='git' ORDER BY id DESC LIMIT 1",
           );
           expect(eff?.state).toBe('failed');
           expect(eff?.error_code).toBe('targets_parked');
           expect(eff?.data?.parked?.some((p) => p.error_code === 'git_target_changed')).toBe(true);
+
+          // Partial mismatch: clear staged index conflict (keeping published delta files on disk matching DB), publish epsilon, then tamper with epsilon's SKILL.md while leaving skillpack.json matching -> must NOT commit manifest alone.
+          git(root, 'reset', 'HEAD', '--', 'skillpack.json');
+          const headBeforeEps = git(root, 'rev-parse', 'HEAD');
+          await submitSharedSkillMutation(ctx, 'put_skill', {
+            pack_id: 'brain-skills',
+            name: 'epsilon',
+            expected_revision: null,
+            files: [{ path: 'skills/epsilon/SKILL.md', content: '---\nname: epsilon\ndescription: Epsilon\ntriggers: [epsilon]\n---\n\n# Epsilon\n', file_class: 'prose' }],
+          });
+          writeFileSync(join(root, 'skills/epsilon/SKILL.md'), '---\nname: epsilon\ndescription: Tampered\ntriggers: [epsilon]\n---\n\n# Tampered\n');
+          await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 });
+          expect(git(root, 'rev-parse', 'HEAD')).toBe(headBeforeEps);
+          const [partialEff] = await engine.executeRaw<{ state: string; error_code: string | null; data: { parked?: Array<{ error_code?: string }> } }>(
+            "SELECT state, error_code, data FROM persistence_effects WHERE kind='git' ORDER BY id DESC LIMIT 1",
+          );
+          expect(partialEff?.state).toBe('failed');
+          expect(partialEff?.error_code).toBe('targets_parked');
+          expect(partialEff?.data?.parked?.some((p) => p.error_code === 'git_target_changed')).toBe(true);
         } finally {
           await disposePersistenceConsumer(engine);
           await isolated.close();
@@ -340,15 +361,25 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
             "INSERT INTO persistence_consumers(host_id,kind,pid,nonce,mode,host_json_path,persistence_home,version,capabilities,started_at,renewed_at) VALUES($1::uuid,'serve',999998,'old-skill-nonce','full','/tmp/old.json','/tmp','0.60.0',ARRAY['refresh_barrier_1']::text[],now(),now())",
             [hostId],
           );
-          await adoptSharedSkillpack(ctx, 'default', {
+          await expect(adoptSharedSkillpack(ctx, 'default', {
             pack_id: 'brain-skills',
             policy: POLICY,
             skills: [{ pack_id: 'brain-skills', name: 'sub1', expected_revision: null, files: [{ path: 'skills/sub1/SKILL.md', content: '---\nname: sub1\ndescription: Sub1\ntriggers: [sub1]\n---\n\n# Sub1\n', file_class: 'prose' }] }],
-          });
+          })).rejects.toThrow(/skill-bundle Git durability|writer_not_quiesced/);
           const suppressedEffects = await engine.executeRaw<{ id: string }>("SELECT id::text AS id FROM persistence_effects WHERE kind='git'");
           expect(suppressedEffects).toHaveLength(0);
 
           await engine.executeRaw("DELETE FROM persistence_consumers WHERE nonce='old-skill-nonce'");
+          await submitSharedSkillMutation(ctx, 'put_skill', {
+            pack_id: 'brain-skills',
+            name: 'sub1',
+            expected_revision: null,
+            files: [{ path: 'skills/sub1/SKILL.md', content: '---\nname: sub1\ndescription: Sub1\ntriggers: [sub1]\n---\n\n# Sub1\n', file_class: 'prose' }],
+          });
+          for (let i = 0; i < 4; i++) {
+            if (!(await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 }))) break;
+          }
+          expect(git(remote, 'ls-tree', '-r', '--name-only', 'main')).toContain('brain/skills/sub1/SKILL.md');
           const brokenRemote = join(dir, 'missing-remote.git');
           git(repo, 'remote', 'set-url', 'origin', brokenRemote);
           await submitSharedSkillMutation(ctx, 'put_skill', {
@@ -372,6 +403,52 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
 
           expect(git(remote, 'rev-parse', 'refs/heads/main')).toBe(committedSha);
           expect(git(remote, 'ls-tree', '-r', '--name-only', 'main')).toContain('brain/skills/sub2/SKILL.md');
+        } finally {
+          await disposePersistenceConsumer(engine);
+          await isolated.close();
+        }
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('refuses skill publication fail-closed when HEAD tracks a bundle path as a tree entry', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-skill-tree-10357-'));
+    try {
+      await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
+        const isolated = await isolatedSharedSkillsEngine();
+        const engine = isolated.engine;
+        try {
+          const root = join(dir, 'brain');
+          mkdirSync(join(root, 'skills', 'treeclash', 'SKILL.md'), { recursive: true });
+          await makeGitFixture(root);
+          git(root, 'branch', '-M', 'main');
+          writeFileSync(join(root, 'skills', 'treeclash', 'SKILL.md', 'nested.txt'), 'tree collision\n');
+          git(root, 'add', '.');
+          git(root, 'commit', '-m', 'commit directory at SKILL.md');
+          // Remove from working tree so publication reaches attachSkillBundleHeadPins and sees tree entry in HEAD.
+          rmSync(join(root, 'skills', 'treeclash', 'SKILL.md'), { recursive: true, force: true });
+
+          await engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [root, 'default']);
+          await claimWorktree(engine, 'default', root);
+          await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+          const ctx: OperationContext = {
+            engine,
+            config: { engine: 'pglite', embedding_disabled: true } as never,
+            logger: { info() {}, warn() {}, error() {} },
+            dryRun: false,
+            remote: false,
+            sourceId: 'default',
+          };
+
+          await expect(adoptSharedSkillpack(ctx, 'default', {
+            pack_id: 'brain-skills',
+            policy: POLICY,
+            skills: [{ pack_id: 'brain-skills', name: 'treeclash', expected_revision: null, files: [{ path: 'skills/treeclash/SKILL.md', content: '---\nname: treeclash\ndescription: Clash\ntriggers: [clash]\n---\n\n# Clash\n', file_class: 'prose' }] }],
+          })).rejects.toThrow(/Git HEAD baseline|source_changed/);
+          const effects = await engine.executeRaw<{ id: string }>("SELECT id::text AS id FROM persistence_effects WHERE kind='git'");
+          expect(effects).toHaveLength(0);
         } finally {
           await disposePersistenceConsumer(engine);
           await isolated.close();

@@ -472,6 +472,21 @@ test('#9112: a detached-HEAD linked worktree on a commit backed up on origin ver
   const unknownResult = await computeBackupCoverage(engine([worktree]), verified);
   expect(unknownResult.assets[0].verification?.state).toBe('unavailable');
 
+  // Local refs/replace grafts must never certify an unbacked-up detached commit as reachable on origin.
+  git(root, 'fetch', 'origin');
+  const originTip = git(root, 'rev-parse', 'origin/main');
+  git(worktree, 'commit', '--allow-empty', '-m', 'unpushed local commit');
+  const localOnly = git(worktree, 'rev-parse', 'HEAD');
+  git(worktree, 'replace', '--graft', originTip, localOnly);
+  try {
+    const graftedResult = await computeBackupCoverage(engine([worktree]), verified);
+    expect(graftedResult.totals.recoverable_repos).toBe(0);
+    expect(graftedResult.assets[0].verification?.state).toBe('mismatch');
+  } finally {
+    git(worktree, 'replace', '-d', originTip);
+    git(worktree, 'reset', '--hard', head);
+  }
+
   // A dirty detached worktree is flagged dirty and not recoverable.
   writeFileSync(join(worktree, 'note.md'), '# dirty detached edit\n');
   const dirtyResult = await computeBackupCoverage(engine([worktree]), verified);

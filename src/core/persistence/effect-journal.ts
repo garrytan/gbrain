@@ -43,7 +43,10 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
         WHERE w.id=$1::uuid AND c.renewed_at>now()-($2::integer*interval '1 millisecond')
           AND NOT COALESCE($3=ANY(c.capabilities),false)) AS incapable`,
     [row.worktree_id, CONSUMER_LAPSED_MS, SKILL_BUNDLE_GIT_CAPABILITY]);
-    if (incapable?.incapable) return;
+    if (incapable?.incapable) {
+      throw opError('writer_not_quiesced', 'An active persistence consumer does not support skill-bundle Git durability.',
+        'Upgrade or stop older gbrain consumers on the canonical owner host, then retry this shared-skill write with a new request_id.');
+    }
     const ownerPath = await (await tx.publicationJournalStore()).ownerPath(row.worktree_id);
     if (!ownerPath) throw opError('owner_unavailable', 'Cannot record the canonical Git target without its owner binding.',
       `Worktree ${row.worktree_id} of source ${row.source_id} has no host binding for its owner, so request ${row.id} could not record its Git target. Read the request's receipt; the owner host's binding is restored by its claim or transfer.`,

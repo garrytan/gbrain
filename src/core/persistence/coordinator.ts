@@ -64,6 +64,8 @@ import { publicationBeliefOptions, withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { commitThroughDoor, doorCommitLanded, doorMarker, replayAfterDoorCommit, sourceCanonicalGit, strictChanged } from './git-door.ts';
 import { captureGitHeadPins } from './effect-git.ts';
+import { CONSUMER_LAPSED_MS } from './consumer-heartbeat.ts';
+import { SKILL_BUNDLE_GIT_CAPABILITY } from './journal.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
 
 interface PreparedMutationBase {
@@ -526,12 +528,25 @@ function largeRecoveryRecord(row: WriteRequest, file: PageMutationFile, binding:
 }
 
 async function attachSkillBundleHeadPins(
+  engine: BrainEngine,
   prepared: PreparedMutation,
   files: readonly MutationFile[],
   binding: WorktreeBinding,
   row: WriteRequest,
 ): Promise<void> {
   if (prepared.target !== 'skill_bundle' || !prepared.gitCommit || !binding.local_path || !files.length) return;
+  if (row.worktree_id) {
+    const [incapable] = await engine.executeRaw<{ incapable: boolean }>(`SELECT
+      EXISTS (SELECT 1 FROM persistence_consumers c JOIN persistence_worktrees w ON w.owner_host_id=c.host_id
+        WHERE w.id=$1::uuid AND c.renewed_at>now()-($2::integer*interval '1 millisecond')
+          AND NOT COALESCE($3=ANY(c.capabilities),false)) AS incapable`,
+    [row.worktree_id, CONSUMER_LAPSED_MS, SKILL_BUNDLE_GIT_CAPABILITY]);
+    if (incapable?.incapable) {
+      throw opError('writer_not_quiesced', 'An active persistence consumer does not support skill-bundle Git durability.',
+        'Upgrade or stop older gbrain consumers on the canonical owner host, then retry this shared-skill write with a new request_id.',
+        { fix: ownerStatusFix(row.source_id) });
+    }
+  }
   const relPaths = files.map(file => relative(binding.local_path!, file.path).split(sep).join('/'));
   const headPins = await captureGitHeadPins(binding.local_path, relPaths);
   if (!headPins) {
@@ -612,7 +627,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       if (!binding || !lock) throw opError('storage_error', 'Skill publication requires a canonical owner.',
         `Shared-skill request ${row.request_id} reached publication without this host holding source ${row.source_id}'s canonical worktree, so no skill file was written. Inspect the owner; the skill publishes only on the host that owns the source.`,
         { fix: ownerStatusFix(row.source_id) });
-      await attachSkillBundleHeadPins(prepared, files, binding, row);
+      await attachSkillBundleHeadPins(engine, prepared, files, binding, row);
       const bundle = prepareBundleRecovery(files, binding, row);
       await prepareRecovery(engine, row, bundle.record, bundle.bytes);
       recovery = bundle.record;

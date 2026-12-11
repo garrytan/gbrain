@@ -362,13 +362,17 @@ async function publishSkillBundleGitEffect(
   }
   attempt.target = effect.data.slug ?? entries[0]!.relative_path;
   const matchingPaths: string[] = [];
+  const mismatchedPaths: string[] = [];
   const expected = new Map<string, string | null>();
   for (const entry of entries) {
     let fullPath = join(root, entry.relative_path);
     if (!isWriteTargetContained(fullPath, sourceRoot)) throw gitTargetEscaped(effect);
     fullPath = nativeFileTarget(root, fullPath, 'git_target_unsafe');
-    if (persistenceFileHash(fullPath) !== entry.expected_hash) continue;
     const rel = relative(root, fullPath).split(sep).join('/');
+    if (persistenceFileHash(fullPath) !== entry.expected_hash) {
+      mismatchedPaths.push(rel);
+      continue;
+    }
     matchingPaths.push(rel);
     expected.set(rel, entry.expected_hash);
   }
@@ -383,6 +387,23 @@ async function publishSkillBundleGitEffect(
     await completeEffect(engine, effect, { git: 'superseded', ...(pushed ?? {}) });
     return;
   }
+  if (mismatchedPaths.length > 0) {
+    const manifestRel = relative(root, join(sourceRoot, 'skillpack.json')).split(sep).join('/');
+    const onlyManifestSuperseded = mismatchedPaths.every((p) => p === manifestRel);
+    const newerBundle = onlyManifestSuperseded
+      ? await engine.executeRaw<{ id: string }>(
+        `SELECT id::text AS id FROM persistence_effects
+          WHERE source_id=$1 AND source_incarnation=$2::uuid AND kind='git'
+            AND COALESCE((data->>'skill_bundle')::boolean,false)=true AND id>$3::bigint LIMIT 1`,
+        [effect.source_id, effect.source_incarnation, String(effect.id)],
+      )
+      : [];
+    if (!newerBundle.length) {
+      throw opError('git_target_changed', 'A skill bundle file changed before its Git commit.',
+        `Part of skill bundle request ${effect.request_id} in source ${effect.source_id} no longer matches its published bytes (${mismatchedPaths.join(', ')}), so nothing was committed. Inspect git status and gbrain sources writer status --json on the brain host.`,
+        { detail: 'bundle_partial_mismatch', fix: effectStatusFix(effect) });
+    }
+  }
   const note: GitCommitNote | undefined = typeof effect.data.commit_subject === 'string' && typeof effect.data.commit_line === 'string'
     ? { subject: effect.data.commit_subject, line: effect.data.commit_line,
         ...(Array.isArray(effect.data.commit_trailers) ? { trailers: effect.data.commit_trailers.filter((t): t is string => typeof t === 'string') } : {}) }
@@ -396,7 +417,7 @@ async function publishSkillBundleGitEffect(
     }
   }
   const commits = new Map<string, string>();
-  const outcomes = await commitGitTargets(root, matchingPaths, opts.signal, notes, owner, expected, commits, headPins.size ? headPins : undefined);
+  const outcomes = await commitGitTargets(root, matchingPaths, opts.signal, notes, owner, expected, commits, headPins.size ? headPins : undefined, true);
   let committed = false;
   let commitSha: string | undefined;
   for (const p of matchingPaths) {

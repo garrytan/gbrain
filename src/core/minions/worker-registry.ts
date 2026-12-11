@@ -112,7 +112,7 @@ export function canonicalBrainKey(cfg: { database_url?: string; database_path?: 
         const port = parsed.port || '5432';
         const db = parsed.pathname.replace(/\/+$/, '') || '/';
         const behaviorParams = [...parsed.searchParams.entries()]
-          .filter(([k]) => k === 'options' || k === 'currentSchema' || (!host && k === 'host'))
+          .filter(([k]) => k === 'options' || k === 'search_path' || k === 'currentSchema' || (!host && k === 'host'))
           .sort(([a, av], [b, bv]) => (a === b ? av.localeCompare(bv) : a.localeCompare(b)));
         const qs = behaviorParams.length ? `?${new URLSearchParams(behaviorParams).toString()}` : '';
         if (!host) return `postgres://${user}${db}${qs}`;
@@ -140,6 +140,11 @@ function currentBrainIds(): [string, string] {
 
 export function currentBrainId(): string {
   return currentBrainIds()[0];
+}
+
+/** Pre-#9229 raw-URL brain_id hash, used for backward-compatible lookup of live pre-upgrade workers/supervisors. */
+export function legacyBrainId(): string {
+  return currentBrainIds()[1];
 }
 
 function entryPath(pid: number): string {

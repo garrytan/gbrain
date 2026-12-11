@@ -9,7 +9,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
-import { currentBrainId, readWorkers, registerWorker } from '../src/core/minions/worker-registry.ts';
+import { currentBrainId, legacyBrainId, readWorkers, registerWorker } from '../src/core/minions/worker-registry.ts';
+import { resolveExistingSupervisorPidFile } from '../src/core/minions/supervisor.ts';
 
 let home: string;
 
@@ -73,6 +74,12 @@ describe('#9229: canonical currentBrainId()', () => {
       expect(currentBrainId()).not.toBe(schemaA);
       writeDbUrl(buildPgUrl({ user: 'alice', pw: 'rotated', host: 'DB.EXAMPLE.COM', port: 5432, db: 'shared', query: 'prepare=false&options=-c%20search_path%3Dtenant_a' }));
       expect(currentBrainId()).toBe(schemaA);
+
+      // Direct search_path query parameter (honored by vendored Postgres StartupMessage) MUST also stay distinct.
+      writeDbUrl(buildPgUrl({ user: 'alice', pw: 'pw', host: 'db.example.com', db: 'shared', query: 'search_path=schema_one&sslmode=require' }));
+      const spA = currentBrainId();
+      writeDbUrl(buildPgUrl({ user: 'alice', pw: 'pw', host: 'db.example.com', db: 'shared', query: 'search_path=schema_two&sslmode=require' }));
+      expect(currentBrainId()).not.toBe(spA);
     });
   });
 
@@ -120,6 +127,16 @@ describe('#9229: canonical currentBrainId()', () => {
       } finally {
         cleanup();
       }
+
+      // Supervisor PID lookup falls back to an existing pre-upgrade legacy PID file until the old supervisor exits.
+      const legacyPidFile = join(home, '.gbrain', `supervisor-${legacyBrainId()}.pid`);
+      const canonicalPidFile = join(home, '.gbrain', `supervisor-${currentBrainId()}.pid`);
+      expect(legacyPidFile).not.toBe(canonicalPidFile);
+      expect(resolveExistingSupervisorPidFile()).toBe(canonicalPidFile);
+      writeFileSync(legacyPidFile, `${process.pid}\n`);
+      expect(resolveExistingSupervisorPidFile()).toBe(legacyPidFile);
+      writeFileSync(canonicalPidFile, `${process.pid}\n`);
+      expect(resolveExistingSupervisorPidFile()).toBe(canonicalPidFile);
     });
   });
 });

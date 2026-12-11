@@ -383,7 +383,7 @@ export async function captureGitHeadPins(
 
 export async function commitGitTargets(root: string, relativePaths: string[], signal?: AbortSignal,
   notes?: ReadonlyMap<string, GitCommitNote>, owner?: GitEffectOwner, expected?: ReadonlyMap<string, string | null>,
-  commits?: Map<string, string>, headPins?: ReadonlyMap<string, GitHeadPin | 'conflict'>): Promise<Map<string, GitOutcome | OperationError>> {
+  commits?: Map<string, string>, headPins?: ReadonlyMap<string, GitHeadPin | 'conflict'>, atomic = false): Promise<Map<string, GitOutcome | OperationError>> {
   const results = new Map<string, GitOutcome | OperationError>();
   await withSession(root, signal, owner, true, async session => {
     // One ls-files, one status, one add and one diff for the group; targets
@@ -498,6 +498,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
         }
       }
     }
+    if (atomic && (pinFailed.size > 0 || results.size > 0)) return;
     const tracked = new Set((await list(['ls-files', '-z'])).split('\0').filter(Boolean));
     const dirty = new Set((await list(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'])).split('\0').filter(Boolean)
       .map(entry => entry.slice(3)).map(path => path.startsWith(prefix) ? path.slice(prefix.length) : path));
