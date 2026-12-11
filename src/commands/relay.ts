@@ -46,7 +46,8 @@ import {
   runRelayV2Session,
   withRelayV1InitGuard,
 } from './relay-v2.ts';
-import { runRelayV2Worker } from './relay-v2-worker.ts';
+import { runRelayV2Webhook } from './relay-v2-webhook.ts';
+import { runRelayV2HookBridge, runRelayV2Worker } from './relay-v2-worker.ts';
 
 function readFlagValue(args: string[], flag: string): string | undefined {
   for (let i = 0; i < args.length; i++) {
@@ -151,6 +152,7 @@ Subcommands:
   session <cmd>      Control Agent Relay v2 sessions (capabilities|start|list|status|tail|steer|approve|stop|handoff|artifact)
   attach <id>        Attach to a live Agent Relay v2 SSE session event stream
   worker <cmd>       Manage/run Agent Relay v2 ACP worker daemon (start|probe|repo)
+  webhook <cmd>      Manage Agent Relay v2 Standard Webhooks (create|list|pause|resume|delete|deliveries|replay)
   canary [--v2]      Run the release-SHA isolation canary (v1 or --v2 full-closure)
   catalog-refresh    Build & Ed25519-sign a per-age-band YouTube UULF watch catalog
   sync-decision      Ingest one GHome decisionSyncCommand / bobochangDecisionSyncCommand payload
@@ -849,6 +851,14 @@ export async function runRelayCommand(args: string[]): Promise<void> {
     await runRelayV2Worker(rest);
     return;
   }
+  if (sub === 'webhook') {
+    await runRelayV2Webhook(rest);
+    return;
+  }
+  if (sub === 'hook-bridge') {
+    await runRelayV2HookBridge(rest);
+    return;
+  }
   if (hasFlag(rest, '--help') || hasFlag(rest, '-h')) {
     await printRelayHelp();
     return;
@@ -890,9 +900,18 @@ export async function runRelayCommand(args: string[]): Promise<void> {
       '--worker-socket',
       '--worker-secret-path',
       '--experimental-acp-v2',
+      '--claude-bare',
+      '--enable-codex-app-server',
+      '--codex-schema-hash',
+      '--webhook-allow-cidr',
+      '--tailnet-whois-socket',
+      '--allow-sensitive-config-files',
+      '--out-secret-file',
+      '--allow-cidr',
+      '--push-remote',
     ]);
     const V2_SERVE_ALLOWED_FLAGS = new Set([
-      '--v2', '--surface', '--behind-serve', '--funnel', '--require-canary', '--v2-db-path', '--mock-driver', '--seed-operator-token', '--with-local-worker', '--worker-uds', '--worker-socket', '--worker-secret-path', '--experimental-acp-v2',
+      '--v2', '--surface', '--behind-serve', '--funnel', '--require-canary', '--v2-db-path', '--mock-driver', '--seed-operator-token', '--with-local-worker', '--worker-uds', '--worker-socket', '--worker-secret-path', '--experimental-acp-v2', '--claude-bare', '--enable-codex-app-server', '--codex-schema-hash', '--webhook-allow-cidr', '--tailnet-whois-socket',
     ]);
     for (const arg of rest) {
       if (arg === '--') break;

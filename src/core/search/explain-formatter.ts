@@ -87,6 +87,10 @@ export function formatResultExplain(
     anyBoost = true;
     lines.push(`   + title-mention ×${fmt(result.title_mention_boost)}`);
   }
+  if (result.temporal_date_boost !== undefined && result.temporal_date_boost !== 1.0) {
+    anyBoost = true;
+    lines.push(`   + temporal-date ×${fmt(result.temporal_date_boost)}`);
+  }
   if (result.graph_adjacency_boost !== undefined) {
     anyBoost = true;
     const hits = result.graph_adjacency_hits ?? '?';
@@ -271,6 +275,7 @@ export function buildScoreDetails(result: SearchResult): ScoreDetails {
   add('salience', result.salience_boost);
   add('recency', result.recency_boost);
   add('chronicle', result.chronicle_boost);
+  add('temporal_date', result.temporal_date_boost);
   add('title', result.title_match_boost);
   add('title_mention', result.title_mention_boost);
   add('adjacency', result.graph_adjacency_boost, { hits: result.graph_adjacency_hits });

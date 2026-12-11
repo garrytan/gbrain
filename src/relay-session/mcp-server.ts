@@ -5,7 +5,7 @@
  *
  * Strictly engine-free; zero src/relay/** or external npm runtime imports.
  */
-import { request as httpRequest } from 'node:http';
+import { createTailnetWhoIsResolver } from './tailnet-whois.ts';
 import type { RateLimiter } from '../mcp/rate-limit.ts';
 import {
   RELAY_V2_DEFAULT_MAX_BODY_BYTES,
@@ -41,6 +41,7 @@ import {
 import type { RelayV2Store } from './store.ts';
 import { RelayV2ArtifactQuarantine } from './quarantine.ts';
 import { RelayV2Sweeper } from './sweeper.ts';
+import { RelayV2WebhookDispatcher, type DeliverWebhooksOnceOptions } from './webhooks.ts';
 import {
   RELAY_V2_DEFAULT_HOST,
   RELAY_V2_DEFAULT_PORT,
@@ -98,6 +99,7 @@ export interface RelayV2HttpHandlerOptions {
   waitCapMs?: number;
   dataVersionPollMs?: number;
   localInterfaceIps?: ReadonlySet<string>;
+  tailscaleSocketPath?: string;
   resolveTailnetIdentity?: (
     peerIp: string,
     peerPort?: number,
@@ -116,6 +118,9 @@ export interface RelayV2ServerOptions extends Omit<RelayV2HttpHandlerOptions, 'h
   idleTimeoutSeconds?: number;
   enableSweeper?: boolean;
   sweeperIntervalMs?: number;
+  enableWebhooks?: boolean;
+  webhookIntervalMs?: number;
+  webhookOptions?: Omit<DeliverWebhooksOnceOptions, 'now'>;
   enableWorkerUds?: boolean;
   workerUdsSocketPath?: string;
   workerUdsSecretPath?: string;
@@ -136,6 +141,7 @@ export interface RelayV2ServerHandle {
   handler: RelayV2HttpHandler;
   workerServer: RelayV2WorkerServer;
   sweeper?: RelayV2Sweeper;
+  webhookDispatcher?: RelayV2WebhookDispatcher;
   workerUds?: WorkerUdsServerHandle;
   workerUdsGrant?: LocalUdsWorkerGrantResult;
   stop(): Promise<void>;
@@ -248,91 +254,14 @@ function extractPathname(reqUrl: string): string | null {
 
 /**
  * Production fail-closed Tailscale LocalAPI WhoIs resolver over the local
- * tailscaled Unix domain socket. Returns null on any socket, timeout, HTTP,
- * or schema error so node-/tag-constrained tailnet grants fail closed.
+ * tailscaled Unix domain socket (delegated to hardened tailnet-whois.ts).
  */
 export function createDefaultTailnetIdentityResolver(opts: {
   socketPath?: string;
   timeoutMs?: number;
+  localInterfaceIps?: ReadonlySet<string>;
 } = {}): (peerIp: string, peerPort?: number) => Promise<RelayV2TailnetIdentity | null> {
-  const socketPath =
-    opts.socketPath ??
-    process.env.GBRAIN_RELAY_V2_TAILSCALE_SOCK ??
-    process.env.TAILSCALE_LOCALAPI_SOCK ??
-    '/var/run/tailscale/tailscaled.sock';
-  const timeoutMs = opts.timeoutMs ?? 2_000;
-  return async (peerIp: string, peerPort?: number): Promise<RelayV2TailnetIdentity | null> => {
-    const cleanIp = normalizeIpAddress(peerIp);
-    const addr =
-      peerPort !== undefined && Number.isInteger(peerPort) && peerPort > 0
-        ? (cleanIp.includes(':') ? '[' + cleanIp + ']:' + peerPort : cleanIp + ':' + peerPort)
-        : cleanIp;
-    return await new Promise<RelayV2TailnetIdentity | null>((resolve) => {
-      let settled = false;
-      const done = (val: RelayV2TailnetIdentity | null) => {
-        if (settled) return;
-        settled = true;
-        resolve(val);
-      };
-      try {
-        const req = httpRequest(
-          {
-            socketPath,
-            method: 'GET',
-            path: '/localapi/v0/whois?addr=' + encodeURIComponent(addr),
-            headers: { Host: 'local-tailscaled.sock' },
-            timeout: timeoutMs,
-          },
-          (res) => {
-            if (res.statusCode !== 200) {
-              res.resume();
-              done(null);
-              return;
-            }
-            const chunks: Buffer[] = [];
-            let total = 0;
-            res.on('data', (chunk: Buffer) => {
-              total += chunk.length;
-              if (total <= 65_536) chunks.push(chunk);
-            });
-            res.on('end', () => {
-              if (total > 65_536) {
-                done(null);
-                return;
-              }
-              try {
-                const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-                  Node?: { StableID?: unknown; ID?: unknown; Tags?: unknown };
-                };
-                const node = parsed?.Node;
-                const rawNodeId = node?.StableID ?? node?.ID;
-                const nodeId = typeof rawNodeId === 'string' || typeof rawNodeId === 'number' ? String(rawNodeId).trim() : '';
-                if (!nodeId) {
-                  done(null);
-                  return;
-                }
-                const tags = Array.isArray(node?.Tags)
-                  ? node.Tags.filter((t): t is string => typeof t === 'string')
-                  : [];
-                done({ node_id: nodeId, tags });
-              } catch { // silent-read-ok: malformed WhoIs payload fails closed
-                done(null);
-              }
-            });
-            res.on('error', () => done(null));
-          },
-        );
-        req.on('timeout', () => {
-          req.destroy();
-          done(null);
-        });
-        req.on('error', () => done(null));
-        req.end();
-      } catch { // silent-read-ok: local-API socket unavailable fails closed
-        done(null);
-      }
-    });
-  };
+  return createTailnetWhoIsResolver(opts);
 }
 
 export class RelayV2HttpHandler {
@@ -365,8 +294,9 @@ export class RelayV2HttpHandler {
       funnel: opts.funnel,
     });
     this.resolveTailnetIdentity =
-      opts.resolveTailnetIdentity ??
-      (this.listenerRouteClass === 'tailnet' ? createDefaultTailnetIdentityResolver() : undefined);
+      this.listenerRouteClass === 'tailnet'
+        ? (opts.resolveTailnetIdentity ?? createDefaultTailnetIdentityResolver({ localInterfaceIps: opts.localInterfaceIps, socketPath: opts.tailscaleSocketPath }))
+        : undefined;
     const defaults = createDefaultRelayV2RateLimiters(this.now);
     this.rateLimiter = opts.rateLimiter ?? defaults.rateLimiter;
     this.failedAuthLimiter = opts.failedAuthLimiter ?? defaults.failedAuthLimiter;
@@ -871,6 +801,17 @@ export function startRelayV2Server(opts: RelayV2ServerOptions): RelayV2ServerHan
     sweeper.start();
   }
 
+  let webhookDispatcher: RelayV2WebhookDispatcher | undefined;
+  if (opts.enableWebhooks !== false) {
+    webhookDispatcher = new RelayV2WebhookDispatcher({
+      store: opts.store,
+      intervalMs: opts.webhookIntervalMs,
+      now: opts.now,
+      ...(opts.webhookOptions ?? {}),
+    });
+    webhookDispatcher.start();
+  }
+
   let workerUds: WorkerUdsServerHandle | undefined;
   let workerUdsGrant: LocalUdsWorkerGrantResult | undefined;
   let udsWorkerServer: RelayV2WorkerServer | undefined;
@@ -907,6 +848,7 @@ export function startRelayV2Server(opts: RelayV2ServerOptions): RelayV2ServerHan
       });
     } catch (err) {
       sweeper?.stop();
+      void webhookDispatcher?.stop();
       void server.stop(true);
       throw err;
     }
@@ -925,10 +867,12 @@ export function startRelayV2Server(opts: RelayV2ServerOptions): RelayV2ServerHan
     handler,
     workerServer: handler.workerServer,
     ...(sweeper ? { sweeper } : {}),
+    ...(webhookDispatcher ? { webhookDispatcher } : {}),
     ...(workerUds ? { workerUds } : {}),
     ...(workerUdsGrant ? { workerUdsGrant } : {}),
     stop: async () => {
       sweeper?.stop();
+      if (webhookDispatcher) await webhookDispatcher.stop();
       udsWorkerServer?.shutdown();
       if (workerUds) await workerUds.stop();
       handler.shutdown();

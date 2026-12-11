@@ -1729,7 +1729,9 @@ describe('Relay v2 PR 3: SIGSTOP/SIGCONT Wall-Clock Self-Fence, Wi-Fi Jitter, Tw
     );
     expect(probeRes.status, probeRes.stderr).toBe(0);
     const probeJson = JSON.parse(probeRes.stdout);
-    expect(probeJson.drivers.length).toBe(7);
+    expect(probeJson.drivers.length).toBe(8);
+    expect(probeJson.drivers.some((d: { driver_id: string }) => d.driver_id === 'claude-cli')).toBe(true);
+    expect(probeJson.drivers.some((d: { driver_id: string }) => d.driver_id === 'codex-app-server')).toBe(false);
 
     // 5. Full-closure canary --v2 includes PR 3 worker_quarantine_clean_env_and_uds check
     const canary = await runRelayV2Canary({});

@@ -54,6 +54,8 @@ const CATALOG_WRAPPER_KEYS = ['pages', 'matches', 'results', 'resolved', 'slugs'
 // 4-column `gbrain list` (slug, type, date|?, title) and 5-column `gbrain find` (slug, source_id, type, date|?|empty, title).
 const TSV_LIST_LINE = /^\S+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?)\t/;
 const TSV_FIND_LINE = /^\S+\t[^\t]+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?|)\t/;
+const NOTICE_TRAILER_PREFIX = '[gbrain ';
+const MAX_TRAILER_JSON_CUT_ATTEMPTS = 8;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -88,11 +90,92 @@ function isToolResultBlock(block: Record<string, unknown>): boolean {
   return block.type === 'tool_result' || (typeof block.type === 'string' && block.type.endsWith('_tool_result'));
 }
 
+function isNoticeContinuationLine(line: string): boolean {
+  return (
+    line.startsWith('why: ') ||
+    line.startsWith('fix: ') ||
+    line.startsWith('then: ') ||
+    line.startsWith('next: ') ||
+    line.startsWith('user_message: ') ||
+    line.startsWith('decision ')
+  );
+}
+
+function stripGbrainNoticeTrailer(text: string): string {
+  let trimmed = text.trim();
+  if (!trimmed) return '';
+  while (trimmed.startsWith(NOTICE_TRAILER_PREFIX)) {
+    let pos = trimmed.indexOf('\n');
+    if (pos === -1) return '';
+    pos += 1;
+    while (pos < trimmed.length) {
+      const nl = trimmed.indexOf('\n', pos);
+      const end = nl === -1 ? trimmed.length : nl;
+      const line = trimmed.slice(pos, end).trim();
+      if (!line || isNoticeContinuationLine(line)) {
+        pos = nl === -1 ? trimmed.length : nl + 1;
+        continue;
+      }
+      break;
+    }
+    trimmed = trimmed.slice(pos).trim();
+  }
+  if (!trimmed) return '';
+  const idx = trimmed.indexOf(`\n${NOTICE_TRAILER_PREFIX}`);
+  return (idx === -1 ? trimmed : trimmed.slice(0, idx)).trim();
+}
+
+function extractToolResultPayloadText(content: unknown): string {
+  if (typeof content === 'string') return stripGbrainNoticeTrailer(content);
+  if (Array.isArray(content)) {
+    return content
+      .map((b) => (isRecord(b) && typeof b.text === 'string' ? stripGbrainNoticeTrailer(b.text) : ''))
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
 function extractToolResultBlockText(block: Record<string, unknown>): string {
   if (typeof block.content === 'string') return block.content;
   if (Array.isArray(block.content)) return extractMessageText(block.content);
   if (typeof block.text === 'string') return block.text;
   return '';
+}
+
+function extractToolResultBlockPayloadText(block: Record<string, unknown>): string {
+  if (typeof block.content === 'string') return stripGbrainNoticeTrailer(block.content);
+  if (Array.isArray(block.content)) return extractToolResultPayloadText(block.content);
+  if (typeof block.text === 'string') return stripGbrainNoticeTrailer(block.text);
+  return '';
+}
+
+function parseJsonIgnoringGbrainTrailer(core: string): { ok: true; value: unknown } | { ok: false } {
+  if (!core.startsWith('[') && !core.startsWith('{')) return { ok: false };
+  try {
+    return { ok: true, value: JSON.parse(core) };
+  } catch { // silent-read-ok: non-JSON or space-joined [gbrain ...] trailer falls through
+    // Hosts that join MCP text blocks with a space produce `[{...}] [gbrain notice ...]`.
+    // Try cutting before a trailing `[gbrain ` immediately after a closing JSON delimiter.
+  }
+  const cutPoints: number[] = [];
+  let pos = 0;
+  while ((pos = core.indexOf(NOTICE_TRAILER_PREFIX, pos)) !== -1) {
+    let i = pos - 1;
+    while (i >= 0 && (core[i] === ' ' || core[i] === '\t')) i--;
+    if (i < pos - 1 && i >= 0 && (core[i] === '}' || core[i] === ']')) {
+      cutPoints.push(i + 1);
+    }
+    pos += NOTICE_TRAILER_PREFIX.length;
+  }
+  const start = Math.max(0, cutPoints.length - MAX_TRAILER_JSON_CUT_ATTEMPTS);
+  for (let i = cutPoints.length - 1; i >= start; i--) {
+    try {
+      return { ok: true, value: JSON.parse(core.slice(0, cutPoints[i])) };
+    } catch { // silent-read-ok: candidate `[gbrain ` appeared inside a JSON string; try earlier cut
+    }
+  }
+  return { ok: false };
 }
 
 function collectToolNamesByCallId(messages: readonly PriorContextMessage[]): Map<string, string> {
@@ -140,65 +223,69 @@ function isCatalogEntry(item: unknown): boolean {
  * without page bodies, or TSV `gbrain list` output).
  */
 export function isCatalogToolPayload(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  // Strip any trailing [gbrain notice ...] footer before checking JSON shape.
-  const noticeIdx = trimmed.indexOf('\n\n[gbrain ');
-  const core = (noticeIdx >= 0 ? trimmed.slice(0, noticeIdx) : trimmed).trim();
-  if (core.startsWith('[') || core.startsWith('{')) {
-    try {
-      const parsed: unknown = JSON.parse(core);
-      if (Array.isArray(parsed)) {
-        return parsed.length > 0 && parsed.every((item) => isRecord(item) && typeof item.slug === 'string' && !hasPageBodyField(item));
+  const core = stripGbrainNoticeTrailer(text);
+  if (!core) return false;
+  const parsedResult = parseJsonIgnoringGbrainTrailer(core);
+  if (parsedResult.ok) {
+    const parsed = parsedResult.value;
+    if (Array.isArray(parsed)) {
+      return parsed.length > 0 && parsed.every((item) => isRecord(item) && typeof item.slug === 'string' && !hasPageBodyField(item));
+    }
+    if (isRecord(parsed)) {
+      if (hasPageBodyField(parsed)) return false;
+      for (const key of CATALOG_WRAPPER_KEYS) {
+        const val = parsed[key];
+        if (Array.isArray(val) && val.length > 0 && val.every(isCatalogEntry)) return true;
       }
-      if (isRecord(parsed)) {
-        if (hasPageBodyField(parsed)) return false;
-        for (const key of CATALOG_WRAPPER_KEYS) {
-          const val = parsed[key];
-          if (Array.isArray(val) && val.length > 0 && val.every(isCatalogEntry)) return true;
-        }
-        return false;
-      }
-    } catch { // silent-read-ok: non-JSON tool output falls through to TSV catalog check
-      // Fall through to TSV listing check.
+      return false;
     }
   }
-  const lines = core
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith('[outside guest') && !l.startsWith('[gbrain ') && !l.startsWith('[find] '));
-  return lines.length > 0 && lines.every((l) => TSV_LIST_LINE.test(l) || TSV_FIND_LINE.test(l));
+  const rawLines = core.split(/\r?\n/);
+  let matchedTsv = 0;
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]!.trim();
+    if (!line || line.startsWith('[outside guest') || line.startsWith(NOTICE_TRAILER_PREFIX) || line.startsWith('[find] ')) {
+      continue;
+    }
+    if (!TSV_LIST_LINE.test(line) && !TSV_FIND_LINE.test(line)) return false;
+    matchedTsv += 1;
+    if (line.includes(` ${NOTICE_TRAILER_PREFIX}`) || line.includes(`\t${NOTICE_TRAILER_PREFIX}`)) {
+      let restIsNoticeOnly = true;
+      for (let j = i + 1; j < rawLines.length; j++) {
+        const rest = rawLines[j]!.trim();
+        if (!rest || rest.startsWith(NOTICE_TRAILER_PREFIX) || isNoticeContinuationLine(rest)) continue;
+        restIsNoticeOnly = false;
+        break;
+      }
+      if (restIsNoticeOnly) return true;
+    }
+  }
+  return matchedTsv > 0;
 }
 
 function isOpenedPagePayload(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  const noticeIdx = trimmed.indexOf('\n\n[gbrain ');
-  const core = (noticeIdx >= 0 ? trimmed.slice(0, noticeIdx) : trimmed).trim();
+  const core = stripGbrainNoticeTrailer(text);
+  if (!core) return false;
   if (core.startsWith('{')) {
-    try {
-      const parsed: unknown = JSON.parse(core);
-      return isRecord(parsed) && hasPageBodyField(parsed);
-    } catch { // silent-read-ok: non-JSON tool_result block falls through to frontmatter check
-      return false;
-    }
+    const parsedResult = parseJsonIgnoringGbrainTrailer(core);
+    return parsedResult.ok && isRecord(parsedResult.value) && hasPageBodyField(parsedResult.value);
   }
   // Plain markdown page body opened via shell (e.g. `gbrain get <slug>`) starts with YAML frontmatter.
   return /^---\r?\n[\s\S]+?\r?\n---(?:\r?\n|$)/.test(core);
 }
 
-function shouldIncludeToolResult(rawToolName: unknown, text: string): boolean {
+function shouldIncludeToolResult(rawToolName: unknown, getPayloadText: () => string): boolean {
   const norm = normalizeToolName(rawToolName);
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
   if (norm && OPENED_PAGE_TOOL_NAMES.has(norm)) return true;
-  return !isCatalogToolPayload(text);
+  return !isCatalogToolPayload(getPayloadText());
 }
 
-function shouldIncludeToolResultBlock(rawToolName: unknown, text: string): boolean {
+function shouldIncludeToolResultBlock(rawToolName: unknown, getPayloadText: () => string): boolean {
   const norm = normalizeToolName(rawToolName);
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
   if (norm && OPENED_PAGE_TOOL_NAMES.has(norm)) return true;
-  return (!norm || SHELL_TOOL_NAMES.has(norm)) && isOpenedPagePayload(text);
+  return (!norm || SHELL_TOOL_NAMES.has(norm)) && isOpenedPagePayload(getPayloadText());
 }
 
 /**
@@ -225,7 +312,7 @@ export function getPriorContextText(messages: readonly PriorContextMessage[]): s
       if (!text) continue;
       const callId = typeof m.toolCallId === 'string' ? m.toolCallId : typeof m.tool_call_id === 'string' ? m.tool_call_id : undefined;
       const rawName = m.toolName ?? m.tool_name ?? m.name ?? (callId ? toolNamesByCallId.get(callId) : undefined);
-      if (shouldIncludeToolResult(rawName, text)) parts.push(text);
+      if (shouldIncludeToolResult(rawName, () => extractToolResultPayloadText(m.content))) parts.push(text);
       continue;
     }
     if (Array.isArray(m.content)) {
@@ -237,7 +324,7 @@ export function getPriorContextText(messages: readonly PriorContextMessage[]): s
           if (!text) continue;
           const callId = typeof b.tool_use_id === 'string' ? b.tool_use_id : typeof b.toolCallId === 'string' ? b.toolCallId : undefined;
           const rawName = b.toolName ?? b.tool_name ?? b.name ?? (callId ? toolNamesByCallId.get(callId) : undefined);
-          if (shouldIncludeToolResultBlock(rawName, text)) blockTexts.push(text);
+          if (shouldIncludeToolResultBlock(rawName, () => extractToolResultBlockPayloadText(b))) blockTexts.push(text);
         } else if (typeof b.text === 'string' && b.text) {
           blockTexts.push(b.text);
         }

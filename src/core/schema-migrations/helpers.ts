@@ -105,6 +105,10 @@ export async function runMigrationStatement(engine: BrainEngine, version: number
 
 export type OnlineIndexOutcome = 'present' | 'created' | 'rebuilt' | 'building';
 
+export function indexBuildingError(name: string): Error {
+  return new Error(`${name} is being built by another session; rerun the migration once it finishes`);
+}
+
 /**
  * #5762: build one index without blocking writers. PGLite runs the plain
  * `CREATE INDEX IF NOT EXISTS`. Postgres leaves a valid index alone, reports
@@ -120,7 +124,7 @@ export async function buildIndexOnline(
   engine: BrainEngine,
   version: number,
   index: { name: string; table: string; sql: string },
-  opts: { notice?: (line: string) => void; rebuild?: string } = {},
+  opts: { notice?: (line: string) => void; rebuild?: string; reportBuilding?: boolean } = {},
 ): Promise<OnlineIndexOutcome> {
   if (engine.kind !== 'postgres') {
     const [row] = await engine.executeRaw<{ present: boolean }>('SELECT to_regclass($1) IS NOT NULL AS present', [index.name]);
@@ -137,7 +141,10 @@ export async function buildIndexOnline(
     [index.name],
   );
   if (row?.valid) return 'present';
-  if (row?.building) return 'building';
+  if (row?.building) {
+    if (opts.reportBuilding) return 'building';
+    throw indexBuildingError(index.name);
+  }
   if (row) await dropInvalidConcurrentIndex(engine, version, index.name);
   opts.notice?.(`  building ${index.name} on ~${await tableRows(engine, index.table)} rows, then analyzing ${index.table}; `
     + 'this can take minutes; it is safe to leave running; if interrupted, gbrain doctor names the rebuild command\n');
@@ -158,8 +165,8 @@ export async function buildIndexOnline(
 /** Builds each index in turn; one another session is still building stops the migration unrecorded, so the next run checks it again. */
 export async function buildIndexesOnlineOrStop(engine: BrainEngine, version: number, indexes: readonly { name: string; table: string; sql: string }[]): Promise<void> {
   for (const index of indexes) {
-    if (await buildIndexOnline(engine, version, index, { notice: migrationNotice }) === 'building') {
-      throw new Error(`${index.name} is being built by another session; rerun the migration once it finishes`);
+    if (await buildIndexOnline(engine, version, index, { notice: migrationNotice, reportBuilding: true }) === 'building') {
+      throw indexBuildingError(index.name);
     }
   }
 }

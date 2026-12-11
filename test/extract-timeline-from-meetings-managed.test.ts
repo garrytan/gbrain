@@ -116,9 +116,45 @@ describe(`extract timeline --from-meetings on a managed brain (#6273, ${database
       const request = (intentRows: unknown) => ({ id: 'x', request_id: 'x', slug: 'people/alice-example', source_id: 'default', page_id: page!.id, operation: 'submit_job',
         authority: { remote: false }, intent: { kind: 'managed_maintenance_meeting_timeline', expected_revision: null, rows: intentRows } }) as never;
       for (const forged of [[], Array.from({ length: 201 }, () => good), [{ ...good, source: 'manual' }], [{ ...good, date: '2026-04-20T00:00:00Z' }],
-        [{ ...good, summary: '  ' }], [{ ...good, meeting_id: 'x' }]]) {
+        [{ ...good, summary: '  ' }], [{ ...good, meeting_id: 'x' }], [{ ...good, meeting_content_hash: 123 }], [{ ...good, meeting_content_hash: '   ' }], [{ ...good, via: 'other' }], [{ ...good, via: 'body' }]]) {
         await expect(prepareMeetingTimeline(engine, request(forged))).rejects.toMatchObject({ code: 'invalid_params' });
       }
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 180_000);
+
+  test('GST-5974: managed apply drops queued rows when meeting is quarantined or its content_hash drifts after scan', async () => {
+    await managedBrain(async ({ engine }) => {
+      const [meeting] = await engine.executeRaw<{ id: number; content_hash: string | null }>("SELECT id, content_hash FROM pages WHERE slug='meetings/weekly'");
+      const authority = (await maintenancePreflight(engine, 'default'))!;
+      const snapshot = (await engine.readPageSnapshot('people/alice-example', { sourceId: 'default' }))!;
+
+      // Pinned content_hash mismatch drops the row without writing
+      const staleHashRows = [{
+        date: '2026-04-20', summary: 'Discussed in Weekly Sync', source: 'extract-timeline-from-meetings:meetings/weekly',
+        meeting_id: Number(meeting!.id), meeting_content_hash: 'stale-hash-before-edit',
+      }];
+      const staleReceipt = await submitDatabaseMaintenanceIntent(engine, authority, 'people/alice-example',
+        { kind: MEETING_TIMELINE_INTENT, expected_revision: snapshot.revision, rows: staleHashRows }, crypto.randomUUID());
+      expect(Number(staleReceipt.added ?? 0)).toBe(0);
+      expect(Number(staleReceipt.stale_rows ?? 0)).toBe(1);
+      expect(await rows(engine)).toEqual([]);
+
+      // Quarantine marker added with unchanged content_hash drops the row at apply time
+      await engine.transaction(async tx => {
+        await tx.executeRaw(`SELECT set_config('gbrain.write_sources','["default"]',true),set_config('gbrain.persistence_protocol','2',true)`);
+        await tx.executeRaw(
+          `UPDATE pages SET frontmatter = frontmatter || '{"quarantine":{"reason":"junk_pattern","detail":"apply-race","assessed_at":"2026-04-20T00:00:00.000Z"}}'::jsonb WHERE slug='meetings/weekly'`,
+        );
+      });
+      const matchingHashRows = [{
+        date: '2026-04-20', summary: 'Discussed in Weekly Sync', source: 'extract-timeline-from-meetings:meetings/weekly',
+        meeting_id: Number(meeting!.id), meeting_content_hash: meeting!.content_hash ?? null,
+      }];
+      const quarReceipt = await submitDatabaseMaintenanceIntent(engine, authority, 'people/alice-example',
+        { kind: MEETING_TIMELINE_INTENT, expected_revision: snapshot.revision, rows: matchingHashRows }, crypto.randomUUID());
+      expect(Number(quarReceipt.added ?? 0)).toBe(0);
+      expect(Number(quarReceipt.stale_rows ?? 0)).toBe(1);
+      expect(await rows(engine)).toEqual([]);
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 });

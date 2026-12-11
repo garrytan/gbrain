@@ -38,6 +38,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'fs
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { runEvalLongMemEval } from '../src/commands/eval-longmemeval.ts';
+import { KNOBS_HASH_VERSION } from '../src/core/search/mode.ts';
 import { createBenchmarkBrain } from '../src/eval/longmemeval/harness.ts';
 import { redactSecrets, retrievalConfigHash, type KnobsFingerprint, type RetrievalPins } from '../src/eval/longmemeval/run-config.ts';
 import { makeStubClient } from './helpers/longmemeval-stub.ts';
@@ -197,7 +198,7 @@ describe('mixed-case fixture — raw-id join + strict/lenient recall', () => {
     expect(rc.retrieval_config_hash).toBe(rows[0].retrieval_config_hash);
     expect(rc.knobs_hash).toMatch(/^[0-9a-f]{16}$/);
     baseKnobsHash = rc.knobs_hash;
-    expect(rc.knobs_hash_version).toBe(32);
+    expect(rc.knobs_hash_version).toBe(KNOBS_HASH_VERSION);
     expect(rc.cache).toBeNull();
     expect(rc.cache_skipped).toBe('keyword_only');
     expect(rc.reranker_skipped_rows).toBe(0);

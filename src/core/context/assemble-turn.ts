@@ -8,6 +8,7 @@ import { loadConfigFileOnly } from '../config.ts';
 import { estimateMessageTokens, type OpenClawCoreParts } from './openclaw-core.ts';
 import type { ReflexBuildResult } from './reflex.ts';
 import { formatEphemeralTurnTail } from './model-request-tail.ts';
+import { PROACTIVE_CONTEXT_VERIFICATION_CUE } from './turn-context-envelope.ts';
 import { classifySessionOwnerScope, readScopeContextFromRecords, type SessionScopePolicy } from './session-scope.ts';
 import { currentWithdrawalVersion } from './withdrawal-version.ts';
 import {
@@ -290,6 +291,12 @@ async function assembleTailEphemeral(
       const dynamicParts: string[] = [contextBlock, ...mergedOneShotNotices];
       if (checkpointState.block && !checkpointState.settled) dynamicParts.push(checkpointState.block);
       if (reflexRes.text) dynamicParts.push(reflexRes.text);
+      if (
+        Boolean(reflexRes.text?.trim()) &&
+        !dynamicParts.some((part) => part.includes(PROACTIVE_CONTEXT_VERIFICATION_CUE))
+      ) {
+        dynamicParts.push(PROACTIVE_CONTEXT_VERIFICATION_CUE);
+      }
 
       const dynamicTail = dynamicParts.join('\n\n');
       const estimatedTailTokens = estimateWrappedTailTokens(dynamicTail);
