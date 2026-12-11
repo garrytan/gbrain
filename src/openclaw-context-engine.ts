@@ -454,11 +454,20 @@ export function register(api: PluginApi) {
     }
     if (typeof workspaceDir !== 'string' || !workspaceDir.trim() || !isAbsolute(workspaceDir)) {
       const reason = 'GBrain context unavailable: the host must supply an absolute workspaceDir (or configure plugins.entries.gbrain-context-engine.config.workspaceDir). No brain source was selected.';
-      api.logger?.warn(reason);
+      let warned = false;
+      const warnUnavailableOnce = () => {
+        if (warned) return;
+        warned = true;
+        api.logger?.warn(reason);
+      };
       return {
         info: { id: ENGINE_ID, name: ENGINE_NAME, version: ENGINE_API_VERSION, ownsCompaction: false },
-        async ingest() { return { ingested: false }; },
+        async ingest() {
+          warnUnavailableOnce();
+          return { ingested: false };
+        },
         async assemble({ messages }) {
+          warnUnavailableOnce();
           const safeMessages = Array.isArray(messages) ? messages : [];
           return {
             messages: safeMessages,
@@ -466,8 +475,12 @@ export function register(api: PluginApi) {
             systemPromptAddition: reason,
           };
         },
-        async compact() { return { ok: false, compacted: false, reason: 'workspace-unavailable' }; },
+        async compact() {
+          warnUnavailableOnce();
+          return { ok: false, compacted: false, reason: 'workspace-unavailable' };
+        },
         async unfold(params) {
+          warnUnavailableOnce();
           const id = typeof params?.id === 'string' ? params.id : '';
           return { ok: false, code: 'fold_not_found', id, message: reason };
         },
