@@ -73,6 +73,9 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // part7b-74-a1
   // part7b-74-a2
   // part7b-74-b
+  expireFactWithNote: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[1]) } }] },
+  expirePageFactsBySource: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { source_id: a[0], source_markdown_slug: a[1] } }] },
+  restoreRedactedFactTexts: { tables: ['facts'], plan: (a) => a[1].map((r: { id: unknown }): Target => ({ relation: 'facts', sel: { id: id(r.id) } })) },
   // part7b-74-c1
   // part7b-74-c2
   // part7b-76
@@ -269,6 +272,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74-a1
   // part7b-74-a2
   // part7b-74-b
+  // Selects the named rows FOR UPDATE and never commits a write.
+  'lockFactRows',
   // part7b-74-c1
   // part7b-74-c2
   // part7b-76

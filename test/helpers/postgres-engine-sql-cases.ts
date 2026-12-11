@@ -239,6 +239,9 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-74-a2
   ...Object.fromEntries(['listDuplicateFactRows', 'listExtractorFactsForClassification', 'listFactsOnValidDay', 'listUnwithdrawnFacts', 'listOntologyFactCandidates', 'readLivePageByPath', 'hasDatabaseOnlyClaim', 'readSourceCloneRow', 'listLiveDuplicateRows', 'listCommittedRestorePages', 'readFactRestorePage'].map(member => [member, 'out-of-scope:part7b-74-a2-caller-raw-sql (7b group a2 members that replaced repair callers\' executeRaw statements; exact master SQL/binds pinned by test/part7b-74-a2-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a2.test.ts)'])),
   // part7b-74-b
+  '_part7b74bSql': OOS.helper,
+  // Conversation-labels and redacted-facts repair members: exact master SQL/binds pinned by test/part7b-74-b-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-b.test.ts.
+  ...Object.fromEntries(['countLabelFacts', 'expireFactWithNote', 'expirePageFactsBySource', 'hasActiveAuditMarker', 'listLabelFactCandidates', 'listSegmentedLabelPages', 'listUnexpiredFactIds', 'readMaxFactRowNum', 'lockFactRows', 'listProjectedFenceRows', 'listRedactedFactCandidates', 'restoreRedactedFactTexts'].map((member) => [member, 'out-of-scope:part7b-74-b-caller-raw-sql (conversation-labels and redacted-facts repair callers; exact master SQL/binds pinned by test/part7b-74-b-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-b.test.ts)'])),
   // part7b-74-c1
   // part7b-74-c2
   // part7b-76
