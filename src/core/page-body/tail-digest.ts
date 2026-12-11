@@ -5,12 +5,11 @@
  * is a guessing oracle. Segmented pages: segmentedTailDigest below; inline pages: here.
  */
 import { createHash } from 'node:crypto';
-import { StringDecoder } from 'node:string_decoder';
 import type { BrainEngine } from '../engine.ts';
 import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { protectedRegions } from '../fence-scan.ts';
-import { citationContinuation, sourceBlocks } from '../timeline-source-blocks.ts';
-import { initialRegionScan, newLineSplit, protectedRegionScan, type LinePosition, type RegionScanState, type RegionTrack } from './region-scan.ts';
+import { CitationStream, remoteHiddenSource } from '../timeline-source-blocks.ts';
+import type { LinePosition, RegionTrack } from './region-scan.ts';
 import type { BodyRow, SegmentedBody } from './read-range.ts';
 
 export const APPEND_TAIL_BYTES = 4096;
@@ -51,50 +50,13 @@ export async function inlineRegions(engine: Pick<BrainEngine, 'executeRaw'>, pag
 export async function hiddenCitationTailGuarded(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugWithAlias' | 'readPageHiddenFromCaller'>, sourceId: string,
   tail: string | Uint8Array, prefix: AsyncIterable<Uint8Array> = (async function* () {})(),
   seed?: { track: RegionTrack; at: LinePosition }): Promise<boolean> {
-  const decoder = new StringDecoder('utf8');
-  // sourceBlocks ignores every protected region. Keep that region grammar
-  // across segment boundaries instead of re-parsing isolated lines: replayed
-  // from the region start, or seeded from the tail's first segment's cut state.
-  const regions: RegionScanState = seed
-    ? { trusted: false, track: structuredClone(seed.track), split: newLineSplit(0, seed.at) }
-    : initialRegionScan(false);
-  let line = '', source = '', sourceHasDetail = false;
-  const sources = new Set<string>();
-  const consume = (text: string, intersectsTail: boolean) => {
-    const start = regions.split.pos;
-    const wasProtected = regions.track.open !== null;
-    const scanned = protectedRegionScan(regions, `${text}\n`);
-    const protectedLine = wasProtected || regions.track.open !== null || scanned.regions.some(region => region.start <= start && region.end > start);
-    if (protectedLine) { source = ''; sourceHasDetail = false; return; }
-    const parsed = sourceBlocks(text)[0];
-    if (parsed?.source) { source = parsed.source; sourceHasDetail = false; }
-    else if (source) {
-      const continuation = citationContinuation(text, sourceHasDetail);
-      if (continuation === 'end') { source = ''; sourceHasDetail = false; }
-      else if (continuation === 'continue') sourceHasDetail = true;
-    }
-    if (intersectsTail && source) sources.add(source);
-  };
-  const feed = (bytes: Uint8Array, intersectsTail: boolean) => {
-    line += decoder.write(Buffer.from(bytes));
-    const lines = line.split('\n');
-    line = lines.pop() ?? '';
-    for (const complete of lines) consume(complete, intersectsTail);
-  };
-  const feedPrefix = (bytes: Uint8Array) => {
-    line += decoder.write(Buffer.from(bytes));
-    const lines = line.split('\n');
-    line = lines.pop() ?? '';
-    for (const complete of lines) consume(complete, false);
-  };
-  if (!seed) for await (const bytes of prefix) feedPrefix(bytes);
-  // A forced segment may end inside a continuation line. Keep the unfinished
-  // line and its source state until the tail completes it.
-  feed(typeof tail === 'string' ? Buffer.from(tail) : tail, true);
-  line += decoder.end();
-  if (line) consume(line, true);
-  const { remoteHiddenSource } = await import('../timeline-source-blocks.ts');
-  for (const slug of sources) if (await remoteHiddenSource(engine, sourceId, slug)) return true;
+  // The stream keeps the stored body's protected-region grammar across segment boundaries instead of re-parsing
+  // isolated lines: replayed from the region start, or seeded from the tail's first segment's cut state. It reads
+  // the same dated-bullet and inline-paragraph citations the read filter drops, with the greedy detail boundary.
+  const stream = new CitationStream({ greedy: true, seed });
+  if (!seed) for await (const bytes of prefix) stream.write(bytes, false);
+  stream.write(typeof tail === 'string' ? Buffer.from(tail) : tail, true);
+  for (const slug of stream.end()) if (await remoteHiddenSource(engine, sourceId, slug)) return true;
   return false;
 }
 

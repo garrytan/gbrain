@@ -21,12 +21,14 @@ import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
-import { applyPageEdits, applyPageSectionEdit, editableView } from '../src/core/persistence/page-edit.ts';
+import { applyPageEdits, applyPageSectionEdit, editableView, hiddenEditSources } from '../src/core/persistence/page-edit.ts';
+import { materializedMarker } from '../src/core/timeline-marker.ts';
 
 const OWNER = 'owner-example';
 const READER = 'reader-example';
 const UNLISTED = 'unlisted-example';
 const HIDDEN = 'notes/editpath-hidden-source';
+const PUBLIC = 'notes/editpath-public-source';
 const SECRET = 'canary-editpath-hidden-detail';
 const SECTION_SECRET = 'canary-editpath-section-secret';
 
@@ -34,6 +36,20 @@ const citation = (date: string, secret: string) => `- **${date}** | ${HIDDEN} �
 const PARENT_BODY = `# Public\n\npublic alpha\n\n${citation('2026-01-05', SECRET)}\n  canary indented continuation line\n\npublic beta`;
 const SECTION_BODY = `# Section parent\n\nintro before section\n\n## Details\n\nsection body one\n\n${citation('2026-02-06', SECTION_SECRET)}\n\nsection body two\n`;
 const CHAT_BODY = `---\ntitle: Editpath chat\n---\n\n{"type": "tool_use", "id": "t1", "name": "demo_tool", "input": {"path": "x"}}\n\n${citation('2026-03-07', SECRET)}\n`;
+
+
+// An inline `[Source: …]` paragraph (single-line and wrapped) and a materialized marker above a hidden bullet are
+// hidden from the edit view exactly as get_page's read drops them.
+const INLINE_ONE = 'canary-editpath-inline-single';
+const INLINE_WRAP = 'canary-editpath-inline-wrapped';
+const MARKER_BULLET = 'canary-editpath-marker-bullet';
+const PUBLIC_BULLET = 'canary-editpath-public-bullet';
+const INLINE_SECTION = 'canary-editpath-inline-section';
+const HIDDEN_MARKER = materializedMarker({ date: '2026-04-03', source: HIDDEN, summary: MARKER_BULLET });
+const PUBLIC_MARKER = materializedMarker({ date: '2026-04-06', source: PUBLIC, summary: PUBLIC_BULLET });
+const INLINE_BODY = `# Inline\n\npublic alpha\n\nInline fact ${INLINE_ONE} was reported. [Source: ${HIDDEN}, 2026-04-01]\n\nWrapped note ${INLINE_WRAP} continues [Source: ${HIDDEN},\n2026-04-02] closing words\n\n${HIDDEN_MARKER}\n${citation('2026-04-03', MARKER_BULLET)}\n\n${PUBLIC_MARKER}\n- **2026-04-06** | ${PUBLIC} — ${PUBLIC_BULLET}\n\npublic beta`;
+const INLINE_SECTION_BODY = `# Inline section\n\nintro before section\n\n## Details\n\nsection one\n\nInline secret ${INLINE_SECTION} here. [Source: ${HIDDEN}, 2026-04-05]\n\nsection two\n`;
+const INLINE_SECRETS = [INLINE_ONE, INLINE_WRAP, MARKER_BULLET, HIDDEN, materializedMarker({ date: '2026-04-03', source: HIDDEN, summary: MARKER_BULLET }).replace(/^.*v1 (\w+).*$/, '$1')];
 
 type Auth = {
   token: string;
@@ -94,6 +110,10 @@ for (const kind of testBackends()) {
       type: 'note', title: 'Editpath hidden source', compiled_truth: 'The source is private.', timeline: '',
       frontmatter: { readable_by: [OWNER, READER] },
     }, { sourceId: 'default' });
+    await engine.putPage(PUBLIC, { type: 'note', title: 'Editpath public source', compiled_truth: 'The source is public.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await engine.putPage('people/editpath-inline-parent', { type: 'person', title: 'Editpath inline parent', compiled_truth: INLINE_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await engine.putPage('people/editpath-inline-remote', { type: 'person', title: 'Editpath inline remote', compiled_truth: INLINE_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await engine.putPage('people/editpath-inline-section', { type: 'person', title: 'Editpath inline section', compiled_truth: INLINE_SECTION_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     for (const slug of ['people/editpath-oracle-parent', 'people/editpath-preserve-parent', 'people/editpath-reader-parent']) {
       await engine.putPage(slug, { type: 'person', title: 'Editpath parent', compiled_truth: PARENT_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     }
@@ -260,5 +280,82 @@ for (const kind of testBackends()) {
     expect(refused.text).toContain('citation');
     const stored = await local(engine, 'get_page', { slug: 'notes/editpath-chat', include_content: true });
     expect((stored.body as { content: string }).content).toContain(citation('2026-03-07', SECRET));
+  }, 180_000);
+
+  test(`the edit view hides an inline hidden paragraph, a wrapped one, and the marker above a hidden bullet (${kind})`, async () => {
+    const snap = await snapshotOf(engine, 'people/editpath-inline-parent');
+    const hidden = await hiddenEditSources(engine, snap.page.source_id, snap.page);
+    expect([...hidden]).toEqual([HIDDEN]);
+    const view = editableView(snap.page, snap.tags, true, hidden);
+    for (const secret of INLINE_SECRETS) expect(view).not.toContain(secret);
+    expect(view).not.toContain('2026-04-02]');
+    expect(view).toContain('public alpha');
+    expect(view).toContain('public beta');
+    // A marker over a bullet the caller may read stays with it.
+    expect(view).toContain(PUBLIC_MARKER);
+    expect(view).toContain(PUBLIC_BULLET);
+    const edited = applyPageEdits(snap.page, snap.tags, true, [{ old_text: 'public alpha', new_text: 'ALPHA' }], undefined, undefined, undefined, hidden);
+    for (const secret of INLINE_SECRETS) { expect(edited.before).not.toContain(secret); expect(edited.after).not.toContain(secret); }
+    expect(edited.content).toContain(INLINE_BODY.replace('public alpha', 'ALPHA'));
+    const whole = applyPageEdits(snap.page, snap.tags, false, [{ old_text: 'public alpha', new_text: 'ALPHA' }]);
+    expect(whole.before).toContain(INLINE_ONE);
+  }, 120_000);
+
+  test(`old_text never matches into an inline hidden paragraph or a hidden bullet's marker (${kind})`, async () => {
+    const snap = await snapshotOf(engine, 'people/editpath-inline-parent');
+    const hidden = new Set([HIDDEN]);
+    const quotes = [INLINE_ONE, INLINE_WRAP, '2026-04-02] closing words', HIDDEN_MARKER, INLINE_SECRETS[4]!];
+    for (const oldText of quotes) {
+      let error: OperationError | undefined;
+      try { applyPageEdits(snap.page, snap.tags, true, [{ old_text: oldText, new_text: 'x' }], undefined, undefined, undefined, hidden); }
+      catch (e) { error = e as OperationError; }
+      expect({ oldText, code: error?.code }).toEqual({ oldText, code: 'edit_no_match' });
+    }
+    const view = editableView(snap.page, snap.tags, true, hidden);
+    const across = view.slice(view.indexOf('public alpha'), view.indexOf('public beta') + 'public beta'.length);
+    let glue: OperationError | undefined;
+    try { applyPageEdits(snap.page, snap.tags, true, [{ old_text: across, new_text: 'joined' }], undefined, undefined, undefined, hidden); }
+    catch (e) { glue = e as OperationError; }
+    expect(glue?.code).toBe('edit_protected_span');
+  }, 120_000);
+
+  test(`a section edit over a section holding a hidden inline paragraph is refused (${kind})`, async () => {
+    const snap = await snapshotOf(engine, 'people/editpath-inline-section');
+    const hidden = await hiddenEditSources(engine, snap.page.source_id, snap.page);
+    expect([...hidden]).toEqual([HIDDEN]);
+    for (const mode of ['replace', 'append', 'prepend'] as const) {
+      let error: OperationError | undefined;
+      try { applyPageSectionEdit(snap.page, snap.tags, true, { heading: 'Details', mode, content: 'caller text' }, undefined, undefined, hidden); }
+      catch (e) { error = e as OperationError; }
+      expect({ mode, code: error?.code }).toEqual({ mode, code: 'protected_fence_in_section' });
+    }
+    const local = applyPageSectionEdit(snap.page, snap.tags, false, { heading: 'Details', mode: 'replace', content: 'caller text' });
+    expect(local.content).toContain('caller text');
+  }, 120_000);
+
+  test(`remote edit_page keeps the stored inline paragraph and hides it from the diff, and refuses a section wipe (${kind})`, async () => {
+    const page = await remote(engine, unlisted, 'get_page', { slug: 'people/editpath-inline-remote', include_content: true });
+    const content = (page.body as { content: string }).content;
+    for (const secret of INLINE_SECRETS) expect(content).not.toContain(secret);
+    const done = await remote(engine, unlisted, 'edit_page', {
+      slug: 'people/editpath-inline-remote', expected_revision: (page.body as { revision: string }).revision,
+      request_id: 'editpath-inline-edit', edits: [{ old_text: 'public alpha', new_text: 'ALPHA' }],
+    });
+    expect({ isError: done.isError, text: done.text }).toMatchObject({ isError: false });
+    for (const secret of INLINE_SECRETS) expect(done.text).not.toContain(secret);
+    const stored = await local(engine, 'get_page', { slug: 'people/editpath-inline-remote', include_content: true });
+    expect((stored.body as { content: string }).content).toContain(INLINE_BODY.replace('public alpha', 'ALPHA'));
+
+    const sectionPage = await remote(engine, unlisted, 'get_page', { slug: 'people/editpath-inline-section', include_content: true });
+    expect((sectionPage.body as { content: string }).content).not.toContain(INLINE_SECTION);
+    const refused = await remote(engine, unlisted, 'edit_page', {
+      slug: 'people/editpath-inline-section', expected_revision: (sectionPage.body as { revision: string }).revision,
+      request_id: 'editpath-inline-section-wipe', section: { heading: 'Details', mode: 'replace', content: 'wiped by caller' },
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.body.error).toBe('protected_fence_in_section');
+    const after = await local(engine, 'get_page', { slug: 'people/editpath-inline-section', include_content: true });
+    expect((after.body as { content: string }).content).toContain(INLINE_SECTION);
+    expect((after.body as { content: string }).content).toContain('section one');
   }, 180_000);
 }

@@ -10,7 +10,7 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { tailDigest } from '../src/core/page-window/segmented.ts';
-import { hiddenCitationTailGuarded } from '../src/core/page-body/tail-digest.ts';
+import { hiddenCitationTailGuarded, inlineTailDigest } from '../src/core/page-body/tail-digest.ts';
 import { streamCitationSources, withoutHiddenSourceBullets } from '../src/core/timeline-source-blocks.ts';
 import { openSegmentedBody } from '../src/core/page-body/read-range.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
@@ -24,6 +24,9 @@ const HIDDEN = 'notes/tail-private-source';
 const PUBLIC = 'notes/tail-public-source';
 const PARENT = 'notes/tail-private-citation-parent';
 const SECRET = 'canary-hidden-tail-citation';
+const INLINE_PARENT = 'notes/tail-inline-citation-parent';
+const INLINE_SEGMENTED = 'notes/tail-inline-citation-segmented';
+const INLINE_SECRET = 'canary-hidden-inline-tail';
 
 for (const kind of testBackends()) {
   let engine: BrainEngine; let close: () => Promise<void>;
@@ -136,5 +139,60 @@ for (const kind of testBackends()) {
       return Buffer.from(body);
     });
     expect(sources).toEqual([HIDDEN]);
+  }, 180_000);
+
+  test(`guards a tail holding a hidden inline [Source:] paragraph, single-line or wrapped, and the prefix that opens it (${kind})`, async () => {
+    const unlisted = { identity: [`member:${UNLISTED}`], hidePrivate: true, applyRemoteReadPolicy: true, restricted: true };
+    const guard = (tail: string, prefix: string[] = []) => withCallerAccess(unlisted, () => hiddenCitationTailGuarded(engine, 'default', tail,
+      (async function* () { for (const part of prefix) yield Buffer.from(part); })()));
+    expect(await guard(`Public lead.\n\n${INLINE_SECRET} detail. [Source: ${HIDDEN}, 2026-12-01]\n`)).toBe(true);
+    expect(await guard(`${INLINE_SECRET} wrapped [Source: ${HIDDEN},\n  2026-12-01] closing\n`)).toBe(true);
+    // The citation opens in the prefix and only its end is in the tail.
+    expect(await guard('2026-12-01] closing\n', [`Public lead.\n\n${INLINE_SECRET} wrapped [Source: ${HIDDEN},\n`])).toBe(true);
+    // A hidden paragraph wholly in the prefix, closed by a blank line, is not in the tail.
+    expect(await guard('Public tail.\n', [`${INLINE_SECRET} detail. [Source: ${HIDDEN}, 2026-12-01]\n\n`])).toBe(false);
+    expect(await guard(`Public tail. [Source: ${PUBLIC}, 2026-12-01]\n`)).toBe(false);
+    // Inside a protected fence it is a markup example, not a citation.
+    expect(await guard('```\n', [])).toBe(false);
+    expect(await guard(`  ${INLINE_SECRET} [Source: ${HIDDEN}, 2026-12-01]\n`, ['```\n'])).toBe(false);
+  }, 180_000);
+
+  test(`withholds an inline page's tail digest when its tail holds a hidden inline paragraph (${kind})`, async () => {
+    const truth = `Public lead.\n\n${INLINE_SECRET} detail. [Source: ${HIDDEN}, 2026-12-01]\n`;
+    await engine.putPage(INLINE_PARENT, { type: 'note', title: 'Tail inline citation', compiled_truth: truth, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    const snapshot = await engine.readPageSnapshot(INLINE_PARENT, { sourceId: 'default' });
+    const pageId = Number(snapshot!.page.id);
+    const unlisted = { identity: [`member:${UNLISTED}`], hidePrivate: true, applyRemoteReadPolicy: true, restricted: true };
+    const owner = { identity: [`member:${OWNER}`], hidePrivate: true, applyRemoteReadPolicy: true, restricted: true };
+    const local = await inlineTailDigest(engine, pageId, 'default', false);
+    expect(local).toHaveProperty('tail_sha256');
+    expect(await withCallerAccess(owner, () => inlineTailDigest(engine, pageId, 'default', true))).toEqual(local);
+    expect(await withCallerAccess(unlisted, () => inlineTailDigest(engine, pageId, 'default', true))).toEqual({});
+  }, 180_000);
+
+  test(`withholds a segmented page's tail digest and refuses its append precondition for a tail holding a hidden inline paragraph (${kind})`, async () => {
+    const filler = `${'public filler words '.repeat(5_000)}\n`.repeat(24);
+    const truth = `${filler}\n${INLINE_SECRET} wrapped [Source: ${HIDDEN},\n  2026-12-01] closing words\n`;
+    const page = await createSegmentedPage(engine, { slug: INLINE_SEGMENTED, truth, meta: { type: 'note', title: 'Tail inline citation segmented', frontmatter: {} } });
+    const rows = await engine.readManifest(page.id, { region: 'truth' });
+    expect(rows.length).toBeGreaterThan(1);
+    const body = await openSegmentedBody(engine, { pageId: page.id });
+    const local = await tailDigest(engine, body, false);
+    expect(local).toHaveProperty('tail_sha256');
+    const unlisted = { identity: [`member:${UNLISTED}`], hidePrivate: true, applyRemoteReadPolicy: true, restricted: true };
+    const owner = { identity: [`member:${OWNER}`], hidePrivate: true, applyRemoteReadPolicy: true, restricted: true };
+    expect(await withCallerAccess(owner, () => tailDigest(engine, body, true))).toEqual(local);
+    expect(await withCallerAccess(unlisted, () => tailDigest(engine, body, true))).toEqual({});
+
+    const writer = await mintLegacyToken(engine, { name: 'tail inline writer', scopes: ['write'], takesHolders: ['world'] });
+    await bindCredential(engine, { kind: 'token', id: writer.id }, { member: UNLISTED });
+    const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', ['default']);
+    const authority = { version: 1 as const, principal: { kind: 'legacy_token' as const, id: writer.id }, remote: true,
+      sourceId: 'default', sourceIncarnation: source!.incarnation, scopes: ['write'], operations: null, slugPrefixes: null };
+    const row = { id: randomUUID(), principal_kind: 'legacy_token', principal_id: writer.id, request_id: randomUUID(), operation: 'append_page',
+      source_id: 'default', source_incarnation: source!.incarnation, page_id: page.id, slug: INLINE_SEGMENTED, worktree_id: null,
+      topology_generation: null, digest: 'tail-inline-test', intent: { kind: 'append_page', text: 'unlisted continuation', region: 'truth', separator: 'auto',
+        preconditions: { expected_tail_sha256: (local as { tail_sha256: string }).tail_sha256 } }, authority, sequence: 1, state: 'preparing', execution_token: null };
+    await expect(prepareAppendMutation(engine, row as never, { engine: kind, embedding_disabled: true } as never)).rejects.toMatchObject({ code: 'tail_changed' });
   }, 180_000);
 }

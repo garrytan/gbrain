@@ -37,7 +37,7 @@ import { pageFix, pageRefusal } from './page-refusal.ts';
 import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
-import { sourceBlocks } from '../timeline-source-blocks.ts';
+import { hiddenLineSpans, scanCitations, unitSources } from '../timeline-source-blocks.ts';
 import {
   SectionScanner,
   normalizeSectionHeading,
@@ -337,38 +337,41 @@ function text(value: string): Segment { return { canonical: value, view: value, 
 
 /**
  * Ordinary page text as a caller matches it when the body cites pages the caller cannot read. Each hidden citation
- * block (the read grammar's dated bullet with its indented detail lines, timeline-source-blocks' sourceBlocks) is one
- * protected, non-editable segment that renders as nothing, exactly where get_page's read view drops the block; its
- * stored bytes stay whole for publication, and no view byte maps into them, so old_text never matches or even
- * measures them. Every block's line separator rides on the block before it, so each visible segment's view is
- * position-aligned with its canonical text. A caller who can read every cited page (or any local caller) gets the
- * text whole, byte for byte as before.
+ * unit (timeline-source-blocks' scanCitations: a dated bullet with its indented detail and the materialized marker
+ * right above it, or an inline `[Source: …]` paragraph) is protected, non-editable text that renders as nothing,
+ * exactly where get_page's read view drops it; its stored bytes stay whole for publication, and no view byte maps
+ * into them, so old_text never matches or even measures them. Every line's separator rides on the line before it,
+ * so each visible segment's view is position-aligned with its canonical text. A caller who can read every cited
+ * page (or any local caller) gets the text whole, byte for byte as before.
  */
 function editTextSegments(run: string, remote: boolean, hiddenSources?: ReadonlySet<string>): Segment[] {
-  if (!remote || !hiddenSources?.size || !run.includes('|')) return [text(run)];
-  const blocks = sourceBlocks(run);
+  if (!remote || !hiddenSources?.size || (!run.includes('|') && !run.includes('[Source:'))) return [text(run)];
+  const { lines, units } = scanCitations(run);
+  const spans = hiddenLineSpans(units, hiddenSources);
+  if (!spans.length) return [text(run)];
   const out: Segment[] = [];
   let visible = '';
   const flush = () => { if (visible.length > 0) { out.push(text(visible)); visible = ''; } };
-  for (const [index, block] of blocks.entries()) {
-    const piece = block.text + (index + 1 < blocks.length ? '\n' : '');
-    if (block.source && hiddenSources.has(block.source)) { flush(); out.push({ canonical: piece, view: '', editable: false }); continue; }
-    visible += piece;
+  const piece = (from: number, to: number) => lines.slice(from, to).join('\n') + (to < lines.length ? '\n' : '');
+  let cursor = 0;
+  for (const [from, to] of spans) {
+    visible += piece(cursor, from);
+    flush();
+    out.push({ canonical: piece(from, to), view: '', editable: false });
+    cursor = to;
   }
+  visible += piece(cursor, lines.length);
   flush();
   return out;
 }
 
 /**
  * The citation sources of a stored page body that this caller cannot read, keyed as the body writes them: the same
- * blocks get_page's read drops (withoutHiddenSourceBullets). Free, and empty, when the body cites nothing.
+ * units get_page's read drops (withoutHiddenSourceBullets). Free, and empty, when the body cites nothing.
  */
 export async function hiddenEditSources(engine: BrainEngine, sourceId: string, page: { compiled_truth?: string | null; timeline?: string | null }): Promise<Set<string>> {
   const sources = new Set<string>();
-  for (const body of [page.compiled_truth ?? '', page.timeline ?? '']) {
-    if (!body.includes('|')) continue;
-    for (const block of sourceBlocks(body)) if (block.source) sources.add(block.source);
-  }
+  for (const body of [page.compiled_truth ?? '', page.timeline ?? '']) for (const source of unitSources(scanCitations(body).units)) sources.add(source);
   if (sources.size === 0) return sources;
   const hidden = new Set<string>();
   for (const source of sources) {
@@ -377,17 +380,15 @@ export async function hiddenEditSources(engine: BrainEngine, sourceId: string, p
   return hidden;
 }
 
-/** Stored compiled_truth byte ranges of the citation blocks the caller cannot read. */
+/** Stored compiled_truth byte ranges of the citation units the caller cannot read (each ends before its last line's newline). */
 function hiddenCitationRanges(truth: string, hidden: ReadonlySet<string>): Array<{ start: number; end: number }> {
-  if (hidden.size === 0 || !truth.includes('|')) return [];
-  const ranges: Array<{ start: number; end: number }> = [];
-  let at = 0;
-  for (const block of sourceBlocks(truth)) {
-    const len = Buffer.byteLength(block.text, 'utf8');
-    if (block.source && hidden.has(block.source)) ranges.push({ start: at, end: at + len });
-    at += len + 1;
-  }
-  return ranges;
+  if (hidden.size === 0) return [];
+  const { lines, units } = scanCitations(truth);
+  const spans = hiddenLineSpans(units, hidden);
+  if (!spans.length) return [];
+  const starts = [0];
+  for (const line of lines) starts.push(starts[starts.length - 1]! + Buffer.byteLength(line, 'utf8') + 1);
+  return spans.map(([from, to]) => ({ start: starts[from]!, end: starts[to]! - 1 }));
 }
 function unrepairedFence(): OperationError {
   return editError('edit_invalid', 'A takes or facts fence on this page is malformed.',

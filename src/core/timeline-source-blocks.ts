@@ -3,7 +3,7 @@ import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, citationLineKind, inlineCitation
 import { findTimelineSourceDelimiter, TIMELINE_HEADING_RE } from './link-extraction.ts';
 import { protectedRegions } from './fence-scan.ts';
 import { StringDecoder } from 'node:string_decoder';
-import { initialRegionScan, protectedRegionScan } from './page-body/region-scan.ts';
+import { initialRegionScan, newLineSplit, protectedRegionScan, type LinePosition, type RegionScanState, type RegionTrack } from './page-body/region-scan.ts';
 import { remoteTargetHidden } from './persistence/page-visibility.ts';
 import { PROTECTED_PAIRS } from './remote-body.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
@@ -25,6 +25,16 @@ export function citationContinuation(line: string, hasDetail: boolean, afterBlan
   return /^\s+/.test(line) || (!line.startsWith('-') && !line.startsWith('*') && !line.startsWith('#')) ? 'continue' : 'end';
 }
 
+/** A dated timeline bullet's cited source ('' when it cites none), or null when the line is not a dated bullet. */
+function datedBullet(line: string): { source: string } | null {
+  const en = TIMELINE_LINE_RE.exec(line);
+  const cn = en ? null : TIMELINE_LINE_RE_CN.exec(line);
+  if (!en && !cn) return null;
+  const at = en ? (en[2]!.includes('|') ? findTimelineSourceDelimiter(en[3]!) : -1)
+    : (cn![4]!.includes('|') ? findTimelineSourceDelimiter(cn![5]!) : -1);
+  return { source: at >= 0 ? (en ? en[3]! : cn![5]!).slice(0, at).trim() : '' };
+}
+
 /** The read and save paths use the same dated-bullet and indented-detail boundaries. */
 export function sourceBlocks(body: string): Array<{ source: string; text: string }> {
   const blocks: Array<{ source: string; text: string }> = [];
@@ -34,13 +44,9 @@ export function sourceBlocks(body: string): Array<{ source: string; text: string
   for (const line of body.split('\n')) {
     const protectedLine = (truncatedAt >= 0 && offset >= truncatedAt) || regions.some(region => offset >= region.start && offset < region.end);
     offset += line.length + 1;
-    const en = protectedLine ? null : TIMELINE_LINE_RE.exec(line);
-    const cn = protectedLine || en ? null : TIMELINE_LINE_RE_CN.exec(line);
-    const bullet = en ?? cn;
-    const at = en ? (en[2]!.includes('|') ? findTimelineSourceDelimiter(en[3]!) : -1)
-      : cn ? (cn[4]!.includes('|') ? findTimelineSourceDelimiter(cn[5]!) : -1) : -1;
-    const source = at >= 0 ? (en ? en[3]! : cn![5]!).slice(0, at).trim() : '';
-    if (!protectedLine && bullet) {
+    const parsed = protectedLine ? null : datedBullet(line);
+    const source = parsed?.source ?? '';
+    if (!protectedLine && parsed) {
       const block = { source, text: line };
       blocks.push(block);
       continuation = source ? { block, hasDetail: false, afterBlank: false } : null;
@@ -76,6 +82,122 @@ async function hiddenSourceLookup(engine: BrainEngine, sourceId: string, hidden:
 const maskDatedLine = (line: string): string => isDatedTimelineLine(line) ? line.replace(/[^\n]/g, ' ') : line;
 
 /**
+ * One run of lines that carries citations, `[start, end)` in line numbers: a dated bullet with its detail and held
+ * blank lines (`hideFrom` reaches up over the `gbrain:materialized` marker run written right above it, which hashes
+ * the bullet's date/source/summary), or a paragraph group naming inline `[Source: …, YYYY-MM-DD]` sources.
+ * `touched` marks a unit that reaches a line the caller flagged (the tail digest's tail).
+ */
+export interface CitationUnit { start: number; end: number; hideFrom: number; sources: string[]; touched: boolean }
+
+/**
+ * The one citation grammar every hide-or-guard path reads, fed a line at a time: dated bullets under sourceBlocks'
+ * continuation boundary, and inline paragraph groups under timeline-citations' citationLineKind grouping with dated
+ * lines masked as the extractor's inline pass skips them. `greedy` keeps the older, wider detail boundary the tail
+ * digest guard uses (it must stay fail-closed about what MIGHT be a hidden bullet's detail).
+ */
+export class CitationScan {
+  private readonly units: CitationUnit[] = [];
+  private line = 0;
+  private bullet: { unit: CitationUnit; hasDetail: boolean; afterBlank: boolean } | null = null;
+  private markerFrom = -1;
+  private group: string[] = [];
+  private groupFrom = 0;
+  private groupTouched = false;
+  constructor(private readonly greedy = false) {}
+
+  push(text: string, isProtected: boolean, touched = false): void {
+    const index = this.line++;
+    this.pushBullet(text, index, isProtected, touched);
+    if (isProtected) this.flushGroup();
+    else this.pushGroup(text, index, touched);
+    this.markerFrom = isMaterializedMarkerLine(text) ? (this.markerFrom >= 0 ? this.markerFrom : index) : -1;
+  }
+
+  private pushBullet(text: string, index: number, isProtected: boolean, touched: boolean): void {
+    if (isProtected) { if (this.greedy) this.bullet = null; return; }
+    const parsed = datedBullet(text);
+    if (parsed && (parsed.source || !this.greedy)) {
+      this.bullet = null;
+      if (!parsed.source) return;
+      const unit = { start: index, end: index + 1, hideFrom: this.markerFrom >= 0 ? this.markerFrom : index, sources: [parsed.source], touched };
+      this.units.push(unit);
+      this.bullet = { unit, hasDetail: false, afterBlank: false };
+      return;
+    }
+    const open = this.bullet;
+    if (!open) return;
+    const next = citationContinuation(text, open.hasDetail, this.greedy ? false : open.afterBlank);
+    if (next === 'end') { this.bullet = null; return; }
+    open.unit.end = index + 1;
+    open.unit.touched ||= touched;
+    if (next === 'hold') open.afterBlank = !this.greedy;
+    else { open.hasDetail = true; open.afterBlank = false; }
+  }
+
+  private pushGroup(text: string, index: number, touched: boolean): void {
+    const kind = citationLineKind(text);
+    if (kind !== 'plain') this.flushGroup();
+    if (kind === 'break') return;
+    if (!this.group.length) { this.groupFrom = index; this.groupTouched = false; }
+    this.group.push(maskDatedLine(text));
+    this.groupTouched ||= touched;
+  }
+
+  private flushGroup(): void {
+    if (!this.group.length) return;
+    const lines = this.group;
+    this.group = [];
+    const sources = inlineCitationSourceEntries(lines.join('\n')).map(entry => entry.source);
+    if (sources.length) this.units.push({ start: this.groupFrom, end: this.groupFrom + lines.length, hideFrom: this.groupFrom, sources, touched: this.groupTouched });
+  }
+
+  /** The units whose extent is settled, dropped from the scan (a stream never holds one per bullet). */
+  take(): CitationUnit[] {
+    const open = this.bullet?.unit;
+    const done = this.units.filter(unit => unit !== open);
+    this.units.length = 0;
+    if (open) this.units.push(open);
+    return done;
+  }
+
+  finish(): CitationUnit[] {
+    this.flushGroup();
+    this.bullet = null;
+    return this.take();
+  }
+}
+
+/** Every unit of one stored body, under the page-wide protected-region grammar sourceBlocks reads. */
+export function scanCitations(body: string): { lines: string[]; units: CitationUnit[] } {
+  const lines = body.split('\n');
+  if (!body.includes('|') && !body.includes('[Source:')) return { lines, units: [] };
+  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
+  const scan = new CitationScan();
+  let offset = 0;
+  for (const line of lines) {
+    const protectedLine = (truncatedAt >= 0 && offset >= truncatedAt) || regions.some(region => offset >= region.start && offset < region.end);
+    offset += line.length + 1;
+    scan.push(line, protectedLine);
+  }
+  return { lines, units: scan.finish() };
+}
+
+/** Every distinct citation source the units name. */
+export const unitSources = (units: readonly CitationUnit[]): Set<string> => new Set(units.flatMap(unit => unit.sources));
+
+/** The merged line spans `[from, to)` of the units naming any of the hidden sources, marker runs above hidden bullets included. */
+export function hiddenLineSpans(units: readonly CitationUnit[], hidden: ReadonlySet<string>): Array<[number, number]> {
+  const spans = units.filter(unit => unit.sources.some(source => hidden.has(source))).map((unit): [number, number] => [unit.hideFrom, unit.end]).sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const span of spans) {
+    const last = merged[merged.length - 1];
+    if (last && span[0] < last[1]) last[1] = Math.max(last[1], span[1]);
+    else merged.push([span[0], span[1]]);
+  }
+  return merged;
+}
+
+/**
  * The body with every line a caller cannot read dropped, whole blocks and
  * whole paragraphs:
  *
@@ -93,57 +215,13 @@ const maskDatedLine = (line: string): string => isDatedTimelineLine(line) ? line
  * Callers who can read every cited source get their original bytes back.
  */
 export async function filterSourceBlocks(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string) => Promise<boolean>): Promise<string> {
-  if (!body.includes('|') && !body.includes('[Source:')) return body;
-  const lines = body.split('\n');
-  const dropped = new Array<boolean>(lines.length).fill(false);
+  const { lines, units } = scanCitations(body);
+  if (!units.length) return body;
   const hiddenSlug = await hiddenSourceLookup(engine, sourceId, hidden);
-
-  // The dated-bullet pass, over the same blocks the save path parses.
-  const blocks = sourceBlocks(body);
-  let cursor = 0;
-  const spans = blocks.map(block => {
-    const start = cursor;
-    cursor += block.text.split('\n').length;
-    return { start, end: cursor, block };
-  });
-  for (const [index, span] of spans.entries()) {
-    if (!(await hiddenSlug(span.block.source))) continue;
-    for (let line = span.start; line < span.end; line++) dropped[line] = true;
-    // A materialized marker directly above this bullet belongs to it.
-    for (let above = index - 1; above >= 0; above--) {
-      const previous = spans[above]!;
-      if (previous.end !== span.start || !isMaterializedMarkerLine(lines[previous.start])) break;
-      for (let line = previous.start; line < previous.end; line++) dropped[line] = true;
-    }
-  }
-
-  // The inline-citation pass: one paragraph per run of plain lines, split
-  // where the canonical paragraph grammar splits (blank and comment-only
-  // lines, headings and list items) and skipping dated lines the extractor's
-  // inline pass skips.
-  const { regions, truncatedAt } = protectedRegions(body, PROTECTED_PAIRS);
-  let offset = 0;
-  let group: number[] = [];
-  const groups: number[][] = [];
-  const flush = () => { if (group.length) groups.push(group); group = []; };
-  for (const [index, line] of lines.entries()) {
-    const protectedLine = (truncatedAt >= 0 && offset >= truncatedAt) || regions.some(region => offset >= region.start && offset < region.end);
-    offset += line.length + 1;
-    if (protectedLine) { flush(); continue; }
-    const kind = citationLineKind(line);
-    if (kind !== 'plain') flush();
-    if (kind !== 'break') group.push(index);
-  }
-  flush();
-  for (const group of groups) {
-    const text = group.map(index => maskDatedLine(lines[index]!)).join('\n');
-    const sources = inlineCitationSourceEntries(text).map(entry => entry.source);
-    if (!sources.length) continue;
-    if (await sources.reduce(async (hiddenSoFar, slug) => (await hiddenSoFar) || (await hiddenSlug(slug)), Promise.resolve(false))) {
-      for (const index of group) dropped[index] = true;
-    }
-  }
-
+  const hiddenSet = new Set<string>();
+  for (const slug of unitSources(units)) if (await hiddenSlug(slug)) hiddenSet.add(slug);
+  const dropped = new Array<boolean>(lines.length).fill(false);
+  for (const [from, to] of hiddenLineSpans(units, hiddenSet)) for (let line = from; line < to; line++) dropped[line] = true;
   return lines.filter((_, index) => !dropped[index]).join('\n');
 }
 
@@ -163,6 +241,52 @@ export function citationCandidatePresent(body: string): boolean {
 }
 
 /**
+ * The citation units of a stream of body bytes, line by line under the protected-region grammar the stored body uses
+ * (replayed from the region start, or seeded from a segment's cut state), without holding the stream. Lines written
+ * with `touched` false are context only: a unit is kept when it reaches a touched line.
+ */
+export class CitationStream {
+  private readonly decoder = new StringDecoder('utf8'); // a multibyte character split across reads never corrupts a line
+  private readonly regions: RegionScanState;
+  private readonly scan: CitationScan;
+  private carry = '';
+  readonly sources = new Set<string>();
+  constructor(opts: { greedy?: boolean; seed?: { track: RegionTrack; at: LinePosition } } = {}) {
+    this.regions = opts.seed ? { trusted: false, track: structuredClone(opts.seed.track), split: newLineSplit(0, opts.seed.at) } : initialRegionScan(false);
+    this.scan = new CitationScan(opts.greedy);
+  }
+
+  write(bytes: Uint8Array, touched: boolean): void {
+    this.carry += this.decoder.write(Buffer.from(bytes));
+    const lines = this.carry.split('\n');
+    this.carry = lines.pop() ?? '';
+    for (const text of lines) this.line(text, touched);
+  }
+
+  /** Close the stream; the unfinished last line counts as touched. */
+  end(): Set<string> {
+    this.carry += this.decoder.end();
+    if (this.carry) this.line(this.carry, true);
+    this.carry = '';
+    this.collect(this.scan.finish());
+    return this.sources;
+  }
+
+  private line(text: string, touched: boolean): void {
+    const start = this.regions.split.pos;
+    const wasProtected = this.regions.track.open !== null;
+    const scanned = protectedRegionScan(this.regions, `${text}\n`);
+    const isProtected = wasProtected || this.regions.track.open !== null || scanned.regions.some(region => region.start <= start && region.end > start);
+    this.scan.push(text, isProtected, touched);
+    this.collect(this.scan.take());
+  }
+
+  private collect(units: CitationUnit[]): void {
+    for (const unit of units) if (unit.touched) for (const source of unit.sources) this.sources.add(source);
+  }
+}
+
+/**
  * Every citation source slug a stream of body bytes names, under sourceBlocks'
  * protected-region grammar: the dated-bullet grammar per line, and the inline
  * `[Source: …, YYYY-MM-DD]` grammar (`inlineCitationSourceEntries`) over each
@@ -171,37 +295,9 @@ export function citationCandidatePresent(body: string): boolean {
  * page's bytes reaches the same hidden-source checks the bullet sources do.
  */
 export async function streamCitationSources(read: (bytes: number) => Promise<Uint8Array | null>): Promise<string[]> {
-  const sources = new Set<string>();
-  const utf8 = new StringDecoder('utf8'); // a multibyte character split across reads never corrupts a line
-  const regions = initialRegionScan(false);
-  let carry = '';
-  let paragraph: string[] = [];
-  const flushParagraph = () => {
-    if (!paragraph.length) return;
-    const text = paragraph.join('\n');
-    paragraph = [];
-    for (const entry of inlineCitationSourceEntries(text)) sources.add(entry.source);
-  };
-  const line = (text: string) => {
-    const start = regions.split.pos;
-    const wasProtected = regions.track.open !== null;
-    const scanned = protectedRegionScan(regions, `${text}\n`);
-    if (wasProtected || regions.track.open !== null || scanned.regions.some(region => region.start <= start && region.end > start)) { flushParagraph(); return; }
-    for (const block of sourceBlocks(text)) if (block.source) sources.add(block.source);
-    const kind = citationLineKind(text);
-    if (kind !== 'plain') flushParagraph();
-    if (kind !== 'break') paragraph.push(text);
-  };
-  for (let chunk: Uint8Array | null; (chunk = await read(1 << 20)) !== null;) {
-    carry += utf8.write(Buffer.from(chunk));
-    const lines = carry.split('\n');
-    carry = lines.pop() ?? '';
-    for (const text of lines) line(text);
-  }
-  carry += utf8.end();
-  if (carry) line(carry);
-  flushParagraph();
-  return [...sources];
+  const stream = new CitationStream();
+  for (let chunk: Uint8Array | null; (chunk = await read(1 << 20)) !== null;) stream.write(chunk, true);
+  return [...stream.end()];
 }
 
 /** The save and read paths ask the same question: is this citation source hidden from the current remote caller? */
