@@ -62,10 +62,11 @@ interface Located extends EvidenceSpan { row: number; text: string }
 /**
  * Page id to the citation sources its confirmed window reads recorded. One request passes the same map to delivery
  * (`readSegmentedWindows` fills it) and to the hidden-citation filter after delivery, so the filter judges the bytes it
- * delivered without reopening the body (an unpinned read after the pin confirm could see a newer generation). Null: the
- * manifest could not judge its lines.
+ * delivered without reopening the body (an unpinned read after the pin confirm could see a newer generation). `cites`:
+ * the sources the manifest marks named; `unjudged`: the generations of confirmed bodies the manifest could not judge,
+ * which the filter scans at that generation.
  */
-export type ConfirmedSegmentCites = Map<number, string[] | null>;
+export type ConfirmedSegmentCites = Map<number, { cites: string[]; unjudged: number[] }>;
 
 export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindowPage,
   hits: ReadonlyArray<{ chunk_id: number; chunk_index: number; text: string }>,
@@ -160,8 +161,9 @@ export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindo
   await confirmBodyPin(engine, body);
   const memo = opts.confirmedCites;
   if (memo) {
-    const cite = derivedCitationSources(body), prior = memo.get(page.page_id);
-    memo.set(page.page_id, prior === undefined ? cite : prior && cite ? [...new Set([...prior, ...cite])] : null);
+    const cite = derivedCitationSources(body), prior = memo.get(page.page_id) ?? { cites: [], unjudged: [] };
+    memo.set(page.page_id, cite ? { cites: [...new Set([...prior.cites, ...cite])], unjudged: prior.unjudged }
+      : { cites: prior.cites, unjudged: [...new Set([...prior.unjudged, body.generation])] });
   }
   return { bytes, overInline, runs, placed };
 }

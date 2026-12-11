@@ -236,12 +236,22 @@ async function segmentedPageState(ctx: OperationContext, id: number, sourceId: s
   };
   const closed = { closed: true } as const;
   try {
+    const judge = async (manifest: readonly ManifestRow[]) => {
+      const derived = manifestCitationSources(manifest);
+      return derived ? anyHidden(derived) : docHidden(ctx, sourceId, { stream: () => storedSegmentStream(ctx.engine, sourceId, manifest) });
+    };
     const confirmed = confirmedCites?.get(id);
-    if (confirmed && !(await anyHidden(confirmed))) return { clean: true };
-    const manifest = await ctx.engine.readManifest(id);
-    const derived = manifestCitationSources(manifest);
-    if (derived) return (await anyHidden(derived)) ? closed : { clean: true };
-    return (await docHidden(ctx, sourceId, { stream: () => storedSegmentStream(ctx.engine, sourceId, manifest) })) ? closed : { clean: true };
+    if (confirmed) {
+      // Judge only the bodies the window reads confirmed: a newer generation never clears them. An unjudged body is
+      // scanned at its own generation; a generation whose rows are gone fails closed.
+      if (await anyHidden(confirmed.cites)) return closed;
+      for (const generation of confirmed.unjudged) {
+        const manifest = await ctx.engine.readManifest(id, { generation });
+        if (manifest.length === 0 || await judge(manifest)) return closed;
+      }
+      return { clean: true };
+    }
+    return (await judge(await ctx.engine.readManifest(id))) ? closed : { clean: true };
   } catch (error) {
     rethrowCapabilityRefusal(error);
     return { closed: true, failed: true };

@@ -10,6 +10,8 @@ import { createSegmentedPage } from './helpers/segmented-page.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { withoutHiddenCitationHits } from '../src/core/search/evidence.ts';
+import { readSegmentedWindows, type ConfirmedSegmentCites } from '../src/core/search/segmented-evidence.ts';
+import { publishCitedSegmentedPage } from './helpers/page-body-fixtures.ts';
 import type { SearchResult } from '../src/core/types.ts';
 
 const OWNER = 'evidence-owner';
@@ -17,6 +19,8 @@ const HIDDEN = 'notes/evidence-private-source';
 const VISIBLE = 'notes/evidence-public-source';
 const SEGMENTED = 'notes/evidence-segmented-parent';
 const SEGMENTED_VISIBLE = 'notes/evidence-segmented-visible-parent';
+// A segmented parent whose rows carry the segmenter's citation marks (the hidden source is marked on its row).
+const SEGMENTED_MARKED = 'notes/evidence-segmented-marked-parent';
 const INLINE = 'notes/evidence-inline-parent';
 const NEGATIVE_WITNESS = 'notes/evidence-negative-witness';
 const TITLE_ONLY = 'notes/evidence-title-only-parent';
@@ -64,6 +68,10 @@ for (const kind of testBackends()) {
       truth: `# Segmented visible parent\n\n- **2026-12-09** | ${VISIBLE} — visible citation control`,
       meta: { type: 'note', title: 'Segmented visible parent', frontmatter: {} },
     });
+    await publishCitedSegmentedPage(engine, SEGMENTED_MARKED, [
+      { text: '# Segmented marked parent\nmarked public control\n', cite: [] },
+      { text: `- **2026-12-09** | ${HIDDEN} — ${SECRET}\n`, cite: [HIDDEN] },
+    ]);
     await engine.putPage(INLINE, {
       type: 'note', title: 'Inline parent', compiled_truth: `# Inline parent\n\n${PUBLIC}\n\n${citation}`, timeline: '', frontmatter: {},
     }, { sourceId: 'default' });
@@ -119,6 +127,43 @@ for (const kind of testBackends()) {
     const unchanged = await withoutHiddenCitationHits(remote(engine) as never, { match: 'keyword', query: 'visible citation control' }, allReadable);
     expect(unchanged).toEqual(allReadable);
     expect(unchanged[0]).toBe(allReadable[0]);
+  }, 180_000);
+
+  /**
+   * assemble_evidence reads a segmented page's windows under a pin, records the citation sources of the body it
+   * confirmed, and the hidden-citation filter judges the delivered rows from that record. A newer generation can land
+   * after the pin confirm; the spy stands in for it by answering any unpinned manifest read of the page with a clean
+   * page's manifest. The filter must judge the confirmed body, never the newer one.
+   */
+  async function confirmedThenNewer(slug: string, text: string) {
+    const [page] = await engine.executeRaw<{ id: number; revision: string }>('SELECT id, knowledge_revision::text AS revision FROM pages WHERE slug=$1', [slug]);
+    const [clean] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [SEGMENTED_VISIBLE]);
+    const confirmed: ConfirmedSegmentCites = new Map();
+    await readSegmentedWindows(engine, { page_id: page!.id, slug, source_id: 'default', type: 'note', revision: page!.revision, sealed: true, segmented: true,
+      compiled_truth: '', timeline: '', max_chunk_index: 0, chunks: [], row_limited: false }, [],
+      { unit: 'page', radius: 0, includeTimeline: true, confirmedCites: confirmed });
+    const readManifest = engine.readManifest.bind(engine);
+    const spy = spyOn(engine, 'readManifest').mockImplementation(((pageId: number, opts?: Parameters<BrainEngine['readManifest']>[1]) =>
+      readManifest(pageId === page!.id && opts?.generation === undefined ? clean!.id : pageId, opts)) as BrainEngine['readManifest']);
+    try {
+      const rows = [{ slug, page_id: page!.id, title: slug, chunk_text: text, score: 1 } as SearchResult];
+      return await withoutHiddenCitationHits(remote(engine) as never, { match: 'hybrid' }, rows, confirmed);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  test(`a confirmed body that cites a hidden source fails closed even when a newer generation is clean (${kind})`, async () => {
+    const shown = await confirmedThenNewer(SEGMENTED_MARKED, SECRET);
+    expect({ rows: shown.length, text: shown[0]?.chunk_text, leak: JSON.stringify(shown).includes(SECRET) }).toEqual({ rows: 1, text: '', leak: false });
+  }, 180_000);
+
+  test(`a confirmed body the manifest cannot judge is scanned at its own generation, not the newer one (${kind})`, async () => {
+    const shown = await confirmedThenNewer(SEGMENTED, SECRET);
+    expect({ rows: shown.length, text: shown[0]?.chunk_text, leak: JSON.stringify(shown).includes(SECRET) }).toEqual({ rows: 1, text: '', leak: false });
+    // Control: a confirmed unjudged body that cites only readable pages keeps its bytes.
+    const kept = await confirmedThenNewer(SEGMENTED_VISIBLE, 'visible citation control');
+    expect(kept.map(r => r.chunk_text)).toEqual(['visible citation control']);
   }, 180_000);
 
   test(`a hidden segmented page fails closed without streaming its whole body into memory (${kind})`, async () => {
