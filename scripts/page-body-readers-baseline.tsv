@@ -571,8 +571,9 @@ src/core/persistence/page-append.ts	regionTail	field	INLINE	inline branch; a seg
 src/core/persistence/page-append.ts	splicedPageFile	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body; the body streams from the segments
 src/core/persistence/page-edit.ts	applyPageEdits	call:serializePageToMarkdown	SEGW	within's stored-offset mapping on the materialized snapshot, as pageSegments; a segmented page takes prepareSegmentedEditMutation first
 src/core/persistence/page-edit.ts	applyPageEdits	field	SEGW	within's stored-offset mapping on the materialized snapshot, as pageSegments; a segmented page takes prepareSegmentedEditMutation first
+src/core/persistence/page-edit.ts	applyPageSectionEdit	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body to find where the truth starts; no page body is read
 src/core/persistence/page-edit.ts	applyPageSectionEdit	field	SEGW	inline section edit on materialized snapshot; segmented pages take prepareSegmentedEditMutation -> locateSegmentedSectionEdit first
-src/core/persistence/page-edit.ts	assertHiddenCitationsRecognized	field	SEGW	re-reads the finished inline body exactly as get_page splits it; it runs only on the whole-body path, a segmented page takes prepareSegmentedEditMutation first
+src/core/persistence/page-edit.ts	hiddenUnitsIn	field	SEGW	re-reads the finished inline body exactly as get_page splits it; it runs only on the whole-body path, a segmented page takes prepareSegmentedEditMutation first
 src/core/persistence/page-edit.ts	assertSegmentedFencesCompile	field	NONE	the fields hold only the stored fence text laid out at its lines (scanCanonicalFences input); no page body is read
 src/core/persistence/page-edit.ts	pageSegments	call:serializePageToMarkdown	SEGW	
 src/core/persistence/page-edit.ts	pageSegments	field	SEGW	
