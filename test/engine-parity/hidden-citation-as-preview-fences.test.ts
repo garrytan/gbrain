@@ -109,3 +109,15 @@ parityTest('check_claims: a --as preview is not supported by a dated line inside
   expect(seen).toEqual({ remote: ['not_found', 'supported'], as: ['not_found', 'supported'], local: ['supported', 'supported'] });
   return seen;
 });
+
+parityTest('get_versions include_body: a --as preview gets no takes fence and no private facts row in a version body, as a remote member does', { methods: ['putPage', 'createVersion'] }, async engine => {
+  const bob = await seed(engine);
+  // The snapshot holds the fences; the live page no longer does.
+  await engine.createVersion(PAGE);
+  await engine.putPage(PAGE, { type: 'person', title: 'Dana Fence Example', compiled_truth: `${PUBLIC} keeps the ledger, updated.`, timeline: '', frontmatter: {} } as never);
+  const params = { slug: PAGE, include_body: true };
+  const as = fenced(await asCall(engine, 'get_versions', params));
+  const seen = { remote: REMOTE ? fenced(await call(engine, 'get_versions', params, bob)) : as, as, local: fenced(await call(engine, 'get_versions', params)) };
+  expect(seen).toEqual({ remote: STRIPPED, as: STRIPPED, local: STORED });
+  return seen;
+});
