@@ -15,7 +15,7 @@ import { appliesHiddenCitationPolicy, resolveExcludePrivatePages, worldOnlyFacts
 import { type CollapseColumns } from './entity-facts.ts';
 import { RETRACTION } from './retraction-cues.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
-import { withoutHiddenCitationFacts } from './saved-fact-citations.ts';
+import { SavedFactsWithheld, withoutHiddenCitationFacts } from './saved-fact-citations.ts';
 
 /** Words too common to count toward a saved-fact match; also the coverage relevance stopwords in ops/search.ts. */
 export const FACT_MATCH_STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their', 'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next']);
@@ -152,7 +152,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
       rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true });
     const unexcluded = operators?.hasExclusions ? rawCurrent.filter(r => !matchesNegativeFilter(r.fact, operators)) : rawCurrent;
     // A quoted bullet of a page the caller cannot read drops from a fact before it is matched, collapsed or capped; an
-    // error withholds every saved fact (the catch below), never the unfiltered ones.
+    // error withholds every saved fact (SavedFactsWithheld, caught by the response meta), never the unfiltered ones.
     const current = appliesHiddenCitationPolicy(ctx) ? await withoutHiddenCitationFacts(ctx.engine, unexcluded, sources[0]) : unexcluded;
     // A fact the cut changed is matched again on its visible text alone: a match through a hidden bullet's words is no match.
     const before = new Map(unexcluded.map(r => [Number(r.id), r.fact]));
@@ -205,6 +205,8 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
   } catch (err) {
     // An engine that cannot run this match (another full-text language on a Rust brain) says so; it is not "no facts".
     rethrowCapabilityRefusal(err);
+    // A failed hidden-citation check is not "no facts": the caller withholds the saved facts and says so.
+    if (err instanceof SavedFactsWithheld) throw err;
     const code = (err as { code?: unknown } | null)?.code;
     console.warn(`[search] Saved-facts match failed (SQLSTATE ${typeof code === 'string' ? code : 'unknown'}); this reply carries no saved facts, which does not mean none match.`);
     return none;

@@ -58,7 +58,8 @@ import { QUERY_DESCRIPTION, SEARCH_DESCRIPTION, SEARCH_MATCH_DESCRIPTION } from 
 import { declaredNames, titleName } from '../mentions/aliases.ts';
 import { aliasPhrase, resolveQueryEntity, wholeQueryEntityNames, withAliasFanOut, type FanoutMeta, type ResolvedEntity } from '../search/alias-fanout.ts';
 import { entitySavedFacts, stripCollapseColumns } from '../search/entity-facts.ts';
-import { FACT_MATCH_STOPWORDS, matchingSavedFacts } from '../search/saved-facts-match.ts';
+import { FACT_MATCH_STOPWORDS, matchingSavedFacts, type SavedFactMatches } from '../search/saved-facts-match.ts';
+import { SavedFactsWithheld } from '../search/saved-fact-citations.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import { mentionCoverageNotice, readMentionCoverage } from '../mentions/coverage.ts';
 import { keepEnumeratedRows, keywordCountMeta, keywordCountWithheld, keywordOnlyBounds, parseSearchPaging, queryKeywordCountFilters, queryUnlistedCountFilters, readKeywordPage, startKeywordCount, withCountMeta, withheldHybridMeta } from '../search/keyword-paging.ts';
@@ -423,14 +424,17 @@ async function buildRetrievalResponseMeta(
   const readinessScope = { ...scope, excludePrivate, types: opts.types, excludeSlugPrefixes };
   // #6721: these reads depend on nothing but the inputs above, so they run at once: on a pooled Postgres
   // the wall time is the slowest read's round trips, not their sum. The answer-feedback write still runs last.
+  // A failed hidden-citation check of the saved facts withholds them all and says so (saved_facts_withheld below).
+  let savedFactsCheckFailed = false;
+  const factsWithheld = <T,>(empty: T) => (err: unknown): T => { if (!(err instanceof SavedFactsWithheld)) throw err; savedFactsCheckFailed = true; return empty; };
   const [safeIndexPending, [readiness, pendingCount, rebuild], entityFacts, matched, held, sourceFreshness, embeddingHeld, filterNotice] = await Promise.all([
     timed('safe_index', ctx.remote !== false && hasUnsealedPagesInScope(ctx, scope, excludePrivate, { types: opts.types, excludeSlugPrefixes })),
     timed('readiness', probeProjectionReadiness(ctx.engine, readinessScope).then(async r => r.status === 'projection_pending'
       ? [r, ...await Promise.all([countPendingProjections(ctx.engine, readinessScope, relevance), countProjectionRebuild(ctx.engine, readinessScope)])] as const
       : [r, null, null] as const)),
     // Facts saved about the entity the query names come first (newest first, one hop through entities they name).
-    timed('entity_facts', opts.entity && ctx.emitResponseMeta ? entitySavedFacts(ctx.engine, opts.entity, { remote: ctx.remote !== false, excludePrivate, minTrust: scope.minTrust, operators: opts.operators, hideHiddenCitations: appliesHiddenCitationPolicy(ctx) }) : []),
-    timed('saved_facts', matchingSavedFacts(ctx, scope, queryText, aliases.flatMap(a => [a.name, a.alias]), opts.operators)),
+    timed('entity_facts', opts.entity && ctx.emitResponseMeta ? entitySavedFacts(ctx.engine, opts.entity, { remote: ctx.remote !== false, excludePrivate, minTrust: scope.minTrust, operators: opts.operators, hideHiddenCitations: appliesHiddenCitationPolicy(ctx) }).catch(factsWithheld<Awaited<ReturnType<typeof entitySavedFacts>>>([])) : []),
+    timed('saved_facts', matchingSavedFacts(ctx, scope, queryText, aliases.flatMap(a => [a.name, a.alias]), opts.operators).catch(factsWithheld<SavedFactMatches>({ facts: [], correctedBy: new Map() }))),
     timed('held', stampHeldHits(ctx.engine, results as SearchResult[], scope, relevance, ctx).catch(() => ({ coverage: [], couldAffect: 0 }))),
     // GBRA-133 PR 2a.5: per-source freshness from the notifier's cached coverage record (no git call).
     timed('freshness', readSourceFreshness(ctx.engine, scope)),
@@ -498,7 +502,7 @@ async function buildRetrievalResponseMeta(
   if (heldNotice) ctx.emitNotice?.(heldNotice);
   const degraded = [...(m?.degraded ?? [])];
   if (safeIndexPending) degraded.push({ stage: 'safe_index_pending' });
-  if (quotedFacts === null && visible.length) degraded.push({ stage: 'saved_facts_withheld' });
+  if ((quotedFacts === null && visible.length) || savedFactsCheckFailed) degraded.push({ stage: 'saved_facts_withheld' });
   if ((results as SearchResult[]).some(r => r.fact_row?.observed_unavailable)) degraded.push({ stage: 'fact_observed_date_unavailable' });
   for (const [flag, stage] of [['contested_unavailable', 'contested_unavailable'], ['history_unavailable', 'facts_history_unavailable']] as const) if ((results as SearchResult[]).some(r => r.fact_row?.[flag])) degraded.push({ stage });
   if (readiness.status === 'by_design') degraded.push({ stage: 'projection_by_design' });

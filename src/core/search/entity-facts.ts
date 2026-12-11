@@ -27,7 +27,7 @@ import type { FactAttribution } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { applySlotEnds } from './slot-ends.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
-import { withoutHiddenCitationFacts } from './saved-fact-citations.ts';
+import { SavedFactsWithheld, withoutHiddenCitationFacts } from './saved-fact-citations.ts';
 
 export const ENTITY_FACTS_CAP = 5;
 export const LINKED_FACTS_CAP = 3;
@@ -87,6 +87,8 @@ export async function entitySavedFacts(engine: BrainEngine, entity: ResolvedEnti
     return out;
   } catch (err) {
     rethrowCapabilityRefusal(err);
+    // A failed hidden-citation check is not "no facts": the caller withholds the saved facts and says so.
+    if (err instanceof SavedFactsWithheld) throw err;
     return [];
   }
 }
