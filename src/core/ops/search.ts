@@ -26,7 +26,7 @@ import { compileAliasOrWebsearchQuery, filterExcludedRows, type ParsedQueryOpera
 import { emitQueryOperatorNotices, parseAndValidateQueryOperators, refuseCjkKeywordExclusions, safeOperatorsMeta } from '../search/operator-errors.ts';
 import { expandQuery } from '../search/expansion.ts';
 import { dedupResults } from '../search/dedup.ts';
-import { markKeywordHits, trimWeakKeywordNoise } from '../search/evidence.ts';
+import { capWeakKeywordDeliveredSnippets, isWeakKeywordLowScore, markKeywordHits, trimWeakKeywordNoise, WEAK_KEYWORD_SNIPPET_CHARS } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { DegradedStageEntry, HybridSearchMeta, SearchResult } from '../types.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
@@ -126,14 +126,12 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   const lean = { keepId: leanRowsKeepId(ctx) };
   // `explain: true` — every row carries its score breakdown (kept in lean rows).
   if (p.explain === true) for (const r of results) r.score_details = buildScoreDetails(r);
-  // #7156: the returned score follows the returned order. GST-6435: curb keyword-only weak_keyword noise floods.
-  // GST-4961: `operatorMeetings` are the meeting rows verified as the operator's own notes; steps 1 and 2 and the budget leave them unquoted.
-  results = neutralizeTranscriptRows(scoresFollowRank(trimWeakKeywordNoise(results, { explicitKeywordMatch: p.match === 'keyword', explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars), explicitReturnUnit: p.return_unit !== undefined, offset: typeof p.offset === 'number' ? p.offset : 0 })), evidence?.delivery.date_header === true, operatorMeetings);
-  // GST-687: a remote reader also gets rows below the owner's tier quoted (rows carry their stamped trust_tier here).
+  // #7156: scores follow rank; save raw pre-clamp scores so GST-6435 weak_keyword trimming runs after redaction.
+  const rawScores = results.map(r => r.score);
+  const weakTrim = { explicitKeywordMatch: p.match === 'keyword', explicitSnippet: typeof p.snippet_chars === 'number' && Number.isFinite(p.snippet_chars), explicitReturnUnit: p.return_unit !== undefined, offset: typeof p.offset === 'number' ? p.offset : 0, rawScores };
+  results = neutralizeTranscriptRows(scoresFollowRank(results), evidence?.delivery.date_header === true, operatorMeetings);
   const untrusted = ctx.remote !== false;
-  // The shape is reported where it can vary: remote callers, or an explicit `fields`.
   const shown = ctx.remote !== false || p.fields !== undefined ? { rows } : {};
-  // Stage timings are read last, after the returned rows are assembled (meta only, never content).
   const emit = (output: { meta: Record<string, unknown> }, returned: SearchResult[]) => {
     recordRecallOutcome(returned);
     const cost = searchCostSnapshot();
@@ -152,17 +150,28 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   };
   if (!evidence) {
     const output = redactRetrievalOutput(results, { ...meta, ...shown });
-    const visible = applySnippetCap(output.results, resultChunkCap(p.snippet_chars, snippetCap));
+    const trimmed = trimWeakKeywordNoise(output.results, weakTrim);
+    if (trimmed.length !== output.results.length) (output.meta as Record<string, unknown>).returned_count = trimmed.length;
+    const visible = applySnippetCap(trimmed, resultChunkCap(p.snippet_chars, snippetCap));
     const finalRows = projectRows(fenceTranscriptRows(visible, undefined, untrusted, operatorMeetings).map(factRowOutput), rows, lean);
     return emit(output, attachTerms(visible, finalRows, output.meta));
   }
-  // Evidence delivery: explicit snippet_chars wins over the delivered blocks;
-  // otherwise the blocks are returned whole (their budget already bounds
-  // them). The cap runs before the meta is emitted so it can report itself.
   const output = redactRetrievalOutput(results, { ...meta, delivery: evidence.delivery, ...shown });
-  // An explicit budget's cap holds at this final boundary too (snippet
-  // markers and redaction recounted); without one both are no-ops.
-  const capped = capEvidenceToBudget(evidence.explicitSnippet ? capDeliveredSnippets(output.results, snippetCap, output.meta.delivery) : output.results, output.meta.delivery, true, untrusted, operatorMeetings);
+  const rawScoreOf = new WeakMap(output.results.map((r, i) => [r, rawScores[i] ?? r.score]));
+  const trimmed = trimWeakKeywordNoise(output.results, { ...weakTrim, skipSnippetCap: true });
+  if (trimmed.length !== output.results.length) {
+    const nextTok = trimmed.reduce((n, r) => n + (r.delivered?.tokens ?? 0), 0);
+    const droppedTok = output.results.reduce((n, r) => n + (r.delivered?.tokens ?? 0), 0) - nextTok;
+    output.meta.delivery.tokens_delivered = nextTok;
+    output.meta.delivery.budget_used = Math.max(nextTok, output.meta.delivery.budget_used - droppedTok);
+    (output.meta as Record<string, unknown>).returned_count = trimmed.length;
+  }
+  const snippetCapped = evidence.explicitSnippet
+    ? capDeliveredSnippets(trimmed, snippetCap, output.meta.delivery)
+    : !weakTrim.explicitKeywordMatch && !weakTrim.explicitReturnUnit
+      ? capWeakKeywordDeliveredSnippets(trimmed, WEAK_KEYWORD_SNIPPET_CHARS, output.meta.delivery, r => isWeakKeywordLowScore(r, rawScoreOf.get(r)))
+      : trimmed;
+  const capped = capEvidenceToBudget(snippetCapped, output.meta.delivery, true, untrusted, operatorMeetings);
   const delivery = output.meta.delivery;
   const finalRows = projectRows(fenceTranscriptRows(capped, { count: text => countEvidenceTokens(text, delivery.tokenizer), delivery }, untrusted, operatorMeetings).map(factRowOutput), rows, lean);
   return emit(output, attachTerms(capped, finalRows, output.meta));

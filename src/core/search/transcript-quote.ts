@@ -670,24 +670,24 @@ const STRICT_NUMBER_RE = /^[+-]?\d+(?:\.\d+)?$/;
 const STRICT_HEX_DIGEST_RE = /^(?:sha256:)?[0-9a-f]{32,64}$/i;
 const STRICT_SEMVER_RE = /^v?\d+(?:\.\d+){0,3}$/;
 
-const CLOSED_FRONTMATTER_ENUMS: Readonly<Record<string, ReadonlySet<string>>> = {
-  type: new Set([
+const CLOSED_FRONTMATTER_ENUMS: ReadonlyMap<string, ReadonlySet<string>> = new Map<string, ReadonlySet<string>>([
+  ['type', new Set([
     'person', 'company', 'organization', 'org', 'project', 'note', 'meeting', 'conversation',
     'decision', 'concept', 'event', 'topic', 'document', 'article', 'book', 'email', 'slack',
     'imessage', 'chat', 'transcript', 'ticket', 'contract', 'skill', 'inbox', 'index', 'reference',
     'brief', 'report', 'daily', 'weekly', 'log', 'entity', 'team', 'product', 'deal', 'fund',
     'investor', 'founder', 'customer', 'vendor', 'partner', 'account', 'source', 'research',
     'spec', 'plan', 'adr', 'rfc', 'runbook', 'guide', 'policy', 'faq', 'glossary', 'template', 'other',
-  ]),
-  status: new Set([
+  ])],
+  ['status', new Set([
     'active', 'inactive', 'draft', 'published', 'archived', 'open', 'closed', 'pending',
     'in_progress', 'in-progress', 'done', 'completed', 'cancelled', 'canceled', 'superseded',
     'deprecated', 'resolved', 'blocked', 'paused', 'todo', 'verified', 'unverified', 'stale',
-  ]),
-  visibility: new Set(['world', 'private', 'owner', 'public', 'shared', 'internal', 'restricted']),
-  priority: new Set(['p0', 'p1', 'p2', 'p3', 'urgent', 'high', 'medium', 'normal', 'low']),
-  trust_tier: new Set(['operator_curated', 'user_said', 'agent_written', 'external_untrusted', 'unknown']),
-};
+  ])],
+  ['visibility', new Set(['world', 'private', 'owner', 'public', 'shared', 'internal', 'restricted'])],
+  ['priority', new Set(['p0', 'p1', 'p2', 'p3', 'urgent', 'high', 'medium', 'normal', 'low'])],
+  ['trust_tier', new Set(['operator_curated', 'user_said', 'agent_written', 'external_untrusted', 'unknown'])],
+]);
 
 const STRUCTURED_ENTITY_TYPES: ReadonlySet<string> = new Set([
   'person', 'company', 'organization', 'org', 'team', 'fund', 'account',
@@ -713,7 +713,7 @@ export function isUnfencedFrontmatterScalar(value: string, key?: string, slug?: 
   const k = key.toLowerCase();
   if ((k === 'slug' || k === 'canonical_slug') && slug !== undefined && value === slug) return true;
   if ((k === 'version' || k === 'schema_version') && STRICT_SEMVER_RE.test(value)) return true;
-  const allowed = CLOSED_FRONTMATTER_ENUMS[k];
+  const allowed = CLOSED_FRONTMATTER_ENUMS.get(k);
   return allowed !== undefined && allowed.has(value.toLowerCase());
 }
 

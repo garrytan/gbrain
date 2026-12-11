@@ -14,9 +14,14 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { buildMcpInstructions, GBRAIN_MCP_INSTRUCTIONS } from '../src/mcp/instructions.ts';
 import { operations } from '../src/core/operations.ts';
 import { CORE_OPS, filterOpsForSurface, STARTER_OPS } from '../src/mcp/surface.ts';
-import { buildToolDefs } from '../src/mcp/tool-defs.ts';
+import { buildToolDefs, buildVisibleToolDefs } from '../src/mcp/tool-defs.ts';
 import { QUERY_DESCRIPTION, SEARCH_DESCRIPTION } from '../src/core/operations-descriptions.ts';
-import { classifyEvidence, createSafetyFor, stampEvidence } from '../src/core/search/evidence.ts';
+import { capWeakKeywordDeliveredSnippets, classifyEvidence, createSafetyFor, isWeakKeywordLowScore, stampEvidence, trimWeakKeywordNoise, WEAK_KEYWORD_SNIPPET_CHARS } from '../src/core/search/evidence.ts';
+import type { DeliveryMeta } from '../src/core/search/evidence-delivery.ts';
+import { isUnfencedFrontmatterScalar } from '../src/core/search/transcript-quote.ts';
+import { pageNotFoundError } from '../src/core/ops/context.ts';
+import { startHttpTransport } from '../src/mcp/http-transport.ts';
+import { legacyToken } from './helpers/live-mcp-servers.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import type { SearchResult } from '../src/core/types.ts';
@@ -139,6 +144,184 @@ describe('Fix 5 (P2): buildToolDefs filters static tool cross-references through
     expect(defs.get('query')!.description).not.toContain('find_anomalies');
     expect(defs.get('query')!.description).toContain('`search`');
   });
+
+  test('buildVisibleToolDefs filters cross-references against visible ops rather than the narrower listed subset', () => {
+    const visible = operations.filter(o => o.name === 'search' || o.name === 'query' || o.name === 'list_pages');
+    const listed = visible.filter(o => o.name === 'search');
+    const defs = buildVisibleToolDefs(visible, listed);
+    expect(defs).toHaveLength(1);
+    expect(defs[0]!.description).toContain('`query`');
+    expect(defs[0]!.description).toContain('list_pages');
+    expect(defs[0]!.description).not.toContain('get_recent_salience');
+    expect(defs[0]!.description).not.toContain('entity names');
+  });
+});
+
+describe('GBEV-267 Round-2 hardening (prototype safety, trim guards, delivered math, known_as_of fix)', () => {
+  test('isUnfencedFrontmatterScalar safely returns false on Object.prototype frontmatter keys', () => {
+    for (const key of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      expect(isUnfencedFrontmatterScalar('active', key)).toBe(false);
+    }
+    expect(isUnfencedFrontmatterScalar('active', 'status')).toBe(true);
+  });
+
+  test('trimWeakKeywordNoise honors all bypass guards and rawScores without mutating delivered rows', () => {
+    const longText = 'Noise content repeated across the archive paragraph. '.repeat(20);
+    const makeRow = (slug: string, overrides: Partial<SearchResult> = {}): SearchResult => ({
+      slug,
+      page_id: 1,
+      title: slug,
+      type: 'note',
+      chunk_text: longText,
+      chunk_source: 'compiled_truth',
+      chunk_id: 1,
+      chunk_index: 0,
+      score: 0.06,
+      stale: false,
+      keyword_relaxed: true,
+      evidence: 'weak_keyword',
+      create_safety: 'unknown',
+      ...overrides,
+    });
+    const rows = Array.from({ length: 8 }, (_, i) => makeRow(`notes/r${i}`));
+
+    // Default page 1 trims to 5 rows and caps snippets to <= WEAK_KEYWORD_SNIPPET_CHARS (+ marker).
+    const trimmed = trimWeakKeywordNoise(rows);
+    expect(trimmed).toHaveLength(5);
+    expect(trimmed[0]!.chunk_text.length).toBeLessThan(longText.length);
+
+    // Bypass guards: explicitKeywordMatch, offset > 0, explicitSnippet, explicitReturnUnit.
+    expect(trimWeakKeywordNoise(rows, { explicitKeywordMatch: true })).toBe(rows);
+    expect(trimWeakKeywordNoise(rows, { offset: 5 })).toHaveLength(8);
+    expect(trimWeakKeywordNoise(rows, { explicitSnippet: true })[0]!.chunk_text).toBe(longText);
+    expect(trimWeakKeywordNoise(rows, { explicitReturnUnit: true })[0]!.chunk_text).toBe(longText);
+
+    // keyword_fill rows and matched_alias rows are never dropped; matched_alias is never truncated.
+    const fillRows: SearchResult[] = rows.map(r => ({ ...r, keyword_fill: true as const }));
+    expect(trimWeakKeywordNoise(fillRows)).toHaveLength(8);
+    const aliasRow = makeRow('contracts/a1', { matched_alias: 'WGCO' });
+    const withAlias = trimWeakKeywordNoise([...rows, aliasRow]);
+    const keptAlias = withAlias.find(r => r.slug === 'contracts/a1');
+    expect(keptAlias).toBeDefined();
+    expect(keptAlias!.chunk_text).toBe(longText);
+
+    // rawScores prevents clamped post-scoresFollowRank rows with high pre-clamp scores from being trimmed.
+    const highRaw = rows.map(() => 1.2);
+    const keptRaw = trimWeakKeywordNoise(rows, { rawScores: highRaw });
+    expect(keptRaw).toHaveLength(8);
+    expect(keptRaw[0]!.chunk_text).toBe(longText);
+
+    // Rows carrying delivered evidence skip raw applySnippetCap inside trimWeakKeywordNoise.
+    const deliveredRow = makeRow('notes/deliv', {
+      delivered: {
+        unit: 'window',
+        chunk_ids: [1],
+        tokens: 200,
+        truncated: false,
+        match_spans: [{ chunk_id: 1, start: 400, end: 420 }],
+      },
+    });
+    const delivOut = trimWeakKeywordNoise([deliveredRow]);
+    expect(delivOut[0]!.chunk_text).toBe(longText);
+
+    // Delivery-aware capDeliveredSnippets clips match_spans, marks unmapped_chunk_ids, updates tokens_delivered, and preserves long_page.
+    const delivery: DeliveryMeta = {
+      requested_unit: 'auto',
+      applied_unit: 'window',
+      return_window: 0,
+      budget_tokens: 4000,
+      budget_used: 400,
+      tokens_delivered: 400,
+      tokenizer: 'heuristic',
+      coordinates: 'utf16',
+      blocks: 2,
+      dropped: 0,
+      dropped_reasons: {},
+      auto_packing: 'off',
+      fallbacks: [],
+    };
+    const longPageRow = makeRow('notes/long', {
+      delivered: {
+        unit: 'page',
+        reason: 'long_page',
+        chunk_ids: [2],
+        tokens: 200,
+        truncated: false,
+        match_spans: [{ chunk_id: 2, start: 400, end: 420 }],
+      },
+    });
+    const capped = capWeakKeywordDeliveredSnippets(
+      [deliveredRow, longPageRow],
+      WEAK_KEYWORD_SNIPPET_CHARS,
+      delivery,
+      r => isWeakKeywordLowScore(r),
+    );
+    expect(capped[0]!.chunk_text.length).toBeLessThan(longText.length);
+    expect(capped[0]!.delivered!.match_spans).toEqual([]);
+    expect(capped[0]!.delivered!.unmapped_chunk_ids).toEqual([1]);
+    expect(capped[0]!.delivered!.tokens).toBeLessThan(200);
+    expect(delivery.tokens_delivered).toBe(capped[0]!.delivered!.tokens + capped[1]!.delivered!.tokens);
+    // Long-page row stays exempt!
+    expect(capped[1]!.chunk_text).toBe(longText);
+  });
+
+  test('pageNotFoundError preserves known_as_of, min_trust, and body on verified historical tombstone retries', () => {
+    const err = pageNotFoundError(
+      { remote: true, transport: 'stdio' },
+      'notes/restored-later',
+      { includeDeleted: false, sourceIdParam: 'default', softDeletedExists: true, knownAsOf: '2026-01-15T00:00:00Z', minTrust: 'owner', body: 'full' },
+    );
+    expect(err.fix).toBeDefined();
+    expect(err.fix!.mcp).toEqual({
+      tool: 'get_page',
+      arguments: {
+        slug: 'notes/restored-later',
+        include_deleted: true,
+        source_id: 'default',
+        known_as_of: '2026-01-15T00:00:00Z',
+        min_trust: 'owner',
+        body: 'full',
+      },
+    });
+    expect(err.fix!.argv).toEqual([
+      'gbrain', 'get', 'notes/restored-later',
+      '--include-deleted', '--source', 'default',
+      '--known-as-of', '2026-01-15T00:00:00Z',
+      '--min-trust', 'owner',
+      '--body', 'full',
+    ]);
+  });
+
+  test('HTTP transport renders tool descriptions per-request against caller token scopes', async () => {
+    const lite = new PGLiteEngine();
+    await lite.connect({});
+    await lite.initSchema();
+    let srv: Awaited<ReturnType<typeof startHttpTransport>> | undefined;
+    try {
+      const readTok = await legacyToken(lite, ['read']);
+      const rwTok = await legacyToken(lite, ['read', 'write']);
+      srv = await startHttpTransport({ engine: lite, port: 0, surface: 'full' });
+      const listFor = async (token: string) => {
+        const res = await fetch(`http://127.0.0.1:${srv!.port}/mcp`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+        });
+        const body = await res.json() as { result: { tools: Array<{ name: string; description: string }> } };
+        return new Map(body.result.tools.map(t => [t.name, t.description]));
+      };
+      const ro = await listFor(readTok);
+      const rw = await listFor(rwTok);
+      expect(ro.has('put_page')).toBe(false);
+      expect(ro.get('get_page')).not.toContain('put_page');
+      expect(ro.get('get_page')).not.toContain('edit_page');
+      expect(rw.has('put_page')).toBe(true);
+      expect(rw.get('get_page')).toContain('put_page');
+    } finally {
+      srv?.stop(true);
+      await lite.disconnect();
+    }
+  }, 60_000);
 });
 
 for (const backend of testBackends()) {

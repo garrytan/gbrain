@@ -946,8 +946,8 @@ export async function fetchWindowResult(ctx: OperationContext, input: PartialRea
  * (`deleted_at IS NOT NULL`) actually exists for `slug` before emitting a
  * `fix.next: "run"` retry with `include_deleted: true`. Enforces every read
  * gate (member exclusion, surface param callability, source scope, private
- * visibility, trust floor, rederive hiding, and read pin) and fails closed so
- * hidden/private tombstones never leak to unauthorized callers.
+ * visibility, trust floor via pageTrustForRead, and rederive hiding) and fails
+ * closed so hidden/private tombstones never leak to unauthorized callers.
  */
 export async function hasVisibleSoftDeletedPage(
   ctx: OperationContext,
@@ -977,12 +977,6 @@ export async function hasVisibleSoftDeletedPage(
     const readable = await pageTrustForRead(ctx, deletedPage, opts.minTrust);
     if (!readable) return false;
     if (await isPageHiddenByRederive(ctx.engine, deletedPage, { includeDeleted: true })) return false;
-    try {
-      authorizedReadPin(ctx, deletedPage, snap!.bodyGeneration, opts.minTrust, () => new Error('hidden'));
-    // silent-read-ok: authorizedReadPin signals denial via its throw callback; denial hides the tombstone
-    } catch {
-      return false;
-    }
     return true;
   // silent-read-ok: tombstone hint probe fails closed on read errors rather than masking the caller's page_not_found
   } catch (err) {

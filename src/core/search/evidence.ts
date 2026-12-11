@@ -32,6 +32,7 @@
 
 import type { SearchResult } from '../types.ts';
 import { applySnippetCap } from './snippet-cap.ts';
+import { capDeliveredSnippets, type DeliveryMeta } from './evidence-delivery.ts';
 
 export type Evidence =
   | 'alias_hit'
@@ -153,43 +154,85 @@ export function createSafetyFor(evidence: Evidence): CreateSafety {
  *      WEAK_KEYWORD_SNIPPET_CHARS (300) unless the caller explicitly asked for
  *      `snippet_chars`, `return_unit`, or `match: "keyword"`.
  */
+/** True when a row is an un-aliased low-score weak_keyword fallback candidate. */
+export function isWeakKeywordLowScore(r: SearchResult, rawScore = r.score): boolean {
+  return r.evidence === 'weak_keyword' && !r.matched_alias && Number.isFinite(rawScore) && rawScore < WEAK_KEYWORD_LOW_SCORE_FLOOR;
+}
+
+/**
+ * Delivery-aware weak_keyword snippet cap: runs `capDeliveredSnippets` only on
+ * rows matching `shouldCap` (preserving `long_page` exemptions, clipping
+ * `match_spans`, marking unmapped chunk IDs, and recounting `tokens_delivered`).
+ */
+export function capWeakKeywordDeliveredSnippets<T extends SearchResult>(
+  results: T[],
+  cap: number,
+  delivery: DeliveryMeta,
+  shouldCap: (row: T, index: number) => boolean,
+): T[] {
+  const indices: number[] = [];
+  const selected: T[] = [];
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i]!;
+    if (shouldCap(r, i) && r.delivered?.reason !== 'long_page' && typeof r.chunk_text === 'string' && r.chunk_text.length > cap) {
+      indices.push(i);
+      selected.push(r);
+    }
+  }
+  if (!selected.length) return results;
+  const scratch: DeliveryMeta = { ...delivery, budget_tokens: Number.MAX_SAFE_INTEGER, fallbacks: [...delivery.fallbacks] };
+  const capped = capDeliveredSnippets(selected, cap, scratch);
+  const out = [...results];
+  for (let k = 0; k < indices.length; k++) out[indices[k]!] = capped[k]!;
+  delivery.fallbacks = scratch.fallbacks;
+  delivery.tokens_delivered = out.reduce((n, r) => n + (r.delivered?.tokens ?? 0), 0);
+  return out;
+}
+
 export function trimWeakKeywordNoise(
   results: SearchResult[],
-  opts: { explicitKeywordMatch?: boolean; explicitSnippet?: boolean; explicitReturnUnit?: boolean; offset?: number } = {},
+  opts: {
+    explicitKeywordMatch?: boolean;
+    explicitSnippet?: boolean;
+    explicitReturnUnit?: boolean;
+    offset?: number;
+    rawScores?: ReadonlyArray<number>;
+    skipSnippetCap?: boolean;
+  } = {},
 ): SearchResult[] {
   if (opts.explicitKeywordMatch || !results.some(r => r.evidence === 'weak_keyword')) return results;
   let relaxedLowKept = 0;
   const pageOne = !opts.offset || opts.offset <= 0;
-  const filtered = results.filter(r => {
+  const keptScores: number[] = [];
+  const filtered: SearchResult[] = [];
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i]!;
+    const rawScore = opts.rawScores && i < opts.rawScores.length ? opts.rawScores[i]! : r.score;
     if (
       pageOne &&
-      r.evidence === 'weak_keyword' &&
       r.keyword_relaxed === true &&
       r.keyword_fill !== true &&
-      !r.matched_alias &&
-      Number.isFinite(r.score) &&
-      r.score < WEAK_KEYWORD_LOW_SCORE_FLOOR
+      isWeakKeywordLowScore(r, rawScore)
     ) {
-      if (relaxedLowKept >= WEAK_KEYWORD_RELAXED_MAX_ROWS) return false;
+      if (relaxedLowKept >= WEAK_KEYWORD_RELAXED_MAX_ROWS) continue;
       relaxedLowKept++;
     }
-    return true;
-  });
-  if (opts.explicitSnippet || opts.explicitReturnUnit) return filtered;
+    filtered.push(r);
+    keptScores.push(rawScore);
+  }
+  if (opts.explicitSnippet || opts.explicitReturnUnit || opts.skipSnippetCap) return filtered;
   let anyCapped = false;
-  const out = filtered.map(r => {
+  const out = filtered.map((r, i) => {
     if (
-      r.evidence === 'weak_keyword' &&
-      !r.matched_alias &&
-      Number.isFinite(r.score) &&
-      r.score < WEAK_KEYWORD_LOW_SCORE_FLOOR &&
+      !r.delivered &&
+      isWeakKeywordLowScore(r, keptScores[i]) &&
       typeof r.chunk_text === 'string' &&
       r.chunk_text.length > WEAK_KEYWORD_SNIPPET_CHARS
     ) {
       const [capped] = applySnippetCap([r], WEAK_KEYWORD_SNIPPET_CHARS);
       if (capped !== r) {
         anyCapped = true;
-        return capped!.delivered ? { ...capped!, delivered: { ...capped!.delivered, truncated: true } } : capped!;
+        return capped!;
       }
     }
     return r;
