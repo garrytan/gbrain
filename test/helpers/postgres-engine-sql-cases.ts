@@ -221,6 +221,7 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-71b
   // part7b-72
   // part7b-7375
+  '_fenceRaw': OOS.helper, '_fenceBoundedRaw': OOS.helper,
   'countLiveFileBackedPages': 'out-of-scope:repair-page-scans (member=countLiveFileBackedPages; SQL=src/core/engine-sql/part7b-7375-s.ts; parity=test/engine-parity/part7b-7375-s.test.ts; exact master SQL/binds pinned by test/part7b-7375-s-master-sql-pin.test.ts)',
   'listOriginTwinGroups': 'out-of-scope:repair-page-scans (member=listOriginTwinGroups; SQL=src/core/engine-sql/part7b-7375-s.ts; parity=test/engine-parity/part7b-7375-s.test.ts; exact master SQL/binds pinned by test/part7b-7375-s-master-sql-pin.test.ts)',
   'listLegacyOriginPairs': 'out-of-scope:repair-page-scans (member=listLegacyOriginPairs; SQL=src/core/engine-sql/part7b-7375-s.ts; parity=test/engine-parity/part7b-7375-s.test.ts; exact master SQL/binds pinned by test/part7b-7375-s-master-sql-pin.test.ts)',
