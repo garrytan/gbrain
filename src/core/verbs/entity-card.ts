@@ -604,8 +604,10 @@ async function assembleCard(
   readerRemote: boolean,
 ): Promise<{ card: EntityCard; facts: FactRow[] }> {
   const pageSlug = row.slug;
-  const { worldOnlyFacts } = await import('../search/private-visibility.ts');
+  const { currentCallerAccess, worldOnlyFacts } = await import('../search/private-visibility.ts');
   const worldOnly = worldOnlyFacts(remote);
+  // A remote reader and a local --as preview never get a saved fact's citation bullet of a page they cannot read.
+  const hidesCitations = readerRemote || currentCallerAccess().applyRemoteReadPolicy === true;
   const visibility = worldOnly ? (['world'] as ('private' | 'world')[]) : undefined;
   // Facts saved about this entity may sit under a sibling page or the bare subject slug (siblings.ts).
   const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate, title: row.title }).catch(failOpen([pageSlug]));
@@ -655,7 +657,8 @@ async function assembleCard(
         const current = await applySlotEnds(engine, { sourceId, worldOnly, excludePrivate, minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged }, rows,
           { activeOnly: true, entities: [{ source_id: sourceId, slugs: factSlugs }] });
         endedFacts = rows.length - current.length;
-        return current;
+        // A failed hidden-citation check withholds the facts (the failOpen below), never the unfiltered rows.
+        return hidesCitations ? (await import('../search/saved-fact-citations.ts')).withoutHiddenCitationFacts(engine, current, sourceId) : current;
       })
       .catch(failOpen([] as FactRow[])),
     // Exact active-fact count: the payload fetch above is capped at

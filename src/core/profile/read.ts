@@ -68,11 +68,11 @@ const order = (a: ProfileFact, b: ProfileFact): number =>
 
 /** The caller's readable profile rows and relationships, before packing. */
 export async function readProfile(ctx: OperationContext, readable: string[], eligibility: ReadEligibility): Promise<ProfileRead> {
-  const self = await profileSelf(ctx);
+  const self = await profileSelf(ctx, { read: true });
   if (!self) return { entity: null, facets: [], constraints: [], relationships: [], preferences: [] };
   // The owner page's own source, where remember saves profile facts; the trusted CLI reads it whatever its home source.
   const sources = self.source_id ? (ctx.remote === false || readable.includes(self.source_id) ? [self.source_id] : []) : readable;
-  const [{ worldOnlyFacts, resolveExcludePrivatePages }, { factEntitySlugs }, { stampRowTrust }] = await Promise.all([
+  const [{ appliesHiddenCitationPolicy, worldOnlyFacts, resolveExcludePrivatePages }, { factEntitySlugs }, { stampRowTrust }] = await Promise.all([
     import('../search/private-visibility.ts'), import('../mentions/siblings.ts'), import('../eligibility/stamp.ts')]);
   const visibility = worldOnlyFacts(ctx.remote) ? ['world' as const] : undefined;
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
@@ -106,7 +106,14 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
     }
   }
   const key = (r: FactRow) => `${r.source_id}:${r.id}`;
-  const unique = [...new Map(rows.map(r => [key(r), r])).values()];
+  let unique = [...new Map(rows.map(r => [key(r), r])).values()];
+  // A profile fact quoting a citation bullet of a page this reader cannot read loses that bullet (a remote caller and a
+  // local --as preview); a failed check withholds every row and marks the profile partial.
+  if (appliesHiddenCitationPolicy(ctx)) {
+    const visible = await (await import('../search/saved-fact-citations.ts')).visibleSavedFacts(ctx.engine, unique);
+    unique = visible.rows;
+    if (visible.withheld) partial = true;
+  }
   const seen = new Set(rows.map(key));
   const privateHidden = new Set(hidden.map(key).filter(k => !seen.has(k))).size;
   const stamped: Array<FactRow & { origin?: string }> = await stampRowTrust(ctx.engine, 'facts', unique, r => r.id).catch(() => { partial = true; return unique; });

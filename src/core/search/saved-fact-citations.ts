@@ -19,6 +19,16 @@ export async function withoutHiddenCitationFacts<T extends { fact: string; sourc
   try { return await filterFacts(engine, rows, defaultSourceId); } catch (err) { throw new SavedFactsWithheld(err); }
 }
 
+/** withoutHiddenCitationFacts for a read that withholds instead of failing: a failed check answers no rows and `withheld`. */
+export async function visibleSavedFacts<T extends { fact: string; source_id?: string | null }>(
+  engine: BrainEngine, rows: T[], defaultSourceId = 'default',
+): Promise<{ rows: T[]; withheld: boolean }> {
+  try { return { rows: await withoutHiddenCitationFacts(engine, rows, defaultSourceId), withheld: false }; } catch (err) {
+    if (err instanceof SavedFactsWithheld) return { rows: [], withheld: true };
+    throw err;
+  }
+}
+
 async function filterFacts<T extends { fact: string; source_id?: string | null }>(engine: BrainEngine, rows: T[], defaultSourceId: string): Promise<T[]> {
   const { remoteTargetHidden } = await import('../persistence/page-visibility.ts');
   const memo = new Map<string, Promise<boolean>>();

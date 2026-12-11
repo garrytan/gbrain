@@ -452,6 +452,8 @@ export async function assembleTurnContext(
         sessionOnly: opts.sessionOnly,
         untrusted: true,
         allowWidenedFallback: true,
+        // The trusted local hook lane (resolve IPC): its reader is the operator's own agent, so no citation is hidden.
+        hideHiddenCitations: false,
         ...(matchesPrior ? { excludeFact: (f) => matchesPrior(f as TurnContextFact) } : {}),
       });
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
@@ -633,6 +635,17 @@ async function raceDeadline(work: Promise<void>, ms?: number): Promise<string | 
 }
 
 /**
+ * A saved fact quoting a citation bullet of a page the reader cannot read loses that bullet for an untrusted reader and a
+ * local --as preview (its caller access applies the remote read policy). Throws SavedFactsWithheld when the check fails.
+ */
+async function withoutHiddenCitationsFor<T extends { fact: string; source_id?: string | null }>(engine: BrainEngine, opts: AssembleTurnContextOpts,
+  rows: T[], sourceId: string): Promise<T[]> {
+  const { currentCallerAccess } = await import('../search/private-visibility.ts');
+  if (opts.untrusted !== true && currentCallerAccess().applyRemoteReadPolicy !== true) return rows;
+  return (await import('../search/saved-fact-citations.ts')).withoutHiddenCitationFacts(engine, rows, sourceId);
+}
+
+/**
  * Hot-facts arm shared by pack/delta. World-only unless `remote === false`
  * (include_private). Fail-soft: any error empties the arm, never throws.
  */
@@ -655,10 +668,13 @@ async function fetchHotFacts(
       // #5575 CEO-18: the calling connection's floor keys and filters hot memory too.
       ...(floor ? { auth: { minTrust: floor } as OperationContext['auth'] } : {}),
     };
+    const { currentCallerAccess } = await import('../search/private-visibility.ts');
     const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, {
       sessionOnly: opts.sessionOnly,
       untrusted: opts.untrusted === true,
       allowWidenedFallback: true,
+      // The pack's reader, not metaCtx (world-only for every pack without include_private): an untrusted reader or a --as preview.
+      hideHiddenCitations: opts.untrusted === true || currentCallerAccess().applyRemoteReadPolicy === true,
     });
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => !floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) : [];
@@ -886,7 +902,8 @@ async function assembleDelta(
         // #5888: duplicates collapse to their newest representative, as in hot memory.
         const collapsed = await collapseHotFacts(engine, opts.sourceId, kept, members);
         // #8042: a remote reader gets a fact taken from third-party text quoted.
-        const shown: Array<(typeof collapsed)[number] & { quoted?: 'transcript' }> = remote ? await quoteFacts(engine, collapsed, opts.untrusted === true) : collapsed;
+        const visible = await withoutHiddenCitationsFor(engine, opts, collapsed, opts.sourceId);
+        const shown: Array<(typeof visible)[number] & { quoted?: 'transcript' }> = remote ? await quoteFacts(engine, visible, opts.untrusted === true) : visible;
         acc.facts = {
           status: 'ok',
           raw: kept.map((r) => ({ id: r.id, at: iso(r), repId: members.get(r.id) ?? r.id })),

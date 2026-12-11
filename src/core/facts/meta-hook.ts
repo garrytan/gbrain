@@ -45,7 +45,7 @@ import { partitionForActivation, suppressionSummary, type ActivationPartition, t
 import { trustFields } from '../eligibility/labels.ts';
 import { factsFromQuotedPages, fenceTranscriptText, isQuotedFactSource, quoteFacts } from '../search/transcript-quote.ts';
 import { eligibilityCacheField, readTrustGeneration } from '../eligibility/generation.ts';
-import { callerRelaxesPrivacy, privateFactSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, callerRelaxesPrivacy, privateFactSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { isConfigTruthy } from '../config.ts';
 import { callerIdentityKey, ownedPageWithdrawalSubject } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
@@ -205,11 +205,21 @@ export interface GetBrainHotMemoryOpts {
   excludeFact?: (fact: HotMemoryFactPreview) => boolean;
   /** Internal eval/test override for tail scoring ('actr' default, 'effective_confidence' for Arm 1 control). */
   tailScoring?: HotMemoryTailScoring;
+  /**
+   * Whether a fact's citation bullet of a page the reader cannot read is cut (a fact left with no text drops). Defaults
+   * to appliesHiddenCitationPolicy(ctx); a surface whose context is not its reader's (context_pack, turn_context) passes it.
+   */
+  hideHiddenCitations?: boolean;
   /** Internal deterministic clock for tests/evals; bypasses wall-clock TTL cache when supplied. */
   now?: Date;
 }
 
 type AdmittedFact = ActivationPartition<FactRow>['kept'][number];
+
+/** Hot facts without the citation bullets the reader cannot read; a failed check throws (the payload is never built unfiltered). */
+async function withoutHiddenCitationRows(engine: BrainEngine, rows: FactRow[], sourceId: string): Promise<FactRow[]> {
+  return (await import('../search/saved-fact-citations.ts')).withoutHiddenCitationFacts(engine, rows, sourceId);
+}
 type RankedHotRow = CollapsedHotFact<FactRow> & {
   collapsed_ids: number[];
   _lane: HotMemoryLane;
@@ -270,11 +280,12 @@ async function selectRankedHotFacts(
     excludeFact?: (fact: HotMemoryFactPreview) => boolean;
     tailScoring: HotMemoryTailScoring;
     now: Date;
+    hideHiddenCitations: boolean;
   },
 ): Promise<{ rows: RankedHotRow[]; suppressed: SuppressionSummary | undefined; alreadyQuoted: boolean; degradedBackfill: boolean }> {
   const {
     sourceId, sessionId, sessionOnly, allowWidenedFallback, untrusted, topK,
-    visibility, excludePrivate, worldOnly, policy, eligibility, excludeFact, tailScoring, now,
+    visibility, excludePrivate, worldOnly, policy, eligibility, excludeFact, tailScoring, now, hideHiddenCitations,
   } = params;
 
   const sessionLimit = Math.min(topK * 3, MAX_SEARCH_LIMIT);
@@ -337,6 +348,7 @@ async function selectRankedHotFacts(
     fetched,
     { activeOnly: true },
   );
+  if (hideHiddenCitations) fetched = await withoutHiddenCitationRows(ctx.engine, fetched, sourceId);
   if (fetched.length === 0) return { rows: [], suppressed: undefined, alreadyQuoted: false, degradedBackfill };
 
   // Astra High #8: per-raw-candidate activation BEFORE collapse so a withheld newer duplicate never hides an eligible older copy.
@@ -575,6 +587,7 @@ export async function getBrainHotMemoryMeta(
   const ttl = Math.max(1000, opts.ttlMs ?? DEFAULT_TTL_MS);
   // GST-687: an untrusted (remote MCP) reader gets facts below the owner's tier quoted; it is part of the key.
   const untrusted = opts.untrusted ?? ctx.remote !== false;
+  const hideHiddenCitations = opts.hideHiddenCitations ?? appliesHiddenCitationPolicy(ctx);
   const topK = Math.max(1, Math.min(opts.topK ?? DEFAULT_TOP_K, 25));
   const allowWidenedFallback = opts.allowWidenedFallback === true;
   const tailScoring: HotMemoryTailScoring = opts.tailScoring ?? 'actr';
@@ -639,6 +652,7 @@ export async function getBrainHotMemoryMeta(
     allowWidenedFallback,
     tailScoring,
     identityKey,
+    hideHiddenCitations,
   ]);
 
   // Cache hit?
@@ -671,7 +685,7 @@ export async function getBrainHotMemoryMeta(
   if (ranking !== 'recent') {
     const { rows: rankedRows, suppressed, alreadyQuoted, degradedBackfill } = await selectRankedHotFacts(ctx, {
       sourceId, sessionId, sessionOnly, allowWidenedFallback, untrusted, topK,
-      visibility, excludePrivate, worldOnly, policy, eligibility, excludeFact: opts.excludeFact, tailScoring, now,
+      visibility, excludePrivate, worldOnly, policy, eligibility, excludeFact: opts.excludeFact, tailScoring, now, hideHiddenCitations,
     });
     if (rankedRows.length === 0 && !suppressed) {
       if (!degradedBackfill) store({ expiresAt: Date.now() + ttl, payload: undefined });
@@ -729,6 +743,7 @@ export async function getBrainHotMemoryMeta(
   }
   // GST-3170: a slot value a later one ended at read time is no longer current (slot-ends.ts).
   fetched = await applySlotEnds(ctx.engine, { sourceId, worldOnly, excludePrivate, minTrust: policy.floor, suppressFlagged: policy.suppressFlagged }, fetched, { activeOnly: true });
+  if (hideHiddenCitations) fetched = await withoutHiddenCitationRows(ctx.engine, fetched, sourceId);
   if (fetched.length === 0) {
     store({ expiresAt: Date.now() + ttl, payload: undefined });
     return undefined;
