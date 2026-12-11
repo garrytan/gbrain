@@ -1,0 +1,6 @@
+**Safe local-only checkout identity rebind on rebuilt containers and worktrees (`gbrain sync --rebind-checkout` and automatic rebind for read-only code sources).**
+
+### Fixed
+- Managed `gbrain sync` from the trusted local CLI now automatically rebinds physical checkout ownership markers for persisted read-only `strategy: code` indexing sources when a container or worktree rebuild recreates the directory at the exact registered `local_path` with effective Git durability disabled, zero prior file or Git writes on that worktree, and verified `last_commit` ancestry.
+- Added explicit local-only `gbrain sync --rebind-checkout` for writable managed sources to re-stamp a recreated checkout at the same registered path after verifying worktree ownership, zero pending persistence requests or unsettled Git and withdrawal-mirror effects, pinned `HEAD` ancestry of every authored commit and source bookmark, and bounded streaming SHA-256 parity of uncommitted local file writes while failing closed on unverifiable multi-page, withdrawal-mirror, skill-bundle, or settled-failed local writes.
+- Remote, MCP, and non-CLI daemon sync callers (`sync_brain` with `remote !== false` or non-CLI drain holders such as `mcp` and `cycle`) never trigger automatic checkout rebind and are refused when `--rebind-checkout` is requested.
