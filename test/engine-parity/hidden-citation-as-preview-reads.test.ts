@@ -25,6 +25,8 @@ import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
 import { openAsPreview } from '../../src/cli/as-preview.ts';
+import { withoutHiddenCitationChunks } from '../../src/core/search/hidden-citation-chunks.ts';
+import { renderFactsTable, type ParsedFact } from '../../src/core/facts-fence.ts';
 import { parityArms } from './harness.ts';
 import { rustServedRequested } from './rust-arm.ts';
 import { FIXTURE_OWNER } from './bound-key.ts';
@@ -201,5 +203,32 @@ parityTest('search and query give no hidden continuation chunk under --as, as fo
   }
   const want = { secret: { as: false, remote: false, local: true }, open: { as: [false, true], remote: [false, true], local: [false, true] } };
   expect(seen).toEqual({ search: want, query: want });
+  return seen;
+});
+
+parityTest('the page the chunk resolver locates a chunk in hides the fact rows held from the member, under --as as for a remote member; the operator sees them', {
+  methods: ['putPage', 'getChunkWindows', 'readFenceOverlayRows'],
+}, async engine => {
+  const { member } = await seed(engine);
+  const fact: ParsedFact = { rowNum: 1, claim: 'Alice Example runs acme-example', kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', validFrom: '2024-01-01', source: 'user', active: true };
+  await importFromContent(engine, 'notes/asr-facts', `---\ntitle: Facts\ntype: note\n---\nAlice Example runs acme-example.\n\n## Facts\n\n${renderFactsTable([fact])}\n`, { noEmbed: true } as never);
+  const id = (await engine.getPage('notes/asr-facts', { sourceId: 'default' }))!.id;
+  const rows = () => [{ page_id: id, chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Alice Example runs acme-example.' }];
+  const read = engine.readFenceOverlayRows;
+  const asked: Record<Who, boolean[]> = { as: [], remote: [], local: [] };
+  let who: Who = 'as';
+  engine.readFenceOverlayRows = async (pg, incoming, opts) => { asked[who].push(opts.hideHeld); return read.call(engine, pg, incoming, opts); };
+  try {
+    const preview = await openAsPreview(engine, MEMBER, 'search', true);
+    who = 'as';
+    await preview.run(() => withoutHiddenCitationChunks({ ...preview.context({ remote: false, sourceId: 'default' }), engine } as never, rows()));
+    who = 'remote';
+    await withoutHiddenCitationChunks({ engine, remote: true, sourceId: 'default', auth: member } as never, rows());
+    who = 'local';
+    await withoutHiddenCitationChunks({ engine, remote: false, sourceId: 'default' } as never, rows());
+  } finally { engine.readFenceOverlayRows = read; }
+  const seen = Object.fromEntries(WHO.map(w => [w, { asked: asked[w].length > 0, allHidingHeld: asked[w].every(h => h === true) }]));
+  // The trusted local caller returns before any read: nothing is asked for it.
+  expect(seen).toEqual({ as: { asked: true, allHidingHeld: true }, remote: { asked: true, allHidingHeld: true }, local: { asked: false, allHidingHeld: true } });
   return seen;
 });
