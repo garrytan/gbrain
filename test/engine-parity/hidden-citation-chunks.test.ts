@@ -200,3 +200,20 @@ parityTest('a hit whose chunk holds a hidden bullet mid-chunk keeps its visible 
   expect(seen).toEqual({ leaks: [], missing: [], localSecret: true });
   return seen;
 });
+
+const ALIAS_ENTITY = 'companies/cedar-example';
+const ALIAS_HIT = 'notes/cedar-alias-renewal';
+
+/** neon NOTE 7: match keyword with entity-alias expansion rechecks a filtered hit against every name, not the typed one. */
+parityTest('a keyword search for an entity keeps an alias-only hit whose chunk held a hidden bullet', {
+  methods: ['putPage', 'getChunkPage'],
+}, async engine => {
+  const { member } = await seed(engine);
+  await importFromContent(engine, ALIAS_ENTITY, `---\ntitle: Cedar-Example\ntype: company\naliases: [cedar works]\n---\n\nA company that builds widgets.\n`, { noEmbed: true } as never);
+  await importFromContent(engine, ALIAS_HIT, `---\ntitle: Renewal call\ntype: note\n---\n\nThe cedar works renewal went well.\n- **2025-06-18** | ${HIDDEN} — zqsecret7 alias remark\nMore about the renewal terms.\n`, { noEmbed: true } as never);
+  const remote = await call(engine, 'search', { query: 'Cedar-Example', match: 'keyword' }, member);
+  const local = await call(engine, 'search', { query: 'Cedar-Example', match: 'keyword' });
+  const seen = { remoteHit: remote.body.includes(ALIAS_HIT), remoteSecret: SECRET.test(remote.body), localHit: local.body.includes(ALIAS_HIT), localSecret: SECRET.test(local.body) };
+  expect(seen).toEqual({ remoteHit: true, remoteSecret: false, localHit: true, localSecret: true });
+  return seen;
+});
