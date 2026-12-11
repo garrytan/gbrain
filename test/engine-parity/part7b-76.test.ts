@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { parityArms, createSource } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import type { PredictionQuery, TakeHorizonRow } from '../../src/core/engine-members/part7b-76.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { BeliefEventInsertRow } from '../../src/core/engine-sql/belief-ledger.ts';
 
@@ -79,7 +80,7 @@ parityTest('take horizons: set, replace, read, scan and clear one take, with a m
   const [t1, t2, t3, t4] = [idOf('notes/h1', 1), idOf('notes/h1', 2), idOf('notes/h2', 1), idOf('notes/h3', 1)] as const;
   const label = labelOf({ [t1]: 'h1#1', [t2]: 'h1#2', [t3]: 'h2#1', [t4]: 'h3#1' });
   await e.softDeletePage('notes/h3');
-  const view = (rows: Array<{ take_id: number } & Record<string, unknown>>) => rows.sort((a, b) => a.take_id - b.take_id)
+  const view = (rows: ReadonlyArray<TakeHorizonRow>) => rows.sort((a, b) => a.take_id - b.take_id)
     .map(r => ({ ...r, take_id: label(r.take_id), set_at: typeof r.set_at === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(r.set_at) ? '<iso>' : r.set_at }));
 
   const claims = { present: await e.readTakeClaim(t1), missing: await e.readTakeClaim(999_999) };
@@ -159,8 +160,8 @@ parityTest('forecast predictions: the active non-fact takes of live pages, filte
     { page_id: Number(gone.id), row_num: 1, claim: 'g1 bet', kind: 'bet', holder: 'alice' },
   ]);
   await e.softDeletePage('people/pred-gone');
-  const none = { sourceIds: null, holders: null, about: null, since: null, until: null };
-  const view = async (q: Partial<typeof none> & { sourceIds?: string[] | null; holders?: string[] | null }) =>
+  const none: PredictionQuery = { sourceIds: null, holders: null, about: null, since: null, until: null };
+  const view = async (q: Partial<PredictionQuery>) =>
     (await e.readForecastPredictions({ ...none, ...q })).map(r => ({ claim: r.claim, source: r.source_id, slug: r.page_slug, row: r.row_num, kind: r.kind, holder: r.holder,
       weight: r.weight == null ? null : Number(r.weight), since: r.since_date, resolved: r.resolved_quality }));
   const answers = {
