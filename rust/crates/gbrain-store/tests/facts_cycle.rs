@@ -121,6 +121,27 @@ fn fresh_extraction_outcomes_list_the_preferred_source_first_per_slug() {
 }
 
 #[test]
+fn fresh_extraction_outcomes_carry_each_rows_context() {
+    let b = brain("cycle-outcome-context");
+    page(&b, "chat/a", "default", json!({}));
+    insert(
+        &b,
+        "default",
+        json!([
+            { "fact": "x", "source": "audit:terminal", "source_session": "s1", "source_markdown_slug": "chat/a", "context": "agent_noise_only:nsv=1" },
+            { "fact": "x", "source": "audit:other", "source_session": "s2", "source_markdown_slug": "chat/a" },
+        ]),
+    );
+    let q: ExtractionOutcomeQuery = args(json!({
+        "sourceId": "default", "slugs": ["chat/a"],
+        "sources": ["audit:terminal", "audit:other"], "preferredSource": "audit:terminal",
+    }));
+    let rows = b.list_fresh_extraction_outcomes(&q).unwrap();
+    let got: Vec<&Value> = rows.iter().map(|r| &r["context"]).collect();
+    assert_eq!(got, [&json!("agent_noise_only:nsv=1"), &Value::Null]);
+}
+
+#[test]
 fn fence_row_groups_collect_numbers_and_expiry_and_skip_conversation_rows() {
     let b = brain("cycle-groups");
     insert(
