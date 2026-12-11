@@ -22,6 +22,14 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-71b
   // part7b-72
   // part7b-7375
+  'listWithdrawalSlugs', 'countPurgedPageFacts', 'listPurgedPageFactCandidates', 'listVersionsByChangeReason', 'readPurgeReplaySchema',
+  'listActivePositionedFactIds', 'listExpiredArchivedSources', 'listUnverifiedArchivedSourceIds', 'listSourceOAuthClients', 'readSourceDeleteImpact',
+  'listFileTombstones', 'countLiveFileBackedPages', 'listOriginTwinGroups', 'listLegacyOriginPairs', 'countSegmentedOriginPages',
+  'listSegmentedPageSlugs', 'countUnfilledAttribution', 'listProvenAttributionTargets', 'listFailedWriteRequests', 'listAccessReaderDrift',
+  'listContactRowPages', 'listSplitFactsPages', 'listAtomFenceCandidates', 'listPageTruths', 'listConnectorFencePages', 'listDateBulletPages',
+  'listMaterializedMarkerPages', 'listTimelineMarkupRows', 'listAcceptedTakeRemovals', 'listTakePointers', 'listTakeSupersedeReceipts',
+  'listTakeSupersessionCandidates', 'readTakeRowTier', 'readArchivedVersionBody', 'readVersionContent', 'listRetainedVersionBodies',
+  'readConfigForUpdate', 'readContentReceiptBinding',
   // part7b-74
   // part7b-76
   'readDoctorSources',

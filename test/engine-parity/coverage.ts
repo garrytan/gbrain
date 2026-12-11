@@ -50,6 +50,10 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // part7b-71b
   // part7b-72
   // part7b-7375
+  part7b_7375_purge: ['listWithdrawalSlugs', 'countPurgedPageFacts', 'listPurgedPageFactCandidates', 'listVersionsByChangeReason', 'readPurgeReplaySchema', 'listActivePositionedFactIds', 'listExpiredArchivedSources', 'listUnverifiedArchivedSourceIds', 'listSourceOAuthClients', 'readSourceDeleteImpact', 'listFileTombstones'],
+  part7b_7375_page_scans: ['countLiveFileBackedPages', 'listOriginTwinGroups', 'listLegacyOriginPairs', 'countSegmentedOriginPages', 'listSegmentedPageSlugs', 'countUnfilledAttribution', 'listProvenAttributionTargets', 'listFailedWriteRequests', 'listAccessReaderDrift'],
+  part7b_7375_fence_scans: ['listContactRowPages', 'listSplitFactsPages', 'listAtomFenceCandidates', 'listPageTruths', 'listConnectorFencePages', 'listDateBulletPages', 'listMaterializedMarkerPages', 'listTimelineMarkupRows'],
+  part7b_7375_takes_versions: ['listAcceptedTakeRemovals', 'listTakePointers', 'listTakeSupersedeReceipts', 'listTakeSupersessionCandidates', 'readTakeRowTier', 'readArchivedVersionBody', 'readVersionContent', 'listRetainedVersionBodies', 'readConfigForUpdate', 'readContentReceiptBinding'],
   // part7b-74
   // part7b-76
   c1a_page_delivery: ['readWindowChunk', 'countPageChunks', 'readStoredSlugSpellings', 'readRetirementHop', 'probeTargetRows', 'resolveFrozenHits'],
