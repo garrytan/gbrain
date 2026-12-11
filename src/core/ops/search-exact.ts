@@ -36,7 +36,7 @@ async function withoutHeldSnippets<M extends ExactMatch>(ctx: OperationContext, 
   if (!keys.length) return matches;
   // The sources that hold a page hidden from a remote caller; only their pages can hold a hidden citation.
   const hides = new Set<string>();
-  if (ctx.remote !== false) for (const id of new Set(matches.map(m => m.source_id))) if (await remoteSourceHidesAnyOnce(ctx, engine, id)) hides.add(id);
+  if ((await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx)) for (const id of new Set(matches.map(m => m.source_id))) if (await remoteSourceHidesAnyOnce(ctx, engine, id)) hides.add(id);
   if (!world && hides.size === 0) return matches;
   const held = async (rows: Array<CitationRow & { slug: string }>) => {
     const fence = world ? await heldFenceLines(engine, rows.map(({ source_id, slug, chunk_text }) => ({ source_id, slug, chunk_text }))) : rows.map(() => new Set<number>());
@@ -158,7 +158,7 @@ const search_exact: Operation = {
     const scope = federatedSearchScope(ctx, sourceIdParam);
     const { floor } = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     await assertExplicitSourceLive(ctx, sourceIdParam);
-    const { resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
+    const { appliesHiddenCitationPolicy, resolveExcludePrivatePages, worldOnlyFacts } = await import('../search/private-visibility.ts');
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     const { resolveHardExcludes } = await import('../search/source-boost.ts');
     const excludeSlugPrefixes = resolveHardExcludes();
@@ -181,7 +181,7 @@ const search_exact: Operation = {
     // match it may not see never marks the scan incomplete (a hidden-only phrase answers exactly like an absent one).
     const world = worldOnlyFacts(ctx.remote);
     const keep = world ? (ms: ExactMatch[]) => pattern ? withoutHeldSnippets(ctx, ms, find, excludePrivate, true) : Promise.resolve([])
-      : ctx.remote !== false ? (ms: ExactMatch[]) => withoutHeldSnippets(ctx, ms, find, excludePrivate, false) : undefined;
+      : appliesHiddenCitationPolicy(ctx) ? (ms: ExactMatch[]) => withoutHeldSnippets(ctx, ms, find, excludePrivate, false) : undefined;
     const result = await runExactScan(ctx.engine, {
       phrase: params.phrase,
       caseSensitive: params.caseSensitive,

@@ -25,7 +25,7 @@ import { enforceClientSlugFence, sourceScopeOpts } from './context.ts';
 import { VERSION } from '../../version.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
 import { memoizedHealth } from '../health-memo.ts';
-import { currentCallerAccess, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, currentCallerAccess, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { LARGE_PAGES_CAPABILITY } from './get-page-body.ts';
 import { GUEST_MARKER_CAPABILITY } from '../guests/marker.ts';
 import { KNOWN_NAMES_CAPABILITY } from './known-names.ts';
@@ -303,7 +303,7 @@ const get_versions: Operation = {
     const snapshotTiers = new Map<number, unknown>(snapshotRows.map(r => [r.id, r.trust_tier] as const));
     const versionOrigins = new Map<number, unknown>(snapshotRows.map(r => [r.id, r.write_origin] as const));
     const reason = await remoteReasons(ctx, String(p.slug), versions);
-    const livePages = ctx.remote === false || versions.length === 0 ? [] : await ctx.engine.readPagesForVersionHistory([...new Set(versions.map(v => Number(v.page_id)))]);
+    const livePages = !appliesHiddenCitationPolicy(ctx) || versions.length === 0 ? [] : await ctx.engine.readPagesForVersionHistory([...new Set(versions.map(v => Number(v.page_id)))]);
     const lives = new Map(livePages.map(live => [Number(live.id), live] as const));
     const quarantines = new Map(livePages.map(live => [Number(live.id), historyQuarantine(ctx, live)] as const));
     for (const v of versions) {
@@ -319,7 +319,16 @@ const get_versions: Operation = {
         out.push({ ...rest, ...reason(v), ...('body_unreadable' in sized ? {} : { body_ref: { version_id: v.id, total_bytes: 'total_bytes' in sized ? sized.total_bytes : pageBodyBytes(v) } }) });
         continue;
       }
-      if (ctx.remote === false) { out.push(v); continue; }
+      if (!appliesHiddenCitationPolicy(ctx)) { out.push(v); continue; }
+      if (ctx.remote === false) {
+        // A local --as preview keeps the operator fences (as get_page does) but drops the bullets the member cannot follow;
+        // a version whose source is unknown cannot be checked, so its body is withheld (fail closed).
+        const sourceId = lives.get(Number(v.page_id))?.source_id ?? (ctx.sourceId === ALL_SOURCES ? undefined : ctx.sourceId);
+        if (sourceId === undefined) { const { compiled_truth: _b, timeline: _t, ...rest } = v; out.push({ ...rest, body_unreadable: true }); continue; }
+        out.push({ ...v, compiled_truth: await withoutHiddenSourceBullets(ctx, sourceId, v.compiled_truth),
+          ...(typeof v.timeline === 'string' ? { timeline: await withoutHiddenSourceBullets(ctx, sourceId, v.timeline) } : {}) });
+        continue;
+      }
       // #8042: a third-party page's version reaches an untrusted reader quoted, as get_page's current body does;
       // GST-687: so does one whose snapshot tier is below the owner's (a version with no snapshot reads as unknown).
       // GST-4961: a version verified as the operator's own meeting notes (its stored text, its own write_origin, and the live page's trust) is quoted by tier alone.

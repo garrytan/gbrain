@@ -8,7 +8,7 @@
 
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { dropHeldFenceRows, stampPageTrust } from '../eligibility/stamp.ts';
-import { worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
 import { withoutHiddenCitationChunks } from '../search/hidden-citation-chunks.ts';
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
 import { isOperatorMeetingRow } from '../search/operator-meetings.ts';
@@ -84,7 +84,7 @@ const get_chunks: Operation = {
     // A remote reader's chunks answer through the same hidden-source filter as the
     // page body, so a public parent's citation of a page this caller cannot read never reaches it chunked either.
     // A chunk cut inside a hidden citation block (no bullet line for the text filter to see) never reaches it.
-    const visible = ctx.remote === false ? stamped : await Promise.all((await withoutHiddenCitationChunks(ctx, stamped)).map(async c => {
+    const visible = !appliesHiddenCitationPolicy(ctx) ? stamped : await Promise.all((await withoutHiddenCitationChunks(ctx, stamped)).map(async c => {
       if (typeof c.chunk_text !== 'string' || !c.chunk_text) return c;
       return { ...c, chunk_text: await withoutHiddenSourceBullets(ctx, String(refs.get(Number(c.page_id))?.source_id ?? 'default'), c.chunk_text) };
     }));

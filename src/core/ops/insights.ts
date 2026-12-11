@@ -202,7 +202,7 @@ const find_experts: Operation = {
       types: types as never,
       ...scope,
       // A remote reader's ranking counts only hits it may read (a hit made of a hidden citation bullet is no match).
-      ...(ctx.remote === false ? {} : { readableHits: (rows: SearchResult[]) => withoutHiddenCitationHits(ctx, { query: topic }, rows) }),
+      ...(!(await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx) ? {} : { readableHits: (rows: SearchResult[]) => withoutHiddenCitationHits(ctx, { query: topic }, rows) }),
       onMeta: m => { degraded = m.degraded ?? []; },
     });
     // GBRA-200: a keyword-only or cut ranking is stamped like search, never read as "nobody knows".

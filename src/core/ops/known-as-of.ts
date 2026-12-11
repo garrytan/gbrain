@@ -15,7 +15,7 @@ import { parseKnownAsOf, readPageAtTime, remoteMayRead, type PageAtTime, type Pa
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { callerIsOwner, callerReadersAllow, ownerFenceView, privatePagesFilterForCaller, remoteReadFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, callerIsOwner, callerReadersAllow, ownerFenceView, privatePagesFilterForCaller, remoteReadFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { unifiedDiff } from '../skillpack/diff-text.ts';
 import { fenceTranscriptText, quotesStored } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
@@ -132,7 +132,8 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
   const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { ...(i.live ?? { sourceId, slug: i.slug }), compiled_truth: i.page.compiled_truth ?? '', timeline: i.page.timeline });
   const clean = async (s: string | null) => {
     if (s == null) return null;
-    if (ctx.remote === false) return s;
+    // A local --as preview keeps the operator fences (as get_page does) but drops the bullets the member cannot follow.
+    if (ctx.remote === false) return appliesHiddenCitationPolicy(ctx) ? await withoutHiddenSourceBullets(ctx, sourceId, s) : s;
     const safe = sanitizeRemoteBody(s, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: i.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined });
     // The recorded interval answers through the same hidden-source filter as the live page: a citation of a page
     // this caller cannot read never reaches a remote reader through known_as_of either.
@@ -199,7 +200,8 @@ export async function getVersionsKnownAsOf(ctx: OperationContext, p: Record<stri
       if (!(x?.page) || x.body === 'segmented' || x.quarantined?.body_omitted) return null;
       const held = await heldRowsForCaller(ctx.engine, ctx.remote, { ...(x.live ?? { sourceId, slug: x.slug }), compiled_truth: x.page.compiled_truth ?? '', timeline: x.page.timeline });
       const raw = `${x.page.compiled_truth ?? ''}${x.page.timeline ? `\n${x.page.timeline}` : ''}`;
-      return ctx.remote === false ? raw : await withoutHiddenSourceBullets(ctx, sourceId,
+      if (ctx.remote === false) return appliesHiddenCitationPolicy(ctx) ? await withoutHiddenSourceBullets(ctx, sourceId, raw) : raw;
+      return await withoutHiddenSourceBullets(ctx, sourceId,
         sanitizeRemoteBody(raw, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows: held, owner: x.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined }));
     };
     const [a, b] = [prev ? await text(prev) : '', await text(i)];
