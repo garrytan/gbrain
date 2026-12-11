@@ -8,12 +8,18 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseGlobalFlags } from './cli-options.ts';
 import { acquireNativeLockSync, tryAcquireNativeLock, type NativeLockHandle } from './persistence/native-lock.ts';
 import { runPgliteCreateGuard } from './pglite-create-guard.ts';
+import { getPgliteClosingWaitCapMs, registerPgliteClosingMarker } from './pglite-lifecycle.ts';
 import type { Action } from './agent-output.ts';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
 /** How long an unverifiable legacy owner may stay unverifiable before the typed refusal (covers a legacy writer between mkdir and its metadata write). */
 const LEGACY_UNVERIFIED_GRACE_MS = 1_000;
 const LOCK_FILE = 'lock';
+const CLOSING_FILE = 'closing';
+/** Upper bound on a serve closing-hint's freshness (written once active shutdown/close starts). */
+const CLOSING_FRESHNESS_MS = 15_000;
+/** Default cap on closing-serve lock waits so 10s-bounded CLI reads never time out before surfacing pglite_busy. */
+const DEFAULT_CLOSING_SERVE_WAIT_CAP_MS = 6_000;
 // A dropped engine reference must never let GC release a still-open datastore.
 const retainedOwners = new Set<LockHandle>();
 
@@ -308,6 +314,32 @@ function writeMetadata(path: string, metadata: LockMetadata): void {
     renameSync(temporary, path);
   } finally { rmSync(temporary, { force: true }); }
 }
+function writeClosingMarker(lock: LockHandle): void {
+  if (!lock.acquired || !lock.lockDir || !lock.ownerToken) return;
+  const target = join(lock.lockDir, CLOSING_FILE);
+  const temporary = `${target}.tmp-${lock.ownerToken}`;
+  try {
+    writeFileSync(temporary, JSON.stringify({ pid: process.pid, owner_token: lock.ownerToken, closing_at: Date.now() }), { mode: 0o600 });
+    renameSync(temporary, target);
+  } catch { // silent-read-ok: diagnostic closing hint; OS kernel lock remains authoritative
+  } finally {
+    try { rmSync(temporary, { force: true }); } catch { // silent-read-ok: best-effort temp file cleanup
+    }
+  }
+}
+function isHeldServeClosing(lockDir: string): boolean {
+  const metadata = readMetadata(lockDir);
+  if (!metadata || !isServeCommand(metadata) || typeof metadata.pid !== 'number') return false;
+  try {
+    const raw = JSON.parse(readFileSync(join(lockDir, CLOSING_FILE), 'utf8')) as { pid?: unknown; owner_token?: unknown; closing_at?: unknown };
+    if (raw.pid !== metadata.pid || raw.owner_token !== tokenOf(metadata)) return false;
+    if (typeof raw.closing_at !== 'number' || !Number.isFinite(raw.closing_at)) return false;
+    const age = Date.now() - raw.closing_at;
+    return age >= -5_000 && age <= CLOSING_FRESHNESS_MS;
+  } catch { // silent-read-ok: absent or unreadable closing hint falls back to live-serve fast-fail
+    return false;
+  }
+}
 function startHeartbeat(path: string, ownerToken: string): ReturnType<typeof setInterval> {
   const timer = setInterval(() => {
     try {
@@ -365,8 +397,11 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
   const kernelPath = getPgliteKernelLockPath(canonical)!;
   const markerPath = `${canonical}.gbrain-owner.json`;
   const lockDir = getLockDir(canonical);
-  const deadline = performance.now() + timeoutMs;
-  let refusal: PgliteBusyError = busy(lockDir), unverifiedSince: number | undefined, liveServeMisses = 0;
+  const startedAt = performance.now();
+  const deadline = startedAt + timeoutMs;
+  const closingCap = getPgliteClosingWaitCapMs(opts);
+  const closingDeadline = Math.min(deadline, startedAt + (closingCap ?? DEFAULT_CLOSING_SERVE_WAIT_CAP_MS));
+  let refusal: PgliteBusyError = busy(lockDir), unverifiedSince: number | undefined, liveServeMisses = 0, closingWaitMs = 0;
   for (;;) {
     opts.signal?.throwIfAborted();
     const nativeLock = await tryAcquireNativeLock(kernelPath);
@@ -395,11 +430,14 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
         opts.signal?.throwIfAborted();
         writeFileSync(markerPath, JSON.stringify({ protocol }), { mode: 0o600 });
         const now = Date.now(), ownerToken = randomUUID(), lockPath = join(lockDir, LOCK_FILE);
+        try { rmSync(join(lockDir, CLOSING_FILE), { force: true }); } catch { // silent-read-ok: clear any stale closing hint from a prior holder
+        }
         writeMetadata(lockPath, { pid: process.pid, acquired_at: now, refreshed_at: now,
           command: process.argv.slice(1).join(' '), argv: process.argv.slice(1), subcommand: parseGlobalFlags(process.argv.slice(2)).rest[0],
           owner_token: ownerToken, protocol, pid_ns: readPidNs(), boot_id: readBootId() });
         const result = { lockDir, acquired: true, lockPath, ownerToken, reaped, nativeLock,
           heartbeat: startHeartbeat(lockPath, ownerToken), acquiredAt: now };
+        registerPgliteClosingMarker(result, () => writeClosingMarker(result));
         retainedOwners.add(result);
         accepted = true;
         return result;
@@ -412,11 +450,20 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
       const error = busy(lockDir);
       if (error instanceof LiveServeLockError) {
         refusal = error;
+        if (closingCap !== 0 && isHeldServeClosing(lockDir)) {
+          liveServeMisses = 0;
+          if (performance.now() >= closingDeadline) throw error;
+          closingWaitMs = Math.min(250, closingWaitMs === 0 ? 25 : closingWaitMs * 2);
+          await delay(Math.min(closingWaitMs, Math.max(1, closingDeadline - performance.now())), undefined, { signal: opts.signal });
+          continue;
+        }
+        closingWaitMs = 0;
         if (++liveServeMisses >= 2 || performance.now() >= deadline) throw error;
         await delay(Math.min(10, Math.max(1, deadline - performance.now())), undefined, { signal: opts.signal });
         continue;
       }
       liveServeMisses = 0;
+      closingWaitMs = 0;
       refusal = error;
     }
     if (performance.now() >= deadline) throw refusal;
