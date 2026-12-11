@@ -8,7 +8,7 @@ Never merge this branch. Living file: updated after each step.
 | `rust-engine/multiuser` | 39bb3153b0 | Do not push. |
 | `vorflux/multiuser-trunk7-backup` | 5cafa46b5b | Never move. |
 | `vorflux/mu-slug-exact` | see log below | ff only. |
-| `vorflux/mu-unitB` | 643fd99345 | Unit B in progress (ff only). |
+| `vorflux/mu-unitB` | d3ecf4cbeb | Unit B in progress (ff only). |
 
 ## Env
 Worktree /var/tmp/wt-mu17, CARGO_TARGET_DIR=/home/ubuntu/.cache/cargo-target/wt-mu17, CARGO_PROFILE_DEV_DEBUG=line-tables-only.
@@ -171,3 +171,14 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
 - C3-6 image 46adb8069d red / 643fd99345 fix (1 line search.ts): query image branch runs withoutHiddenCitationHits. test/query-image-hidden-citation.serial.test.ts (PGLite only, gateway mock). Red 0/1, green 1/0 (+query-image-flag 3/0), revert-red 0/1.
 - C3-6 (b)(c-stems) closed by N3-4. C3-6 (a) count oracle: DECISION sent (A withhold for restricted remote callers / B exact count by reading+filtering up to cap / C adjust by shown drops, residual named).
 - Next: C3-4 (search_exact, safeSynopsis x4, proactive-brief), C3-9, closure naming.
+
+## C3-6 (a) ruling A (2026-12-11 ~05:45 UTC): DONE, pushed. mu-unitB = d3ecf4cbeb
+- ac9cf3d776 red / d3ecf4cbeb fix (+48/-15 src: keyword-paging.ts, search.ts, keyword-count-text.ts, lean-meta.ts).
+- Predicate keywordCountWithheld(ctx) = remote && access.restrictions_present (brain + caller only). Withheld: keyword_total line (hybrid search, query), match:keyword `total` (now null + total_withheld:true, line "Keyword match count not shown to this caller"), retrieved_count = rows returned. match:keyword rows for such callers are read past hidden-dropped rows (readVisibleRows, cap 10,000 rows read) so truncated/shown_to/next count visible rows only; an explicit offset skips visible rows.
+- Test test/engine-parity/hidden-citation-keyword-count.test.ts (3 parity cases): member hidden vs absent byte-identical over search keyword / search / query / `<w> OR common` at limit 2; local control and no-members/no-readers remote control keep exact counts (guards).
+- Red 2p/1f x5, green 3p/0f x5, revert-red 2p/1f x5. Regressions 0 fail: keyword-match 2 x5, search-keyword-paging 30, cli-keyword-count 18, lean-meta 10, query-operators 25, remote-privacy-sweep 440, image 1 (pglite+pg), e2e keyword-paging-parity 15.
+- Named loss: members and owners on brains with members or readers lists lose the keyword count line on remote search. Named residual: a remote caller on a brain with no members and no readers lists still gets a count that includes words only a bullet citing a private page holds (kept byte-identical by ruling). Over-cap residual: >10,000 dropped rows in a row ends the listing early.
+
+## CORRECTION: segment_read_failed is a Unit B regression, not pre-existing
+- Clean re-runs (PGLite, separate worktree): 5/0 at f1c7ce9be9, b4bebcff9e, 4a2708bb68, trunk 52cfac9222, master b102b1934d. First failing commit 1782148e6b (C3-5 fix). The earlier "fails at f1c7ce9be9" bisect was wrong.
+- Cause: withoutHiddenCitationChunks drops every chunk of a segmented page when its segment read throws (fail closed), so assemble_evidence returns no block. DECISION sent.
