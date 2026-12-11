@@ -1,5 +1,5 @@
 /**
- * Carbon 8 (round 14): search and query answered a hidden citation bullet's words three ways. A single-word search for a
+ * Search and query answered a hidden citation bullet's words three ways. A single-word search for a
  * word only a hidden bullet holds left `keyword_zero` out of its degraded stages while an absent word got it (one
  * pre-filter keyword hit); explain_target traced the pre-filter arms and answered `target_returned` rank 1 for the hidden
  * word; the alias fan-out read aliases out of a hidden bullet into `_meta.retrieval.fanout`. A remote member on a brain

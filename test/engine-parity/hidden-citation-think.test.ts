@@ -1,5 +1,5 @@
 /**
- * carbon 2: `think` and `synthesize` are remote-callable and gather page text into an LLM prompt and, when the model
+ * `think` and `synthesize` are remote-callable and gather page text into an LLM prompt and, when the model
  * fails or is absent, into an extractive digest. The gather passed a hidden citation bullet (a dated line
  * `- **DATE** | <slug> — text` whose cited page the reader cannot read, with its indented detail line) to both: a hybrid
  * hit's chunk text, the lead of an anchored page, and the delivered evidence all quoted it. Each case checks the hidden

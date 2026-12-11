@@ -1,5 +1,5 @@
 /**
- * carbon 11: the SRF check (hidden-citation-fallback.ts) of a segmented page whose segment read failed.
+ * The SRF check (hidden-citation-fallback.ts) of a segmented page whose segment read failed.
  *  (a) a hidden bullet cut over three pieces, [seg0 ... `- **DATE** | `] -> [seg1 chunk 0, the slug, ending before ' — ']
  *      -> [seg1 chunk 1, '— secret'], is rebuilt whole, so the hit drops (the open line of seg0 is carried through chunk 0);
  *  (b) a segment whose last stored chunk ends short of the segment's projected bytes (a lost final chunk) does not tile it,

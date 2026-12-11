@@ -1,5 +1,5 @@
 /**
- * C3-5 = A: a chunk cut from inside a hidden citation block (a dated bullet whose cited page this reader cannot read)
+ * A chunk cut from inside a hidden citation block (a dated bullet whose cited page this reader cannot read)
  * carries no `- **date** | slug —` header, so the text filter alone passes it. Every chunk surface an untrusted reader
  * has (get_chunks, get_page around_chunk_id, search, query and its fill page, assemble_evidence, recall) locates the
  * chunk in the page (stored span first, only when it still holds the chunk; else a unique text match) and drops it
@@ -181,7 +181,7 @@ parityTest('a saved-fact hit (no page row) reaches a remote reader; a page hit w
 const MID = 'notes/cedar-mid';
 const MID_CONTENT = `---\ntitle: Cedar mid\ntype: note\n---\n\nPublic opening zqmidpublic words about the ledger.\n- **2025-06-18** | ${HIDDEN} — zqsecret5 mid remark\nPublic closing zqmidtail words about the ledger.\n`;
 
-/** neon MUST 6: a hidden bullet in the middle of a chunk is stripped once; the second pass over the same rows keeps the hit. */
+/** A hidden bullet in the middle of a chunk is stripped once; the second pass over the same rows keeps the hit. */
 parityTest('a hit whose chunk holds a hidden bullet mid-chunk keeps its visible text on search, hybrid search and query', {
   methods: ['putPage', 'getChunkPage'],
 }, async engine => {
@@ -204,7 +204,7 @@ parityTest('a hit whose chunk holds a hidden bullet mid-chunk keeps its visible 
 const ALIAS_ENTITY = 'companies/cedar-example';
 const ALIAS_HIT = 'notes/cedar-alias-renewal';
 
-/** neon NOTE 7: match keyword with entity-alias expansion rechecks a filtered hit against every name, not the typed one. */
+/** Match keyword with entity-alias expansion rechecks a filtered hit against every name, not the typed one. */
 parityTest('a keyword search for an entity keeps an alias-only hit whose chunk held a hidden bullet', {
   methods: ['putPage', 'getChunkPage'],
 }, async engine => {

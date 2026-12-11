@@ -1,5 +1,5 @@
 /**
- * carbon 6: `find_experts` and `find_contradictions` are remote-callable and read page text a reader may not see in part.
+ * `find_experts` and `find_contradictions` are remote-callable and read page text a reader may not see in part.
  *  - find_experts ranked its raw search hits before any hidden-citation filter, so an entity whose only match for the topic
  *    was a citation bullet of a page the reader cannot read (a dated line `- **DATE** | <slug> — text` and its indented
  *    detail) was returned: a presence oracle for the hidden words.
@@ -127,7 +127,7 @@ parityTest('find_contradictions never returns a side that holds a hidden citatio
     pair('publictail', member(LEDGER, publicTail!), member(OPEN_B, openB)),
     pair('open', member(OPEN_A, openA), member(OPEN_B, openB)),
   ];
-  await engine.writeContradictionsRun({ run_id: 'carbon6-run', judge_model: 'fixture', prompt_version: 'fixture', queries_evaluated: 1, queries_with_contradiction: 1,
+  await engine.writeContradictionsRun({ run_id: 'experts-contradictions-run', judge_model: 'fixture', prompt_version: 'fixture', queries_evaluated: 1, queries_with_contradiction: 1,
     total_contradictions_flagged: findings.length, wilson_ci_lower: 0, wilson_ci_upper: 1, judge_errors_total: 0, cost_usd_total: 0, duration_ms: 1,
     source_tier_breakdown: {}, report_json: { per_query: [{ query: 'q', contradictions: findings }] } } as never);
   const remote = await ask(engine, 'find_contradictions', {}, alice);

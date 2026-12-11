@@ -1,5 +1,5 @@
 /**
- * carbon 9: a lead or block that is cut by a length limit (truncateUtf8 at 200 or 240, cutToFit) inside the header of a
+ * A lead or block that is cut by a length limit (truncateUtf8 at 200 or 240, cutToFit) inside the header of a
  * hidden citation bullet, `- **DATE** | hidden/slug`, before its ` — ` delimiter, carries the hidden date and the hidden
  * slug prefix with no delimiter for the text filter to find. The resolver (withoutHiddenCitationChunks) must drop what
  * the cut left of the hidden block and keep the public text before it; a trusted local caller keeps every byte.

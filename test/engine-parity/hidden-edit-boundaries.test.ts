@@ -195,7 +195,7 @@ const SECTION_SECRET = 'zqsectionhiddenbullet';
 const SECTION_HIDDEN = `- **2025-06-02** | ${HIDDEN_SRC} — ${SECTION_SECRET}\n  zqsectionhiddendetail`;
 
 /**
- * C3-8: a section replace over a section that holds a citation bullet the member cannot see answers like the same
+ * A section replace over a section that holds a citation bullet the member cannot see answers like the same
  * edit on a page without it (no protected_fence_in_section existence oracle), and the hidden block is kept once,
  * byte-exact, inside the replaced section. A real takes fence in a section still refuses (control).
  */
@@ -233,7 +233,7 @@ parityTest('a section replace over a hidden citation bullet applies and keeps th
   return result;
 });
 
-/** neon MUST 5 (C3-8): the hidden bullet is the section's first line, right under its heading (no blank line between). */
+/** The hidden bullet is the section's first line, right under its heading (no blank line between). */
 parityTest('a section replace keeps a hidden citation bullet that sits on the line right after the heading', {
   methods: ['putPage', 'getPage'],
 }, async engine => {

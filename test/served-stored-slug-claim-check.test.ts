@@ -1,5 +1,5 @@
 /**
- * The owner's stored-slug claim check (served/stored-slug-claim.ts; EMBER-mu-1c N1 + CARBON-1).
+ * The owner's stored-slug claim check (served/stored-slug-claim.ts).
  *
  * 1. Protects: the claim covers only the write members that read the stored-slug scope, each read from its exact
  *    slots (putPage's options are args[2], never args[1]); reads and unlisted members never read a page; a member

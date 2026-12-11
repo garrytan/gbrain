@@ -1,5 +1,5 @@
 /**
- * C3-4: the remaining surfaces that quoted a hidden citation bullet verbatim to a remote reader. A dated bullet
+ * The remaining surfaces that quoted a hidden citation bullet verbatim to a remote reader. A dated bullet
  * `- **DATE** | <slug> — text` whose cited page the reader cannot read drops from every page read (get_page,
  * get_chunks, get_timeline); search_exact snippets, the entity card's summary (entity, context_pack), the pointer
  * synopsis (volunteer_context) and the proactive brief's revision lines still quoted it. Each case checks the hidden
@@ -119,7 +119,7 @@ parityTest('the proactive brief gives a world-only reader no revision line that 
   return seen;
 });
 
-/** neon MUST 4: search_exact with a small limit answers a hidden-only word exactly like an absent word, completeness included. */
+/** search_exact with a small limit answers a hidden-only word exactly like an absent word, completeness included. */
 parityTest('search_exact with limit 1 answers a word only hidden bullets hold like a word that is nowhere, complete and cursor too', {
   methods: ['putPage', 'readExactSnippetChunks', 'listExactRescanChunks'],
 }, async engine => {
@@ -154,7 +154,7 @@ parityTest('search_exact with limit 1 answers a word only hidden bullets hold li
 const REF_ENTITY = 'people/sloane-example';
 const REFERRER = 'notes/sloane-referrer';
 
-/** neon MUST 3: a referrer's 160-character preview (get_backlinks group page, entity referenced_by, context_pack newer_mentions). */
+/** A referrer's 160-character preview (get_backlinks group page, entity referenced_by, context_pack newer_mentions). */
 parityTest('referrer previews give a remote member no hidden bullet on get_backlinks, entity and context_pack', {
   methods: ['putPage', 'addLinksBatch'],
 }, async engine => {
@@ -180,7 +180,7 @@ parityTest('referrer previews give a remote member no hidden bullet on get_backl
   return seen;
 });
 
-/** neon NOTE 8: the brief compares the current page against older revisions with the same hidden blocks taken out of both. */
+/** The brief compares the current page against older revisions with the same hidden blocks taken out of both. */
 parityTest('the proactive brief judges an older revision without its hidden bullets too', {
   methods: ['putPage', 'createVersion', 'readBriefEditPage', 'readBriefPageVersions'],
 }, async engine => {

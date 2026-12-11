@@ -1,5 +1,5 @@
 /**
- * Carbon review round 14, item 1: `entity` with `names: [...]` gave a remote member the opening lines (`lead`) of a page
+ * `entity` with `names: [...]` gave a remote member the opening lines (`lead`) of a page
  * and of each identity sibling as stored, so a citation bullet `- **DATE** | <slug> — text` whose cited page the reader
  * cannot read reached them (the single-name card already drops it). Each case checks the hidden words never reach the
  * remote reader, and two controls: the public text next to the bullet still does, and the trusted local caller still

@@ -310,7 +310,7 @@ parityTest('(k) COST: the cheap read fails and the page cites a hidden page: the
   return got;
 });
 
-/** neon MUST 2: the segment read answers without one blob (no throw): does the needle reach the member, and does the hidden bullet? */
+/** The segment read answers without one blob (no throw): does the needle reach the member, and does the hidden bullet? */
 async function missingBlobOutcome(engine: BrainEngine, slug: string, member: Caller, lost: Uint8Array) {
   const { chunks } = await engine.getChunkPage(slug, { sourceId: 'default', fromIndex: 0, limit: 50 });
   const needle = chunks.find(c => c.chunk_text.includes('zqneedle'))!;
@@ -339,7 +339,7 @@ async function missingBlobOutcome(engine: BrainEngine, slug: string, member: Cal
   }
 }
 
-parityTest('(l) neon MUST 2: the segment read answers without the blob that holds a hidden bullet: the hit drops, as on a failed read', {
+parityTest('(l) the segment read answers without the blob that holds a hidden bullet: the hit drops, as on a failed read', {
   methods: ['getChunkWindows', 'readSegmentTexts'],
 }, async engine => {
   const member = await seed(engine);

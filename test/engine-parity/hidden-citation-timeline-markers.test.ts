@@ -1,5 +1,5 @@
 /**
- * carbon 7: a materialized-timeline marker line (`<!-- gbrain:materialized v1 <12-hex> -->`) stands directly above its
+ * A materialized-timeline marker line (`<!-- gbrain:materialized v1 <12-hex> -->`) stands directly above its
  * bullet. When that bullet cites a page the reader cannot read, the marker is part of the hidden block: a remote read
  * must not show it (its hash is a 48-bit digest of [date, hidden slug, summary] and its presence says a hidden bullet
  * exists), and a member's write must keep the marker and its bullet together, once. A marker above a visible bullet

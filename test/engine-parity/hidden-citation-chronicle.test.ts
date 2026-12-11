@@ -1,11 +1,11 @@
 /**
- * Carbon 5(c) and NOTE 13(c): the Life Chronicle reads that still used a hidden citation row for a remote member.
+ * The Life Chronicle reads that still used a hidden citation row for a remote member.
  * A timeline row whose `source` names a page the reader cannot read must not reach that reader (hideSourceMentions,
  * applied before the backend limit): `chronicle_last_seen` returned the date of such a sighting, and `volunteer_chronicle` let
  * such rows use up its row limit before they were dropped. Each case checks the hidden row has no effect on the remote
  * reader (not its date, not a lost public row) and a control: the public row still reaches the reader and the
  * trusted local caller still sees the hidden row. The entity views (find_conflicts, entity_timeline) read with raw SQL,
- * so they are covered by test/hidden-citation-carbon-views.test.ts.
+ * so they are covered by test/hidden-citation-entity-views.test.ts.
  */
 import { expect } from 'bun:test';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';

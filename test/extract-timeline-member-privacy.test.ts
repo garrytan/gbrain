@@ -383,7 +383,7 @@ for (const arm of arms) test(`${arm}: hidden citation restoration leaves the cal
 }, 180_000);
 
 /**
- * Carbon MUST 5 / neon NOTE 6: every read surface that answers a member's request through a public parent — the
+ * Every read surface that answers a member's request through a public parent — the
  * window family (lines/grep/#line), version bodies, as_of editions, indexed chunks and keyword
  * search — filters the citation bullets of a source that member cannot read, exactly as get_page's body does.
  */
@@ -429,7 +429,7 @@ for (const arm of arms) test(`${arm}: hidden citations stay out of every member 
     expect(Array.isArray(versionsList) ? versionsList.length : 0).toBeGreaterThan(0);
     const keyword = await rawCall(live.base, 'search', { query: RS_CONTROL, match: 'keyword' });
     expect(keyword.text).toContain(RS_PARENT.replace('people/', ''));
-    // N3-9: every row answers ok with no typed code on each arm that reaches here. The served arm never does: D12 pins
+    // Every row answers ok with no typed code on each arm that reaches here. The served arm never does: D12 pins
     // its member-key session stop in 'served arm: a member key answers the pinned multi-user session stop' below.
     const rows = ['get_page:lines', 'get_page:grep', 'get_versions:include_body', 'get_page:as_of', 'get_chunks:'];
     expect(Object.fromEntries(rows.map(key => [key, { ok: answers[key]?.ok, code: answers[key]?.code }])))
@@ -438,7 +438,7 @@ for (const arm of arms) test(`${arm}: hidden citations stay out of every member 
 }, 180_000);
 
 /**
- * Carbon MUST 6: a stale caller snapshot never resolves to its credential's replacement member. After a rebind
+ * A stale caller snapshot never resolves to its credential's replacement member. After a rebind
  * alice -> bob, the alice snapshot neither reads alice's receipts nor mutates bob's restricted pages, on any engine.
  */
 const SA_ALICE = 'alice-example';
@@ -501,7 +501,7 @@ for (const arm of arms) test(`${arm}: a rebound credential's stale snapshot writ
 }, 180_000);
 
 /**
- * Carbon NOTE 7: the read and save paths must agree with link extraction on the Chinese dated citation form too.
+ * The read and save paths must agree with link extraction on the Chinese dated citation form too.
  */
 test('sourceBlocks reads the Chinese dated citation form', () => {
   const blocks = sourceBlocks(`Public prose.\n- 2026年6月18日 | ${HIDDEN} — zqcnhiddenbullet\n  zqcnhiddendetail`);

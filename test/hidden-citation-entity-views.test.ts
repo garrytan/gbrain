@@ -1,5 +1,5 @@
 /**
- * Carbon 5(a) and 5(b): entity_timeline and find_conflicts read pages and timeline rows with raw SQL (no Rust-engine
+ * entity_timeline and find_conflicts read pages and timeline rows with raw SQL (no Rust-engine
  * arm), and still gave a remote member a hidden citation. A timeline row whose `source` names a page the reader cannot
  * read, and a dated bullet `- **DATE** | <slug> — text` of a page body citing such a page, must not reach that reader:
  * not their words, not a conflict they alone create. Each case checks the hidden text has no effect on the remote

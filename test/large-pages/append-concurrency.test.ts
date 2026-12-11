@@ -124,7 +124,7 @@ for (const kind of testBackends()) {
           (SELECT text_projection_revision = knowledge_revision FROM pages WHERE id=$1) AS sealed`, [page.id]);
       expect(state).toEqual({ unembedded: 0, sealed: true });
     }, 600_000);
-    test('a segmented tail that cites a page the remote caller cannot read stays guarded on append (N3-6 b)', async () => {
+    test('a segmented tail that cites a page the remote caller cannot read stays guarded on append', async () => {
       expect(await brain.call('put_page', { slug: CITED, content: '---\ntitle: Cited\ntype: note\nvisibility: private\n---\n\nPrivate source.\n', request_id: randomUUID() })).toMatchObject({ isError: false });
       expect(await append(LOG, `- **2025-06-18** | ${CITED} — zqsegmentedhiddentail`)).toMatchObject({ isError: false });
       expect((await brain.body(LOG)).storage).toBe('segmented');
@@ -140,8 +140,8 @@ for (const kind of testBackends()) {
       expect((await brain.body(LOG)).truth.includes('remote replay of the digest')).toBe(false);
       expect(await append(LOG, 'local append on the same tail', { expected_tail_sha256: tail })).toMatchObject({ isError: false });
     }, 600_000);
-    test('a segmented page that holds a hidden citation block hands a remote caller none of its chunks (C3-5)', async () => {
-      // Runs after the N3-6 b test: LOG holds a bullet citing CITED, a page the remote caller cannot read.
+    test('a segmented page that holds a hidden citation block hands a remote caller none of its chunks', async () => {
+      // Runs after the segmented-tail append test: LOG holds a bullet citing CITED, a page the remote caller cannot read.
       expect((await brain.body(LOG)).truth.includes(`| ${CITED} — zqsegmentedhiddentail`)).toBe(true);
       const local = await brain.call('get_chunks', { slug: LOG, limit: 20 });
       expect(local.isError).toBe(false);
@@ -152,8 +152,8 @@ for (const kind of testBackends()) {
       // The trusted local caller's chunks are unchanged by the remote read.
       expect((await brain.call('get_chunks', { slug: LOG, limit: 20 })).body).toEqual(local.body);
     }, 600_000);
-    test('a hidden citation in an earlier segment whose detail run reaches past the last 4 KiB keeps the tail guarded (neon MUST 1)', async () => {
-      // Runs after the N3-6 b test, which writes CITED (a page the remote caller cannot read).
+    test('a hidden citation in an earlier segment whose detail run reaches past the last 4 KiB keeps the tail guarded', async () => {
+      // Runs after the segmented-tail append test, which writes CITED (a page the remote caller cannot read).
       const detail = Array.from({ length: 20_000 }, (_, i) => `  continuation ${String(i).padStart(5, '0')} of the cited entry, public filler words only here`).join('\n');
       await brain.seed(DEEP, fm('Deep cite') + conversationBody(300_000, { seed: 21 }) + `\n\n- **2025-06-20** | ${CITED} — zqdeepcitedheader\n${detail}\n`);
       expect((await brain.body(DEEP)).storage).toBe('segmented');
@@ -177,7 +177,7 @@ for (const kind of testBackends()) {
       expect((await brain.body(DEEP)).truth.includes('remote replay of the deep digest')).toBe(false);
       expect(await append(DEEP, 'local append on the deep tail', { expected_tail_sha256: tail })).toMatchObject({ isError: false });
     }, 600_000);
-    test('a failed hidden-citation check on a tail_changed refusal withholds the tail (neon MUST 1, fail closed)', async () => {
+    test('a failed hidden-citation check on a tail_changed refusal withholds the tail (fail closed)', async () => {
       expect(await brain.call('put_page', { slug: OPEN_TARGET, content: fm('Open target') + 'Public.\n', request_id: randomUUID() })).toMatchObject({ isError: false });
       expect(await brain.call('put_page', { slug: CITE_OPEN, content: fm('Cite open') + `Intro.\n- **2025-06-21** | ${OPEN_TARGET} — an open citation\n`, request_id: randomUUID() })).toMatchObject({ isError: false });
       const tail = (await none(CITE_OPEN)).size.tail_sha256;
@@ -199,7 +199,7 @@ for (const kind of testBackends()) {
       expect(fired).toBeGreaterThan(0);
       expect((await brain.body(CITE_OPEN)).truth.includes('remote guess on a failing check')).toBe(false);
     }, 600_000);
-    test('a tail_changed refusal withholds the tail of a page that became private while the append was queued (carbon 12)', async () => {
+    test('a tail_changed refusal withholds the tail of a page that became private while the append was queued', async () => {
       expect(await brain.call('put_page', { slug: BECAME_PRIVATE, content: fm('Became private') + 'Public until the append is queued.\n', request_id: randomUUID() })).toMatchObject({ isError: false });
       const tail = (await none(BECAME_PRIVATE)).size.tail_sha256;
       expect(tail).toMatch(/^[0-9a-f]{64}$/);
@@ -223,7 +223,7 @@ for (const kind of testBackends()) {
       expect(flipped).toBe(true);
       expect((await brain.body(BECAME_PRIVATE)).truth.includes('remote guess on a page that turned private')).toBe(false);
     }, 600_000);
-    test('a tail_changed refusal on a page stored under a capital spelling reads that page, and still gives a remote caller its tail (carbon 12)', async () => {
+    test('a tail_changed refusal on a page stored under a capital spelling reads that page, and still gives a remote caller its tail', async () => {
       expect(await brain.call('put_page', { slug: CAPITAL.toLowerCase(), content: fm('Capital spelling') + 'A page stored before slugs were lowercased.\n', request_id: randomUUID() })).toMatchObject({ isError: false });
       await brain.engine.executeRaw("UPDATE pages SET slug = $2 WHERE source_id='default' AND slug=$1", [CAPITAL.toLowerCase(), CAPITAL]);
       const tail = (await none(CAPITAL)).size.tail_sha256;

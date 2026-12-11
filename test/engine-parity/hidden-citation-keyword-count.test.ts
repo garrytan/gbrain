@@ -1,5 +1,5 @@
 /**
- * C3-6 (a), ruling EMBER-mu-r13-C3-6a = A: a remote reader on a brain with members or readers lists gets no keyword
+ * A remote reader on a brain with members or readers lists gets no keyword
  * count, and its retrieved count is the rows it was given. The count ran before the hidden-citation filter, so a query
  * naming a word that only a hidden citation bullet holds answered "1 page" where a query naming an absent word answered
  * "0 pages". The rule depends on the caller and the brain only, never on the query or its result. A trusted local

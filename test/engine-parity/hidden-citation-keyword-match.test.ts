@@ -1,5 +1,5 @@
 /**
- * N3-4: a keyword hit whose chunk also holds a hidden citation block (a dated bullet whose cited page this reader
+ * A keyword hit whose chunk also holds a hidden citation block (a dated bullet whose cited page this reader
  * cannot read) stays for the reader only when its query still matches the visible text and title. The match must be
  * the engine's own full-text match (stemming, stopwords, the websearch parser), not a substring test on a home-made
  * stem: a public hit for `studies` (stored `study`), `cities` (`city`), `management` (`manage`), a stopword query and a

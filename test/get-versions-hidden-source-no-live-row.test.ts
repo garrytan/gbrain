@@ -1,5 +1,5 @@
 /**
- * carbon 13(a): get_versions answers a remote caller's version bodies through the hidden-citation filter even when the
+ * get_versions answers a remote caller's version bodies through the hidden-citation filter even when the
  * version's page has no live row to name its source (the read scope is '__all__' and the page row vanished between the
  * version read and the live read). The old code then skipped the filter and returned the bullet whole; it must fail
  * closed: the body of such a version is withheld (`body_unreadable`), never shown unfiltered. With a live row, the

@@ -1,5 +1,5 @@
 /**
- * C3-6 (image branch): `query` with an image runs image-vector search and returned each hit's chunk text as stored,
+ * The image branch of `query`: `query` with an image runs image-vector search and returned each hit's chunk text as stored,
  * so a citation bullet of a page the remote reader cannot see (a caption or OCR line that cites a private meeting)
  * reached that reader verbatim. The text branches filter hits through withoutHiddenCitationHits; the image branch now
  * does too. A trusted local caller still sees the stored text (positive control), and a page that cites only public

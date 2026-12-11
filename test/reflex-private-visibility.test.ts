@@ -47,7 +47,7 @@ describe(`reflex private visibility (${kind})`, () => {
     await put('people/zora-quillfeather', page('Zora Quillfeather', 'person', 'private', ['Zee'], 'Zora Quillfeather is a confidential contact, code PRIVMARK1.'));
     await put('atoms/velmora-claim', page('Velmora Claim', 'atom', null, [], 'Velmora Claim derived ATOMMARK1 statement.'));
     await put('companies/harbor-logistics', page('Harbor Logistics', 'company', 'world', ['Harbor'], 'Harbor Logistics is a shipping partner WORLDMARK1.'));
-    // C3-4: a world page whose first prose line is a dated bullet citing the private page.
+    // A world page whose first prose line is a dated bullet citing the private page.
     await put('companies/tamsin-freight', page('Tamsin Freight', 'company', 'world', [],
       '- **2025-06-18** | people/zora-quillfeather — CITEMARK1 remark\n\nTamsin Freight is a carrier TAMSINMARK1.'));
   }, 120_000);
@@ -99,7 +99,7 @@ describe(`reflex private visibility (${kind})`, () => {
       });
     }
 
-    // C3-4: the pointer synopsis of a readable page drops a bullet that cites a page the remote caller cannot read.
+    // The pointer synopsis of a readable page drops a bullet that cites a page the remote caller cannot read.
     for (const [name, opts] of Object.entries(remoteCallers)) {
       test(`${name}: a synopsis drops the bullet citing the private page`, async () => {
         const text = await volunteer('user: Tamsin Freight shipped the order.', opts);

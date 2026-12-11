@@ -1,5 +1,5 @@
 /**
- * carbon 3: `search_by_image` is open to remote MCP callers (image_data / image_url) and returned each hit's chunk text as
+ * `search_by_image` is open to remote MCP callers (image_data / image_url) and returned each hit's chunk text as
  * stored, with no trust labels, so a citation bullet of a page the remote reader cannot see (a caption or OCR line that
  * cites a private meeting) reached that reader verbatim. `query { image }` already filters its hits through
  * withoutHiddenCitationHits and stamps page trust; this op now does the same. A trusted local caller still sees the stored

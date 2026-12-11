@@ -1,5 +1,5 @@
 /**
- * N3-7: remote reads of a segmented page that cites a page the reader cannot read.
+ * Remote reads of a segmented page that cites a page the reader cannot read.
  *
  * 1. Protects: a citation bullet a forced cut splits across two segments (a line longer than a segment, its header
  *    past the cut) counts as a hidden citation for a remote reader, so get_page lines/grep/fetch refuse with

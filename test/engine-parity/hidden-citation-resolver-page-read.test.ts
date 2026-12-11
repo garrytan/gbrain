@@ -1,5 +1,5 @@
 /**
- * carbon 10: the page read behind the hidden-citation resolver (withoutHiddenCitationChunks).
+ * The page read behind the hidden-citation resolver (withoutHiddenCitationChunks).
  *  (a) it reads the page under the caller's own read policy (excludePrivate, requireSafeChunks, source scope), so a hit
  *      whose page the caller can no longer read drops instead of passing because the unscoped read still finds it;
  *  (b) the page document it locates in is the one the caller reads (held fact rows hidden for a non-owner caller);
