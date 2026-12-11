@@ -246,8 +246,7 @@ parityTest('readRelinkSource reads an active source and answers null for an unkn
 
 parityTest('the relink bookkeeping members read the newest extractor row, the re-extract outcome row, a fact context, and keep and delete the attempt memos', { methods: ['readNewestConversationFactId', 'readReextractOutcomeRow', 'readFactContext', 'upsertFactRelinkAttempt', 'listFactRelinkOutcomes', 'deleteFactRelinkMemos'] }, async (e, b) => strict(b, ['readNewestConversationFactId', 'readReextractOutcomeRow', 'readFactContext', 'upsertFactRelinkAttempt', 'listFactRelinkOutcomes', 'deleteFactRelinkMemos'], async () => {
   const slug = 'conversations/p71a-book';
-  await page(e, slug);
-  const effective = new Date('2026-04-05T06:07:08Z');
+  await e.putPage(slug, { type: 'conversation', title: slug, compiled_truth: 'body', timeline: '', effective_date: '2026-04-05T06:07:08.000Z' });
   const [a, c, outcome] = await seed(e, [row(slug, 1, 'first', { context: 'ctx first' }), row(slug, 2, 'second', { context: null }), row(slug, 3, 'done', { source: TERMINAL, source_session: 'session-71a' })]);
   const newest = await e.readNewestConversationFactId('default', slug);
   const newestNone = await e.readNewestConversationFactId('default', 'conversations/p71a-book-none');
@@ -264,10 +263,9 @@ parityTest('the relink bookkeeping members read the newest extractor row, the re
   await e.deleteFactRelinkMemos('default', 'mention', 'people/p71a-x');
   const afterDelete = (await e.listFactRelinkOutcomes('default', [c!], ['linked'])).length;
   const keptModel = (await e.listFactRelinkOutcomes('default', [a!], ['ambiguous'])).length;
-  expect(Number(newest)).toBe(outcome); expect(newestNone).toBeNull(); expect(reextract).not.toBeNull(); expect(Number(reextract!.id)).toBe(outcome); expect(reextractNone).toBeNull();
+  expect(Number(newest)).toBe(outcome); expect(newestNone).toBeNull(); expect(reextract).not.toBeNull(); expect(Number(reextract!.id)).toBe(outcome); expect(reextract!.source_session).toBe('session-71a'); expect(iso(reextract!.effective_date)).toBe('2026-04-05T06:07:08.000Z'); expect(reextract!.hash.length).toBeGreaterThan(0); expect(reextractNone).toBeNull();
   expect(ctx).toEqual({ context: 'ctx first' }); expect(ctxNull).toEqual({ context: null }); expect(ctxMissing).toBeNull();
   expect(outcomes).toEqual(['a:ambiguous']); expect(outcomesNone).toEqual([]); expect([afterWrongDelete, afterDelete, keptModel]).toEqual([1, 0, 1]);
-  void effective;
   return { newest: Number(newest) === outcome, newestNone, reextract: reextract && { source_session: reextract.source_session, hash: reextract.hash, effective_date: iso(reextract.effective_date), id: Number(reextract.id) === outcome }, reextractNone, ctx, ctxNull, ctxMissing, outcomes, outcomesNone, afterWrongDelete, afterDelete, keptModel };
 }));
 
