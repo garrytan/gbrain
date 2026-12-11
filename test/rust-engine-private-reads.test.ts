@@ -250,11 +250,13 @@ describe('a shadow sample of each read under excludePrivate', () => {
 });
 
 describe('the shadow read child stamps its own engine, so a seeded copy of a restricted brain still compares', () => {
-  withAddon('the child replays a callerless excludePrivate read through its own open of the seeded copy, never an error row', async () => {
-    // A restricted primary: a restamped folder rule covers notes/hidden, so the primary's callerless read hides it.
-    const d = mkdtempSync(join(tmpdir(), 'gbrain-child-stamp-'));
-    const p = new PGLiteEngine();
-    await p.connect({ engine: 'pglite', database_path: join(d, 'primary') } as never);
+  // A restricted primary: a restamped folder rule covers notes/hidden, so the primary's callerless read hides it.
+  // The engine opens in beforeAll (the canonical pattern: a PGLiteEngine outside beforeAll leaks its data dir).
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-child-stamp-'));
+  let p: PGLiteEngine;
+  beforeAll(async () => {
+    p = new PGLiteEngine();
+    await p.connect({ engine: 'pglite', database_path: join(dir, 'primary') } as never);
     await p.initSchema();
     await p.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null } as never);
     await p.putPage('notes/plain', { type: 'note', title: 'Plain', compiled_truth: 'plain body', timeline: '', frontmatter: {} } as never);
@@ -262,13 +264,19 @@ describe('the shadow read child stamps its own engine, so a seeded copy of a res
     await p.ensureAccessPolicyState('default');
     await p.applyAccessRuleChanges('default', { remove: [], insert: [{ rule_id: 'r-stamp', prefix: 'notes/hidden', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/hidden'], revision: 1, actor: 'owner' } as never);
     await p.finishAccessRestamp('default');
+  });
+  afterAll(async () => {
+    await p?.disconnect().catch(() => undefined);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  withAddon('the child replays a callerless excludePrivate read through its own open of the seeded copy, never an error row', async () => {
     const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
-    const { record, storePath } = await seedInto(p, addon, d, 'pglite');
-    writeSeedRecord(d, record);
+    const { record, storePath } = await seedInto(p, addon, dir, 'pglite');
+    writeSeedRecord(dir, record);
     // The child's own engine: a real open of the seeded store, connected and stamped by child.ts itself (never by
     // this test), so its callerless excludePrivate replay compares instead of erroring on the copy's empty rulebook.
     const childEngine = openRustEngine({ addon, databasePath: storePath });
-    const rig = await startRig({ primary: p, dir: d, unseeded: true, child: { openEngine: () => childEngine as never } });
+    const rig = await startRig({ primary: p, dir, unseeded: true, child: { openEngine: () => childEngine as never } });
     try {
       // The serving side answers from the primary (the page is hidden there); the child replays the same callerless
       // read on the seeded copy through its own engine: a real diff is a real answer, an error row is the bug.
@@ -283,7 +291,6 @@ describe('the shadow read child stamps its own engine, so a seeded copy of a res
     } finally {
       rig.cleanup();
       await childEngine.disconnect().catch(() => undefined);
-      await p.disconnect().catch(() => undefined);
     }
   }, 180_000);
 });

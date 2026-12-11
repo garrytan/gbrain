@@ -27,6 +27,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { withEnv } from '../helpers/with-env.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
 import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
 import { remoteCallerAccess } from '../../src/core/access/caller.ts';
@@ -787,13 +788,8 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     });
     const plain = await answers();
     expect(plain).toEqual({ pub: true, priv: false, pending: false });
-    // The operator escape hatch.
-    const prev = process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
-    process.env.GBRAIN_REMOTE_PRIVATE_PAGES = '1';
-    let relaxed: { pub: boolean | null; priv: boolean | null; pending: boolean | null };
-    try { relaxed = await answers(); } finally {
-      if (prev === undefined) delete process.env.GBRAIN_REMOTE_PRIVATE_PAGES; else process.env.GBRAIN_REMOTE_PRIVATE_PAGES = prev;
-    }
+    // The operator escape hatch (withEnv restores the prior value, also on a throw).
+    const relaxed = await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, answers);
     expect(relaxed).toEqual({ pub: true, priv: false, pending: false });
     // The config opt-out.
     await engine.setConfig('search.remote_private_pages', 'visible');
