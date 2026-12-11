@@ -699,6 +699,21 @@ export function sourceScopeOpts(ctx: OperationContext): { sourceId?: string; sou
   return {};
 }
 
+/** Review m1 finding 4: whether this caller's reads reach `sourceId`. Carbon r12 MUST 3.1: exactly as its own
+ * `get_page --source_id` admits it (federatedSearchScope: a grant alone, else the binding's or the federated set, an
+ * archived source refused). A citation of a page in a source the caller cannot read is graded as hidden, never judged
+ * there. A refusal answers false; any other failure propagates. */
+export function callerReadsSource(ctx: OperationContext, sourceId: string): boolean {
+  if (ctx.remote === false) return true;
+  try {
+    federatedSearchScope(ctx, sourceId);
+    return true;
+  } catch (err) {
+    if (err instanceof OperationError) return false;
+    throw err;
+  }
+}
+
 /**
  * Confine an explicitly named source id to the caller's resolved READ scope
  * (#4433 wave-L posture; used by sources_status — the destructive

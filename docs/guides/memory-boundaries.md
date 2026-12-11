@@ -167,10 +167,14 @@ Don't send a growing page back whole to add a line. `append_page` (CLI
 `gbrain append <slug>`, text from `--file` or stdin) adds text to the end of a
 page in time proportional to the text. It takes a `request_id`, so a retry
 never appends twice, and `expected_tail_sha256` refuses `tail_changed` when
-another writer appended first. `edit_page` on a page stored in segments
-rewrites only the segments a body-text match touches (an edit that reaches the
-header or the timeline marker prepares the whole body instead); `within`
-restricts the match to a range a window read returned.
+the tail changed or a remote caller's tail is guarded, including a citation of a page
+the connection cannot read. Matching and nonmatching digests both refuse on a guarded
+tail; `current_tail_sha256: null` means the fix only reads the revision and size.
+`edit_page` on a page stored in segments rewrites only the segments a body-text match
+touches (an edit reaching the header or timeline marker prepares the whole body instead);
+`within` restricts matching to a window read's range. Remote segmented edits first stream
+the whole body to check cited pages, even with `within`, and refuse `edit_protected_span`
+if a cited page is unreadable. Follow the [write-refusal guidance](write-refusals.md#edit_page).
 
 A page bigger than one request (see the limits below) goes in an upload session:
 `begin_page_upload`, then `upload_page_part` from part 0, then

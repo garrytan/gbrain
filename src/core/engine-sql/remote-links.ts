@@ -11,7 +11,7 @@
  * The writer's read policy is gathered by persistence/page-visibility.ts (writerReadPolicy) and rendered here
  * (renderWriterReadPolicy), so an engine that cannot run the rendered text can judge the gathered inputs instead.
  */
-import { labelledOnlyForSql, privacyPartSql, readPolicyFragment, withCallerAccess, type FolderCoverage } from '../search/private-visibility.ts';
+import { accessAllowedForAllSql, labelledOnlyForSql, privacyForCaller, privacyPartSql, withCallerAccess, withoutCallerAccess, type FolderCoverage } from '../search/private-visibility.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { EffectExec } from './persistence-effect-worker.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
@@ -58,10 +58,19 @@ export interface WriterReadPolicy {
   labelledOnly: boolean;
 }
 
-/** The SQL text of `policy` over page alias `pageAlias`: member access, then privacy when `hidePrivate`. */
+/**
+ * The SQL text of `policy` over page alias `pageAlias`: member access, then privacy when `hidePrivate`. The
+ * publication gate's readers test renders here, so no grant widens it — a granted_sources credential's stored
+ * writer stays a reader of the private pages its grant opens (carbon r10, full-CI MUST 2); the writer's own read
+ * grades widen separately (page-visibility.ts writerReadPolicyForReads → credentialGrant).
+ */
 export function renderWriterReadPolicy(policy: WriterReadPolicy, pageAlias: string, hidePrivate: boolean): string {
-  const fragment = withCallerAccess({ folderCoverage: policy.folderCoverage, ...(policy.owner ? { owner: true } : {}) },
-    () => readPolicyFragment(pageAlias, { all: policy.identities }, hidePrivate, policy.satisfiedRuleIds));
+  // Capy 01M9G10Y20CPJ7P8C9703J1GZV, carbon r11: a fresh record built from `policy` alone, never the ambient caller's —
+  // a partial withCallerAccess keeps the caller's hidePrivate, owner, coverage and grant, so a stored publication
+  // answers the same under no caller scope and under a foreign caller's dispatch. `hidePrivate` gates the privacy
+  // part below; the link-target readers test renders member access alone, so nothing else consults a grant here.
+  const fragment = withoutCallerAccess(() => withCallerAccess({ folderCoverage: policy.folderCoverage, owner: policy.owner, hidePrivate: true, privateReadableSources: [] },
+    () => `(${accessAllowedForAllSql(pageAlias, policy.identities, policy.satisfiedRuleIds)} AND ${hidePrivate ? privacyForCaller(pageAlias, privacyPartSql(pageAlias)) : 'TRUE'})`));
   return policy.labelledOnly ? `(${fragment} AND ${labelledOnlyForSql(pageAlias, policy.identities, policy.satisfiedRuleIds)})` : fragment;
 }
 

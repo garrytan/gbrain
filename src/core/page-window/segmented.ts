@@ -35,6 +35,7 @@ import { withoutBody } from '../page-body/page-shape.ts';
 import { ledgerApplies } from '../page-body/segment-ledger.ts';
 import { openSegmentedBody, projectedLayout, projectedOutline, projectedUnits, readBodyRange, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
 import { remoteReadStrips } from '../remote-body.ts';
+import { type HiddenSlug, segmentedRegionTail } from '../page-body/tail-digest.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { TIMELINE_SEPARATOR, spanHoldsChunk } from './document.ts';
 import { DATE, sliceWindow, slabWindow, windowAround, windowForBytes, windowFrom, type DocumentSlab, type OutlineEntry, type PageOutline, type WindowSlice } from './window.ts';
@@ -369,21 +370,25 @@ export async function readViewLines(doc: SegmentedDocument, revision: string): P
 
 /**
  * sha256 of the raw last min(4096, region bytes) of the last non-empty region (the append precondition). A remote
- * caller gets it only when those rows hold no protected or facts region: a hash of hidden text is a guessing oracle.
+ * caller gets it only when those rows hold no protected or facts region and, when `cites` is given, no citation
+ * block reaching the window names a page the caller cannot read (or the check cannot run): a hash of hidden text
+ * is a guessing oracle. The remote path is the append precondition's own tail rule (segmentedRegionTail): the same
+ * walk back through the rows before the window, so a citation whose bullet sits before the window guards the digest
+ * exactly as it guards an append, and a line spanning every fetched row stays unclassifiable and withholds.
  */
-export async function tailDigest(engine: BrainEngine, body: SegmentedBody, remote: boolean): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
+export async function tailDigest(engine: BrainEngine, body: SegmentedBody, remote: boolean,
+  cites?: { slug: string; hidden: HiddenSlug }): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
   segmentedReadWork.units += body.rows.length;
   const region = body.rows.some(r => r.region === 'timeline' && r.byteLen > 0) ? 'timeline' : 'truth';
+  if (remote) {
+    const tail = await segmentedRegionTail(engine, body.sourceId, body.slug, { id: body.pageId, generation: body.generation }, region, cites?.hidden);
+    if (!tail.bytes.length || tail.guarded) return {};
+    return { tail_sha256: createHash('sha256').update(tail.bytes).digest('hex'), tail_region: tail.region };
+  }
   const rows = body.rows.filter(r => r.region === region);
   const tail: typeof rows = [];
   for (let i = rows.length - 1, bytes = 0; i >= 0 && bytes < TAIL_BYTES; i--) { tail.unshift(rows[i]!); bytes += rows[i]!.byteLen; }
   if (!tail.length) return {};
-  if (remote) {
-    const [guarded] = await engine.executeRaw<{ n: unknown }>(`SELECT count(*) AS n FROM page_body_manifest WHERE page_id=$1 AND occurrence_id=ANY($2::bigint[])
-      AND staging_id IS NULL AND gen_from<=$3 AND (gen_to IS NULL OR gen_to>$3) AND (protected_regions <> '[]'::jsonb OR facts_slots <> '[]'::jsonb)`,
-    [body.pageId, tail.map(r => r.occurrenceId), body.generation]);
-    if (Number(guarded?.n ?? 1) > 0) return {};
-  }
   const texts = await engine.readSegmentTexts(body.sourceId, tail.map(r => r.sha256));
   const raw = Buffer.concat(tail.map(r => texts.get(Buffer.from(r.sha256).toString('hex')) ?? new Uint8Array()));
   segmentedReadWork.bytes += raw.length;

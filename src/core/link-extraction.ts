@@ -219,6 +219,13 @@ const DIR_PATTERN = '(?:people|companies|meetings|concepts|deal|civic|project|pr
 const ANY_DIR_SEGMENT = '[a-z0-9][a-z0-9_-]*';
 
 /**
+ * ANY_DIR_SEGMENT's case-tolerant twin for the markdown entity refs: a vault link may carry a mixed-case
+ * directory (`[Priv](Notes/Cited-Private.md)`); normalizeSlug folds the case when the caller resolves
+ * the candidate, so admitting the shape here is what lets the resolver reach the page at all.
+ */
+const REF_DIR_SEGMENT = '[a-zA-Z0-9][a-zA-Z0-9_-]*';
+
+/**
  * Match `[Name](path)` markdown links pointing at page-shaped paths.
  * Accepts both filesystem-relative format (`[Name](../people/slug.md)`)
  * AND engine-slug format (`[Name](people/slug)`).
@@ -226,16 +233,19 @@ const ANY_DIR_SEGMENT = '[a-z0-9][a-z0-9_-]*';
  * Captures: name, slug (dir/name, possibly deeper).
  *
  * The regex permits an optional `../` prefix (any number) and an optional
- * `.md` suffix so the same function works for both filesystem and DB content.
+ * `.md` suffix (any case) so the same function works for both filesystem and
+ * DB content; an angle-bracketed target (`[Rel](<notes/a.md>)`) and a
+ * `?query` or `#anchor` tail (`[Rel](notes/a.md?v=1)`) unwrap and strip the
+ * same way, so every markdown shape one vault writes resolves.
  *
- * #2576 (bug 2): the first segment is ANY_DIR_SEGMENT, not the DIR_PATTERN
+ * #2576 (bug 2): the first segment is a directory shape, not the DIR_PATTERN
  * whitelist — `[Pointer](../ops/services/pointer-agent.md)` must produce a
  * candidate for a brain that has an `ops/` directory. Nonexistent targets
  * are dropped by the callers' existence checks, exactly as before.
  */
 const ENTITY_REF_RE = new RegExp(
-  `\\[([^\\]]+)\\]\\((?:/|(?:\\.\\.\\/)*)(${ANY_DIR_SEGMENT}\\/[^)\\s#]+?)(?:\\.md)?(?:#[^)]*)?\\)`,
-  'g',
+  `\\[([^\\]]+)\\]\\((?:/|(?:\\.\\.\\/)*)<?(${REF_DIR_SEGMENT}\\/[^)\\s#<>]+?)(?:\\.md)?(?:[?#][^)]*)?>?\\)`,
+  'gi',
 );
 
 /**
@@ -317,7 +327,7 @@ const MARKDOWN_LABEL_WIKILINK_RE = /\[[^\]\n]*\[\[[^\]\n]+\]\][^\]\n]*\]\([^)\n]
  * linking page's directory happens in extractPageLinks (this module has no
  * page context here).
  */
-const SAME_DIR_MD_RE = /\[([^\]]+)\]\((?:((?:\.{1,2}\/)+)([^):#\s]+?)|([^)/:#\s]+?))\.md(?:#[^)]*)?\)/g;
+const SAME_DIR_MD_RE = /\[([^\]]+)\]\(<?(?:((?:\.{1,2}\/)+)([^):#\s<>]+?)|([^)/:#\s<>]+?))\.md(?:[?#][^)]*)?>?\)/gi;
 
 /**
  * A code-reference found in markdown prose. Created by extractCodeRefs and
@@ -500,7 +510,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
     let slug = stripEscapedPipeTail(match[2].trim());
     if (!slug) continue;
     if (slug.includes('://')) continue;
-    if (slug.endsWith('.md')) slug = slug.slice(0, -3);
+    if (/\.md$/i.test(slug)) slug = slug.slice(0, -3);
     const displayName = (match[3] || slug).trim();
     const dir = slug.split('/')[0];
     refs.push({ name: displayName, slug, dir, sourceId, index: match.index });
@@ -517,7 +527,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
     let slug = stripEscapedPipeTail(match[1].trim());
     if (!slug) continue;
     if (slug.includes('://')) continue;
-    if (slug.endsWith('.md')) slug = slug.slice(0, -3);
+    if (/\.md$/i.test(slug)) slug = slug.slice(0, -3);
     const displayName = (match[2] || slug).trim();
     const dir = slug.split('/')[0];
     refs.push({ name: displayName, slug, dir, index: match.index });
@@ -550,7 +560,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
     if (!slug) continue;
     if (slug.includes('://')) continue;
     if (slug.includes(':')) continue; // qualified-syntax token; 2a owns these
-    if (slug.endsWith('.md')) slug = slug.slice(0, -3);
+    if (/\.md$/i.test(slug)) slug = slug.slice(0, -3);
     const displayName = (match[2] || slug).trim();
     const dir = slug.includes('/') ? slug.split('/')[0] : '';
     refs.push({ name: displayName, slug, dir, needsResolution: true, index: match.index });
@@ -624,7 +634,7 @@ function resolveSameDirSlug(pageSlug: string, ref: EntityRef): string {
  * stay root-relative. Empty for a root-level page or any other link shape.
  */
 export function pageRelativeMarkdownSlugs(pageSlug: string, href: string): string[] {
-  const target = href.trim().replace(/#.*$/, '');
+  const target = href.trim().replace(/^</, '').replace(/[?#].*$/, '').replace(/>$/, '');
   if (!/\.md$/i.test(target) || /^[./]/.test(target)) return [];
   const ref = extractEntityRefs(`[link](${href.trim()})`)[0];
   if (!ref || ref.sameDir || ref.upLevels) return [];
@@ -636,7 +646,7 @@ export function pageRelativeMarkdownSlugs(pageSlug: string, href: string): strin
 
 /** The raw href of the pass-1 markdown link starting at `index` in `content`. */
 function markdownHrefAt(content: string, index: number): string | null {
-  const re = new RegExp(ENTITY_REF_RE.source, 'y');
+  const re = new RegExp(ENTITY_REF_RE.source, ENTITY_REF_RE.flags.replace('g', '') + 'y');
   re.lastIndex = index;
   const match = re.exec(content);
   return match ? match[0].slice(match[0].indexOf('](') + 2, -1) : null;
@@ -1180,7 +1190,7 @@ export function orientCanonicalAttendance<T extends LinkBatchInput>(row: T): T {
 export function extractMarkdownLinks(content: string, positions = false): { name: string; relTarget: string; index?: number }[] {
   const results: { name: string; relTarget: string; index?: number }[] = [];
 
-  const mdPattern = /\[([^\]]+)\]\(([^)#]+\.md)(?:#[^)]*)?\)/g;
+  const mdPattern = /\[([^\]]+)\]\(<*([^)#<>\s]+\.md)(?:[?#][^)]*)?>*\)/gi;
   let match;
   while ((match = mdPattern.exec(content)) !== null) {
     let target = match[2];

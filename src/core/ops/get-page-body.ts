@@ -35,9 +35,10 @@
 import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
+import { ownerSpeaksForItselfForGrades, remoteTargetHiddenForRead } from '../persistence/page-visibility.ts';
 import { remoteReadStrips } from '../remote-body.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
-import { federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
+import { callerReadsSource, federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
 import { readPageEvents } from '../belief/page-at-time.ts';
 import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
@@ -59,7 +60,7 @@ import {
 } from '../page-window/segmented.ts';
 import { confirmBodyPin, hiddenBefore, openSegmentedBody, projectedLayout, type BodyPin } from '../page-body/read-range.ts';
 import { OUTLINE_MAX_HEADINGS, type FactsSlot, type OutlineHeading } from '../page-body/segmenter.ts';
-import { inlineRegions, inlineTailDigest } from '../page-body/tail-digest.ts';
+import { inlineRegions, inlineTailDigest, type HiddenSlug } from '../page-body/tail-digest.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { normalizeSectionHeading, scanMarkdownSectionsStream } from '../markdown-sections.ts';
 import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
@@ -521,6 +522,22 @@ export function partialBodyStrips(ctx: OperationContext, input: Pick<PartialRead
   return async () => segmentedBodyStrips(ctx.engine, await openSegmentedBody(ctx.engine, { pageId: input.page.id, pin: { ...input.pin, revision: input.revision } }));
 }
 
+/** The tail-digest guard for get_page body:'none': the caller's own full read policy decides whether a cited page in
+ * the tail is withheld from it — the member-access and privacy part, the re-derivation hold and the caller's trust
+ * floor, the same parts get_page itself refuses a page on. A trusted local caller is never guarded. */
+export function tailDigestCites(ctx: OperationContext, page: Pick<Page, 'source_id' | 'slug'>): { sourceId: string; slug: string; hidden: HiddenSlug } | undefined {
+  if (ctx.remote === false) return undefined;
+  // MUST 2 (carbon r7): the dangling-citation exception belongs only to the member who speaks for itself on THIS
+  // call — answered through the caller-access record the dispatch established, so every on-behalf-of form (an
+  // on_behalf_of header or request-meta audience, an attested actor, an enforced member) and a declared room take
+  // it away — never re-derived from the auth binding alone.
+  // Review m1 finding 4: a cited page in another source is judged there, and reads as hidden unless this caller's
+  // reads reach that source.
+  const capExempt = () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx)); // carbon r16 MUST 2: the citation budget's exempt caller
+  return { sourceId: page.source_id, slug: page.slug, hidden: Object.assign(async (at: string, sourceId: string) => (sourceId !== page.source_id && !callerReadsSource(ctx, sourceId))
+    || remoteTargetHiddenForRead(ctx.engine, true, ctx.auth, sourceId, at, capExempt), { capExempt }) };
+}
+
 /**
  * A segmented page's document and size (spec 7.2): read-view totals from the stored sums (the line count cached
  * per revision), for a trusted caller the stored body size, and for `none` the tail digest; a markdown view's size
@@ -540,7 +557,7 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
   } else {
     seg = await segmentedReadDocument(ctx.engine, body);
     size = { total_bytes: seg.total, total_lines: await readViewLines(seg, revision), ...(seg.timelineByte >= 0 ? { timeline_byte_start: seg.timelineByte } : {}),
-      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false) : {}) };
+      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false, tailDigestCites(ctx, page)) : {}) };
   }
   return { size, doc: {
     total: seg.total, segmented: true, segments: seg,
@@ -728,7 +745,7 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
       total_bytes: whole.bytes.length, total_lines: totalLines(whole.bytes),
       ...(whole.timelineByte >= 0 ? { timeline_byte_start: whole.timelineByte } : {}),
       ...(markdown ? { sha256: sha256Hex(whole.bytes) } : {}),
-      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, ctx.remote !== false) : {}),
+      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, ctx.remote !== false, tailDigestCites(ctx, page)) : {}),
     };
     doc = inlineDocument(whole);
   }

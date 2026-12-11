@@ -20,6 +20,64 @@ export const TIMELINE_LINE_RE_CN = /^\s*(?:-\s*)?(?:\*\*)?(\d{4})年(\d{1,2})月
 export const isDatedTimelineLine = (line: string): boolean => TIMELINE_LINE_RE.test(line) || TIMELINE_LINE_RE_CN.test(line);
 
 /**
+ * A cut line's head: a prefix of a line the matching TIMELINE_LINE_RE admits, cut before or at its separator.
+ * Two forms: a line-start prefix (anchored, as the full-line regex admits the finished line — every optional part
+ * optional, so a cut before the year's first digit or inside a date hyphen still opens) and a dated bullet's tail
+ * at a line's end (unanchored, pipe-free — text before the bullet, conservative as the cut scan has always been;
+ * a FULL four-digit year there, as the full-line regexes require at a line's tail — the tail's job is the dated
+ * bullet a finished line names, and a 1–4 digit token in long CJK or EN prose (「我做了3年」, `- **1`) would
+ * otherwise open a cut whose remainder has no pipe and refuse the edit whole as unclassifiable, a fail-closed
+ * false refusal ordinary prose must not trip; no leading `[ \t]*` run, which in an unanchored test is inert and,
+ * before a deeply indented EN-shaped dash that never matches — a CN date — backtracked over every split of the
+ * indent, quadratic per scan). Kept in sync with the full-line regexes by test/timeline-line-shape.test.ts: every
+ * prefix 1..sourceStart of an admitted line matches.
+ */
+export const TIMELINE_LINE_CUT_RE = /^(?:\s*(?:-\s*)?\*{0,2}\d{0,4}(?:-\d{0,2}){0,2}\*{0,2}\s*[|\-–—]*\s*)$|-[ \t]*\*\*\d{4}(?:-\d{2}){0,2}[^|]*$/;
+export const TIMELINE_LINE_CUT_RE_CN = /^(?:\s*(?:-\s*)?(?:\*\*)?\d{0,4}(?:年\d{0,2})?(?:月\d{0,2})?日?(?:\*\*)?\s*[|\-–—]*\s*)$|\d{4}年(?:\d{1,2}月)?(?:\d{1,2}日?)?[^|]*$/;
+
+/**
+ * A cut line's head whose header is COMPLETE: the source begins at the remainder's start, separators and spaces
+ * stripped. Every whitespace token here is the line grammar's own `\s*` — not `[ \t]*` — so an NBSP or an
+ * ideographic space after the pipe still completes the header (a Unicode-whitespace cut otherwise jumped to the
+ * summary's pipe and left the hidden source unnamed). A trailing hyphen before the closing bold is a date hyphen,
+ * not a separator — the EN form requires the
+ * closing `**`. The CN form admits the two shapes TIMELINE_LINE_RE_CN admits (day unit optional, closing bold
+ * optional) but, like the EN form, only at a point where nothing more can join the header: a `日` followed by its
+ * optional closing bold, a closing bold with no `日` before it, or a separator (a head is a prefix of the line, so
+ * a separator right past the date proves no `日` or bold sits between). A cut inside a date — before the day's last
+ * digit, between the digits and a `日` that never arrived, or inside either bold — never lands here, so a mid-date
+ * cut keeps the conservative next-pipe walk instead of seeding summary bytes as the source.
+ */
+export const TIMELINE_LINE_SEP_RE = /\*\*\d{1,4}(?:-\d{0,2}){0,2}\*\*\s*[|\-–—]*\s*$/;
+export const TIMELINE_LINE_SEP_RE_CN = /(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}(?:日\*\*|\*\*)\s*[|\-–—]*\s*$|(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}(?:日(?:\*\*)?)?\s*[|\-–—][|\-–—\s]*$/;
+
+/**
+ * The text the cut and separator oracles answer on: the head's inline whitespace runs collapsed to one space
+ * each. Every whitespace token of TIMELINE_LINE_CUT_RE / _CN and TIMELINE_LINE_SEP_RE / _CN is a `\s*`-style run
+ * or a whitespace-inclusive class, so the collapsed text answers exactly the heads the full text does — a match
+ * on one expands each collapsed space back to its run, and a match on the other collapses — while an uncollapsed
+ * REFUSING head makes the regex engine split the runs (superlinear in the indent; a 4K-char head took seconds
+ * per test). The captures come from the full-line regexes, which still run on the full line.
+ */
+export function oracleText(line: string): string {
+  return /\s/.test(line) ? line.replace(/\s+/g, ' ') : line;
+}
+
+/**
+ * The cut and separator oracles' answers for one carry head, on its collapsed text — the one path the scan and
+ * the timing pin share, so the pin times exactly what production runs: both answers in a pass each, on any head,
+ * indented before or after the dash. Uncollapsed, a refusing head splits the runs superlinearly (19.3 s on
+ * `-` + 4090 spaces + `x`, 9.6 s on the CN shape), past the synchronous prepare budget.
+ */
+export function cutOracle(line: string): { cutOpen: boolean; atSeparator: boolean } {
+  const oracleLine = oracleText(line);
+  return {
+    cutOpen: TIMELINE_LINE_CUT_RE.test(oracleLine) || TIMELINE_LINE_CUT_RE_CN.test(oracleLine),
+    atSeparator: TIMELINE_LINE_SEP_RE.test(oracleLine) || TIMELINE_LINE_SEP_RE_CN.test(oracleLine),
+  };
+}
+
+/**
  * #6226: paired Markdown emphasis (`**x**`, `__x__`, `*x*`, `_x_`) unwraps to
  * its text. A marker needs a non-space next to it on the inside and no letter
  * or digit on the outside, so `snake_case`, `a*b*c` and `2 * 3` stay as they

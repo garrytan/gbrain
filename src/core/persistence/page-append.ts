@@ -51,9 +51,12 @@ import { buildSegmentedProjection } from '../page-body/projection.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
 import { spliceSegmentedBody, splicePage, type BodyReplacement, type SplicePage } from '../page-body/splice.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
-import { APPEND_TAIL_BYTES, inlineRegions, inlineRegionTail, type RegionTail } from '../page-body/tail-digest.ts';
+import { inlineRegions, inlineRegionTail, segmentedRegionTail, tailCitesHidden, type HiddenSlug, type RegionTail } from '../page-body/tail-digest.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { pageIdentityError } from './page-identity.ts';
+import { assertSegmentedCitationsReadable } from './page-edit.ts';
+import type { CitationBudget } from './citation-budget.ts';
+import { writerCannotRead } from './page-visibility.ts';
 import { remoteLinkHint } from './page-advisories.ts';
 import { applySegmentedBody, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { StreamedFileContent } from './large-file.ts';
@@ -62,7 +65,7 @@ import { submitPageMutation } from './page-mutations.ts';
 import { stagedUploadText } from './page-upload.ts';
 import { isWriteRequestId } from './types.ts';
 import type { PreparedMutation } from './coordinator.ts';
-import type { WriteRequest } from './model.ts';
+import type { WriteAuthority, WriteRequest } from './model.ts';
 import type { ClaimPhaseClock } from './claim-phase.ts';
 
 /** The most text one append_page call carries; a larger append goes through an upload session (mode 'append'). */
@@ -180,44 +183,51 @@ export async function admitPageAppend(ctx: OperationContext, input: AppendPageIn
     const sourceId = String(error.receiptFields?.source_id ?? input.source_id ?? ctx.sourceId ?? 'default');
     const slug = normalizeSlug(String(error.receiptFields?.slug ?? input.slug));
     const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId });
-    const found = snapshot && !snapshot.page.deleted_at ? await regionTail(ctx.engine, snapshot, intent.region) : null;
+    // The digest is withheld when the tail holds a citation this caller cannot read, or when that check fails. The
+    // stored request's own write authority decides — the same predicate publication's tail guard used
+    // (writerCannotRead: visibility, the effective trust floor, the filter policy and the re-derivation hold) — so the
+    // admission refusal never discloses a digest the publication refusal withheld. A stored request that cannot be
+    // read withholds the digest of any tail that cites a page (review m1 finding 5).
+    const hidden = ctx.remote !== false ? await storedAppendHidden(ctx.engine, error) : undefined;
+    const found = snapshot && !snapshot.page.deleted_at ? await regionTail(ctx.engine, snapshot, intent.region, hidden).catch(() => null) : null;
     const tail = found && !(ctx.remote !== false && found.guarded) ? found : null;
     Object.assign(error, tailChangedError(sourceId, slug, tail));
     throw error;
   }
 }
 
+/** The tail-digest hiding rule of the stored append request itself (see admitPageAppend): the stored write authority's
+ * full cannot-read predicate. Review m1 finding 5: a row that cannot be read, or holds no remote authority, hides every
+ * cited page — a read-policy-only fallback ignored the hold and the trust floor, so it could grade a digest the stored
+ * writer's own predicate withholds. */
+async function storedAppendHidden(engine: BrainEngine, error: OperationError): Promise<HiddenSlug> {
+  const fields = error.receiptFields;
+  const requestId = (error as { writeRequest?: { request_id?: unknown } }).writeRequest?.request_id;
+  try {
+    if (fields?.principal_kind && fields?.principal_id && typeof requestId === 'string' && isWriteRequestId(requestId)) {
+      const [row] = await engine.readWriteRequestsByRequestIds(String(fields.principal_kind), String(fields.principal_id), [requestId]);
+      const authority = (row?.authority ?? null) as WriteAuthority | null;
+      if (authority?.remote) return writerCannotRead(engine, authority);
+    }
+  } catch { // silent-read-ok: a failed stored-request read hides every cited page (below), and must not break the caller's own refusal rewrite
+  }
+  return () => Promise.resolve(true);
+}
+
 /** The region an append targets: `auto` is the last non-empty region (the timeline when it holds text). */
 const targetRegion = (region: AppendRegion, hasTimeline: boolean): 'truth' | 'timeline' => region === 'auto' ? (hasTimeline ? 'timeline' : 'truth') : region;
 const sha256Hex = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
-/** The tail of a segmented region: its last rows' raw text, guarded when one of those rows holds a protected or facts region. */
-async function segmentedRegionTail(engine: BrainEngine, sourceId: string, page: Pick<SplicePage, 'id' | 'generation'>, region: 'truth' | 'timeline'): Promise<RegionTail> {
-  const rows = await engine.executeRaw<{ sha256: Uint8Array; byte_len: number; guarded: boolean }>(`SELECT sha256, byte_len,
-      (protected_regions <> '[]'::jsonb OR facts_slots <> '[]'::jsonb) AS guarded FROM page_body_manifest
-    WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$2) AND region=$3 AND byte_len > 0
-    ORDER BY seq DESC LIMIT 8`, [page.id, page.generation, region]);
-  const tail: typeof rows = [];
-  for (let i = 0, bytes = 0; i < rows.length && bytes < APPEND_TAIL_BYTES; i++) { tail.unshift(rows[i]!); bytes += Number(rows[i]!.byte_len); }
-  if (!tail.length) return { region, bytes: new Uint8Array(), guarded: false };
-  const texts = await engine.readSegmentTexts(sourceId, tail.map(r => r.sha256));
-  const raw = Buffer.concat(tail.map(r => {
-    const text = texts.get(Buffer.from(r.sha256).toString('hex'));
-    if (!text) throw new Error(`Segment text ${Buffer.from(r.sha256).toString('hex')} of page ${page.id} is missing.`);
-    return text;
-  }));
-  return { region, bytes: raw.subarray(Math.max(0, raw.length - APPEND_TAIL_BYTES)), guarded: tail.some(r => r.guarded) };
-}
-
 /** The tail an append to `region` of the page in `snapshot` extends, raw; null for a segmented page that stopped being one. */
-async function regionTail(engine: BrainEngine, snapshot: PageSnapshot, region: AppendRegion): Promise<RegionTail | null> {
+async function regionTail(engine: BrainEngine, snapshot: PageSnapshot, region: AppendRegion, hidden?: HiddenSlug): Promise<RegionTail | null> {
   if (isSegmentedPage(snapshot.page)) {
     const page = await splicePage(engine, Number(snapshot.page.id));
-    return page && segmentedRegionTail(engine, snapshot.page.source_id, page, targetRegion(region, page.bodyBytes > page.truthBytes));
+    return page && segmentedRegionTail(engine, snapshot.page.source_id, snapshot.page.slug, page, targetRegion(region, page.bodyBytes > page.truthBytes), hidden);
   }
   const { truth, timeline } = await inlineRegions(engine, Number(snapshot.page.id));
   const target = targetRegion(region, !!timeline);
-  return inlineRegionTail(target === 'timeline' ? timeline : truth, target);
+  const text = target === 'timeline' ? timeline : truth, tail = inlineRegionTail(text, target);
+  return !tail.guarded && hidden && await tailCitesHidden(engine, snapshot.page.source_id, snapshot.page.slug, text, false, hidden) ? { ...tail, guarded: true } : tail;
 }
 
 function tailChangedError(sourceId: string, slug: string, tail: RegionTail | null): { fix: ReturnType<typeof readFix>; detail: string } {
@@ -444,6 +454,8 @@ export interface SegmentedSpliceRequest {
    * replacements applied.
    */
   file?: (frontmatter: Record<string, unknown>) => string;
+  /** A segmented edit's citation budget: its publication recheck shares the targets its preparation charged. */
+  citations?: CitationBudget;
 }
 
 /**
@@ -494,7 +506,16 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
     const file = content ? await prepareFileTarget(engine, row, stored, content, undefined, { activePack: pack?.manifest, remote: row.authority.remote }) : undefined;
     const { flipRetireMaxRows } = policy;
     let applied: { complete: boolean } | null = null;
-    return { observedRevision: stored.revision, file, ...await pageDatabaseOnlyPublication(engine, row, file), ...(trust ? { trust } : {}),
+    return { observedRevision: stored.revision, file,
+      // Publication re-runs the citation scan on the locked snapshot for an edit: a page the edit cites that was
+      // revoked while the request waited refuses the edit whole, as admission did (live authorization inside the
+      // publication transaction). An append is not gated by it: admission's tail guard is its citation check, the
+      // same one the inline path keeps, and the refusal codes are edit_page's.
+      ...(row.authority.remote && row.operation === 'edit_page' ? { validate: async (tx: BrainEngine) => {
+        const locked = await splicePage(tx, pageId);
+        if (locked) await assertSegmentedCitationsReadable(tx, row.authority, locked, row.slug, request.citations);
+      } } : {}),
+      ...await pageDatabaseOnlyPublication(engine, row, file), ...(trust ? { trust } : {}),
       apply: async tx => {
         await tx.createVersion(row.slug, source);
         applied = await applySegmentedBody(tx, { slug: row.slug, sourceId: row.source_id, pageId, prepared, promotion: false, retireMaxRows: flipRetireMaxRows,
@@ -537,6 +558,8 @@ export async function prepareAppendMutation(engine: BrainEngine, row: WriteReque
   const text = await appendedText(engine, intent);
   const remote = row.authority.remote;
   const expectedTail = intent.preconditions?.expected_tail_sha256;
+  // A remote writer's tail check fails like a changed tail when the tail holds a citation it cannot read (no digest oracle).
+  const hidden = remote && expectedTail ? writerCannotRead(engine, row.authority) : undefined;
   const checkTail = (tail: RegionTail) => {
     if (expectedTail && ((remote && tail.guarded) || sha256Hex(tail.bytes) !== expectedTail)) throw tailRefusal(row, tail.region);
   };
@@ -546,7 +569,7 @@ export async function prepareAppendMutation(engine: BrainEngine, row: WriteReque
     let mentionRange: PreparedMutation['mentionRange'];
     const prepared = await prepareSegmentedSpliceMutation(engine, row, stored, { full: appendProbe.fullRewrite, replacements: async page => {
       const region = targetRegion(intent.region, page.bodyBytes > page.truthBytes);
-      const tail = await segmentedRegionTail(engine, row.source_id, page, region);
+      const tail = await segmentedRegionTail(engine, row.source_id, row.slug, page, region, hidden);
       checkTail(tail);
       if (region === 'timeline' && page.bodyBytes === page.truthBytes) return null;
       const bytes = Buffer.from(separatorFor(tail) + text, 'utf8');
@@ -568,7 +591,7 @@ export async function prepareAppendMutation(engine: BrainEngine, row: WriteReque
   const page = snapshot.page;
   const region = targetRegion(intent.region, !!(page.timeline ?? ''));
   const before = (region === 'timeline' ? page.timeline : page.compiled_truth) ?? '';
-  checkTail((await regionTail(engine, stored, region))!);
+  checkTail((await regionTail(engine, stored, region, hidden))!);
   const after = before + separatorFor(inlineRegionTail(before, region)) + text;
   const content = serializePageToMarkdown({ ...page, ...(region === 'timeline' ? { timeline: after } : { compiled_truth: after }) }, snapshot.tags);
   const beforeBytes = Buffer.byteLength(page.compiled_truth ?? '', 'utf8') + Buffer.byteLength(page.timeline ?? '', 'utf8');

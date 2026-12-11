@@ -999,15 +999,15 @@ unified diff of your view capped at 8 KB (`diff_truncated: true` when cut).
 On a large page only the changed region is diffed; when that region is over
 4 million old-by-new line pairs the diff is one hunk replacing it whole and
 the receipt says `diff_coarse: true`.
-Refusals name the edit and never include protected text:
+Refusals may name an edit and never include protected text:
 
 | Error | `detail` | Fix |
 | --- | --- | --- |
-| `edit_no_match` | `edit_index=<i> match_count=0` | Copy `old_text` exactly from the current content, remembering earlier edits in the call. |
+| `edit_no_match` | `edit_index=<i> match_count=0` for text edits | Copy `old_text` exactly from the current content, remembering earlier edits in the call. For a remote inline edit, text inside a hidden citation does not match; a section containing one refuses like a missing heading. |
 | `edit_ambiguous_match` | `edit_index=<i> match_count=<n>` | Quote more surrounding text. |
-| `edit_protected_span` | `edit_index=<i>` | The text touches a takes or facts section; use the scoped operations. |
+| `edit_protected_span` | `edit_index=<i>` for a named edit; may be absent | The text touches protected takes/facts text or crosses a hidden citation; edit outside it or use the scoped operations for takes/facts. A remote segmented edit is refused whole when the page cites a page the connection cannot read, even with `within`: ask the owner to share the cited page, or use a connection that can read every page it cites. |
 | `protected_fence_in_section` | `heading=<json>` | The target section contains a protected takes or facts fence; use `edits` outside the fence or `remember`/`forget`/`takes_*`. |
-| `edit_invalid` | `edit_index=<i>` when one edit is malformed | Pass 1 to 50 `{old_text, new_text}` objects with non-empty `old_text`. |
+| `edit_invalid` | `edit_index=<i>` when one edit is malformed; may be absent | Pass 1 to 50 `{old_text, new_text}` objects with non-empty `old_text`. A remote `within` range also refuses when hidden text starts before its end; use a readable edit target rather than guessing stored offsets. |
 | `revision_conflict` | `current_revision=<uuid>` | Read the page again, rebuild the edits, resend. |
 | `revision_required` | — | The page exists and the call named no `expected_revision` (`put_page`; additive since #5385, formerly reported as `revision_conflict`). Read the page, then resend with its revision, or `force: true` for an intentional overwrite. |
 

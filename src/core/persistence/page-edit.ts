@@ -32,7 +32,13 @@ import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { stageBatchBytes } from '../page-body/limits.ts';
 import { readEntryState } from '../page-body/entry-state.ts';
 import { hiddenBefore, openSegmentedBody, projectedLayout, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
-import { storedWriterReadsHeld } from './page-visibility.ts';
+import { storedOwnerSpeaksForItself, storedWriterReadsHeld, writerCannotRead, writerEffectiveReadFloor } from './page-visibility.ts';
+import { cutOracle, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
+import { extractBodyLinks, findTimelineSourceDelimiter, unwrapWikilink, type LinkCandidate, type SlugResolver } from '../link-extraction.ts';
+import { citationLineSource, continuesCitationBlock } from './segmented-citation-lines.ts';
+import { normalizeSlug } from '../utils.ts';
+import { EDIT_PAGE_DOCS, editError } from './edit-error.ts';
+import { chargeTargets, citationLimit, citationTargetKeys, lookupOnce, MAX_CITED_SOURCES_CHECKED, newCitationBudget, type CitationBudget } from './citation-budget.ts';
 import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
@@ -45,7 +51,7 @@ import {
   type ScanSectionsResult,
 } from '../markdown-sections.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
-import type { WriteRequest } from './model.ts';
+import type { WriteAuthority, WriteRequest } from './model.ts';
 import type { PreparedMutation } from './coordinator.ts';
 
 export const EDIT_PAGE_MAX_EDITS = 50;
@@ -62,7 +68,7 @@ export const EDIT_PAGE_DIFF_MAX_BYTES = 8 * 1024;
  */
 export const EDIT_PAGE_DIFF_CELL_BUDGET = 4_000_000;
 const EDIT_PAGE_DIFF_CONTEXT = 3;
-export const EDIT_PAGE_DOCS = 'docs/protocol/MEMORY_VERBS_v1.md#partial-page-edits-edit_page';
+export { EDIT_PAGE_DOCS };
 
 export interface PageEdit { old_text: string; new_text: string; expect_matches?: number; }
 export type SectionEditMode = 'replace' | 'append' | 'prepend';
@@ -80,7 +86,8 @@ export type ParsedEditTarget =
 export interface EditWorkLimits { maxScanBytes?: number; maxGrowthBytes?: number; }
 /** A stored-body byte range (truth bytes then timeline bytes, as get_page window reads return it in `edit_target`) that every match must lie in. */
 export interface EditWithin { byte_start: number; byte_end: number; }
-interface Segment { canonical: string; view: string; editable: boolean; }
+/** `hiddenSource`: a citation block whose cited page the writer cannot read. It renders as nothing and no edit reaches into or across it. */
+interface Segment { canonical: string; view: string; editable: boolean; hiddenSource?: boolean; guardedPrefix?: number; }
 
 const MARKERS = [FACTS_FENCE_BEGIN, FACTS_FENCE_END, TAKES_FENCE_BEGIN, TAKES_FENCE_END];
 const MARKER_PATTERN = new RegExp(MARKERS.map(m => m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
@@ -89,12 +96,6 @@ const REMOTE_VIEW = { includeWithdrawn: true, keepMaterializedMarkers: true } as
 const SEGMENTED_REMOTE_VIEW = { keepMaterializedMarkers: true } as const;
 
 const EDIT_REFUSAL_CODES = new Set(['edit_no_match', 'edit_ambiguous_match', 'edit_protected_span', 'edit_invalid', 'protected_fence_in_section']);
-
-function editError(code: string, message: string, suggestion: string, detail?: string): OperationError {
-  const error = new OperationError(code, message, suggestion, EDIT_PAGE_DOCS);
-  if (detail !== undefined) error.detail = detail;
-  return error;
-}
 
 /** Bounded structured failure detail carried across persistence preparation -> receipt for segmented edit_page refusals. */
 export function editFailureDetail(error: OperationError): { origin: 'edit_refusal'; edit_detail?: string; edit_suggestion?: string } | undefined {
@@ -292,8 +293,9 @@ export function parseEditWithin(value: unknown): EditWithin | undefined {
  * edit_target for such a range): one refusal for every such range and every edit, before anything is matched.
  */
 function hiddenWithinError(): OperationError {
-  return editError('edit_invalid', 'within reaches past text this caller cannot see, so it cannot be used here.',
-    'Omit within and quote text that occurs once, or pass the edit_target of a get_page window read unchanged (it is given only for a range with nothing hidden before it).');
+  // The refusal reads exactly like a malformed range, so a caller cannot probe where hidden text starts.
+  return editError('edit_invalid', 'within must be { byte_start, byte_end } with 0 <= byte_start < byte_end.',
+    "Pass edit_target's byte_start and byte_end from a get_page window read unchanged, or omit within.");
 }
 
 /** The remote `within` check of a segmented page: the read projection's hidden text, as get_page's editTarget tests it. */
@@ -302,7 +304,207 @@ async function assertSegmentedWithinVisible(engine: BrainEngine, page: { pageId:
   if (await hiddenBefore(engine, await openSegmentedBody(engine, page), within.byte_end, 'stored')) throw hiddenWithinError();
 }
 
-function bodySegments(body: string, remote: boolean, segmented: boolean, omitRows?: ReadonlySet<number>): Segment[] {
+/**
+ * The body's lines grouped as the read path groups citations: a dated `|` bullet names its source (the text before
+ * the `Source — Summary` dash, '' when none) and indented lines after a sourced bullet belong to it.
+ */
+export function citationBlocks(body: string): Array<{ source: string; text: string }> {
+  const blocks: Array<{ source: string; text: string }> = [];
+  for (const line of body.split('\n')) {
+    const source = citationLineSource(line);
+    const prior = blocks.at(-1);
+    if (source === null && prior?.source && continuesCitationBlock(line)) prior.text += `\n${line}`;
+    else blocks.push({ source: source ?? '', text: line });
+  }
+  return blocks;
+}
+
+/**
+ * The pages a citation block's `source` names (one per link in it), each resolved exactly as the link extractor resolves a link on the citing
+ * page: a wholly-wrapped `[[wikilink]]` unwraps to its bare target, the slug takes its one normal form
+ * (lowercase, NFC), and a markdown link's href resolves page-relative first (`[x](notes/a.md)` against the page's
+ * directory, then each ancestor — the first candidate that is a page wins) with the root-relative slug as
+ * fallback, as extractPageLinks resolves it. The returned slug has followed resolveSlugWithAlias in the source the
+ * citation names (a qualified `[[src:slug]]` names its own source, else the citing page's); the caller's own
+ * missing-page rule answers a name that names no page. No target is a label, not a citation.
+ */
+export async function resolveCitationTargets(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string, budget?: CitationBudget): Promise<CitationTarget[]> {
+  const out = new Map<string, CitationTarget>();
+  // Review m1 finding 4: a source-qualified link (`[[src:slug]]`) cites the page in the source it names, so it is
+  // judged there (aliases included), never as a dangling name in the citing page's own source.
+  for (const target of await citationSlugs(engine, sourceId, pageSlug, source, budget)) {
+    const slug = await lookupOnce(budget, 'alias', `${target.sourceId}\0${target.slug}`, () => engine.resolveSlugWithAlias(target.slug, target.sourceId));
+    out.set(`${target.sourceId}\0${slug}`, { slug, sourceId: target.sourceId });
+  }
+  return [...out.values()];
+}
+
+/** Carbon r12 MUST 2: whether a citation is hidden — any page it names is (a bullet citing a public page and a hidden
+ * one hides). No target is a label, not a citation: nothing to hide. A failure of `hidden` is thrown. */
+export async function citationHidden(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string,
+  hidden: (slug: string, sourceId: string) => Promise<boolean>, budget?: CitationBudget): Promise<boolean> {
+  for (const target of await resolveCitationTargets(engine, sourceId, pageSlug, source, budget)) {
+    if (await lookupOnce(budget, 'hidden', `${target.sourceId}\0${target.slug}`, () => hidden(target.slug, target.sourceId))) return true;
+  }
+  return false;
+}
+
+/** A citation's resolved page: its slug (aliases followed) and the source it lives in. */
+export interface CitationTarget { slug: string; sourceId: string }
+
+/** A remote writer's scan budget (citation-budget.ts): the stored owner speaking for itself stays exempt. `request`
+ * shares a write's charged targets between its preparation and its publication recheck. */
+export const citationBudget = (engine: BrainEngine, authority: WriteAuthority, request?: CitationBudget): CitationBudget =>
+  newCitationBudget(() => storedOwnerSpeaksForItself(engine, authority), request);
+export { MAX_CITED_SOURCES_CHECKED, type CitationBudget };
+
+async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string, budget?: CitationBudget): Promise<CitationTarget[]> {
+  // MUST 4 (carbon r2): the link extractor's own resolution — extractBodyLinks over the citation line, its five
+  // entityRef passes plus the markdown-ref block's page-relative and root-relative resolution — so a citation
+  // resolves exactly as the same link on the page does, every shape the extractor admits (mixed-case and .MD
+  // targets, angle brackets, ?query tails, .md and display-pipe and source-qualified wikilinks). No second grammar
+  // here: only the extractor and its resolvers. A candidate that is not a live page falls to the missing-page rule
+  // downstream, exactly as a dangling citation always has.
+  // Carbon r14 MUST 1: a label may hold one level of brackets (`[see [on/off] tag](x.md)`); its inner brackets read as
+  // spaces (same length, so link indexes still point into the source) and the extractor reads the link it is.
+  const flat = source.replace(/\[(?!\[)((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(/g, (_m, label: string) => `[${label.replace(/[[\]]/g, ' ')}](`);
+  const masked = [...flat.matchAll(/\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+/g)].map(m => [m.index, m.index + m[0].length] as const);
+  const unmasked = (link: { pass: number; index: number }) => link.pass !== 5 || !masked.some(([from, to]) => link.index >= from && link.index < to);
+  if (pageSlug) {
+    // A1, Capy 01M9HSNQR6YM4JG8BW2A7F6JFQ, carbon r16 MUST 1: the line's distinct link targets, self-links included,
+    // read with no database lookup, are charged before any lookup resolves them; every lookup below runs once per key.
+    const keys = await citationTargetKeys(sourceId, pageSlug, flat, unmasked);
+    if (budget) await chargeTargets(budget, keys);
+    // MUST 4 (carbon r3): the extractor's own basename resolution, not a narrower probe. The real resolver keys
+    // every live slug's raw, lowercased and slugified tail (link-extraction.ts buildBasenameIndex), so a name the
+    // href did not lowercase still matches — slugs are stored in normalizeSlug form, so the one normal form of the
+    // name is compared — and no LIMIT: a cap lets public pages crowd a private target out of the probe, and the
+    // extractor's own consumers only test set membership, never the cap. ORDER BY keeps the first match stable.
+    const matches = (name: string): Promise<string[]> => lookupOnce(budget, 'matches', `${sourceId}\0${normalizeSlug(name)}`, async () =>
+      (await engine.executeRaw<{ slug: string }>(
+        `SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (slug=$2 OR slug LIKE '%/' || $2) ORDER BY slug`,
+        [sourceId, normalizeSlug(name)])).map(r => String(r.slug)));
+    const resolver: SlugResolver = {
+      resolve: async name => (await matches(name))[0] ?? null,
+      resolveBasenameMatches: matches,
+    };
+    const { links } = await extractBodyLinks(pageSlug, flat, 'note', resolver);
+    const live = (slug: string) => lookupOnce(budget, 'live', `${sourceId}\0${slug}`, async () => (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`,
+      [sourceId, slug])).length > 0);
+    // Carbon r13 MUST A: the bare-path pass (5) does not mask a markdown link's label or a URL, so a path-shaped run
+    // inside one (`[on/off](...)`, `https://example.com/foo/bar`) is not a target. Capy 01M9HF1KZTMX36BMSVQQA8XZSG: any
+    // other bare path is a target, lone or beside an authored link, so a missing one answers as an unreadable one does.
+    const kept = links.filter(unmasked);
+    // Carbon r12 MUST 2: every link in the source is a target (one per link span: the first live candidate of its
+    // resolutions, else its first). A candidate in another source is taken as named, never probed there: whether a
+    // page exists in a source the caller may not read must not decide which target is judged.
+    const spans = new Map<number, LinkCandidate[]>();
+    for (const { index, candidate } of kept) spans.set(index, [...(spans.get(index) ?? []), candidate]);
+    const targets: CitationTarget[] = [];
+    for (const candidates of spans.values()) {
+      let pick = candidates[0]!;
+      for (const candidate of candidates) {
+        const at = candidate.targetSourceId ?? sourceId;
+        if (at !== sourceId || await live(candidate.targetSlug)) { pick = candidate; break; }
+      }
+      targets.push({ slug: pick.targetSlug, sourceId: pick.targetSourceId ?? sourceId });
+    }
+    // Capy 01M9J0RX82574JJWDCZRCVPJWN: the extractor drops a self-link, which cites this page itself, anchored or not:
+    // judged as that page, never handed to the bare fallback, where many links read as one name and an anchor did not.
+    if (keys.has(`${sourceId}\0${normalizeSlug(pageSlug)}`)) targets.push({ slug: normalizeSlug(pageSlug), sourceId });
+    if (targets.length) return targets;
+  }
+  // Carbon r14 MUST 1: an external URL or a link to one names no page here, so it leaves the bare fallback with its
+  // label (Capy 01M9HF1KZTMX36BMSVQQA8XZSG: any `scheme://` or `mailto:` link too, so a page named only in its label is
+  // never read as a slug); what is left (an internal link the extractor could not read included) keeps the rules below.
+  const external = masked.filter(([from, to]) => /https?:\/\/|\]\(\s*<?(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)/i.test(flat.slice(from, to)));
+  const rest = external.length ? external.reduceRight((text, [from, to]) => text.slice(0, from) + text.slice(to), source).trim() : source;
+  const bare = normalizeSlug(unwrapWikilink(rest));
+  // Carbon r10 (full-CI MUSTs 3 and 4): a bare word with no link syntax — a timeline row's provenance label
+  // (`**DATE** | manual — summary`, add_timeline_entry's own rendering) — names a citation only when a live page
+  // answers it; with none it is a label, not a citation, and never reaches the missing-page rule, which would
+  // otherwise refuse every ordinary timeline edit over it (missing and unreadable answer alike for every caller
+  // but the stored owner). Slash-shaped and link-shaped sources keep that rule: a prober's guessed slug stays
+  // indistinguishable from an unreadable one.
+  // Capy 01M9G10Y20CPJ7P8C9703J1GZS: an alias row is not a pages row, so the live-page test alone missed a
+  // rename: a bare name slug_aliases points at resolves to its canonical page and stays a citation of it, hidden
+  // or not — a bare word is a label only when neither a live page nor an alias resolves it.
+  if (bare) await chargeTargets(budget, [`${sourceId}\0${bare}`]);
+  if (bare && !/[/[]/.test(rest)) {
+    const aliased = await lookupOnce(budget, 'alias', `${sourceId}\0${bare}`, () => engine.resolveSlugWithAlias(bare, sourceId));
+    if (aliased !== bare) return [{ slug: aliased, sourceId }];
+    // getPage is the engine's own live-page existence read: soft-deleted rows answer null, source-scoped.
+    if (!await lookupOnce(budget, 'page', `${sourceId}\0${bare}`, async () => !!await engine.getPage(bare, { sourceId }))) return [];
+  }
+  return bare ? [{ slug: bare, sourceId }] : [];
+}
+
+/** The citation sources in `body` whose cited page (in the source it names, aliases included) `hidden` reports hidden.
+ * A failure of `hidden` is thrown, never read as visible. `opts.pageSlug` resolves markdown-linked citations (`[x](/a/b.md)`)
+ * to the page they point at, as extractPageLinks does; `opts.only` resolves just those sources (the append tail window). */
+export async function hiddenCitations(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string, sourceId: string) => Promise<boolean>,
+  opts: { pageSlug?: string; only?: ReadonlySet<string>; budget?: CitationBudget } = {}): Promise<ReadonlySet<string> | undefined> {
+  if (!body.includes('|')) return undefined;
+  const distinct = new Set(citationBlocks(body).map(block => block.source).filter(Boolean));
+  const sources = opts.only ? [...distinct].filter(source => opts.only!.has(source)) : [...distinct];
+  const out = new Set<string>();
+  for (const source of sources) {
+    // A citation hides (or not) the pages its links or wikilinks point at, not the literal link text. No target is
+    // a label, not a citation (citationHidden): nothing to hide.
+    if (await citationHidden(engine, sourceId, opts.pageSlug, source, hidden, opts.budget)) out.add(source);
+  }
+  return out.size ? out : undefined;
+}
+
+/** Publication re-checks an edit's citations on the locked snapshot: a page the edit quotes that was revoked while the
+ * request waited refuses the publication (GIT_CANONICAL_MEMORY.md: live authorization inside the publication transaction). */
+export async function assertEditCitationsStillReadable(tx: BrainEngine, row: WriteRequest, preparedHidden: ReadonlySet<string> | undefined, request?: CitationBudget): Promise<void> {
+  if (row.operation !== 'edit_page' || !row.authority.remote) return;
+  const locked = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+  if (!locked || locked.page.deleted_at) return;
+  // A segmented page that declined the splice (an always-loaded page, for example) was prepared whole but is still
+  // stored in segments: its publication recheck re-runs the segmented citation scan and refuses only a citation that
+  // became unreadable since preparation (the ones preparation masked are the fallback's own view, as the inline
+  // recheck's preparedHidden is).
+  if (isSegmentedPage(locked.page)) {
+    const { splicePage } = await import('../page-body/splice.ts');
+    const spliced = await splicePage(tx, locked.page.id!);
+    if (spliced) {
+      const sources = await segmentedCitationSources(tx, row.authority, spliced);
+      const cannotRead = writerCannotRead(tx, row.authority), budget = citationBudget(tx, row.authority, request);
+      for (const source of sources) {
+        if (preparedHidden?.has(source)) continue;
+        // No target is a label, not a citation (citationHidden): nothing to re-check.
+        if (await citationHidden(tx, row.source_id, row.slug, source, cannotRead, budget)) {
+          throw new OperationError('permission_denied', 'A page this edit quotes is no longer readable by this connection, so it was not published.',
+            'Read the page again, then submit the edit with a new request_id.');
+        }
+      }
+    }
+    return;
+  }
+  const nowHidden = await hiddenCitationSources(tx, row.authority, `${locked.page.compiled_truth ?? ''}\n${locked.page.timeline ?? ''}`, row.slug, request);
+  for (const source of nowHidden ?? []) if (!preparedHidden?.has(source)) {
+    throw new OperationError('permission_denied', 'A page this edit quotes is no longer readable by this connection, so it was not published.',
+      'Read the page again, then submit the edit with a new request_id.');
+  }
+}
+
+/** The citation sources in a page body the stored remote writer cannot read (none for a trusted local writer). The
+ * guard judges every remote caller — the owner included — by its own read policy, so a cited page its get_page
+ * refuses hides the citation; only the 512-source bound is skipped for the owner speaking for itself (master's
+ * path: no bound), so its per-citation check stays complete. */
+export async function hiddenCitationSources(engine: BrainEngine, authority: WriteAuthority, body: string, pageSlug?: string, request?: CitationBudget): Promise<ReadonlySet<string> | undefined> {
+  if (!authority.remote) return undefined;
+  const distinct = new Set(citationBlocks(body).map(block => block.source).filter(Boolean));
+  if (distinct.size > MAX_CITED_SOURCES_CHECKED && !(await storedOwnerSpeaksForItself(engine, authority))) {
+    throw editError('edit_citation_limit', `This page cites ${distinct.size} distinct pages, over the ${MAX_CITED_SOURCES_CHECKED} one edit of this connection can check.`,
+      'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+  }
+  return hiddenCitations(engine, authority.sourceId, body, writerCannotRead(engine, authority), { pageSlug, only: distinct, budget: citationBudget(engine, authority, request) });
+}
+
+function bodySegments(body: string, remote: boolean, segmented: boolean, omitRows?: ReadonlySet<number>, hiddenSources?: ReadonlySet<string>): Segment[] {
   if (remote && sanitizeText(body) !== body) {
     throw editError('edit_invalid', 'This page contains bytes the remote view cannot reproduce.',
       'Edit it from the brain host with put_page or the local CLI.');
@@ -326,10 +528,38 @@ function bodySegments(body: string, remote: boolean, segmented: boolean, omitRow
   }
   if (open) throw unrepairedFence();
   if (cursor < body.length) segments.push(text(body.slice(cursor)));
-  return segments;
+  return hiddenSources?.size ? segments.flatMap(segment => segment.editable ? hideCitations(segment.canonical, hiddenSources) : [segment]) : segments;
 }
 
-function text(value: string): Segment { return { canonical: value, view: value, editable: true }; }
+/**
+ * Splits editable text at its hidden citation blocks. A block's joining newline rides on the block after it, so a
+ * hidden block takes its leading newline with it and the view equals the visible blocks joined by newlines. When
+ * hidden blocks open the text, the first visible block's newline becomes a zero-view piece so the view starts at it.
+ */
+function hideCitations(body: string, hiddenSources: ReadonlySet<string>): Segment[] {
+  const pieces: Segment[] = [];
+  let sawVisible = false;
+  let previousHidden = false;
+  citationBlocks(body).forEach((block, index) => {
+    const lead = index > 0 ? '\n' : '';
+    if (hiddenSources.has(block.source)) {
+      pieces.push({ canonical: lead + block.text, view: '', editable: false, hiddenSource: true });
+      previousHidden = true;
+      return;
+    }
+    if (lead && !sawVisible) pieces.push({ canonical: lead, view: '', editable: false, hiddenSource: true });
+    const visible = text((sawVisible ? lead : '') + block.text);
+    // Keep the canonical/view layout byte-identical while disallowing an edit
+    // from consuming the separator after a hidden citation.
+    if (previousHidden && lead && sawVisible) visible.guardedPrefix = lead.length;
+    pieces.push(visible);
+    sawVisible = true;
+    previousHidden = false;
+  });
+  return pieces;
+}
+
+function text(value: string, guardedPrefix?: number): Segment { return { canonical: value, view: value, editable: true, guardedPrefix }; }
 function unrepairedFence(): OperationError {
   return editError('edit_invalid', 'A takes or facts fence on this page is malformed.',
     'Read the page, then fix the fence (or write the whole page with put_page, which normalizes what it can) before editing it.');
@@ -340,18 +570,19 @@ function unrepairedFence(): OperationError {
  * `content`; adjacent editable pieces coalesce so a match may span the
  * frontmatter, body and timeline sentinel like any ordinary text.
  */
-function pageSegments(page: Page, tags: string[], remote: boolean, omitRows?: ReadonlySet<number>): Segment[] {
+function pageSegments(page: Page, tags: string[], remote: boolean, omitRows?: ReadonlySet<number>, hiddenSources?: ReadonlySet<string>): Segment[] {
   const head = serializePageToMarkdown({ ...page, compiled_truth: '', timeline: '' }, tags).slice(0, -1);
   const segmented = isSegmentedPage(page);
-  const timeline = bodySegments(page.timeline ?? '', remote, segmented, omitRows);
+  const timeline = bodySegments(page.timeline ?? '', remote, segmented, omitRows, hiddenSources);
   const sentinel = '\n\n<!-- timeline -->\n\n';
   // A remote view whose whole timeline is protected has no sentinel either.
   const sentinelSegment = timeline.some(segment => segment.view.length > 0) ? text(sentinel) : { canonical: sentinel, view: '', editable: false };
-  const pieces = [text(head), ...bodySegments(page.compiled_truth ?? '', remote, segmented, omitRows),
+  const pieces = [text(head), ...bodySegments(page.compiled_truth ?? '', remote, segmented, omitRows, hiddenSources),
     ...(page.timeline ? [sentinelSegment, ...timeline] : needsEmptyTimelineSentinel(page.compiled_truth ?? '') ? [text('\n\n<!-- timeline -->')] : []), text('\n')];
   return pieces.reduce<Segment[]>((out, piece) => {
     const last = out[out.length - 1];
-    if (last?.editable && piece.editable) out[out.length - 1] = text(last.canonical + piece.canonical);
+    if (last?.editable && piece.editable) out[out.length - 1] = text(last.canonical + piece.canonical,
+      last.guardedPrefix ?? (piece.guardedPrefix === undefined ? undefined : last.view.length + piece.guardedPrefix));
     else out.push(piece);
     return out;
   }, []);
@@ -386,12 +617,14 @@ function scanCeilingError(scannedBytes: number, maxScanBytes: number): Operation
  * view before and after (the only text a diff or receipt may show). `omitRows` are the fence rows held from a
  * world-only caller (GST-2891), left out of its view as get_page leaves them out.
  */
-export function applyPageEdits(page: Page, tags: string[], remote: boolean, edits: PageEdit[], within?: EditWithin, omitRows?: ReadonlySet<number>, limits?: EditWorkLimits): { content: string; before: string; after: string } {
+export function applyPageEdits(page: Page, tags: string[], remote: boolean, edits: PageEdit[], within?: EditWithin, omitRows?: ReadonlySet<number>, limits?: EditWorkLimits,
+  hiddenSources?: ReadonlySet<string>): { content: string; before: string; after: string } {
   // #6188 (D19): edit_page never rewrites a fence; a stored fence that does not compile refuses typed, location only.
   const [defect] = scanCanonicalFences(page).defects;
   if (defect) throw targetFenceRefusal(defect, page.slug, page.source_id);
   const maxGrowthBytes = limits?.maxGrowthBytes ?? EDIT_PAGE_MAX_GROWTH_BYTES;
-  let segments = pageSegments(page, tags, remote, omitRows);
+  let segments = pageSegments(page, tags, remote, omitRows, hiddenSources);
+  const initial = segments;
   const before = join(segments, 'view');
   // `within` is in stored-body bytes of the page as read: canonical positions map back through the edits applied so far.
   const head = serializePageToMarkdown({ ...page, compiled_truth: '', timeline: '' }, tags).slice(0, -1).length;
@@ -429,13 +662,16 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
       ranges.push({ start: offset, end: offset + segment.view.length, index: i, canonical: canonicalOffset });
       offset += segment.view.length; canonicalOffset += segment.canonical.length;
     });
-    const inside = (at: number) => ranges.find(r => segments[r.index].editable && at >= r.start && at + edit.old_text.length <= r.end);
+    const inside = (at: number) => ranges.find(r => {
+      const segment = segments[r.index];
+      return segment.editable && at >= r.start + (segment.guardedPrefix ?? 0) && at + edit.old_text.length <= r.end;
+    });
     const expected = edit.expect_matches ?? 1;
     // Explicit expect_matches (1..100) uses non-overlapping counting; omitting expect_matches retains legacy uniqueness semantics.
     const nonOverlapping = edit.expect_matches !== undefined;
     const cap = edit.expect_matches !== undefined ? expected + 1 : Number.POSITIVE_INFINITY;
     const allowed: Array<{ at: number; range: { start: number; end: number; index: number; canonical: number } }> = [];
-    let protectedHit = false;
+    let protectedHit = false, hiddenHit = false;
     for (let at = view.indexOf(edit.old_text); at !== -1 && allowed.length < cap; ) {
       const hitRange = inside(at);
       if (hitRange) {
@@ -448,8 +684,17 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
         at = view.indexOf(edit.old_text, at + 1);
         continue;
       }
-      protectedHit = true;
+      // A match that falls in no single editable piece spans several: a hidden citation among them answers like
+      // absent text (no_match), so a caller cannot probe where hidden text sits; fences keep their own refusal.
+      const last = at + edit.old_text.length;
+      const spanned = ranges.filter(r => r.end > at && r.start < last);
+      if (spanned.some(r => (segments[r.index] as Segment).hiddenSource)) hiddenHit = true; else protectedHit = true;
       at = view.indexOf(edit.old_text, at + 1);
+    }
+    if (allowed.length === 0 && hiddenHit) {
+      throw editError('edit_no_match', `Edit ${index}'s old_text was not found in the page.`,
+        'Read get_page with include_content:true and copy old_text exactly, including whitespace; earlier edits in the same call have already been applied to the text it matches.',
+        edit.expect_matches !== undefined ? `edit_index=${index} match_count=0 expect_matches=${expected}` : `edit_index=${index} match_count=0`);
     }
     if (allowed.length === 0 && protectedHit) {
       throw editError('edit_protected_span', `Edit ${index}'s old_text touches a protected takes or facts section.`,
@@ -485,11 +730,52 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
       const local = at - range.start;
       const replaced = seg.canonical.slice(0, local) + edit.new_text + seg.canonical.slice(local + edit.old_text.length);
       applied.push({ start: range.canonical + local, oldLen: edit.old_text.length, newLen: edit.new_text.length });
-      nextSegments[range.index] = text(replaced);
+      nextSegments[range.index] = text(replaced, seg.guardedPrefix);
     }
     segments = nextSegments;
   });
-  return { content: join(segments, 'canonical'), before, after: join(segments, 'view') };
+  return { content: assertHiddenBlocksIntact(segments, initial), before, after: join(segments, 'view') };
+}
+
+/**
+ * A hidden citation block's bytes are protected, but an edit of the text just before it can destroy the line start
+ * its bullet needs (merge it into the previous line, declassifying it). After the edits apply, every hidden block that
+ * does not carry its own leading newline must still sit at the start of the content or right after a newline; else
+ * the edit is refused. The check reads the blocks where they sit, never copies of their text, so a copy the caller
+ * inserts (a right or a wrong guess of a hidden block) cannot change the answer (carbon r13 MUST D).
+ */
+function assertHiddenBlocksIntact(segments: readonly Segment[], before: readonly Segment[]): string {
+  const merged = (list: readonly Segment[]) => {
+    const out = new Set<number>();
+    let last = '';
+    list.forEach((segment, index) => {
+      if (segment.hiddenSource && segment.canonical && !segment.canonical.startsWith('\n') && last && !last.endsWith('\n')) out.add(index);
+      if (segment.canonical) last = segment.canonical;
+    });
+    return out;
+  };
+  // A block the stored page already ran onto the line before it (a fence end, say) is not this edit's doing.
+  const already = merged(before);
+  for (const index of merged(segments)) if (!already.has(index)) throw mergedHiddenBlockError();
+  return join(segments as Segment[], 'canonical');
+}
+
+function mergedHiddenBlockError(): OperationError {
+  return editError('edit_protected_span', 'An edit would merge a protected citation into the line before it, which would expose it.',
+    'Edit the text without joining the line that follows it, or write the page whole with put_page.');
+}
+
+/** The hidden citation bytes as the section scan must see them: every byte inside a hidden range becomes a space, in
+ * one forward pass over the sorted, non-overlapping ranges (hiddenRanges are built in byte order), never a per-byte
+ * scan of every range. The section scan visits bytes in order, so the saved cursor keeps the walk linear. */
+function maskHiddenBytes(hiddenRanges: ReadonlyArray<{ start: number; end: number }>): (byte: number, index: number) => number {
+  let at = 0;
+  return (byte: number, index: number): number => {
+    while (at < hiddenRanges.length && index >= hiddenRanges[at]!.end) at++;
+    const range = hiddenRanges[at]!;
+    if (range && index >= range.start && index < range.end && byte !== 0x0a && byte !== 0x0d) return 0x20;
+    return byte;
+  };
 }
 
 /** Shared section resolution & byte-replacement builder used identically by inline and segmented edit_page section:. */
@@ -499,28 +785,30 @@ function resolveSectionReplacement(
   section: PageSectionEdit,
   protectedRanges: ReadonlyArray<{ start: number; end: number }>,
   maxGrowthBytes: number,
+  hiddenRanges: ReadonlyArray<{ start: number; end: number }> = [],
 ): BodyReplacement {
   const bodyText = section.content.replace(/^(?:\r?\n)+/, '').replace(/(?:\r?\n)+$/, '');
   const { matches, listedHeadings, totalHeadings, truthEndByte, truthTailBytes, sawTimeline } = scan;
-
-  if (matches.length === 0) {
+  const notFound = (): never => {
     if (section.occurrence !== undefined && section.occurrence > 1) {
       throw editError('edit_no_match',
         `Heading ${JSON.stringify(clip(section.heading, HEADING_MAX_CHARS))} has 0 sections on page ${slug}, so occurrence ${section.occurrence} does not exist.`,
         'Omit section.occurrence and set create_if_missing: true to append a new section, or pass an existing heading.',
         `occurrence=${section.occurrence} match_count=0`);
     }
-    if (section.create_if_missing !== true) {
-      // Redact stored heading text before embedding in error message/detail persisted on failed write receipts.
-      const safeHeadings = listedHeadings.length
-        ? redactRetrievalOutput(listedHeadings.map(text => ({ text })), {}).results.map(r => r.text)
-        : [];
-      const more = totalHeadings > safeHeadings.length ? ` (first ${safeHeadings.length} of ${totalHeadings})` : '';
-      throw editError('edit_no_match',
-        `Section ${JSON.stringify(clip(section.heading, HEADING_MAX_CHARS))} was not found on page ${slug}. ${totalHeadings ? `Headings${more}: ${safeHeadings.map(t => JSON.stringify(t)).join(', ')}.` : 'The page has no headings.'}`,
-        'Pass section.heading as one of the listed headings (case-insensitive), or set create_if_missing: true to append a new section.',
-        JSON.stringify({ headings: safeHeadings, total_headings: totalHeadings }));
-    }
+    // Redact stored heading text before embedding in error message/detail persisted on failed write receipts.
+    const safeHeadings = listedHeadings.length
+      ? redactRetrievalOutput(listedHeadings.map(text => ({ text })), {}).results.map(r => r.text)
+      : [];
+    const more = totalHeadings > safeHeadings.length ? ` (first ${safeHeadings.length} of ${totalHeadings})` : '';
+    throw editError('edit_no_match',
+      `Section ${JSON.stringify(clip(section.heading, HEADING_MAX_CHARS))} was not found on page ${slug}. ${totalHeadings ? `Headings${more}: ${safeHeadings.map(t => JSON.stringify(t)).join(', ')}.` : 'The page has no headings.'}`,
+      'Pass section.heading as one of the listed headings (case-insensitive), or set create_if_missing: true to append a new section.',
+      JSON.stringify({ headings: safeHeadings, total_headings: totalHeadings }));
+  };
+
+  if (matches.length === 0) {
+    if ((section.occurrence !== undefined && section.occurrence > 1) || section.create_if_missing !== true) notFound();
     const explicitHash = /^\s*(#{1,6})[ \t]+(.+)$/.exec(section.heading.trim());
     const headingLine = explicitHash ? `${explicitHash[1]} ${explicitHash[2]!.trim()}` : `## ${stripLeadingHeadingHashes(section.heading)}`;
     if (scan.truthEndsWithDash && isTimelineHeadingAfterDash(headingLine)) {
@@ -561,6 +849,8 @@ function resolveSectionReplacement(
       'Use edit_page with edits (quoting ordinary prose outside the fence), or use remember/forget/takes_* to change facts and takes.',
       `heading=${JSON.stringify(span.heading)}`);
   }
+  // A section holding a citation the writer cannot read is refused exactly as a section that does not exist.
+  if (hiddenRanges.some(g => g.start < span.byteEnd && span.byteStart < g.end)) notFound();
 
   // On replace, if the caller echoed the section's own heading line (as get_page section: returns it), strip that
   // redundant leading heading so the page never ends up with duplicate consecutive headings.
@@ -639,12 +929,13 @@ export function applyPageSectionEdit(
   section: PageSectionEdit,
   omitRows?: ReadonlySet<number>,
   limits?: EditWorkLimits,
+  hiddenSources?: ReadonlySet<string>,
 ): { content: string; before: string; after: string } {
   const [defect] = scanCanonicalFences(page).defects;
   if (defect) throw targetFenceRefusal(defect, page.slug, page.source_id);
   const maxGrowthBytes = limits?.maxGrowthBytes ?? EDIT_PAGE_MAX_GROWTH_BYTES;
   const maxScanBytes = limits?.maxScanBytes ?? EDIT_PAGE_MAX_SCAN_BYTES;
-  const beforeSegments = pageSegments(page, tags, remote, omitRows);
+  const beforeSegments = pageSegments(page, tags, remote, omitRows, hiddenSources);
   const before = join(beforeSegments, 'view');
 
   const truth = page.compiled_truth ?? '';
@@ -656,20 +947,31 @@ export function applyPageSectionEdit(
     onScanLimitExceeded: (scanned, cap) => scanCeilingError(scanned, cap),
   });
 
-  // Compute canonical protected byte ranges inside compiled_truth (takes/facts fences).
-  const truthSegs = bodySegments(truth, false, false);
-  const protectedRanges: Array<{ start: number; end: number }> = [];
+  // Compute canonical protected byte ranges inside compiled_truth (takes/facts fences), and the hidden citation blocks.
+  const truthSegs = bodySegments(truth, false, false, undefined, remote ? hiddenSources : undefined);
+  const protectedRanges: Array<{ start: number; end: number }> = [], hiddenRanges: Array<{ start: number; end: number }> = [];
   let bytePos = 0;
   for (const seg of truthSegs) {
     const len = Buffer.byteLength(seg.canonical, 'utf8');
-    if (!seg.editable) protectedRanges.push({ start: bytePos, end: bytePos + len });
+    if (!seg.editable) (seg.hiddenSource ? hiddenRanges : protectedRanges).push({ start: bytePos, end: bytePos + len });
     bytePos += len;
   }
-
-  const rep = resolveSectionReplacement(page.slug, scan, section, protectedRanges, maxGrowthBytes);
-  const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
+  // Scan a byte-for-byte shaped view when citations are hidden. This keeps the
+  // canonical offsets for a permitted replacement while ensuring headings in
+  // a hidden citation never enter a refusal's list or match counts.
+  const visibleScan = hiddenRanges.length
+    ? scanMarkdownSectionsSync(Buffer.from(truthBuf).map(maskHiddenBytes(hiddenRanges)), {
+      targetHeading: section.heading,
+      skipProtectedFences: true,
+      maxScanBytes,
+      onScanLimitExceeded: (scanned, cap) => scanCeilingError(scanned, cap),
+    })
+    : scan;
+  const rep = resolveSectionReplacement(page.slug, visibleScan, section, protectedRanges, maxGrowthBytes, hiddenRanges);  const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
   const newTruth = newTruthBuf.toString('utf8');
-  const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows);
+  // No line-start check is needed here (carbon r14 NOTE 2): a section holding a hidden block is refused above, so its
+  // bytes never change, and a hidden piece opens without its own newline only at the body start or a fence end.
+  const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows, hiddenSources);
   return { content: join(afterSegments, 'canonical'), before, after: join(afterSegments, 'view') };
 }
 
@@ -1266,13 +1568,226 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
  * the touched range through the generation flip (persistence/page-append.ts prepareSegmentedSpliceMutation). Null
  * declines to the whole-body path (locateSegmentedEdits, or a splice that does not apply).
  */
+/**
+ * A segmented page is edited in segments, where a hidden citation block cannot be carried as a zero-view piece, so a
+ * remote writer who cannot read a page it cites is refused the edit whole (as get_page refuses its partial reads).
+ */
+export async function assertSegmentedCitationsReadable(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>, pageSlug?: string, request?: CitationBudget): Promise<void> {
+  const sources = await segmentedCitationSources(engine, authority, page);
+  const cannotRead = writerCannotRead(engine, authority), budget = citationBudget(engine, authority, request);
+  for (const source of sources) {
+    // A citation resolves to the page its link or wikilink points at, exactly as hiddenCitations resolves it for the
+    // whole-body scan; an unresolvable name answers through cannotRead's own missing-page rule. A null resolution
+    // is a label, not a citation (citationHidden): nothing to check.
+    if (await citationHidden(engine, authority.sourceId, pageSlug, source, cannotRead, budget)) {
+      throw editError('edit_protected_span', 'This page cites a page this connection cannot read, so it cannot be edited here.',
+        'Ask the owner to share the cited page, or edit it from a connection that can read every page it cites.');
+    }
+  }
+}
+
+/** The distinct citation sources a segmented page's body names, streaming its segments. A finished line is scanned
+ * once, whole. An unfinished line past `CARRY_MAX_CHARS` stops being re-scanned per row: its citation source (a page
+ * name, bounded — a long bracketed link's source can sit past the line's head) is resolved incrementally instead, so
+ * no page-sized line is ever held or re-read, and the scan's transient line state stays bounded. More than
+ * MAX_CITED_SOURCES_CHECKED distinct sources refuses the edit whole, as the whole-body scan refuses it. */
+async function segmentedCitationSources(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>): Promise<Set<string>> {
+  const ownerCapExempt = await storedOwnerSpeaksForItself(engine, authority); // master's path: the per-citation check still runs
+  // Capy: the classification refusal — a line whose source the scan cannot classify — must not reach the member
+  // who speaks for itself with no effective read floor (no admission floor, no live credential floor, no filter
+  // policy): ordinary long prose that merely names a year must not refuse that caller's edit. Sources the scan
+  // does classify are still collected and still refused per-citation below, so a page that caller's own reads
+  // refuse stays guarded; every other caller keeps the fail-closed refusal.
+  const classificationGuarded = !ownerCapExempt || writerEffectiveReadFloor(engine, authority).then(floor => floor !== undefined);
+  const sources = new Set<string>();
+  let decoder = new TextDecoder('utf-8');
+  let carry = '';
+  const CARRY_MAX_CHARS = 4096;
+  const SOURCE_MAX_CHARS = 8192;
+  const tooLong = () => editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
+    'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+  const scan = (text: string) => { for (const block of citationBlocks(text)) if (block.source) sources.add(block.source); };
+  // The separator bytes that can sit between the pipe and the source — the full-line grammar's `([|\-–—]+)`
+  // plus the spaces around it — never begin a source. Both seeding paths strip them: carryStep's window below,
+  // and extendCut's later-row pipe arrival, where a multi-character separator (`||`, `|—`, `|-`) arrives in one
+  // piece or split across a row boundary while the source is still empty (carbon r8 MUST 1: the unstripped
+  // `| top-secret` blob resolved to nothing and the floorless owner's per-citation check missed the real page).
+  const stripSourceSeparators = (text: string): string => text.replace(/^[|\-–—\s]+/, '');
+  // The unfinished cut line's source: opened by a dated bullet whose rest carries no ` — ` delimiter in its head.
+  // `source` is the rest so far (capped), `scanned`/`depth` the delimiter walk's progress through it, and
+  // `awaitPipe`/`held` the MUST 1 (carbon r7) hold: a cut whose head has no pipe yet seeds nothing until the pipe
+  // arrives, counting the bytes it holds instead of walking them.
+  type Cut = { source: string; scanned: number; depth: number; awaitPipe?: boolean; held?: number };
+  let cut: Cut | null = null;
+  const delimiterAt = (text: string, from: number, depth: number): { at: number; depth: number } => {
+    // A delimiter dash that ended the previously scanned piece sits at from − 1: its following char lay past that
+    // piece, so the walk that stopped there could not test it. The walk resumes AT that dash with the depth it
+    // stopped at — a dash carries no bracket depth of its own, so nothing between the frontier and the dash is
+    // re-counted — and the char the next piece brought decides it. Without the resume, a separator at the
+    // 4096-char head boundary or on a segment row boundary was never matched and its cited page went unguarded.
+    const resume = from > 1 && (text[from - 1] === '—' || text[from - 1] === '–' || text[from - 1] === '-') && /\s/.test(text[from - 2]!) ? from - 1 : from;
+    for (let i = resume; i < text.length; i++) {
+      const c = text[i]!;
+      if (c === '[' || c === '(') depth++;
+      else if (c === ']' || c === ')') { if (depth > 0) depth--; }
+      else if (depth === 0 && (c === '—' || c === '–' || c === '-') && i > 0 && /\s/.test(text[i - 1]!) && i + 1 < text.length && /\s/.test(text[i + 1]!)) return { at: i, depth };
+    }
+    return { at: -1, depth };
+  };
+  const carryStep = async () => {
+    if (cut !== null || carry.length <= CARRY_MAX_CHARS) return;
+    const head = carry.slice(0, CARRY_MAX_CHARS);
+    scan(head); // the head's finished lines, and the cut line too when its source ends inside the head
+    const lines = head.split('\n');
+    const line = lines[lines.length - 1]!;
+    const en = TIMELINE_LINE_RE.exec(line), cn = en ? null : TIMELINE_LINE_RE_CN.exec(line);
+    const rest = en ? (en[2]!.includes('|') ? en[3]! : '') : cn ? (cn[4]!.includes('|') ? cn[5]! : '') : '';
+    const remainder = carry.slice(CARRY_MAX_CHARS);
+    carry = '';
+    // A dated bullet whose header the head cut inside — the TIMELINE_LINE_CUT_RE shape: the dash optional and the
+    // date possibly cut mid-way, exactly as the matching TIMELINE_LINE_RE admits the finished line, and the bullet
+    // at a line start as that regex anchors it — still opens a cut line. Without this the remainder would start
+    // mid-header, no line would match the bullet, and its source would be dropped unscanned. MUST 3 (carbon
+    // r3/r4): both answers come from `cutOracle` — the head's collapsed text, one pass on any indent, before or
+    // after the dash, where an uncollapsed refusing head split the runs superlinearly.
+    const { cutOpen, atSeparator } = cutOracle(line);
+    if (cutOpen) {
+      // MUST 3 (carbon r2): the head cut inside a bullet header — every prefix of the TIMELINE_LINE_RE shape,
+      // including before the year's first digit and inside a date hyphen, opens the cut. The source begins at the
+      // remainder's start when the header is complete through its closing bold (EN) or day unit (CN) — a trailing
+      // hyphen before the closing bold is a date hyphen, never a separator — else past the remainder's next pipe.
+      // MUST 1 (carbon r7): a head with no pipe past it — the head or the row cut inside the bullet header, so the
+      // pipe has not arrived yet, or a line that has no pipe at all — must never seed a source from its header
+      // bytes. `from = pipe + 1 = 0` glued them onto the source: the floorless owner's per-citation check then
+      // judged a header-prefixed blob that resolves to nothing while the real citation past the pipe went
+      // unguarded, and a guarded caller was refused up front although pipe-free prose is no citation in the
+      // whole-body grammar (citationBlocks names a source only behind a `|`). Hold the bytes and wait for the pipe
+      // instead: it seeds the source past itself when it arrives, and a line that ends with none names no page for
+      // any caller — exactly the whole-body scan's answer for the same line.
+      const pipe = atSeparator ? -1 : remainder.indexOf('|');
+      if (!atSeparator && pipe < 0) {
+        if (remainder.length > SOURCE_MAX_CHARS && await classificationGuarded) throw tooLong();
+        cut = { source: '', scanned: 0, depth: 0, awaitPipe: true, held: remainder.length };
+        return;
+      }
+      const from = atSeparator ? 0 : pipe + 1;
+      const seeded = stripSourceSeparators(remainder.slice(from, from + SOURCE_MAX_CHARS));
+      const walked = delimiterAt(seeded, 0, 0);
+      if (walked.at >= 0) { const source = seeded.slice(0, walked.at).trim(); if (source) sources.add(source); }
+      else if (remainder.length - from > SOURCE_MAX_CHARS) {
+        if (await classificationGuarded) throw tooLong();
+        // Capy (PR 11321): ungated, the bytes past the window still flow to extendCut below — never dropped.
+        carry = remainder.slice(from + SOURCE_MAX_CHARS);
+        cut = { source: seeded, scanned: seeded.length, depth: walked.depth };
+      }
+      else cut = { source: seeded, scanned: seeded.length, depth: walked.depth };
+      return;
+    }
+    if (rest === '' && !cutOpen) return; // no bullet, or the source is already named in the head
+    if (findTimelineSourceDelimiter(rest) >= 0) return; // the source is already named
+    // The line's bytes past the head belong to its rest: seed the source with them (capped), so a delimiter between
+    // the head and the row's end is still found and no window of the line is ever skipped.
+    let depth = 0;
+    for (let i = 0; i < rest.length; i++) { const c = rest[i]!; if (c === '[' || c === '(') depth++; else if (c === ']' || c === ')') { if (depth > 0) depth--; } }
+    const room = SOURCE_MAX_CHARS + 1 - rest.length;
+    cut = { source: rest + remainder.slice(0, room), scanned: rest.length, depth };
+    const walked = delimiterAt(cut.source, rest.length, depth);
+    if (walked.at >= 0) { const source = cut.source.slice(0, walked.at).trim(); if (source) sources.add(source); cut = null; return; }
+    cut.scanned = cut.source.length;
+    cut.depth = walked.depth;
+    if (remainder.length > room) {
+      if (await classificationGuarded) {
+        throw editError('edit_protected_span', 'This page holds a citation line too long for this connection to classify, so it cannot be edited here.',
+          'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
+      }
+      // Capy (PR 11321): ungated, the bytes past the window still flow to extendCut below — never dropped.
+      carry = remainder.slice(room);
+    }
+  };
+  /** The cut line's next piece; a piece ending without a newline extends it, the newline closes it. */
+  const extendCut = async (piece: string, closed: boolean): Promise<void> => {
+    const state = cut!;
+    if (state.awaitPipe === true) {
+      // MUST 1 (carbon r7): the pipe this line's source seeds from has not arrived yet. Header bytes are never
+      // source bytes, so a piece with no pipe is counted, never walked — a dash inside it is not any citation's
+      // `Source — Summary` delimiter — and a guarded caller still refuses once the hold itself outgrows the source
+      // window. The pipe seeds the source past itself and the walk resumes from there; a line that closes with no
+      // pipe names no page.
+      const pipeAt = piece.indexOf('|');
+      if (pipeAt < 0) {
+        state.held = (state.held ?? 0) + piece.length;
+        if (state.held > SOURCE_MAX_CHARS && await classificationGuarded) throw tooLong();
+        if (closed) cut = null;
+        return;
+      }
+      state.awaitPipe = false;
+      state.held = undefined;
+      piece = stripSourceSeparators(piece.slice(pipeAt + 1));
+      state.source = '';
+      state.scanned = 0;
+      state.depth = 0;
+    }
+    if (state.source === '') piece = stripSourceSeparators(piece);
+    state.source += piece;
+    if (state.source.length > SOURCE_MAX_CHARS && await classificationGuarded) {
+      throw tooLong();
+    }
+    const { at, depth } = delimiterAt(state.source, state.scanned, state.depth);
+    state.scanned = state.source.length;
+    state.depth = depth;
+    if (at >= 0) { const source = state.source.slice(0, at).trim(); if (source) sources.add(source); cut = null; return; }
+    if (closed) cut = null; // the line ends without a source delimiter: it names no page
+  };
+  let region: 'truth' | 'timeline' | undefined;
+  for await (const [row, bytes] of rowTexts(engine, authority.sourceId, await engine.readManifest(page.id, { generation: page.generation }))) {
+    // Truth and timeline are separate physical regions; joining them can hide
+    // a timeline citation behind truth's final unterminated line.
+    if (region !== undefined && row.region !== region) {
+      if (cut !== null) await extendCut(carry + decoder.decode(), true); // the cut line ends at the region boundary: its held bytes resolve here, never dropped
+      else scan(carry + decoder.decode());
+      cut = null; // the cut line ends here; its source was resolved piece by piece above
+      carry = '';
+      decoder = new TextDecoder('utf-8');
+    }
+    region = row.region;
+    let text = carry + decoder.decode(bytes, { stream: true });
+    if (cut !== null) {
+      const nl = text.indexOf('\n');
+      await extendCut(nl === -1 ? text : text.slice(0, nl), nl !== -1);
+      if (nl === -1) { carry = ''; continue; }
+      cut = null;
+      text = text.slice(nl + 1);
+    }
+    const lines = text.split('\n');
+    carry = lines.pop() ?? '';
+    await carryStep();
+    scan(lines.join('\n'));
+    if (sources.size > MAX_CITED_SOURCES_CHECKED && !ownerCapExempt) throw citationLimit();
+  }
+  if (cut !== null) await extendCut(carry + decoder.decode(), true); // the cut line ends with the page: its held bytes resolve here, never dropped (Capy, PR 11321)
+  else scan(carry + decoder.decode());
+  if (sources.size > MAX_CITED_SOURCES_CHECKED && !ownerCapExempt) throw citationLimit();
+  return sources;
+}
+
+/** The line texts of the citation blocks whose cited page `hidden` (called with the block's raw source) reports
+ * unreadable: the lines a retained receipt diff must blank, matched by text so no line numbering can drift. */
+export async function hiddenCitationLineTexts(body: string, hidden: (source: string) => Promise<boolean>): Promise<ReadonlySet<string>> {
+  const out = new Set<string>();
+  for (const block of citationBlocks(body)) {
+    if (block.source && await hidden(block.source)) for (const line of block.text.split('\n')) out.add(line);
+  }
+  return out;
+}
+
 export async function prepareSegmentedEditMutation(engine: BrainEngine, row: WriteRequest, stored: PageSnapshot): Promise<PreparedMutation | null> {
   assertEditRevision(stored.revision, row.intent?.expected_revision);
   const target = parseEditTarget(row.intent);
   const [{ prepareSegmentedSpliceMutation }, { snapshotLedger }] = await Promise.all([import('./page-append.ts'), import('./page-prepare.ts')]);
   const head = serializePageToMarkdown({ ...withoutBody(stored.page), compiled_truth: '', timeline: '' } as Page, stored.tags).slice(0, -1);
-  const readsHeld = await storedWriterReadsHeld(engine, row.authority);
-  return prepareSegmentedSpliceMutation(engine, row, stored, { replacements: async page => {
+  const readsHeld = await storedWriterReadsHeld(engine, row.authority), citations = citationBudget(engine, row.authority);
+  return prepareSegmentedSpliceMutation(engine, row, stored, { citations, replacements: async page => {
+    if (row.authority.remote) await assertSegmentedCitationsReadable(engine, row.authority, page, row.slug, citations);
     const ledger = snapshotLedger(stored);
     const omitRows = readsHeld ? undefined
       : (await projectedLayout(engine, await openSegmentedBody(engine, { pageId: page.id, generation: page.generation, ledger, hideHeld: true }))).overlay?.held;

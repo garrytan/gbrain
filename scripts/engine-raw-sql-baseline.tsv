@@ -697,7 +697,7 @@ src/core/ops/links.ts	execute_raw	1
 src/core/ops/loops.ts	execute_raw	6
 src/core/ops/page-upload.ts	execute_raw	3
 src/core/ops/pages.ts	execute_raw	1
-src/core/ops/persistence.ts	execute_raw	4
+src/core/ops/persistence.ts	execute_raw	6	redactHiddenCitationDiff reads the page row's revision writer to gate the stored diff's line mapping on the revision the receipt's edit produced, and (PR 11321 carbon r3, MUST A) the receipt's base body — the archived preimage in page_versions at the revision the edit applied to (inline body, or a segmented generation reference that streams through the segment reader) — so the stale mid-block hunk gate fires only for a caller one of that body's citations is hidden from; no typed engine method reads a page version at a revision yet
 src/core/ops/put-page-revision-source.ts	execute_raw	1
 src/core/ops/qm-memory.ts	execute_raw	2
 src/core/ops/request-tools.ts	execute_raw	2
@@ -730,7 +730,7 @@ src/core/page-body/segment-ledger.ts	execute_raw	1
 src/core/page-body/segment-rewrite.ts	execute_raw	9
 src/core/page-body/segmented-embedding.ts	execute_raw	7
 src/core/page-body/splice.ts	execute_raw	2
-src/core/page-body/tail-digest.ts	execute_raw	1
+src/core/page-body/tail-digest.ts	execute_raw	2	PR 11321 carbon r10: segmentedRegionTail moved here from page-append (the cold-read fix), its manifest read moved with it; net 0 with page-append below
 src/core/page-embedding-budget.ts	execute_raw	7
 src/core/page-embedding-lease.ts	execute_raw	1
 src/core/page-searchability.ts	execute_raw	3
@@ -749,7 +749,7 @@ src/core/page-state/revision-backfill-schema.ts	execute_raw	12
 src/core/page-state/tags.ts	execute_raw	3
 src/core/page-state/versions.ts	execute_raw	9	#9737 pruneInlineVersionsById: the bounded delete the history prune applies under each page lock, beside the existing version SQL here
 src/core/page-window/bounded-lead.ts	execute_raw	2
-src/core/page-window/segmented.ts	execute_raw	5
+src/core/page-window/segmented.ts	execute_raw	4	PR 11321 carbon fix batch: the remote tail digest delegates to segmentedRegionTail (page-append), so its own manifest read is gone
 src/core/pages-upsert-arbiter.ts	execute_raw	6
 src/core/people/candidates.ts	execute_raw	6	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI
 src/core/people/moves.ts	execute_raw	5	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI
@@ -762,7 +762,7 @@ src/core/persistence/admin-lock.ts	execute_raw	7
 src/core/persistence/administration.ts	execute_raw	8
 src/core/persistence/applied-watermark.ts	execute_raw	3
 src/core/persistence/atom-maintenance.ts	execute_raw	32	GST-4061: the managed atom origin reads the newest world withdrawal of the page's claims for its run key, beside the origin's generation read; GST-4135 / #10886: reuseManagedAtomCompletion pins the page and verifies its newest managed completion, live atoms, generation items and optional pre-upgrade receipt before recording the reused completion under the new drain key and contentHash; #10922: managed_atom_delete locks sibling/rename replacement slugs and verifies live settled replacement atoms under locks (generationReplacementReady, liveGenerationReplacementReady)
-src/core/persistence/authority.ts	execute_raw	4
+src/core/persistence/authority.ts	execute_raw	5	+1 assertStoredMemberLive reads the credential's stored binding (access_tokens.member_id / oauth_clients.member_id) instead of the live identity, so a disabled member keeps master's refusal codes (PR 11321 CI-carry fix)
 src/core/persistence/blocking-effects.ts	execute_raw	2
 src/core/persistence/bounded-reads.ts	execute_raw	10
 src/core/persistence/canonical-projections.ts	execute_raw	16
@@ -876,13 +876,14 @@ src/core/persistence/overwritten-edits.ts	execute_raw	3
 src/core/persistence/owner-activity.ts	execute_raw	1
 src/core/persistence/ownership.ts	execute_raw	1
 src/core/persistence/page-advisories.ts	execute_raw	1
-src/core/persistence/page-append.ts	execute_raw	3
+src/core/persistence/page-append.ts	execute_raw	2	PR 11321 carbon r10: segmentedRegionTail moved to page-body/tail-digest.ts (the cold-read fix), its manifest read moved with it; net 0 with tail-digest above
 src/core/persistence/page-batch.ts	execute_raw	2
+src/core/persistence/page-edit.ts	execute_raw	2	PR 11321 carbon fix batches: writerCannotRead applies the writer's live read policy (one lookup per distinct citation), resolveCitationTarget resolves through extractBodyLinks' engine-backed resolver (whose matches read backs the SlugResolver's basename probe), and liveCredentialFloor re-reads the bound credential's min_trust floor; typed engine methods do not exist for these reads yet; carbon r11 NIT 1: writerCannotRead and liveCredentialFloor (3 reads) moved to page-visibility.ts, net 0 with page-visibility below
 src/core/persistence/page-mutations.ts	execute_raw	4
 src/core/persistence/page-prepare.ts	execute_raw	11
 src/core/persistence/page-purge.ts	execute_raw	30
 src/core/persistence/page-upload.ts	execute_raw	16
-src/core/persistence/page-visibility.ts	execute_raw	10
+src/core/persistence/page-visibility.ts	execute_raw	17	PR 11321 carbon fix batch: remoteTargetHiddenForRead (the full read policy: member/privacy SQL, the re-derivation hold, the trust floor) and the credential's live private-pages grant re-resolution add four reads; carbon r11 NIT 1: writerCannotRead and liveCredentialFloor (3 reads) moved here from page-edit.ts, net 0 with page-edit above
 src/core/persistence/parked-groups.ts	execute_raw	1
 src/core/persistence/pending-import.ts	execute_raw	1
 src/core/persistence/physical-root.ts	execute_raw	13

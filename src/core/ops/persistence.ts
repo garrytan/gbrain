@@ -2,7 +2,7 @@
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
 import { isValidSourceId } from '../source-id.ts';
-import { enforceBoundClientOpAllowList, enforceClientSlugFence, enforceSubagentSlugFence, normalizeSlugPrefix, parseSourceIdParam, readPolicyOpts, resolveRequestedScope } from './context.ts';
+import { callerReadsSource, enforceBoundClientOpAllowList, enforceClientSlugFence, enforceSubagentSlugFence, normalizeSlugPrefix, parseSourceIdParam, readPolicyOpts, resolveRequestedScope } from './context.ts';
 import { hasScope } from '../scope.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
@@ -125,6 +125,216 @@ async function visible(ctx: OperationContext, row: WriteRequest): Promise<boolea
   }
 }
 
+/** redactHiddenCitationDiff, or, past the citation budget (carbon r16 MUST 2), the diff with every content line blanked. */
+async function redactHiddenCitationDiffOrBlank(ctx: OperationContext, row: WriteRequest, diff: string): Promise<string> {
+  const { isCitationLimit } = await import('../persistence/citation-budget.ts');
+  try {
+    return await redactHiddenCitationDiff(ctx, row, diff);
+  } catch (error) { // carbon r16 MUST 2: past the citation budget the diff's content is withheld (fail closed)
+    if (!isCitationLimit(error)) throw error;
+    return diff.split('\n').map(line => (/^[-+ ]/.test(line) ? `${line.slice(0, 1)}[hidden]` : line)).join('\n');
+  }
+}
+
+/**
+ * A receipt's edit diff quotes the page text the edit changed. For a remote reader, every line of a citation block
+ * whose cited page that reader can no longer read (a page revoked after the edit committed, a trust floor raised, a
+ * re-derivation hold or the filter policy) is blanked, keeping the diff's structure; the receipt itself stays
+ * readable. Indented lines continue the block above them. The stored body's own hidden lines decide as well, so a
+ * hunk that starts inside a hidden block (its bullet sits in a previous hunk) still blanks its continuation lines.
+ * The body's line ranges are the diff's own coordinates only while the page still sits at the revision the receipt's
+ * edit produced; once anything else has written the page, the whole diff's content is withheld instead of mapped.
+ */
+async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest, diff: string): Promise<string> {
+  const sourceId = row.source_id;
+  const slug = String(row.slug ?? '');
+  const content = (line: string) => (line.startsWith('+') || line.startsWith('-') || line.startsWith(' ') ? line.slice(1) : null);
+  const { citationBlocks, citationHidden } = await import('../persistence/page-edit.ts');
+  const { continuesCitationBlock } = await import('../persistence/segmented-citation-lines.ts');
+  const { ownerSpeaksForItselfForGrades, remoteTargetHiddenForRead, writerCannotRead } = await import('../persistence/page-visibility.ts');
+  // The reader's own read rules decide: the stored writer's full cannot-read predicate (its read policy, the
+  // stricter of its admission and live credential floor, the filter policy, the re-derivation hold) for the request's
+  // own credential, and the full read policy for any other remote reader.
+  const writer = row.authority?.remote ? writerCannotRead(ctx.engine, row.authority) : null;
+  // Carbon r16 MUST 2: one citation budget for the whole redaction; the exempt caller is the one each reader rule exempts.
+  const budget = (await import('../persistence/citation-budget.ts')).newCitationBudget(writer?.capExempt ?? (() => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))));
+  const hidden = new Map<string, Promise<boolean>>();
+  const isHidden = (source: string) => {
+    let check = hidden.get(source);
+    if (!check) {
+      // Review m1 finding 4: the cited page is judged in the source its citation names; another reader's reads must
+      // reach that source, or the citation reads as hidden.
+      check = citationHidden(ctx.engine, sourceId, slug, source, async (targetSlug, targetSource) => writer ? writer(targetSlug, targetSource)
+        : (targetSource !== sourceId && !callerReadsSource(ctx, targetSource))
+          || remoteTargetHiddenForRead(ctx.engine, ctx.remote !== false, ctx.auth, targetSource, targetSlug, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))), budget);
+      hidden.set(source, check);
+    }
+    return check;
+  };
+  // Hidden blocks keep their bytes across edits, so the stored page's hidden line ranges are the ranges the diff
+  // quotes. The ranges are computed over the serialized page (head included) — the same text the diff's @@ numbers
+  // count — so a hunk's old-side line number maps onto them directly and a '-' or context line the edit removed, or
+  // one whose hunk opens below its block's bullet, is blanked too. A segmented page's diff carries segment-relative
+  // numbers no header maps, so any hidden range withholds the whole diff's content (the receipt itself stays
+  // readable).
+  const blankContent = (text: string) => text.split('\n').map(line => (content(line) !== null ? `${line.slice(0, 1)}[hidden]` : line)).join('\n');
+  // A diff is blanked only for a caller a cited page is hidden from: the diff's own quoted bullets name every
+  // citation it carries, so a caller who can read them all — the owner, an allowed reader, a citation-free page's
+  // author — gets the diff unchanged, exactly as master serves it, whether or not the page changed since. A caller
+  // one quoted citation is hidden from keeps the fail-closed paths below.
+  // MUST 1 (carbon r2): the diff's own lines name every citation it quotes — read with the leading +/-/space
+  // marker stripped (content), or a removed dashed bullet ('-- **2025-06-18** | ...') or an added one would never
+  // match the citation grammar and the diff would read as citation-free.
+  const diffContent = diff.split('\n').map(content).filter((l): l is string => l !== null).join('\n');
+  const diffCited = new Set(citationBlocks(diffContent).map(block => block.source).filter(Boolean));
+  let diffHidden = false;
+  for (const source of diffCited) {
+    if (await isHidden(source)) { diffHidden = true; break; }
+  }
+  // The ranges are the diff's new side only while the page still sits at the revision this request produced: any
+  // later write (another edit, a tag change, a deletion) shifts the lines below it, so a stored hunk that opens
+  // inside a hidden block would then check positions the block no longer occupies and quote its continuation
+  // text. The page row records the request that wrote its current revision; when that is not this request — a
+  // later edit, a write the journal did not stamp, or a body this read cannot attribute at all — the mapping is
+  // untrustworthy, so the whole diff's content is withheld (fail closed; the receipt itself stays readable).
+  const sameRevision = await (async (): Promise<'same' | 'changed'> => {
+    try {
+      const [page] = await ctx.engine.executeRaw<{ writer: string | null }>(
+        'SELECT revision_write_request_id::text AS writer FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
+      return page?.writer === String(row.id) ? 'same' : 'changed';
+    } catch { // capability-refusal-ok: on every engine the fallback is the same fail-closed blank — a body whose writer cannot be read back is all unknown
+      return 'changed';
+    }
+  })();
+  const stale = sameRevision !== 'same';
+  if (diffHidden && stale) return blankContent(diff);
+  let segmented = false;
+  const hiddenScan = await (async (): Promise<{ lines: ReadonlySet<string>; baseNamesHidden: boolean }> => {
+    const { hiddenCitationLineTexts } = await import('../persistence/page-edit.ts');
+    const { segmentedHiddenCitationLineTexts } = await import('../persistence/segmented-citation-lines.ts');
+    const { isSegmentedPage } = await import('../page-body/page-shape.ts');
+    const { serializePageToMarkdown } = await import('../markdown.ts');
+    // MUST A (carbon r3/r4): the base body this receipt's diff counts on its old side — the preimage the edit
+    // itself archived (page_versions at the revision it applied to). A citation a later edit removed from the
+    // stored body still names its page there, so a stale hunk quoting the removed block's continuation lines is
+    // judged by the caller's own read of what the base body named. A base that cannot be read back (no expected
+    // revision, no archived row, a NULL body, a pruned generation) reads as naming something hidden: the
+    // fail-closed path stays. A segmented base streams from the archived generation
+    // (page_versions.body_generation), never the live one.
+    const baseNamesHidden = async (page: Parameters<typeof serializePageToMarkdown>[0]): Promise<boolean> => {
+      const expected = row.intent?.expected_revision;
+      if (typeof expected !== 'string' || row.page_id == null) return true;
+      try {
+        const [version] = await ctx.engine.executeRaw<{
+          body_storage: string | null; body_generation: number | string | null; title: string | null; type: string | null;
+          compiled_truth: string | null; timeline: string | null;
+          frontmatter: Record<string, unknown> | null; tags: string[] | null;
+        }>(`SELECT body_storage, body_generation, title, type, compiled_truth, timeline, frontmatter, tags FROM page_versions
+            WHERE page_id=$1 AND knowledge_revision=$2::uuid ORDER BY id DESC LIMIT 1`, [row.page_id, expected]);
+        if (!version) return true;
+        if (version.body_storage === 'segmented') {
+          if (version.body_generation == null) return true;
+          const generation = Number(version.body_generation);
+          const manifest = await ctx.engine.readManifest(row.page_id, { generation });
+          if (manifest.length === 0) return true; // the archived generation is gone: unknown, not empty
+          return (await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: row.page_id, generation }, isHidden, { any: true })).size > 0;
+        }
+        if (version.compiled_truth == null) return true;
+        const body = serializePageToMarkdown({ ...page,
+          ...(version.title != null ? { title: version.title } : {}), ...(version.type != null ? { type: version.type } : {}),
+          compiled_truth: version.compiled_truth, ...(version.timeline != null ? { timeline: version.timeline } : {}),
+          frontmatter: version.frontmatter ?? {} }, version.tags ?? []);
+        for (const block of citationBlocks(body)) if (block.source && await isHidden(block.source)) return true;
+        return false;
+      } catch { // capability-refusal-ok: on every engine the fallback is the same fail-closed signal — a base that cannot be read back reads as naming something hidden, so the stale mid-block hunk gate stays rather than serving bytes
+        return true;
+      }
+    };
+    try {
+      const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId });
+      // A body that cannot be read back is all unknown: a soft-deleted page's snapshot reads as null while its
+      // stored receipt still serves, so the diff's content is withheld instead of served unredacted.
+      if (!snapshot || snapshot.page.deleted_at) { segmented = true; return { lines: new Set(['\u0000every-line-hidden']), baseNamesHidden: true }; }
+      if (isSegmentedPage(snapshot.page)) {
+        if (snapshot.page.id == null || snapshot.bodyGeneration == null) { segmented = true; return { lines: new Set(['\u0000every-line-hidden']), baseNamesHidden: true }; }
+        segmented = true;
+        // Review m1 finding 1: a segmented diff's content is withheld whole on any hidden line, so the scan stops at the first.
+        return { lines: await segmentedHiddenCitationLineTexts(ctx.engine, sourceId, { id: snapshot.page.id, generation: snapshot.bodyGeneration }, isHidden, { any: true }), baseNamesHidden: await baseNamesHidden(snapshot.page) };
+      }
+      return { lines: await hiddenCitationLineTexts(serializePageToMarkdown(snapshot.page, snapshot.tags), isHidden), baseNamesHidden: await baseNamesHidden(snapshot.page) };
+    } catch { // silent-read-ok: the lines decide blanking, and a body that cannot be read back is all unknown
+      segmented = true;
+      return { lines: new Set(['\u0000every-line-hidden']), baseNamesHidden: true };
+    }
+  })();
+  const hiddenLines = hiddenScan.lines;
+  // A stale hunk that opens inside an indented continuation block — its bullet sits outside the hunk, so no diff
+  // line names the cited page and the stored body may no longer carry the block — quotes hidden bytes nothing
+  // else can account for; that hunk's content is withheld (MUST 1 carbon r2).
+  const midBlockHunks = (text: string): boolean => {
+    const lines = text.split('\n');
+    let hunkHasBullet = false;
+    let midBlock = false;
+    let inHeader = true;
+    for (const line of lines) {
+      if (line.startsWith('@@')) { hunkHasBullet = false; inHeader = false; continue; }
+      const body = content(line);
+      if (inHeader || body === null) continue;
+      if (citationBlocks(body)[0]?.source) hunkHasBullet = true;
+      else if (/^\s+\S/.test(body) && !hunkHasBullet) midBlock = true;
+    }
+    return midBlock;
+  };
+  // MUST A (carbon r3): the mid-block blank needs a hidden-citation signal of this caller's own — a citation the
+  // diff names (diffHidden, above), a hidden line the stored body still carries (hiddenLines), or a citation the
+  // base body named that this caller cannot read. Indented lines alone hide nothing: the owner and an allowed
+  // reader editing plain indented markdown keep master's real diff, stale or not.
+  if (stale && !diffHidden && (hiddenLines.size > 0 || (hiddenScan.baseNamesHidden && midBlockHunks(diff)))) return blankContent(diff);
+  // A citation-free diff over a body with no hidden lines serves unchanged — master's bytes for the owner and
+  // for allowed readers, stale or not.
+  if (diffCited.size === 0 && !segmented && hiddenLines.size === 0) return diff;
+  if (segmented && hiddenLines.size > 0) {
+    return blankContent(diff);
+  }
+  // Lines are judged by the block grammar, not by line number or by text: a diff's @@ numbers count the writer's
+  // view at edit time, which omits every block hidden at admission, so a range mapped onto the stored body would
+  // drift; and a line blanked because its text equals a hidden line would answer a guess the writer placed in its
+  // own prose (Ember r5 oracle a). A hidden bullet blanks its block. An indented line before any non-indented line
+  // of its hunk continues a block the hunk opened inside, so it blanks whenever the stored body (or a stale
+  // receipt's base) has a hidden line for this caller, or the diff itself names a citation hidden from it (a bullet
+  // this edit removed, whose continuation a later hunk quotes: carbon r14 MUST 2), whatever its text; the caller's
+  // own '+' line never opens it.
+  // The old side (' ' and '-' lines) and the new side (' ' and '+' lines) each keep their own block state, so a '+'
+  // line put in place of a hidden bullet never ends the old block: the removed bullet's continuation stays blanked
+  // in its own hunk too (carbon r14 MUST 2). A context line belongs to both sides and blanks when either does.
+  const opens = diffHidden || hiddenLines.size > 0 || (stale && hiddenScan.baseNamesHidden);
+  const fresh = () => [{ skip: '+', hidden: false, anchored: false }, { skip: '-', hidden: false, anchored: false }];
+  const out: string[] = [];
+  let sides = fresh();
+  for (const line of diff.split('\n')) {
+    const text = content(line);
+    if (text === null) { // hunk headers pass through; other markers ('\ No newline at end of file') keep the hunk state
+      if (/^@@ /.test(line)) sides = fresh();
+      out.push(line);
+      continue;
+    }
+    const block = citationBlocks(text)[0];
+    const indented = continuesCitationBlock(text);
+    const bulletHidden = block?.source ? await isHidden(block.source) : false;
+    let blank = false;
+    for (const side of sides) {
+      if (line.startsWith(side.skip)) continue;
+      if (block?.source) side.hidden = bulletHidden;
+      else if (!indented) side.hidden = false;
+      else if (!side.anchored && !line.startsWith('+') && opens) side.hidden = true;
+      if (!indented) side.anchored = true;
+      blank ||= side.hidden;
+    }
+    out.push(blank ? `${line.slice(0, 1)}[hidden]` : line);
+  }
+  return out.join('\n');
+}
+
 /**
  * GST-687: a receipt read later (get_write_request, list_write_requests) echoes the timeline entry it wrote; an untrusted
  * reader gets that text (`bullet`, `entry.summary`, `entry.detail`) quoted, inner text byte-exact. The write's own response is unchanged.
@@ -179,9 +389,14 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
     ? await (await import('./put-page-revision-source.ts')).findMatchingRevisionSource(ctx, row.source_id, row.slug, expectedRev)
     : null;
   const revisionFix = revisionHint ? { ...renderAction(revisionHint.fix, render), ...(revisionHint.fix.mcp ? { mcp: revisionHint.fix.mcp } : {}) } : null;
+  // A receipt's edit diff quotes the page text the edit changed. A remote reader must not see the quoted text of a
+  // citation whose cited page it can no longer read (revoked after the edit committed): those diff lines are blanked.
+  const diffRedacted = ctx.remote !== false && row.operation === 'edit_page' && typeof (outcome as { diff?: unknown } | undefined)?.diff === 'string'
+    ? { ...outcome, diff: await redactHiddenCitationDiffOrBlank(ctx, row, (outcome as { diff: string }).diff) }
+    : outcome;
   return {
     ...receipt,
-    ...(ctx.remote !== false && outcome ? { outcome: await quotedOutcome(outcome, String(row.slug ?? '')) } : settled ? { outcome } : {}),
+    ...(ctx.remote !== false && diffRedacted ? { outcome: await quotedOutcome(diffRedacted, String(row.slug ?? '')) } : settled ? { outcome } : {}),
     ...(danglingLinks ? { dangling_links: danglingLinks } : {}),
     operation: row.operation, source_id: row.source_id, slug: row.slug,
     ...await liveSearchable(ctx, { request_id: row.request_id, state: row.state, source_id: row.source_id, slug: row.slug, searchable: row.outcome?.searchable }),

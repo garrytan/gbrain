@@ -81,6 +81,12 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
     autoLinkTrusted: ctx.remote === false || ctx.viaSubagent === true && !ctx.auth && !!ctx.allowedSlugPrefixes?.length,
     takesHolders: ctx.remote === false ? null : [...(ctx.takesHoldersAllowList ?? ['world'])],
     scopes: [...(ctx.auth?.scopes ?? localGrant?.scopes ?? [])],
+    // The admission-time member claim and read floor, re-resolved live at publication (assertStoredMemberLive; the
+    // citation checks take the stricter of this floor and the credential's current one). A snapshot that carries no
+    // member claim stores no member either: publication compares a stored claim, never an absent one.
+    ...(principal.kind === 'legacy_token' || principal.kind === 'oauth_client'
+      ? { ...(ctx.auth?.member === undefined ? {} : { admissionMember: ctx.auth.member?.id ?? null }), ...(typeof ctx.auth?.minTrust === 'string' ? { minTrust: ctx.auth.minTrust } : {}) }
+      : {}),
     operations: ctx.auth?.allowedOperations ? [...ctx.auth.allowedOperations] : localGrant?.operations ?? null,
     slugPrefixes: ctx.auth?.boundSlugPrefixes ? [...ctx.auth.boundSlugPrefixes] : localGrant?.slugPrefixes ?? null,
     ...(ctx.viaSubagent ? { restrictedNamespace: true, delegated: !!ctx.auth,
@@ -92,9 +98,52 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   if (owner && OWNER_PRIVATE_WRITES.has(operation) && hasScope(a.scopes, 'write') && ownerSpeaksForItself(ctx)) a.ownerWrite = `member:${owner}`;
   if (ctx.auth?.sourceId != null && ctx.auth.sourceId !== sourceId && !a.attestedSource) deny('The source is outside this writer grant.');
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
+  await assertSnapshotMemberLive(ctx);
   await authorizeWrite(ctx.engine, a, operation, slug);
   if (!skillWrite(operation)) await authorizePageVisibility(ctx.engine, a, slug);
   return a;
+}
+
+/**
+ * A caller snapshot that names a member (or no member) must still match the member its credential's stored binding
+ * names now. Admission and publication re-resolve the binding from the stored credential, so a snapshot taken before a
+ * rebind would otherwise write as the replacement member. The binding, not the live member identity, is the thing
+ * compared: a binding survives a disabled member, so a disabled member's write is still judged by the page-visibility
+ * checks that follow (page_not_found, readable_by_invalid), exactly as they judged it before this check existed; only
+ * a credential rebound away from its snapshot's member, or one bound to nobody while its snapshot claims a member, is
+ * refused here.
+ */
+async function assertSnapshotMemberLive(ctx: OperationContext): Promise<void> {
+  const principal = ctx.auth?.principal;
+  if (ctx.auth?.member === undefined || (principal?.kind !== 'legacy_token' && principal?.kind !== 'oauth_client')) return;
+  const claimed = ctx.auth.member?.id ?? null;
+  if (await storedBindingMember(ctx.engine, principal) !== claimed) deny('The caller snapshot names a member this credential is no longer bound to.');
+}
+
+/** The member the credential's stored binding names (access_tokens.member_id, oauth_clients.member_id), or null when unbound. */
+async function storedBindingMember(engine: AuthorityEngine, principal: WriteAuthority['principal']): Promise<string | null> {
+  const [row] = await engine.executeRaw<{ member_id: string | null }>(principal.kind === 'legacy_token'
+    ? 'SELECT member_id FROM access_tokens WHERE id = $1::uuid'
+    : 'SELECT member_id FROM oauth_clients WHERE client_id = $1', [principal.id]);
+  return row?.member_id ?? null;
+}
+
+/**
+ * A stored request must still name the member its credential's stored binding names now. Admission checked the caller
+ * snapshot (`assertSnapshotMemberLive`); publication and receipt reads re-resolve the credential's binding and refuse a
+ * request admitted under a member the credential was rebound or unbound away from (docs/designs/GIT_CANONICAL_MEMORY.md:
+ * live authorization inside the publication transaction). The binding, not the live member identity, is the thing
+ * compared: a disabled member keeps its binding, so its stored write is still refused by the page-visibility checks
+ * with the refusals they have always given (page_not_found, readable_by_invalid). A credential whose binding is
+ * gone entirely reads as nobody there — and page visibility alone would admit that nobody's write to an
+ * unrestricted page, so this check refuses it here, exactly as admission refuses the same snapshot: an unbind is a
+ * rebind to nobody. A request that claimed no member (a null claim) matches only a null binding, and only a
+ * credential whose binding now names some member is refused once its credential binds.
+ */
+async function assertStoredMemberLive(engine: AuthorityEngine, a: WriteAuthority): Promise<void> {
+  if (a.admissionMember === undefined || (a.principal.kind !== 'legacy_token' && a.principal.kind !== 'oauth_client')) return;
+  const binding = await storedBindingMember(engine, a.principal);
+  if (binding !== a.admissionMember) deny('The stored request names a member this credential is no longer bound to.');
 }
 
 /**
@@ -240,6 +289,7 @@ export async function authorizeStoredRequest(engine: AuthorityEngine, row: Write
       }
     },
     () => authorizeWrite(engine, row.authority, row.operation, row.slug, lock),
+    () => assertStoredMemberLive(engine, row.authority),
   ]);
   if (skillWrite(row.operation)) {
     const affected = (row.authority as WriteAuthority & { skillSlugsUsed?: unknown }).skillSlugsUsed;

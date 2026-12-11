@@ -216,7 +216,11 @@ for (const kind of testBackends()) {
       await authorizeStoredRequest(engine, row);
       await engine.executeRaw("UPDATE access_tokens SET member_id = NULL WHERE name = 'alice'");
       try {
-        await expect(authorizeStoredRequest(engine, row)).rejects.toMatchObject({ code: 'page_not_found' });
+        // An unbind is a rebind to nobody: the stored request names a member the credential no longer binds, so
+        // publication refuses it with the stale-writer refusal (permission_denied, this PR) before the page
+        // visibility checks ever answer — a disabled member keeps its binding and stays on the page_not_found path
+        // above, but an unbound credential would slip past page visibility alone (assertStoredMemberLive).
+        await expect(authorizeStoredRequest(engine, row)).rejects.toMatchObject({ code: 'permission_denied', message: expect.stringContaining('no longer bound to') });
       } finally {
         await engine.executeRaw("UPDATE access_tokens SET member_id = 'alice-example' WHERE name = 'alice'");
       }

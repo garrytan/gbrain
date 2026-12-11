@@ -606,6 +606,14 @@ export interface OperationContext {
    */
   guestChannels?: GuestChannels;
   /**
+   * GBRA-498: the room this remote call declared, resolved by the MCP dispatch (the X-Gbrain-Room header,
+   * request-level _meta.room, or a `room` tool argument) before any handler sees the arguments. The answer is
+   * marked for that room, so read-side grades (a get_page tail digest, a receipt's hidden-citation diff) treat
+   * the call as one made for someone else, never as the member speaking for itself (page-visibility.ts
+   * ownerSpeaksForItselfForGrades). Unset on local CLI calls, whose declaration is ignored.
+   */
+  roomDeclaration?: import('../access/room.ts').RoomDeclaration;
+  /**
    * Set by transports that can widen a session's listed tools (stdio): when
    * `request_tools` returns schemas, the named tools join this session's
    * tools/list and the client is notified (tools/list_changed).
