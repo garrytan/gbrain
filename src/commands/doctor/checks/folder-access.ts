@@ -23,6 +23,8 @@ import { connectedEngine, type DoctorContext, type DoctorEntry } from '../contex
 import { classifyRulebook } from '../../../core/access/folder-rules.ts';
 import { appliedRules, coverageRows, getRevision, readAccessStore } from '../../../core/access/policy.ts';
 import { isGitWorkTree, sourcePolicyRoot } from '../../../core/access/policy-git.ts';
+import { ignoredPolicyPaths } from '../../../core/access/policy-migrate.ts';
+import { readLatestSwitchedAccessMigration } from '../../../core/engine-sql/access-policy.ts';
 
 const DOCS = 'docs/guides/write-refusals.md#access_policy_pending';
 
@@ -80,6 +82,20 @@ async function invalid(engine: BrainEngine, sources: string[]): Promise<Check> {
       { docs: 'docs/guides/write-refusals.md#access_policy_invalid' }), verify: doctorVerify(name) } };
 }
 
+async function isIntentionalDatabaseStoreOnGit(engine: BrainEngine, source: string, root: string): Promise<boolean> {
+  const latest = await readLatestSwitchedAccessMigration(engine, source);
+  if (!latest || latest.direction !== 'to_database') return false;
+  if (latest.receipts.git_work_tree_present === true) return true;
+  if (latest.receipts.git_work_tree_present === false) return false;
+  // Legacy to_database journal row (pre-#10906) without git_work_tree_present: honor it when Git ignores policy files.
+  try {
+    return ignoredPolicyPaths(root).length > 0;
+  } catch (error) {
+    if ((error as { code?: string })?.code === 'git_unavailable') return false;
+    throw error;
+  }
+}
+
 async function storeMismatch(engine: BrainEngine, sources: string[]): Promise<Check> {
   const name = 'access_policy_store_mismatch';
   const found: Array<{ source: string; store: string; root: string | null; git: boolean }> = [];
@@ -88,7 +104,9 @@ async function storeMismatch(engine: BrainEngine, sources: string[]): Promise<Ch
     if (!store) continue;
     const root = await sourcePolicyRoot(engine, source);
     const git = !!root && isGitWorkTree(root);
-    if ((store === 'git') !== git) found.push({ source, store, root, git });
+    if ((store === 'git') === git) continue;
+    if (store === 'database' && git && root && await isIntentionalDatabaseStoreOnGit(engine, source, root)) continue;
+    found.push({ source, store, root, git });
   }
   if (!found.length) return { name, status: 'ok', details: { sources: [] }, message: 'Every source keeps its folder rules in the store its filesystem matches.' };
   const first = found[0]!;

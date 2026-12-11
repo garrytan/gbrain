@@ -61,6 +61,15 @@ import { readBlobContents, type TreeBlob } from './sync-blobs.ts';
 import { isWindowsColonTarget } from './native-file-target.ts';
 import { danglingLink } from './sync-entry-fault.ts';
 import { createHash } from 'node:crypto';
+import { isPlainUnindexedDirectory } from './root-registry.ts';
+
+/**
+ * #9546/#8886: shared plain-directory applicability across Dream, doctor and `sources retry-held --unindexed`.
+ * Missing roots, broken `.git` markers, and previously synced sources stay on the error/unknown path.
+ */
+export function plainUnindexedSource(source: { local_path: string | null; last_commit: string | null }): boolean {
+  return isPlainUnindexedDirectory(source.local_path, source.last_commit);
+}
 
 export const UNINDEXED_FILES_OP = 'unindexed-files';
 /** Paths one pass schedules for a re-screen, and the most scheduled paths a stored result names. */

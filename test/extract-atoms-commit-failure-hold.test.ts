@@ -150,6 +150,33 @@ test('after receipt compaction the record still names the request and its refusa
   });
 }, 120_000);
 
+test('#11154: doctor extract_atoms_held_failed keeps the warning but omits retry_command and fix when the held receipt expired', async () => {
+  await scenario({ reply: ONE, refuse: true }, async ({ drain }) => {
+    const first = await drain();
+    expect(first.failure_count).toBe(MAX_DETERMINISTIC_FAILURES);
+    const before = await doctorHeld();
+    expect(before.status).toBe('warn');
+    expect(before.fix).toBeDefined();
+    const beforeItems = before.details?.items as Array<{ request_id: string; receipt_expired: boolean; retry_command?: string; receipt_command: string }>;
+    expect(beforeItems).toHaveLength(1);
+    expect(beforeItems[0].receipt_expired).toBe(false);
+    expect(beforeItems[0].retry_command).toContain(beforeItems[0].request_id);
+
+    // Expire and compact the retained receipt payload for the held request.
+    await engine.executeRaw("UPDATE persistence_requests SET completed_at=now()-interval '31 days' WHERE source_id='default'");
+    expect(await compactWriteReceipts(engine)).toBeGreaterThan(0);
+
+    const after = await doctorHeld();
+    expect(after.status).toBe('warn');
+    expect(after.fix).toBeUndefined();
+    const afterItems = after.details?.items as Array<{ request_id: string; receipt_expired: boolean; retry_command?: string; receipt_command: string }>;
+    expect(afterItems).toHaveLength(1);
+    expect(afterItems[0].receipt_expired).toBe(true);
+    expect(afterItems[0].receipt_command).toBe(`gbrain write-request -- ${afterItems[0].request_id}`);
+    expect(afterItems[0].retry_command).toBeUndefined();
+  });
+}, 120_000);
+
 test('two atoms with one title publish as one atom instead of failing the generation', async () => {
   await scenario({ reply: JSON.stringify([atom('Measured progress', 'First body.'), atom('Measured progress', 'Second body.')]), refuse: false }, async ({ calls, drain }) => {
     const result = await drain();
