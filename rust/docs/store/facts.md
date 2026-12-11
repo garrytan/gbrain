@@ -311,10 +311,11 @@ reads serve both forms of `hasAttempts`.
   reads consult `fact_relink_attempts` and compute those counts and the `relink`, `reextract` and `manual` targets from it.
 - `countFactEmbeddingCoverage`, `countStaleFactEmbeddings` and `listOversizedStaleFacts` share one scan
   (`for_each_embeddable_fact`), which skips a withdrawn fact as `retainedFactEmbedding` does: a withdrawal at the
-  fact's source and visibility under the validated `WithdrawalMatcher`'s current or v1 hash of its text. Its subject
-  is the fact's page for a fact on `memory/members/...`, else `*` or the fact's entity. Unlike the write-time guard it
-  gives an unbacked name key no extra subjects. The matcher uses one persisted native-v1 or en-us-v1 fold; it never
-  unions hashes across folds.
+  fact's source and visibility under the validated `WithdrawalMatcher`'s current or v1 hash of its text, whose subject
+  covers the fact by the write-time guard's rule (`purge.rs` `earliest_covering`). A fact on `memory/members/...` is
+  covered only by its own page's withdrawals. Any other fact is covered by `*`, its entity, the owned memory page it
+  sits on (the scope page, `memory/scope`), or, on an unbacked name key, any subject but an owned memory page. The
+  matcher uses one persisted native-v1 or en-us-v1 fold; it never unions hashes across folds.
   A fact is `partial` when its text is over 8000 UTF-16 units and the row is not stale.
 - The window reads sort by `created_at DESC` then `id DESC`; PGLite leaves a tie in
   `created_at` unordered. Rows come sorted by source id (and origin or slug) where PGLite's
@@ -624,8 +625,8 @@ writes) change. A row that is already expired is left alone. Otherwise the earli
 visibility whose hash is the claim's current or v1 hash under the store's validated `WithdrawalMatcher` context and whose
 subject reaches the row expires it and clamps `valid_until` to
 the withdrawal time when that is earlier. A row on a `memory/members/` page matches only a withdrawal of its own page
-slug; any other row matches subject `*`, its entity, or (when it is unbacked and not an owned memory subject) any
-subject. So `insertFact`, `insertFacts` and the ontology inserts run it on every row they insert, after the purge
+slug; any other row matches subject `*`, its entity, the owned memory page it sits on (the scope page,
+`memory/scope`), or (when it is unbacked and the subject is not an owned memory page) any subject. So `insertFact`, `insertFacts` and the ontology inserts run it on every row they insert, after the purge
 refusal. Of the updates, every member whose Postgres `UPDATE` sets a watched column (`fact`, `source_id`, `visibility`,
 `entity_slug`, `expired_at`) on a row it can leave active applies it before `write_fact`: these repair writes,
 `restoreOntologyFact`, `placeRelinkedFact`, `linkConversationFact`, `restoreSupersededFact`, `restoreFactPreimage` and
