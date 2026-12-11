@@ -42,6 +42,8 @@ import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import type { ArmStatus, RawFactRef } from './delta-cursor.ts';
 import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
 import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { PINNED_QUESTION_MARKER, QUESTION_PAGE_TYPE } from '../questions/identity.ts';
+import { isQuarantined } from '../quarantine.ts';
 import type { FactRow } from '../engine.ts';
 import { isNewerMentionsEnabled, readNewerMentions, renderNewerMentionRow, NEWER_MENTIONS_HEADER, NEWER_MENTIONS_PACK_CHARS, type NewerMentions } from '../mentions/newer-mentions.ts';
 import { estimateTokens } from '../search/token-budget.ts';
@@ -825,8 +827,8 @@ async function assemblePack(
             try {
               const pages = await engine.listPages({ sourceId: src, limit: listLimit, sort: 'updated_desc', excludePrivate, omitBodies: true });
               for (const pg of pages) {
-                if (pg.type === 'pinned_question') continue;
-                if (opts.includeQuarantined !== true && pg.frontmatter?.quarantine === true) continue;
+                if (pg.type === QUESTION_PAGE_TYPE || pg.frontmatter?.[PINNED_QUESTION_MARKER] != null) continue;
+                if (opts.includeQuarantined !== true && isQuarantined(pg.frontmatter)) continue;
                 pushCand(src, pg.slug, 2, 0);
               }
             } catch (err) { // silent-read-ok: best-effort context_pack source listing skips one failing source

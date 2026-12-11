@@ -478,7 +478,7 @@ export async function selectAcrossSources(
   trimmed: string,
   remote: boolean,
   opts: { omitQuarantined?: boolean; scopes?: Map<string, Promise<EntityLookupScope>>; variants?: boolean; degraded?: DegradedStageEntry[] } = {},
-): Promise<{ sourceId: string; scope: EntityLookupScope; selected: EntityCandidates }> {
+): Promise<{ sourceId: string; scope: EntityLookupScope; selected: EntityCandidates; anyWithheld?: true }> {
   let first: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
   let firstWithheld: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
   const variantHits: Array<{ sourceId: string; scope: EntityLookupScope; selected: Extract<EntityCandidates, { kind: 'hit' }> }> = [];
@@ -500,7 +500,7 @@ export async function selectAcrossSources(
     const rest = first.selected.kind === 'miss' ? first.selected.suggestions : [];
     return { ...first, selected: { kind: 'miss', ambiguous: true, suggestions: [...hitSuggestions, ...rest].slice(0, SUGGESTION_CAP) } };
   }
-  return firstWithheld ?? first!;
+  return firstWithheld ? { ...first!, anyWithheld: true } : first!;
 }
 
 export async function buildEntityCard(
@@ -516,19 +516,21 @@ export async function buildEntityCard(
   // #6723: the source with the hit owns the card; every read below uses it.
   const sources = opts.sources?.length ? opts.sources : [sourceId];
   const lookupDegraded: DegradedStageEntry[] = [];
-  const { sourceId: hitSource, scope, selected } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants, degraded: lookupDegraded });
+  const { sourceId: hitSource, scope, selected, anyWithheld } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants, degraded: lookupDegraded });
   // A failed lookup read rides every outcome below: the caller must not read a miss (or the best of what was read) as final.
   const degraded = lookupDegraded.length ? { degraded: lookupDegraded } : {};
+  const withheldFlag = anyWithheld ? { withheld: true as const } : {};
   if (selected.kind === 'withheld') return { found: false, suggestions: [], withheld: true, ...degraded };
   if (selected.kind === 'miss') {
     const ambiguous = selected.ambiguous ? { ambiguous: selected.ambiguous } : {};
-    if (!opts.includeReferences) return { found: false, suggestions: selected.suggestions, ...ambiguous, ...degraded };
+    if (!opts.includeReferences) return { found: false, suggestions: selected.suggestions, ...ambiguous, ...withheldFlag, ...degraded };
     const textMentions = await readTextMentions(engine, sources, trimmed, { remote: opts.remote, excludePrivate: scope.excludePrivate, omitQuarantined: opts.omitQuarantined });
     return {
       found: false, suggestions: selected.suggestions,
       coverage: await readMentionCoverage(engine, [...sources]).catch(() => undefined),
       ...(textMentions?.total || textMentions?.unread ? { text_mentions: textMentions } : {}),
       ...ambiguous,
+      ...withheldFlag,
       ...degraded,
     };
   }

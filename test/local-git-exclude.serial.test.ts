@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runSources } from '../src/commands/sources.ts';
-import { ensureLocalGitExclude } from '../src/commands/local-git-exclude.ts';
+import { ensureLocalGitExclude } from '../src/cli/local-git-exclude.ts';
 
 function git(cwd: string, args: string[]): string {
   const res = spawnSync('git', ['-C', cwd, ...args], {
@@ -205,6 +205,14 @@ describe('GST-6367 Bug 2: local .gbrain ignores use git info/exclude, never trac
       const negatedRes = ensureLocalGitExclude(repo, ['.gbrain-source']);
       expect(negatedRes.excluded).toEqual(['/.gbrain-source']);
       expect(git(repo, ['status', '--porcelain'])).toBe('');
+
+      // Idempotency when target is already staged in the index or negated in .gitignore
+      git(repo, ['add', '-f', '.gbrain-source']);
+      const indexedRes = ensureLocalGitExclude(repo, ['.gbrain-source']);
+      expect(indexedRes.excluded).toEqual([]);
+      expect(indexedRes.skippedAlreadyIgnored).toEqual(['/.gbrain-source']);
+      const linesAfterIndexed = readFileSync(excludePath, 'utf8').split('\n').filter((l) => l.trim() === '/.gbrain-source');
+      expect(linesAfterIndexed.length).toBe(2); // original + post-negation; indexed re-run appended nothing
 
       const outside = ensureLocalGitExclude(repo, [join(base, 'outside.txt'), 'bad\npath']);
       expect(outside.excluded).toEqual([]);

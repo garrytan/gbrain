@@ -34,7 +34,7 @@
  */
 
 import { writeFileSync, unlinkSync, existsSync } from 'fs';
-import { ensureLocalGitExclude } from './local-git-exclude.ts';
+import { ensureLocalGitExclude } from '../cli/local-git-exclude.ts';
 import { join } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';

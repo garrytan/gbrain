@@ -252,6 +252,50 @@ describe('GST-6367 Bug 1a: Gemini-shape context_pack fallback on non-entity repo
     expect(body.cards).toEqual([]);
   });
 
+  test('source-name listPages fallback never leaks pinned-question pages and skips real QuarantineMarker objects', async () => {
+    await seedRepoBrain();
+    await engine.putPage(
+      'questions/private-review-12345678',
+      {
+        type: 'question',
+        title: 'Private owner review question',
+        compiled_truth: 'PRIVATE-QUESTION-CANARY',
+        timeline: '',
+        frontmatter: { pinned_question: { scope: 'default' } },
+      },
+      { sourceId: 'gstack-code-zephyr-net-abcdef12' },
+    );
+    await engine.putPage(
+      'code/transport/junk-quarantined',
+      {
+        type: 'code',
+        title: 'Quarantined Junk Page',
+        compiled_truth: 'QUARANTINE-OBJECT-CANARY',
+        timeline: '',
+        frontmatter: { quarantine: { reason: 'junk_pattern', detail: 'cloudflare', assessed_at: '2026-12-11T00:00:00Z' } },
+      },
+      { sourceId: 'gstack-code-zephyr-net-abcdef12' },
+    );
+
+    const body = parseBody(await dispatchToolCall(
+      engine as never,
+      'context_pack',
+      { entities: ['zephyr-net'], include_private: true },
+      {
+        remote: false,
+        transport: 'stdio',
+        sourceId: 'default',
+        allowedOps: STARTER,
+        surface: 'starter',
+        localFederatedSourceIds: ['default', 'gstack-code-zephyr-net-abcdef12'],
+      },
+    ));
+    expect(body.cards.length).toBeGreaterThan(0);
+    expect(body.text).not.toContain('PRIVATE-QUESTION-CANARY');
+    expect(body.text).not.toContain('QUARANTINE-OBJECT-CANARY');
+    expect(body.cards.every((c: { type?: string }) => c.type !== 'question')).toBe(true);
+  });
+
   test('truly nonexistent entities and unauthorized source names stay empty without leaking', async () => {
     await seedRepoBrain();
     const miss = parseBody(await dispatchToolCall(

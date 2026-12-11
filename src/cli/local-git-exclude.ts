@@ -33,6 +33,17 @@ function escapeGitIgnorePath(relPosix: string): string {
   return escaped;
 }
 
+function isTrackedInGitIndex(root: string, relPosix: string): boolean {
+  const clean = relPosix.replace(/\/+$/, '');
+  if (!clean) return false;
+  const check = spawnSync(
+    'git',
+    ['-C', root, 'ls-files', '-z', '--', clean],
+    { encoding: 'utf8', timeout: 5_000, env: gitChildEnv(GIT_READ_ENV) },
+  );
+  return check.status === 0 && Boolean(check.stdout && check.stdout.length > 0);
+}
+
 function isIgnoredByGit(root: string, relPosix: string, isDir: boolean): boolean {
   const clean = relPosix.replace(/\/+$/, '');
   if (!clean) return false;
@@ -87,6 +98,18 @@ export function ensureLocalGitExclude(dir: string, targetPaths: readonly string[
     return empty;
   }
 
+  const existingTrimmed = body.split(/\r?\n/).map((line) => line.trim());
+  const hasActiveExcludeLine = (entry: string): boolean => {
+    const bare = entry.slice(1);
+    let lastMatch = -1;
+    let lastNegation = -1;
+    for (let i = 0; i < existingTrimmed.length; i++) {
+      const line = existingTrimmed[i]!;
+      if (line === entry || line === bare) lastMatch = i;
+      else if (line === `!${entry}` || line === `!${bare}`) lastNegation = i;
+    }
+    return lastMatch > lastNegation;
+  };
   const seenAdded = new Set<string>();
   const toAppend: string[] = [];
   const skippedAlreadyIgnored: string[] = [];
@@ -106,7 +129,7 @@ export function ensureLocalGitExclude(dir: string, targetPaths: readonly string[
     const escaped = escapeGitIgnorePath(relPosix);
     const anchored = `/${escaped}${isDir ? '/' : ''}`;
 
-    if (seenAdded.has(anchored) || isIgnoredByGit(root, relPosix, isDir)) {
+    if (seenAdded.has(anchored) || isTrackedInGitIndex(root, relPosix) || isIgnoredByGit(root, relPosix, isDir) || hasActiveExcludeLine(anchored)) {
       skippedAlreadyIgnored.push(anchored);
       continue;
     }
