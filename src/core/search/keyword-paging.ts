@@ -270,12 +270,21 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
 async function readVisibleKeywordPage(engine: BrainEngine, p: Record<string, unknown>, opts: SearchOpts, paging: SearchPaging, limit: number,
   names: string[] | null, visible: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<KeywordPage> {
   const start = paging.cursor ? paging.cursor.shown : paging.offset;
+  let bound: DegradedStageEntry | undefined;
   const enumerated = visibleKeywordRows(engine, String(p.query), opts,
     (rows, candidateSuperset) => candidateSuperset
       ? visible(rows.map(row => ({ ...row, __keywordCandidateSuperset: true })))
-      : visible(rows));
+      : visible(rows))
+    .catch((e: unknown): SearchResult[] => {
+      // #9936: a CJK candidate statement timeout is a degraded, empty page here as on the local path, never an error.
+      if (!hasCJK(String(p.query)) || !isTimeout(e)) throw e;
+      bound = { stage: 'keyword_candidates_incomplete', reason: 'timeout' };
+      return [];
+    });
   // The strict count still bounds the reply: a count past its deadline reports unavailable, never the enumerated number.
-  const [all, strict] = await Promise.all([enumerated, countKeywordMatches(engine, String(p.query), opts, KEYWORD_COUNT_TIMEOUT_MS, enumerated)]);
+  const [all, counted] = await Promise.all([enumerated, countKeywordMatches(engine, String(p.query), opts, KEYWORD_COUNT_TIMEOUT_MS, enumerated)]);
+  // A strict count includes pages this caller cannot read, so a cut enumeration reports no count rather than that one.
+  const strict: KeywordCount = bound ? { unavailable: 'timeout' } : counted;
   const remaining = paging.cursor ? all.filter(r => r.score < paging.cursor!.score || (r.score === paging.cursor!.score && r.page_id > paging.cursor!.page_id)) : all.slice(paging.offset);
   const rows = remaining.slice(0, limit);
   const truncated = remaining.length > limit;
@@ -288,7 +297,7 @@ async function readVisibleKeywordPage(engine: BrainEngine, p: Record<string, unk
   }
   const degraded = 'unavailable' in strict ? keywordCountMeta(strict, 0).degraded : undefined;
   return { rows, meta: { match: 'keyword', total: degraded ? null : Math.min(all.length, KEYWORD_COUNT_CAP), ...(!degraded && all.length > KEYWORD_COUNT_CAP ? { total_capped: true } : {}),
-    truncated, shown_from: start + 1, shown_to: start + rows.length, ...(next ? { next } : {}) }, ...(degraded ? { degraded } : {}) };
+    truncated, shown_from: start + 1, shown_to: start + rows.length, ...(next ? { next } : {}) }, ...(degraded ? { degraded } : {}), ...(bound ? { bound } : {}) };
 }
 
 /** Bounded statements, exhaustive population: neither a top-K nor a post-filter subtraction can give an exact visible count. */
