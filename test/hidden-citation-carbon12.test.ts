@@ -22,6 +22,14 @@
  *   confirms a guess of its text. C: a guessed continuation in the writer's own prose gives the same later receipt,
  *   right or wrong. D: a guessed copy of a leading hidden block never stands in for the real block's line start, so
  *   an edit that would merge the real block into the line before it is refused, right or wrong.
+ *
+ * Carbon round 14, red on 3710dabd0f and green with its fix:
+ * MUST 1: a source that is only an external URL or link names no page, a nested-bracket label stays a label, and a
+ *   live hidden slug inside a label or URL adds no target; a missing markdown target and a bare hidden path still hide.
+ * MUST 2: a receipt hunk that opens inside the continuation of a citation its own diff names, hidden from the caller
+ *   now, is blanked even while the page still sits at that request's revision; the owner and allowed readers keep it.
+ * NOTE 2: a section edit cannot move a hidden block's line start: every hidden piece that opens without a newline
+ *   sits at the start of the body or right after a fence marker, so the line-start check there had no input to refuse.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -38,7 +46,9 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { registerLocalWriterValue } from '../src/core/persistence/identity.ts';
 import type { WriteAuthority } from '../src/core/persistence/model.ts';
 import { CITATION_LINE_HEAD_CHARS, segmentedHiddenCitationLineTexts } from '../src/core/persistence/segmented-citation-lines.ts';
-import { hiddenCitationLineTexts } from '../src/core/persistence/page-edit.ts';
+import { applyPageSectionEdit, citationBlocks, hiddenCitationLineTexts } from '../src/core/persistence/page-edit.ts';
+import type { Page } from '../src/core/types.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
 import { writerCannotRead } from '../src/core/persistence/page-visibility.ts';
 import { tailDigestCites } from '../src/core/ops/get-page-body.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -420,5 +430,106 @@ for (const kind of testBackends()) {
         expect([kept.isError, kept.code ?? null]).toEqual([false, null]);
       });
     }, 180_000);
+
+    test(`r14 MUST 1: an external URL or link, or a nested label, names no page; missing and hidden targets still hide (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const member = await memberAuth('fix-member');
+        const readable: Array<[string, string]> = [
+          ['bare external URL', 'https://example.com/notes/public-anchor'],
+          ['external markdown link', '[Web article](https://example.com/notes/public-anchor)'],
+          ['nested-bracket label', '[see [on/off] tag](notes/public-anchor.md)'],
+          ['hidden slug as a markdown label', `[${CITED}](notes/public-anchor.md)`],
+          ['hidden slug inside a URL', `https://example.com/${CITED} [[notes/public-anchor]]`],
+        ];
+        const seen: unknown[][] = [];
+        for (const [i, [name, source]] of readable.entries()) {
+          const slug = `notes/r14-readable-${i}`;
+          const line = await citingPage(slug, source, `R14_READABLE_${i}`);
+          const edit = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: line, new_text: `${line} edited` }], request_id: randomUUID() });
+          seen.push([name, HEX.test(String(await tailSha(member, slug))), HEX.test(String(await appendDigest(member, slug))), edit.isError]);
+        }
+        expect(seen).toEqual(readable.map(([name]) => [name, true, true, false]));
+        const hiddenSources = ['[x](notes/missing.md)', `https://example.com/x ${CITED}`, `[see [x] tag](${CITED}.md)`];
+        const hiddenSeen: unknown[][] = [];
+        for (const [i, source] of hiddenSources.entries()) {
+          const slug = `notes/r14-hidden-${i}`;
+          await citingPage(slug, source, `R14_HIDDEN_${i}`);
+          hiddenSeen.push([source, await tailSha(member, slug), await appendDigest(member, slug)]);
+        }
+        expect(hiddenSeen).toEqual(hiddenSources.map(source => [source, undefined, null]));
+      });
+    }, 180_000);
+
+    test(`r14 MUST 2: a later hunk inside a revoked citation's continuation is blanked at the request's own revision (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const member = await memberAuth('fix-member');
+        const owner = await memberAuth('fix-owner');
+        const grant = async (readers: string[]) => {
+          await engine.putPage('notes/revocable', { type: 'note', title: 'Revocable', compiled_truth: 'Revocable synthetic content.', timeline: '', frontmatter: { readable_by: readers } }, { sourceId: 'default' });
+          __resetPrivateVisibilityCacheForTests();
+        };
+        const cont = 'ABCDEFGHIJ'.split('').map(x => `  CONT_${x}`).join('\n');
+        const twoHunks = async (auth: Auth, slug: string, cited: string) => {
+          const bullet = `- **2026-12-10** | [[${cited}]] — summary`;
+          await engine.putPage(slug, { type: 'note', title: slug, timeline: '', frontmatter: {}, compiled_truth: `Intro line\n${bullet}\n${cont}\nTail line.` }, { sourceId: 'default' });
+          const edit = await call(auth, 'edit_page', { slug, expected_revision: await revisionOf(slug),
+            edits: [{ old_text: bullet, new_text: 'Plain text now' }, { old_text: '  CONT_I', new_text: '  CONT_I edited' }], request_id: randomUUID() });
+          expect([edit.isError, edit.code ?? null]).toEqual([false, null]);
+          return String(edit.body.request_id);
+        };
+        const lowerHunk = (diff: string) => ['F', 'G', 'H', 'J'].map(x => diff.includes(`CONT_${x}`));
+        await grant(['fix-owner', 'fix-member']);
+        const requestId = await twoHunks(member, 'notes/r14-two-hunks', 'notes/revocable');
+        // While the member may read the cited page, its receipt is master's diff.
+        const allowed = await receiptDiff(member, requestId);
+        expect([lowerHunk(allowed), allowed.includes('[hidden]')]).toEqual([[true, true, true, true], false]);
+        await grant(['fix-owner']);
+        const revoked = await receiptDiff(member, requestId);
+        expect([lowerHunk(revoked), revoked.includes('[hidden]')]).toEqual([[false, false, false, false], true]);
+        // The owner's own receipt of the same shape, citing a page only it reads, is unredacted.
+        const ownDiff = await receiptDiff(owner, await twoHunks(owner, 'notes/r14-owner-two-hunks', CITED));
+        expect([lowerHunk(ownDiff), ownDiff.includes('[hidden]')]).toEqual([[true, true, true, true], false]);
+      });
+    }, 180_000);
   });
 }
+
+test('r14 NOTE 2: no section edit moves a hidden block off its line start', () => {
+  const HIDDEN = `- **2026-12-10** | [[${CITED}]] — summary\n  SECRET_DETAIL_LINE`;
+  const hidden = new Set(citationBlocks(HIDDEN).map(block => block.source));
+  const FENCE = `${TAKES_FENCE_BEGIN}\n| # | claim | kind | who |\n|---|---|---|---|\n| 1 | a hunch | hunch | brain |\n${TAKES_FENCE_END}`;
+  const truths: Array<[string, string]> = [
+    ['at the start of the body', `${HIDDEN}\n## A\n\nBody a.\n## B\n\nBody b.`],
+    ['after a fence and a newline', `Lead.\n${FENCE}\n${HIDDEN}\n## A\n\nBody a.\n## B\n\nBody b.`],
+    ['run onto a fence end', `Lead.\n${FENCE}${HIDDEN}\n## A\n\nBody a.\n## B\n\nBody b.`],
+    ['right before a heading', `Lead.\n${HIDDEN}\n## A\n\nBody a.`],
+    ['inside a section', `## A\n\nBody a.\n${HIDDEN}\n## B\n\nBody b.`],
+    ['after a fence inside a section', `## A\n\n${FENCE}\n${HIDDEN}\n## B\n\nBody b.`],
+    ['closing the body', `## A\n\nBody a.\n${HIDDEN}`],
+  ];
+  const outcomes = new Set<string>();
+  const moved: string[] = [];
+  for (const [name, truth] of truths) {
+    const page = { slug: 'notes/r14-section', source_id: 'default', type: 'note', title: 'Section', frontmatter: {}, compiled_truth: truth, timeline: '' } as unknown as Page;
+    const original = serializePageToMarkdown(page, []);
+    const before = original[original.indexOf(HIDDEN) - 1];
+    for (const heading of ['A', 'B', 'New']) {
+      for (const mode of ['replace', 'append', 'prepend'] as const) {
+        for (const content of ['X', '', 'X\n', '\nX', 'X\n\n## C\n\nY']) {
+          try {
+            const out = applyPageSectionEdit(page, [], true, { heading, mode, content, create_if_missing: true }, undefined, undefined, hidden).content;
+            outcomes.add('applied');
+            const at = out.indexOf(HIDDEN);
+            if (at < 0 || out[at - 1] !== before) moved.push(`${name}: ${heading} ${mode} ${JSON.stringify(content)}`);
+          } catch (error) {
+            outcomes.add(String((error as { code?: unknown }).code));
+          }
+        }
+      }
+    }
+  }
+  expect(moved).toEqual([]);
+  // The line-start refusal never answers: every edit applies with the block in place or is refused for another reason.
+  expect(outcomes.has('edit_protected_span')).toBe(false);
+  expect(outcomes.has('applied')).toBe(true);
+});
