@@ -35,6 +35,9 @@ const reads: Array<[string, (e: BrainEngine) => Promise<unknown>, unknown]> = [
   }, []],
   ['listFactsByEntity', e => e.listFactsByEntity('default', slug, { excludePrivate: true }), []],
   ['getOntology', e => e.getOntology(slug, { excludePrivate: true } as never), []],
+  // The retirement hop's own lineage guard (M21): both privacy forms refuse under their own name.
+  ['readRetirementHop member_access', e => e.readRetirementHop('default', slug, 'member_access'), null],
+  ['readRetirementHop caller', e => e.readRetirementHop('default', slug, 'caller'), null],
 ];
 
 for (const backend of testBackends()) describe(`Part 5 global lineage closure [${backend}]`, () => {
@@ -67,7 +70,8 @@ for (const backend of testBackends()) describe(`Part 5 global lineage closure [$
     // to prove here; their closure behavior is the per-member test below).
     await withEngineScope(primary, async () => {
       for (const [member, run] of reads) {
-        if (member === 'readExactSnippetChunks' || member === 'listExactRescanChunks' || member === 'listFactsByEntity' || member === 'getOntology') continue;
+        if (member === 'readExactSnippetChunks' || member === 'listExactRescanChunks' || member === 'listFactsByEntity' || member === 'getOntology'
+          || member === 'readRetirementHop member_access' || member === 'readRetirementHop caller') continue;
         const value = await run(primary);
         if (member === 'listWantedPages') expect(value).toMatchObject({ total: 1 });
         else expect((value as unknown[]).length).toBeGreaterThan(0);
@@ -92,7 +96,8 @@ for (const backend of testBackends()) describe(`Part 5 global lineage closure [$
         const error = await run(rust).then(() => null, (error: unknown) => error);
         expect(error).toMatchObject({ code: 'engine_capability_missing' });
         expect(namedRefusalOf(error)).toBe('owner_only_closed');
-        expect((error as { detail: string }).detail).toContain(`member=${member} (`);
+        // The refusal names the real engine member; the case label only tells the two retirement-hop forms apart.
+        expect((error as { detail: string }).detail).toContain(`member=${member.startsWith('readRetirementHop') ? 'readRetirementHop' : member} (`);
       }
     });
   });

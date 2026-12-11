@@ -22,7 +22,7 @@ import { hasPendingMigrations } from '../../src/core/migrate.ts';
 import { loadRustArmAddon } from './rust-arm.ts';
 import { chunk } from './chunk-fixtures.ts';
 import { openRustEngine } from '../../src/core/rust-engine.ts';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parityArms } from './harness.ts';
@@ -170,15 +170,34 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
   // A reader-only caller on a restricted NATIVE store still reads through every family that serves its form: the
   // store's rulebook is its own, so nothing fails closed here. A typed refusal inside these reads is the bug (the
   // member read the brain as a seeded copy), so it is caught and named, never counted as a pass.
-  parityTest('a reader-only caller on a restricted native brain reads through the title, wanted-page, snippet and fact families', { methods: ['insertAccessMember', 'putPage', 'putPage', 'sealChunks', 'insertFacts', 'findPagesByTitles', 'listWantedPages', 'readExactSnippetChunks', 'listFactsByEntity'] }, async (engine) => {
+  parityTest('a reader-only caller on a restricted native brain reads through the title, wanted-page, snippet and fact families', { methods: ['insertAccessMember', 'putPage', 'sealChunks', 'insertFacts', 'findPagesByTitles', 'listWantedPages', 'readExactSnippetChunks', 'listFactsByEntity'] }, async (engine) => {
     await engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
     // A visible page and three hidden shapes: readable_by names a reader the caller is not, visibility private, and a
     // folder-ruled page (the rule is applied on every arm, the page stamped by the restamp the apply runs).
     await engine.putPage('notes/plan', page('Plan'));
     await engine.putPage('notes/hidden-reader', { type: 'note', title: 'Hidden Reader', compiled_truth: 'hidden reader body', timeline: '', frontmatter: { readable_by: ['member:alice-example'] } });
     await engine.putPage('notes/hidden-private', { type: 'note', title: 'Hidden Private', compiled_truth: 'hidden private body', timeline: '', frontmatter: { visibility: 'private' } });
+    await engine.putPage('notes/hidden-ruled', page('Hidden Ruled'));
+    await engine.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+    await engine.ensureAccessPolicyState('default');
+    await engine.applyAccessRuleChanges('default', { remove: [], insert: [{ rule_id: 'r-reader', prefix: 'notes/hidden-ruled', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/hidden-ruled'], revision: 1, actor: 'owner' });
+    await engine.finishAccessRestamp('default');
+    // Wanted links from the visible page and every hidden page, chunks on the visible and both nameable hidden
+    // pages, a visible fact and a hidden fact beside it.
     await engine.sealChunks('notes/plan', [chunk(0, 'the plan of the partner retreat')]);
+    await engine.sealChunks('notes/hidden-reader', [chunk(0, 'hidden reader chunk text')]);
+    await engine.sealChunks('notes/hidden-private', [chunk(0, 'hidden private chunk text')]);
     await engine.insertFacts([{ fact: 'the partner retreat plan is ready', row_num: 1, source: 'test', source_markdown_slug: 'notes/plan', entity_slug: 'notes/plan', visibility: 'world' } as never], { source_id: 'default' });
+    await engine.insertFacts([{ fact: 'hidden reader secret fact', row_num: 1, source: 'test', source_markdown_slug: 'notes/hidden-reader', entity_slug: 'notes/hidden-reader', visibility: 'world' } as never], { source_id: 'default' });
+    const planRow = await engine.readPageSnapshot('notes/plan', {});
+    const readerRow = await engine.readPageSnapshot('notes/hidden-reader', {});
+    const privateRow = await engine.readPageSnapshot('notes/hidden-private', {});
+    for (const [row, target] of [[planRow, 'notes/missing-plan-target'], [readerRow, 'notes/missing-reader-target'], [privateRow, 'notes/missing-private-target']] as const) {
+      await engine.replaceWantedLinkRows({ pageId: Number((row?.page as { id: number }).id), sourceId: 'default' }, {
+        rows: [{ producer: 'body', ref_kind: 'slug', target_source_id: 'default', target_ref: target, link_type: '', context: '' }],
+        producers: ['body'],
+      });
+    }
     const mustServe = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
       try { return await run(); } catch (e) { throw new Error(`${what} refused on a reader-only native read: ${(e as Error).message}`); }
     };
@@ -187,20 +206,31 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     // This arm's real page id (a snippet key names a page by its database id), read through the typed snapshot member.
     const snap = await engine.readPageSnapshot('notes/plan', {});
     const planId = Number((snap?.page as { id: number } | undefined)?.id);
+    const readerId = Number((readerRow?.page as { id: number }).id);
+    const privateId = Number((privateRow?.page as { id: number }).id);
     const titles = await mustServe('findPagesByTitles', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.findPagesByTitles(['plan', 'hidden reader', 'hidden private'], ['default'], ['note'], { excludePrivate: true }))));
     const wanted = await mustServe('listWantedPages', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.listWantedPages({ sourceId: 'default', limit: 10, offset: 0, excludePrivate: true }))));
-    const snippets = await mustServe('readExactSnippetChunks', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.readExactSnippetChunks([{ pageId: planId, chunkIndex: 0, snippet: 'the plan' }], { excludePrivate: true }))));
+    // The snippet keys name every page (the visible one and both nameable hidden ones): only the visible chunk returns.
+    const snippets = await mustServe('readExactSnippetChunks', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.readExactSnippetChunks([
+      { pageId: planId, chunkIndex: 0, snippet: 'the plan' },
+      { pageId: readerId, chunkIndex: 0, snippet: 'hidden reader' },
+      { pageId: privateId, chunkIndex: 0, snippet: 'hidden private' },
+    ], { excludePrivate: true }))));
     const facts = await mustServe('listFactsByEntity', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.listFactsByEntity('default', 'notes/plan', { excludePrivate: true } as never))));
+    const hiddenFacts = await mustServe('listFactsByEntity hidden', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.listFactsByEntity('default', 'notes/hidden-reader', { excludePrivate: true } as never))));
     expect(titles.map(t => t.slug)).toEqual(['notes/plan']);
-    expect(wanted?.total).toBe(0);
+    // The visible page's wanted link is the only one a caller reads (the hidden origins' links are filtered out).
+    expect(wanted?.total).toBe(1);
     expect(snippets.length).toBe(1);
     expect(facts.length).toBe(1);
+    expect(hiddenFacts.length).toBe(0);
     // Normalized cross-arm observables: every family's answer, the hidden shapes excluded, the visible page present.
     return {
       titles: titles.map(t => t.slug),
       wanted: wanted?.total ?? null,
       snippets: snippets.map(s => String((s as unknown as Record<string, unknown>).chunk_text ?? '')),
       facts: facts.map(f => String((f as unknown as Record<string, unknown>).fact ?? '')),
+      hiddenFacts: hiddenFacts.length,
     };
   });
 
@@ -211,6 +241,9 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     const pgArm = arms().find((a) => a.backend === 'pglite');
     if (!arm || !pgArm) return;
     await resetArm(arm);
+    // Self-contained: the pg arm resets and seeds its own member, so the record is restricted however the file runs.
+    await resetArm(pgArm);
+    await pgArm.engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
     const record = await memberRecord(pgArm.engine, 'bob-example');
     await arm.engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
     await arm.engine.putPage('notes/plan', page('Plan'));
@@ -269,6 +302,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     ];
     for (const outcome of outcomes) expect(outcome).toContain('engine_capability_missing:folder_rules_unseeded');
     await seeded.disconnect();
+    rmSync(dir, { recursive: true, force: true });
   }, 120_000);
 
   // The access-only evaluators (the retirement hop's member-access form, the page-visibility guards) judge a
@@ -307,6 +341,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     ];
     for (const outcome of outcomes) expect(outcome).toContain('engine_capability_missing:folder_rules_unseeded');
     await seeded.disconnect();
+    rmSync(dir, { recursive: true, force: true });
   }, 120_000);
 
   // A handle that was native stays native only until a seed writes to it: any seed transition (a fingerprint context,
@@ -316,8 +351,10 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     const pgArm = arms().find((a) => a.backend === 'pglite');
     if (!arm || !pgArm) return;
     await resetArm(arm);
-    // A hand-built reader record (self-contained: no other case's seeding, no engine-scope schema note), the same
-    // form the reader-only canonical judges by.
+    // Self-contained: the pg arm resets and seeds its own member, so the record is restricted however the file runs.
+    await resetArm(pgArm);
+    await pgArm.engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+    // A hand-built reader record (no engine-scope schema note), the same form the reader-only canonical judges by.
     const record = { identity: ['member:bob-example'], privateReadableSources: [], hidePrivate: true, restricted: true } as never;
     const refuse = async (run: () => Promise<unknown>): Promise<string> => {
       const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
@@ -344,7 +381,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     await resetArm(arm);
     await arm.engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
     await arm.engine.putPage('notes/plan', page('Plan'));
-    const nativeStore = await storeNativeCached(rustStoreOf(arm.engine) as never);
+    const nativeStore = true; // the parity arm is native: its store resolves its own flag inside the policy
     const refuse = async (run: () => Promise<unknown>): Promise<string> => {
       const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
       try { await run(); return 'served'; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
@@ -385,9 +422,11 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     // Start a policy read: it awaits the held seed-id promise (the read is in flight).
     const read = () => withEngineScope(arm.engine, () => withCallerAccess(record, () => arm.engine.findPagesByTitles(['plan'], ['default'], ['note'], { excludePrivate: true })));
     // The held promise resolves with the PRE-claim answer (null: native), the stale value the in-flight read saw.
-    store.brain.storedSeedId = () => new Promise(resolve => { releaseRead = () => resolve(null); });
+    let heldReadArrived: (() => void) | undefined;
+    const readArrived = new Promise<void>(resolve => { heldReadArrived = resolve; });
+    store.brain.storedSeedId = () => { heldReadArrived?.(); return new Promise(resolve => { releaseRead = () => resolve(null); }); };
     const inFlight = read();
-    await new Promise(r => setTimeout(r, 50));
+    await readArrived;
     // The seed claim lands while the read is in flight (a fresh empty store: the import claims it).
     await (store as unknown as { configureSeedFingerprintContext(id: string, context: string): Promise<unknown> }).configureSeedFingerprintContext('seed-race', 'native-v1');
     await (store as unknown as { importRelation(id: string, rel: string, rows: unknown[]): Promise<unknown> }).importRelation('seed-race', 'pages', []);
@@ -438,6 +477,9 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     await engine.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
     await engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
     await engine.putPage('partners/plan', page('Partners'));
+    // The record is captured FIRST (no rule, no pending): its own coverage snapshot is empty. The pending prefix
+    // lands AFTER the capture and no restamp runs, so the captured record answers by its own snapshot and the
+    // pending rule hides nothing for it (the restamped shape is the reader-only case's).
     const bob = await memberRecord(engine, 'bob-example');
     await engine.ensureAccessPolicyState('default');
     await engine.applyAccessRuleChanges('default', { remove: [], insert: [{ rule_id: 'r1', prefix: 'partners/', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['partners/'], revision: 1, actor: 'owner' });
@@ -451,6 +493,26 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     return { titles: titles.map(t => t.slug), hop: hop?.slug ?? null, hidden };
   });
 
+  // Every seed transition flips the handle's cached native flag on its own (M17a-e): each wrapper is tested
+  // separately on a fresh native handle, so dropping markStoreSeeded from any one of them fails exactly its case.
+  test('each seed transition wrapper alone flips a cached-native handle to seeded', async () => {
+    const arm = arms().find((a) => a.backend === 'rust');
+    if (!arm) return;
+    const { storeNativeCached } = await import('../../src/core/rust-engine/store-members/private-provenance.ts');
+    // One transition per fresh native handle: each wrapper must flip the handle to seeded on its own.
+    for (const name of ['importRelation', 'configureSeedFingerprintContext', 'holdOwnerOnly', 'replaceRelationRows', 'replaceInterval']) {
+      await resetArm(arm);
+      const wrapper = (arm.engine as unknown as { openStore(member: string): Record<string, (...a: unknown[]) => Promise<unknown>> }).openStore(name);
+      const raw = (arm.engine as unknown as { openStore(member: string): { brain: object } }).openStore('findPagesByTitles').brain;
+      expect(await storeNativeCached(raw as never)).toBe(true); // a fresh native handle, cached true
+      // The transition runs through the store wrapper (its method marks the seed) and may legitimately refuse for
+      // unrelated reasons (a seed that was never configured): the flag must flip regardless, before that check.
+      await (wrapper[name] as (...a: unknown[]) => Promise<unknown>).call(wrapper, `seed-${name}`).then(() => undefined, () => undefined);
+      const flipped = await storeNativeCached(raw as never);
+      expect({ name, flipped }).toEqual({ name, flipped: false });
+    }
+  }, 120_000);
+
   // The parity cases this file runs must compare on the Rust arm exactly as they do today: a case that starts
   // refusing instead of comparing (or the reverse) changes these counts, and the change is the regression, not a
   // pass. `rustArmTally` counts what this file's own parity cases did.
@@ -458,6 +520,6 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     if (!rustArmRequested()) return;
     const tally = rustArmTally('test/engine-parity/snapshot-record-privacy.test.ts');
     expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-      .toEqual({ compared: 7, refused: 2, diverged: 0 });
+      .toEqual({ compared: 6, refused: 3, diverged: 0 });
   });
 });

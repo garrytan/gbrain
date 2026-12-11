@@ -223,6 +223,10 @@ describe('a real Rust owner and client', () => {
       const token = await owner.insertAccessToken({ name: 'ipc-member', token_hash: 'x'.repeat(64), scopes: ['read'], permissions: {}, source_grant: 'federated', source_id: 'default', federated_read: ['default'], allowed_operations: null, takes_holders: ['world'] } as never);
       await owner.insertAccessMember({ id: 'ipc-member-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: token.id } as never);
       await owner.putPage('ipc/plan', { type: 'note', title: 'Plan', compiled_truth: 'plan body', timeline: '', frontmatter: {} }, { sourceId: 'default' } as never);
+      // readAccessMembers exposes every member's email, so it stays local-only: a remote client call must refuse.
+      expect(OWNER_IPC_REMOTE_READS.has('readAccessMembers')).toBe(false);
+      const memberRows = await withRemoteCaller(true, () => client.readAccessMembers!({ includeRemoved: true })).then(() => 'served', (e: unknown) => (e as { code?: string }).code);
+      expect(memberRows).toBe('engine_capability_missing');
       const whoami = await withRemoteCaller(true, () => client.readLiveMember!('legacy_token', token.id));
       expect(whoami).toEqual({ id: 'ipc-member-example', groups: [] });
       const titles = await withRemoteCaller(true, () => client.findPagesByTitles!(['plan'], ['default'], ['note'], { excludePrivate: true }));
