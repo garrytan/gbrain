@@ -58,7 +58,7 @@ describe('signed-storage-links encoded separator preservation (#11158)', () => {
   });
 
   test('redacts HTML-escaped then percent-encoded credentials (%26amp%3B) in whole-string and streaming modes', async () => {
-    for (const sep of ['%26amp%3B', '%26amp%3b', '%26%2338%3B', '%26%23x26%3B']) {
+    for (const sep of ['%26amp%3B', '%26amp%3b', '%26%2338%3B', '%26%23038%3B', '%26%230038%3B', '%26%23x26%3B', '%26%23x026%3B', '%26#038%3B']) {
       const text = `o%3FX-Amz-Signature%3Dfirst${sep}X-Amz-Security-Token%3DsecretToken${sep}versionId%3Dolder`;
       const want = `o%3FX-Amz-Signature%3DREDACTED${sep}X-Amz-Security-Token%3DREDACTED${sep}versionId%3Dolder`;
       expect(replaceSignedStorageLinks(text)).toBe(want);

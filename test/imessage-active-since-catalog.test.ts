@@ -165,4 +165,38 @@ describe('imessage threads wire contract and active_since catalog (#10780)', () 
       await expect(client.threads('2026-06-14T00:00:00.000Z')).rejects.toMatchObject({ code: 'connector_shape_drift' });
     }
   });
+
+  test('present-but-later or invalid meta.active_since rejects as shape drift instead of legacy fallback', async () => {
+    for (const active_since of ['2026-06-15T00:00:00.000Z', 'not-a-date', 12345, null]) {
+      const fetchImpl = (async () => new Response(JSON.stringify({ data: [], meta: { count: 0, undecodable: 0, active_since, has_more: false } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as unknown as ConnectorFetch;
+      const client = imessageHelper({ sourceId: 'test', port: 47001, token: 'tok', fetchImpl });
+      await expect(client.threads('2026-06-14T00:00:00.000Z')).rejects.toMatchObject({ code: 'connector_shape_drift' });
+    }
+  });
+
+  test('opaque next_cursor accepts non-ASCII SQLite ordering (Ä -> à, aÉ -> aé) and rejects repeated cursors', async () => {
+    const pages = [
+      { data: [{ thread_id: 'Ä', display_name: 'A', participants: [], is_group: false, last_message_at: '2026-06-14T01:00:00.000Z', first_active_rowid: 1 }], meta: { count: 1, undecodable: 0, active_since: '2026-06-14T00:00:00.000Z', has_more: true, next_cursor: 'Ä' } },
+      { data: [{ thread_id: 'à', display_name: 'B', participants: [], is_group: false, last_message_at: '2026-06-14T02:00:00.000Z', first_active_rowid: 2 }], meta: { count: 1, undecodable: 0, active_since: '2026-06-14T00:00:00.000Z', has_more: true, next_cursor: 'à' } },
+      { data: [{ thread_id: 'aÉ', display_name: 'C', participants: [], is_group: false, last_message_at: '2026-06-14T03:00:00.000Z', first_active_rowid: 3 }], meta: { count: 1, undecodable: 0, active_since: '2026-06-14T00:00:00.000Z', has_more: true, next_cursor: 'aÉ' } },
+      { data: [{ thread_id: 'aé', display_name: 'D', participants: [], is_group: false, last_message_at: '2026-06-14T04:00:00.000Z', first_active_rowid: 4 }], meta: { count: 1, undecodable: 0, active_since: '2026-06-14T00:00:00.000Z', has_more: false } },
+    ];
+    let idx = 0;
+    const okClient = imessageHelper({
+      sourceId: 'test', port: 47001, token: 'tok',
+      fetchImpl: (async () => new Response(JSON.stringify(pages[idx++]), { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as ConnectorFetch,
+    });
+    const res = await okClient.threads('2026-06-14T00:00:00.000Z');
+    expect(res.complete).toBe(true);
+    expect(res.threads.map(t => t.threadId)).toEqual(['Ä', 'à', 'aÉ', 'aé']);
+
+    const repeatClient = imessageHelper({
+      sourceId: 'test', port: 47001, token: 'tok',
+      fetchImpl: (async () => new Response(JSON.stringify(pages[0]), { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as ConnectorFetch,
+    });
+    await expect(repeatClient.threads('2026-06-14T00:00:00.000Z')).rejects.toMatchObject({ code: 'connector_shape_drift' });
+  });
 });

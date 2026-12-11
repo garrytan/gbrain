@@ -194,8 +194,12 @@ async function flushPendingLoopDerivations(deps: GoogleSyncDeps, state: GoogleSo
   if (!managed || !queue?.length) return;
   const prevLoopState = deps.loopState;
   deps.loopState = state;
+  const prevWithheld = structuredClone(state.loop_withheld_senders ?? {});
   const remaining: typeof queue = [];
   const touched: string[] = [];
+  const isPageLive = async (slug: string) => (await deps.engine.executeRaw<{ ok: number }>(
+    'SELECT 1 AS ok FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1', [deps.sourceId, slug],
+  )).length > 0;
   try {
     for (const item of queue) {
       const outcome = managed.writeOutcome(item.writeId);
@@ -203,17 +207,33 @@ async function flushPendingLoopDerivations(deps: GoogleSyncDeps, state: GoogleSo
       const tid = item.thread.threadId;
       if (outcome === 'purged') { delete state.loop_grace_holds?.[tid]; touched.push(tid); continue; }
       if (outcome === 'failed') continue;
+      if (!(await isPageLive(item.slug))) { delete state.loop_grace_holds?.[tid]; touched.push(tid); continue; }
+      const extractBefore = deps.extractCandidates.length;
       await deriveThreadLoops(deps, item.thread, item.slug, item.tier, item.newestMs, item.summary);
+      if (!(await isPageLive(item.slug))) {
+        deps.extractCandidates.length = extractBefore;
+        delete state.loop_grace_holds?.[tid];
+        await deps.engine.executeRaw(`DELETE FROM open_loops WHERE source_id=$1 AND page_slug=$2
+          AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL)`, [deps.sourceId, item.slug]);
+      }
       touched.push(tid);
     }
     queue.length = 0;
     queue.push(...remaining);
+    const nextWithheld = state.loop_withheld_senders ?? {};
+    const withheldKeys = new Set([...Object.keys(prevWithheld), ...Object.keys(nextWithheld)]);
+    const changedWithheld = [...withheldKeys].filter((k) => JSON.stringify(prevWithheld[k]) !== JSON.stringify(nextWithheld[k]));
     for (const other of extraStates) {
       if (!other || other === state) continue;
       for (const tid of touched) {
         const nextHold = state.loop_grace_holds?.[tid];
         if (nextHold) (other.loop_grace_holds ??= {})[tid] = structuredClone(nextHold);
         else delete other.loop_grace_holds?.[tid];
+      }
+      for (const sender of changedWithheld) {
+        const entry = nextWithheld[sender];
+        if (entry) (other.loop_withheld_senders ??= {})[sender] = structuredClone(entry);
+        else delete other.loop_withheld_senders?.[sender];
       }
     }
   } finally {
@@ -237,9 +257,8 @@ function bindPendingLoopFlush(deps: GoogleSyncDeps): () => void {
 
 async function saveGoogleState(deps: GoogleSyncDeps, state: GoogleSourceState, fresh = false, newestContentAt?: string): Promise<void> {
   if (deps.managed) {
-    await deps.managed.drainPending();
-    await flushPendingLoopDerivations(deps, state);
     await deps.managed.saveState(state, fresh, newestContentAt);
+    await flushPendingLoopDerivations(deps, state);
   } else {
     writeGoogleState(deps.cfg.dir, state);
   }
@@ -261,7 +280,6 @@ function loopRecoveryState(state: GoogleSourceState): Record<string, unknown> {
  */
 async function forgetRefusedPurgedThreads(deps: GoogleSyncDeps, managed: ManagedConnectorSync, state: GoogleSourceState): Promise<void> {
   await managed.drainPending();
-  await flushPendingLoopDerivations(deps, state);
   const slugs = managed.refusedPurgedSlugs(true);
   if (!slugs.length) return;
   const refused = new Set(managed.refusedPurgedSlugs());
@@ -1350,7 +1368,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     if (managed) {
       if (summary.status !== 'partial' && gmailSweepOk) await saveGoogleState(deps, state, true, new Date(state.gmail_newest_ms ?? Date.now()).toISOString());
       // A partial run keeps the cursor its mid-run checkpoints committed and publishes changed holds plus the loop recovery state (#5867/#5868).
-      else if (!opts.signal?.aborted) await managed.publishHolds(emptyState() as unknown as Record<string, unknown>, state.item_holds, loopRecoveryState(state));
+      else if (!opts.signal?.aborted) await managed.publishHolds(emptyState() as unknown as Record<string, unknown>, state.item_holds, async () => { await flushPendingLoopDerivations(deps, state); return loopRecoveryState(state); });
     } else writeGoogleState(cfg.dir, state);
     await holds.complete();
     // An aborted run (wall-clock budget, serve-delegation timeout) skips the

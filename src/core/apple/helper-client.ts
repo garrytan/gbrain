@@ -104,6 +104,7 @@ export function imessageHelper(opts: IMessageHelperOpts): IMessageHelper {
     async threads(activeSince, signal) {
       const requestedMs = activeSince ? Date.parse(activeSince) : NaN;
       const byId = new Map<string, IMessageThread>();
+      const seenCursors = new Set<string>();
       let cursor: string | null = null;
       for (let page = 0; page < MAX_PAGES; page++) {
         const params: Record<string, string> = {
@@ -115,9 +116,12 @@ export function imessageHelper(opts: IMessageHelperOpts): IMessageHelper {
         const body = await get('/v1/imessage/threads', params, signal);
         if (!Array.isArray(body.data)) throw new IMessageShapeDriftError('threads.data');
         const meta = body.meta && typeof body.meta === 'object' ? body.meta as Record<string, unknown> : {};
-        const echoed = meta.active_since;
-        const echoedMs = typeof echoed === 'string' ? Date.parse(echoed) : NaN;
-        const pageComplete = Number.isFinite(echoedMs) && Number.isFinite(requestedMs) && echoedMs <= requestedMs;
+        const hasEchoed = Object.prototype.hasOwnProperty.call(meta, 'active_since') && meta.active_since !== undefined;
+        const echoedMs = typeof meta.active_since === 'string' ? Date.parse(meta.active_since) : NaN;
+        if (hasEchoed && (!Number.isFinite(echoedMs) || (Number.isFinite(requestedMs) && echoedMs > requestedMs))) {
+          throw new IMessageShapeDriftError('threads.meta.active_since');
+        }
+        const pageComplete = hasEchoed && Number.isFinite(requestedMs) && echoedMs <= requestedMs;
         for (const raw of body.data as Record<string, unknown>[]) {
           const threadId = str(raw?.thread_id);
           if (!threadId) throw new IMessageShapeDriftError('threads.data[].thread_id');
@@ -142,9 +146,10 @@ export function imessageHelper(opts: IMessageHelperOpts): IMessageHelper {
         if (typeof meta.has_more !== 'boolean') throw new IMessageShapeDriftError('threads.meta.has_more');
         if (!meta.has_more) return { threads: [...byId.values()], complete: true };
         const next = str(meta.next_cursor);
-        if (!next || (cursor !== null && next.toLowerCase() <= cursor.toLowerCase())) {
+        if (!next || seenCursors.has(next)) {
           throw new IMessageShapeDriftError('threads.meta.next_cursor');
         }
+        seenCursors.add(next);
         cursor = next;
       }
       throw new ConnectorHttpError(`imessage: active thread catalog returned more than ${MAX_PAGES} pages`, 500);

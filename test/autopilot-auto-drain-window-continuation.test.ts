@@ -90,3 +90,29 @@ test('clean window stop continues same UTC day; waiting, failed, or non-window s
     expect(await keys()).toHaveLength(2);
   });
 }, 120_000);
+
+test('very large max_usd_per_day queries latest same-day job directly without enumerating key arrays', async () => {
+  await withEnv({ GBRAIN_HOME: root, GBRAIN_SCHEMA_PACK: undefined }, async () => {
+    const source = 'source-huge-cap';
+    const queue = new MinionQueue(engine);
+    await seedSourceWithBacklog(source);
+    await engine.setConfig('autopilot.auto_drain.max_usd_per_day', '1000000000');
+    try {
+      const tick = (iso: string) => submitAutoDrains(engine, queue, { timeoutMs: 600_000, jsonMode: true, now: () => Date.parse(iso) });
+      await tick('2026-02-02T10:00:00Z');
+      await engine.executeRaw(
+        `UPDATE minion_jobs SET status='completed', attempts_started=1, result='{"status":"ok","stopped":"window","failure_count":0,"remaining":30}'::jsonb, finished_at='2026-02-02T10:06:00Z' WHERE idempotency_key='autopilot-extract-atoms-drain:source-huge-cap:2026-02-02'`,
+      );
+      await tick('2026-02-02T10:10:00Z');
+      const rows = await engine.executeRaw<{ key: string }>(
+        "SELECT idempotency_key AS key FROM minion_jobs WHERE name = 'extract-atoms-drain' AND idempotency_key LIKE 'autopilot-extract-atoms-drain:source-huge-cap:2026-02-02%' ORDER BY id",
+      );
+      expect(rows.map(r => r.key)).toEqual([
+        'autopilot-extract-atoms-drain:source-huge-cap:2026-02-02',
+        'autopilot-extract-atoms-drain:source-huge-cap:2026-02-02:1',
+      ]);
+    } finally {
+      await engine.setConfig('autopilot.auto_drain.max_usd_per_day', '5');
+    }
+  });
+}, 120_000);
