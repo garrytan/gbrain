@@ -962,10 +962,8 @@ export function applyPageSectionEdit(
     : scan;
   const rep = resolveSectionReplacement(page.slug, visibleScan, section, protectedRanges, maxGrowthBytes, hiddenRanges);  const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
   const newTruth = newTruthBuf.toString('utf8');
-  // A hidden block with no leading newline keeps its line start where the replacement moved it (the block's own
-  // bytes never change: a section holding one is refused above).
-  const shift = rep.bytes.length - (rep.end - rep.start);
-  if (hiddenRanges.some(g => g.start > 0 && truthBuf[g.start] !== 0x0a && truthBuf[g.start - 1] === 0x0a && newTruthBuf[(g.start >= rep.end ? g.start + shift : g.start) - 1] !== 0x0a)) throw mergedHiddenBlockError();
+  // No line-start check is needed here (carbon r14 NOTE 2): a section holding a hidden block is refused above, so its
+  // bytes never change, and a hidden piece opens without its own newline only at the body start or a fence end.
   const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows, hiddenSources);
   return { content: join(afterSegments, 'canonical'), before, after: join(afterSegments, 'view') };
 }
