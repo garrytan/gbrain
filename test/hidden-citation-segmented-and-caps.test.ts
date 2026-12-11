@@ -329,19 +329,20 @@ for (const kind of testBackends()) {
       const { splicePage } = await import('../src/core/page-body/splice.ts');
       const { assertSegmentedCitationsReadable } = await import('../src/core/persistence/page-edit.ts');
       const cases: Array<[string, number, number, WriteAuthority, boolean]> = [
-        ['one line of 513', 513, 513, authority, true], ['513 over 171 lines', 513, 3, authority, true],
+        ['one line of 513', 513, 513, authority, true], ['one line of 2048', 2048, 2048, authority, true], ['513 over 171 lines', 513, 3, authority, true],
         ['one line of 512', 512, 512, authority, false], ['512 over 128 lines', 512, 4, authority, false],
         ['owner, one line of 513', 513, 513, owner, false], ['owner, 513 over 171 lines', 513, 3, owner, false],
       ];
       // Readable cited pages: a missing one reads as unreadable, which would refuse the segmented edit before the bound.
       for (let i = 0; i < 513; i++) await engine.putPage(`c/${i}`, { type: 'note', title: `c ${i}`, compiled_truth: 'Public.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
       let n = 0;
-      const got: unknown[] = [], want: unknown[] = [];
+      const got: unknown[] = [], want: unknown[] = [], reads: Array<{ name: string; path: string; raw: number; refused: boolean }> = [];
       for (const [name, links, perLine, writer, refused] of cases) for (const path of ['inline', 'segmented'] as const) {
         const body = `Cap probe intro\n${lines(links, perLine)}\n`;
-        let aliases = 0;
+        let aliases = 0, raw = 0;
         const target = new Proxy(engine, { get(db, key) {
           if (key === 'resolveSlugWithAlias') return async (...args: unknown[]) => { aliases++; return (db.resolveSlugWithAlias as (...a: unknown[]) => Promise<string>).apply(db, args); };
+          if (key === 'executeRaw') return async (...args: unknown[]) => { raw++; return (db.executeRaw as (...a: unknown[]) => Promise<unknown>).apply(db, args); };
           const value = Reflect.get(db, key, db); return typeof value === 'function' ? value.bind(db) : value;
         } });
         let refusal: string | null = null;
@@ -354,11 +355,15 @@ for (const kind of testBackends()) {
             await assertSegmentedCitationsReadable(target, writer, page!, slug);
           }
         } catch (error) { refusal = (error as { code?: string }).code ?? String(error); }
-        console.log('CITATION_LINK_CAP_SAMPLE', JSON.stringify({ name, path, aliases, refusal: refusal ?? 'none' }));
+        console.log('CITATION_LINK_CAP_SAMPLE', JSON.stringify({ name, path, aliases, raw, refusal: refusal ?? 'none' }));
         // Refused cases spend at most 512 alias lookups before the refusal; a passing case resolves each link once.
         got.push({ name, path, refusal: refusal ?? 'none', lookupsWithinBound: aliases <= (refused ? 512 : links) });
         want.push({ name, path, refusal: refused ? 'edit_citation_limit' : 'none', lookupsWithinBound: true });
+        reads.push({ name, path, raw, refused });
       }
+      // A refused scan reads the database no more than the full 512-link scan on its path: no link past the bound is looked up.
+      const full = (path: string) => reads.find(r => r.name === 'one line of 512' && r.path === path)!.raw;
+      expect(reads.filter(r => r.refused && r.raw > full(r.path))).toEqual([]);
       expect(got).toEqual(want);
     });
   }, 240_000);
