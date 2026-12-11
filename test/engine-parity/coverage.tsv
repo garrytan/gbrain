@@ -421,7 +421,7 @@ upsertChunks	chunks	yes	83	yes	yes	yes	serves
 sealChunks	chunks	yes	192	no	yes	yes	serves
 getChunks	chunks	yes	95	yes	yes	yes	serves
 getChunkPage	chunks	yes	19	no	yes	yes	serves
-getChunkWindows	chunks	yes	16	no	yes	yes	serves
+getChunkWindows	chunks	yes	22	no	yes	yes	serves
 countStaleChunks	chunks	yes	10	no	yes	yes	serves
 sumStaleChunkChars	chunks	yes	4	no	yes	yes	serves
 setPageEmbeddingSignature	chunks	yes	7	no	yes	yes	serves
@@ -756,7 +756,7 @@ readTierProjectionPage	facts	yes	1	no	yes	yes	serves
 readPageInlineBody	facts	yes	2	no	yes	yes	serves
 allocateBodyOccurrenceIds	segmented_body	yes	41	no	yes	yes	serves
 stageSegmentTexts	segmented_body	yes	49	no	yes	yes	serves
-readSegmentTexts	segmented_body	yes	18	no	yes	yes	serves
+readSegmentTexts	segmented_body	yes	19	no	yes	yes	serves
 stageManifestRows	segmented_body	yes	48	no	yes	yes	serves
 readManifest	segmented_body	yes	27	no	yes	yes	serves
 readSegmentedEmbedPage	segmented_body	yes	3	no	yes	yes	serves
