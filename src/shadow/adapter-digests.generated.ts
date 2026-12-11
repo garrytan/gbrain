@@ -73,7 +73,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/chunks.ts", "6c3f11ae1dd080b04a2a7024f253df61217d59d73e857a956fd64826ab739f85"],
 
-  ["store-members/cli-entities.ts", "fe18727b20a31682cb1b163d2fb0b765ac35da3d24d5f12c23508927a9787754"],
+  ["store-members/cli-entities.ts", "423bf8ca750415f1dacef10fc590cabc63dbac80bdd39b49b63ebd13185658c9"],
 
   ["store-members/cli-reads-export.ts", "329ab4b48fee1baf2e15f40334d3d896637b6655dfa8275454d03da71b2d7736"],
 
@@ -141,7 +141,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-purge.ts", "92e071b876ec3b2141d18523b37ff9c2a943ff9f3b11c8c3cd7bed00591947a5"],
 
-  ["store-members/facts-remember.ts", "f4a1ab6b559d96f8d2f3e9a255ef6509d1adda329dba9540db1e15b5475e7fba"],
+  ["store-members/facts-remember.ts", "15d99d6a27ea6f78500e77ca5c95b64bf814a58de375359cfc59c31b7aee3753"],
 
   ["store-members/facts-trust-reads.ts", "437c3d6975bd5e75bcacf923ceb33e3c3db107bea13d6588b453576752f14010"],
 
@@ -249,7 +249,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-spend.ts", "d16b1b1230b688875ded3ba586ab0d29d14d78ea3ed9bebe1a509bf66f7f1476"],
 
-  ["store-members/page-visibility.ts", "1941a97fb7f61bd4e497d5a515ab840800d6c6dd9c0344534a4869b11a5c8942"],
+  ["store-members/page-visibility.ts", "6a73aae0821e86235afdcd79c7cb5cf6ec6ac3a01c4c3d918f1534f143cb1d4b"],
 
   ["store-members/pages.ts", "beccbe45f290f27af28c55ee44bf49877aae4e08f13d248bb7476c5f162f7ba2"],
 
@@ -275,7 +275,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pool-pairs.ts", "8d557aa8fa880c0e6f79988a7f9091792f0b45f5fc0b128bcf0fe81ea1dbb9f0"],
 
-  ["store-members/private-provenance.ts", "79045dc6e9b51f35d3094931871abc2f9b7e156685ddb7e7df8f2693cf16a315"],
+  ["store-members/private-provenance.ts", "5b0859e5b01fc4c12d4660adc367469e17ddb138f80acf93345343e7e3d0f286"],
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 
