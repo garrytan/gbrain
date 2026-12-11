@@ -269,10 +269,12 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
 async function readVisibleKeywordPage(engine: BrainEngine, p: Record<string, unknown>, opts: SearchOpts, paging: SearchPaging, limit: number,
   names: string[] | null, visible: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<KeywordPage> {
   const start = paging.cursor ? paging.cursor.shown : paging.offset;
-  const all = await visibleKeywordRows(engine, String(p.query), opts,
+  const enumerated = visibleKeywordRows(engine, String(p.query), opts,
     (rows, candidateSuperset) => candidateSuperset
       ? visible(rows.map(row => ({ ...row, __keywordCandidateSuperset: true })))
       : visible(rows));
+  // The strict count still bounds the reply: a count past its deadline reports unavailable, never the enumerated number.
+  const [all, strict] = await Promise.all([enumerated, countKeywordMatches(engine, String(p.query), opts, KEYWORD_COUNT_TIMEOUT_MS, enumerated)]);
   const remaining = paging.cursor ? all.filter(r => r.score < paging.cursor!.score || (r.score === paging.cursor!.score && r.page_id > paging.cursor!.page_id)) : all.slice(paging.offset);
   const rows = remaining.slice(0, limit);
   const truncated = remaining.length > limit;
@@ -283,8 +285,9 @@ async function readVisibleKeywordPage(engine: BrainEngine, p: Record<string, unk
     for (const key of CARRIED_PARAMS) if (p[key] !== undefined) next[key] = p[key];
     next.cursor = encodeCursor({ score: last.score, page_id: last.page_id }, start + rows.length, p, names);
   }
-  return { rows, meta: { match: 'keyword', total: Math.min(all.length, KEYWORD_COUNT_CAP), ...(all.length > KEYWORD_COUNT_CAP ? { total_capped: true } : {}),
-    truncated, shown_from: start + 1, shown_to: start + rows.length, ...(next ? { next } : {}) } };
+  const degraded = 'unavailable' in strict ? keywordCountMeta(strict, 0).degraded : undefined;
+  return { rows, meta: { match: 'keyword', total: degraded ? null : Math.min(all.length, KEYWORD_COUNT_CAP), ...(!degraded && all.length > KEYWORD_COUNT_CAP ? { total_capped: true } : {}),
+    truncated, shown_from: start + 1, shown_to: start + rows.length, ...(next ? { next } : {}) }, ...(degraded ? { degraded } : {}) };
 }
 
 /** Bounded statements, exhaustive population: neither a top-K nor a post-filter subtraction can give an exact visible count. */
@@ -340,9 +343,15 @@ export async function visibleKeywordCount(ctx: OperationContext, query: string, 
     if (searchDone && hasCJK(query)) await searchDone.then(() => {}, () => {});
     const waitMs = Math.max(KEYWORD_COUNT_TIMEOUT_MS - (performance.now() - started), KEYWORD_COUNT_GRACE_MS);
     return await countKeywordMatches(ctx.engine, query, countOpts, waitMs, searchDone, async () => {
-      const rows = await visibleKeywordRows(ctx.engine, query, countOpts,
-        (rows, candidateSuperset) => withoutHiddenCitationHits(ctx, { query, match: 'keyword', __keywordOpts: countOpts, ...(candidateSuperset ? { __keywordCandidateSuperset: true } : {}) }, rows));
-      return rows.length;
+      // The strict count runs beside the visible enumeration, so its deadline reports as it does locally. Without
+      // an exclusion, no strict match means no visible match; an exclusion can hide a match the strict count dropped.
+      const [strict, rows] = await Promise.allSettled([Promise.resolve().then(() => ctx.engine.countKeywordPages(query, countOpts)),
+        visibleKeywordRows(ctx.engine, query, countOpts,
+          (rows, candidateSuperset) => withoutHiddenCitationHits(ctx, { query, match: 'keyword', __keywordOpts: countOpts, ...(candidateSuperset ? { __keywordCandidateSuperset: true } : {}) }, rows))]);
+      if (strict.status === 'fulfilled' && strict.value === 0 && !parseQueryOperators(query).hasExclusions) return 0;
+      const failures = [strict, rows].flatMap(r => r.status === 'rejected' ? [r.reason] : []);
+      if (failures.length) throw failures.find(isTimeout) ?? failures[0];
+      return (rows as PromiseFulfilledResult<SearchResult[]>).value.length;
     });
   } catch (error) {
     return { unavailable: requestSignal()?.aborted || isTimeout(error) ? 'timeout' : 'error' };
