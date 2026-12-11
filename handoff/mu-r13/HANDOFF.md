@@ -99,3 +99,20 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
   - c89b5aa515 coverage.tsv (coverage.ts --write); 9866616d25 tallies slug-normalize 17/9 plain+managed (tool row output).
 - neon D2 (master-preserved 3/866) deferred to the master-merge step. Pin date untouched. No master PR.
 - NEXT: apply n3-6-tests-wip.patch on mu-unitB, then C3-5=A items (see earlier sections). Worktree /var/tmp/wt-mu17 detached at 9866616d25, clean.
+
+## Unit B resume (EMBER-mu-r13-NOTES-OK, 2026-12-11 ~03:35-03:50 UTC)
+- 4a2708bb68 N3-6 a+b (C3-7): page-append.ts. Preparation judges the tail's hidden citations by the stored writer
+  (storedWriterSubjectReadings, any reading hides => hidden); request-time catch path uses remoteTargetHidden only when
+  ctx.remote !== false; segmentedRegionTail now guards hidden citations (digest withheld). Tests: D8 owner positive
+  control (readable_by now names member + owner) + segmented CITED test (remote get_page body:none is refused
+  hidden_source_blocks, so the test asserts the digest is absent from that reply).
+  Green: append-concurrency 11/22/22/22/22 (pglite/pg/emb/served/config... pg 11), extract-timeline 20/38/56/56/56, all 0 fail.
+  Red/revert: both tests fail on all 5 arms without the fix (D8 is servedArmStop on served/config Rust arms; N3-9 fixes that).
+  Pushed ff 9866616d25 -> 4a2708bb68.
+- Gates: typecheck 0, engine-dynamic-import ok. check:function-size has 3 trunk FAILs in untouched files
+  (coordinator.ts publishMutation 310, served/client.ts connectServed 312, served/session-calls.ts sessionCalls 305).
+- NEXT: C3-5=A shared resolver at src/core/search/hidden-citation-chunks.ts (search->page-window edge already exists).
+  Plan: remote only (ctx.remote===false returns early); per call cache per page_id; inline: readPageSnapshot +
+  readPageDocument(hideHeld) + hidden block byte ranges (sourceBlocks offsets); span-first (spanHoldsChunk) else
+  unique text match else drop; drop when a hidden range is only partly inside the chunk (header elsewhere);
+  segmented page with any hidden block => drop its chunks. Wire into chunks.ts, get-page-body aroundChunk, evidence.ts.
