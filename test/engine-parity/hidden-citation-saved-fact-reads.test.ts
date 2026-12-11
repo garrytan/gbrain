@@ -85,28 +85,26 @@ async function surfaces(engine: BrainEngine, tool: string, params: Record<string
   return { remote: view(await call(engine, tool, params, bob)), as: view(await asCall(engine, tool, params)), local: view(await call(engine, tool, params)) };
 }
 
-const BY_ENTITY = ['putPage', 'insertFact', 'listFactsByEntity'];
-const CASES: Array<[string, string, Record<string, unknown>, string[]]> = [
-  ['recall by query', 'recall', { query: `${SF.SECRET} ${SF.OPEN}`, limit: 20 }, ['putPage', 'insertFact']],
-  ['recall by entity', 'recall', { entity: SF.ENTITY }, BY_ENTITY],
-  ['recall by recency', 'recall', { limit: 20 }, ['putPage', 'insertFact']],
-  ['entity card recent_facts', 'entity', { name: 'Gerda Example' }, BY_ENTITY],
-  // The pack's cards, its entity facts and its hot facts.
-  ['context_pack card, entity and hot facts', 'context_pack', { entities: [SF.ENTITY] }, BY_ENTITY],
-];
-
-for (const [label, tool, params, methods] of CASES) {
-  parityTest(`${label}: a saved fact quoting a hidden citation bullet reaches neither a remote member nor a --as preview`, {
-    methods,
-  }, async engine => {
-    const bob = await setup(engine);
-    const seen = await surfaces(engine, tool, params, bob);
-    expect({ remote: seen.remote, as: seen.as }).toMatchObject({ remote: HIDDEN_ABSENT, as: HIDDEN_ABSENT });
-    expect(seen.local).toMatchObject({ secret: true, date: true });
-    // The public line beside the hidden bullet still reaches every reader.
-    expect(seen.remote.open && seen.as.open && seen.local.open).toBe(true);
-  });
+async function hiddenFromReaders(engine: BrainEngine, tool: string, params: Record<string, unknown>) {
+  const bob = await setup(engine);
+  const seen = await surfaces(engine, tool, params, bob);
+  expect({ remote: seen.remote, as: seen.as }).toMatchObject({ remote: HIDDEN_ABSENT, as: HIDDEN_ABSENT });
+  expect(seen.local).toMatchObject({ secret: true, date: true });
+  // The public line beside the hidden bullet still reaches every reader.
+  expect(seen.remote.open && seen.as.open && seen.local.open).toBe(true);
 }
+
+const READS = ': a saved fact quoting a hidden citation bullet reaches neither a remote member nor a --as preview';
+parityTest(`recall by query${READS}`, { methods: ['putPage', 'insertFact'] },
+  engine => hiddenFromReaders(engine, 'recall', { query: `${SF.SECRET} ${SF.OPEN}`, limit: 20 }));
+parityTest(`recall by entity${READS}`, { methods: ['putPage', 'insertFact', 'listFactsByEntity'] },
+  engine => hiddenFromReaders(engine, 'recall', { entity: SF.ENTITY }));
+parityTest(`recall by recency${READS}`, { methods: ['putPage', 'insertFact'] }, engine => hiddenFromReaders(engine, 'recall', { limit: 20 }));
+parityTest(`entity card recent_facts${READS}`, { methods: ['putPage', 'insertFact', 'listFactsByEntity'] },
+  engine => hiddenFromReaders(engine, 'entity', { name: 'Gerda Example' }));
+// The pack's cards, its entity facts and its hot facts.
+parityTest(`context_pack card, entity and hot facts${READS}`, { methods: ['putPage', 'insertFact', 'listFactsByEntity'] },
+  engine => hiddenFromReaders(engine, 'context_pack', { entities: [SF.ENTITY] }));
 
 parityTest('context_pack profile: a profile fact quoting a hidden citation bullet reaches neither a remote member nor a --as preview, and a preview reads the member profile', {
   // The profile read runs raw SQL, which a Rust brain refuses (typed raw_sql refusal there).
@@ -122,22 +120,20 @@ parityTest('context_pack profile: a profile fact quoting a hidden citation bulle
   expect({ remote: seen.remote.member, as: seen.as.member, local: seen.local.member }).toEqual({ remote: true, as: true, local: false });
 });
 
-for (const [label, params, methods] of [
-  ['by entity', { entity: SF.ENTITY }, ['putPage', 'insertFact', 'listFactsByEntity']],
-  ['by recency', { limit: 20 }, ['putPage', 'insertFact']],
-] as const) {
-  parityTest(`recall ${label}: a failed hidden-citation check withholds the saved facts and says so`, {
-    methods: [...methods],
-  }, async engine => {
-    const bob = await setup(engine);
-    let calls = 0;
-    const spy = spyOn(visibility, 'remoteTargetHidden').mockImplementation(async () => { calls++; throw new Error('visibility read failed'); });
-    let seen;
-    try { seen = await surfaces(engine, 'recall', params, bob); } finally { spy.mockRestore(); }
-    expect(calls).toBeGreaterThan(0);
-    const NONE = { secret: false, date: false, open: false, withheld: true };
-    expect({ remote: seen.remote, as: seen.as }).toMatchObject({ remote: NONE, as: NONE });
-    // The trusted local caller runs no such check.
-    expect(seen.local).toMatchObject({ secret: true, open: true, withheld: false });
-  });
+async function withheldOnFailedCheck(engine: BrainEngine, params: Record<string, unknown>) {
+  const bob = await setup(engine);
+  let calls = 0;
+  const spy = spyOn(visibility, 'remoteTargetHidden').mockImplementation(async () => { calls++; throw new Error('visibility read failed'); });
+  let seen;
+  try { seen = await surfaces(engine, 'recall', params, bob); } finally { spy.mockRestore(); }
+  expect(calls).toBeGreaterThan(0);
+  const NONE = { secret: false, date: false, open: false, withheld: true };
+  expect({ remote: seen.remote, as: seen.as }).toMatchObject({ remote: NONE, as: NONE });
+  // The trusted local caller runs no such check.
+  expect(seen.local).toMatchObject({ secret: true, open: true, withheld: false });
 }
+
+const WITHHELD = ': a failed hidden-citation check withholds the saved facts and says so';
+parityTest(`recall by entity${WITHHELD}`, { methods: ['putPage', 'insertFact', 'listFactsByEntity'] },
+  engine => withheldOnFailedCheck(engine, { entity: SF.ENTITY }));
+parityTest(`recall by recency${WITHHELD}`, { methods: ['putPage', 'insertFact'] }, engine => withheldOnFailedCheck(engine, { limit: 20 }));

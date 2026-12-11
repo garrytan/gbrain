@@ -77,22 +77,22 @@ async function asCall(engine: BrainEngine, tool: string, params: Record<string, 
 /** Which of `secrets` (and the hidden slug) a reply carries, and whether the public line reached it. */
 const view = (text: string, secrets: readonly string[]) => ({ hidden: secrets.filter(s => text.includes(s)).concat(text.includes(HIDDEN) ? [HIDDEN] : []), open: text.includes(PUBLIC) });
 
-const CASES: Array<[string, string, Record<string, unknown>, readonly string[], string[]]> = [
-  ['entity names[] lead', 'entity', { names: [ENTITY] }, [SECRETS[0]], ['putPage']],
-  ['entity card summary and timeline', 'entity', { name: 'Rowan As Example' }, [SECRETS[0], SECRETS[1]], ['putPage', 'addTimelineEntry']],
-  // The pack's card is world-only for every caller, so its timeline never holds the hidden-source row; its summary
-  // and the always-loaded core tier did reach a preview.
-  ['context_pack card summary and core tier', 'context_pack', { entities: [ENTITY] }, [SECRETS[0], SECRETS[2]], ['putPage', 'addTimelineEntry', 'setConfig', 'listCorePageRows']],
-];
-
-for (const [label, tool, params, secrets, methods] of CASES) {
-  parityTest(`${label}: a hidden citation bullet stays out of a --as preview as it does for a remote member`, { methods }, async engine => {
-    const bob = await seed(engine);
-    const seen = { remote: view(await call(engine, tool, params, bob), secrets), as: view(await asCall(engine, tool, params), secrets), local: view(await call(engine, tool, params), secrets) };
-    expect({ remote: seen.remote.hidden, as: seen.as.hidden }).toEqual({ remote: [], as: [] });
-    // The trusted local caller reads every bullet; the public line reaches every reader.
-    expect(seen.local.hidden).toEqual([...secrets, HIDDEN]);
-    expect([seen.remote.open, seen.as.open, seen.local.open]).toEqual([true, true, true]);
-    return seen;
-  });
+/** One read seen by a remote member, a --as preview and the trusted local caller. */
+async function readAll(engine: BrainEngine, tool: string, params: Record<string, unknown>, secrets: readonly string[]) {
+  const bob = await seed(engine);
+  const seen = { remote: view(await call(engine, tool, params, bob), secrets), as: view(await asCall(engine, tool, params), secrets), local: view(await call(engine, tool, params), secrets) };
+  expect({ remote: seen.remote.hidden, as: seen.as.hidden }).toEqual({ remote: [], as: [] });
+  // The trusted local caller reads every bullet; the public line reaches every reader.
+  expect(seen.local.hidden).toEqual([...secrets, HIDDEN]);
+  expect([seen.remote.open, seen.as.open, seen.local.open]).toEqual([true, true, true]);
+  return seen;
 }
+
+const TAIL = ': a hidden citation bullet stays out of a --as preview as it does for a remote member';
+parityTest(`entity names[] lead${TAIL}`, { methods: ['putPage'] }, engine => readAll(engine, 'entity', { names: [ENTITY] }, [SECRETS[0]]));
+parityTest(`entity card summary and timeline${TAIL}`, { methods: ['putPage', 'addTimelineEntry'] },
+  engine => readAll(engine, 'entity', { name: 'Rowan As Example' }, [SECRETS[0], SECRETS[1]]));
+// The pack's card is world-only for every caller, so its timeline never holds the hidden-source row; its summary
+// and the always-loaded core tier did reach a preview.
+parityTest(`context_pack card summary and core tier${TAIL}`, { methods: ['putPage', 'addTimelineEntry', 'setConfig', 'listCorePageRows'] },
+  engine => readAll(engine, 'context_pack', { entities: [ENTITY] }, [SECRETS[0], SECRETS[2]]));

@@ -179,7 +179,7 @@ getPage	pages	yes	426	yes	yes	yes	serves
 readPageSnapshot	pages	yes	178	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	21	no	yes	yes	serves
-putPage	pages	yes	1856	yes	yes	yes	serves
+putPage	pages	yes	1893	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -333,7 +333,7 @@ listQuestionEvidenceJoin	pages	yes	1	no	yes	yes	refuses:pages
 hasNewQuestionPages	pages	yes	1	no	yes	yes	refuses:pages
 hasNewQuestionFacts	pages	yes	1	no	yes	yes	serves
 lockQuestionEvidenceRows	pages	yes	1	no	yes	yes	refuses:pages
-searchKeyword	search	yes	69	yes	yes	yes	serves
+searchKeyword	search	yes	71	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	22	no	yes	yes	serves
 searchTitles	search	yes	23	yes	yes	yes	serves
@@ -417,10 +417,10 @@ listWithdrawalChunks	chunks	yes	1	no	yes	yes	serves
 deleteChunksForPages	chunks	yes	3	no	yes	yes	serves
 listContextualModeCandidates	chunks	yes	1	no	yes	yes	serves
 resolveFrozenHits	chunks	yes	6	no	yes	yes	serves
-upsertChunks	chunks	yes	83	yes	yes	yes	serves
-sealChunks	chunks	yes	192	no	yes	yes	serves
-getChunks	chunks	yes	95	yes	yes	yes	serves
-getChunkPage	chunks	yes	27	no	yes	yes	serves
+upsertChunks	chunks	yes	86	yes	yes	yes	serves
+sealChunks	chunks	yes	196	no	yes	yes	serves
+getChunks	chunks	yes	96	yes	yes	yes	serves
+getChunkPage	chunks	yes	30	no	yes	yes	serves
 getChunkWindows	chunks	yes	40	no	yes	yes	serves
 countStaleChunks	chunks	yes	10	no	yes	yes	serves
 sumStaleChunkChars	chunks	yes	4	no	yes	yes	serves
@@ -519,7 +519,7 @@ listMaterializedMarkerPages	timeline	yes	3	no	yes	yes	serves
 rewriteTimelineRow	timeline	yes	2	no	yes	yes	serves
 listDateBulletPages	timeline	yes	2	no	yes	yes	serves
 listConnectorFencePages	timeline	yes	2	no	yes	yes	serves
-addTimelineEntry	timeline	yes	103	yes	yes	yes	serves
+addTimelineEntry	timeline	yes	105	yes	yes	yes	serves
 addTimelineEntriesBatch	timeline	yes	4	no	yes	yes	serves
 getTimeline	timeline	yes	57	yes	yes	yes	serves
 getTimelineForDate	timeline	yes	11	no	yes	yes	serves
@@ -535,10 +535,10 @@ listEventProjectionRows	timeline	yes	3	no	yes	yes	serves
 readEventProjectionId	timeline	yes	1	no	yes	yes	serves
 deleteEventProjections	timeline	yes	3	no	yes	yes	serves
 restoreEventProjection	timeline	yes	2	no	yes	yes	serves
-mergeOntologyFact	ontology	yes	33	no	yes	yes	serves
-getOntology	ontology	yes	19	no	yes	yes	serves
+mergeOntologyFact	ontology	yes	36	no	yes	yes	serves
+getOntology	ontology	yes	21	no	yes	yes	serves
 discoverOntologyDimensions	ontology	yes	3	no	yes	yes	serves
-findOntologyConflicts	ontology	yes	8	no	yes	yes	serves
+findOntologyConflicts	ontology	yes	9	no	yes	yes	serves
 listRekeyLosers	ontology	yes	2	no	yes	yes	serves
 repointSupersededToKept	ontology	yes	1	no	yes	yes	serves
 clearOntologySlots	ontology	yes	1	no	yes	yes	serves
@@ -684,8 +684,8 @@ countCoalescibleSynthJobs	dream	yes	1	no	yes	yes	serves
 listWaitingChildJobIds	dream	yes	1	no	yes	yes	serves
 listDreamChildJobTimings	dream	yes	1	no	yes	yes	serves
 countRecentDreamSynthSubmissions	dream	yes	1	no	yes	yes	serves
-writeContradictionsRun	contradictions	yes	5	no	yes	yes	serves
-loadContradictionsTrend	contradictions	yes	3	no	yes	yes	serves
+writeContradictionsRun	contradictions	yes	7	no	yes	yes	serves
+loadContradictionsTrend	contradictions	yes	5	no	yes	yes	serves
 getContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 putContradictionCacheEntry	contradictions	yes	2	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
@@ -716,11 +716,11 @@ hasActiveFactText	facts	yes	2	no	yes	yes	serves
 readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
-insertFact	facts	yes	227	yes	yes	yes	serves
-insertFacts	facts	yes	380	no	yes	yes	serves
+insertFact	facts	yes	242	yes	yes	yes	serves
+insertFacts	facts	yes	383	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	107	no	yes	yes	serves
-listFactsByEntity	facts	yes	84	yes	yes	yes	serves
+listFactsByEntity	facts	yes	93	yes	yes	yes	serves
 listFactsSince	facts	yes	61	yes	yes	yes	serves
 listFactsKeyset	facts	yes	13	no	yes	yes	serves
 listFactsBySession	facts	yes	18	yes	yes	yes	serves
@@ -802,7 +802,7 @@ installSegmentedVectors	segmented_body	yes	2	no	yes	yes	serves
 listLiveEmbedSegments	segmented_body	yes	1	no	yes	yes	serves
 listSegmentChunkRows	segmented_body	yes	1	no	yes	yes	serves
 listInlineVersionTexts	versions	yes	2	no	yes	yes	serves
-createVersion	versions	yes	114	no	yes	yes	serves
+createVersion	versions	yes	115	no	yes	yes	serves
 getVersions	versions	yes	47	no	yes	yes	serves
 readLatestVersionId	versions	yes	1	no	yes	yes	serves
 readLatestVersionIdAtTier	versions	yes	1	no	yes	yes	serves
@@ -843,7 +843,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
 getConfig	config	yes	72	no	yes	yes	serves
-setConfig	config	yes	185	no	yes	yes	serves
+setConfig	config	yes	188	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	7	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -1498,7 +1498,7 @@ listExportWithdrawals	cli_reads_export	yes	4	no	yes	yes	serves
 listPurgeTombstones	cli_reads_export	yes	1	no	yes	yes	serves
 readExportPageRows	cli_reads_export	yes	4	no	yes	yes	serves
 normalizeFenceLines	cli_reads_export	yes	7	no	yes	yes	serves
-readSegmentedPageHead	cli_reads_export	yes	12	no	yes	yes	serves
+readSegmentedPageHead	cli_reads_export	yes	13	no	yes	yes	serves
 readBodyManifestRows	cli_reads_export	yes	5	no	yes	yes	serves
 readBodyManifestMeta	cli_reads_export	yes	2	no	yes	yes	serves
 readBodyManifestOutline	cli_reads_export	yes	1	no	yes	yes	serves
@@ -1893,7 +1893,7 @@ readOntologyRival	facts_trust	yes	3	no	yes	yes	serves
 listBeliefStreamSlugs	facts_trust	yes	1	no	yes	yes	serves
 readFactsEmbeddingColumn	facts_recall	yes	8	no	yes	yes	serves
 listNearestFacts	facts_recall	yes	6	no	yes	yes	serves
-listFactSourcePages	facts_recall	yes	2	no	yes	yes	serves
+listFactSourcePages	facts_recall	yes	3	no	yes	yes	serves
 listTypedClaimFactsAtPages	facts_recall	yes	2	no	yes	yes	serves
 listFactHoldingRefs	facts_recall	yes	3	no	yes	yes	serves
 listSlotRows	facts_recall	yes	11	no	yes	yes	serves
@@ -1980,7 +1980,7 @@ listPageVersionFenceBodies	belief_purge_ledger	yes	1	no	yes	yes	serves
 listLifetimeClaimEvents	belief_purge_ledger	yes	1	no	yes	yes	serves
 listPurgeCarrierVersions	belief_purge_ledger	yes	2	no	yes	yes	serves
 listKnownBeliefSubjectKeys	belief_purge_ledger	yes	1	no	yes	yes	serves
-listCorePageRows	trust_tier_reads	yes	10	no	yes	yes	serves
+listCorePageRows	trust_tier_reads	yes	11	no	yes	yes	serves
 listPendingCoreEditNotices	trust_tier_reads	yes	5	no	yes	yes	serves
 listTrustScanRows	trust_tier_reads	yes	4	no	yes	yes	serves
 countUnscannedTrustRows	trust_tier_reads	yes	4	no	yes	yes	serves
