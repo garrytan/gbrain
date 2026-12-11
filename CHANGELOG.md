@@ -10,6 +10,66 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.834.0] - 2026-12-11
+
+**Add content-derived date headers and deterministic calendar-date search boost, plus a concise turn-context verification and abstention cue.**
+
+- Added zero-dependency native `ClaudeCliDriver` (with read-only supervisor `CLAUDE_CONFIG_DIR`, `--setting-sources user --strict-mcp-config --settings`, UDS `PreToolUse` and `Elicitation` bridge, and opt-in `--bare` profile) and flag-gated `CodexAppServerDriver` (with schema-hash verification, strict `steer_now` vs `auto` turn handling, and reconnect approval deduplication and conflict refusal) wired into `RelayV2DriverRegistry`, plus PR 3 worker event-batch bisection, UDS fallback probing, and sweeper ordering polish.
+
+<!-- public-surface: no-behavior-change: additive relay worker subcommand and serve flags; existing v1 and v2 relay commands and flags unchanged -->
+**Add Agent Relay v2 Worker Wire RPC with four transactional fences, non-persistent artifact quarantine, lease and handoff sweeper, universal ACP stdio driver for seven harnesses, and local or remote worker daemon CLI.**
+
+**Include migrated legacy meeting notes in attendance repair and tighten retired-meeting publication checks.**
+
+<!-- public-surface: no-behavior-change: align get_page context parameter description with existing grep requirement (#11360); runtime validation unchanged -->
+**Hardened link, paging, slice, open-loops, doctor, worker claim, belief-ledger, Life Chronicle, OpenClaw turn-rule, MiniMax M4, and chunked-upload behaviors across community wave 6.**
+
+**Fix graduation tombstone resume, concurrent index migration readiness, hold sighting merges, extraction checkpoints, git census totals, graph health score errors, and shadow seed commands.**
+
+**Isolate heavy export-surface tests across CI runners and cut their memory use so unit shards stay within 16 GB.**
+
+### Added
+- Surface validated content-derived dates and titles (`event_date`, `date`, `published`, `filename`, and authored frontmatter `created`) across CLI search/query/recall output, MCP `recall` page rows, and temporal reranker document headers while ignoring row-timestamp `fallback` dates (GST-6064).
+- Add deterministic zero-LLM calendar-date and seasonal-window query parsing, rescue arm, and bounded ranking boost against `effective_date` and page titles across keyless, vector-fallback, hybrid, and reranked retrieval paths (GST-6064).
+- Append a concise one-line entity/scope verification and explicit abstention cue to `tail_ephemeral` and proactive turn context while preserving frozen prompt-cache prefixes and historical folded messages (GST-6154).
+
+- Add `POST /relay/v2/worker/*` endpoints with four route-specific transactional fences (A/B/C/D), non-persistent in-memory artifact quarantine that writes zero SQLite and zero WAL bytes on rejected secret artifacts, and background lease, command, approval, and handoff sweeper.
+- Add universal ACP stdio driver (`AcpStdioSession`) covering `claude-code`, `codex`, `gemini-cli`, `antigravity`, `opencode`, `hermes`, and `openclaw` with stable ACP v1 default, opt-in pinned ACP v2, strict allowlist child environment, 16 KiB streaming hold-back redaction, and honest ACP v1 steer semantics.
+- Add `gbrain relay worker start|probe|repo` commands (including `--audience` and `--token-file`), `--with-local-worker`, `--worker-uds`, `--worker-socket`, `--worker-secret-path`, and `--experimental-acp-v2` serve flags, mode-0600 local UDS transport with 96-byte path fallback, and 20-second wall-clock self-fencing.
+
+- Offered `MiniMax-M4` in the built-in MiniMax chat provider recipe and unpriced-model list (#11347, contributed by @octo-patch).
+
+### Fixed
+- Include migrated `note` pages carrying `legacy_type: meeting` across attendance-repair preview, preparation, and apply while keeping frontmatter unmaterialized and respecting retired meeting suppression.
+- Recheck quarantine status and slug identity before writing meeting timeline entries, and pin meeting content hashes in managed timeline intents so concurrent edits, renames, or quarantine markers drop stale rows.
+- Preserve explicit body wikilink mentions when reconciling a stale live checkout against an already retired database meeting without restoring inferred plain-text or frontmatter attendance.
+
+- Refused empty or whitespace `--link-type` and `--link-source` selectors on `remove_link`, `get_links`, `get_backlinks`, and `traverse_graph` so empty inputs no longer widen listings or deletions (#11363, contributed by @Masashi-Ono0611).
+- Enforced strict canonical base64url round-trip decoding on link listing continuations so altered cursor text fails with `link_cursor_invalid` (#11365, contributed by @Masashi-Ono0611).
+- Reported explicit doctor `warn` checks (`check_errored`) when folder access policy inventory reads fail instead of treating an unreadable inventory as a clean empty list (#11366, contributed by @Masashi-Ono0611).
+- Surfaced doctor warnings in `brainstorm_health` when `search.track_retrieval` or `calibration_profiles` queries fail while preserving compatibility for genuinely missing pre-v0.36.1 `calibration_profiles` tables (#11367, contributed by @Masashi-Ono0611).
+- Matched `get_page` grep terms across long-line piece boundaries, tracked CommonMark fence lengths with `stepCodeFence` so shorter inner fences no longer split fenced paragraphs into table rows, and clarified the `context` parameter help to distinguish CLI/direct rejection from MCP `appliesWith` ignoring without `grep` (#11359, #11360, #11361, contributed by @Masashi-Ono0611).
+- Rejected `known_names` continuation cursors whose ordinal is at or beyond the current roster length with `invalid_params` instead of returning a complete empty page (#11362, contributed by @Masashi-Ono0611).
+- Rejected impossible calendar dates on `open_loops` `as_of` timestamps with `invalid_params` instead of rolling them into the next month (#11364, contributed by @Masashi-Ono0611).
+- Recovered committed job claims by queue and lock token when `CONNECTION_STUCK` or a retryable database connection drop loses the `UPDATE ... RETURNING` reply (#11354, contributed by @Kkkkkuro).
+- Wrapped `replaceConceptProvenanceLinks` link mutations in `lockedBeliefBatch` with post-commit `markBeliefCommits` so concept synthesis keeps zero belief-ledger drift (#11211, contributed by @Kkkkkuro).
+- Stopped `writeEventPage` from writing the parser-reserved `type` key into event frontmatter and recognized as-written event hashes on both managed and unmanaged Life Chronicle paths so unchanged rewrites keep ownership without holding generations as `no_proof` (#11370, contributed by @benlim-a11y).
+- Updated the OpenClaw per-turn rule and docs to name `tool_search`, `tool_describe`, and `dispatch_action` alongside the Code Mode `exec` / `catalog.search` / `MCP.<server>` route instead of a nonexistent `tool_call` tool (#11371, contributed by @liupeitao).
+- Forwarded `content_origin` through `uploadPageBody` and `runPutFile` chunked uploads onto `commit_page_upload`, and failed closed on oversized local `put --file --content-origin` writes instead of silently bypassing origin trust stamping.
+
+- Made `gbrain migrate --resume` write a missing graduation tombstone when the manifest already reached `graduated` and the renamed `.graduated-<run_id>` datastore exists, clearing `doctor` `graduation_interrupted` and reporting `--resume` from `migrate --status` until the tombstone is written (#11387, GST-6193).
+- Made `buildIndexOnline` throw by default when PostgreSQL reports an invalid index still being built by another session, keeping `v267` and sibling online-index migrations (including `v257`) pending until the competing build finishes while callers that inspect `building` opt in via `reportBuilding` (#11395, GST-6193).
+- Grouped identical bound quarantine holds by their full content, decision, and provenance tuple during `v333` upgrades before selecting keepers, so an earlier differing hold no longer splits later identical sightings while distinct release decisions stay separate (#11397, GST-6193).
+- Checked the abort signal after each extraction callback in `runSegmentedBackstop`, keeping cancelled extraction windows `partial` and replayable while clean empty extractions still settle once (#11391, GST-6193).
+- Bound paid-reextract memos in `recordReextractMemo` and `conversationPaidSql` to the version hash and effective date recorded on inline terminal audit facts, so concurrent body edits and date-only changes stay eligible for extraction (#11394, GST-6193).
+- Included live pages waiting for re-derivation in `sources git-gap` `live_pages` totals and text summaries while keeping them excluded from comparison, and aligned doctor `censusWindow` formatting (#11390, GST-6193).
+- Isolated `graph_coverage` and `brain_score` error handling inside doctor's `graphCoverageEntry` so an entity census query failure no longer suppresses a separately readable brain score (#11392, GST-6193).
+- Checked `--skip-disk-check` before opening the temporary `.seed-plan-*` sizing store in `gbrain engine shadow seed`, skipping the sizing estimate while keeping the 1 GiB runtime floor (#11393, GST-6193).
+- Updated `gbrain engine shadow status` to advise `gbrain engine shadow seed --reseed --yes` after an interrupted retirement instead of the plain `seed` command that refuses with `reseed_interrupted` (#11396, GST-6193).
+
+- Isolate `test/export-surface-normalization.test.ts` and `test/export-surface-golden.test.ts` across separate CI runners so memory-heavy unit tests do not land on the same 16 GB machine.
+- Scope synthetic export-surface probes to their probe subpath and release finished compiler heaps between runs, cutting peak memory from 12.6 GB to 3.9 GB on normalization tests and from 8.5 GB to 4.3 GB on golden tests.
+
 ## [0.60.833.0] - 2026-12-10
 
 **Hosted Codex and Claude Code connections can now keep bearer tokens out of harness config files by opting into `--headers-helper`, writing Codex `http_headers_helper` and Claude Code `headersHelper` backed by GBrain's mode-0600 store and automatic OAuth token refresh.**

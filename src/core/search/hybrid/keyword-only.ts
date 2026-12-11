@@ -70,6 +70,7 @@ async function keylessRowStages(
   relationalList: SearchResult[],
   postFusionOpts: PostFusionOpts,
   held: SearchResult[],
+  temporalList: SearchResult[] = [],
 ): Promise<SearchResult[]> {
   const { engine, query, opts, resolvedMode, ctBoost, aliasHopOpts } = req;
   // v0.43 — fuse the relational arm with keyword so typed-edge answers
@@ -79,19 +80,21 @@ async function keylessRowStages(
   // chunk-grain keyword FTS alone fails (D1).
   // issue #160: stamp unverified stubs BEFORE fusion so the compiled-truth
   // boost skips them (flag survives fusion's result spread).
-  await stampUnverifiedExtractions(engine, [...keywordResults, ...titleResults, ...relationalList], opts);
+  await stampUnverifiedExtractions(engine, [...keywordResults, ...titleResults, ...relationalList, ...temporalList], opts);
   let noEmbedResults = keywordResults;
   const trace = held.length ? undefined : opts?.explainTarget;
   if (trace) {
     trace.observe('arm:keyword', keywordResults);
     trace.observe('arm:title', titleResults);
     trace.observe('arm:relational', relationalList);
+    if (temporalList.length > 0) trace.observe('arm:temporal_date', temporalList);
   }
-  if (relationalList.length > 0 || titleResults.length > 0) {
+  if (relationalList.length > 0 || titleResults.length > 0 || temporalList.length > 0) {
     const fk = opts?.rrfK ?? RRF_K;
     const noEmbedLists: FusionListEntry[] = [{ list: keywordResults, k: fk, arm: 'keyword' }];
     if (titleResults.length > 0) noEmbedLists.push({ list: titleResults, k: fk, arm: 'title' });
     if (relationalList.length > 0) noEmbedLists.push({ list: relationalList, k: fk, arm: 'relational' });
+    if (temporalList.length > 0) noEmbedLists.push({ list: temporalList, k: fk, arm: 'temporal_date' });
     noEmbedResults = rrfFusionWeighted(noEmbedLists, ctBoost, opts?.explain === true || trace !== undefined);
   }
   let pageBlock: Map<string, number> | undefined;
@@ -250,11 +253,12 @@ export async function searchWithoutEmbeddings(
   relationalList: SearchResult[],
   postFusionOpts: PostFusionOpts,
   providerProbe: string | undefined,
+  temporalList: SearchResult[] = [],
 ): Promise<SearchResult[]> {
   const { engine, query, opts, resolvedMode, resolvedCol, limit, offset, suggestions, detailResolved, degraded } = req;
   const { earlyModality, keywordResults } = lexical;
   const trace = opts?.explainTarget;
-  const noEmbedHopped = await keylessRowStages(req, lexical, relationalList, postFusionOpts, []);
+  const noEmbedHopped = await keylessRowStages(req, lexical, relationalList, postFusionOpts, [], temporalList);
   // System One S3 evidence gate (no-op when the slot is off), at the fused path's position.
   const noEmbedGated = await applyEvidenceGate(req.decide, query, noEmbedHopped);
   // #3995 — guaranteed page-1 relational evidence: a fired arm's answer is
@@ -339,6 +343,7 @@ export async function searchVectorFallback(
   { earlyModality, keywordResults, titleResults, subqueryKeywordArms, exactLookupOpts }: LexicalArms,
   relationalList: SearchResult[],
   postFusionOpts: PostFusionOpts,
+  temporalList: SearchResult[] = [],
 ): Promise<SearchResult[]> {
   const { engine, query, opts, resolvedMode, resolvedCol, limit, offset, suggestions, detailResolved, ctBoost, aliasHopOpts, degraded } = req;
   // Embed/vector failed silently; record that vector did not run.
@@ -351,13 +356,14 @@ export async function searchVectorFallback(
   // issue #160: stamp unverified stubs BEFORE fusion (see the
   // no-embedding-provider path for rationale).
   const subqueryLexRows = subqueryKeywordArms?.flatMap((a) => a.list) ?? [];
-  await stampUnverifiedExtractions(engine, [...keywordResults, ...subqueryLexRows, ...titleResults, ...relationalList], opts);
+  await stampUnverifiedExtractions(engine, [...keywordResults, ...subqueryLexRows, ...titleResults, ...relationalList, ...temporalList], opts);
   let fallbackResults = keywordResults;
   const trace = opts?.explainTarget;
   if (trace) {
     trace.observe('arm:keyword', keywordResults);
     trace.observe('arm:title', titleResults);
     trace.observe('arm:relational', relationalList);
+    if (temporalList.length > 0) trace.observe('arm:temporal_date', temporalList);
   }
   if (resolvedMode.subquery_fusion === 'max_rrf' && subqueryKeywordArms && subqueryKeywordArms.length > 0) {
     const fk = opts?.rrfK ?? RRF_K;
@@ -366,6 +372,7 @@ export async function searchVectorFallback(
       keywordFusionList: keywordResults,
       titleFusionList: titleResults,
       relationalList,
+      temporalList,
       subqueryKeywordArms,
       includeRelational: relationalList.length > 0,
       ks: { vectorK: fk, textRrfK: fk, imageRrfK: fk, keywordK: fk, baseRrfK: fk },
@@ -376,11 +383,12 @@ export async function searchVectorFallback(
       applyBoost: ctBoost,
       attribute: opts?.explain === true || trace !== undefined,
     }).results;
-  } else if (relationalList.length > 0 || titleResults.length > 0) {
+  } else if (relationalList.length > 0 || titleResults.length > 0 || temporalList.length > 0) {
     const fk = opts?.rrfK ?? RRF_K;
     const fallbackLists: FusionListEntry[] = [{ list: keywordResults, k: fk, arm: 'keyword' }];
     if (titleResults.length > 0) fallbackLists.push({ list: titleResults, k: fk, arm: 'title' });
     if (relationalList.length > 0) fallbackLists.push({ list: relationalList, k: fk, arm: 'relational' });
+    if (temporalList.length > 0) fallbackLists.push({ list: temporalList, k: fk, arm: 'temporal_date' });
     fallbackResults = rrfFusionWeighted(fallbackLists, ctBoost, opts?.explain === true || trace !== undefined);
   }
   if (fallbackResults.length > 0) {
