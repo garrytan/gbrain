@@ -69,6 +69,7 @@ import { assertNoHiddenSourceBlocks, withoutHiddenSourceBullets } from './timeli
 import { hiddenSourceSlugs } from '../timeline-source-blocks.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { chunkGenerationProbe, chunkManifestReads } from '../search/safe-chunks.ts';
+import { withoutHiddenCitationChunks } from '../search/hidden-citation-chunks.ts';
 import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSectionWithSpan, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
 import { inspectSlugLineAnchor, LINE_ANCHOR_CONTEXT, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor, type SlugLineAnchorResult } from '../line-anchors.ts';
 export { inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor };
@@ -438,7 +439,10 @@ function envelopeText(text: string, quarantined: QuarantinedView | null, trust: 
 async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocument, chunkId: number, contextLines: number, maxBytes: number, revision: string):
   Promise<{ window: WindowSlice | null; chunkText: string; anchor: 'stored_span' | 'located' | 'chunk_only'; span?: { byte_start: number; byte_end: number } }> {
   const row = await ctx.engine.readWindowChunk(chunkId, Number(page.id));
-  if (!row || (doc.segments && !doc.segments.body.rows.some(r => r.occurrenceId === Number(row.occurrence_id)))) {
+  // C3-5: a chunk cut inside a citation block this caller cannot see answers like a chunk that is not on the page.
+  if (!row || (doc.segments && !doc.segments.body.rows.some(r => r.occurrenceId === Number(row.occurrence_id)))
+    || (await withoutHiddenCitationChunks(ctx, [{ page_id: Number(page.id), chunk_source: row.chunk_source, chunk_text: row.chunk_text,
+      projected_byte_start: row.projected_byte_start == null ? null : Number(row.projected_byte_start), projected_byte_end: row.projected_byte_end == null ? null : Number(row.projected_byte_end) }])).length === 0) {
     throw opError('revision_changed', `Chunk ${chunkId} is not part of page ${page.slug} at its current revision.`,
       "The page was re-chunked or edited since that search. Search again for a current chunk_id, or read the page's outline.",
       { legacy_error: 'invalid_params', detail: JSON.stringify({ revision, chunk_id: chunkId }),

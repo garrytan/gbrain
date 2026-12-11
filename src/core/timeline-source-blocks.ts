@@ -43,6 +43,19 @@ export async function filterSourceBlocks(engine: BrainEngine, sourceId: string, 
   return (await hiddenBlocks(engine, sourceId, body, hidden)).filter(block => !block.hidden).map(block => block.text).join('\n');
 }
 
+/** C3-5: the UTF-8 byte ranges of `body` that hold a citation block `hidden` hides (offsets relative to `body`). */
+export async function hiddenBlockRanges(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string) => Promise<boolean>): Promise<Array<{ start: number; end: number }>> {
+  if (!body.includes('|')) return [];
+  const ranges: Array<{ start: number; end: number }> = [];
+  let at = 0;
+  for (const block of await hiddenBlocks(engine, sourceId, body, hidden)) {
+    const bytes = Buffer.byteLength(block.text, 'utf8');
+    if (block.hidden) ranges.push({ start: at, end: at + bytes });
+    at += bytes + 1;
+  }
+  return ranges;
+}
+
 /** Missing or reworded unseen blocks are not a request to delete them. Visible blocks remain caller-owned. */
 export async function restoreSourceBlocks(engine: BrainEngine, sourceId: string, slug: string, content: string, existing: Page,
   hidden: (slug: string) => Promise<boolean>): Promise<string> {

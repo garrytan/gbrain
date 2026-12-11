@@ -33,6 +33,7 @@
 import type { SearchResult } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { filterSourceBlocks } from '../timeline-source-blocks.ts';
+import { withoutHiddenCitationChunks } from './hidden-citation-chunks.ts';
 // `remoteTargetHidden` loads lazily: a static import of persistence/page-visibility.ts from here closes a
 // module-init cycle (page-visibility → search/private-visibility → crag → evidence) that leaves crag's
 // rerank-gate constants uninitialized when a test file imports this module first (seen as "Cannot access
@@ -157,7 +158,8 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     .map(r => [Number(r.id), String(r.source_id)] as const));
   const lexemes = queryLexemes(String(p.query ?? ''));
   const kept: SearchResult[] = [];
-  for (const row of rows) {
+  // C3-5: a hit cut inside a hidden citation block (no bullet line for the text filter below) never surfaces.
+  for (const row of await withoutHiddenCitationChunks(ctx, rows, p)) {
     const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
     if (!text) { kept.push(row); continue; }
     const visible = await filterSourceBlocks(ctx.engine, refs.get(Number(row.page_id)) ?? 'default', text,
