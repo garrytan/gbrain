@@ -46,6 +46,7 @@ async function seed(engine: BrainEngine): Promise<Caller> {
     { page_id: page.id, row_num: 2, claim: PRIVATE_CLAIM, kind: 'take', holder: 'garry-example', weight: 0.5 },
   ]);
   await engine.putPage('people/whois-hidden-example', { type: 'person', title: WHOIS_NAME, compiled_truth: 'Kept private.', timeline: '', frontmatter: { visibility: 'private' } });
+  await engine.putPage('questions/q1', { type: 'question', title: 'Pinned question', compiled_truth: QUESTION, timeline: '', frontmatter: { pinned_question: { id: 'q1' } } });
   await engine.insertPinnedQuestion({ sourceId: 'default', slug: 'questions/q1', question: QUESTION, scopeSlugPrefix: null, scopeEntity: null,
     state: 'active', inactiveReason: null, publishMode: 'publish', createdBy: FIXTURE_OWNER });
   await addMember(engine, MEMBER);
@@ -97,3 +98,17 @@ parityTest('whois: a --as preview finds no private page by name, as a remote mem
     return seen;
   });
 
+parityTest('questions_list: a --as preview of a member who is not the owner lists no pinned question, as a remote member is refused',
+  { methods: ['insertPinnedQuestion', 'listPinnedQuestions'] }, async engine => {
+    const seen = await threeWays(engine, 'questions_list', {}, t => ({ lists: t.includes(QUESTION), refused: t.includes('question_owner_only') }));
+    expect(seen).toEqual({ remote: { lists: false, refused: true }, as: { lists: false, refused: true }, local: { lists: true, refused: false } });
+    return seen;
+  });
+
+parityTest('questions_list: a --as preview of the owner still lists the pinned question',
+  { methods: ['insertPinnedQuestion', 'listPinnedQuestions'] }, async engine => {
+    await seed(engine);
+    const seen = (await asCall(engine, FIXTURE_OWNER, 'questions_list', {})).includes(QUESTION);
+    expect(seen).toBe(true);
+    return seen;
+  });
