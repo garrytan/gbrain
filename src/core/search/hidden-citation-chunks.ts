@@ -5,7 +5,8 @@
  * holds no bullet line, so the filter cannot see it. The resolver locates each chunk in its page's projected document
  * (the stored span when spanHoldsChunk passes, else a unique text match) and drops it when a hidden block starts
  * before the chunk and runs into it; a chunk it cannot locate on a page with a hidden block is dropped too, and so is
- * every chunk of a segmented page that holds one. Fail closed: a page the batched read does not return is dropped.
+ * every chunk of a segmented page that holds one (a failed segment read checks its stored chunks instead, SRF). Fail
+ * closed: a page the batched read does not return is dropped.
  * A trusted local caller returns before any read; one batched page read per call, one view per distinct page.
  */
 import type { BrainEngine } from '../engine.ts';
@@ -15,6 +16,7 @@ import { chunkDocumentSpan, readPageDocument, spanHoldsChunk, TIMELINE_SEPARATOR
 import { openSegmentedBody, segmentedRegionTexts } from '../page-body/read-range.ts';
 import { hiddenBlockRanges, hiddenSourceSlugs } from '../timeline-source-blocks.ts';
 import { unquoteAnyTranscriptText } from './transcript-quote.ts';
+import { segmentFallbackDrops } from './hidden-citation-fallback.ts';
 
 /** The one read the resolver makes per call (a seam tests count). */
 export const citationReads = {
@@ -70,8 +72,11 @@ async function pageView(ctx: OperationContext, page: ChunkWindowPage): Promise<P
   const hidden = (slug: string) => remoteTargetHidden(ctx.engine, true, page.source_id, slug);
   if (page.segmented) {
     const body = await openSegmentedBody(ctx.engine, { pageId: page.page_id });
-    const slugs = await hiddenSourceSlugs(ctx.engine, page.source_id, await segmentedRegionTexts(ctx.engine, body), hidden);
-    return slugs.size > 0 ? { drop: true } : { drop: false, doc: { bytes: Buffer.alloc(0), timelineByte: -1 }, text: '', hidden: [], spans: new Map() };
+    // SRF: a failed segment read falls back to the page's stored chunks, kept only when they tile it and hide nothing.
+    const texts = await segmentedRegionTexts(ctx.engine, body).catch(() => null);
+    const drops = texts ? (await hiddenSourceSlugs(ctx.engine, page.source_id, texts, hidden)).size > 0
+      : await segmentFallbackDrops(ctx.engine, page, body, (requests, opts) => citationReads.pages(ctx.engine, requests, opts), hidden);
+    return drops ? { drop: true } : { drop: false, doc: { bytes: Buffer.alloc(0), timelineByte: -1 }, text: '', hidden: [], spans: new Map() };
   }
   const doc = await readPageDocument(ctx.engine, page);
   const text = doc.bytes.toString('utf8');
