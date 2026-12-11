@@ -231,8 +231,17 @@ const NATIVE_ROOT = Symbol.for('gbrain.rust-engine.nativeRoot');
 export function bindStoreNativeRoot(brain: object, root: object): void {
   (brain as object & { [NATIVE_ROOT]?: object })[NATIVE_ROOT] = root;
 }
+/**
+ * An own-property read of one of the handle's hidden slots: `Reflect.getOwnPropertyDescriptor`, never a property
+ * read. A Proxy test double whose get trap invents a function for every property would otherwise defeat the slot
+ * (a fresh function each read is never the cached promise, and a write onto it never sticks), so every slot read
+ * goes through here. Writes stay plain assignment (no set trap invents values).
+ */
+function ownSlot(handle: object, slot: symbol): unknown {
+  return Reflect.getOwnPropertyDescriptor(handle, slot)?.value;
+}
 function nativeRootOf(handle: object): object {
-  return (handle as object & { [NATIVE_ROOT]?: object })[NATIVE_ROOT] ?? handle;
+  return (ownSlot(handle, NATIVE_ROOT) as object | undefined) ?? handle;
 }
 /**
  * A seed transition (a fingerprint context bound, an import, a hold, a relation replace): the store is a copy from
@@ -242,20 +251,20 @@ function nativeRootOf(handle: object): object {
  */
 export function markStoreSeeded(handle: object): void {
   const slot = nativeRootOf(handle) as object & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number };
-  slot[SEED_GENERATION] = (slot[SEED_GENERATION] ?? 0) + 1;
+  slot[SEED_GENERATION] = ((ownSlot(slot, SEED_GENERATION) as number | undefined) ?? 0) + 1;
   slot[NATIVE_FLAG] = Promise.resolve(false);
 }
 export async function storeNativeCached(brain: StoreBrain): Promise<boolean> {
   const handle = nativeRootOf(brain) as StoreBrain & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number };
-  const cached = handle[NATIVE_FLAG];
+  const cached = ownSlot(handle, NATIVE_FLAG) as Promise<boolean> | undefined;
   if (cached instanceof Promise) return await cached;
-  const generationAtStart = handle[SEED_GENERATION] ?? 0;
+  const generationAtStart = (ownSlot(handle, SEED_GENERATION) as number | undefined) ?? 0;
   // silent-read-ok: fail closed: a failed seed-id read treats the store as a seeded copy for this call, so the caller
   // refusals hold; nothing is cached, and the next call reads the seed id again.
   try {
     const native = (await brain.storedSeedId()) === null;
     // A seed transition ran while this read was in flight: the stale answer is discarded, the seeded flag wins.
-    if ((handle[SEED_GENERATION] ?? 0) !== generationAtStart) return false;
+    if (((ownSlot(handle, SEED_GENERATION) as number | undefined) ?? 0) !== generationAtStart) return false;
     handle[NATIVE_FLAG] = Promise.resolve(native);
     return native;
   } catch { // silent-read-ok: fail closed: a failed seed-id read treats the store as a seeded copy for this call, so the caller refusals hold; nothing is cached and the next call reads it again.

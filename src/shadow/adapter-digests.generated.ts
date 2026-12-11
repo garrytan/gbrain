@@ -213,7 +213,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/ontology-repair.ts", "e529faaeccafe884fc5120b769347722b704fe7b788c59e26c23bb9a57c6a309"],
 
-  ["store-members/ontology.ts", "f3f5b8e492b3eb1823b2efb481ce08e2aa066d97774a58d72a6d6fdf814790e1"],
+  ["store-members/ontology.ts", "b0170a98c6220613caff071e51484be95f60ff61f7aae76aa9d23be7eba207e6"],
 
   ["store-members/op-checkpoint.ts", "3d5acbd6bf2b5c6a16346d3cce68aaf22ea13df4d2fcab572f92209dadf4ef89"],
 
@@ -241,7 +241,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-spend.ts", "d16b1b1230b688875ded3ba586ab0d29d14d78ea3ed9bebe1a509bf66f7f1476"],
 
-  ["store-members/page-visibility.ts", "3da51a0c420344599d4c287f788fa15bd2459c9aa19ca44ac42f363a8b7437f7"],
+  ["store-members/page-visibility.ts", "40c162987ece33692734ff2a35c54d885f0f4fbaf8cb344979a118c2d8702d4c"],
 
   ["store-members/pages.ts", "beccbe45f290f27af28c55ee44bf49877aae4e08f13d248bb7476c5f162f7ba2"],
 
@@ -265,7 +265,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pool-pairs.ts", "8d557aa8fa880c0e6f79988a7f9091792f0b45f5fc0b128bcf0fe81ea1dbb9f0"],
 
-  ["store-members/private-provenance.ts", "9cbb548e0c88e86f290af09c70a53b5d466d3d2d7244a64ce778fc08771930ee"],
+  ["store-members/private-provenance.ts", "37a9c20039193060486de7cde1422ea558ec6ce0ceb036d7a1c4fbf48f893e95"],
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 

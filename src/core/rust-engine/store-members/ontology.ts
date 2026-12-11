@@ -84,8 +84,8 @@ async function readFilters(brain: StoreBrain, member: string, o: OntologyReadOpt
     visibility: o.visibility == null ? undefined : [...o.visibility],
     excludeDiary: o.excludeDiary === true,
     // pglite-engine.ts getOntology / findOntologyConflicts: `privateFactFilterForReader('facts')`. A caller with a
-    // reader identity and a private-readable grant is served (`callerReaders`).
-    excludePrivate: await storePrivacyPolicy(brain, member, o.excludePrivate, () => privateFactFilterForReader('facts'), { callerReaders: true }),
+    // reader identity and a private-readable grant is served (`callerReaders`). Resolved once above, reused here.
+    excludePrivate,
   };
 }
 

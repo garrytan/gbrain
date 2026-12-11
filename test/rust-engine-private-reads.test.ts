@@ -696,6 +696,8 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
   const CALLS: Array<[string, unknown[]]> = [
     ['getPage', [OPEN, { excludePrivate: true }]],
     ['listPages', [{ limit: 10, sort: 'slug', excludePrivate: true }]],
+    ['readPageSnapshot', [OPEN, { excludePrivate: true }]],
+    ['searchKeywordPages', [Q, { excludePrivate: true }, { limit: 10 }]],
     ['getLinks', [HUB, { excludePrivate: true }]],
     ['getBacklinks', [OPEN, { excludePrivate: true }]],
     ['getTimeline', [OPEN, { excludePrivate: true }]],
@@ -713,7 +715,7 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
       expect(open.calls.length).toBeGreaterThan(0);
     });
   }
-  for (const [member, args] of CALLS.slice(0, 2)) {
+  for (const [member, args] of CALLS.slice(0, 4)) {
     test(`${member}: a caller with a private-readable grant refuses (private_grant), as the shadow reads its private pages as a leak`, async () => {
       const brain = recording();
       expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args))))
@@ -722,12 +724,57 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
       expect(brain.calls).toEqual(['storedSeedId']);
     });
   }
-  for (const [member, args] of CALLS.slice(2)) {
+  for (const [member, args] of CALLS.slice(4)) {
     test(`${member}: a caller with a private-readable grant reads the store (no page rows to misjudge)`, async () => {
       const brain = recording();
       expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args)))).toBe('served');
     });
   }
+  test('a missing brain handle fails closed under a restricted record, by name (folder_rules_unseeded)', async () => {
+    // The nullish guard the policy tiers carry (!brain): a handle that is not there cannot be proven native, so
+    // the guarded reads refuse by name instead of dereferencing it.
+    expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, () =>
+      members['readPageHiddenFromCaller']!(null as never, 'default', 'notes/open', { policy: 'access' }))))
+      .toBe('engine_capability_missing:folder_rules_unseeded');
+    expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, () =>
+      members['readCallerPageAccess']!(null as never, [{ source_id: 'default', slug: 'notes/open' }], { policy: 'access' }))))
+      .toBe('engine_capability_missing:folder_rules_unseeded');
+    const { retirementHopPolicy } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
+    expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, () =>
+      retirementHopPolicy(null as never, 'member_access'))))
+      .toBe('engine_capability_missing:folder_rules_unseeded');
+  });
+
+  test('the native flag caches through a Proxy get trap, and a seed transition sticks (own-property slots)', async () => {
+    const { storeNativeCached, markStoreSeeded } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
+    // The Proxy test double this file uses everywhere: its get trap invents a function for every property read.
+    const calls: string[] = [];
+    const brain = new Proxy({}, { get: (_t, prop) => async () => {
+      calls.push(String(prop));
+      return prop === 'storedSeedId' ? null : [];
+    } });
+    // A native store (storedSeedId null), read twice: the answer caches on the handle, ONE seed-id read.
+    expect(await storeNativeCached(brain as never)).toBe(true);
+    expect(await storeNativeCached(brain as never)).toBe(true);
+    expect(calls).toEqual(['storedSeedId']);
+    // A seed transition through the same handle: the flag flips to seeded and STICKS.
+    markStoreSeeded(brain);
+    expect(await storeNativeCached(brain as never)).toBe(false);
+    expect(calls).toEqual(['storedSeedId']);
+  });
+
+  test('a stale non-promise value in the flag slot is never trusted: the cache is a promise or nothing', async () => {
+    const { storeNativeCached } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
+    const calls: string[] = [];
+    // A stale truthy boolean in the flag slot (never a value the store writes there): the read must not trust it.
+    const stale = { [Symbol.for('gbrain.rust-engine.nativeStore')]: true } as object;
+    const brain = new Proxy(stale, { get: (_t, prop) => async () => {
+      calls.push(String(prop));
+      return prop === 'storedSeedId' ? 'seed-stale' : [];
+    } });
+    expect(await storeNativeCached(brain as never)).toBe(false);
+    expect(calls).toEqual(['storedSeedId']);
+  });
 });
 
 

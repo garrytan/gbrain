@@ -38,6 +38,11 @@ const reads: Array<[string, (e: BrainEngine) => Promise<unknown>, unknown]> = [
   // The retirement hop's own lineage guard (M21): both privacy forms refuse under their own name.
   ['readRetirementHop member_access', e => e.readRetirementHop('default', slug, 'member_access'), null],
   ['readRetirementHop caller', e => e.readRetirementHop('default', slug, 'caller'), null],
+  // The keyword and supersession readers (carbon check #4): the same closure hides their derived rows, and each
+  // refuses under its own name on a seeded copy of the marked store.
+  ['searchKeyword', e => e.searchKeyword('alpha', { excludePrivate: true }), []],
+  ['searchTitles', e => e.searchTitles('alpha', { excludePrivate: true }), []],
+  ['listSupersessions', e => e.listSupersessions('default', { excludePrivate: true }), []],
 ];
 
 for (const backend of testBackends()) describe(`Part 5 global lineage closure [${backend}]`, () => {
@@ -71,7 +76,8 @@ for (const backend of testBackends()) describe(`Part 5 global lineage closure [$
     await withEngineScope(primary, async () => {
       for (const [member, run] of reads) {
         if (member === 'readExactSnippetChunks' || member === 'listExactRescanChunks' || member === 'listFactsByEntity' || member === 'getOntology'
-          || member === 'readRetirementHop member_access' || member === 'readRetirementHop caller') continue;
+          || member === 'readRetirementHop member_access' || member === 'readRetirementHop caller'
+          || member === 'searchKeyword' || member === 'searchTitles' || member === 'listSupersessions') continue;
         const value = await run(primary);
         if (member === 'listWantedPages') expect(value).toMatchObject({ total: 1 });
         else expect((value as unknown[]).length).toBeGreaterThan(0);

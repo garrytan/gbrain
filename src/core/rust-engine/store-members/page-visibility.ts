@@ -9,19 +9,26 @@ import { refuseUnmodelledLineage, storeNativeCached, storePagePolicy, storePageT
 async function callerPolicy(brain: StoreBrain, member: string, part: PagePolicyPart): Promise<StorePrivacyPolicy> {
   if (part === 'read') return (await storePagePolicy(brain, member, true, { callerReaders: true }))!;
   const access = currentCallerAccess();
+  const readers = { identity:[...access.identity], privateReadableSources:[...access.privateReadableSources] };
+  const text = callerAccessAllowedSql('p');
+  const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
+  // Callerless, or a caller whose record changes nothing: the baseline policy first, before any seeded-copy gate,
+  // as retirementHopPolicy does — a callerless guard read serves the baseline everywhere, and only a caller whose
+  // record narrows the policy is judged by the store.
+  const ownerOnly = text.includes(ownerOnlyPageSql('p','fn')) || text.includes(ownerOnlyPageSql('p','mode')) ? 'lineage'
+    : text.includes(ownerOnlyPageSql('p','closed')) ? 'closed' : null;
+  if (text === baseline) {
+    if (!ownerOnly) return refuseMember(member, 'an access-only caller without the canonical owner-only test');
+    return { honorAliases:false, entityPrivacy:false, ownerOnly, ...readers };
+  }
   // The same seeded-copy refusal the policy tiers make: an access-only caller is restricted and its store is a copy,
   // so its guard fails closed by name instead of judging the copy's empty rulebook. A missing handle fails closed
   // with the same refusal (it cannot be proven native).
   if (access.restricted !== false && (!brain || (await storeNativeCached(brain)) !== true)) {
     refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
   }
-  const readers = { identity:[...access.identity], privateReadableSources:[...access.privateReadableSources] };
-  const text = callerAccessAllowedSql('p');
-  const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
   const canonical = withoutCallerAccess(() => withCallerAccess({...readers,hidePrivate:true,restricted:access.restricted,...(access.remotePolicy?{remotePolicy:access.remotePolicy}:{})}, () => callerAccessAllowedSql('p')));
-  if (text !== baseline && text !== canonical) return refuseMember(member, 'an access-only caller outside the canonical reader policy');
-  const ownerOnly = text.includes(ownerOnlyPageSql('p','fn')) || text.includes(ownerOnlyPageSql('p','mode')) ? 'lineage'
-    : text.includes(ownerOnlyPageSql('p','closed')) ? 'closed' : null;
+  if (text !== canonical) return refuseMember(member, 'an access-only caller outside the canonical reader policy');
   if (!ownerOnly) return refuseMember(member, 'an access-only caller without the canonical owner-only test');
   // A captured record judges by its own coverage snapshot (callerRecord); an unrestricted one renders the short
   // form the store judges with `open`.
@@ -49,8 +56,15 @@ export const readCallerPageAccess: StoreMember<[pages: readonly { source_id: str
   };
 
 export const readPageWorldVisible: StoreMember<[sourceId:string,slug:string],boolean> = async (brain,sourceId,slug) => {
-  const policy = await withCallerAccess({restricted:true,identity:[],privateReadableSources:[]}, async () =>
-    storePageTextPolicy('readPageWorldVisible', () => privatePagesFilterFragment('p'), {callerReaders:true, nativeStore: await storeNativeCached(brain)}));
+  // The world read renders callerless, as the SQL does (withoutCallerAccess): the live pending prefixes judge the
+  // page, and no outer caller's folder coverage or remote policy leaks into it. The store itself must still be
+  // native (a seeded copy holds no folder rules to judge the world by), resolved once per store and kept in the
+  // policy opts; a missing handle fails closed with the same refusal.
+  const nativeStore = !brain ? false : await storeNativeCached(brain);
+  if (nativeStore !== true) {
+    refuseMember('readPageWorldVisible', 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+  }
+  const policy = await storePageTextPolicy('readPageWorldVisible', () => withoutCallerAccess(() => privatePagesFilterFragment('p')), {callerReaders:true, nativeStore});
   await refuseUnmodelledLineage(brain, 'readPageWorldVisible', policy, {slug});
   const rows = await storeCall({member:'readPageWorldVisible',sourceId,slug}, () => brain.readCallerPageAccess([{sourceId,slug}],policy)) as CallerPageAccessRow[];
   return rows.some(row => row.source_id === sourceId && row.slug === slug && row.readable === true);
