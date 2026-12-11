@@ -1791,7 +1791,7 @@ fn g18b_a_claimant_step_under_another_live_claim_is_still_refused() {
 
 // ---- G16: claim and lease times follow the clock at the claim, not the transaction's start ----------------------------
 
-/// G16 (second-model review; Ember's ruling, Nov 25): a claim stamped inside an explicit transaction that has been open
+/// G16 (second-model review; the coordinator's ruling, Nov 25): a claim stamped inside an explicit transaction that has been open
 /// longer than the claim's own lease must not commit already expired. Before the fix the deadline was the transaction's
 /// start time plus the lease, so a sweep right after the commit expired a live claim. Multi-user mode, both store modes.
 #[test]

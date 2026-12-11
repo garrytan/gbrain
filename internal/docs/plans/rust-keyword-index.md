@@ -469,7 +469,7 @@ Risks:
   are the only measurements.
 - Approval, 2026-11-19 UTC: the Rust engine lead answered the gate with "rec" for all 10
   items (D1a D2a D3a D4a D5a D6a D7b). This is the trunk lead's ruling, not Garry's, under Garry's
-  standing approval for this lane. The gate records it as `--by agent:ember`. The build is one PR
+  standing approval for this lane. The gate records the trunk lead as the approver. The build is one PR
   (D7b), pushed as stacked commits: the writers first, then chunk and page postings, then
   trigram postings with the f32-safe fuzzy bound, then format 4 with the resumable build, verify
   and rebuild.

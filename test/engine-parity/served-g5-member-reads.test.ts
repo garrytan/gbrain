@@ -133,7 +133,7 @@ parityTest('g6 served card and link-origin text use the remote fence projection'
       && origins[0]?.compiled_truth === expected
       && origins[0]?.timeline === expected,
   });
-  // Per-arm id check (a test-contract fix, Ember's g6 ruling): ids stay within one arm. Each origin
+  // Per-arm id check (a test-contract fix, the g6 ruling): ids stay within one arm. Each origin
   // row still carries a live id, and that id reads back to the page this arm knows by slug, so a
   // missing or wrong id fails its own arm.
   for (const row of origins) {

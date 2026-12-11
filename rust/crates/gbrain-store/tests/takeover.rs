@@ -1378,7 +1378,7 @@ fn files_under(dir: &Path, ext: &str, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// Promotion has no product path (Ember, 5:15 PM PST 2026-11-27): no napi binding, TypeScript caller or CLI command
+/// Promotion has no product path (the coordinator, 5:15 PM PST 2026-11-27): no napi binding, TypeScript caller or CLI command
 /// reaches `promote`, `take_over` or the primary fence. The napi `Follower` family (apply, install, cursor, for lane
 /// L3's follower frames) stays; it exposes no promotion. Two primaries after a dual promote are M4 (work item 9e3753d4).
 #[test]
@@ -1447,7 +1447,7 @@ fn promotion_and_takeover_stay_off_napi_typescript_and_the_cli() {
     }
 }
 
-/// No automatic path ever builds an `OldPrimaryStopped` (Ember's ruling A, condition 1): outside tests, the only
+/// No automatic path ever builds an `OldPrimaryStopped` (ruling A, condition 1): outside tests, the only
 /// construction is its own definition in follower.rs, it has no `Default`, and nothing calls `attest`.
 #[test]
 fn nothing_but_a_caller_builds_an_old_primary_stopped_attestation() {

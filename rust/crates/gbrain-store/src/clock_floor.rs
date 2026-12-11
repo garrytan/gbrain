@@ -241,7 +241,7 @@ mod tests {
         );
     }
 
-    /// Stays ignored by ruling (I-4.v2.1, Ember A1, Nov 25: created_at is transaction time, order is commit
+    /// Stays ignored by ruling (I-4.v2.1, A1, Nov 25: created_at is transaction time, order is commit
     /// position): two independent commits that read the clock in one order and commit in the other keep their own
     /// transaction times, as Postgres `now()` does. The commit record's commit_time is the strictly rising time.
     #[test]

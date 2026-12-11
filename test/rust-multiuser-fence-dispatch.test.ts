@@ -1,5 +1,5 @@
 /**
- * The host-fence dispatch refusal (lane L5, Ember's decision A; docs/designs/rust-engine/multi-user-server.md, "I-5,
+ * The host-fence dispatch refusal (lane L5, decision A; docs/designs/rust-engine/multi-user-server.md, "I-5,
  * host fence table"). On a multi-user Rust brain, a process that holds a host registration and calls a claim or lease
  * member with no fence is refused `host_fence_required` before the store is touched: the store alone cannot tell such
  * a call from a one-shot command with no host, so a caller that forgot `fenceOpts` would let a stale host write again.

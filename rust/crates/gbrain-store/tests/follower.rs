@@ -1321,7 +1321,7 @@ fn an_export_refuses_unsafe_destinations_and_a_follower_without_a_tail() {
     );
 }
 
-/// Ember's adds: an export interrupted before its manifest, or one whose files changed, never permits the install.
+/// The coordinator's adds: an export interrupted before its manifest, or one whose files changed, never permits the install.
 #[test]
 fn an_interrupted_or_tampered_export_never_permits_the_install() {
     let d = diverged("tail-crash", true, None);

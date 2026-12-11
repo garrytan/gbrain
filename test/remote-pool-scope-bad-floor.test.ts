@@ -1,5 +1,5 @@
 /**
- * A bad trust floor in a pool read's arguments, from a caller whose key has a trust floor (Gemini review MUST-3, ruled by Ember).
+ * A bad trust floor in a pool read's arguments, from a caller whose key has a trust floor (Gemini review MUST-3, ruled by the coordinator).
  *
  * 1. Protects: every read of the fact pool that takes a floor in its arguments (listPooledFactRows, listSlotRows,
  *    listPoolEntityPairs, listPoolUnbackedKeys, listCallOffCueFacts, listFactsForRelevance, listNearestFacts,

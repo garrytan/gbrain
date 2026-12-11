@@ -468,7 +468,7 @@ fn the_ack_settings_come_from_the_open_options() {
     assert_eq!(off.replica_ack_settings(), ReplicaAckSettings::default());
 }
 
-/// C1 (Ember's add): a write that waits while its replica promotes ends `replication_timeout`, never success; it
+/// C1 (the coordinator's add): a write that waits while its replica promotes ends `replication_timeout`, never success; it
 /// stays durable on the old primary, and the old primary's diverged-tail export keeps it.
 #[test]
 fn a_write_waiting_while_the_replica_promotes_ends_timeout_and_the_export_keeps_it() {

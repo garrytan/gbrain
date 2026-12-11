@@ -20,7 +20,7 @@
 //!   replicates to every follower of the new timeline. Its commit clock starts above
 //!   max(`M\0ctime`, the newest record's time).
 //!
-//! The promotion fence (lane L2; Ember's ruling A, 2026-11-27). The old primary's lease
+//! The promotion fence (lane L2; ruling A, 2026-11-27). The old primary's lease
 //! (`takeover::PRIMARY_LEASE`) is replicated with the data, and promotion judges it on the
 //! promoting machine's clock:
 //! - released (the old primary handed over, `Store::release_primary`): promotes at once;
