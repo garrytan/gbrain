@@ -2500,13 +2500,14 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
       return cmd?.status === 'applied';
     }, 5_000);
 
-    // (f) Unrecognized gateway statuses ('queued', 'pending') must return native_unconfirmable without command_confirmed on BOTH OpenCode V2 and OpenClaw!
+    // (f) Unrecognized non-empty statuses ('queued') fail closed without command_confirmed, while status-less bodies (bare array / omitted status) still confirm!
     const unkEnc = new TextEncoder();
     let unkSseCtrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let ocMsgMode: 'queued' | 'bare_array' = 'queued';
     const unkOcSrv = Bun.serve({
       hostname: '127.0.0.1',
       port: 0,
-      fetch(req) {
+      async fetch(req) {
         const u = new URL(req.url);
         if (u.pathname === '/api/info') return Response.json({ version: '2.1.0' });
         if (u.pathname === '/api/session' && req.method === 'POST') return Response.json({ id: 'oc_unk_1' });
@@ -2515,7 +2516,14 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
             headers: { 'Content-Type': 'text/event-stream' },
           });
         }
-        if (u.pathname === '/api/session/oc_unk_1/message') return Response.json({ status: 'queued', messages: [] });
+        if (u.pathname === '/api/session/oc_unk_1/prompt') {
+          await new Promise((r) => setTimeout(r, 200));
+          return Response.json({ ok: true });
+        }
+        if (u.pathname === '/api/session/oc_unk_1/message') {
+          if (ocMsgMode === 'bare_array') return Response.json([{ idempotency_key: 'idem_bare_matched_1', text: 'ok' }]);
+          return Response.json({ status: 'queued', messages: [] });
+        }
         return new Response('not found', { status: 404 });
       },
     });
@@ -2528,6 +2536,20 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
     expect(ocUnkRec.outcome).toBe('native_unconfirmable');
     expect(ocUnkRec.command_confirmed).toBeUndefined();
 
+    // Bare-array status-less OpenCode /message: unmatched without uncertainty confirms not_applied; after timeout uncertainty matched still confirms applied and unmatched stays unconfirmable!
+    ocMsgMode = 'bare_array';
+    const ocBareMiss = await unkOcSess.reconcileWithServer('idem_bare_absent');
+    expect(ocBareMiss.outcome).toBe('native_idle_not_applied');
+    expect(ocBareMiss.command_confirmed).toBe(true);
+    await expect(unkOcSess.startInitialPrompt('slow', { turnId: 'idem_bare_matched_1', timeoutMs: 50 })).rejects.toThrow();
+    const ocBareUncertainMiss = await unkOcSess.reconcileWithServer('idem_bare_absent');
+    expect(ocBareUncertainMiss.outcome).toBe('native_unconfirmable');
+    expect(ocBareUncertainMiss.command_confirmed).toBeUndefined();
+    const ocBareUncertainHit = await unkOcSess.reconcileWithServer('idem_bare_matched_1');
+    expect(ocBareUncertainHit.outcome).toBe('native_idle_applied');
+    expect(ocBareUncertainHit.command_confirmed).toBe(true);
+
+    let clawDescMode: 'queued' | 'omitted' = 'queued';
     const unkClawSrv = Bun.serve({
       hostname: '127.0.0.1',
       port: 0,
@@ -2539,8 +2561,11 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
           if (f.method === 'connect') ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { protocol: 4 } }));
           else if (f.method === 'sessions.create') ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { sessionKey: 'claw_unk_1' } }));
           else if (f.method === 'sessions.subscribe') ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { subscribed: true } }));
-          else if (f.method === 'sessions.describe') ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { sessionKey: 'claw_unk_1', status: 'queued' } }));
-          else if (f.method === 'chat.history') ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { messages: [] } }));
+          else if (f.method === 'sessions.describe') {
+            ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: clawDescMode === 'queued' ? { sessionKey: 'claw_unk_1', status: 'queued' } : { sessionKey: 'claw_unk_1' } }));
+          } else if (f.method === 'chat.history') {
+            ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { messages: [{ id: 'm1', role: 'user', idempotencyKey: 'idem_claw_omitted_hit' }] } }));
+          }
         },
       },
     });
@@ -2552,6 +2577,13 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
     const clawUnkRec = await unkClawSess.reconcileWithServer('idem_queued_claw_1');
     expect(clawUnkRec.outcome).toBe('native_unconfirmable');
     expect(clawUnkRec.command_confirmed).toBeUndefined();
+    clawDescMode = 'omitted';
+    const clawOmittedHit = await unkClawSess.reconcileWithServer('idem_claw_omitted_hit');
+    expect(clawOmittedHit.outcome).toBe('native_idle_applied');
+    expect(clawOmittedHit.command_confirmed).toBe(true);
+    const clawOmittedMiss = await unkClawSess.reconcileWithServer('idem_claw_omitted_miss');
+    expect(clawOmittedMiss.outcome).toBe('native_idle_not_applied');
+    expect(clawOmittedMiss.command_confirmed).toBe(true);
   });
 });
 

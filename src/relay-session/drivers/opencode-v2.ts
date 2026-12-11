@@ -981,33 +981,34 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
       const matched = Boolean(commandIdempotencyKey && matchesCmd(commandIdempotencyKey));
       return { outcome: 'native_running', native_session_id: this._nativeSessionId, ...(matched ? { command_confirmed: true } : {}) };
     }
+    if (status !== null && status !== 'idle') {
+      return {
+        outcome: 'native_unconfirmable',
+        native_session_id: this._nativeSessionId,
+        detail: 'unknown_status_' + status,
+      };
+    }
     if (status === 'idle') {
       this._runningTurn = false;
       this._turnStateUncertain = false;
-      if (commandIdempotencyKey) {
-        const found = matchesCmd(commandIdempotencyKey);
-        return {
-          outcome: found ? 'native_idle_applied' : 'native_idle_not_applied',
-          native_session_id: this._nativeSessionId,
-          command_confirmed: true,
-        };
-      }
-      return {
-        outcome: messages.length > 0 ? 'native_idle_applied' : 'native_idle_not_applied',
-        native_session_id: this._nativeSessionId,
-      };
+    } else if (this._turnStateUncertain && !commandIdempotencyKey) {
+      return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId, detail: 'missing_status' };
     }
-    if (status === null && commandIdempotencyKey && !this._turnStateUncertain && matchesCmd(commandIdempotencyKey)) {
+    if (commandIdempotencyKey) {
+      const found = matchesCmd(commandIdempotencyKey);
+      if (status === null && !found && this._turnStateUncertain) {
+        return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId, detail: 'missing_status' };
+      }
+      if (found) this._turnStateUncertain = false;
       return {
-        outcome: 'native_idle_applied',
+        outcome: found ? 'native_idle_applied' : 'native_idle_not_applied',
         native_session_id: this._nativeSessionId,
         command_confirmed: true,
       };
     }
     return {
-      outcome: 'native_unconfirmable',
+      outcome: messages.length > 0 ? 'native_idle_applied' : 'native_idle_not_applied',
       native_session_id: this._nativeSessionId,
-      detail: status ? 'unknown_status_' + status : 'missing_status',
     };
   }
 
