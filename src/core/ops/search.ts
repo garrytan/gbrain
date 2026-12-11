@@ -162,7 +162,7 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   const snippetCapped = evidence.explicitSnippet
     ? capDeliveredSnippets(output.results, snippetCap, output.meta.delivery)
     : !weakTrim.explicitKeywordMatch && !weakTrim.explicitReturnUnit
-      ? capWeakKeywordDeliveredSnippets(output.results, WEAK_KEYWORD_SNIPPET_CHARS, output.meta.delivery, r => isWeakKeywordLowScore(r, rawScoreOf.get(r)))
+      ? capWeakKeywordDeliveredSnippets(output.results, WEAK_KEYWORD_SNIPPET_CHARS, output.meta.delivery, r => isWeakKeywordLowScore(r, rawScoreOf.get(r)), { capDelivered: capDeliveredSnippets, countTokens: t => countEvidenceTokens(t, output.meta.delivery.tokenizer) })
       : output.results;
   const capped = capEvidenceToBudget(snippetCapped, output.meta.delivery, true, untrusted, operatorMeetings);
   const delivery = output.meta.delivery;
@@ -239,7 +239,8 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     const own = loadOperatorMeetings(ctx.engine, results);
     const ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, results, plan, scope, meta, operators));
     const trusted = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(results, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote)));
-    const rows = dropWeakKeywordTailRows(trusted, { explicitKeywordMatch: p.match === 'keyword', offset: typeof p.offset === 'number' ? p.offset : 0, delivery: ev.evidence?.delivery });
+    const evDelivery = ev.evidence?.delivery;
+    const rows = dropWeakKeywordTailRows(trusted, { explicitKeywordMatch: p.match === 'keyword', offset: typeof p.offset === 'number' ? p.offset : 0, delivery: evDelivery, countTokens: evDelivery ? (t => countEvidenceTokens(t, evDelivery.tokenizer)) : undefined });
     const responseMeta = await timings.part('response', 'meta', async () => buildMeta(rows, await own));
     return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own);
   });

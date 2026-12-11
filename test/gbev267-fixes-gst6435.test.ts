@@ -17,7 +17,7 @@ import { CORE_OPS, filterOpsForSurface, isReadOnlyOperation, STARTER_OPS } from 
 import { buildToolDefs, buildVisibleToolDefs } from '../src/mcp/tool-defs.ts';
 import { QUERY_DESCRIPTION, renderToolDescription, SEARCH_DESCRIPTION } from '../src/core/operations-descriptions.ts';
 import { capWeakKeywordDeliveredSnippets, classifyEvidence, createSafetyFor, dropWeakKeywordTailRows, isWeakKeywordLowScore, stampEvidence, trimWeakKeywordNoise, WEAK_KEYWORD_SNIPPET_CHARS } from '../src/core/search/evidence.ts';
-import { countEvidenceTokens, type DeliveryMeta } from '../src/core/search/evidence-delivery.ts';
+import { capDeliveredSnippets, countEvidenceTokens, type DeliveryMeta } from '../src/core/search/evidence-delivery.ts';
 import { isUnfencedFrontmatterScalar } from '../src/core/search/transcript-quote.ts';
 import { pageNotFoundError } from '../src/core/ops/context.ts';
 import { hasVisibleSoftDeletedPage } from '../src/core/ops/get-page-body.ts';
@@ -296,6 +296,10 @@ describe('GBEV-267 Round-2 hardening (prototype safety, trim guards, delivered m
       WEAK_KEYWORD_SNIPPET_CHARS,
       delivery,
       r => isWeakKeywordLowScore(r),
+      {
+        capDelivered: capDeliveredSnippets,
+        countTokens: text => countEvidenceTokens(text, delivery.tokenizer),
+      },
     );
     expect(capped[0]!.chunk_text.length).toBeLessThan(longText.length);
     expect(capped[0]!.delivered!.match_spans).toEqual([]);
@@ -317,7 +321,10 @@ describe('GBEV-267 Round-2 hardening (prototype safety, trim guards, delivered m
       title: `Archive Log Title ${i}`,
       delivered: { unit: 'chunk' as const, chunk_ids: [i + 1], tokens: 80, truncated: false, match_spans: [] },
     }));
-    const kept = dropWeakKeywordTailRows(deliveredRows, { delivery: dropDelivery });
+    const kept = dropWeakKeywordTailRows(deliveredRows, {
+      delivery: dropDelivery,
+      countTokens: text => countEvidenceTokens(text, dropDelivery.tokenizer),
+    });
     expect(kept).toHaveLength(5);
     expect(dropDelivery.blocks).toBe(5);
     expect(dropDelivery.dropped).toBe(3);

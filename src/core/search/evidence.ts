@@ -32,7 +32,7 @@
 
 import type { SearchResult } from '../types.ts';
 import { applySnippetCap } from './snippet-cap.ts';
-import { capDeliveredSnippets, countEvidenceTokens, type DeliveryMeta } from './evidence-delivery.ts';
+import type { DeliveredEvidence, DeliveryMeta } from './evidence-delivery.ts';
 
 export type Evidence =
   | 'alias_hit'
@@ -184,6 +184,7 @@ export function dropWeakKeywordTailRows<T extends SearchResult>(
     offset?: number;
     rawScores?: ReadonlyArray<number>;
     delivery?: DeliveryMeta;
+    countTokens?: (text: string) => number;
   } = {},
 ): T[] {
   const pageOne = !opts.offset || opts.offset <= 0;
@@ -201,30 +202,36 @@ export function dropWeakKeywordTailRows<T extends SearchResult>(
   }
   if (filtered.length !== results.length && opts.delivery) {
     const lost = results.length - filtered.length;
-    const tok = opts.delivery.tokenizer;
+    const count = opts.countTokens ?? ((t: string) => Math.ceil(t.length / 4));
     opts.delivery.blocks = filtered.length;
     opts.delivery.dropped += lost;
     opts.delivery.dropped_reasons = {
       ...opts.delivery.dropped_reasons,
       weak_keyword_tail: (opts.delivery.dropped_reasons.weak_keyword_tail ?? 0) + lost,
     };
-    opts.delivery.tokens_delivered = filtered.reduce((n, r) => n + (r.delivered?.tokens ?? countEvidenceTokens(r.chunk_text ?? '', tok)), 0);
-    opts.delivery.budget_used = opts.delivery.tokens_delivered + filtered.reduce((n, r) => n + countEvidenceTokens(r.title ?? '', tok), 0);
+    opts.delivery.tokens_delivered = filtered.reduce((n, r) => n + (r.delivered?.tokens ?? count(r.chunk_text ?? '')), 0);
+    opts.delivery.budget_used = opts.delivery.tokens_delivered + filtered.reduce((n, r) => n + count(r.title ?? ''), 0);
   }
   return filtered;
 }
 
 /**
- * Delivery-aware weak_keyword snippet cap: runs `capDeliveredSnippets` only on
- * rows matching `shouldCap` (preserving `long_page` exemptions, clipping
+ * Delivery-aware weak_keyword snippet cap: runs `capDelivered` only on rows
+ * matching `shouldCap` (preserving `long_page` exemptions, clipping
  * `match_spans`, marking unmapped chunk IDs, and recounting `tokens_delivered`
- * and `budget_used`).
+ * and `budget_used`). Takes delivery helpers as callbacks so evidence.ts never
+ * statically pulls evidence-delivery.ts (and tree-sitter.wasm) into the Node
+ * OpenClaw assemble() or CLI cold-start module graph.
  */
-export function capWeakKeywordDeliveredSnippets<T extends SearchResult>(
+export function capWeakKeywordDeliveredSnippets<T extends SearchResult & { delivered?: DeliveredEvidence }>(
   results: T[],
   cap: number,
   delivery: DeliveryMeta,
   shouldCap: (row: T, index: number) => boolean,
+  deps: {
+    capDelivered: (rows: T[], maxChars: number, meta: DeliveryMeta) => T[];
+    countTokens: (text: string) => number;
+  },
 ): T[] {
   const indices: number[] = [];
   const selected: T[] = [];
@@ -237,13 +244,12 @@ export function capWeakKeywordDeliveredSnippets<T extends SearchResult>(
   }
   if (!selected.length) return results;
   const scratch: DeliveryMeta = { ...delivery, budget_tokens: Number.MAX_SAFE_INTEGER, fallbacks: [...delivery.fallbacks] };
-  const capped = capDeliveredSnippets(selected, cap, scratch);
+  const capped = deps.capDelivered(selected, cap, scratch);
   const out = [...results];
   for (let k = 0; k < indices.length; k++) out[indices[k]!] = capped[k]!;
-  const tok = delivery.tokenizer;
   delivery.fallbacks = scratch.fallbacks;
-  delivery.tokens_delivered = out.reduce((n, r) => n + (r.delivered?.tokens ?? countEvidenceTokens(r.chunk_text ?? '', tok)), 0);
-  delivery.budget_used = delivery.tokens_delivered + out.reduce((n, r) => n + countEvidenceTokens(r.title ?? '', tok), 0);
+  delivery.tokens_delivered = out.reduce((n, r) => n + (r.delivered?.tokens ?? deps.countTokens(r.chunk_text ?? '')), 0);
+  delivery.budget_used = delivery.tokens_delivered + out.reduce((n, r) => n + deps.countTokens(r.title ?? ''), 0);
   return out;
 }
 
