@@ -48,7 +48,7 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
  */
 async function linkScope(brain: StoreBrain, member: 'getLinks' | 'getBacklinks', opts: LinkReadScope | undefined): Promise<Record<string, unknown>> {
   const scope = takeOptions(member, opts, ['sourceId', 'sourceIds'], ['excludePrivate', 'requireSafeChunks', 'takesHoldersAllowList']);
-  const excludePrivate = storePagePolicy(member, opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
+  const excludePrivate = await storePagePolicy(brain, member, opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
   return { ...scope, ...(excludePrivate ? { excludePrivate } : {}) };
 }
 

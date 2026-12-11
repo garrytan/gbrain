@@ -132,12 +132,13 @@ const FACT_FORMS = [
  * that record the first form judges the caller's own member page by the identity (`memberPage`); the second has no
  * member-page case. Any other caller refuses.
  */
-export function storePrivacyPolicy(
+export async function storePrivacyPolicy(
+  brain: StoreBrain | null | undefined,
   member: string,
   excludePrivate: unknown,
   rendered: () => string,
-  opts: { callerReaders?: boolean } = {},
-): StorePrivacyPolicy | undefined {
+  opts: { callerReaders?: boolean; nativeStore?: boolean } = {},
+): Promise<StorePrivacyPolicy | undefined> {
   if (excludePrivate !== true) return undefined;
   const text = normalizeConceptInputs(rendered());
   for (const form of FACT_FORMS) {
@@ -145,7 +146,13 @@ export function storePrivacyPolicy(
     if (text === normalizeConceptInputs(baseline)) return factPolicyFlags(member, baseline);
   }
   if (opts.callerReaders) {
+    const nativeStore = opts.nativeStore ?? (brain ? await storeNativeCached(brain) : undefined);
     const access = currentCallerAccess();
+    if (access.restricted !== false && nativeStore !== true) {
+      // The same refusal the page tier makes: a seeded copy of a restricted brain holds no folder rules or stamps to
+      // judge any caller by, so a caller policy fails closed instead of serving the copy's empty rulebook.
+      refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+    }
     const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
     const own = readers.identity.find(p => p.startsWith('member:'))?.slice('member:'.length);
     for (const form of FACT_FORMS) {
@@ -184,15 +191,6 @@ function factPolicyFlags(member: string, sql: string): StorePrivacyPolicy {
   };
 }
 
-/** Whether no seed has written to this store, so it holds its own folder rules, stamps and pages. */
-export async function storeIsNative(brain: StoreBrain): Promise<boolean> {
-  try {
-    return (await brain.storedSeedId()) === null;
-  } catch { // silent-read-ok: a brain whose seed id cannot be read is treated as a seed copy, so every caller record keeps refusing (fail closed).
-    return false;
-  }
-}
-
 /**
  * The caller tiers a page read under `excludePrivate` serves: the family's own tiers, plus the store's native
  * rulebook when the read needs it. Two callers need the seed id: one on a restricted brain (only a native store
@@ -202,10 +200,26 @@ export async function storeIsNative(brain: StoreBrain): Promise<boolean> {
  */
 export async function callerTiers(brain: StoreBrain, excludePrivate: unknown, tiers: PagePolicyOpts): Promise<PagePolicyOpts> {
   if (!excludePrivate) return tiers;
-  const access = currentCallerAccess();
-  return access.restricted !== false || (tiers.pageRows && access.privateReadableSources.length > 0)
-    ? { ...tiers, nativeStore: await storeIsNative(brain) }
-    : tiers;
+  return { ...tiers, nativeStore: await storeNativeCached(brain) };
+}
+
+/**
+ * Whether the store that will execute the read is native (no seed wrote to it): the store decides, never the
+ * caller record (a record replayed from a SQL primary onto a seeded copy would otherwise widen access). Cached per
+ * store handle, one seed-id read per store per process; a failed read fails closed (the store reads as a copy,
+ * whose caller policies refuse).
+ */
+const nativeByBrain = new WeakMap<StoreBrain, Promise<boolean>>();
+export function storeNativeCached(brain: StoreBrain): Promise<boolean> {
+  let cached = nativeByBrain.get(brain);
+  if (!cached) {
+    cached = (async () => {
+      // silent-read-ok: fail closed: a failed seed-id read treats the store as a seeded copy, so the caller refusals hold.
+      try { return (await brain.storedSeedId()) === null; } catch { return false; }
+    })();
+    nativeByBrain.set(brain, cached);
+  }
+  return cached;
 }
 
 /**
@@ -238,26 +252,32 @@ export const CALLER_RECORD: PagePolicyOpts = { callerReaders: true, callerRecord
  * The store policy for a page read (`pageReadFilter`'s `excludePrivate`), or undefined when the read does not ask for
  * it. The read's page alias is `p`; a caller whose `privatePagesFilterForCaller('p')` is not the no-caller one refuses.
  */
-export function storePagePolicy(
+export async function storePagePolicy(
+  brain: StoreBrain | null | undefined,
   member: string,
   excludePrivate: unknown,
   opts: PagePolicyOpts = {},
-): StorePrivacyPolicy | undefined {
+): Promise<StorePrivacyPolicy | undefined> {
   if (!excludePrivate) return undefined;
-  return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), opts);
+  return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), {
+    ...opts,
+    ...(brain ? { nativeStore: await storeNativeCached(brain) } : {}),
+  });
 }
 
 /** The store page policy a retirement hop applies: caller, remote-floor, member-access, or no policy. */
-export function retirementHopPolicy(privacy: RetirementPrivacy, member = 'readRetirementHop'): StorePrivacyPolicy | undefined {
+export async function retirementHopPolicy(brain: StoreBrain | null | undefined, privacy: RetirementPrivacy, member = 'readRetirementHop'): Promise<StorePrivacyPolicy | undefined> {
   if (privacy === 'none') return undefined;
-  if (privacy === 'caller') return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), { callerReaders: true });
-  if (privacy === 'floor') return storePageTextPolicy(member, () => remoteReadFloorSql('p'), { callerReaders: true });
+  if (privacy === 'caller') return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), { callerReaders: true, ...(brain ? { nativeStore: await storeNativeCached(brain) } : {}) });
+  if (privacy === 'floor') return storePageTextPolicy(member, () => remoteReadFloorSql('p'), { callerReaders: true, ...(brain ? { nativeStore: await storeNativeCached(brain) } : {}) });
   const text = callerAccessAllowedSql('p');
   const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
   if (text === baseline) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, baseline, 'p') };
   const access = currentCallerAccess();
   const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
-  const canonical = withoutCallerAccess(() => withCallerAccess({ ...readers, hidePrivate: true }, () => callerAccessAllowedSql('p')));
+  // The access-only canonical keeps the record's remote policy (readSchemaVersion picks the owner-only form), so a
+  // caller whose record carries one renders the form the canonical judges by.
+  const canonical = withoutCallerAccess(() => withCallerAccess({ ...readers, hidePrivate: true, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => callerAccessAllowedSql('p')));
   if (text === canonical) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, canonical, 'p'), ...readers };
   refuseMember(member, 'a caller whose member pages, grants or lineage widen the member-access policy');
 }
@@ -278,10 +298,9 @@ export function storePageTextPolicy(
   if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(member, baseline);
   if (opts.callerReaders) {
     const access = currentCallerAccess();
-    // The native-store flag: the member's own tier (callerTiers) read the seed id, or the caller record did when the
-    // request built it (CallerAccess.nativeStore, one read per request). Unset (a hand-built record, a member the
-    // tier never reached) fails closed with the same refusal.
-    const nativeStore = opts.nativeStore ?? access.nativeStore;
+    // The native-store flag: the store that executes the read resolved it (storeNativeCached, one read per store).
+    // Unset (a hand-built record, a member the tier never reached) fails closed with the same refusal.
+    const nativeStore = opts.nativeStore;
     if (opts.callerReaders && access.restricted !== false && nativeStore !== true) {
       // Checked before the reader-only form too: that form would drop a record's coverage snapshot, and a seeded copy
       // of a restricted brain holds no folder rules to judge any caller by (the reader-only members a caller record

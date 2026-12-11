@@ -27,7 +27,6 @@
  * is unbound.
  */
 import type { BrainEngine } from '../engine.ts';
-import type { StoreBrain } from '../rust-engine/store.ts';
 import type { AuthInfo } from '../ops/contract.ts';
 import { remotePrivacyRelaxed, requestRemotePolicy, type CallerAccess, type FolderCoverage, type RemotePolicy } from '../search/private-visibility.ts';
 import { ACCESS_ID_RE, identityFor, normalizePrincipal } from './principals.ts';
@@ -294,26 +293,11 @@ export async function resolveAudienceIdentities(engine: AudienceEngine, caller: 
  * GBRA-108 design 1: a read or write whose bound member, or any member of its audience, is labelled-only reads only
  * pages that name it (labelledOnly); never the owner.
  */
-/**
- * The caller record's native-store flag (CallerAccess.nativeStore), read once per request: a native Rust store
- * serves its caller's form; a seeded copy or an unreadable seed id fails closed. Structural on purpose (a typed
- * import of the engine would cycle).
- */
-export async function nativeStoreOf(engine: BrainEngine): Promise<boolean> {
-  let open: ((member: string) => { brain: Pick<StoreBrain, 'storedSeedId'> } | null) | undefined;
-  try { open = (engine as { openStoreIfOpen?: (member: string) => { brain: Pick<StoreBrain, 'storedSeedId'> } | null }).openStoreIfOpen; }
-  catch { return true; } // an engine that guards its members (a test double, a closed proxy): only the Rust policy reads the flag
-  if (typeof open !== 'function') return true; // a SQL engine: only the Rust store's policy reads the flag
-  const store = open.call(engine, 'nativeStore');
-  if (!store) return false; // a Rust engine that is not open: fail closed
-  // silent-read-ok: fail closed: a failed seed-id read treats the store as a seeded copy, so the caller refusals hold.
-  try { return (await store.brain.storedSeedId()) === null; } catch { return false; }
-}
 
 export async function remoteCallerAccess(engine: BrainEngine, auth: AuthInfo | undefined, privateSources: readonly string[] | undefined, transport?: string, audience?: readonly AudiencePrincipal[] | null, stdioMember?: string, readOnly = false): Promise<Partial<CallerAccess>> {
-  const [relaxed, remotePolicy, nativeStore] = await Promise.all([remotePrivacyRelaxed(engine), requestRemotePolicy(engine), nativeStoreOf(engine)]);
+  const [relaxed, remotePolicy] = await Promise.all([remotePrivacyRelaxed(engine), requestRemotePolicy(engine)]);
   const restricted = remotePolicy.restricted;
-  if (audience?.length) return audienceCallerAccess(engine, auth, privateSources, transport, audience, await resolveAudienceIdentities(engine, { auth, transport }, audience), stdioMember, readOnly, relaxed, remotePolicy, nativeStore);
+  if (audience?.length) return audienceCallerAccess(engine, auth, privateSources, transport, audience, await resolveAudienceIdentities(engine, { auth, transport }, audience), stdioMember, readOnly, relaxed, remotePolicy);
   const identity = restricted || remotePolicy.ownerMember ? await boundIdentity(engine, auth, transport, stdioMember) : [];
   const owner = isOwner(identity, remotePolicy);
   const lineage = readOnly && identity.some(p => p.startsWith('member:')) && (owner || remotePolicy.membersReadLineage === true);
@@ -332,7 +316,6 @@ export async function remoteCallerAccess(engine: BrainEngine, auth: AuthInfo | u
     applyRemoteReadPolicy: false,
     restricted,
     remotePolicy,
-    nativeStore,
   };
 }
 
@@ -342,7 +325,7 @@ export async function remoteCallerAccess(engine: BrainEngine, auth: AuthInfo | u
  */
 export async function audienceCallerAccess(engine: BrainEngine, auth: AuthInfo | undefined, privateSources: readonly string[] | undefined, transport: string | undefined,
   audience: readonly AudiencePrincipal[], identities: string[][], stdioMember?: string, readOnly = false,
-  relaxed?: boolean, policy?: RemotePolicy, nativeStore?: boolean): Promise<Partial<CallerAccess>> {
+  relaxed?: boolean, policy?: RemotePolicy): Promise<Partial<CallerAccess>> {
   const remotePolicy = policy ?? await requestRemotePolicy(engine);
   const restricted = remotePolicy.restricted;
   if (relaxed === undefined) relaxed = await remotePrivacyRelaxed(engine);
@@ -365,7 +348,6 @@ export async function audienceCallerAccess(engine: BrainEngine, auth: AuthInfo |
     applyRemoteReadPolicy: false,
     restricted,
     remotePolicy,
-    nativeStore,
   };
 }
 

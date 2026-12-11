@@ -652,7 +652,10 @@ describe('owner-only marks the store does not judge: a private read under the li
         const error = await withEngineScope(brains.get(global)!.primary, () => members[member]!(brain as never, ...args)).then(() => null, (e: unknown) => e);
         expect(error).toMatchObject({ code: 'engine_capability_missing' });
         expect(namedRefusalOf(error)).toBe('owner_only_closed');
-        expect(calls).toEqual(['ownerOnlyMarkState']);
+        // The seed-id read comes first for a page-policy member (the store decides its own native-or-seeded
+        // before the caller policy); a fact-policy member that renders the callerless baseline never reads it.
+        // Both then read the mark state the owner-only guard reads, and the refusal still comes first.
+        expect(calls).toEqual(member === 'aliasCanonicalRefs' ? ['storedSeedId', 'ownerOnlyMarkState'] : ['ownerOnlyMarkState']);
       });
     }
   }

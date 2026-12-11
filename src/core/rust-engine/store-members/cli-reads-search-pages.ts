@@ -24,7 +24,7 @@ export const livePageIdsAt: StoreMember<[refs: Array<{ slug: string; source_id: 
  */
 export const readPageTwinCandidates: StoreMember<[slug: string, opts?: { sourceIds?: readonly string[]; excludePrivate?: boolean }], PageTwinRow[]> =
   async (brain, slug, opts) => {
-    const excludePrivate = storePagePolicy('readPageTwinCandidates', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
+    const excludePrivate = await storePagePolicy(brain, 'readPageTwinCandidates', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
     await refuseUnmodelledLineage(brain, 'readPageTwinCandidates', excludePrivate, { slug });
     return storeCall({ member: 'readPageTwinCandidates', slug }, () => brain.readPageTwinCandidates({
       slug,

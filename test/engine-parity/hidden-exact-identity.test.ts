@@ -36,6 +36,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
 import { rustArmTally } from './harness.ts';
+import { storeNativeCached } from '../../src/core/rust-engine/store-members/private-provenance.ts';
 import { rustArmRequested } from './rust-arm.ts';
 
 const page = (title: string, frontmatter: Record<string, unknown> = {}): PageInput =>
@@ -173,11 +174,17 @@ const SOURCE_PAIR = ['default', 'other'] as const;
  * check. When the store learns one of them, this list changes and the case above then asserts that caller's answers.
  */
 const RUST_CALLER_POLICY = {
-  // Every record here is restricted by default, and a restricted record fails closed on this direct call (it
-  // carries no native-store tier, so the store reads as a seeded copy): each caller refuses by name instead of
-  // serving. The parity cases above go through the members, which do carry the native tier, so they still serve.
-  served: [],
-  refused: ['a named member', 'a labelled-only member', 'an audience of two members', 'an owner read', 'a caller with a private-readable grant for the source'],
+  // The native store serves the reader-only forms: the named member and the private-grant caller read through it.
+  // Every other record widens the policy past what the store can express, and refuses by its exact code below.
+  served: ['a named member', 'a caller with a private-readable grant for the source'],
+  refused: ['a labelled-only member', 'an audience of two members', 'an owner read'],
+};
+
+/** The exact refusal each refused caller's policy widens into (the named member and the grant caller serve). */
+const REFUSALS: Record<string, string> = {
+  'a labelled-only member': 'excludePrivate for a caller whose member pages, grants or lineage widen the policy',
+  'an audience of two members': 'excludePrivate for a caller whose member pages, grants or lineage widen the policy',
+  'an owner read': 'excludePrivate for a caller whose member pages, grants or lineage widen the policy',
 };
 
 /** Where the legacy read lands in a brain with two allowed sources: the page's source and `self` or `target`, or `ambiguous`. */
@@ -394,7 +401,7 @@ describe('engine parity: a hidden page at an aliased slug fails closed', () => {
     await aliasWithPage(engine, 'notes/open-twin', 'notes/target-open', {});
     const store = (engine as unknown as { openStore(member: string): { brain: { readPageSnapshot(slug: string, scope: object): Promise<{ page: { slug: string } } | null> } } })
       .openStore('readPageSnapshot').brain;
-    const policy = storePagePolicy('readPageSnapshot', true);
+    const policy = await storePagePolicy(null, 'readPageSnapshot', true);
     const read: Read = async (slug, remote, legacy) => answer(slug, await store.readPageSnapshot(slug, {
       ...SOURCE_READS, requireUnambiguous: legacy, ...(remote ? { excludePrivate: policy } : {}),
     }));
@@ -409,23 +416,20 @@ describe('engine parity: a hidden page at an aliased slug fails closed', () => {
     if (!arm) return;
     const served: string[] = [];
     const refused: string[] = [];
+    const nativeStore = await storeNativeCached(rustStore(arm.engine) as unknown as Parameters<typeof storeNativeCached>[0]);
+    expect(nativeStore).toBe(true); // the parity arm is a native store: its reader-only callers serve
     for (const c of CALLERS) {
       await resetArm(arm);
       await seedCaller(arm.engine, c);
       let policy: ReturnType<typeof storePageTextPolicy>;
       try {
-        policy = withCallerAccess(c.access, () => storePageTextPolicy('readPageSnapshot', () => privatePagesFilterForCaller('p'), { callerReaders: true }));
+        policy = await withCallerAccess(c.access, () => storePageTextPolicy('readPageSnapshot', () => privatePagesFilterForCaller('p'), { callerReaders: true, nativeStore }));
       } catch (e) {
-        // A caller the store cannot express is refused by name: the widened-policy refusal, or the restricted-record
-        // refusal (a seeded copy holds no folder rules, and this direct call carries no native-store tier, so a
-        // restricted record fails closed before its text is judged). Both names are pinned here; any other refusal
-        // (an unnamed one) fails this case.
+        // A caller the store cannot express is refused before any read, by the exact refusal its policy widens:
+        // the widened-policy refusal, the private-grant refusal or the restricted-copy refusal (never reached on
+        // this native arm). An unnamed refusal fails this case.
         const message = String((e as Error).message);
-        expect(
-          message.includes('excludePrivate for a caller whose member pages, grants or lineage widen the policy')
-            || message.includes('excludePrivate for a caller on a restricted brain: the store holds no folder rules'),
-          message,
-        ).toBe(true);
+        expect(message).toContain(REFUSALS[c.name]);
         refused.push(c.name);
         continue;
       }
@@ -444,7 +448,7 @@ describe('engine parity: a hidden page at an aliased slug fails closed', () => {
     await resetArm(arm);
     await seedTwoSources(arm.engine, 'rust');
     const store = rustStore(arm.engine);
-    const policy = storePagePolicy('readPageSnapshot', true);
+    const policy = await storePagePolicy(null, 'readPageSnapshot', true);
     const got = await twoSourceReads(async (slug, scope) => {
       try {
         return answerIn(slug, await store.readPageSnapshot(slug, { ...SOURCE_READS, ...scope, excludePrivate: policy }));

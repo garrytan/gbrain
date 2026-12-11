@@ -37,7 +37,7 @@ export const addTimelineEntriesBatch: StoreMember<[entries: TimelineBatchInput[]
 async function timelineOptions(brain: StoreBrain, opts: TimelineOpts | undefined): Promise<Record<string, unknown>> {
   const scope = takeOptions('getTimeline', opts, ['limit', 'after', 'before', 'sourceId', 'sourceIds'],
     ['excludePrivate', 'eligibility', 'requireSafeChunks', 'takesHoldersAllowList']);
-  const excludePrivate = storePagePolicy('getTimeline', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
+  const excludePrivate = await storePagePolicy(brain, 'getTimeline', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
   const eligibility = opts?.eligibility;
   if (eligibility?.suppressFlagged) refuseMember('getTimeline', 'eligibility.suppressFlagged: the store holds no write-gate receipts of a seeded brain', 'suppress_flagged_unseeded');
   return {

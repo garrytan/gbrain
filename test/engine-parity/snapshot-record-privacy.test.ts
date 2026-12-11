@@ -20,6 +20,11 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { hasPendingMigrations } from '../../src/core/migrate.ts';
 import { chunk } from './chunk-fixtures.ts';
+import { loadRustArmAddon } from './rust-arm.ts';
+import { openRustEngine } from '../../src/core/rust-engine.ts';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
@@ -28,7 +33,7 @@ import { remoteCallerAccess } from '../../src/core/access/caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms } = parityArms(testBackends());
 import { rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 
@@ -185,6 +190,42 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     // what this case pins, so the count stays out of the cross-arm comparison.
     return { titles: titles.map(t => t.slug), wanted: wanted?.total ?? null, facts: facts.length };
   });
+
+  // A seeded copy decides for itself: the SQL primary's caller record (which says its own store is native) replayed
+  // onto a seeded Rust copy must refuse the reader-only families, never serve the rows the primary hides. Today the
+  // record's flag crosses over and the copy serves: this case goes red until the store decides.
+  test('a seeded Rust copy refuses the SQL primary reader record, through every reader-only family', async () => {
+    const arm = arms().find((a) => a.backend === 'rust');
+    const pgArm = arms().find((a) => a.backend === 'pglite');
+    if (!arm || !pgArm) return; // the Rust arm is off: this case reads the store directly
+    // A reader record captured on the SQL engine (the way a remote request captures it on the primary).
+    const record = await memberRecord(pgArm.engine, 'bob-example');
+    expect(record.restricted).toBe(true);
+    // A fresh Rust store that a seed claimed: its own storedSeedId answers with the seed, the shape a copy has.
+    const addon = await loadRustArmAddon();
+    const dir = mkdtempSync(join(tmpdir(), 'p6b-seeded-copy-'));
+    const seeded = openRustEngine({ addon, databasePath: dir });
+    await seeded.connect({ engine: 'pglite', database_path: dir } as never);
+    await seeded.initSchema();
+    const seededStore = (seeded as unknown as { openStore(member: string): { brain: { configureSeedFingerprintContext(id: string, context: string): Promise<unknown>; importRelation(id: string, rel: string, rows: unknown[]): Promise<unknown>; storedSeedId(): Promise<string | null> } } }).openStore('importRelation').brain;
+    await seededStore.configureSeedFingerprintContext('seed-red', 'native-v1');
+    await seededStore.importRelation('seed-red', 'pages', []);
+    expect(await seededStore.storedSeedId()).toBe('seed-red');
+    await seeded.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+    await seeded.putPage('notes/plan', page('Plan'));
+    const refuse = async (what: string, run: () => Promise<unknown>): Promise<string> => {
+      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      try { await run(); return `${what} served`; } catch (e) { return `${what}: ${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
+    };
+    const outcomes = [
+      await refuse('findPagesByTitles', () => withEngineScope(seeded, () => withCallerAccess(record, () => seeded.findPagesByTitles(['plan'], ['default'], ['note'], { excludePrivate: true })))),
+      await refuse('listWantedPages', () => withEngineScope(seeded, () => withCallerAccess(record, () => seeded.listWantedPages({ sourceId: 'default', limit: 10, offset: 0, excludePrivate: true })))),
+      await refuse('readExactSnippetChunks', () => withEngineScope(seeded, () => withCallerAccess(record, () => seeded.readExactSnippetChunks([{ pageId: 1, chunkIndex: 0, snippet: 'the plan' }], { excludePrivate: true })))),
+      await refuse('listFactsByEntity', () => withEngineScope(seeded, () => withCallerAccess(record, () => seeded.listFactsByEntity('default', 'notes/plan', { excludePrivate: true } as never)))),
+    ];
+    for (const outcome of outcomes) expect(outcome).toContain('engine_capability_missing:folder_rules_unseeded');
+    await seeded.disconnect();
+  }, 120_000);
 
   // The parity cases this file runs must compare on the Rust arm exactly as they do today: a case that starts
   // refusing instead of comparing (or the reverse) changes these counts, and the change is the regression, not a

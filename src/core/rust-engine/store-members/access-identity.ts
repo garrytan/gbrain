@@ -25,11 +25,11 @@ import type { LinkedMemberRow } from '../../engine-sql/access-members.ts';
 import type { StoreBrain } from '../store.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { storeIsNative } from './private-provenance.ts';
+import { storeNativeCached } from './private-provenance.ts';
 
 /** A seeded copy holds no folder rules or stamps (the swap seed copies neither), so its answers would show a caller a page the primary hides. */
 const refuseSeededFolderRules = async (member: string, brain: StoreBrain): Promise<void> => {
-  if (await storeIsNative(brain)) return;
+  if (await storeNativeCached(brain)) return;
   refuseMember(member, 'the folder rules of a seeded copy: the seed copies no rules or stamps', 'folder_rules_unseeded');
 };
 

@@ -2,16 +2,17 @@
 import type { CallerPageAccessRow, PagePolicyPart } from '../../engine-sql/page-visibility.ts';
 import { callerAccessAllowedSql, currentCallerAccess, privatePagesFilterFragment, withCallerAccess, withoutCallerAccess } from '../../search/private-visibility.ts';
 import { ownerOnlyPageSql } from '../../access/owner-only.ts';
+import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { refuseUnmodelledLineage, storePagePolicy, storePageTextPolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
-function callerPolicy(member: string, part: PagePolicyPart): StorePrivacyPolicy {
-  if (part === 'read') return storePagePolicy(member, true, {callerReaders:true})!;
+async function callerPolicy(brain: StoreBrain, member: string, part: PagePolicyPart): Promise<StorePrivacyPolicy> {
+  if (part === 'read') return (await storePagePolicy(brain, member, true, { callerReaders: true }))!;
   const access = currentCallerAccess();
   const readers = { identity:[...access.identity], privateReadableSources:[...access.privateReadableSources] };
   const text = callerAccessAllowedSql('p');
   const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
-  const canonical = withoutCallerAccess(() => withCallerAccess({...readers,hidePrivate:true}, () => callerAccessAllowedSql('p')));
+  const canonical = withoutCallerAccess(() => withCallerAccess({...readers,hidePrivate:true,...(access.remotePolicy?{remotePolicy:access.remotePolicy}:{})}, () => callerAccessAllowedSql('p')));
   if (text !== baseline && text !== canonical) return refuseMember(member, 'an access-only caller outside the canonical reader policy');
   const ownerOnly = text.includes(ownerOnlyPageSql('p','fn')) || text.includes(ownerOnlyPageSql('p','mode')) ? 'lineage'
     : text.includes(ownerOnlyPageSql('p','closed')) ? 'closed' : null;
@@ -21,14 +22,14 @@ function callerPolicy(member: string, part: PagePolicyPart): StorePrivacyPolicy 
 
 export const readPageHiddenFromCaller: StoreMember<[sourceId: string, slug: string, opts: { policy: PagePolicyPart }], boolean> =
   async (brain, sourceId, slug, opts) => {
-    const policy = callerPolicy('readPageHiddenFromCaller', opts.policy);
+    const policy = await callerPolicy(brain, 'readPageHiddenFromCaller', opts.policy);
     await refuseUnmodelledLineage(brain, 'readPageHiddenFromCaller', policy, {slug});
     return await storeCall({ member: 'readPageHiddenFromCaller', slug, sourceId }, () => brain.readPageHiddenFromCaller(sourceId, slug, policy)) === true;
   };
 
 export const readCallerPageAccess: StoreMember<[pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }], CallerPageAccessRow[]> =
   async (brain, pages, opts) => {
-    const policy = callerPolicy('readCallerPageAccess', opts.policy);
+    const policy = await callerPolicy(brain, 'readCallerPageAccess', opts.policy);
     if (pages.length === 0) return [];
     await refuseUnmodelledLineage(brain, 'readCallerPageAccess', policy, {slug: pages[0]?.slug});
     return storeCall({ member: 'readCallerPageAccess' }, () =>

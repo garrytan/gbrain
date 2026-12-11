@@ -3,7 +3,7 @@ import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.t
 import type { StoreBrain } from '../store.ts';
 
 export async function coverageScope(brain: StoreBrain, member: string, scope: ProjectionReadinessScope = {}) {
-  const excludePrivate = storePagePolicy(member, scope.excludePrivate, { callerReaders: true });
+  const excludePrivate = await storePagePolicy(brain, member, scope.excludePrivate, { callerReaders: true });
   await refuseUnmodelledLineage(brain, member, excludePrivate);
   return {
     sourceId: scope.sourceId ?? null,

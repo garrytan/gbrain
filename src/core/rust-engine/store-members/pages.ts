@@ -24,7 +24,7 @@ const UNREAD_POLICY_KEYS = ['requireSafeChunks', 'takesHoldersAllowList'] as con
  */
 export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOptions], PageSnapshot | null> = async (brain, slug, opts) => {
   const scope = takeOptions('readPageSnapshot', opts, SNAPSHOT_SCOPE, ['excludePrivate', ...UNREAD_POLICY_KEYS]);
-  const excludePrivate = storePagePolicy('readPageSnapshot', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
+  const excludePrivate = await storePagePolicy(brain, 'readPageSnapshot', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
   await refuseUnmodelledLineage(brain, 'readPageSnapshot', excludePrivate, { slug });
   if (excludePrivate) scope.excludePrivate = excludePrivate;
   const snapshot: PageSnapshot | null = await storeCall({ member: 'readPageSnapshot', slug }, () => brain.readPageSnapshot(slug, scope));
@@ -45,7 +45,7 @@ export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOpt
  */
 export const getPage: StoreMember<[slug: string, opts?: GetPageOpts], Page | null> = async (brain, slug, opts) => {
   const scope = takeOptions('getPage', opts, READ_SCOPE, ['excludePrivate', ...UNREAD_POLICY_KEYS]);
-  const excludePrivate = storePagePolicy('getPage', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
+  const excludePrivate = await storePagePolicy(brain, 'getPage', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
   await refuseUnmodelledLineage(brain, 'getPage', excludePrivate, { slug });
   if (excludePrivate) scope.excludePrivate = excludePrivate;
   const snapshot: PageSnapshot | null = await storeCall({ member: 'getPage', slug }, () => brain.readPageSnapshot(slug, scope));
@@ -103,7 +103,7 @@ export const listPages: StoreMember<[filters?: PageFilters], Page[]> = async (br
   // `excludePrivate` is the page policy of engine-sql/pages.ts (`privatePagesFilterForCaller('p')`); a caller whose
   // policy is wider than the store's refuses (private-provenance.ts).
   const options = takeOptions('listPages', filters, LIST_FILTERS, ['excludePrivate', ...UNREAD_POLICY_KEYS]);
-  const excludePrivate = storePagePolicy('listPages', filters?.excludePrivate === true, await callerTiers(brain, filters?.excludePrivate, PAGE_ROWS_CALLER));
+  const excludePrivate = await storePagePolicy(brain, 'listPages', filters?.excludePrivate === true, await callerTiers(brain, filters?.excludePrivate, PAGE_ROWS_CALLER));
   await refuseUnmodelledLineage(brain, 'listPages', excludePrivate);
   if (excludePrivate) options.excludePrivate = excludePrivate;
   const pages: Page[] = await storeCall({ member: 'listPages' }, () => brain.listPages(options));

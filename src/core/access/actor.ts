@@ -17,7 +17,6 @@ import { opError, type OperationError } from '../ops/contract.ts';
 import { hostOnlyError } from '../ops/op-fix.ts';
 import { catalogueError, ERROR_CATALOGUE } from '../error-catalogue.ts';
 import { schemaVersionNow, type CallerAccess } from '../search/private-visibility.ts';
-import { nativeStoreOf } from './caller.ts';
 import { identityFor } from './principals.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { memberByEmail, memberIdentity } from './members.ts';
@@ -213,11 +212,7 @@ export async function storedActorIdentity(engine: Pick<BrainEngine, 'executeRaw'
  * may_act_for path, which relaxes privacy for a one-member audience.
  */
 export async function attestedCallerAccess(engine: Pick<BrainEngine, 'executeRaw' | 'readFolderAccess' | 'readAccessMembers' | 'getConfig'>, actor: AttestedActor, identity: string[]): Promise<Partial<CallerAccess>> {
-  // The attested record carries the native-store flag too (a native store serves its form; a seeded copy or an
-  // engine that is not open fails closed): one shared lookup, the same one remoteCallerAccess reads per request.
-  const nativeStore = await nativeStoreOf(engine as BrainEngine);
   return {
-    nativeStore,
     identity,
     audience: [`member:${actor.member}`],
     audienceIdentities: [],
