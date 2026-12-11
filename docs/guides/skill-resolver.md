@@ -12,7 +12,7 @@ model.
   `gbrain setup <claude-code|codex|hermes> --skill-loading resolve` (OpenClaw and
   Pi: the plugin and extension below; Cursor: pinned skills only, below).
   Setup writes nothing for it otherwise.
-- **Words, plus meaning when the brain can embed.** Word matching (BM25F v3)
+- **Words, plus meaning when the brain can embed.** Word matching (BM25F v4)
   over each skill's core fields (name, description, first 4 KB of body),
   disjunctive trigger and routing phrases, and per-file bounded
   `references/*.md` child docs, done on the machine. When the brain has an embedding
@@ -85,7 +85,7 @@ One catalog per skill set. Names are 1-64 characters of `a-z`, `0-9`, `_` and
   Each ranks with its own variant; the session's no-repeat set and budget are
   shared.
 
-The ranker variant (v3, tokenizer `gbrain-skill-lex-v2`) is chosen per
+The ranker variant (v4, with backward-compatible v3 index reads; tokenizer `gbrain-skill-lex-v2`) is chosen per
 catalog: **T** when at least 25% of skills carry triggers or routing rows, else
 **D**. Both variants score each trigger or routing phrase and each
 `references/*.md` child doc as its own candidate with IDF phrase coverage and
@@ -1035,7 +1035,7 @@ floor either). The ranker has no score threshold of its own; `top_gate`
 (below) empties the block when the best match is weak. Each suggestion's `match_strength` says how it matched
 (`named` in the turn, `picked` by the model picker, else the first of `name`,
 `triggers`, `routing`, `description`, then `vector` for a skill found by
-meaning alone, then `body`). `min_match_strength` (`--min-match`) filters
+meaning alone, then `body`, or `composed` when expanded as a skill dependency). `min_match_strength` (`--min-match`) filters
 candidates: weaker matches are dropped before the cut to `top_k` and the
 stronger ones still fill the block, so `description` drops body-only matches.
 It is not a gate: in a large catalog some skill almost always matches a

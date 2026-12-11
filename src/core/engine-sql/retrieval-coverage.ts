@@ -106,10 +106,12 @@ export function coverageRelevance(
 }
 
 /** The readiness probe's scope predicates over `pages p` (sources, visibility, kind, types, excluded prefixes), binding values through fragments. */
-function coverageScopeFilters(scope: ProjectionReadinessScope): SqlFragment {
+function coverageScopeFilters(scope: ProjectionReadinessScope, includeSource = true): SqlFragment {
   const filters = [sqlFragment`${trustedSql(pageReadFilter('p', { ...scope, sourceId: undefined, sourceIds: undefined }, [], true))}`];
-  if (scope.sourceIds) filters.push(sqlFragment`p.source_id = ANY(${scope.sourceIds}::text[])`);
-  else if (scope.sourceId) filters.push(sqlFragment`p.source_id = ${scope.sourceId}`);
+  if (includeSource) {
+    if (scope.sourceIds) filters.push(sqlFragment`p.source_id = ANY(${scope.sourceIds}::text[])`);
+    else if (scope.sourceId) filters.push(sqlFragment`p.source_id = ${scope.sourceId}`);
+  }
   if (scope.pageKind) filters.push(sqlFragment`p.page_kind = ${scope.pageKind}`);
   if (scope.types) filters.push(sqlFragment`p.type = ANY(${scope.types}::text[])`);
   for (const prefix of (scope.excludeSlugPrefixes ?? []).filter(Boolean)) {
@@ -188,21 +190,39 @@ export function countEmbeddingHeldPages(raw: EngineRawRead, scope: ProjectionRea
  * The rebuild runs while an activation row waits on a `text` page in scope: the resident drain rebuilds only those.
  * Rows left on images (`sealable`, `reimport`) wait for an operator, whom the pending-images notice already names,
  * so they never make a rebuild look like it runs for good. That check reads the queue first, on its own (#10367: a
- * materialized read, so its few rows reach pages through the (source_id, slug) key; joined on incarnation alongside the
+ * materialized read, so its rows reach pages through the (source_id, slug) key; joined on incarnation alongside the
  * pages, the planner could pair every queued row with every page of a source list and filter on slug afterwards, about
- * 3 s a search while image rows sat in the queue), and the count of every
+ * 3 s a search while image rows sat in the queue). GST-6297: source and live-source predicates sit inside `queued`,
+ * and each queued row resolves `k.id` through a scalar `pages_source_slug_key` range probe (`k.slug >= q.slug AND
+ * k.slug <= q.slug ORDER BY k.source_id, k.slug LIMIT 1`) feeding `p.id = (...)` inside `LATERAL (... OFFSET 0)`
+ * (the same PK fence as `projectionJobProbes`): `gin_trgm_ops` has no range operators or sort order so
+ * `idx_pages_slug_trgm` can never be picked after autovacuum flushes its GIN pending list, and fetching `p` by
+ * `pages_pkey` keeps the outer filter estimate at 1 row so `types`/`pageKind` + privacy subplans never flip onto
+ * `BitmapAnd` or `idx_pages_type`. The count of every
  * page in scope, a read of the whole pages table, sits behind it (a filter on the outer row alone, so Postgres never
  * starts the scan when no rebuild runs): it runs only while the rebuild runs, never on every search. JIT off for the
  * same reason as the classed `countInScope`: the never-run count still prices into the estimate.
  */
 export async function projectionRebuildProgress(raw: EngineRawRead, scope: ProjectionReadinessScope): Promise<ProjectionRebuildProgress | null> {
   const filters = coverageScopeFilters(scope);
+  const startedFilters = coverageScopeFilters(scope, false);
+  const queuedSourceFilter = scope.sourceIds
+    ? sqlFragment` AND s.id = ANY(${scope.sourceIds}::text[])`
+    : scope.sourceId
+      ? sqlFragment` AND s.id = ${scope.sourceId}`
+      : sqlFragment``;
   try {
     const { text, params } = renderFragment(sqlFragment`WITH queued AS MATERIALIZED (SELECT s.id AS source_id, j.slug, j.updated_at
-          FROM page_projection_jobs j JOIN sources s ON s.incarnation = j.source_incarnation WHERE j.reason = 'protocol_activation'),
+          FROM page_projection_jobs j JOIN sources s ON s.incarnation = j.source_incarnation
+          WHERE j.reason = 'protocol_activation' AND NOT s.archived${queuedSourceFilter}),
         started AS (SELECT EXTRACT(EPOCH FROM now() - min(q.updated_at))::float8 AS seconds
-        FROM queued q JOIN pages p ON p.source_id = q.source_id AND p.slug = q.slug JOIN sources s ON s.id = p.source_id
-        WHERE p.deleted_at IS NULL AND (NOT s.archived AND (p.page_kind IS DISTINCT FROM 'image' OR p.body_storage = 'segmented')) AND ${filters})
+        FROM queued q CROSS JOIN LATERAL (SELECT 1
+          FROM pages p
+          WHERE p.id = (SELECT k.id FROM pages k
+            WHERE k.source_id = q.source_id AND k.slug >= q.slug AND k.slug <= q.slug
+            ORDER BY k.source_id, k.slug LIMIT 1)
+            AND p.deleted_at IS NULL AND (p.page_kind IS DISTINCT FROM 'image' OR p.body_storage = 'segmented') AND ${startedFilters}
+          OFFSET 0) p)
       SELECT started.seconds, c.total, c.done FROM started, LATERAL (SELECT count(p.id)::int AS total,
           count(p.id) FILTER (WHERE p.text_projection_revision IS NOT DISTINCT FROM p.knowledge_revision)::int AS done
         FROM pages p JOIN sources s ON s.id = p.source_id

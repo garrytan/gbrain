@@ -2,16 +2,17 @@
  * A small JSON Schema (2020-12 subset) checker for the checked-in contract
  * schemas under docs/schemas/: type (with null unions), const, enum,
  * properties, required, additionalProperties (false or a schema), items,
- * min/maxItems, min/maxLength, pattern, minimum/maximum, anyOf and local
- * $ref (#/$defs/...). Unknown keywords other than annotations fail loudly,
- * so a schema cannot silently rely on something this checker skips.
+ * min/maxItems, contains/minContains/maxContains, min/maxLength, pattern,
+ * minimum/maximum, anyOf and local $ref (#/$defs/...). Unknown keywords other
+ * than annotations fail loudly, so a schema cannot silently rely on something
+ * this checker skips.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 type Schema = Record<string, unknown>;
 const ANNOTATIONS = new Set(['$schema', '$id', 'title', 'description', 'default', '$defs']);
-const KNOWN = new Set([...ANNOTATIONS, 'type', 'const', 'enum', 'properties', 'required', 'additionalProperties', 'items', 'minItems', 'maxItems', 'minLength', 'maxLength', 'pattern', 'minimum', 'maximum', 'anyOf', '$ref']);
+const KNOWN = new Set([...ANNOTATIONS, 'type', 'const', 'enum', 'properties', 'required', 'additionalProperties', 'items', 'minItems', 'maxItems', 'contains', 'minContains', 'maxContains', 'minLength', 'maxLength', 'pattern', 'minimum', 'maximum', 'anyOf', '$ref']);
 
 export function loadSchema(name: string): Schema {
   return JSON.parse(readFileSync(join(import.meta.dir, '..', '..', 'docs', 'schemas', `${name}.json`), 'utf8')) as Schema;
@@ -58,6 +59,18 @@ export function validate(root: Schema, value: unknown): string[] {
       if (typeof s.minItems === 'number' && v.length < s.minItems) errors.push(`${path}: fewer than ${s.minItems} items`);
       if (typeof s.maxItems === 'number' && v.length > s.maxItems) errors.push(`${path}: more than ${s.maxItems} items`);
       if (s.items) v.forEach((x, i) => walk(s.items as Schema, x, `${path}[${i}]`));
+      if (s.contains && typeof s.contains === 'object') {
+        let matched = 0;
+        for (let i = 0; i < v.length; i++) {
+          const before = errors.length;
+          walk(s.contains as Schema, v[i], `${path}[${i}]`);
+          if (errors.length === before) matched++;
+          else errors.length = before;
+        }
+        const minC = typeof s.minContains === 'number' ? s.minContains : 1;
+        if (matched < minC) errors.push(`${path}: fewer than ${minC} items matching contains`);
+        if (typeof s.maxContains === 'number' && matched > s.maxContains) errors.push(`${path}: more than ${s.maxContains} items matching contains`);
+      }
     }
     if (v && typeof v === 'object' && !Array.isArray(v)) {
       const o = v as Record<string, unknown>;

@@ -498,6 +498,24 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await r.close(); }
     }, 90_000);
 
+    // The supervisor's request() once `factCheck` starts: earlier RPCs (state, seedPlan, earlier relations) run
+    // without a 30–60 ms wall-clock race against CI load; from `factCheck` on, 1 ms stands for 1 s so the hung call
+    // and the next chained RPC time out promptly while `relationDirty` (which must bypass the hung queue and store
+    // open) gets a generous ceiling so jitter never masks it while a real block still fails the watermark assertion.
+    const superviseFromFactCheck = (r: FollowRig, onFactCheck?: () => void) => {
+      let factChecked = false;
+      return <T>(method: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> => {
+        if (method === 'factCheck') { factChecked = true; onFactCheck?.(); }
+        if (!factChecked) return r.rpc<T>(method, args);
+        const limit = method === 'relationDirty' ? Math.min(timeoutMs, 2_000) : Math.max(1, timeoutMs / 1000);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        return Promise.race([
+          r.rpc<T>(method, args),
+          new Promise<T>((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), limit); }),
+        ]).finally(() => { if (timer) clearTimeout(timer); });
+      };
+    };
+
     test('a fact check the child accepts but never finishes takes coverage away when the call times out', async () => {
       const r = await rig();
       let release!: () => void;
@@ -510,11 +528,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         const stalled = spyOn(r.store, 'factFingerprints').mockImplementation(async (...args: Parameters<typeof original>) => { await hung; return original(...args); });
         const base = openReadSource(ctx.primary(), { pauseMs: 0 });
         try {
-          // The supervisor's request(): the pending handler is dropped and the caller gets 'timeout', the child keeps going. 1 ms stands for 1 s here.
-          const supervised = <T>(method: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> => Promise.race([
-            r.rpc<T>(method, args),
-            new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs / 1000)),
-          ]);
+          const supervised = superviseFromFactCheck(r);
           const lost = await new Reconciler({ dir: r.dir, reads: base, rpc: supervised, follower: r.follower }).run('full');
           expect(lost.error).toContain('timeout');
           expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
@@ -541,11 +555,8 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect(status(r).follower.coverage_watermark.valid).toBe(true);
         const base = openReadSource(ctx.primary(), { pauseMs: 0 });
         try {
-          // The supervisor's request(): the pending handler is dropped and the caller gets 'timeout', the child keeps going. 1 ms stands for 1 s here.
-          const supervised = <T>(method: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> => {
-            if (method === 'factCheck') stuck = true; // from the fact check on, acquiring the store never returns
-            return Promise.race([r.rpc<T>(method, args), new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs / 1000))]);
-          };
+          // From the fact check on, acquiring the store never returns.
+          const supervised = superviseFromFactCheck(r, () => { stuck = true; });
           const lost = await new Reconciler({ dir: r.dir, reads: base, rpc: supervised, follower: r.follower }).run('full');
           expect(lost.error).toContain('timeout');
           expect(status(r).follower.coverage_watermark).toMatchObject({ valid: false, invalidated_reason: 'fact_fingerprint_failed' });
