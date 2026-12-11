@@ -62,7 +62,6 @@ import { acquireLeaseSet, maintenanceLockBusySkip, MAINTENANCE_LEASE_ID } from '
 import { assertEmbedNotStalled } from './embed-stall.ts'; import { embedBackfillFix } from './embed-consent.ts';
 import { anyAbortSignal } from './abort-signals.ts'; import { urlClonePullBlock, urlClonePullBlockSummary } from './url-clone.ts';
 import { maybeRefreshPlannerStats } from './planner-stats.ts'; import { listSourceChangedPages, sourceCycleWindowStamp, unionSlugSets, type SourceCycleWindow } from './cycle/source-window.ts';
-import { isRustEngineKind } from './sql-engine-kind.ts';
 
 export { PHASE_SCOPE, SOURCE_FRESHNESS_PHASES, type PhaseScope } from './cycle/phase-scope.ts';
 export { anyAbortSignal } from './abort-signals.ts';
@@ -1402,12 +1401,6 @@ async function runPhaseSync(
   }
 }
 
-/** The extract phase's stale-relationship sweep; a Rust brain has no SQL to run it, so the phase reports it unavailable. */
-async function sweepRelationshipsStep(engine: BrainEngine): Promise<Record<string, unknown>> {
-  if (isRustEngineKind(engine.kind)) return { relationship_sweep_unavailable: 'raw_sql' };
-  const { sweepStaleRelationships } = await import('./link-relationships.ts');
-  return sweepStaleRelationships(engine);
-}
 
 async function runPhaseExtract(
   engine: BrainEngine,
@@ -1501,7 +1494,8 @@ async function runPhaseExtract(
       // The breaker stopped a source-scoped drain because most of its pages failed: warn, not a hiccup.
       if ((e as { code?: unknown } | null)?.code === 'item_failures_systemic') staleWarning = `; the stale drain stopped: ${staleDetails.stale_drain_error}`;
     }
-    staleDetails = { ...staleDetails, ...(await sweepRelationshipsStep(engine)) };
+    const { sweepStaleRelationships } = await import('./link-relationships.ts');
+    staleDetails = { ...staleDetails, ...(await sweepStaleRelationships(engine)) };
     staleDetails = { ...staleDetails, ...(await (await import('./belief/coverage-report.ts')).cycleBeliefReconcile(engine, sourceId)) };
     return {
       phase: 'extract',
@@ -3372,5 +3366,5 @@ export function deriveStatus(phases: PhaseResult[], totals: CycleReport['totals'
 // behavior at function granularity without going through a full runCycle.
 // Not part of the runtime contract.
 export const __testing = {
-  deriveStatus, sweepRelationshipsStep,
+  deriveStatus,
 };
