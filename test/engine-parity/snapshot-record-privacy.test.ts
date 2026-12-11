@@ -372,7 +372,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
   // reads from the copy), but the access guards refuse by name: the callerless 'access' policy and the world read
   // judge folder rules, and no fact on a copy can prove the primary's rulebook empty. The named over-refusal: a
   // copy of an UNRESTRICTED primary would answer its empty rulebook identically, but the copy cannot know that.
-  test('a seeded copy serves the callerless read policy and refuses the access guards by name', async () => {
+  test('a seeded copy refuses every callerless guard by name, whatever the primary it was cut from', async () => {
     const arm = arms().find((a) => a.backend === 'rust');
     if (!arm) return; // the Rust arm is off: this case reads the store directly
     const addon = await loadRustArmAddon();
@@ -396,7 +396,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
       await outcome('readCallerPageAccess access', () => withEngineScope(seeded, () => seeded.readCallerPageAccess([{ source_id: 'default', slug: 'notes/open' }], { policy: 'access' }))),
       await outcome('readPageWorldVisible', () => withEngineScope(seeded, () => seeded.readPageWorldVisible('default', 'notes/open'))),
     ];
-    expect(outcomes[0]).toBe('readPageHiddenFromCaller read served:false');
+    expect(outcomes[0]).toBe('readPageHiddenFromCaller read: engine_capability_missing:folder_rules_unseeded');
     expect(outcomes[1]).toBe('readPageHiddenFromCaller access: engine_capability_missing:folder_rules_unseeded');
     expect(outcomes[2]).toBe('readCallerPageAccess access: engine_capability_missing:folder_rules_unseeded');
     expect(outcomes[3]).toBe('readPageWorldVisible: engine_capability_missing:folder_rules_unseeded');
@@ -451,12 +451,12 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);
 
-  // The sweep of every callerless baseline that judges folder rules, on a seeded copy of a restricted primary.
-  // The retirement hop refuses by name (after the lineage guard); the page and fact tiers serve the copy's
-  // baseline — the shadow contract — so a folder-ruled page reads on a copy that the real rulebook hides: that
-  // standing exposure is asserted, not hidden. The SQL arms and the native Rust primary answer the real rulebook
-  // (the hop is gone, the page is hidden, the fact is 0).
-  test('a seeded copy of a restricted primary: the hop refuses by name, the shadow tiers serve their baseline', async () => {
+  // The sweep of every callerless baseline that judges folder rules, on a seeded copy of a restricted primary:
+  // every tier refuses by name — the hop after its lineage guard, the page and fact tiers through their members'
+  // lineage guards — because the copy holds no rules or stamps to judge by and the copy must never serve what the
+  // primary hides. The SQL arms and the native Rust primary answer the real rulebook (the hop is gone, the page is
+  // hidden, the fact is 0).
+  test('a seeded copy of a restricted primary refuses every rule-judging callerless read, which the real rulebook answers', async () => {
     const arm = arms().find((a) => a.backend === 'rust');
     const pgArm = arms().find((a) => a.backend === 'pglite');
     if (!arm || !pgArm) return; // the Rust arm is off: this case reads the store directly
@@ -507,20 +507,17 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
       const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
       try { const value = await run(); return `${what} served:${JSON.stringify(value)}`; } catch (e) { return `${what}: ${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
     };
-    // The hop refuses on the copy, by name. The page and fact tiers serve the copy's callerless baseline — the
-    // shadow contract (the shadow child answers its page and fact reads from the seeded copy,
-    // test/rust-engine-private-reads.test.ts pins those bytes), so a folder-ruled page reads on a copy that the
-    // real rulebook hides: pinned here as the standing exposure, with the hop closed.
+    // Every rule-judging callerless read refuses on the copy, by name: the hop after its lineage guard, the page
+    // tier and the fact tier through their members' lineage guards. Only the shadow runner's comparison-only stamp
+    // (test/helpers/shadow-seed-fixture.ts opens the comparison engines stamped) is exempt: the shadow child's
+    // answers are comparison records, never answers a user sees.
     const outcomes = [
       await outcome('readRetirementHop member_access', () => withEngineScope(seeded, () => seeded.readRetirementHop('default', 'notes/old', 'member_access'))),
       await outcome('getPage excludePrivate', () => withEngineScope(seeded, () => seeded.getPage('notes/hidden', { excludePrivate: true }))),
       await outcome('findPagesByTitles excludePrivate', () => withEngineScope(seeded, () => seeded.findPagesByTitles(['hidden'], ['default'], ['note'], { excludePrivate: true }))),
       await outcome('listFactsByEntity excludePrivate', () => withEngineScope(seeded, () => seeded.listFactsByEntity('default', 'notes/hidden', { excludePrivate: true } as never))),
     ];
-    expect(outcomes[0]).toContain('engine_capability_missing:folder_rules_unseeded');
-    expect(outcomes[1]).toContain('served:');
-    expect(outcomes[2]).toContain('served:');
-    expect(outcomes[3]).toContain('served:');
+    for (const outcome of outcomes) expect(outcome).toContain('engine_capability_missing:folder_rules_unseeded');
     await seeded.disconnect();
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);
@@ -733,7 +730,7 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
   // An unrestricted record (open: true, the short form the store judges with `open`) hides a page that names readers,
   // even the record's own identity: the record's coverage is empty, and the store must judge by it, never by the
   // live reader form (which would name the identity and fail open). Every family hides the page on every arm.
-  parityTest('an unrestricted record that names a reader still hides the page that names them, in every family', { methods: ['putPage', 'insertFacts', 'findPagesByTitles', 'readRetirementHop', 'readPageHiddenFromCaller', 'listFactsByEntity'] }, async (engine) => {
+  parityTest('an unrestricted record that names a reader still hides the page that names them, in every family', { methods: ['putPage', 'insertFacts', 'findPagesByTitles', 'readRetirementHop', 'readPageHiddenFromCaller', 'listFactsByEntity', 'getPage', 'readPageSnapshot', 'listPages'] }, async (engine) => {
     await engine.putPage('notes/open', page('Open'));
     await engine.putPage('notes/bob-only', { type: 'note', title: 'Bob Only', compiled_truth: 'bob only body', timeline: '', frontmatter: { readable_by: ['member:bob-example'] } });
     // The fact's provenance page is open (no readers); its entity is the page that names the reader, so the
@@ -747,17 +744,62 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     const hop = await under(() => engine.readRetirementHop('default', 'notes/bob-only', 'member_access'));
     const hidden = await under(() => engine.readPageHiddenFromCaller('default', 'notes/bob-only', { policy: 'access' }));
     const facts = await under(() => engine.listFactsByEntity('default', 'notes/bob-only', { excludePrivate: true } as never));
+    // The page-row family (the callerRecord branch's open stamp, M27e): the page that names the reader answers
+    // nothing to getPage or readPageSnapshot, and listPages lists only the open page.
+    const pageRow = await under(() => engine.getPage('notes/bob-only', { excludePrivate: true }));
+    const snapRow = await under(() => engine.readPageSnapshot('notes/bob-only', { excludePrivate: true }));
+    const listed = await under(() => engine.listPages({ limit: 10, sort: 'slug', excludePrivate: true }));
     expect(titles.map(t => t.slug)).toEqual([]);
     expect(hop ?? null).toBe(null);
     expect(hidden).toBe(true);
     expect(facts.length).toBe(0);
-    // Normalized cross-arm observables: the page and its fact stay hidden in every family.
+    expect(pageRow).toBe(null);
+    expect(snapRow).toBe(null);
+    expect(listed.map(p => p.slug)).toEqual(['notes/open']);
+    // Normalized cross-arm observables: the page and its fact stay hidden in every family, page rows included.
     return {
       titles: titles.map(t => t.slug),
       hop: hop?.slug ?? null,
       hidden,
       facts: facts.map(f => String((f as unknown as Record<string, unknown>).fact ?? '')),
+      pageRow: pageRow === null ? null : 'served',
+      snapRow: snapRow === null ? null : 'served',
+      listed: listed.map(p => p.slug),
     };
+  });
+
+  // The world read under both privacy-relax settings (the operator escape hatch and the config opt-out): the plain
+  // fragment it renders is its own callerless baseline, so a relaxed caller form must not turn the read into a
+  // refusal. A public page answers true, a private page false (the relax widens only remote caller reads, never the
+  // world read), and a live pending prefix false on every arm.
+  parityTest('the world read answers under both privacy relax settings, and the live pending prefix narrows it, on every arm', { methods: ['insertAccessMember', 'putPage', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'readPageWorldVisible'] }, async (engine) => {
+    await engine.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+    await engine.putPage('notes/pub', page('Pub'));
+    await engine.putPage('notes/priv', { type: 'note', title: 'Priv', compiled_truth: 'priv body', timeline: '', frontmatter: { visibility: 'private' } });
+    await engine.putPage('notes/pending/plan', page('Pending Plan'));
+    await engine.ensureAccessPolicyState('default');
+    // No finishAccessRestamp: the prefix stays live and pending, so the world read must see the narrowing.
+    await engine.applyAccessRuleChanges('default', { remove: [], insert: [{ rule_id: 'r-pending', prefix: 'notes/pending/', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/pending/'], revision: 1, actor: 'owner' });
+    const answers = async (): Promise<{ pub: boolean | null; priv: boolean | null; pending: boolean | null }> => ({
+      pub: await engine.readPageWorldVisible('default', 'notes/pub'),
+      priv: await engine.readPageWorldVisible('default', 'notes/priv'),
+      pending: await engine.readPageWorldVisible('default', 'notes/pending/plan'),
+    });
+    const plain = await answers();
+    expect(plain).toEqual({ pub: true, priv: false, pending: false });
+    // The operator escape hatch.
+    const prev = process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
+    process.env.GBRAIN_REMOTE_PRIVATE_PAGES = '1';
+    let relaxed: { pub: boolean | null; priv: boolean | null; pending: boolean | null };
+    try { relaxed = await answers(); } finally {
+      if (prev === undefined) delete process.env.GBRAIN_REMOTE_PRIVATE_PAGES; else process.env.GBRAIN_REMOTE_PRIVATE_PAGES = prev;
+    }
+    expect(relaxed).toEqual({ pub: true, priv: false, pending: false });
+    // The config opt-out.
+    await engine.setConfig('search.remote_private_pages', 'visible');
+    const configured = await answers();
+    expect(configured).toEqual({ pub: true, priv: false, pending: false });
+    return { plain, relaxed, configured };
   });
 
   // Every seed transition flips the handle's cached native flag on its own (M17a-e): each wrapper is tested
@@ -821,6 +863,6 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     if (!rustArmRequested()) return;
     const tally = rustArmTally('test/engine-parity/snapshot-record-privacy.test.ts');
     expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-      .toEqual({ compared: 9, refused: 2, diverged: 0 });
+      .toEqual({ compared: 10, refused: 2, diverged: 0 });
   });
 });

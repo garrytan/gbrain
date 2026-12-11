@@ -38,7 +38,7 @@ import { chunk, seedPage } from './engine-parity/chunk-fixtures.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 import { ALICE } from './helpers/shadow-checks-scenarios.ts';
-import { seedInto } from './helpers/shadow-seed-fixture.ts';
+import { markComparisonOnlyEngine, seedInto } from './helpers/shadow-seed-fixture.ts';
 import { startRig } from './helpers/shadow-stable-harness.ts';
 
 const TARGET = detectAddonTarget();
@@ -96,6 +96,7 @@ beforeAll(async () => {
   const { storePath } = await seedInto(primary, addon, dir, 'pglite');
   rust = openRustEngine({ addon, databasePath: storePath });
   await rust.connect({ engine: 'pglite', database_path: storePath } as never);
+  markComparisonOnlyEngine(rust);
 }, 180_000);
 
 afterAll(async () => {
@@ -408,6 +409,7 @@ describe('a brain with an owner-only source: the child renders the caller\'s own
     const { storePath } = await seedInto(primary2, addon, dir2, 'pglite');
     rust2 = openRustEngine({ addon, databasePath: storePath });
     await rust2.connect({ engine: 'pglite', database_path: storePath } as never);
+    markComparisonOnlyEngine(rust2);
   }, 180_000);
   afterAll(async () => {
     if (!HAVE_ADDON) return;
@@ -521,6 +523,7 @@ describe('a page with a withdrawal or a purge: the Rust brain does not overlay t
     const { storePath } = await seedInto(primary3, addon, dir3, 'pglite');
     rust3 = openRustEngine({ addon, databasePath: storePath });
     await rust3.connect({ engine: 'pglite', database_path: storePath } as never);
+    markComparisonOnlyEngine(rust3);
   }, 180_000);
   afterAll(async () => {
     if (!HAVE_ADDON) return;
@@ -597,6 +600,7 @@ describe('owner-only marks the store does not judge: a private read under the li
     const { storePath } = await seedInto(p, addon, d, 'pglite');
     const r = openRustEngine({ addon, databasePath: storePath });
     await r.connect({ engine: 'pglite', database_path: storePath } as never);
+    markComparisonOnlyEngine(r);
     return { dir: d, primary: p, rust: r };
   }
   afterAll(async () => {
@@ -743,6 +747,31 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
     expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, () =>
       retirementHopPolicy(null as never, 'member_access'))))
       .toBe('engine_capability_missing:folder_rules_unseeded');
+    // The world read's own nullish guard (page-visibility.ts): a callerless read on no handle at all fails closed
+    // the same way, never by dereferencing it.
+    expect(await refusalOf(() => members['readPageWorldVisible']!(null as never, 'default', 'notes/open')))
+      .toBe('engine_capability_missing:folder_rules_unseeded');
+  });
+
+  test('the comparison-only stamp marks only the handle the shadow runner stamps, never one a route reaches', async () => {
+    const { bindStoreNativeRoot, comparisonOnlyStore, markComparisonOnlyStore } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
+    // A fresh handle — any engine the CLI, an owner-IPC route or a remote route opens — is never stamped.
+    const unstamped = {} as object;
+    expect(comparisonOnlyStore(unstamped)).toBe(false);
+    // Stamping one handle stamps nothing else, and a transaction brain bound to a stamped root sees the stamp
+    // (the same root binding the native flag rides); one bound to an unstamped root does not.
+    const stamped = {} as object;
+    markComparisonOnlyStore(stamped);
+    expect(comparisonOnlyStore(stamped)).toBe(true);
+    expect(comparisonOnlyStore(unstamped)).toBe(false);
+    const txOfStamped = {} as object;
+    bindStoreNativeRoot(txOfStamped, stamped);
+    expect(comparisonOnlyStore(txOfStamped)).toBe(true);
+    const txOfUnstamped = {} as object;
+    bindStoreNativeRoot(txOfUnstamped, unstamped);
+    expect(comparisonOnlyStore(txOfUnstamped)).toBe(false);
+    // The symbol is module-private: no public engine method, caller record, owner-IPC route or remote route can
+    // name it, set it, or forward it, and a handle crossing the socket is rebuilt from the wire without it.
   });
 
   test('the native flag caches through a Proxy get trap, and a seed transition sticks (own-property slots)', async () => {
@@ -761,6 +790,31 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
     markStoreSeeded(brain);
     expect(await storeNativeCached(brain as never)).toBe(false);
     expect(calls).toEqual(['storedSeedId']);
+    // The generation the transition bumps is a number on the slot (ownSlot, never a get-trap read): 1, then 2.
+    const generationOf = (handle: object): unknown =>
+      Reflect.getOwnPropertyDescriptor(handle, Symbol.for('gbrain.rust-engine.seedGeneration'))?.value;
+    expect(generationOf(brain)).toBe(1);
+    markStoreSeeded(brain);
+    expect(generationOf(brain)).toBe(2);
+    // The in-flight race on the same double: a seed claim lands while a seed-id read is held, and the stale
+    // native answer is discarded (the generation moved), never cached over the seeded flag.
+    let releaseSeedId!: (value: unknown) => void;
+    const held = new Promise<unknown>((resolve) => { releaseSeedId = resolve; });
+    const raceCalls: string[] = [];
+    const racing = new Proxy({}, { get: (_t, prop) => async () => {
+      raceCalls.push(String(prop));
+      return prop === 'storedSeedId' ? held : [];
+    } });
+    markStoreSeeded(racing);
+    Reflect.deleteProperty(racing, Symbol.for('gbrain.rust-engine.nativeStore'));
+    const inFlight = storeNativeCached(racing as never);
+    await new Promise((resolve) => setTimeout(resolve, 0)); // let the read enter held storedSeedId
+    markStoreSeeded(racing);
+    releaseSeedId(null); // the stale answer: native
+    expect(await inFlight).toBe(false);
+    expect(raceCalls).toEqual(['storedSeedId']);
+    expect(await storeNativeCached(racing as never)).toBe(false);
+    expect(generationOf(racing)).toBe(2);
   });
 
   test('a stale non-promise value in the flag slot is never trusted: the cache is a promise or nothing', async () => {

@@ -422,12 +422,12 @@ oauthClientLive	client_lifetime_direct	yes	2	no	yes	yes	serves
 replaceAccessInvalidCoverage	access_policy_mutations_direct	yes	1	no	yes	yes	serves
 finishAccessRestamp	access_policy_mutations_direct	yes	3	no	yes	yes	serves
 restampAccessWindow	access_policy_mutations_direct	yes	1	no	yes	yes	serves
-applyAccessRuleChanges	access_policy_mutations_direct	yes	7	no	yes	yes	serves
+applyAccessRuleChanges	access_policy_mutations_direct	yes	8	no	yes	yes	serves
 approveAccessPolicyRevision	access_policy_revisions_direct	yes	1	no	yes	yes	serves
 markAccessRevisionsApplied	access_policy_revisions_direct	yes	1	no	yes	yes	serves
 insertAccessPolicyRevision	access_policy_revisions_direct	yes	2	no	yes	yes	serves
 lockAccessPolicy	access_policy_state_direct	yes	1	no	yes	yes	serves
-ensureAccessPolicyState	access_policy_state_direct	yes	6	no	yes	yes	serves
+ensureAccessPolicyState	access_policy_state_direct	yes	7	no	yes	yes	serves
 writeAccessStoreConfig	access_policy_state_direct	yes	1	no	yes	yes	serves
 readAccessPolicyMarks	access_policy_reads_direct	yes	1	no	yes	yes	serves
 hasAccessPolicyState	access_policy_reads_direct	yes	2	no	yes	yes	serves
@@ -506,7 +506,7 @@ acquirePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
 releasePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
 listFactQuotedPageMatches	fact_quoted_page_matches	yes	2	no	yes	yes	serves
 deletePurgedPageTrustProposals	purge_trust_proposals_direct	yes	2	no	yes	yes	serves
-insertAccessMember	access_member_insert_direct	yes	17	no	yes	yes	serves
+insertAccessMember	access_member_insert_direct	yes	18	no	yes	yes	serves
 recordRenameAlias	rename_alias_direct	yes	2	no	yes	yes	serves
 readGraduationGateRow	graduation_gate_direct	yes	2	no	yes	yes	refuses:persistence_journal
 readAccessStoreConfig	access_store_config_direct	yes	2	no	yes	yes	serves
@@ -528,7 +528,7 @@ insertRetrievalEvents	retrieval_feedback_direct	yes	3	no	yes	yes	serves
 countOauthAccessTokens	oauth_token_count_direct	yes	2	no	yes	yes	serves
 readFactWithdrawalClaim	withdrawal_claim_direct	yes	2	no	yes	yes	serves
 moveFactWithdrawalSubject	withdrawal_move_direct	yes	2	no	yes	yes	serves
-readPageWorldVisible	page_guards_direct	yes	4	no	yes	yes	serves
+readPageWorldVisible	page_guards_direct	yes	5	no	yes	yes	serves
 readCallerPageAccess	page_guards_direct	yes	3	no	yes	yes	serves
 readPageHiddenFromCaller	page_guards_direct	yes	5	no	yes	yes	serves
 isFactWithdrawn	withdrawal_match_direct	yes	2	no	yes	yes	serves
@@ -938,11 +938,11 @@ transaction	lifecycle	yes	35	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	83	yes	yes	yes	serves
-readPageSnapshot	pages	yes	36	no	yes	yes	serves
+getPage	pages	yes	84	yes	yes	yes	serves
+readPageSnapshot	pages	yes	37	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	306	yes	yes	yes	serves
+putPage	pages	yes	307	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -952,7 +952,7 @@ softDeletePage	pages	yes	75	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	10	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
-listPages	pages	yes	16	yes	yes	yes	serves
+listPages	pages	yes	17	yes	yes	yes	serves
 findPages	pages	yes	2	no	yes	yes	serves
 listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	2	no	yes	yes	serves

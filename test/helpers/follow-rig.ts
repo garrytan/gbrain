@@ -7,6 +7,7 @@
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
 import { openRustEngine } from '../../src/core/rust-engine.ts';
+import { markComparisonOnlyEngine } from './shadow-seed-fixture.ts';
 import type { FollowStore } from '../../src/shadow/follow-child.ts';
 import { FollowChild } from '../../src/shadow/follow-child.ts';
 import { ShadowFollower } from '../../src/shadow/follower.ts';
@@ -42,6 +43,7 @@ export async function openFollowRig(primary: BrainEngine, addon: RustAddon, dir:
   writeSeedRecord(dir, record);
   const rust = openRustEngine({ addon, databasePath: storePath });
   await rust.connect({ engine: 'pglite', database_path: storePath } as never);
+  markComparisonOnlyEngine(rust);
   const store = await (rust as unknown as { storeFor(member: string): Promise<FollowStore> }).storeFor('follow');
   const waiters = new Map<number, (resp: { ok: boolean; value?: unknown; error?: { code: string; message: string } }) => void>();
   const child = new FollowChild({

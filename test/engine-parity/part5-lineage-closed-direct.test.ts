@@ -8,7 +8,7 @@ import { openRustEngine } from '../../src/core/rust-engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { RETRACTION } from '../../src/core/search/retraction-cues.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
-import { seedInto } from '../helpers/shadow-seed-fixture.ts';
+import { markComparisonOnlyEngine, seedInto } from '../helpers/shadow-seed-fixture.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { parityArms } from './harness.ts';
 import { loadRustArmAddon, rustArmRequested } from './rust-arm.ts';
@@ -90,6 +90,7 @@ for (const backend of testBackends()) describe(`Part 5 global lineage closure [$
       const { storePath } = await seedInto(primary, addon, dir, backend);
       rust = openRustEngine({ addon, databasePath: storePath });
       await rust.connect({ engine: 'pglite', database_path: storePath } as never);
+      markComparisonOnlyEngine(rust);
     }
   }, 180_000);
   afterAll(async () => {

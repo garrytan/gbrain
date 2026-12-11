@@ -34,6 +34,7 @@ import {
   privacyAliasSql,
   callerAccessAllowedSql,
   privatePagesFilterForCaller,
+  privatePagesFilterFragment,
   remoteReadFloorSql,
   privateSnapshotFilterFragment,
   callerAccessRecord,
@@ -125,6 +126,9 @@ const FACT_FORMS = [
   { sql: privateProvenanceFilterUnderPolicy, memberCase: true },
   { sql: privateFactFilterForCaller, memberCase: false },
 ] as const;
+
+/** The two callerless page forms the store judges, the fact forms' page twins (see storePageTextPolicy). */
+const PAGE_BASELINES = [privatePagesFilterForCaller, privatePagesFilterFragment] as const;
 
 /**
  * The store policy for a read under `excludePrivate`, or undefined when the read does not ask for it. `rendered` is
@@ -247,6 +251,21 @@ function nativeRootOf(handle: object): object {
   return (ownSlot(handle, NATIVE_ROOT) as object | undefined) ?? handle;
 }
 /**
+ * The shadow runner's comparison-only stamp: a hidden marker on the store handle (the same pattern as NATIVE_ROOT,
+ * read through ownSlot) that says "this store exists to answer shadow comparisons, never to serve anyone." Only the
+ * shadow runner sets it — src/shadow/write-compare-child.ts and src/shadow/replay-copy.ts, and the shadow seed
+ * fixtures in test/helpers (the comparison engines every shadow test opens). Nothing else can reach it: the symbol
+ * is module-private, so no public engine method, caller record, owner-IPC route or remote route can name it, set
+ * it, or forward it, and a handle crossing a process boundary is rebuilt from the wire without it.
+ */
+const COMPARISON_ONLY = Symbol('gbrain.rust-engine.comparisonOnly');
+export function markComparisonOnlyStore(handle: object): void {
+  (nativeRootOf(handle) as object & { [COMPARISON_ONLY]?: true })[COMPARISON_ONLY] = true;
+}
+export function comparisonOnlyStore(handle: object): boolean {
+  return ownSlot(nativeRootOf(handle), COMPARISON_ONLY) === true;
+}
+/**
  * A seed transition (a fingerprint context bound, an import, a hold, a relation replace): the store is a copy from
  * here on, so its cached native flag flips to seeded and every caller policy that reaches it after refuses. The
  * generation the transition bumped makes the seeded state sticky: an in-flight seed-id read that started before the
@@ -364,11 +383,15 @@ export function storePageTextPolicy(
   opts: PagePolicyOpts = {},
 ): StorePrivacyPolicy {
   const text = normalizeConceptInputs(rendered());
-  const baseline = withoutCallerAccess(() => privatePagesFilterForCaller('p'));
-  // The callerless page baseline serves a seeded copy: the shadow child answers its page reads from the copy
-  // (test/rust-engine-private-reads.test.ts pins those bytes and the owner-only refusal names), so this tier carries
-  // no seeded-copy gate of its own; the callerReaders branch below keeps its gate for caller records.
-  if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(member, baseline);
+  // The callerless page baselines, as FACT_FORMS loops them: the caller form, and the plain fragment the world read
+  // and the remote floor render (they differ only when an operator relaxes remote privacy, which drops the caller
+  // form's privacy conjunct: the fragment still judges the page's own visibility, so the world read answers under
+  // both relax settings instead of refusing). Both forms sit behind the same seeded-copy / comparison-stamp rule:
+  // the gate runs in refuseUnmodelledLineage, after each member's owner-only guard, never here.
+  for (const form of PAGE_BASELINES) {
+    const baseline = withoutCallerAccess(() => form('p'));
+    if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(member, baseline);
+  }
   if (opts.callerReaders) {
     const access = currentCallerAccess();
     // The native-store flag: the store that executes the read resolved it (storeNativeCached, one read per store).
@@ -452,17 +475,27 @@ export async function refuseUnmodelledLineage(
   policy: StorePrivacyPolicy | undefined,
   opts: { slug?: string; rowLineage?: boolean } = {},
 ): Promise<void> {
-  if (policy?.ownerOnly !== 'lineage') return;
-  const state: { closed?: boolean; rowSecurity?: boolean; held?: boolean; mirrorGap?: string | null } =
-    await storeCall({ member, slug: opts.slug }, () => brain.ownerOnlyMarkState());
-  // A copy an older seed wrote reports closed and held because it cannot know, not because of a mark: the store's own
-  // read would refuse it with `shadow_reseed_required`, so this refusal names that code and the way out too.
-  if (typeof state.mirrorGap === 'string') throw reseedRequired(member, state.mirrorGap);
-  if (state.closed !== false || state.rowSecurity !== false) {
-    refuseMember(member, 'excludePrivate while a global owner-only mark closes lineage: the store does not read lineage closed', 'owner_only_closed');
+  if (policy?.ownerOnly === 'lineage') {
+    const state: { closed?: boolean; rowSecurity?: boolean; held?: boolean; mirrorGap?: string | null } =
+      await storeCall({ member, slug: opts.slug }, () => brain.ownerOnlyMarkState());
+    // A copy an older seed wrote reports closed and held because it cannot know, not because of a mark: the store's own
+    // read would refuse it with `shadow_reseed_required`, so this refusal names that code and the way out too.
+    if (typeof state.mirrorGap === 'string') throw reseedRequired(member, state.mirrorGap);
+    if (state.closed !== false || state.rowSecurity !== false) {
+      refuseMember(member, 'excludePrivate while a global owner-only mark closes lineage: the store does not read lineage closed', 'owner_only_closed');
+    }
+    if (opts.rowLineage && state.held !== false) {
+      refuseMember(member, 'excludePrivate on a brain that holds owner-only data: the store keeps no timeline-row lineage', 'owner_only_lineage');
+    }
   }
-  if (opts.rowLineage && state.held !== false) {
-    refuseMember(member, 'excludePrivate on a brain that holds owner-only data: the store keeps no timeline-row lineage', 'owner_only_lineage');
+  // The seeded-copy gate, after the owner-only refusals (a marked store still refuses under its own name first): a
+  // policy-scoped read on a store that is not native holds no folder rules or stamps to judge by — the seed copies no
+  // access_rules rows — and the copy must never serve what the primary hides, so it fails closed by name. The shadow
+  // runner's comparison-only stamp is the one exemption: the shadow child's answers are comparison records, never
+  // answers a user sees (the engine swap that would serve from a seeded store is plan-only in this build).
+  if (policy !== undefined && !comparisonOnlyStore(brain) && currentCallerAccess().restricted !== false
+    && (!brain || (await storeNativeCached(brain)) !== true)) {
+    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
   }
 }
 
