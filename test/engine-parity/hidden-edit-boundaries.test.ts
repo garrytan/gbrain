@@ -233,6 +233,34 @@ parityTest('a section replace over a hidden citation bullet applies and keeps th
   return result;
 });
 
+/** neon MUST 5 (C3-8): the hidden bullet is the section's first line, right under its heading (no blank line between). */
+parityTest('a section replace keeps a hidden citation bullet that sits on the line right after the heading', {
+  methods: ['putPage', 'getPage'],
+}, async engine => {
+  await seed(engine);
+  const slug = 'notes/section-first-line';
+  await engine.putPage(slug, { type: 'note', title: 'Section first line', compiled_truth: `Intro.\n\n## Plan\n${SECTION_HIDDEN}\nOld plan text.\n\n## Other\n\nOther text.`, timeline: '',
+    frontmatter: { readable_by: [ALICE] } } as never, { sourceId: SOURCE });
+  const auth = await memberAuth(engine);
+  const read = await call(engine, 'get_page', { slug, include_content: true }, auth);
+  expect(read.isError).toBe(false);
+  const out = await call(engine, 'edit_page', { slug, source_id: SOURCE, expected_revision: (JSON.parse(read.json) as { revision: string }).revision,
+    section: { heading: 'Plan', mode: 'replace', content: 'New plan text.' } }, auth);
+  const stored = ((await engine.getPage(slug, {})) as Page).compiled_truth ?? '';
+  const view = JSON.parse((await call(engine, 'get_page', { slug, include_content: true }, auth)).json) as { content: string };
+  const result = {
+    answer: { isError: out.isError, leaks: out.text.includes(SECTION_SECRET) },
+    stored: { planKeepsHidden: /## Plan\n[^#]*zqsectionhiddenbullet[^#]*## Other/.test(stored), copies: stored.split(SECTION_HIDDEN).length - 1, oldGone: !stored.includes('Old plan text.'), other: stored.includes('Other text.') },
+    view: { edited: view.content.includes('New plan text.'), secret: view.content.includes(SECTION_SECRET) },
+  };
+  expect(result).toEqual({
+    answer: { isError: false, leaks: false },
+    stored: { planKeepsHidden: true, copies: 1, oldGone: true, other: true },
+    view: { edited: true, secret: false },
+  });
+  return result;
+});
+
 parityTest('within ranges in stored bytes reach visible text across hidden citation blocks', {
   methods: ['putPage', 'getPage', 'getTags'],
 }, async engine => {
