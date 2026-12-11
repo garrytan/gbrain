@@ -486,7 +486,9 @@ async function editItem(engine: BrainEngine, cp: BriefCounterparty, clock: Brief
   let newer = current;
   for (const v of versions) {
     if (v.compiled_truth === null || v.is_deleted) break;
-    const older = narrativeLines(v.compiled_truth, v.timeline);
+    // neon NOTE 8: an older revision is judged as this reader sees it too, so a hidden block's detail line that reads
+    // like a visible line in the current page never cancels that line out of `added`.
+    const older = narrativeLines(await visible(v.compiled_truth), v.timeline === null ? null : await visible(v.timeline));
     const pool = new Map<string, number>();
     for (const l of older) pool.set(l, (pool.get(l) ?? 0) + 1);
     const added = newer.filter((l) => {
