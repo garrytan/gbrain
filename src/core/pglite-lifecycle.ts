@@ -3,6 +3,7 @@ import { ENGINE_ROOT } from './engine-root.ts';
 const PRE_OPEN_LOCKS_SYM: unique symbol = Symbol.for('gbrain.pglite-pre-open-locks');
 const ACTIVE_LOCKS_SYM: unique symbol = Symbol.for('gbrain.pglite-active-lock-tokens');
 const RECONNECT_STATE_SYM: unique symbol = Symbol.for('gbrain.pglite-reconnect-state');
+const MARK_CLOSING_SYM: unique symbol = Symbol.for('gbrain.pglite-mark-closing');
 const openedDatastores = new WeakMap<object, string | undefined>();
 const reopenListeners = new WeakMap<object, Set<(sameDatastore: boolean) => void>>();
 
@@ -17,6 +18,22 @@ export function registerPgliteReopen(engine: object, listener: (sameDatastore: b
 /** The datastore path `engine` last opened (undefined: never opened, in-memory, or not a PGLite engine). */
 export function openedPgliteDatastore(engine: object): string | undefined {
   return openedDatastores.get(engine);
+}
+
+/** Attach a best-effort closing-hint writer to a lock handle or PGLite engine. */
+export function registerPgliteClosingMarker(target: object, mark: () => void): void {
+  (target as Record<symbol, unknown>)[MARK_CLOSING_SYM] = mark;
+}
+
+/** Notify waiting contenders that this process's PGLite owner is actively tearing down. */
+export function markPgliteClosing(target: object | null | undefined): void {
+  if (!target || typeof target !== 'object') return;
+  const mark = (target as Record<symbol, unknown>)[MARK_CLOSING_SYM];
+  if (typeof mark === 'function') {
+    try { (mark as () => void)(); }
+    catch { // silent-read-ok: diagnostic closing hint; OS kernel lock remains authoritative
+    }
+  }
 }
 
 export function notifyPgliteOpened(engine: object, databasePath: string | undefined): void {

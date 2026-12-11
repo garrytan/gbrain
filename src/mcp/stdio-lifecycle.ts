@@ -12,6 +12,7 @@
  * This module imports no engine, dispatch or operation module, so the bridge
  * can use it without loading a brain.
  */
+import { readFileSync } from 'node:fs';
 import { spawnSync } from '../core/spawn.ts';
 import type { Readable, Writable } from 'node:stream';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -35,9 +36,10 @@ export function mcpStdioTransport(stdin: Readable = process.stdin, stdout: Writa
 // helper's comment). We don't receive a signal when our parent dies (the
 // kernel just re-parents us to init / launchd / a subreaper-PID), so
 // polling is the only reliable way to detect "parent went away without
-// closing stdin". 5s matches the cadence in the concurrent #591 PR;
-// faster polling has no benefit, slower would extend the lock-leak window.
-export const PARENT_WATCHDOG_INTERVAL_MS = 5_000;
+// closing stdin". 1s bounds the orphan lock-leak window after a parent CLI
+// exits (Linux reads /proc/self/stat with no subprocess spawn; Windows uses
+// signal-0).
+export const PARENT_WATCHDOG_INTERVAL_MS = 1_000;
 
 // #4409: stdin-EOF drain bound. Long enough for a real tool call (a query
 // with embedding + LLM expansion) to finish; short enough that a genuinely
@@ -104,6 +106,8 @@ export interface StdioShutdownTriggerOpts {
   eofDrainMs: number;
   /** MCP_STDIO=1: stdin EOF is not a disconnect (#870). */
   mcpStdio: boolean;
+  /** Called once when stdin EOF starts draining (before waiting for in-flight RPCs). */
+  onDraining?: (reason: string) => void;
   /** Called once when the drain bound expires with requests still in flight, before the shutdown. */
   onDrainExpired?: () => void;
   /** Prefix of this server's own stderr lines. */
@@ -161,6 +165,7 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
   const drainThenShutdown = (reason: string): void => {
     if (o.isShuttingDown() || eofDrainStarted) return;
     eofDrainStarted = true;
+    o.onDraining?.(reason);
     void (async () => {
       if (o.eofDrainMs > 0) {
         // One macrotask so already-parsed requests' handlers (microtasks)
@@ -297,9 +302,26 @@ export function isPidAlive(pid: number): boolean {
  * `platform` is a test seam (defaults to the real platform) so CI on
  * any OS can exercise both branches — signal-0 works everywhere.
  */
+function readLinuxProcParentPid(): number | null {
+  try {
+    const stat = readFileSync('/proc/self/stat', 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen < 0) return null;
+    const fields = stat.slice(closeParen + 2).split(' ');
+    const ppid = parseInt(fields[1] ?? '', 10);
+    return Number.isInteger(ppid) && ppid >= 0 ? ppid : null;
+  } catch { // silent-read-ok: fall back to ps when /proc is unavailable
+    return null;
+  }
+}
+
 export function readLiveParentPid(platform: NodeJS.Platform = process.platform): number {
   if (platform === 'win32') {
     return isPidAlive(process.ppid) ? process.ppid : 0;
+  }
+  if (platform === 'linux') {
+    const procPpid = readLinuxProcParentPid();
+    if (procPpid !== null) return procPpid;
   }
   try {
     const r = spawnSync('ps', ['-o', 'ppid=', '-p', String(process.pid)], {
@@ -336,6 +358,9 @@ export function readLiveParentPid(platform: NodeJS.Platform = process.platform):
 export function probeWatchdogAvailable(platform: NodeJS.Platform = process.platform): boolean {
   if (platform === 'win32') {
     return isPidAlive(process.pid);
+  }
+  if (platform === 'linux' && readLinuxProcParentPid() !== null) {
+    return true;
   }
   try {
     const r = spawnSync('ps', ['-o', 'ppid=', '-p', String(process.pid)], {

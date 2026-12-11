@@ -6,8 +6,10 @@ import type { IdleUpkeep } from '../core/maintenance/idle.ts';
 // C10: `--fail-fast` / GBRAIN_SERVE_FAIL_FAST=1 — exit with the classified envelope instead of status-only/degraded mode (decided in src/cli.ts's connect path; F4's status mode consults it too).
 export { serveFailFastRequested, writeServeFailFastEnvelope } from '../core/serve-fail-fast.ts';
 import { isEngineDegraded as isEngineDegradedForServe } from '../core/degraded-marker.ts';
-import { startMcpServer, stdioRpcsInFlightCount, resolveMcpStdioSourceScope } from '../mcp/server.ts';
+import { startMcpServer, stdioRpcsInFlightCount, resolveMcpStdioSourceScope, type StdioMcpLifecycle } from '../mcp/server.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from '../mcp/stdio-lifecycle.ts';
+import { markPgliteClosing } from '../core/pglite-lifecycle.ts';
+import { registerSignalOwner } from '../core/process-cleanup.ts';
 // The parent-liveness readers moved to the engine-free stdio lifecycle the thin-client bridge shares.
 export { isPidAlive, probeWatchdogAvailable, readLiveParentPid } from '../mcp/stdio-lifecycle.ts';
 import { VERB_NAMES } from '../core/verbs.ts';
@@ -129,6 +131,10 @@ export interface ServeOptions {
   stdin?: NodeJS.ReadableStream & { isTTY?: boolean };
   signals?: Pick<NodeJS.Process, 'on'>;
   exit?: (code?: number) => void;
+  /** Immediate exit used when cleanup deadline fires or disconnect fails (never waits for stdout drain while lock is held). */
+  forceExit?: (code?: number) => void;
+  /** Test seam for CLEANUP_DEADLINE_MS (defaults to 5_000). */
+  cleanupDeadlineMs?: number;
   log?: (msg: string) => void;
   /** Receives the stdio lifecycle's drain-then-shutdown (the graduation hand-off uses it). */
   onShutdownReady?: (shutdown: (reason: string) => void) => void;
@@ -136,7 +142,7 @@ export interface ServeOptions {
   // (which unconditionally attaches a 'data' listener to real
   // process.stdin and would pollute the test runner's stdin handle).
   // Defaults to the real implementation when omitted.
-  startMcpServer?: (engine: BrainEngine, opts?: { surface?: 'verbs' | 'core' | 'starter' | 'full'; surfaceSource?: 'env' | 'flag' | 'config' | 'default'; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: 'full' | 'read-only'; advertise?: 'verbs' | 'core' | 'starter' | 'full' }) => Promise<void>;
+  startMcpServer?: (engine: BrainEngine, opts?: { surface?: 'verbs' | 'core' | 'starter' | 'full'; surfaceSource?: 'env' | 'flag' | 'config' | 'default'; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: 'full' | 'read-only'; advertise?: 'verbs' | 'core' | 'starter' | 'full'; lifecycle?: StdioMcpLifecycle }) => Promise<void>;
   // Test seam for the parent-process watchdog. The default
   // (`readLiveParentPid`) reads the live kernel PPID via `ps` on POSIX
   // because `process.ppid` is captured at process creation and does not
@@ -290,7 +296,7 @@ async function serveBrain(
   // that used `gbrain auth create` keep working unchanged).
   const isHttp = args.includes('--http');
   // Wakeshift (docs/guides/wakeshift.md): the 5 s wake drainer for stdio and HTTP alike; a no-op tick while reporting back is off.
-  (await import('../core/wakeshift/drain.ts')).startWakeDrain(engine);
+  const wakeDrain = (await import('../core/wakeshift/drain.ts')).startWakeDrain(engine);
   // #7082: a keyword statement that timed out is re-run in the background so its skip ends once the cache is warm.
   (await import('../core/postgres-engine/keyword-timeout-cache.ts')).setKeywordTimeoutReruns(true);
 
@@ -470,6 +476,7 @@ async function serveBrain(
       corpusDrain?.cancel();
       idleUpkeep?.stop();
       mcpLogPrune?.stop();
+      wakeDrain.stop();
       cliSocket?.close();
       googleSocket?.close();
     }
@@ -499,7 +506,7 @@ async function serveBrain(
   // the MCP client log "Failed to parse JSONRPC message" for every line.
   redirectStdoutLoggingToStderr();
 
-  const activateStdioIdleActivityTracking = installStdioLifecycle(engine, args, installGraduationHandoff(engine, opts));
+  const stdioLifecycle = installStdioLifecycle(engine, args, installGraduationHandoff(engine, opts), wakeDrain);
 
   const start = opts.startMcpServer ?? startMcpServer;
 
@@ -550,15 +557,21 @@ async function serveBrain(
   }
 
   try {
-    await start(engine, { surface, surfaceSource: resolved.source, ...(resolved.invalidEnv !== undefined ? { invalidSurfaceEnv: resolved.invalidEnv } : {}), ...(sourceGuard ? { sourceGuard } : {}), onBootPhase: phase => { bootPhase = phase; bootProgressAt = clock.now(); }, ...(access === 'read-only' ? { access } : {}), ...(advertise ? { advertise } : {}), ...(stdioMember !== undefined ? { stdioMember } : {}) });
+    await start(engine, { surface, surfaceSource: resolved.source, ...(resolved.invalidEnv !== undefined ? { invalidSurfaceEnv: resolved.invalidEnv } : {}), ...(sourceGuard ? { sourceGuard } : {}), onBootPhase: phase => { bootPhase = phase; bootProgressAt = clock.now(); }, ...(access === 'read-only' ? { access } : {}), ...(advertise ? { advertise } : {}), ...(stdioMember !== undefined ? { stdioMember } : {}), lifecycle: stdioLifecycle.lifecycle });
     // `--stdio-idle-timeout` arms its timer during lifecycle installation,
     // but its stdin activity listener must wait until startMcpServer has
     // attached the MCP SDK transport listener. Attaching any `data` listener
     // earlier flips stdin into flowing mode and can consume a fast client's
     // initialize frame before the SDK sees it.
-    activateStdioIdleActivityTracking();
+    stdioLifecycle.activateIdleActivityTracking();
     // Opt-in warm CLI socket; bound after the stdout redirect so a request's captured console output keeps its stream.
-    if (cliSocketOn) void import('../core/cli-socket/server.ts').then(m => m.startCliSocket(engine, opts.log ?? ((msg: string) => console.error(msg))));
+    if (cliSocketOn) void import('../core/cli-socket/server.ts')
+      .then(m => m.startCliSocket(engine, opts.log ?? ((msg: string) => console.error(msg))))
+      .then(sock => { if (sock) stdioLifecycle.setCliSocket(sock); });
+  } catch (err) {
+    stdioLifecycle.disposeOnBootFailure();
+    wakeDrain.stop();
+    throw err;
   } finally {
     if (bootDeadline) clock.clearTimeout(bootDeadline);
     stopProgressWatch();
@@ -617,6 +630,7 @@ function resolveBootTimeoutMs(): number {
 function installGraduationHandoff(engine: BrainEngine, opts: ServeOptions): ServeOptions {
   if (engine.kind !== 'pglite') return opts;
   const exit = opts.exit ?? exitAfterStdoutDrains();
+  const rawForceExit = opts.forceExit ?? opts.exit ?? ((code?: number) => { process.exit(code); });
   const log = opts.log ?? ((msg: string) => console.error(msg));
   let handoffExit: number | null = null;
   let shutdown: ((reason: string) => void) | null = null;
@@ -633,6 +647,7 @@ function installGraduationHandoff(engine: BrainEngine, opts: ServeOptions): Serv
   return {
     ...opts,
     exit: (code?: number) => exit(handoffExit ?? code),
+    forceExit: (code?: number) => rawForceExit(handoffExit ?? code),
     onShutdownReady: (fn) => { shutdown = fn; opts.onShutdownReady?.(fn); },
   };
 }
@@ -685,14 +700,20 @@ function installResidentTickers(engine: BrainEngine, opts: ServeOptions, deps: S
   // The watch keeps its own unref'd timer: the injected lifecycle timers are the parent watchdog's and the idle sweep's, which tests count.
   const movementWatch: MovementWatch = startMovementWatch(engine, { log: deps.log });
   const headWatcher = startServeHeadWatcher(engine, { log: deps.log });
-  return { stop: async () => { const settled = headWatcher.stop(); movementWatch.stop(); mcpLogPrune?.stop(); await settled; await factsDrain?.stop(); } };
+  return { stop: async () => { const settledHead = headWatcher.stop(); const settledFacts = factsDrain?.stop(); movementWatch.stop(); mcpLogPrune?.stop(); await Promise.allSettled([settledHead, settledFacts]); } };
 }
 
 function installStdioLifecycle(
   engine: BrainEngine,
   args: string[],
   opts: ServeOptions,
-): () => void {
+  wakeDrain: { stop(): void },
+): {
+  activateIdleActivityTracking: () => void;
+  lifecycle: StdioMcpLifecycle;
+  setCliSocket: (sock: { close(): void }) => void;
+  disposeOnBootFailure: () => void;
+} {
   const deps: StdioLifecycleDeps = {
     stdin: opts.stdin ?? process.stdin,
     signals: opts.signals ?? process,
@@ -703,16 +724,30 @@ function installStdioLifecycle(
     clearInterval: opts.clearInterval ?? ((h) => clearInterval(h as ReturnType<typeof setInterval>)),
     probeWatchdog: opts.probeWatchdog ?? probeWatchdogAvailable,
   };
+  const forceExit = opts.forceExit ?? opts.exit ?? ((code?: number) => { process.exit(code); });
+  const cleanupDeadlineMs = opts.cleanupDeadlineMs ?? CLEANUP_DEADLINE_MS;
 
   let shuttingDown = false;
+  let exited = false;
+  const exitOnce = (fn: (code?: number) => void, code: number): void => {
+    if (exited) return;
+    exited = true;
+    fn(code);
+  };
   let stopWatchdog = (): void => {};
   let idleSweepTimer: unknown = null;
+  let idleSweepAbort: AbortController | null = null;
   const idleUpkeep = idleUpkeepSlot(opts.upkeep ?? defaultIdleUpkeep(deps.log)); // GBRA-438
   let activateIdleActivityTracking = (): void => {};
   let factsDrain: { stop(): Promise<void> } | null = null;
+  let stdioCliSocket: { close(): void } | null = null;
+  const mcpCleanups: Array<() => Promise<void> | void> = [];
+  let releaseSignalOwner: (() => void) | null = null;
+
   const beginShutdown = (reason: string): void => {
     if (shuttingDown) return;
     shuttingDown = true;
+    markPgliteClosing(engine);
     void import('../core/postgres-engine/keyword-timeout-cache.ts').then(m => m.setKeywordTimeoutReruns(false));
 
     // Stop the parent-watchdog interval as soon as a shutdown begins so
@@ -726,67 +761,84 @@ function installStdioLifecycle(
       deps.clearInterval(idleSweepTimer);
       idleSweepTimer = null;
     }
+    idleSweepAbort?.abort();
     idleUpkeep.stop();
+    wakeDrain.stop();
+    stdioCliSocket?.close();
+    stdioCliSocket = null;
 
     deps.log(`GBrain MCP server: graceful exit (${reason})`);
 
     // Race the cleanup against a deadline. engine.disconnect() does a
-    // PGLite WASM close + a synchronous rmSync on the lock dir; both
-    // should be sub-second, but a wedged WASM runtime shouldn't be able
-    // to trap us forever. If we hit the deadline we still exit; the
-    // lock dir is advisory and the next process's stale-lock check
-    // (process.kill(pid, 0) → ESRCH) will reclaim it.
+    // PGLite WASM close + lock release; if the deadline expires we force-exit
+    // directly (bypassing stdout drain) so the OS kernel releases the flock
+    // immediately rather than stacking an extra 5s stdout-drain window.
     // A running delegated sync extends the deadline by exactly its settle
     // bound: shutdownDelegatedSync must finish its abort+settle against the
     // live engine BEFORE disconnect, and a fixed 5s would force-exit mid-
-    // settle (second-outside-voice finding EV1). #4409: the runner loads
-    // lazily inside the chain (module-cache hit when a sync ever ran; a
-    // fresh load trivially reports no sync running), so the deadline arms
-    // at the base bound first and re-arms with the settle extension once
-    // the runner state is known.
+    // settle (second-outside-voice finding EV1).
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const armDeadline = (ms: number): void => {
       deadline = setTimeout(() => {
         deps.log(
           `GBrain MCP server: cleanup deadline (${ms}ms) exceeded — forcing exit`,
         );
-        deps.exit(0);
+        releaseSignalOwner?.();
+        releaseSignalOwner = null;
+        exitOnce(forceExit, 0);
       }, ms);
       deadline.unref?.();
     };
-    armDeadline(CLEANUP_DEADLINE_MS);
+    armDeadline(cleanupDeadlineMs);
 
+    let disconnectOk = false;
     Promise.resolve()
-      // The facts drain aborts its in-flight job (left queued, no attempt
-      // counted) before the engine goes away.
-      .then(() => factsDrain?.stop())
-      // Idempotent shared promise — mcp/server.ts's shutdown races here on
-      // the same signals; whichever runs first does the abort+settle, the
-      // other awaits it. Must precede disconnect (settle writes need the
-      // live engine; the disconnect-mode drain is allowAbort:false).
+      // Run resident ticker stop (headWatcher + factsDrain) and MCP cleanup
+      // (startupSweep cancel + IPC close + checkpoint-harvest abort) together
+      // before delegated-sync settle and engine.disconnect().
+      .then(() => Promise.allSettled([
+        factsDrain?.stop(),
+        ...mcpCleanups.splice(0).map((fn) => Promise.resolve().then(fn)),
+      ]))
       .then(() => loadSyncRunner())
       .then((runner) => {
         if (runner.isDelegatedSyncRunning()) {
           if (deadline) clearTimeout(deadline);
-          armDeadline(CLEANUP_DEADLINE_MS + runner.delegatedSyncSettleMs());
+          armDeadline(cleanupDeadlineMs + runner.delegatedSyncSettleMs());
         }
         return runner.shutdownDelegatedSync();
       })
-      .then(() => engine.disconnect())
+      .then(async () => {
+        await engine.disconnect();
+        disconnectOk = true;
+      })
       .catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
         deps.log(`GBrain MCP server: cleanup error: ${msg}`);
       })
       .finally(() => {
         if (deadline) clearTimeout(deadline);
-        deps.exit(0);
+        releaseSignalOwner?.();
+        releaseSignalOwner = null;
+        // Once disconnect succeeded the PGLite kernel lock is already released,
+        // so stdout can drain cleanly (GST-2760). If disconnect failed (lock
+        // still held) or stdout is broken (SIGPIPE), force-exit immediately.
+        exitOnce(disconnectOk && reason !== 'SIGPIPE' ? deps.exit : forceExit, 0);
       });
   };
+
+  // Claim SIGTERM/SIGHUP/SIGPIPE from process-cleanup.ts on real processes so
+  // termination signals run graceful checkpoint + disconnect + lock release
+  // instead of process-cleanup exiting 143 mid-disconnect.
+  if (!opts.signals) {
+    releaseSignalOwner = registerSignalOwner('serve-stdio', (signal) => beginShutdown(signal), ['SIGTERM', 'SIGHUP', 'SIGPIPE']);
+  }
 
   // Signals, the bounded stdin-EOF drain (#4409; skipped under MCP_STDIO=1, #870, and on a TTY) and the parent-pid
   // watchdog: the engine-free triggers in src/mcp/stdio-lifecycle.ts, shared with the thin-client bridge.
   const triggers = installStdioShutdownTriggers(deps, {
     beginShutdown, isShuttingDown: () => shuttingDown,
+    onDraining: () => markPgliteClosing(engine),
     pendingRpcs: opts.pendingRpcs ?? stdioRpcsInFlightCount,
     eofDrainMs: opts.eofDrainMs ?? resolveEofDrainMs(),
     mcpStdio: opts.mcpStdio ?? (process.env.MCP_STDIO === '1'),
@@ -819,10 +871,17 @@ function installStdioLifecycle(
       // their links reconciled until a restart. Never throws (falls back to
       // 'default'); degraded engines short-circuit without a DB touch.
       const { sourceId } = await resolveMcpStdioSourceScope(e);
-      await runMaintenanceSweep(e, {
-        sourceId,
-        budgetMs: IDLE_SWEEP_BUDGET_MS,
-      });
+      const sweepAbort = new AbortController();
+      idleSweepAbort = sweepAbort;
+      try {
+        await runMaintenanceSweep(e, {
+          sourceId,
+          budgetMs: IDLE_SWEEP_BUDGET_MS,
+          signal: sweepAbort.signal,
+        });
+      } finally {
+        if (idleSweepAbort === sweepAbort) idleSweepAbort = null;
+      }
       // Deferred-embed drain: delegated syncs always run noEmbed (the #2139
       // cost gate lives in runSync); the lock owner closes that loop here.
       await runner.maybeDrainDeferredEmbeds(e);
@@ -899,7 +958,31 @@ function installStdioLifecycle(
     deps.log(`GBrain MCP server: stdio idle timeout = ${idleTimeoutSec}s`);
   }
 
-  return activateIdleActivityTracking;
+  return {
+    activateIdleActivityTracking,
+    lifecycle: {
+      onShutdown: (cleanup) => {
+        if (shuttingDown) { void Promise.resolve().then(cleanup); return; }
+        mcpCleanups.push(cleanup);
+      },
+      triggerShutdown: (reason) => triggers.drainThenShutdown(reason),
+      isShuttingDown: () => shuttingDown,
+    },
+    setCliSocket: (sock) => {
+      if (shuttingDown) { sock.close(); return; }
+      stdioCliSocket = sock;
+    },
+    disposeOnBootFailure: () => {
+      releaseSignalOwner?.();
+      releaseSignalOwner = null;
+      stopWatchdog();
+      if (idleSweepTimer !== null) { deps.clearInterval(idleSweepTimer); idleSweepTimer = null; }
+      idleSweepAbort?.abort();
+      idleUpkeep.stop();
+      stdioCliSocket?.close();
+      stdioCliSocket = null;
+    },
+  };
 }
 
 function parseStdioIdleTimeout(args: string[]): number {

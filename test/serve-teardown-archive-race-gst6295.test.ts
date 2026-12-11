@@ -1,0 +1,434 @@
+/**
+ * GST-6295: deterministic regression suite for the teardown race between an
+ * exiting stdio `gbrain serve` MCP child process and post-ticket
+ * `gbrain transcripts archive run` on PGLite.
+ *
+ * Covers both sides of the race:
+ *   1. `gbrain serve` teardown: unified stdio shutdown (in-flight RPC drain not
+ *      short-circuited by duplicate server.ts listeners), clean SIGTERM
+ *      disconnect + lock removal, fast parent-PID watchdog, and bounded forced
+ *      exit without stacking a second stdout-drain wait while holding the lock.
+ *   2. PGLite lock acquisition / `transcripts archive run`: waiting cleanly for
+ *      a closing or exiting `gbrain serve` with bounded adaptive backoff while
+ *      preserving fast-fail and strict mutual exclusion against a genuinely
+ *      live, non-closing `gbrain serve`.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { acquireLock, LiveServeLockError, readMetadata, releaseLock, type LockHandle } from '../src/core/pglite-lock.ts';
+import { markPgliteClosing } from '../src/core/pglite-lifecycle.ts';
+function recallTextViaCli(home: string, query: string): string {
+  const res = Bun.spawnSync([process.execPath, '--no-env-file', CLI, 'recall', query, '--json'], {
+    env: isolatedEnv(home),
+    cwd: home,
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  if (res.exitCode !== 0) {
+    throw new Error(`gbrain recall failed (${res.exitCode}): ${res.stderr.toString()}`);
+  }
+  return res.stdout.toString();
+}
+import { PARENT_WATCHDOG_INTERVAL_MS, readLiveParentPid, probeWatchdogAvailable } from '../src/mcp/stdio-lifecycle.ts';
+import { runServe } from '../src/commands/serve.ts';
+import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
+import { runMaintenanceSweep } from '../src/core/sweep.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+
+const CLI = resolve(import.meta.dir, '../src/cli.ts');
+const LOCK_FIXTURE = resolve(import.meta.dir, 'fixtures/pglite-lock-process.ts');
+
+const roots: string[] = [];
+const children: Bun.Subprocess[] = [];
+const locks: LockHandle[] = [];
+
+const __realConsoleLog = console.log;
+const __realConsoleInfo = console.info;
+const __realConsoleDebug = console.debug;
+
+function makeTempHome(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-gst6295-'));
+  roots.push(dir);
+  return dir;
+}
+
+function isolatedEnv(home: string, extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    PATH: process.env.PATH ?? '',
+    HOME: home,
+    GBRAIN_HOME: home,
+    TZ: 'UTC',
+    ...extra,
+  };
+}
+
+function initPgliteBrain(home: string): string {
+  const res = Bun.spawnSync([process.execPath, '--no-env-file', CLI, 'init', '--pglite', '--no-embedding'], {
+    env: isolatedEnv(home),
+    cwd: home,
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  if (res.exitCode !== 0) {
+    throw new Error(`gbrain init failed (${res.exitCode}): ${res.stderr.toString()}`);
+  }
+  const cfg = JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) as { database_path: string };
+  return cfg.database_path;
+}
+
+function spawnServe(home: string, extraEnv: Record<string, string> = {}) {
+  const proc = Bun.spawn([process.execPath, '--no-env-file', CLI, 'serve', '--surface', 'starter', '--advertise', 'verbs'], {
+    env: isolatedEnv(home, extraEnv),
+    cwd: home,
+    stdin: 'pipe',
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  children.push(proc);
+  const reader = proc.stdout.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  const readLine = async (timeoutMs = 30_000): Promise<string | null> => {
+    const deadline = performance.now() + timeoutMs;
+    while (!buf.includes('\n')) {
+      const left = deadline - performance.now();
+      if (left <= 0) throw new Error('timed out waiting for MCP JSON-RPC line');
+      const chunk = await Promise.race([
+        reader.read(),
+        Bun.sleep(left).then(() => ({ timeout: true as const })),
+      ]);
+      if ('timeout' in chunk) throw new Error('timed out waiting for MCP JSON-RPC line');
+      if (chunk.done) return buf.length > 0 ? buf : null;
+      buf += decoder.decode(chunk.value);
+    }
+    const idx = buf.indexOf('\n');
+    const line = buf.slice(0, idx);
+    buf = buf.slice(idx + 1);
+    return line;
+  };
+  const send = (msg: object) => {
+    proc.stdin.write(JSON.stringify(msg) + '\n');
+  };
+  const handshake = async () => {
+    send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'gst6295-test', version: '1' } } });
+    const initLine = await readLine();
+    expect(initLine).toContain('"id":1');
+    send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  };
+  return { proc, send, readLine, handshake };
+}
+
+afterEach(async () => {
+  console.log = __realConsoleLog;
+  console.info = __realConsoleInfo;
+  console.debug = __realConsoleDebug;
+  _resetStdoutRedirectForTests();
+  for (const lock of locks.splice(0)) await releaseLock(lock).catch(() => {});
+  for (const child of children.splice(0)) {
+    if (child.exitCode === null) {
+      try { child.kill('SIGKILL'); } catch { /* already dead */ }
+    }
+    await child.exited.catch(() => {});
+  }
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () => {
+  test('transcripts archive run succeeds instead of hitting pglite_busy while exiting gbrain serve releases the lock', async () => {
+    const home = makeTempHome();
+    const dataDir = initPgliteBrain(home);
+    const serve = spawnServe(home);
+    await serve.handshake();
+
+    serve.send({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'remember', arguments: { fact: 'Alpha gateway listens on port 8443', provenance: 'gst6295-test' } },
+    });
+    const rememberLine = await serve.readLine();
+    expect(rememberLine).toContain('"id":2');
+
+    // Start transcripts archive run right as the coding CLI begins tearing down
+    // gbrain serve: close stdin 800ms after spawning archive so archive enters
+    // acquireLock while serve is still live/exiting (deterministic race).
+    const arch = Bun.spawn(
+      [process.execPath, '--no-env-file', CLI, 'transcripts', 'archive', 'run', '--quiet-minutes', '0', '--json'],
+      { env: isolatedEnv(home), cwd: home, stdout: 'pipe', stderr: 'pipe' },
+    );
+    children.push(arch);
+
+    await Bun.sleep(800);
+    serve.proc.stdin.end();
+
+    const [serveCode, archCode, archOut, archErr] = await Promise.all([
+      serve.proc.exited,
+      arch.exited,
+      new Response(arch.stdout).text(),
+      new Response(arch.stderr).text(),
+    ]);
+
+    expect(serveCode).toBe(0);
+    expect({ archCode, archErr }).toEqual({ archCode: 0, archErr: expect.any(String) });
+    expect(archErr).not.toContain('pglite_busy');
+    const doc = JSON.parse(archOut) as { mode: string; enabled: boolean };
+    expect(doc.mode).toBe('run');
+    expect(doc.enabled).toBe(true);
+
+    // Verify the write committed before lock release survived cleanly and the lock is free.
+    expect(existsSync(join(dataDir, '.gbrain-lock'))).toBe(false);
+    expect(recallTextViaCli(home, '8443')).toContain('8443');
+  }, 60_000);
+
+  test('SIGTERM on stdio gbrain serve runs graceful disconnect, removes .gbrain-lock, and unblocks transcripts archive run', async () => {
+    const home = makeTempHome();
+    const dataDir = initPgliteBrain(home);
+    const serve = spawnServe(home);
+    await serve.handshake();
+
+    serve.send({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'remember', arguments: { fact: 'Beta worker uses queue-07', provenance: 'gst6295-sigterm' } },
+    });
+    expect(await serve.readLine()).toContain('"id":2');
+    expect(existsSync(join(dataDir, '.gbrain-lock'))).toBe(true);
+
+    serve.proc.kill('SIGTERM');
+    const [serveCode, serveErr] = await Promise.all([
+      serve.proc.exited,
+      new Response(serve.proc.stderr).text(),
+    ]);
+
+    // Graceful disconnect removes .gbrain-lock cleanly instead of process-cleanup
+    // killing the process mid-disconnect with exit 143 and leaving .gbrain-lock behind.
+    expect(serveCode).toBe(0);
+    expect(serveErr).toContain('graceful exit (SIGTERM)');
+    expect(existsSync(join(dataDir, '.gbrain-lock'))).toBe(false);
+
+    const arch = Bun.spawn(
+      [process.execPath, '--no-env-file', CLI, 'transcripts', 'archive', 'run', '--quiet-minutes', '0', '--json'],
+      { env: isolatedEnv(home), cwd: home, stdout: 'pipe', stderr: 'pipe' },
+    );
+    children.push(arch);
+    const [archCode, archErr] = await Promise.all([arch.exited, new Response(arch.stderr).text()]);
+    expect({ archCode, archErr }).toEqual({ archCode: 0, archErr: expect.any(String) });
+  }, 60_000);
+
+  test('stdin EOF immediately after an MCP tool call drains the in-flight RPC before disconnecting (unified shutdown)', async () => {
+    const home = makeTempHome();
+    const dataDir = initPgliteBrain(home);
+    const serve = spawnServe(home);
+    await serve.handshake();
+
+    // Complete one RPC first so deferred bootEngineDependents() has finished
+    // before we close stdin (where duplicate server.ts listeners used to race).
+    serve.send({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    expect(await serve.readLine()).toContain('"id":2');
+    await Bun.sleep(150);
+
+    // Send a write RPC and immediately close stdin without waiting for the reply.
+    serve.send({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'remember', arguments: { fact: 'Gamma service timeout is 4200ms', provenance: 'gst6295-eof' } },
+    });
+    serve.proc.stdin.end();
+
+    const replyLine = await serve.readLine(15_000);
+    const [serveCode, serveErr] = await Promise.all([
+      serve.proc.exited,
+      new Response(serve.proc.stderr).text(),
+    ]);
+
+    expect(serveCode).toBe(0);
+    expect(replyLine).not.toBeNull();
+    expect(replyLine).toContain('"id":3');
+    expect(serveErr).toContain('graceful exit (stdin-');
+    expect(serveErr).not.toContain('[gbrain-serve] shutdown:');
+    expect(existsSync(join(dataDir, '.gbrain-lock'))).toBe(false);
+
+    expect(recallTextViaCli(home, '4200ms')).toContain('4200ms');
+  }, 60_000);
+
+  test('genuinely live non-closing gbrain serve still refuses with pglite_busy (mutual exclusion intact)', async () => {
+    const home = makeTempHome();
+    const dataDir = initPgliteBrain(home);
+    const serve = spawnServe(home);
+    await serve.handshake();
+
+    // Default acquireLock fails fast against a live non-closing serve.
+    const t0 = performance.now();
+    await expect(acquireLock(dataDir, { timeoutMs: 4_000 })).rejects.toBeInstanceOf(LiveServeLockError);
+    // gstack-timing-ok: verifies fast-fail (<1s vs 5s timeout) is preserved for a live non-closing serve
+    expect(performance.now() - t0).toBeLessThan(1_000);
+
+    // transcripts archive run honors bounded wait and refuses with pglite_busy when serve never exits.
+    const archT0 = performance.now();
+    const arch = Bun.spawn(
+      [process.execPath, '--no-env-file', CLI, 'transcripts', 'archive', 'run', '--quiet-minutes', '0', '--json'],
+      { env: isolatedEnv(home, { GBRAIN_SERVE_TEARDOWN_WAIT_MS: '300' }), cwd: home, stdout: 'pipe', stderr: 'pipe' },
+    );
+    children.push(arch);
+    const [archCode, archOut, archErr] = await Promise.all([
+      arch.exited,
+      new Response(arch.stdout).text(),
+      new Response(arch.stderr).text(),
+    ]);
+    expect(archCode).not.toBe(0);
+    expect(archOut + archErr).toContain('pglite_busy');
+    // gstack-timing-ok: verifies GBRAIN_SERVE_TEARDOWN_WAIT_MS=300 caps retry below the 15s default
+    expect(performance.now() - archT0).toBeLessThan(10_000);
+
+    serve.proc.stdin.end();
+    await serve.proc.exited;
+  }, 60_000);
+
+  test('parent-PID watchdog cadence is <= 1s and Linux /proc/self/stat reader reports live PPID', () => {
+    expect(PARENT_WATCHDOG_INTERVAL_MS).toBeLessThanOrEqual(1_000);
+    if (process.platform === 'linux') {
+      expect(probeWatchdogAvailable('linux')).toBe(true);
+      expect(readLiveParentPid('linux')).toBe(process.ppid);
+    }
+  });
+
+  test('cleanup deadline expiry does not wait an extra stdout-drain window while lock is still held', async () => {
+    const stdin = new EventEmitter() as EventEmitter & { isTTY?: boolean };
+    const logs: string[] = [];
+    const handlers = new Map<string, Array<() => void>>();
+    const signals = {
+      on(sig: string, fn: () => void) {
+        const list = handlers.get(sig) ?? [];
+        list.push(fn);
+        handlers.set(sig, list);
+        return signals;
+      },
+      emit(sig: string) {
+        for (const fn of handlers.get(sig) ?? []) fn();
+      },
+    };
+    // Simulate a wedged stdout stream whose end() callback never fires (like a dead reader).
+    const stuckStdout = Object.assign(new PassThrough(), { end: () => stuckStdout });
+    let resolveExit!: (info: { code: number; at: number; forced: boolean }) => void;
+    const exited = new Promise<{ code: number; at: number; forced: boolean }>((r) => { resolveExit = r; });
+    const wedgedEngine = {
+      kind: 'pglite' as const,
+      disconnect: () => new Promise<void>(() => {}),
+    };
+    const { exitAfterStdoutDrains } = await import('../src/mcp/stdio-lifecycle.ts');
+    const slowExit = exitAfterStdoutDrains((code) => resolveExit({ code: code ?? 0, at: performance.now(), forced: false }), stuckStdout as never, 4_000);
+
+    await runServe(wedgedEngine as unknown as BrainEngine, [], {
+      stdin: stdin as never,
+      signals: signals as never,
+      exit: slowExit,
+      forceExit: (code) => resolveExit({ code: code ?? 0, at: performance.now(), forced: true }),
+      cleanupDeadlineMs: 200,
+      log: (m) => logs.push(m),
+      startMcpServer: async () => {},
+      getParentPid: () => 1,
+      setInterval: () => 0,
+      clearInterval: () => {},
+      probeWatchdog: () => false,
+      sweepEnabled: false,
+      factsDrain: false,
+      mcpLogPrune: false,
+    });
+    const t0 = performance.now();
+    signals.emit('SIGTERM');
+    const res = await exited;
+    expect(res.code).toBe(0);
+    expect(res.forced).toBe(true);
+    expect(logs.some((l) => l.includes('cleanup deadline'))).toBe(true);
+    // gstack-timing-ok: verifies cleanup deadline (200ms) bypasses slowExit's 4000ms stdout drain
+    expect(res.at - t0).toBeLessThan(1_500);
+  }, 15_000);
+
+  test('closing marker lets acquireLock wait cleanly for an exiting serve, while stale/mismatched markers still fail fast', async () => {
+    const dir = makeTempHome();
+    const dataDir = join(dir, 'closing-race.pglite');
+    mkdirSync(dataDir, { recursive: true });
+
+    // Hold a real kernel lock in a child process wearing subcommand='serve'.
+    const readyFile = join(dir, 'held.flag');
+    const holder = Bun.spawn(
+      [process.execPath, '--no-env-file', LOCK_FIXTURE, dataDir, readyFile, 'serve'],
+      { env: isolatedEnv(dir), cwd: dir, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
+    );
+    children.push(holder);
+    const readyDeadline = Date.now() + 10_000;
+    while (!existsSync(readyFile)) {
+      if (Date.now() > readyDeadline) throw new Error('lock holder exited before ready');
+      await Bun.sleep(20);
+    }
+
+    const lockDir = join(dataDir, '.gbrain-lock');
+    const meta = readMetadata(lockDir)!;
+    expect(meta.subcommand).toBe('serve');
+    expect(meta.owner_token).toBeTruthy();
+
+    // 1. Mismatched owner_token closing marker is ignored -> still fails fast with LiveServeLockError.
+    writeFileSync(
+      join(lockDir, 'closing'),
+      JSON.stringify({ pid: meta.pid, owner_token: 'wrong-token', closing_at: Date.now() }),
+    );
+    const tBad = performance.now();
+    await expect(acquireLock(dataDir, { timeoutMs: 4_000 })).rejects.toBeInstanceOf(LiveServeLockError);
+    // gstack-timing-ok: verifies mismatched closing marker still fails fast (<1s vs 5s timeout)
+    expect(performance.now() - tBad).toBeLessThan(1_000);
+
+    // 2. Stale closing marker (>40s old) is ignored -> still fails fast with LiveServeLockError.
+    writeFileSync(
+      join(lockDir, 'closing'),
+      JSON.stringify({ pid: meta.pid, owner_token: meta.owner_token, closing_at: Date.now() - 60_000 }),
+    );
+    const tStale = performance.now();
+    await expect(acquireLock(dataDir, { timeoutMs: 4_000 })).rejects.toBeInstanceOf(LiveServeLockError);
+    // gstack-timing-ok: verifies stale closing marker still fails fast (<1s vs 5s timeout)
+    expect(performance.now() - tStale).toBeLessThan(1_000);
+
+    // 3. Fresh owner-matched closing marker -> acquireLock waits cleanly until holder releases.
+    writeFileSync(
+      join(lockDir, 'closing'),
+      JSON.stringify({ pid: meta.pid, owner_token: meta.owner_token, closing_at: Date.now() }),
+    );
+    const acquirePromise = acquireLock(dataDir, { timeoutMs: 4_000 });
+    await Bun.sleep(250);
+    holder.stdin.write('release\n');
+    holder.stdin.end();
+    const acquired = await acquirePromise;
+    locks.push(acquired);
+    expect(acquired.acquired).toBe(true);
+    // Acquired lock cleared any leftover closing marker and registered its own closing marker hook.
+    expect(existsSync(join(lockDir, 'closing'))).toBe(false);
+    markPgliteClosing(acquired);
+    expect(existsSync(join(lockDir, 'closing'))).toBe(true);
+    await releaseLock(acquired);
+    locks.pop();
+    await holder.exited;
+  }, 30_000);
+
+  test('runMaintenanceSweep aborts promptly when AbortSignal fires during shutdown', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const fakeEngine = {
+      kind: 'pglite' as const,
+      getConfig: async () => null,
+      listPages: async () => { throw new Error('should not query after abort'); },
+    };
+    const res = await runMaintenanceSweep(fakeEngine as unknown as BrainEngine, {
+      budgetMs: 4_000,
+      signal: controller.signal,
+    });
+    expect(res.corpusIngested).toBe(0);
+    expect(res.factsReconciled).toBe(0);
+    expect(res.linksExtracted).toBe(0);
+    expect(res.skipped.some((s) => s.reason.startsWith('budget_exhausted'))).toBe(true);
+  });
+});
