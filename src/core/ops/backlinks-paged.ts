@@ -65,7 +65,8 @@ async function referrerScope(ctx: OperationContext, slug: string, policy: PageRe
   const sourceId = await targetSource(ctx, slug, sources, excludePrivate);
   if (!sourceId) return null;
   const pack = await loadSourcePack(ctx.engine, sourceId);
-  return { sources, scope: { slug, sourceId, referrerSources: sources, excludePrivate, pack, keepVisibility: excludePrivate ? ['world'] : ['private', 'world'] } };
+  return { sources, scope: { slug, sourceId, referrerSources: sources, excludePrivate, pack, keepVisibility: excludePrivate ? ['world'] : ['private', 'world'],
+    remote: ctx.remote !== false } };
 }
 
 /** How many of the caller's most common page types a refusal names next to the referrer and pack types. */

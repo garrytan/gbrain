@@ -28,6 +28,8 @@ import { stripTakesFence } from '../takes-fence.ts';
 import { stripFactsFence } from '../facts-fence.ts';
 import { redactFindings } from '../secret-scan.ts';
 import { typeAliasPairs, type PackTypes } from './policy.ts';
+import { filterSourceBlocks } from '../timeline-source-blocks.ts';
+import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { trustFields, type TrustFields } from '../eligibility/labels.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
@@ -67,6 +69,11 @@ export interface ReferrerScope {
   eligibility?: ReadEligibility;
   /** An authorized include_quarantined read keeps quarantined referrers; every other read leaves them out. */
   includeQuarantined?: boolean;
+  /**
+   * The reader is an untrusted caller: a preview drops each citation block whose cited page that reader cannot read.
+   * Fail-closed: only strict `false` (the trusted local caller) keeps them.
+   */
+  remote?: boolean;
 }
 
 interface RawRow { id: number; slug: string; source_id: string; type: string | null; canonical_type: string;
@@ -94,15 +101,23 @@ function preview(body: string | null, keep: ('private' | 'world')[]): string {
   return text.length > PREVIEW_CHARS ? text.slice(0, PREVIEW_CHARS) : text;
 }
 
-async function hydrate(engine: BrainEngine, rows: RawRow[], keep: ('private' | 'world')[]): Promise<ReferenceRow[]> {
+/** A referrer's body as the reader may see it: an untrusted reader's drops the citation blocks it cannot read. */
+async function readerBody(engine: BrainEngine, sourceId: string, body: string | null, remote: boolean): Promise<string | null> {
+  if (!body || !remote) return body;
+  return filterSourceBlocks(engine, sourceId, body, slug => remoteTargetHidden(engine, true, sourceId, slug));
+}
+
+async function hydrate(engine: BrainEngine, rows: RawRow[], scope: Pick<ReferrerScope, 'keepVisibility' | 'remote'>): Promise<ReferenceRow[]> {
   if (!rows.length) return [];
+  const keep = scope.keepVisibility;
   const pages = new Map((await engine.readReferrerPageDetails(rows.map(r => Number(r.id)))).map(r => [r.id, r]));
-  return rows.map(r => {
+  const bodies = await Promise.all(rows.map(r => readerBody(engine, r.source_id, pages.get(Number(r.id))?.body ?? null, scope.remote !== false)));
+  return rows.map((r, i) => {
     const page = pages.get(Number(r.id));
     const fields = page ? trustFields(page.trust_tier, page.write_origin) : { trust_tier: 'unknown' as const, origin: 'unrecorded' };
     return {
       slug: r.slug, source_id: r.source_id, title: page?.title ?? r.slug, type: r.type || null, canonical_type: r.canonical_type,
-      date: r.d, date_source: page?.date_source ?? 'updated_at', preview: preview(page?.body ?? null, keep), ...fields,
+      date: r.d, date_source: page?.date_source ?? 'updated_at', preview: preview(bodies[i] ?? null, keep), ...fields,
       ...(page?.flagged === true ? { unconfirmed: true as const } : {}),
       ...(isQuarantined(page?.frontmatter) ? { quarantined: true as const } : {}),
     };
@@ -145,7 +160,7 @@ export async function readReferrerPage(engine: BrainEngine, scope: ReferrerScope
   const raw: RawRow[] = await engine.readReferrerRows(t, { ...rowScope, cursor: opts.cursor ?? null, limit: opts.limit + 1 });
   const truncated = raw.length > opts.limit;
   const page = raw.slice(0, opts.limit);
-  const rows: Array<ReferenceRow & RecordMetadata> = await hydrate(engine, page, scope.keepVisibility);
+  const rows: Array<ReferenceRow & RecordMetadata> = await hydrate(engine, page, scope);
   if (opts.recordMetadata) {
     const meta = await readRecordMetadata(engine, page.map(r => Number(r.id)), scope);
     page.forEach((r, i) => Object.assign(rows[i]!, meta.get(Number(r.id)) ?? {}));
@@ -190,7 +205,7 @@ export async function readReferrerGroups(engine: BrainEngine, scope: ReferrerSco
     }
   }
   const kept = order.flatMap(([type, rows]) => rows.slice(0, quota.get(type)));
-  const hydrated = await hydrate(engine, kept, scope.keepVisibility);
+  const hydrated = await hydrate(engine, kept, scope);
   const groups: ReferenceGroup[] = order.map(([type, rows]) => ({
     canonical_type: type, total: Number(rows[0]!.gtotal ?? rows.length), rows: hydrated.filter(r => r.canonical_type === type),
   }));

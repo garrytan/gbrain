@@ -733,7 +733,9 @@ async function assemblePack(
       if (left <= 0) return;
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       const m = await readNewerMentions(engine, card.entity.source_id, card.entity.slug,
-        { excludePrivate, keepVisibility: remote ? ['world'] : ['private', 'world'], charBudget: left, eligibility: policy, includeQuarantined: opts.includeQuarantined === true });
+        { excludePrivate, keepVisibility: remote ? ['world'] : ['private', 'world'], charBudget: left, eligibility: policy, includeQuarantined: opts.includeQuarantined === true,
+          // A preview keeps a hidden citation block only for an explicitly trusted (local) caller.
+          remote: opts.untrusted !== false });
       if (!m) continue;
       acc.mentions.set(keyOf(card), m);
       left -= renderNewerMentionLines({ ...card, newer_mentions: m }, sources[0], opts.untrusted === true).join('\n').length + 1;

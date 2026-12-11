@@ -72,14 +72,16 @@ export const renderNewerMentionRow = (r: NewerMention): string =>
  * a caller never sees a referrer the `entity` card would hide.
  */
 export async function readNewerMentions(engine: BrainEngine, sourceId: string, slug: string,
-  opts: { excludePrivate: boolean; keepVisibility: ('private' | 'world')[]; charBudget?: number; eligibility?: ReadEligibility; includeQuarantined?: boolean }):
+  opts: { excludePrivate: boolean; keepVisibility: ('private' | 'world')[]; charBudget?: number; eligibility?: ReadEligibility; includeQuarantined?: boolean;
+    /** The reader is untrusted (fail-closed: only strict false keeps a hidden citation block in a preview). */
+    remote?: boolean }):
   Promise<NewerMentions | null> {
   try {
     const since = await engine.readPageReferenceDate(sourceId, slug);
     const sinceMs = since ? Date.parse(since) : NaN;
     if (!since || !Number.isFinite(sinceMs)) return null;
     const { rows, truncated } = await readReferrerPage(engine, { slug, sourceId, referrerSources: [sourceId], excludePrivate: opts.excludePrivate,
-      pack: null, keepVisibility: opts.keepVisibility, eligibility: opts.eligibility, includeQuarantined: opts.includeQuarantined }, { limit: NEWER_MENTIONS_CAP });
+      pack: null, keepVisibility: opts.keepVisibility, eligibility: opts.eligibility, includeQuarantined: opts.includeQuarantined, remote: opts.remote }, { limit: NEWER_MENTIONS_CAP });
     const newer = rows.filter(r => r.date !== null && Date.parse(r.date) > sinceMs);
     const budget = Math.min(opts.charBudget ?? NEWER_MENTIONS_CARD_CHARS, NEWER_MENTIONS_CARD_CHARS);
     const kept: NewerMention[] = [];
