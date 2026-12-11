@@ -26,6 +26,7 @@ import { readThinkPagesBudget } from './pages-budget.ts';
 import { dropHeldFenceRows, stampPageTrust, stampRowTrust } from '../eligibility/stamp.ts';
 import { fenceTranscriptText, loadOperatorMeetings, neutralizeToolCalls, quoteLabel, type OperatorMeetingSet } from '../search/transcript-quote.ts';
 import { renderTakesBlock } from './sanitize.ts';
+import { readableThinkHits } from './hidden-citations.ts';
 import { buildThinkSystemPrompt, buildThinkUserMessage } from './prompt.ts';
 import { resolveCitations, type ParsedCitation } from './cite-render.ts';
 import { resolveOwnerHolders } from '../owner-holder.ts';
@@ -604,7 +605,9 @@ async function renderThinkPages(engine: BrainEngine, opts: RunThinkOpts, pages: 
     requireSafeChunks: opts.remote !== false,
   });
   // GST-2900: delivery re-reads page text from the database, so the held fence rows are dropped again (GST-2891).
-  const results = worldOnlyFacts(opts.remote) ? await dropHeldFenceRows(engine, delivered.results) : delivered.results;
+  // carbon 2: delivery re-reads page text too, so it passes search's hidden-citation filter again (an error throws: fail closed).
+  const readable = await readableThinkHits(engine, opts.remote, { query: opts.question }, delivered.results);
+  const results = worldOnlyFacts(opts.remote) ? await dropHeldFenceRows(engine, readable) : readable;
   const rendered = applied.unit === 'auto'
     ? renderPagesBlockDetailed(results, excerptLen, opts.question,
       { verbatim: r => r.delivered?.reason !== 'not_conversation' && r.delivered?.reason !== 'conversation_over_budget', verbatimLen: EVIDENCE_BLOCK_CHAR_CAP, timeZone, titles, operatorMeetings })

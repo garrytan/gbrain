@@ -24,6 +24,7 @@ import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
 import { overlaidBoundedRows, pageLeadSource } from '../page-window/bounded-lead.ts';
+import { readableThinkHits, readableThinkLead } from './hidden-citations.ts';
 import { affectsRecall, type HybridSearchMeta, type Page, type SearchResult } from '../types.ts';
 import { GATHER_DEGRADED_PREFIX } from '../degraded-stamp.ts';
 import { DEFAULT_PAGES_BUDGET, PAGES_BLOCK_EXCERPT_FLOOR_CHARS, type PagesBudget } from './pages-budget.ts';
@@ -148,9 +149,13 @@ export async function runGather(
   // Large pages: a page row's text is a bounded, withdrawal-overlaid prefix
   // (raw for the trusted local CLI, the sanitized projection otherwise), never the whole body.
   // A segmented page's lead source is its stored truth_lead (its body fields throw).
+  // carbon 2: an untrusted reader's lead is cut of every citation block it cannot follow before it is projected.
   const visibleLeads = async (rows: Page[]): Promise<string[]> =>
-    (await overlaidBoundedRows(engine, await Promise.all(rows.map(async p => ({ slug: p.slug, source_id: p.source_id ?? 'default', compiled_truth: await pageLeadSource(engine, p) ?? '' })))))
-      .map(r => opts.remote === false ? r.compiled_truth ?? '' : boundedProjectedPrefix(r.compiled_truth));
+    Promise.all((await overlaidBoundedRows(engine, await Promise.all(rows.map(async p => ({ slug: p.slug, source_id: p.source_id ?? 'default', compiled_truth: await pageLeadSource(engine, p) ?? '' })))))
+      .map(async r => opts.remote === false ? r.compiled_truth ?? '' : boundedProjectedPrefix(await readableThinkLead(engine, opts.remote, r.source_id, r.compiled_truth ?? ''))));
+  // carbon 2: hybrid hits drop or shed hidden citation text (search's own filter); an error drops the stream, never reveals.
+  const citeCall: Record<string, unknown> = { query: opts.question };
+  const readable = (rows: SearchResult[]) => readableThinkHits(engine, opts.remote, citeCall, rows);
 
   // Sanitize the question for any path that includes it in an LLM prompt.
   // (Direct DB search is fine — those are parameterized queries.)
@@ -187,7 +192,7 @@ export async function runGather(
       ...pageScope,
       decide,
       onMeta,
-    })),
+    })).then(readable),
     engine.listPages({
       ...(window.startMs !== null ? { effective_after: new Date(window.startMs).toISOString() } : {}),
       ...(window.endMs !== null ? { effective_before: new Date(window.endMs).toISOString() } : {}),
@@ -215,7 +220,7 @@ export async function runGather(
     ...pageScope,
     decide,
     onMeta,
-  }))).catch((e) => {
+  })).then(readable)).catch((e) => {
     warnings.push('GATHER_HYBRID_FAILED');
     process.stderr.write(`[think.gather] hybrid stream failed: ${(e as Error).message}\n`);
     return [] as SearchResult[];
@@ -294,14 +299,22 @@ export async function runGather(
     // something that isn't there.
     warnings.push('ANCHOR_PAGE_NOT_FOUND');
   }
-  if (anchorPage && !pages.some(p => p.slug === anchorPage.slug)) {
+  // carbon 2: a lead that cannot be read as the reader may see it is left out (fail closed), never shown whole.
+  const anchorLead = anchorPage && !pages.some(p => p.slug === anchorPage.slug)
+    ? await visibleLeads([anchorPage]).then(l => l[0]!, (e: unknown) => {
+      warnings.push('GATHER_ANCHOR_HYDRATE_FAILED');
+      process.stderr.write(`[think.gather] anchor lead failed: ${(e as Error).message}\n`);
+      return null;
+    })
+    : null;
+  if (anchorPage && anchorLead !== null) {
     pages.unshift({
       slug: anchorPage.slug,
       page_id: anchorPage.id,
       source_id: anchorPage.source_id ?? 'default',
       title: anchorPage.title,
       type: anchorPage.type,
-      chunk_text: (await visibleLeads([anchorPage]))[0]!,
+      chunk_text: anchorLead,
       chunk_source: 'compiled_truth',
       chunk_id: 0,
       chunk_index: 0,
