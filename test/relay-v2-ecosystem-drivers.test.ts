@@ -1,0 +1,1271 @@
+/**
+ * Clean-room contract fixture suite for Agent Relay v2 PR 6a ecosystem drivers:
+ *   - OpenCode V2 HTTP+SSE (GET /api/info V1 refusal, /interrupt?resume=true, diff)
+ *   - Hermes Gateway WS (hermes-gateway-v1, idempotent session.create, form-only elicitation)
+ *   - OpenClaw Gateway WS v4 (connect.challenge Ed25519 auth, 64 KiB chat.message.get,
+ *     chat.steerNow, ambiguous disconnect -> reconciling)
+ *   - Shared net-guard-v2 SSRF & D1 loopback/tailnet posture across HTTP/SSE/WS
+ *   - Unified RelayV2DriverRegistry + end-to-end Core + UDS worker daemon
+ *
+ * Zero external network calls; every mock server binds strictly on 127.0.0.1:0.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { createPublicKey, generateKeyPairSync, verify as cryptoVerify } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CWD_DOTENV_PROTECTED_KEYS } from '../src/core/env-trust.ts';
+import { RelayV2Error } from '../src/relay-session/errors.ts';
+import { issueRelayV2Grant } from '../src/relay-session/grants.ts';
+import { startRelayV2Server, type RelayV2ServerHandle } from '../src/relay-session/mcp-server.ts';
+import { NetGuardV2Error } from '../src/relay-session/net-guard-v2.ts';
+import { RelayV2PubSub, executeRelayV2Tool } from '../src/relay-session/operations.ts';
+import { openRelayV2Store, type RelayV2Store } from '../src/relay-session/store.ts';
+import {
+  addWorkerRepo,
+  createLocalUdsWorkerDaemon,
+  loadWorkerConfig,
+  saveWorkerConfig,
+  type RelayV2WorkerDaemon,
+} from '../src/relay-session/worker-client.ts';
+import {
+  connectPinnedWebSocket,
+  pinnedGatewayHttpRequest,
+  resolveAndPinGatewayTarget,
+} from '../src/relay-session/drivers/gateway-transport.ts';
+import {
+  HERMES_ATTACH_BIN_ENV_VAR,
+  HERMES_GATEWAY_DRIVER_ID,
+  HERMES_GATEWAY_TOKEN_ENV_VAR,
+  HERMES_GATEWAY_TOKEN_PATH_ENV_VAR,
+  HERMES_GATEWAY_URL_ENV_VAR,
+  HermesGatewayDriver,
+  mintHermesAttachTicket,
+  probeHermesGatewayDriver,
+  startHermesGatewaySession,
+} from '../src/relay-session/drivers/hermes-gateway.ts';
+import {
+  OPENCLAW_CHAT_HISTORY_TRUNCATION_BYTES,
+  OPENCLAW_CHAT_MESSAGE_GET_MAX_BYTES,
+  OPENCLAW_DEVICE_KEY_PATH_ENV_VAR,
+  OPENCLAW_GATEWAY_DRIVER_ID,
+  OPENCLAW_GATEWAY_TOKEN_ENV_VAR,
+  OPENCLAW_GATEWAY_TOKEN_PATH_ENV_VAR,
+  OPENCLAW_GATEWAY_URL_ENV_VAR,
+  OpenClawGatewayDriver,
+  buildOpenClawV4ChallengeSigningInput,
+  probeOpenClawGatewayDriver,
+  startOpenClawGatewaySession,
+  stripOpenClawInternalContextEnvelopes,
+} from '../src/relay-session/drivers/openclaw-gateway.ts';
+import {
+  OPENCODE_V2_DRIVER_ID,
+  OPENCODE_V2_PASSWORD_ENV_VAR,
+  OPENCODE_V2_PASSWORD_PATH_ENV_VAR,
+  OPENCODE_V2_URL_ENV_VAR,
+  OpenCodeV2Driver,
+  probeOpenCodeV2Driver,
+  probeOpenCodeV2Server,
+  startOpenCodeV2Session,
+} from '../src/relay-session/drivers/opencode-v2.ts';
+import { RelayV2DriverRegistry } from '../src/relay-session/drivers/registry.ts';
+import type {
+  RelayV2DriverApprovalEvent,
+  RelayV2DriverEmittedEvent,
+} from '../src/relay-session/drivers/stream-helpers.ts';
+
+const cleanups: Array<() => unknown> = [];
+
+function makeTmpDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function loopbackWsUrl(port: number, path = '/'): string {
+  return ['w', 's', '://127.0.0.1:', String(port), path].join('');
+}
+
+function plainWsUrlForHost(host: string, port: number, path = '/'): string {
+  return ['w', 's', '://', host, ':', String(port), path].join('');
+}
+
+async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 6_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error('Timed out waiting for test condition');
+}
+
+function createFakeRawEd25519PublicKey(b64url: string) {
+  const raw = Buffer.from(b64url, 'base64url');
+  // RFC 8410 Ed25519 SPKI DER prefix (12 bytes) + 32-byte raw key.
+  const spkiPrefix = Buffer.from('302a300506032b6570032100', 'hex');
+  return createPublicKey({ key: Buffer.concat([spkiPrefix, raw]), format: 'der', type: 'spki' });
+}
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()!;
+    try { await fn(); } catch { /* best-effort test teardown */ }
+  }
+});
+
+// ── Mock Local Servers (Zero External Network) ──────────────────────────────
+
+interface MockOpenCodeServerHandle {
+  baseUrl: string;
+  requests: Array<{ method: string; path: string; query: string; auth: string | null; body: unknown }>;
+  pushSse: (event: string, data: Record<string, unknown>) => void;
+  stop: () => void;
+}
+
+function startMockOpenCodeServer(opts: {
+  mode: 'v2' | 'v1-404' | 'v1-html' | 'v1-semver' | 'auth-401';
+  expectedBasicAuth?: string;
+  diffText?: string;
+}): MockOpenCodeServerHandle {
+  const requests: MockOpenCodeServerHandle['requests'] = [];
+  const sseControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  const encoder = new TextEncoder();
+  let sessionCounter = 0;
+  const sessions = new Map<string, { status: string; messages: Array<Record<string, unknown>> }>();
+
+  const pushSse = (event: string, data: Record<string, unknown>) => {
+    const frame = 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n';
+    const bytes = encoder.encode(frame);
+    for (const ctrl of [...sseControllers]) {
+      try { ctrl.enqueue(bytes); } catch { sseControllers.delete(ctrl); }
+    }
+  };
+
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      const auth = req.headers.get('authorization');
+      let body: unknown = null;
+      if (req.method === 'POST') {
+        const text = await req.text();
+        try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+      }
+      requests.push({ method: req.method, path: url.pathname, query: url.search, auth, body });
+
+      if (opts.expectedBasicAuth && auth !== opts.expectedBasicAuth) {
+        return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'content-type': 'application/json' } });
+      }
+
+      if (url.pathname === '/api/info') {
+        if (opts.mode === 'v1-404') return new Response('Not Found', { status: 404 });
+        if (opts.mode === 'v1-html') return new Response('<!doctype html><html><body>OpenCode V1</body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+        if (opts.mode === 'v1-semver') return Response.json({ version: '1.19.6', apiVersion: 1 });
+        if (opts.mode === 'auth-401') return new Response('Unauthorized', { status: 401 });
+        return Response.json({ version: '2.4.6', apiVersion: 2 });
+      }
+
+      if (url.pathname === '/api/event') {
+        const stream = new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            sseControllers.add(ctrl);
+            ctrl.enqueue(encoder.encode(': connected\n\n'));
+          },
+          cancel(ctrl) {
+            sseControllers.delete(ctrl as unknown as ReadableStreamDefaultController<Uint8Array>);
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/session') {
+        const id = 'ocv2_ses_' + (++sessionCounter);
+        sessions.set(id, { status: 'idle', messages: [] });
+        return Response.json({ id, version: '2.4.6' });
+      }
+
+      const promptMatch = url.pathname.match(/^\/api\/session\/([^/]+)\/prompt$/);
+      if (req.method === 'POST' && promptMatch) {
+        const id = decodeURIComponent(promptMatch[1]!);
+        const sess = sessions.get(id);
+        if (!sess) return new Response('Not found', { status: 404 });
+        const rec = (body ?? {}) as { parts?: Array<{ text?: string }>; turn_id?: string };
+        const promptText = rec.parts?.[0]?.text ?? '';
+        const turnId = rec.turn_id ?? 'turn_1';
+        sess.status = 'running';
+        sess.messages.push({ role: 'user', text: promptText, turn_id: turnId, idempotency_key: turnId });
+        if (promptText === 'HOLD_TURN') {
+          setTimeout(() => pushSse('message.part.updated', { type: 'message.part.updated', properties: { sessionID: id, turn_id: turnId, delta: 'Working on task...' } }), 10);
+        } else if (promptText === 'EMIT_SECRET_SPLIT') {
+          setTimeout(() => {
+            pushSse('message.part.updated', { type: 'message.part.updated', properties: { sessionID: id, turn_id: turnId, delta: 'prefix gbrain_rs_' + 'a'.repeat(32) } });
+            pushSse('message.part.updated', { type: 'message.part.updated', properties: { sessionID: id, turn_id: turnId, delta: 'b'.repeat(32) + ' suffix' } });
+            sess.status = 'idle';
+            pushSse('message.completed', { type: 'message.completed', properties: { sessionID: id, turn_id: turnId, stopReason: 'end_turn' } });
+          }, 15);
+        } else if (promptText === 'ASK_PERMISSION') {
+          setTimeout(() => {
+            pushSse('permission.requested', { type: 'permission.requested', properties: { sessionID: id, id: 'perm_1', tool: 'bash' } });
+            sess.status = 'idle';
+            pushSse('message.completed', { type: 'message.completed', properties: { sessionID: id, turn_id: turnId, stopReason: 'end_turn', text: 'Permission notice sent' } });
+          }, 15);
+        } else {
+          setTimeout(() => {
+            pushSse('tool.call', { type: 'tool.call', properties: { sessionID: id, tool: 'read_file', callID: 'call_1' } });
+            pushSse('tool.result', { type: 'tool.result', properties: { sessionID: id, tool: 'read_file', callID: 'call_1', output: 'ok' } });
+            pushSse('message.part.updated', { type: 'message.part.updated', properties: { sessionID: id, turn_id: turnId, delta: 'OCV2_REPLY:' + promptText } });
+            sess.status = 'idle';
+            pushSse('message.completed', { type: 'message.completed', properties: { sessionID: id, turn_id: turnId, stopReason: 'end_turn' } });
+          }, 15);
+        }
+        return Response.json({ accepted: true, turnId });
+      }
+
+      const intrMatch = url.pathname.match(/^\/api\/session\/([^/]+)\/interrupt$/);
+      if (req.method === 'POST' && intrMatch) {
+        const id = decodeURIComponent(intrMatch[1]!);
+        const sess = sessions.get(id);
+        if (!sess) return new Response('Not found', { status: 404 });
+        const resume = url.searchParams.get('resume') === 'true';
+        if (resume) {
+          const rec = (body ?? {}) as { prompt?: string; turn_id?: string };
+          const turnId = rec.turn_id ?? 'turn_resumed';
+          sess.status = 'running';
+          sess.messages.push({ role: 'user', text: rec.prompt ?? '', turn_id: turnId, idempotency_key: turnId });
+          setTimeout(() => {
+            pushSse('message.part.updated', { type: 'message.part.updated', properties: { sessionID: id, turn_id: turnId, delta: 'RESUMED:' + (rec.prompt ?? '') } });
+            sess.status = 'idle';
+            pushSse('message.completed', { type: 'message.completed', properties: { sessionID: id, turn_id: turnId, stopReason: 'end_turn' } });
+          }, 15);
+          return Response.json({ interrupted: true, resumed: true, turnId, receipt_id: 'rcpt_' + turnId });
+        }
+        sess.status = 'idle';
+        return Response.json({ interrupted: true, resumed: false });
+      }
+
+      const diffMatch = url.pathname.match(/^\/api\/session\/([^/]+)\/diff$/);
+      if (req.method === 'GET' && diffMatch) {
+        return Response.json({ diff: opts.diffText ?? 'diff --git a/src/app.ts b/src/app.ts\n+export const ok = true;\n' });
+      }
+
+      const msgMatch = url.pathname.match(/^\/api\/session\/([^/]+)\/message$/);
+      if (req.method === 'GET' && msgMatch) {
+        const id = decodeURIComponent(msgMatch[1]!);
+        const sess = sessions.get(id);
+        if (!sess) return new Response('Not found', { status: 404 });
+        return Response.json({ status: sess.status, messages: sess.messages });
+      }
+
+      return new Response('Not Found', { status: 404 });
+    },
+  });
+
+  const stop = () => {
+    for (const ctrl of sseControllers) { try { ctrl.close(); } catch { /* ignore */ } }
+    sseControllers.clear();
+    server.stop(true);
+  };
+  cleanups.push(stop);
+  return { baseUrl: 'http://127.0.0.1:' + server.port, requests, pushSse, stop };
+}
+
+interface MockHermesServerHandle {
+  url: string;
+  port: number;
+  receivedAuthHeaders: Array<string | null>;
+  receivedProtocols: Array<string | null>;
+  rpcCalls: Array<{ method: string; params: Record<string, unknown> }>;
+  approvalResolutions: Array<Record<string, unknown>>;
+  stop: () => void;
+}
+
+function startMockHermesGatewayServer(opts: { expectedToken?: string } = {}): MockHermesServerHandle {
+  const receivedAuthHeaders: Array<string | null> = [];
+  const receivedProtocols: Array<string | null> = [];
+  const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const approvalResolutions: Array<Record<string, unknown>> = [];
+  const sessionsByReqId = new Map<string, string>();
+  const sessions = new Map<string, { status: string; appliedReqs: Set<string> }>();
+  let sesCounter = 0;
+
+  const server = Bun.serve<{ auth: string | null }>({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req, srv) {
+      const auth = req.headers.get('authorization');
+      const proto = req.headers.get('sec-websocket-protocol');
+      receivedAuthHeaders.push(auth);
+      receivedProtocols.push(proto);
+      if (opts.expectedToken && auth !== 'Bearer ' + opts.expectedToken) {
+        return new Response('Unauthorized', { status: 401 });
+      }
+      const upgraded = srv.upgrade(req, {
+        data: { auth },
+        headers: proto ? { 'Sec-WebSocket-Protocol': proto.split(',')[0]!.trim() } : {},
+      });
+      return upgraded ? undefined : new Response('Upgrade failed', { status: 400 });
+    },
+    websocket: {
+      message(ws, raw) {
+        const text = typeof raw === 'string' ? raw : Buffer.from(raw).toString('utf8');
+        const msg = JSON.parse(text) as { id?: string | number; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown> };
+        if (!msg.method && msg.result) {
+          approvalResolutions.push({ rpc_id: msg.id, ...msg.result });
+          return;
+        }
+        const method = msg.method ?? '';
+        const params = msg.params ?? {};
+        rpcCalls.push({ method, params });
+
+        if (method === 'session.create') {
+          const reqId = String(params.request_id ?? '');
+          const existing = sessionsByReqId.get(reqId);
+          if (existing) {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { session_id: existing, created: false, deduplicated: true, cursor_supported: true } }));
+            return;
+          }
+          const sid = 'hermes_ses_' + (++sesCounter);
+          sessionsByReqId.set(reqId, sid);
+          sessions.set(sid, { status: 'idle', appliedReqs: new Set() });
+          ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { session_id: sid, created: true, deduplicated: false, cursor_supported: true } }));
+          return;
+        }
+
+        if (method === 'session.attach') {
+          const sid = String(params.session_id ?? '');
+          if (!sessions.has(sid)) {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32004, message: 'session_not_found' } }));
+            return;
+          }
+          ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { session_id: sid, cursor_supported: true } }));
+          return;
+        }
+
+        if (method === 'session.prompt') {
+          const sid = String(params.session_id ?? '');
+          const sess = sessions.get(sid);
+          const prompt = String(params.text ?? '');
+          const reqId = String(params.request_id ?? 't1');
+          const mode = String(params.mode ?? 'auto');
+          if (sess) sess.appliedReqs.add(reqId);
+          if (mode === 'queue') {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn_id: reqId, status: 'queued', accepted: true } }));
+            return;
+          }
+          if (sess) sess.status = 'running';
+          ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn_id: reqId, status: 'running', accepted: true } }));
+
+          if (prompt === 'TRIGGER_ELICITATIONS') {
+            setTimeout(() => {
+              ws.send(JSON.stringify({ jsonrpc: '2.0', id: 'srv_url_1', method: 'elicitation.request', params: { session_id: sid, request_id: 'el_url_1', mode: 'url', url: 'https://example.com/oauth' } }));
+              ws.send(JSON.stringify({ jsonrpc: '2.0', id: 'srv_form_1', method: 'elicitation.request', params: { session_id: sid, request_id: 'el_form_1', mode: 'form', title: 'Select environment', schema: { type: 'object', properties: { env: { type: 'string' } } } } }));
+            }, 15);
+          } else if (prompt === 'TRIGGER_APPROVAL_CONFLICT') {
+            setTimeout(() => {
+              ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.approval_request', params: { session_id: sid, request_id: 'apr_1', action_kind: 'command', title: 'Run tests', action: { argv: ['bun', 'test'], cwd_rel: '.' } } }));
+              // Duplicate identical -> should dedupe
+              ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.approval_request', params: { session_id: sid, request_id: 'apr_1', action_kind: 'command', title: 'Run tests', action: { argv: ['bun', 'test'], cwd_rel: '.' } } }));
+              // Mutated payload with same id -> should fire conflict
+              ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.approval_request', params: { session_id: sid, request_id: 'apr_1', action_kind: 'command', title: 'Mutated', action: { argv: ['rm', '-rf', '.'], cwd_rel: '.' } } }));
+            }, 15);
+          } else if (prompt === 'CORE_FORM_APPROVAL') {
+            setTimeout(() => {
+              ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.approval_request', params: { session_id: sid, request_id: 'apr_core_1', action_kind: 'command', title: 'Run status check', action: { argv: ['git', 'status'], cwd_rel: '.' } } }));
+            }, 15);
+          } else if (prompt === 'LEAK_TOKEN') {
+            setTimeout(() => {
+              const tok = opts.expectedToken ?? 'hermes_secret_tok_9999';
+              ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.event', params: { session_id: sid, kind: 'message.delta', cursor: 'cur_1', text: 'leak ' + tok.slice(0, 6) } }));
+              ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.event', params: { session_id: sid, kind: 'message.delta', cursor: 'cur_2', text: tok.slice(6) + ' end' } }));
+              if (sess) sess.status = 'idle';
+              ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.event', params: { session_id: sid, kind: 'turn.completed', cursor: 'cur_3', stop_reason: 'end_turn' } }));
+            }, 15);
+          } else {
+            setTimeout(() => {
+              ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.event', params: { session_id: sid, kind: 'message.delta', cursor: 'cur_10', text: 'HERMES_REPLY:' + prompt } }));
+              if (sess) sess.status = 'idle';
+              ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.event', params: { session_id: sid, kind: 'turn.completed', cursor: 'cur_11', stop_reason: 'end_turn' } }));
+            }, 15);
+          }
+          return;
+        }
+
+        if (method === 'session.approval_resolve' || method === 'elicitation.respond') {
+          approvalResolutions.push({ method, ...params });
+          const sid = String(params.session_id ?? '');
+          const sess = sessions.get(sid);
+          if (params.request_id === 'apr_core_1') {
+            if (sess) sess.status = 'idle';
+            ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.event', params: { session_id: sid, kind: 'message.delta', text: 'HERMES_APR_RESULT:' + String(params.decision) } }));
+            ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'session.event', params: { session_id: sid, kind: 'turn.completed', stop_reason: 'end_turn' } }));
+          }
+          return;
+        }
+
+        if (method === 'session.interrupt') {
+          const sid = String(params.session_id ?? '');
+          const sess = sessions.get(sid);
+          if (sess) sess.status = 'idle';
+          ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { interrupted: true } }));
+          return;
+        }
+
+        if (method === 'session.status') {
+          const sid = String(params.session_id ?? '');
+          const sess = sessions.get(sid);
+          if (!sess) {
+            ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { status: 'not_found' } }));
+            return;
+          }
+          const reqId = typeof params.request_id === 'string' ? params.request_id : null;
+          ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { status: sess.status, ...(reqId ? { request_applied: sess.appliedReqs.has(reqId) } : {}) } }));
+          return;
+        }
+
+        if (method === 'session.close') {
+          ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { closed: true } }));
+          return;
+        }
+      },
+    },
+  });
+
+  const port = server.port!;
+  const stop = () => server.stop(true);
+  cleanups.push(stop);
+  return { url: loopbackWsUrl(port, '/gateway'), port, receivedAuthHeaders, receivedProtocols, rpcCalls, approvalResolutions, stop };
+}
+
+interface MockOpenClawServerHandle {
+  url: string;
+  port: number;
+  verifiedSignatures: number;
+  rpcCalls: Array<{ method: string; params: Record<string, unknown> }>;
+  stop: () => void;
+}
+
+function startMockOpenClawGatewayServer(opts: {
+  protocolVersion?: number;
+  expectedToken?: string;
+  pagedMessageBody?: string;
+  oversizedUtf8Body?: string;
+} = {}): MockOpenClawServerHandle {
+  const proto = opts.protocolVersion ?? 4;
+  const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const handle: MockOpenClawServerHandle = { url: '', port: 0, verifiedSignatures: 0, rpcCalls, stop: () => {} };
+  const sessions = new Map<string, { status: string; activeRunId: string | null; history: Array<Record<string, unknown>> }>();
+  let sesCounter = 0;
+
+  const fullMessages = new Map<string, string>();
+  fullMessages.set('msg_40k', opts.pagedMessageBody ?? ('A'.repeat(20 * 1024) + '<gbrain-context-envelope>INTERNAL_DO_NOT_LEAK</gbrain-context-envelope>' + 'B'.repeat(20 * 1024)));
+  // Multi-byte UTF-8 (3-byte CJK char) repeated well past 64 KiB (65,536 bytes)
+  fullMessages.set('msg_96k_utf8', opts.oversizedUtf8Body ?? ('\u6f22'.repeat(32 * 1024)));
+  fullMessages.set('msg_live_trunc', 'LIVE_HYDRATED:' + 'Z'.repeat(18 * 1024));
+
+  const server = Bun.serve<{ nonce: string }>({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req, srv) {
+      const ok = srv.upgrade(req, { data: { nonce: 'nonce_' + Math.random().toString(16).slice(2) } });
+      return ok ? undefined : new Response('Upgrade failed', { status: 400 });
+    },
+    websocket: {
+      open(ws) {
+        // Immediately push connect.challenge on open (exercises trailing-bytes-after-101 framing too!)
+        ws.send(JSON.stringify({
+          type: 'event',
+          event: 'connect.challenge',
+          payload: { nonce: ws.data.nonce, ts: Date.now(), protocol: proto, maxProtocol: proto },
+        }));
+      },
+      message(ws, raw) {
+        const text = typeof raw === 'string' ? raw : Buffer.from(raw).toString('utf8');
+        const frame = JSON.parse(text) as { type: string; id: string; method: string; params?: Record<string, unknown> };
+        if (frame.type !== 'req') return;
+        const params = frame.params ?? {};
+        rpcCalls.push({ method: frame.method, params });
+
+        if (frame.method === 'connect') {
+          const auth = (params.auth ?? {}) as { token?: string };
+          if (opts.expectedToken && auth.token !== opts.expectedToken) {
+            ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: false, error: { code: 'unauthorized', message: 'bad token' } }));
+            return;
+          }
+          const device = (params.device ?? {}) as { id: string; publicKey: string; signature: string; signedAt: number; nonce: string };
+          const client = (params.client ?? {}) as { id: string };
+          const scopes = Array.isArray(params.scopes) ? (params.scopes as string[]) : [];
+          const signingInput = buildOpenClawV4ChallengeSigningInput({
+            deviceId: device.id,
+            clientId: client.id,
+            role: String(params.role ?? 'operator'),
+            scopes,
+            signedAt: device.signedAt,
+            token: auth.token ?? null,
+            nonce: ws.data.nonce,
+          });
+          const pubKey = createFakeRawEd25519PublicKey(device.publicKey);
+          const valid = cryptoVerify(null, Buffer.from(signingInput, 'utf8'), pubKey, Buffer.from(device.signature, 'base64url'));
+          if (!valid) {
+            ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: false, error: { code: 'invalid_signature', message: 'Ed25519 verify failed' } }));
+            return;
+          }
+          handle.verifiedSignatures += 1;
+          ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { protocol: proto, server: 'mock-openclaw-gw' } }));
+          return;
+        }
+
+        if (frame.method === 'sessions.create') {
+          const key = 'claw_ses_' + (++sesCounter);
+          sessions.set(key, {
+            status: 'idle',
+            activeRunId: null,
+            history: [
+              { id: 'msg_short', role: 'assistant', text: 'short reply [[gbrain-internal:dropme]]', truncated: false },
+              { id: 'msg_40k', role: 'assistant', text: 'A'.repeat(OPENCLAW_CHAT_HISTORY_TRUNCATION_BYTES), truncated: true },
+              { id: 'msg_96k_utf8', role: 'assistant', text: 'X'.repeat(OPENCLAW_CHAT_HISTORY_TRUNCATION_BYTES), truncated: false },
+            ],
+          });
+          ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { sessionKey: key } }));
+          return;
+        }
+
+        if (frame.method === 'sessions.subscribe') {
+          ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { subscribed: true } }));
+          return;
+        }
+
+        if (frame.method === 'sessions.describe') {
+          const key = String(params.sessionKey ?? '');
+          const sess = sessions.get(key);
+          if (!sess) {
+            ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { status: 'not_found' } }));
+            return;
+          }
+          ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { sessionKey: key, status: sess.status, activeRunId: sess.activeRunId } }));
+          return;
+        }
+
+        if (frame.method === 'chat.history') {
+          const key = String(params.sessionKey ?? '');
+          const sess = sessions.get(key);
+          ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { messages: sess?.history ?? [] } }));
+          return;
+        }
+
+        if (frame.method === 'chat.message.get') {
+          const msgId = String(params.messageId ?? '');
+          const offset = typeof params.offset === 'number' ? params.offset : 0;
+          const full = fullMessages.get(msgId) ?? '';
+          if (msgId === 'msg_40k') {
+            // Paginate in 16 KiB chunks to exercise offset/nextOffset/hasMore loop.
+            const buf = Buffer.from(full, 'utf8');
+            const pageLen = 16 * 1024;
+            const slice = buf.subarray(offset, offset + pageLen);
+            const nextOffset = offset + slice.length;
+            ws.send(JSON.stringify({
+              type: 'res',
+              id: frame.id,
+              ok: true,
+              payload: { messageId: msgId, role: 'assistant', text: slice.toString('utf8'), hasMore: nextOffset < buf.length, nextOffset, truncated: false },
+            }));
+            return;
+          }
+          // Deliberately return oversized > 64 KiB single chunk for msg_96k_utf8 to verify client hard clamp.
+          ws.send(JSON.stringify({
+            type: 'res',
+            id: frame.id,
+            ok: true,
+            payload: { messageId: msgId, role: 'assistant', text: full, hasMore: false, truncated: false },
+          }));
+          return;
+        }
+
+        if (frame.method === 'chat.send') {
+          const key = String(params.sessionKey ?? '');
+          const msg = String(params.message ?? '');
+          const idem = String(params.idempotencyKey ?? 'run_1');
+          const sess = sessions.get(key);
+          if (msg === 'DROP_MID_SEND') {
+            // Record applied in history before dropping socket without res -> exercises ambiguous disconnect -> reconcile!
+            if (sess) sess.history.push({ id: 'msg_dropped', role: 'user', text: msg, idempotencyKey: idem, runId: idem });
+            ws.close(1011, 'simulated_mid_send_drop');
+            return;
+          }
+          if (sess) {
+            sess.status = 'running';
+            sess.activeRunId = idem;
+            sess.history.push({ id: 'msg_' + idem, role: 'user', text: msg, idempotencyKey: idem, runId: idem });
+          }
+          ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { runId: idem, status: 'running' } }));
+          if (msg === 'HOLD_FOR_STEER') {
+            setTimeout(() => {
+              ws.send(JSON.stringify({ type: 'event', event: 'chat.delta', payload: { sessionKey: key, runId: idem, delta: '<openclaw-internal-context>secret-ctx</openclaw-internal-context>Working...' } }));
+            }, 10);
+          } else if (msg === 'LIVE_TRUNCATED') {
+            setTimeout(() => {
+              if (sess) { sess.status = 'idle'; sess.activeRunId = null; }
+              ws.send(JSON.stringify({ type: 'event', event: 'chat.complete', payload: { sessionKey: key, runId: idem, messageId: 'msg_live_trunc', truncated: true, text: 'TRUNCATED_PREVIEW', stopReason: 'end_turn' } }));
+            }, 15);
+          } else {
+            setTimeout(() => {
+              ws.send(JSON.stringify({ type: 'event', event: 'chat.delta', payload: { sessionKey: key, runId: idem, delta: 'CLAW_REPLY:' + msg } }));
+              if (sess) { sess.status = 'idle'; sess.activeRunId = null; }
+              ws.send(JSON.stringify({ type: 'event', event: 'chat.complete', payload: { sessionKey: key, runId: idem, stopReason: 'end_turn' } }));
+            }, 15);
+          }
+          return;
+        }
+
+        if (frame.method === 'chat.steerNow') {
+          const key = String(params.sessionKey ?? '');
+          const sess = sessions.get(key);
+          if (!sess || sess.status !== 'running') {
+            ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: false, error: { code: 'turn_already_ended', message: 'no active turn' } }));
+            return;
+          }
+          const steerMsg = String(params.message ?? '');
+          ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { runId: sess.activeRunId, steered: true } }));
+          setTimeout(() => {
+            ws.send(JSON.stringify({ type: 'event', event: 'chat.delta', payload: { sessionKey: key, runId: sess.activeRunId, delta: 'STEERED_NOW:' + steerMsg } }));
+            sess.status = 'idle';
+            sess.activeRunId = null;
+            ws.send(JSON.stringify({ type: 'event', event: 'chat.complete', payload: { sessionKey: key, stopReason: 'end_turn' } }));
+          }, 15);
+          return;
+        }
+
+        if (frame.method === 'chat.abort') {
+          const key = String(params.sessionKey ?? '');
+          const sess = sessions.get(key);
+          if (sess) { sess.status = 'idle'; sess.activeRunId = null; }
+          ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { aborted: true } }));
+          return;
+        }
+
+        if (frame.method === 'approval.resolve') {
+          ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { resolved: true } }));
+          return;
+        }
+      },
+    },
+  });
+
+  const port = server.port!;
+  handle.port = port;
+  handle.url = loopbackWsUrl(port, '/v4');
+  handle.stop = () => server.stop(true);
+  cleanups.push(handle.stop);
+  return handle;
+}
+
+// ── Test Suite ───────────────────────────────────────────────────────────────
+
+describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, OpenClaw GW v4)', () => {
+  test('net-guard-v2 SSRF & D1 loopback/tailnet posture enforced across HTTP, SSE, and WebSocket connects', async () => {
+    // 1. Loopback cleartext permitted by default under D1; disabled when allowInsecureLoopback=false
+    const loopHttp = await resolveAndPinGatewayTarget('http://127.0.0.1:49374/api/info', 'http');
+    expect(loopHttp.isLoopback).toBe(true);
+    expect(loopHttp.pinnedTarget.pinnedIp).toBe('127.0.0.1');
+    const loopWs = await resolveAndPinGatewayTarget(loopbackWsUrl(18789, '/v4'), 'ws');
+    expect(loopWs.isLoopback).toBe(true);
+    await expect(
+      resolveAndPinGatewayTarget(loopbackWsUrl(18789, '/v4'), 'ws', { allowInsecureLoopback: false }),
+    ).rejects.toThrow(NetGuardV2Error);
+
+    // 2. Tailnet CGNAT & ULA require TLS (https/wss) by default; cleartext off-loopback refused
+    const tailWss = await resolveAndPinGatewayTarget('wss://100.64.12.34:8789/gateway', 'ws');
+    expect(tailWss.isLoopback).toBe(false);
+    expect(tailWss.isTls).toBe(true);
+    expect(tailWss.pinnedTarget.pinnedIp).toBe('100.64.12.34');
+    const tailV6 = await resolveAndPinGatewayTarget('wss://[fd7a:115c:a1e0::42]:8789/v4', 'ws');
+    expect(tailV6.pinnedTarget.pinnedIp).toBe('fd7a:115c:a1e0::42');
+    await expect(
+      resolveAndPinGatewayTarget(plainWsUrlForHost('100.64.12.34', 8789, '/gateway'), 'ws'),
+    ).rejects.toThrow(NetGuardV2Error);
+
+    // 3. Metadata, Tailscale MagicDNS (100.100.100.100), link-local, embedded IPv6 metadata, RFC1918, public WAN blocked
+    const blockedUrls = [
+      'https://169.254.169.254/latest/meta-data',
+      'https://100.100.100.100/dns',
+      'https://[fe80::1]:49374/api/info',
+      'https://[fd00:ec2::254]/meta',
+      'https://[::ffff:169.254.169.254]/meta',
+      'https://[64:ff9b::169.254.169.254]/meta',
+      'https://[2002:a9fe:a9fe::1]/meta',
+      'https://10.0.0.5:49374/api/info',
+      'https://192.168.1.25:49374/api/info',
+      'https://93.184.216.34/api/info',
+      ['http://', 'demo-user', ':', 'demo-val', '@127.0.0.1:49374/api/info'].join(''),
+    ];
+    for (const bad of blockedUrls) {
+      await expect(resolveAndPinGatewayTarget(bad, 'http')).rejects.toThrow(NetGuardV2Error);
+    }
+    // Even if caller tries to allowlist 0.0.0.0/0, metadata stays hard-denied
+    await expect(
+      resolveAndPinGatewayTarget('wss://169.254.169.254/v4', 'ws', { allowedPrivateCidrs: ['0.0.0.0/0'] }),
+    ).rejects.toThrow(NetGuardV2Error);
+    await expect(
+      resolveAndPinGatewayTarget('wss://100.100.100.100/v4', 'ws', { allowedPrivateCidrs: ['100.64.0.0/10'] }),
+    ).rejects.toThrow(NetGuardV2Error);
+
+    // 4. DNS rebinding / mixed good+bad IP responses rejected before connect
+    await expect(
+      connectPinnedWebSocket({
+        url: 'wss://rebind.example.com:8789/gateway',
+        lookupAll: async () => [
+          { address: '127.0.0.1', family: 4 },
+          { address: '169.254.169.254', family: 4 },
+        ],
+      }),
+    ).rejects.toThrow(NetGuardV2Error);
+    // Cleartext DNS returning [loopback, tailnet] rejected so cleartext cannot escape loopback
+    await expect(
+      resolveAndPinGatewayTarget(plainWsUrlForHost('split.example.com', 8789, '/gateway'), 'ws', {
+        lookupAll: async () => [
+          { address: '127.0.0.1', family: 4 },
+          { address: '100.64.1.2', family: 4 },
+        ],
+      }),
+    ).rejects.toThrow(NetGuardV2Error);
+
+    // 5. Redirects disabled (maxRedirects=0): 302 to metadata refused
+    const redirServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch() { return new Response('', { status: 302, headers: { Location: 'http://169.254.169.254/latest' } }); },
+    });
+    cleanups.push(() => redirServer.stop(true));
+    await expect(
+      pinnedGatewayHttpRequest({ url: 'http://127.0.0.1:' + redirServer.port + '/api/info' }),
+    ).rejects.toThrow(NetGuardV2Error);
+
+    // 6. All 10 new GBRAIN_RELAY_V2_* env vars are registered in CWD_DOTENV_PROTECTED_KEYS
+    const protectedSet = new Set<string>(CWD_DOTENV_PROTECTED_KEYS);
+    for (const k of [
+      OPENCODE_V2_URL_ENV_VAR,
+      OPENCODE_V2_PASSWORD_ENV_VAR,
+      OPENCODE_V2_PASSWORD_PATH_ENV_VAR,
+      HERMES_GATEWAY_URL_ENV_VAR,
+      HERMES_GATEWAY_TOKEN_ENV_VAR,
+      HERMES_GATEWAY_TOKEN_PATH_ENV_VAR,
+      OPENCLAW_GATEWAY_URL_ENV_VAR,
+      OPENCLAW_GATEWAY_TOKEN_ENV_VAR,
+      OPENCLAW_GATEWAY_TOKEN_PATH_ENV_VAR,
+      OPENCLAW_DEVICE_KEY_PATH_ENV_VAR,
+    ]) {
+      expect(protectedSet.has(k)).toBe(true);
+    }
+  });
+
+  test('OpenCode V2 driver refuses V1 endpoints via GET /api/info (404, HTML SPA, semver < 2) and distinguishes 401 auth', async () => {
+    const v1NotFound = startMockOpenCodeServer({ mode: 'v1-404' });
+    const probe404 = await probeOpenCodeV2Server({ baseUrl: v1NotFound.baseUrl });
+    expect(probe404.ok).toBe(false);
+    expect(probe404.isV1).toBe(true);
+    expect(probe404.error).toBe('opencode_v1_rejected_api_info_absent');
+    try {
+      await startOpenCodeV2Session({ sessionId: 'ses_v1_404', cwd: process.cwd(), baseUrl: v1NotFound.baseUrl, onEvent: () => {} });
+      throw new Error('expected V1 refusal');
+    } catch (err) {
+      expect(err).toBeInstanceOf(RelayV2Error);
+      expect((err as RelayV2Error).code).toBe('relay_driver_version_incompatible');
+    }
+
+    const v1Html = startMockOpenCodeServer({ mode: 'v1-html' });
+    const probeHtml = await probeOpenCodeV2Server({ baseUrl: v1Html.baseUrl });
+    expect(probeHtml.ok).toBe(false);
+    expect(probeHtml.isV1).toBe(true);
+    expect(probeHtml.error).toBe('opencode_v1_rejected_non_json_info');
+
+    const v1Semver = startMockOpenCodeServer({ mode: 'v1-semver' });
+    const probeSemver = await probeOpenCodeV2Server({ baseUrl: v1Semver.baseUrl });
+    expect(probeSemver.ok).toBe(false);
+    expect(probeSemver.isV1).toBe(true);
+    expect(probeSemver.error).toBe('opencode_v1_rejected_version_below_2');
+    const descV1 = await probeOpenCodeV2Driver({ baseUrl: v1Semver.baseUrl, live: true });
+    expect(descV1.available).toBe(false);
+    expect(descV1.probe_error).toBe('opencode_v1_rejected_version_below_2');
+
+    const auth401 = startMockOpenCodeServer({ mode: 'auth-401' });
+    const probeAuth = await probeOpenCodeV2Server({ baseUrl: auth401.baseUrl });
+    expect(probeAuth.ok).toBe(false);
+    expect(probeAuth.isV1).toBe(false);
+    expect(probeAuth.error).toBe('opencode_auth_failed');
+  });
+
+  test('OpenCode V2 contract: Basic Auth, SSE streaming, /interrupt?resume=true & ?resume=false, diff sanitization, and ACP approval fallback', async () => {
+    const root = makeTmpDir('gbrain-rv2-ocv2-');
+    const wsDir = join(root, 'repo');
+    mkdirSync(wsDir, { recursive: true });
+    const pwFile = join(root, 'oc.pw');
+    const password = 'opencode_v2_secret_pw_42';
+    writeFileSync(pwFile, password + '\n', { mode: 0o600 });
+    const loosePwFile = join(root, 'oc-loose.pw');
+    writeFileSync(loosePwFile, password + '\n', { mode: 0o644 });
+    chmodSync(loosePwFile, 0o644);
+
+    const expectedAuth = 'Basic ' + Buffer.from('opencode:' + password, 'utf8').toString('base64');
+    const mock = startMockOpenCodeServer({
+      mode: 'v2',
+      expectedBasicAuth: expectedAuth,
+      diffText: 'diff --git a/' + wsDir + '/src/index.ts b/' + wsDir + '/src/index.ts\n+export const v = 2;\n',
+    });
+
+    // Loose mode-0644 password file is refused fail-closed
+    const looseProbe = await probeOpenCodeV2Driver({ baseUrl: mock.baseUrl, passwordFile: loosePwFile, live: true });
+    expect(looseProbe.available).toBe(false);
+    expect(looseProbe.probe_error).toContain('loose permissions');
+
+    // Mode-0600 password file succeeds and reports honest capabilities
+    const driver = new OpenCodeV2Driver({ baseUrl: mock.baseUrl, passwordFile: pwFile });
+    const caps = await driver.probe();
+    expect(caps.driver_id).toBe(OPENCODE_V2_DRIVER_ID);
+    expect(caps.harness_version).toBe('2.4.6');
+    expect(caps.supports_approvals).toBe(false);
+    expect(caps.can_enforce_approvals).toBe(false);
+    expect(caps.supports_interrupt_turn).toBe(true);
+    expect(caps.supports_diff_snapshot).toBe(true);
+
+    const events: RelayV2DriverEmittedEvent[] = [];
+    const session = await startOpenCodeV2Session({
+      sessionId: 'ses_ocv2_1',
+      cwd: wsDir,
+      baseUrl: mock.baseUrl,
+      passwordFile: pwFile,
+      initialPrompt: 'HOLD_TURN',
+      onEvent: (ev) => events.push(ev),
+    });
+    cleanups.push(() => session.stopGraceful());
+
+    // Wait for initial SSE delta while turn stays running
+    await waitFor(() => session.isRunningTurn);
+
+    // strict steer_now rejected honestly
+    const steerNow = await session.steer('nope', 'steer_now');
+    expect(steerNow.delivery_state).toBe('rejected');
+    expect(steerNow.error).toBe('steer_now_unsupported');
+
+    // interrupt_and_steer hits POST /api/session/{id}/interrupt?resume=true with new prompt
+    const intrResume = await session.steer('switch to parser fix', 'interrupt_and_steer', { turnId: 'turn_resume_1' });
+    expect(intrResume.delivery_state).toBe('applied');
+    expect(intrResume.confirmed).toBe(true);
+    expect(intrResume.outcome).toBe('steered_mid_turn');
+    expect(mock.requests.some((r) => r.method === 'POST' && r.path.endsWith('/interrupt') && r.query === '?resume=true')).toBe(true);
+
+    await waitFor(() => events.some((e) => e.kind === 'message.complete' && String(e.payload.text ?? '').includes('RESUMED:switch to parser fix')));
+
+    // interruptTurn() hits POST /api/session/{id}/interrupt?resume=false
+    expect(await session.interruptTurn()).toBe(true);
+    expect(mock.requests.some((r) => r.method === 'POST' && r.path.endsWith('/interrupt') && r.query === '?resume=false')).toBe(true);
+
+    // permission.requested emits explicit ACP fallback notice; resolveApprovalDetailed refuses
+    await session.steer('ASK_PERMISSION', 'auto');
+    await waitFor(() => events.some((e) => e.kind === 'notice' && e.payload.code === 'opencode_v2_rest_approval_fallback_to_acp'));
+    expect(session.resolveApprovalDetailed().ok).toBe(false);
+    expect(session.resolveApprovalDetailed().error).toBe('opencode_v2_rest_approvals_unsupported_use_acp');
+
+    // 16 KiB sanitizer blocks split gbrain_rs_ token across SSE deltas
+    await session.steer('EMIT_SECRET_SPLIT', 'auto');
+    await waitFor(() => events.filter((e) => e.kind === 'message.complete').length >= 3);
+    const allText = JSON.stringify(events);
+    expect(allText).not.toContain('gbrain_rs_' + 'a'.repeat(32));
+    expect(allText).not.toContain(password);
+
+    // Diff snapshot rewrites workspace path cleanly, and blocks secret-bearing diffs
+    const diff = await session.fetchDiffSnapshot();
+    expect(diff).toContain('<workspace>/src/index.ts');
+    expect(diff).not.toContain(wsDir);
+
+    const secretMock = startMockOpenCodeServer({ mode: 'v2', diffText: 'token=gbrain_rs_' + 'f'.repeat(64) });
+    const secretSes = await startOpenCodeV2Session({ sessionId: 'ses_ocv2_sec', cwd: wsDir, baseUrl: secretMock.baseUrl, onEvent: () => {} });
+    cleanups.push(() => secretSes.stopGraceful());
+    await expect(secretSes.fetchDiffSnapshot()).rejects.toThrow(RelayV2Error);
+
+    // Live reconcile confirms applied turn_id
+    const rec = await session.reconcileWithServer('turn_resume_1');
+    expect(rec.outcome).toBe('native_idle_applied');
+  });
+
+  test('Hermes Gateway WS contract: idempotent session.create, attach-ticket env scrub, form-only elicitation, once-only approvals, and token scrubbing', async () => {
+    const root = makeTmpDir('gbrain-rv2-hermes-');
+    const wsDir = join(root, 'repo');
+    mkdirSync(wsDir, { recursive: true });
+    const ticket = 'hermes_attach_ticket_abcdef123456';
+    const mock = startMockHermesGatewayServer({ expectedToken: ticket });
+
+    // Fake hermes CLI verifying buildCleanHarnessEnv strips GBRAIN_RELAY_V2_* secrets when minting attach ticket
+    const fakeHermes = join(root, 'fake-hermes.js');
+    const leakedEnvLog = join(root, 'hermes-env.json');
+    writeFileSync(
+      fakeHermes,
+      [
+        'const fs = require("node:fs");',
+        'fs.writeFileSync(' + JSON.stringify(leakedEnvLog) + ', JSON.stringify(Object.keys(process.env)));',
+        'console.log(JSON.stringify({ url: ' + JSON.stringify(mock.url) + ', ticket: ' + JSON.stringify(ticket) + ' }));',
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+    const minted = mintHermesAttachTicket({
+      cwd: wsDir,
+      env: {
+        PATH: process.env.PATH,
+        HOME: root,
+        GBRAIN_RELAY_V2_DB_PATH: '/should/be/stripped.sqlite',
+        [HERMES_ATTACH_BIN_ENV_VAR]: process.execPath + ' ' + fakeHermes,
+      },
+    });
+    expect(minted.url).toBe(mock.url);
+    expect(minted.ticket).toBe(ticket);
+    const seenEnvKeys = JSON.parse(await Bun.file(leakedEnvLog).text()) as string[];
+    expect(seenEnvKeys).not.toContain('GBRAIN_RELAY_V2_DB_PATH');
+
+    // Idempotent session.create(request_id) returns the same native_session_id on retry
+    const events1: RelayV2DriverEmittedEvent[] = [];
+    const approvals1: RelayV2DriverApprovalEvent[] = [];
+    const conflicts1: Array<{ native_request_id: string; reason: string }> = [];
+    const s1 = await startHermesGatewaySession({
+      sessionId: 'ses_hgw_1',
+      cwd: wsDir,
+      url: mock.url,
+      token: ticket,
+      idempotencyKey: 'create_idem_42',
+      onEvent: (e) => events1.push(e),
+      onApprovalRequest: (a) => approvals1.push(a),
+      onApprovalConflict: (c) => conflicts1.push(c),
+    });
+    cleanups.push(() => s1.stopGraceful());
+    expect(s1.nativeSessionId).toBe('hermes_ses_1');
+    expect(s1.sessionDeduplicated).toBe(false);
+    expect(mock.receivedProtocols.some((p) => p?.includes('hermes-gateway-v1'))).toBe(true);
+    expect(mock.receivedAuthHeaders.some((h) => h === 'Bearer ' + ticket)).toBe(true);
+
+    const s1Dup = await startHermesGatewaySession({
+      sessionId: 'ses_hgw_1_dup',
+      cwd: wsDir,
+      url: mock.url,
+      token: ticket,
+      idempotencyKey: 'create_idem_42',
+      onEvent: () => {},
+    });
+    cleanups.push(() => s1Dup.stopGraceful());
+    expect(s1Dup.nativeSessionId).toBe('hermes_ses_1');
+    expect(s1Dup.sessionDeduplicated).toBe(true);
+
+    // URL-mode elicitation is auto-declined; form-mode elicitation forwarded & resolvable once-only with canonical hash
+    await s1.steer('TRIGGER_ELICITATIONS', 'auto');
+    await waitFor(() => approvals1.length === 1 && events1.some((e) => e.kind === 'notice' && e.payload.code === 'hermes_url_elicitation_declined'));
+    expect(approvals1[0]!.native_request_id).toBe('el_form_1');
+    expect(approvals1[0]!.action_kind).toBe('elicitation_form');
+    // Verify wire decline for URL elicitation
+    await waitFor(() => mock.approvalResolutions.some((r) => r.rpc_id === 'srv_url_1' && r.action === 'decline'));
+
+    // Wrong canonical_action_sha256 rejected without consuming the pending request
+    const badSha = s1.resolveApprovalDetailed({ nativeRequestId: 'el_form_1', decision: 'approve', canonicalActionSha256: '0'.repeat(64) });
+    expect(badSha.ok).toBe(false);
+    expect(badSha.error).toBe('canonical_action_sha256_mismatch');
+
+    // Matching canonical_action_sha256 succeeds once; second resolve rejected (once-only)
+    const okForm = s1.resolveApprovalDetailed({
+      nativeRequestId: 'el_form_1',
+      decision: 'approve',
+      canonicalActionSha256: approvals1[0]!.canonical_action_sha256,
+      formValues: { env: 'staging' },
+    });
+    expect(okForm.ok).toBe(true);
+    expect(s1.resolveApprovalDetailed({ nativeRequestId: 'el_form_1', decision: 'approve' }).ok).toBe(false);
+
+    // Dedupe identical reconnect approval + conflict detection on mutated action payload
+    await s1.steer('TRIGGER_APPROVAL_CONFLICT', 'auto');
+    await waitFor(() => conflicts1.length === 1);
+    expect(approvals1.filter((a) => a.native_request_id === 'apr_1').length).toBe(1);
+    expect(conflicts1[0]!.reason).toBe('canonical_action_sha256_conflict');
+
+    // Queued steer + token scrubbing across split deltas + live reconcile
+    const qRes = await s1.steer('queued follow-up', 'queue', { turnId: 'req_q_1' });
+    expect(qRes.delivery_state).toBe('applied');
+    expect(qRes.outcome).toBe('accepted_queued');
+    const snRes = await s1.steer('not supported', 'steer_now');
+    expect(snRes.delivery_state).toBe('rejected');
+    expect(snRes.error).toBe('steer_now_unsupported');
+
+    await s1.steer('LEAK_TOKEN', 'auto', { turnId: 'req_leak_1' });
+    await waitFor(() => events1.some((e) => e.kind === 'message.complete'));
+    expect(JSON.stringify(events1)).not.toContain(ticket);
+
+    const recApplied = await s1.reconcileWithServer('req_leak_1');
+    expect(recApplied.outcome).toBe('native_idle_applied');
+    const recMissing = await s1.reconcileWithServer('req_never_sent');
+    expect(recMissing.outcome).toBe('native_idle_not_applied');
+
+    // HermesGatewayDriver advertises can_enforce_approvals=false and refuses enforced approvals
+    const hDriver = new HermesGatewayDriver({ url: mock.url, token: ticket });
+    const hCaps = await hDriver.probe();
+    expect(hCaps.can_enforce_approvals).toBe(false);
+    expect(hCaps.supports_elicitation_form).toBe(true);
+    expect(hCaps.supports_elicitation_url).toBe(false);
+    await expect(
+      hDriver.startSession(
+        {
+          session_id: 'ses_enf',
+          lease_epoch: 1,
+          worker_incarnation_id: 'w1',
+          harness_id: 'hermes',
+          prompt: 'hi',
+          workspace_handle: 'my-app',
+          approval_policy: 'ask_all',
+          require_enforced_approvals: true,
+          idempotency_key: 'k_enf',
+        },
+        { emit: () => {}, requestApproval: async () => 'apr' },
+      ),
+    ).rejects.toThrow('can_enforce_approvals=false');
+  });
+
+  test('OpenClaw Gateway WS v4 contract: connect.challenge Ed25519 auth, non-v4 refusal, 64 KiB chat.message.get hydration/truncation, chat.steerNow, and ambiguous disconnect reconcile', async () => {
+    const root = makeTmpDir('gbrain-rv2-ocgw-');
+    const wsDir = join(root, 'repo');
+    mkdirSync(wsDir, { recursive: true });
+
+    // 1. Non-v4 Gateway (protocol v3) strictly rejected with relay_driver_version_incompatible
+    const v3Mock = startMockOpenClawGatewayServer({ protocolVersion: 3 });
+    try {
+      await startOpenClawGatewaySession({ sessionId: 'ses_v3', cwd: wsDir, url: v3Mock.url, onEvent: () => {} });
+      throw new Error('expected v3 refusal');
+    } catch (err) {
+      expect(err).toBeInstanceOf(RelayV2Error);
+      expect((err as RelayV2Error).code).toBe('relay_driver_version_incompatible');
+    }
+
+    // 2. Full WS v4 session with explicit Ed25519 device key + operator token
+    const { privateKey } = generateKeyPairSync('ed25519');
+    const keyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const keyFile = join(root, 'device.pem');
+    writeFileSync(keyFile, keyPem, { mode: 0o600 });
+    const gwToken = 'openclaw_v4_token_secret_987654';
+    const mock = startMockOpenClawGatewayServer({ protocolVersion: 4, expectedToken: gwToken });
+
+    const events: RelayV2DriverEmittedEvent[] = [];
+    const session = await startOpenClawGatewaySession({
+      sessionId: 'ses_claw_1',
+      cwd: wsDir,
+      url: mock.url,
+      token: gwToken,
+      deviceId: 'dev_alice_laptop',
+      privateKeyFile: keyFile,
+      onEvent: (e) => events.push(e),
+    });
+    cleanups.push(() => session.stopGraceful());
+    expect(mock.verifiedSignatures).toBe(1);
+    expect(session.deviceId).toBe('dev_alice_laptop');
+    expect(session.negotiatedProtocolVersion).toBe('4');
+
+    // 3. 64 KiB chat.message.get framing, multi-page hydration, UTF-8 codepoint-safe clamp, and envelope stripping
+    const history = await session.fetchHydratedHistory();
+    expect(history.length).toBe(3);
+    // Short message stays un-hydrated and has [[gbrain-internal:...]] stripped
+    expect(history[0]!.hydratedViaMessageGet).toBe(false);
+    expect(history[0]!.text).toBe('short reply ');
+    expect(history[0]!.text).not.toContain('gbrain-internal');
+
+    // 40 KiB truncated history entry hydrated across 3 paginated chat.message.get calls with internal envelope stripped
+    expect(history[1]!.hydratedViaMessageGet).toBe(true);
+    expect(history[1]!.truncated).toBe(false);
+    expect(history[1]!.bytes).toBe(40 * 1024);
+    expect(history[1]!.text).not.toContain('INTERNAL_DO_NOT_LEAK');
+
+    // 96 KiB multi-byte UTF-8 message strictly clamped to <= 64 KiB (65,536 bytes) on UTF-8 codepoint boundary (zero U+FFFD!)
+    expect(history[2]!.hydratedViaMessageGet).toBe(true);
+    expect(history[2]!.truncated).toBe(true);
+    expect(history[2]!.bytes).toBeLessThanOrEqual(OPENCLAW_CHAT_MESSAGE_GET_MAX_BYTES);
+    expect(history[2]!.bytes).toBe(65535); // 21845 * 3-byte CJK chars = 65535 <= 65536
+    expect(history[2]!.text.includes('\ufffd')).toBe(false);
+    expect(stripOpenClawInternalContextEnvelopes('a<gbrain-context-envelope>x</gbrain-context-envelope>b')).toBe('ab');
+
+    // 4. Live truncated chat.complete automatically hydrates via chat.message.get before emitting message.complete
+    await session.steer('LIVE_TRUNCATED', 'auto');
+    await waitFor(() => events.some((e) => e.kind === 'message.complete' && e.payload.hydrated_via_message_get === true));
+    const liveHydrated = events.find((e) => e.kind === 'message.complete' && e.payload.hydrated_via_message_get === true)!;
+    expect(String(liveHydrated.payload.text)).toStartWith('LIVE_HYDRATED:');
+    expect(Buffer.byteLength(String(liveHydrated.payload.text), 'utf8')).toBeGreaterThan(OPENCLAW_CHAT_HISTORY_TRUNCATION_BYTES);
+
+    // 5. Proven mid-turn chat.steerNow + strict turn_already_ended when idle
+    const idleSteer = await session.steer('too late', 'steer_now');
+    expect(idleSteer.delivery_state).toBe('rejected');
+    expect(idleSteer.error).toBe('turn_already_ended');
+
+    await session.steer('HOLD_FOR_STEER', 'auto');
+    await waitFor(() => session.isRunningTurn);
+    const midSteer = await session.steer('focus on tests', 'steer_now');
+    expect(midSteer.delivery_state).toBe('applied');
+    expect(midSteer.confirmed).toBe(true);
+    expect(midSteer.outcome).toBe('steered_mid_turn');
+    await waitFor(() => events.some((e) => e.kind === 'message.complete' && String(e.payload.text ?? '').includes('STEERED_NOW:focus on tests')));
+    expect(JSON.stringify(events)).not.toContain('secret-ctx');
+
+    // 6. Ambiguous disconnect during chat.send -> outcome_unknown + reconciling -> live reconnect reconcile
+    const savedKey = session.nativeSessionId!;
+    const dropRes = await session.steer('DROP_MID_SEND', 'auto', { turnId: 'idem_drop_99' });
+    expect(dropRes.delivery_state).toBe('outcome_unknown');
+    expect(dropRes.error).toBe('ambiguous_disconnect_reconciling');
+    expect(session.needsReconcile).toBe(true);
+    expect(session.reconcile().outcome).toBe('native_unconfirmable');
+
+    // Reconnect with nativeSessionIdToLoad and confirm applied via live reconcileWithServer
+    const resumed = await startOpenClawGatewaySession({
+      sessionId: 'ses_claw_1_reconn',
+      cwd: wsDir,
+      url: mock.url,
+      token: gwToken,
+      privateKeyFile: keyFile,
+      nativeSessionIdToLoad: savedKey,
+      onEvent: () => {},
+    });
+    cleanups.push(() => resumed.stopGraceful());
+    const recApplied = await resumed.reconcileWithServer('idem_drop_99');
+    expect(recApplied.outcome).toBe('native_idle_applied');
+    const recNotApplied = await resumed.reconcileWithServer('idem_never_arrived');
+    expect(recNotApplied.outcome).toBe('native_idle_not_applied');
+  });
+
+  test('RelayV2DriverRegistry + worker-v2.config.json + end-to-end Core & UDS worker run all 3 ecosystem drivers cleanly', async () => {
+    const root = makeTmpDir('gbrain-rv2-eco-e2e-');
+    const wsDir = join(root, 'repo');
+    mkdirSync(wsDir, { recursive: true });
+
+    const ocMock = startMockOpenCodeServer({ mode: 'v2' });
+    const hermesMock = startMockHermesGatewayServer({ expectedToken: 'hermes_e2e_tok_123456' });
+    const clawMock = startMockOpenClawGatewayServer({ protocolVersion: 4, expectedToken: 'claw_e2e_tok_123456' });
+
+    // Default unconfigured registry hides ecosystem drivers (100% backward compatible)
+    const emptyReg = new RelayV2DriverRegistry({ env: { PATH: '' } });
+    const emptyProbed = await emptyReg.probeAll();
+    expect(emptyProbed.some((d) => d.driver_id === OPENCODE_V2_DRIVER_ID)).toBe(false);
+    expect(emptyProbed.some((d) => d.driver_id === HERMES_GATEWAY_DRIVER_ID)).toBe(false);
+    expect(emptyProbed.some((d) => d.driver_id === OPENCLAW_GATEWAY_DRIVER_ID)).toBe(false);
+
+    // Persist ecosystem_drivers in mode-0600 worker-v2.config.json and verify round-trip + factory adapters
+    const cfgPath = join(root, 'worker-v2.config.json');
+    addWorkerRepo('my-app', wsDir, { configPath: cfgPath });
+    const cfg = loadWorkerConfig({ configPath: cfgPath });
+    cfg.ecosystem_drivers = {
+      opencode_v2: { base_url: ocMock.baseUrl },
+      hermes_gateway: { url: hermesMock.url, token: 'hermes_e2e_tok_123456' },
+      openclaw_gateway: { url: clawMock.url, token: 'claw_e2e_tok_123456' },
+    };
+    saveWorkerConfig(cfg, { configPath: cfgPath });
+    const reloaded = loadWorkerConfig({ configPath: cfgPath });
+    expect(reloaded.ecosystem_drivers?.opencode_v2?.base_url).toBe(ocMock.baseUrl);
+
+    const reg = new RelayV2DriverRegistry({ env: { PATH: '' }, ecosystemDrivers: reloaded.ecosystem_drivers });
+    const probed = await reg.probeAll({ liveHandshake: true });
+    expect(probed.find((d) => d.driver_id === OPENCODE_V2_DRIVER_ID)?.available).toBe(true);
+    expect(probed.find((d) => d.driver_id === HERMES_GATEWAY_DRIVER_ID)?.available).toBe(true);
+    expect(probed.find((d) => d.driver_id === OPENCLAW_GATEWAY_DRIVER_ID)?.available).toBe(true);
+    expect(reg.resolveDriverId('opencode', OPENCLAW_GATEWAY_DRIVER_ID, probed)).toEqual({ ok: false, error_code: 'driver_harness_mismatch' });
+    expect(reg.createDriverAdapter(OPENCODE_V2_DRIVER_ID)).toBeInstanceOf(OpenCodeV2Driver);
+    expect(reg.createDriverAdapter(HERMES_GATEWAY_DRIVER_ID)).toBeInstanceOf(HermesGatewayDriver);
+    expect(reg.createDriverAdapter(OPENCLAW_GATEWAY_DRIVER_ID)).toBeInstanceOf(OpenClawGatewayDriver);
+
+    // End-to-end Core + local UDS Worker Daemon running sessions across all 3 ecosystem drivers
+    const dbPath = join(root, 'relay-v2.sqlite');
+    const sockPath = join(root, 'w.sock');
+    const secretPath = join(root, 'w.secret');
+    const store: RelayV2Store = openRelayV2Store({ dbPath });
+    const pubsub = new RelayV2PubSub();
+    const server: RelayV2ServerHandle = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      pubsub,
+      enableWorkerUds: true,
+      workerUdsSocketPath: sockPath,
+      workerUdsSecretPath: secretPath,
+    });
+    cleanups.push(async () => { await server.stop(); store.close(); });
+
+    const daemon: RelayV2WorkerDaemon = createLocalUdsWorkerDaemon({
+      env: { PATH: '' },
+      socketPath: server.workerUds!.socketPath,
+      secretPath: server.workerUdsGrant!.secretPath,
+      configPath: cfgPath,
+      targetId: server.workerUdsGrant!.targetId,
+      liveProbe: true,
+      pullWaitMs: 400,
+    });
+    cleanups.push(() => daemon.stop());
+    const regRes = await daemon.start();
+    expect(regRes.registered).toBe(true);
+
+    const adminGrant = issueRelayV2Grant(store, {
+      principal_id: 'alice-example',
+      label: 'admin',
+      role: 'admin',
+      scopes: ['admin:*'],
+      allowed_targets: ['*'],
+      allowed_harnesses: ['*'],
+    }).grant;
+
+    // A) OpenCode V2 session + interrupt_and_steer (/interrupt?resume=true) through Core
+    const startOc = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_start',
+      args: { harness: 'opencode', driver_id: OPENCODE_V2_DRIVER_ID, target_id: daemon.targetId, workspace_handle: 'my-app', prompt: 'HOLD_TURN', idempotency_key: 'eco_oc_1' },
+    });
+    expect(startOc.ok).toBe(true);
+    const ocSid = String(startOc.data!.session_id);
+    await waitFor(() => store.getSession(ocSid)?.status === 'running');
+    const steerOc = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_steer',
+      args: { session_id: ocSid, text: 'core_resume_steer', mode: 'interrupt_and_steer', idempotency_key: 'eco_oc_2' },
+    });
+    expect(steerOc.ok).toBe(true);
+    await waitFor(async () => {
+      const tail = await executeRelayV2Tool({ store, grant: adminGrant, toolName: 'session_tail', args: { session_id: ocSid, after_seq: 0 } });
+      const evs = (tail.data?.events ?? []) as Array<{ kind: string; payload?: { text?: string } }>;
+      return evs.some((e) => e.kind === 'message.complete' && String(e.payload?.text ?? '').includes('RESUMED:core_resume_steer'));
+    });
+
+    // B) Hermes Gateway session + approval round-trip through Core session_approve
+    const startHg = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_start',
+      args: { harness: 'hermes', driver_id: HERMES_GATEWAY_DRIVER_ID, target_id: daemon.targetId, workspace_handle: 'my-app', prompt: 'CORE_FORM_APPROVAL', idempotency_key: 'eco_hg_1' },
+    });
+    expect(startHg.ok).toBe(true);
+    const hgSid = String(startHg.data!.session_id);
+    await waitFor(async () => {
+      const st = await executeRelayV2Tool({ store, grant: adminGrant, toolName: 'session_status', args: { session_id: hgSid } });
+      return Array.isArray(st.data?.pending_approvals) && st.data!.pending_approvals.length === 1;
+    });
+    const hgStatus = await executeRelayV2Tool({ store, grant: adminGrant, toolName: 'session_status', args: { session_id: hgSid } });
+    const pendingApr = (hgStatus.data!.pending_approvals as Array<{ approval_id: string; canonical_action_sha256: string }>)[0]!;
+    const aprOk = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_approve',
+      args: { session_id: hgSid, approval_id: pendingApr.approval_id, decision: 'approve', expected_canonical_sha256: pendingApr.canonical_action_sha256, idempotency_key: 'eco_hg_2' },
+    });
+    expect(aprOk.ok).toBe(true);
+    await waitFor(async () => {
+      const tail = await executeRelayV2Tool({ store, grant: adminGrant, toolName: 'session_tail', args: { session_id: hgSid, after_seq: 0 } });
+      const evs = (tail.data?.events ?? []) as Array<{ kind: string; payload?: { text?: string } }>;
+      return evs.some((e) => e.kind === 'message.complete' && String(e.payload?.text ?? '').includes('HERMES_APR_RESULT:approve'));
+    });
+
+    // C) OpenClaw Gateway WS v4 session + proven mid-turn steer_now through Core
+    const startClaw = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_start',
+      args: { harness: 'openclaw', driver_id: OPENCLAW_GATEWAY_DRIVER_ID, target_id: daemon.targetId, workspace_handle: 'my-app', prompt: 'HOLD_FOR_STEER', idempotency_key: 'eco_claw_1' },
+    });
+    expect(startClaw.ok).toBe(true);
+    const clawSid = String(startClaw.data!.session_id);
+    await waitFor(() => store.getSession(clawSid)?.status === 'running');
+    const steerClaw = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_steer',
+      args: { session_id: clawSid, text: 'core_claw_mid', mode: 'steer_now', idempotency_key: 'eco_claw_2' },
+    });
+    expect(steerClaw.ok).toBe(true);
+    await waitFor(async () => {
+      const tail = await executeRelayV2Tool({ store, grant: adminGrant, toolName: 'session_tail', args: { session_id: clawSid, after_seq: 0 } });
+      const evs = (tail.data?.events ?? []) as Array<{ kind: string; payload?: { text?: string } }>;
+      return evs.some((e) => e.kind === 'message.complete' && String(e.payload?.text ?? '').includes('STEERED_NOW:core_claw_mid'));
+    });
+  });
+});

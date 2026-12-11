@@ -25,7 +25,7 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { signRelayV2Ed25519Request } from './auth.ts';
-import { RelayV2DriverRegistry } from './drivers/registry.ts';
+import { RelayV2DriverRegistry, type EcosystemDriversConfig } from './drivers/registry.ts';
 import type {
   RelayV2DriverApprovalEvent,
   RelayV2DriverDescriptor,
@@ -108,6 +108,7 @@ export interface WorkerV2Config {
   enable_codex_app_server?: boolean;
   codex_app_server_schema_hashes?: string[];
   claude_bare?: boolean;
+  ecosystem_drivers?: EcosystemDriversConfig;
   repos: Record<string, WorkerRepoEntry>;
   mcp_passthrough_profiles?: Record<string, WorkerMcpPassthroughProfile>;
 }
@@ -178,6 +179,7 @@ export function loadWorkerConfig(
       ? parsed.codex_app_server_schema_hashes.filter((h): h is string => typeof h === 'string')
       : undefined,
     claude_bare: typeof parsed.claude_bare === 'boolean' ? parsed.claude_bare : undefined,
+    ecosystem_drivers: parsed.ecosystem_drivers && typeof parsed.ecosystem_drivers === 'object' ? { ...parsed.ecosystem_drivers } : undefined,
     repos: parsed.repos && typeof parsed.repos === 'object' ? { ...parsed.repos } : {},
     mcp_passthrough_profiles:
       parsed.mcp_passthrough_profiles && typeof parsed.mcp_passthrough_profiles === 'object'
@@ -550,6 +552,7 @@ export interface RelayV2WorkerDaemonOptions {
   enableCodexAppServer?: boolean;
   codexPinnedSchemaHashes?: readonly string[];
   codexListenUrl?: string;
+  ecosystemDrivers?: EcosystemDriversConfig;
   claudeBare?: boolean;
   claudeAllowedTools?: readonly string[];
   claudeDisallowedTools?: readonly string[];
@@ -609,6 +612,7 @@ export class RelayV2WorkerDaemon {
       enableCodexAppServer: opts.enableCodexAppServer,
       codexListenUrl: opts.codexListenUrl,
       codexPinnedSchemaHashes: opts.codexPinnedSchemaHashes,
+      ecosystemDrivers: opts.ecosystemDrivers,
     });
     this.selfFence = new WorkerSelfFenceMonitor({
       selfFenceMs: opts.selfFenceMs ?? RELAY_V2_WORKER_SELF_FENCE_MS,
@@ -1447,6 +1451,7 @@ export function createLocalUdsWorkerDaemon(opts: {
   enableClaudeCli?: boolean;
   enableCodexAppServer?: boolean;
   codexPinnedSchemaHashes?: readonly string[];
+  ecosystemDrivers?: EcosystemDriversConfig;
   claudeBare?: boolean;
   approvalTimeoutMs?: number;
   heartbeatIntervalMs?: number;
@@ -1474,6 +1479,7 @@ export function createLocalUdsWorkerDaemon(opts: {
     enableClaudeCli: opts.enableClaudeCli,
     enableCodexAppServer: opts.enableCodexAppServer ?? cfg.enable_codex_app_server ?? false,
     codexPinnedSchemaHashes: opts.codexPinnedSchemaHashes ?? cfg.codex_app_server_schema_hashes,
+    ecosystemDrivers: opts.ecosystemDrivers ?? cfg.ecosystem_drivers,
     claudeBare: opts.claudeBare ?? cfg.claude_bare ?? false,
     approvalTimeoutMs: opts.approvalTimeoutMs,
     rpc,

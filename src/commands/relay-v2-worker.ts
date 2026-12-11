@@ -143,6 +143,7 @@ async function runWorkerProbe(args: string[]): Promise<void> {
     claudeBare,
     enableCodexAppServer,
     codexPinnedSchemaHashes,
+    ecosystemDrivers: cfg.ecosystem_drivers,
   });
   const drivers = await registry.probeAll({
     liveHandshake: live,
@@ -350,6 +351,7 @@ async function runWorkerStart(args: string[]): Promise<void> {
       codexPinnedSchemaHashes: codexSchemaHashFlag
         ? [codexSchemaHashFlag, ...(cfg.codex_app_server_schema_hashes ?? [])]
         : cfg.codex_app_server_schema_hashes,
+      ecosystemDrivers: cfg.ecosystem_drivers,
       liveProbe,
       configPath,
       rpc,

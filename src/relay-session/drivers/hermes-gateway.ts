@@ -1,0 +1,1430 @@
+/**
+ * Zero-dependency Hermes Gateway WebSocket (hermes-gateway-v1) driver for
+ * GBrain Agent Relay v2 (Sections 1.1, 5.3, 9.2).
+ *
+ * Contract highlights:
+ *   - Routes every outbound WebSocket connect through net-guard-v2 with D1
+ *     loopback/tailnet posture and connect-time IP pinning.
+ *   - Supports idempotent JSON-RPC 2.0 session.create(request_id),
+ *     session.attach, session.prompt, session.interrupt, session.status,
+ *     session.close, and optional local CLI attach-ticket minting via
+ *     `hermes gateway attach --json` (spawned through src/core/spawn.ts with
+ *     buildCleanHarnessEnv).
+ *   - Supports form-only elicitation (supports_elicitation_form=true,
+ *     supports_elicitation_url=false) and automatically declines URL-mode
+ *     elicitation requests with an explicit notice.
+ *   - Enforces once-only approvals with RFC 8785 JCS canonical_action_sha256
+ *     verification and reconnect conflict detection, while advertising
+ *     can_enforce_approvals=false (gateway hooks run unsandboxed in-process).
+ *   - Routes all streaming deltas through the 16 KiB hold-back sanitizer.
+ *
+ * Strictly engine-free; zero external npm deps; zero src/relay/ imports.
+ */
+import { randomUUID } from 'node:crypto';
+import { spawnSync } from '../../core/spawn.ts';
+import { safeHexEqual } from '../../core/timing-safe.ts';
+import { computeCanonicalApprovalEnvelope } from '../approvals.ts';
+import { relaySteerModeError } from '../errors.ts';
+import {
+  RelayV2StreamSanitizer,
+  relayV2Sanitize,
+  type RelayV2SanitizeOpts,
+} from '../sanitize.ts';
+import type { RelayV2ApprovalActionKind } from '../types.ts';
+import { buildCleanHarnessEnv } from './acp-stdio.ts';
+import {
+  connectPinnedWebSocket,
+  normalizeGatewayApprovalAction,
+  readPrivateGatewaySecretFile,
+  redactGatewayUrlForDisplay,
+  resolveAndPinGatewayTarget,
+  type GatewayTransportPolicyOptions,
+  type PinnedWebSocketHandle,
+} from './gateway-transport.ts';
+import {
+  RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS,
+  appendCappedUtf8Text,
+  clampEventPayload,
+  locateExecutableBinary,
+  type RelayV2ApprovalResolveInput,
+  type RelayV2ApprovalResolveOutcome,
+  type RelayV2DriverApprovalEvent,
+  type RelayV2DriverDescriptor,
+  type RelayV2DriverEmittedEvent,
+  type RelayV2ManagedSession,
+  type RelayV2SessionReconcileReport,
+  type RelayV2SessionSteerResult,
+} from './stream-helpers.ts';
+import type {
+  DriverApprovalResolution,
+  DriverCapabilities,
+  DriverCheckpointExport,
+  DriverResumeRequest,
+  DriverSessionHandle,
+  DriverStartRequest,
+  DriverSteerRequest,
+  DriverSteerResult,
+  NormalizedEventSink,
+  ReconcileResult,
+  SessionDriverAdapter,
+} from './types.ts';
+
+export const HERMES_GATEWAY_DRIVER_ID = 'hermes-gateway' as const;
+export const HERMES_GATEWAY_HARNESS_ID = 'hermes' as const;
+export const HERMES_GATEWAY_PROTOCOL_VERSION = 'hermes-gateway-v1' as const;
+export const HERMES_GATEWAY_URL_ENV_VAR = 'GBRAIN_RELAY_V2_HERMES_GATEWAY_URL' as const;
+export const HERMES_GATEWAY_TOKEN_ENV_VAR = 'GBRAIN_RELAY_V2_HERMES_GATEWAY_TOKEN' as const;
+export const HERMES_GATEWAY_TOKEN_PATH_ENV_VAR = 'GBRAIN_RELAY_V2_HERMES_GATEWAY_TOKEN_PATH' as const;
+export const HERMES_ATTACH_BIN_ENV_VAR = 'GBRAIN_RELAY_V2_HERMES_BIN' as const;
+
+export interface HermesAttachTicket {
+  url: string;
+  ticket: string;
+  expiresAt?: string;
+}
+
+export interface HermesGatewayProbeOptions {
+  url?: string;
+  token?: string;
+  tokenFile?: string;
+  useAttachCli?: boolean;
+  overrideBin?: string;
+  env?: Record<string, string | undefined>;
+  policy?: GatewayTransportPolicyOptions;
+  live?: boolean;
+  timeoutMs?: number;
+}
+
+export interface HermesGatewayStartOptions {
+  sessionId: string;
+  cwd: string;
+  targetId?: string;
+  workspaceHandle?: string;
+  leaseEpoch?: number;
+  workerIncarnationId?: string;
+  url?: string;
+  token?: string;
+  tokenFile?: string;
+  useAttachCli?: boolean;
+  overrideBin?: string;
+  title?: string;
+  initialPrompt?: string;
+  nativeSessionIdToLoad?: string;
+  idempotencyKey?: string;
+  approvalTimeoutMs?: number;
+  env?: Record<string, string | undefined>;
+  extraAllowedEnvKeys?: readonly string[];
+  policy?: GatewayTransportPolicyOptions;
+  sanitizeOpts?: RelayV2SanitizeOpts;
+  beforeEmitStdout?: () => boolean;
+  timeoutMs?: number;
+  onEvent: (event: RelayV2DriverEmittedEvent) => void;
+  onApprovalRequest?: (req: RelayV2DriverApprovalEvent) => void;
+  onApprovalConflict?: (info: { native_request_id: string; reason: string }) => void;
+  onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; fenced: boolean }) => void;
+}
+
+export interface HermesGatewayDriverOptions {
+  targetId?: string;
+  url?: string;
+  token?: string;
+  tokenFile?: string;
+  useAttachCli?: boolean;
+  overrideBin?: string;
+  approvalTimeoutMs?: number;
+  env?: Record<string, string | undefined>;
+  policy?: GatewayTransportPolicyOptions;
+  timeoutMs?: number;
+}
+
+interface PendingRpcCall {
+  resolve: (result: Record<string, unknown>) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+  method: string;
+}
+
+interface PendingHermesApproval {
+  nativeRequestId: string;
+  rpcRequestId: string | number | null;
+  actionKind: RelayV2ApprovalActionKind;
+  canonicalActionSha256: string;
+  isElicitation: boolean;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+function parseJsonRecord(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch { // silent-read-ok: malformed JSON frame ignored cleanly
+    return null;
+  }
+}
+
+function resolveHermesGatewayUrl(opts: { url?: string; env?: Record<string, string | undefined> }): {
+  url: string | null;
+  source: 'override' | 'env' | 'missing';
+} {
+  if (opts.url && opts.url.trim().length > 0) {
+    return { url: opts.url.trim(), source: 'override' };
+  }
+  const env = opts.env ?? process.env;
+  const fromEnv = env[HERMES_GATEWAY_URL_ENV_VAR];
+  if (typeof fromEnv === 'string' && fromEnv.trim().length > 0) {
+    return { url: fromEnv.trim(), source: 'env' };
+  }
+  return { url: null, source: 'missing' };
+}
+
+function resolveHermesGatewayToken(opts: {
+  token?: string;
+  tokenFile?: string;
+  env?: Record<string, string | undefined>;
+}): string | null {
+  if (typeof opts.token === 'string' && opts.token.trim().length > 0) return opts.token.trim();
+  if (opts.tokenFile && opts.tokenFile.trim().length > 0) {
+    return readPrivateGatewaySecretFile(opts.tokenFile.trim(), 'Hermes gateway token');
+  }
+  const env = opts.env ?? process.env;
+  const tokenPath = env[HERMES_GATEWAY_TOKEN_PATH_ENV_VAR];
+  if (typeof tokenPath === 'string' && tokenPath.trim().length > 0) {
+    return readPrivateGatewaySecretFile(tokenPath.trim(), 'Hermes gateway token');
+  }
+  const rawTok = env[HERMES_GATEWAY_TOKEN_ENV_VAR];
+  if (typeof rawTok === 'string' && rawTok.trim().length > 0) return rawTok.trim();
+  return null;
+}
+
+/**
+ * Mint a single-use Hermes Gateway attach ticket via `hermes gateway attach --json`.
+ * Spawns through src/core/spawn.ts with buildCleanHarnessEnv (stripping GBRAIN_* secrets).
+ */
+export function mintHermesAttachTicket(opts: {
+  env?: Record<string, string | undefined>;
+  overrideBin?: string;
+  cwd?: string;
+  extraAllowedEnvKeys?: readonly string[];
+  timeoutMs?: number;
+} = {}): HermesAttachTicket {
+  const located = locateExecutableBinary({
+    defaultBin: 'hermes',
+    defaultArgs: [],
+    envBinVar: HERMES_ATTACH_BIN_ENV_VAR,
+    env: opts.env,
+    overrideBin: opts.overrideBin,
+  });
+  if (!located.available) {
+    throw new Error('Hermes CLI not found for gateway attach ticket minting (checked ' + HERMES_ATTACH_BIN_ENV_VAR + ' and PATH)');
+  }
+  const cleanEnv = buildCleanHarnessEnv({
+    harnessId: 'hermes',
+    baseEnv: opts.env,
+    extraAllowedKeys: opts.extraAllowedEnvKeys,
+  });
+  const res = spawnSync(located.command, [...located.args, 'gateway', 'attach', '--json'], {
+    cwd: opts.cwd ?? process.cwd(),
+    env: cleanEnv,
+    encoding: 'utf8',
+    timeout: opts.timeoutMs ?? 8_000,
+    maxBuffer: 256 * 1024,
+  });
+  if (res.error) {
+    throw new Error('Failed to spawn hermes gateway attach: ' + res.error.message);
+  }
+  if (res.status !== 0) {
+    throw new Error('hermes gateway attach exited with code ' + String(res.status));
+  }
+  const parsed = parseJsonRecord((res.stdout ?? '').trim());
+  const url = typeof parsed?.url === 'string' ? parsed.url.trim() : typeof parsed?.gateway_url === 'string' ? parsed.gateway_url.trim() : '';
+  const ticket = typeof parsed?.ticket === 'string' ? parsed.ticket.trim() : typeof parsed?.token === 'string' ? parsed.token.trim() : '';
+  if (!url || !ticket) {
+    throw new Error('hermes gateway attach --json response missing url or ticket');
+  }
+  return {
+    url,
+    ticket,
+    ...(typeof parsed?.expires_at === 'string' ? { expiresAt: parsed.expires_at } : {}),
+  };
+}
+
+export async function probeHermesGatewayDriver(
+  opts: HermesGatewayProbeOptions = {},
+): Promise<RelayV2DriverDescriptor> {
+  const { url, source } = resolveHermesGatewayUrl(opts);
+  const baseDescriptor: RelayV2DriverDescriptor = {
+    driver_id: HERMES_GATEWAY_DRIVER_ID,
+    harness_id: HERMES_GATEWAY_HARNESS_ID,
+    protocol: 'hermes-gateway-v1',
+    protocol_version: HERMES_GATEWAY_PROTOCOL_VERSION,
+    available: false,
+    binary_path: url ? redactGatewayUrlForDisplay(url) : null,
+    binary_source: source,
+    supports_proven_mid_turn_steer: false,
+    supports_queued_prompt: true,
+    supports_interrupt_turn: true,
+    supports_approvals: true,
+    can_enforce_approvals: false,
+    supports_elicitation_form: true,
+    supports_elicitation_url: false,
+    supports_native_resume: true,
+    supports_session_load: true,
+  };
+
+  if (!url && !opts.useAttachCli) {
+    return { ...baseDescriptor, probe_error: 'endpoint_not_configured' };
+  }
+
+  let effectiveUrl = url;
+  let effectiveToken: string | null = null;
+  try {
+    effectiveToken = resolveHermesGatewayToken(opts);
+  } catch (err) {
+    return { ...baseDescriptor, probe_error: err instanceof Error ? err.message : String(err) };
+  }
+
+  if (!effectiveUrl && opts.useAttachCli) {
+    if (!opts.live) {
+      const bin = locateExecutableBinary({
+        defaultBin: 'hermes',
+        envBinVar: HERMES_ATTACH_BIN_ENV_VAR,
+        env: opts.env,
+        overrideBin: opts.overrideBin,
+      });
+      return {
+        ...baseDescriptor,
+        available: bin.available,
+        binary_path: bin.resolvedPath,
+        binary_source: bin.source,
+        ...(bin.available ? {} : { probe_error: 'hermes_binary_missing' }),
+      };
+    }
+    try {
+      const minted = mintHermesAttachTicket({ env: opts.env, overrideBin: opts.overrideBin, timeoutMs: opts.timeoutMs });
+      effectiveUrl = minted.url;
+      effectiveToken = minted.ticket;
+    } catch (err) {
+      return { ...baseDescriptor, probe_error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  if (!effectiveUrl) {
+    return { ...baseDescriptor, probe_error: 'endpoint_not_configured' };
+  }
+
+  try {
+    await resolveAndPinGatewayTarget(effectiveUrl, 'ws', {
+      ...(opts.policy ?? {}),
+      deadlineMs: Date.now() + (opts.timeoutMs ?? 5_000),
+    });
+  } catch (err) {
+    return { ...baseDescriptor, probe_error: err instanceof Error ? err.message : String(err) };
+  }
+
+  if (!opts.live) {
+    return { ...baseDescriptor, available: true, binary_path: redactGatewayUrlForDisplay(effectiveUrl) };
+  }
+
+  let ws: PinnedWebSocketHandle | null = null;
+  try {
+    ws = await connectPinnedWebSocket({
+      url: effectiveUrl,
+      protocols: [HERMES_GATEWAY_PROTOCOL_VERSION],
+      headers: effectiveToken ? { Authorization: 'Bearer ' + effectiveToken } : {},
+      ...(opts.policy ?? {}),
+      timeoutMs: opts.timeoutMs ?? 6_000,
+    });
+    ws.close(1000, 'probe_complete');
+    return { ...baseDescriptor, available: true, binary_path: redactGatewayUrlForDisplay(effectiveUrl) };
+  } catch (err) {
+    ws?.terminateSync();
+    return { ...baseDescriptor, available: false, probe_error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function mapHermesActionKind(raw: unknown): RelayV2ApprovalActionKind {
+  const s = typeof raw === 'string' ? raw.toLowerCase() : '';
+  if (s === 'command' || s === 'shell' || s === 'exec') return 'command';
+  if (s === 'file_change' || s === 'file' || s === 'edit') return 'file_change';
+  if (s === 'mcp_tool' || s === 'tool') return 'mcp_tool';
+  if (s === 'elicitation_form' || s === 'form') return 'elicitation_form';
+  if (s === 'elicitation_url' || s === 'url') return 'elicitation_url';
+  return 'permission';
+}
+
+export class HermesGatewaySession implements RelayV2ManagedSession {
+  readonly sessionId: string;
+  readonly harnessId = HERMES_GATEWAY_HARNESS_ID;
+  readonly driverId = HERMES_GATEWAY_DRIVER_ID;
+  readonly pid: number | null = null;
+  readonly negotiatedProtocolVersion = HERMES_GATEWAY_PROTOCOL_VERSION;
+  readonly pinnedIp: string;
+  readonly createRequestId: string;
+  readonly sessionDeduplicated: boolean;
+  readonly cursorSupported: boolean;
+  readonly supportsMidTurnSteer: boolean;
+
+  private readonly targetId: string;
+  private readonly workspaceHandle: string;
+  private readonly leaseEpoch: number;
+  private readonly workerIncarnationId: string;
+  private readonly ws: PinnedWebSocketHandle;
+  private readonly sanitizeOpts: RelayV2SanitizeOpts;
+  private readonly beforeEmitStdout?: () => boolean;
+  private readonly onEventCb: (ev: RelayV2DriverEmittedEvent) => void;
+  private readonly onApprovalRequestCb?: (req: RelayV2DriverApprovalEvent) => void;
+  private readonly onApprovalConflictCb?: (info: { native_request_id: string; reason: string }) => void;
+  private readonly onExitCb?: (info: { code: number | null; signal: NodeJS.Signals | null; fenced: boolean }) => void;
+  private readonly streamSanitizer: RelayV2StreamSanitizer;
+  private readonly approvalTimeoutMs: number;
+  private readonly timeoutMs: number;
+
+  private _nativeSessionId: string;
+  private _alive = true;
+  private _runningTurn = false;
+  private _fenced = false;
+  private _exitNotified = false;
+  private _ambiguousDisconnect = false;
+  private _activeTurnId: string | null = null;
+  private _activeItemId: string | null = null;
+  private _lastStopReason: string | null = null;
+  private _lastCursor: string | null = null;
+  private _rpcSeq = 10;
+  private _eventSeq = 0;
+  private _turnText = { text: '', bytes: 0 };
+  private readonly _pendingRpc = new Map<string, PendingRpcCall>();
+  private readonly _pendingApprovals = new Map<string, PendingHermesApproval>();
+  private _turnWaiters: Array<{ resolve: (v: { stopReason: string; turnId: string }) => void; reject: (e: Error) => void }> = [];
+
+  constructor(params: {
+    sessionId: string;
+    targetId: string;
+    workspaceHandle: string;
+    leaseEpoch: number;
+    workerIncarnationId: string;
+    nativeSessionId: string;
+    createRequestId: string;
+    sessionDeduplicated: boolean;
+    cursorSupported: boolean;
+    supportsMidTurnSteer: boolean;
+    ws: PinnedWebSocketHandle;
+    sanitizeOpts: RelayV2SanitizeOpts;
+    beforeEmitStdout?: () => boolean;
+    approvalTimeoutMs: number;
+    timeoutMs: number;
+    onEvent: (ev: RelayV2DriverEmittedEvent) => void;
+    onApprovalRequest?: (req: RelayV2DriverApprovalEvent) => void;
+    onApprovalConflict?: (info: { native_request_id: string; reason: string }) => void;
+    onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; fenced: boolean }) => void;
+  }) {
+    this.sessionId = params.sessionId;
+    this.targetId = params.targetId;
+    this.workspaceHandle = params.workspaceHandle;
+    this.leaseEpoch = params.leaseEpoch;
+    this.workerIncarnationId = params.workerIncarnationId;
+    this._nativeSessionId = params.nativeSessionId;
+    this.createRequestId = params.createRequestId;
+    this.sessionDeduplicated = params.sessionDeduplicated;
+    this.cursorSupported = params.cursorSupported;
+    this.supportsMidTurnSteer = params.supportsMidTurnSteer;
+    this.ws = params.ws;
+    this.pinnedIp = params.ws.pinnedIp;
+    this.sanitizeOpts = params.sanitizeOpts;
+    this.beforeEmitStdout = params.beforeEmitStdout;
+    this.approvalTimeoutMs = params.approvalTimeoutMs;
+    this.timeoutMs = params.timeoutMs;
+    this.onEventCb = params.onEvent;
+    this.onApprovalRequestCb = params.onApprovalRequest;
+    this.onApprovalConflictCb = params.onApprovalConflict;
+    this.onExitCb = params.onExit;
+    this.streamSanitizer = new RelayV2StreamSanitizer(params.sanitizeOpts);
+
+    this.ws.setHandlers({
+      onMessage: (text) => this.handleWireMessage(text),
+      onClose: () => this.handleSocketClosed(),
+      onError: () => this.handleSocketClosed(),
+    });
+  }
+
+  get nativeSessionId(): string | null { return this._nativeSessionId; }
+  get isAlive(): boolean { return this._alive; }
+  get isRunningTurn(): boolean { return this._runningTurn; }
+  get lastCursor(): string | null { return this._lastCursor; }
+
+  replayBufferedMessages(messages: readonly string[]): void {
+    for (const m of messages) this.handleWireMessage(m);
+  }
+
+  private nextEventId(prefix: string): string {
+    this._eventSeq += 1;
+    return prefix + '_' + this.sessionId + '_' + this._eventSeq;
+  }
+
+  private emitNormalized(ev: Omit<RelayV2DriverEmittedEvent, 'event_id' | 'ts'> & { event_id?: string }): void {
+    if (this._fenced) return;
+    if (this.beforeEmitStdout && !this.beforeEmitStdout()) {
+      this.killImmediateSync('self_fence_before_emit');
+      return;
+    }
+    const sanitized = relayV2Sanitize(ev.payload, this.sanitizeOpts);
+    const isRedacted = !sanitized.ok || Boolean(ev.redacted);
+    const payload = sanitized.ok
+      ? clampEventPayload(ev.kind, sanitized.value as Record<string, unknown>, isRedacted)
+      : {};
+    this.onEventCb({
+      event_id: ev.event_id ?? this.nextEventId('hgw'),
+      ts: new Date().toISOString(),
+      kind: ev.kind,
+      turn_id: ev.turn_id ?? this._activeTurnId,
+      item_id: ev.item_id ?? this._activeItemId,
+      ...(isRedacted ? { redacted: true } : {}),
+      payload,
+    });
+  }
+
+  private sendRpc(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> {
+    if (!this._alive || !this.ws.isOpen) {
+      return Promise.reject(new Error('HermesGatewaySession WebSocket is not open'));
+    }
+    const id = 'hgw_' + (++this._rpcSeq);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this._pendingRpc.delete(id);
+        reject(new Error('Hermes Gateway RPC timed out: ' + method));
+      }, timeoutMs ?? this.timeoutMs);
+      timer.unref?.();
+      this._pendingRpc.set(id, { resolve, reject, timer, method });
+      try {
+        this.ws.sendText(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        this._pendingRpc.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  private finishActiveTurn(stopReason: string, finalText?: string): void {
+    const turnId = this._activeTurnId ?? 'turn_' + (this._eventSeq + 1);
+    const itemId = this._activeItemId ?? 'msg_' + turnId;
+    const tail = this.streamSanitizer.finish();
+    if (tail.emit.length > 0) {
+      appendCappedUtf8Text(this._turnText, tail.emit);
+      this.emitNormalized({
+        kind: 'message.delta',
+        turn_id: turnId,
+        item_id: itemId,
+        redacted: tail.redacted || undefined,
+        payload: { text: tail.emit },
+      });
+    } else if (tail.redacted) {
+      this.emitNormalized({
+        kind: 'message.delta',
+        turn_id: turnId,
+        item_id: itemId,
+        redacted: true,
+        payload: { redacted: true },
+      });
+    }
+    const completeText = finalText !== undefined && this._turnText.bytes === 0 ? finalText : this._turnText.text;
+    const fullyRedacted = tail.redacted && completeText.length === 0;
+    this.emitNormalized({
+      kind: 'message.complete',
+      turn_id: turnId,
+      item_id: itemId,
+      redacted: fullyRedacted || undefined,
+      payload: { text: completeText, stop_reason: stopReason },
+    });
+    this._turnText = { text: '', bytes: 0 };
+    this._runningTurn = false;
+    this._lastStopReason = stopReason;
+    this.emitNormalized({
+      kind: 'session.state',
+      turn_id: turnId,
+      item_id: null,
+      payload: { status: 'idle', stop_reason: stopReason },
+    });
+    const waiters = this._turnWaiters.splice(0, this._turnWaiters.length);
+    for (const w of waiters) w.resolve({ stopReason, turnId });
+  }
+
+  private handleApprovalOrElicitation(rpcId: string | number | null, params: Record<string, unknown>, isElicitation: boolean): void {
+    const nativeRequestId =
+      typeof params.request_id === 'string'
+        ? params.request_id
+        : typeof params.id === 'string'
+          ? params.id
+          : rpcId !== null
+            ? String(rpcId)
+            : 'req_' + randomUUID().slice(0, 12);
+    const rawMode = typeof params.mode === 'string' ? params.mode.toLowerCase() : '';
+    const actionKind = isElicitation
+      ? (rawMode === 'url' ? 'elicitation_url' : 'elicitation_form')
+      : mapHermesActionKind(params.action_kind ?? params.kind);
+
+    // Spec 1.1: Hermes Gateway supports form-only elicitation; URL-mode elicitation is declined.
+    if (actionKind === 'elicitation_url') {
+      try {
+        if (rpcId !== null) {
+          this.ws.sendText(JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: { action: 'decline', reason: 'url_elicitation_unsupported' } }));
+        } else {
+          this.ws.sendText(JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'elicitation.respond',
+            params: { session_id: this._nativeSessionId, request_id: nativeRequestId, action: 'decline', reason: 'url_elicitation_unsupported' },
+          }));
+        }
+      } catch { /* silent-read-ok: socket may have closed before decline flush */ }
+      this.emitNormalized({
+        kind: 'notice',
+        payload: {
+          code: 'hermes_url_elicitation_declined',
+          request_id: nativeRequestId,
+          message: 'Declined URL-mode elicitation request; Hermes Gateway driver supports form-only elicitation.',
+        },
+      });
+      return;
+    }
+
+    const formSchemaEarly = params.form_schema && typeof params.form_schema === 'object' && !Array.isArray(params.form_schema)
+      ? (params.form_schema as Record<string, unknown>)
+      : params.schema && typeof params.schema === 'object' && !Array.isArray(params.schema)
+        ? (params.schema as Record<string, unknown>)
+        : undefined;
+    const normalizedAction = normalizeGatewayApprovalAction(actionKind, params, formSchemaEarly);
+    const envelope = computeCanonicalApprovalEnvelope({
+      session_id: this.sessionId,
+      target_id: this.targetId,
+      workspace_handle: this.workspaceHandle,
+      lease_epoch: this.leaseEpoch,
+      worker_incarnation_id: this.workerIncarnationId,
+      native_request_id: nativeRequestId,
+      action_kind: actionKind,
+      action: normalizedAction,
+      sanitizeOpts: this.sanitizeOpts,
+    });
+    const rawAction = envelope.action;
+    const canonicalSha = envelope.canonical_action_sha256;
+
+    const existing = this._pendingApprovals.get(nativeRequestId);
+    if (existing) {
+      if (safeHexEqual(existing.canonicalActionSha256, canonicalSha)) {
+        // Idempotent reconnect dedupe — do not emit duplicate approval.
+        return;
+      }
+      this.onApprovalConflictCb?.({ native_request_id: nativeRequestId, reason: 'canonical_action_sha256_conflict' });
+      this.emitNormalized({
+        kind: 'error',
+        payload: { code: 'approval_conflict', native_request_id: nativeRequestId },
+      });
+      return;
+    }
+
+    const expiresAt = typeof params.expires_at === 'string'
+      ? params.expires_at
+      : new Date(Date.now() + this.approvalTimeoutMs).toISOString();
+    const timer = setTimeout(() => {
+      const live = this._pendingApprovals.get(nativeRequestId);
+      if (!live) return;
+      this._pendingApprovals.delete(nativeRequestId);
+      try {
+        if (live.rpcRequestId !== null) {
+          this.ws.sendText(JSON.stringify({ jsonrpc: '2.0', id: live.rpcRequestId, result: { decision: 'deny', reason: 'approval_timeout' } }));
+        } else {
+          this.ws.sendText(JSON.stringify({
+            jsonrpc: '2.0',
+            method: live.isElicitation ? 'elicitation.respond' : 'session.approval_resolve',
+            params: { session_id: this._nativeSessionId, request_id: nativeRequestId, decision: 'deny', reason: 'approval_timeout' },
+          }));
+        }
+      } catch { /* silent-read-ok: socket may already be closed */ }
+    }, this.approvalTimeoutMs);
+    timer.unref?.();
+
+    this._pendingApprovals.set(nativeRequestId, {
+      nativeRequestId,
+      rpcRequestId: rpcId,
+      actionKind,
+      canonicalActionSha256: canonicalSha,
+      isElicitation,
+      timer,
+    });
+
+    const formSchema = params.form_schema && typeof params.form_schema === 'object' && !Array.isArray(params.form_schema)
+      ? (params.form_schema as Record<string, unknown>)
+      : params.schema && typeof params.schema === 'object' && !Array.isArray(params.schema)
+        ? (params.schema as Record<string, unknown>)
+        : undefined;
+
+    this.onApprovalRequestCb?.({
+      native_request_id: nativeRequestId,
+      action_kind: actionKind,
+      action: rawAction,
+      canonical_action_sha256: canonicalSha,
+      display_title: typeof params.title === 'string' ? params.title : isElicitation ? 'Hermes form elicitation' : 'Hermes approval request',
+      display_summary: typeof params.summary === 'string' ? params.summary : typeof params.message === 'string' ? params.message : undefined,
+      ...(formSchema ? { form_schema: formSchema } : {}),
+      expires_at: expiresAt,
+      turn_id: this._activeTurnId,
+      item_id: this._activeItemId,
+    });
+  }
+
+  private handleWireMessage(rawText: string): void {
+    if (!this._alive || this._fenced) return;
+    if (this.beforeEmitStdout && !this.beforeEmitStdout()) {
+      this.killImmediateSync('self_fence_ws');
+      return;
+    }
+    const msg = parseJsonRecord(rawText);
+    if (!msg) return;
+
+    // JSON-RPC response to one of our pending outbound calls
+    if (msg.id !== undefined && msg.method === undefined) {
+      const key = String(msg.id);
+      const pending = this._pendingRpc.get(key);
+      if (!pending) return;
+      this._pendingRpc.delete(key);
+      clearTimeout(pending.timer);
+      if (msg.error && typeof msg.error === 'object') {
+        const errObj = msg.error as Record<string, unknown>;
+        const code = errObj.code !== undefined ? '[' + String(errObj.code) + '] ' : '';
+        pending.reject(new Error(code + String(errObj.message ?? 'hermes_rpc_error')));
+      } else {
+        const res = msg.result && typeof msg.result === 'object' && !Array.isArray(msg.result)
+          ? (msg.result as Record<string, unknown>)
+          : {};
+        pending.resolve(res);
+      }
+      return;
+    }
+
+    const method = typeof msg.method === 'string' ? msg.method : '';
+    const params = msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
+      ? (msg.params as Record<string, unknown>)
+      : {};
+    if (typeof params.cursor === 'string') this._lastCursor = params.cursor;
+    if (typeof params.session_id === 'string' && params.session_id !== this._nativeSessionId) return;
+
+    if (method === 'session.approval_request') {
+      const rpcId = typeof msg.id === 'string' || typeof msg.id === 'number' ? msg.id : null;
+      this.handleApprovalOrElicitation(rpcId, params, false);
+      return;
+    }
+    if (method === 'elicitation.request' || method === 'elicitation/create') {
+      const rpcId = typeof msg.id === 'string' || typeof msg.id === 'number' ? msg.id : null;
+      this.handleApprovalOrElicitation(rpcId, params, true);
+      return;
+    }
+
+    const evKind = method === 'session.event' && typeof params.kind === 'string' ? params.kind : method;
+    if (evKind === 'message.delta' || evKind === 'session.delta') {
+      const delta = typeof params.text === 'string' ? params.text : typeof params.delta === 'string' ? params.delta : '';
+      if (typeof params.turn_id === 'string') this._activeTurnId = params.turn_id;
+      if (typeof params.item_id === 'string') this._activeItemId = params.item_id;
+      this._runningTurn = true;
+      if (delta.length > 0) {
+        const pushed = this.streamSanitizer.push(delta);
+        if (pushed.emit.length > 0) {
+          appendCappedUtf8Text(this._turnText, pushed.emit);
+          this.emitNormalized({
+            kind: 'message.delta',
+            redacted: pushed.redacted || undefined,
+            payload: { text: pushed.emit },
+          });
+        } else if (pushed.redacted) {
+          this.emitNormalized({
+            kind: 'message.delta',
+            redacted: true,
+            payload: { redacted: true },
+          });
+        }
+      }
+      return;
+    }
+
+    if (evKind === 'tool.start' || evKind === 'tool.update' || evKind === 'tool.result') {
+      this.emitNormalized({
+        kind: evKind,
+        payload: {
+          tool_name: typeof params.tool_name === 'string' ? params.tool_name : typeof params.tool === 'string' ? params.tool : 'tool',
+          ...(typeof params.call_id === 'string' ? { call_id: params.call_id } : {}),
+          ...(typeof params.output === 'string' ? { output: params.output } : {}),
+          ...(typeof params.text === 'string' ? { text: params.text } : {}),
+        },
+      });
+      return;
+    }
+
+    if (evKind === 'message.complete' || evKind === 'turn.completed' || evKind === 'session.idle') {
+      const stopReason = typeof params.stop_reason === 'string' ? params.stop_reason : 'end_turn';
+      const finalText = typeof params.text === 'string' ? params.text : undefined;
+      this.finishActiveTurn(stopReason, finalText);
+      return;
+    }
+
+    if (evKind === 'session.error' || evKind === 'error') {
+      const errMsg = typeof params.message === 'string' ? params.message : 'hermes_gateway_error';
+      this.emitNormalized({ kind: 'error', payload: { message: errMsg } });
+      this._runningTurn = false;
+      this._lastStopReason = 'error';
+      const waiters = this._turnWaiters.splice(0, this._turnWaiters.length);
+      for (const w of waiters) w.reject(new Error(errMsg));
+    }
+  }
+
+  private handleSocketClosed(): void {
+    if (this._pendingRpc.size > 0) {
+      for (const call of this._pendingRpc.values()) {
+        if (call.method === 'session.prompt' || call.method === 'session.steer') {
+          this._ambiguousDisconnect = true;
+        }
+        clearTimeout(call.timer);
+        call.reject(new Error('Hermes Gateway WebSocket closed while awaiting ' + call.method));
+      }
+      this._pendingRpc.clear();
+    }
+    for (const apr of this._pendingApprovals.values()) clearTimeout(apr.timer);
+    this._pendingApprovals.clear();
+    this._alive = false;
+    this._runningTurn = false;
+    this.notifyExit(null, this._fenced);
+  }
+
+  private notifyExit(signal: NodeJS.Signals | null, fenced: boolean): void {
+    if (this._exitNotified) return;
+    this._exitNotified = true;
+    const waiters = this._turnWaiters.splice(0, this._turnWaiters.length);
+    for (const w of waiters) w.reject(new Error('HermesGatewaySession closed'));
+    this.onExitCb?.({ code: fenced ? null : 0, signal, fenced });
+  }
+
+  async startInitialPrompt(text: string, opts: { turnId?: string; timeoutMs?: number } = {}): Promise<void> {
+    if (!this._alive) throw new Error('HermesGatewaySession is closed');
+    const reqId = opts.turnId ?? 'req_' + randomUUID().slice(0, 12);
+    this._activeTurnId = reqId;
+    this._activeItemId = 'msg_' + reqId;
+    this._runningTurn = true;
+    this.emitNormalized({
+      kind: 'session.state',
+      turn_id: reqId,
+      item_id: null,
+      payload: { status: 'running', native_session_id: this._nativeSessionId },
+    });
+    const res = await this.sendRpc(
+      'session.prompt',
+      { session_id: this._nativeSessionId, text, request_id: reqId, mode: 'auto' },
+      opts.timeoutMs,
+    );
+    if (typeof res.turn_id === 'string') this._activeTurnId = res.turn_id;
+  }
+
+  async sendPromptTurn(
+    text: string,
+    opts: { turnId?: string; timeoutMs?: number } = {},
+  ): Promise<{ stopReason: string; turnId: string }> {
+    const waitMs = opts.timeoutMs ?? 60_000;
+    const turnDone = new Promise<{ stopReason: string; turnId: string }>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = this._turnWaiters.findIndex((w) => w.resolve === wrappedResolve);
+        if (idx >= 0) this._turnWaiters.splice(idx, 1);
+        reject(new Error('Hermes Gateway prompt turn timed out'));
+      }, waitMs);
+      timer.unref?.();
+      const wrappedResolve = (v: { stopReason: string; turnId: string }) => { clearTimeout(timer); resolve(v); };
+      const wrappedReject = (e: Error) => { clearTimeout(timer); reject(e); };
+      this._turnWaiters.push({ resolve: wrappedResolve, reject: wrappedReject });
+    });
+    await this.startInitialPrompt(text, opts);
+    return await turnDone;
+  }
+
+  async steer(
+    message: string,
+    mode: 'auto' | 'immediate' | 'steer_now' | 'queue' | 'interrupt_and_steer' = 'auto',
+    opts: { waitForTurnCompletion?: boolean; turnId?: string; expectedTurnId?: string; timeoutMs?: number } = {},
+  ): Promise<RelayV2SessionSteerResult> {
+    if (!this._alive) {
+      return { delivery_state: 'rejected', confirmed: false, error: 'session_closed' };
+    }
+    const reqId = opts.turnId ?? 'req_' + randomUUID().slice(0, 12);
+    if (mode === 'steer_now' || mode === 'immediate') {
+      if (!this.supportsMidTurnSteer) {
+        return { delivery_state: 'rejected', confirmed: false, error: 'steer_now_unsupported' };
+      }
+      try {
+        const res = await this.sendRpc(
+          'session.steer',
+          {
+            session_id: this._nativeSessionId,
+            text: message,
+            request_id: reqId,
+            ...(opts.expectedTurnId ? { expected_turn_id: opts.expectedTurnId } : {}),
+          },
+          opts.timeoutMs,
+        );
+        const turnId = typeof res.turn_id === 'string' ? res.turn_id : this._activeTurnId ?? reqId;
+        return { delivery_state: 'applied', confirmed: true, outcome: 'steered_mid_turn', turn_id: turnId, receipt_id: reqId };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (this._ambiguousDisconnect) {
+          return { delivery_state: 'outcome_unknown', confirmed: false, error: 'ambiguous_disconnect_reconciling' };
+        }
+        return { delivery_state: 'rejected', confirmed: false, error: msg };
+      }
+    }
+
+    if (mode === 'interrupt_and_steer') {
+      if (this._runningTurn) {
+        const ok = await this.interruptTurn(opts.timeoutMs);
+        if (!ok) {
+          return { delivery_state: 'rejected', confirmed: false, error: 'interrupt_failed' };
+        }
+      }
+      try {
+        const res = await this.sendRpc(
+          'session.prompt',
+          { session_id: this._nativeSessionId, text: message, request_id: reqId, mode: 'interrupt_and_steer' },
+          opts.timeoutMs,
+        );
+        const turnId = typeof res.turn_id === 'string' ? res.turn_id : reqId;
+        this._activeTurnId = turnId;
+        this._activeItemId = 'msg_' + turnId;
+        this._runningTurn = true;
+        return { delivery_state: 'applied', confirmed: true, outcome: 'steered_mid_turn', turn_id: turnId, receipt_id: reqId };
+      } catch (err) {
+        return {
+          delivery_state: this._ambiguousDisconnect ? 'outcome_unknown' : 'rejected',
+          confirmed: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    try {
+      const res = await this.sendRpc(
+        'session.prompt',
+        { session_id: this._nativeSessionId, text: message, request_id: reqId, mode },
+        opts.timeoutMs,
+      );
+      const status = typeof res.status === 'string' ? res.status : 'running';
+      const turnId = typeof res.turn_id === 'string' ? res.turn_id : reqId;
+      if (status === 'queued') {
+        return { delivery_state: 'applied', confirmed: true, outcome: 'accepted_queued', turn_id: turnId, receipt_id: reqId };
+      }
+      this._activeTurnId = turnId;
+      this._activeItemId = 'msg_' + turnId;
+      this._runningTurn = true;
+      return { delivery_state: 'applied', confirmed: true, outcome: 'started_new_turn', turn_id: turnId, receipt_id: reqId };
+    } catch (err) {
+      return {
+        delivery_state: this._ambiguousDisconnect ? 'outcome_unknown' : 'rejected',
+        confirmed: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async interruptTurn(timeoutMs?: number): Promise<boolean> {
+    if (!this._alive || !this.ws.isOpen) return false;
+    try {
+      await this.sendRpc(
+        'session.interrupt',
+        { session_id: this._nativeSessionId, ...(this._activeTurnId ? { turn_id: this._activeTurnId } : {}) },
+        timeoutMs ?? 5_000,
+      );
+      return true;
+    } catch { // silent-read-ok: interrupt failure reported cleanly as false
+      return false;
+    }
+  }
+
+  resolveApprovalDetailed(input: RelayV2ApprovalResolveInput): RelayV2ApprovalResolveOutcome {
+    const pending = this._pendingApprovals.get(input.nativeRequestId);
+    if (!pending) {
+      return { ok: false, error: 'approval_not_found_or_already_resolved' };
+    }
+    if (input.canonicalActionSha256 && !safeHexEqual(pending.canonicalActionSha256, input.canonicalActionSha256)) {
+      return { ok: false, error: 'canonical_action_sha256_mismatch' };
+    }
+    if (!this._alive || !this.ws.isOpen) {
+      return { ok: false, error: 'approval_transport_gone' };
+    }
+    clearTimeout(pending.timer);
+    this._pendingApprovals.delete(input.nativeRequestId);
+    const approved = input.decision === 'approve' || input.decision === 'allow_once';
+    try {
+      if (pending.rpcRequestId !== null) {
+        this.ws.sendText(JSON.stringify({
+          jsonrpc: '2.0',
+          id: pending.rpcRequestId,
+          result: pending.isElicitation
+            ? { action: approved ? 'accept' : 'decline', ...(input.formValues ? { content: input.formValues } : {}) }
+            : { decision: approved ? 'approve' : 'deny', ...(input.note ? { note: input.note } : {}) },
+        }));
+      } else {
+        this.ws.sendText(JSON.stringify({
+          jsonrpc: '2.0',
+          method: pending.isElicitation ? 'elicitation.respond' : 'session.approval_resolve',
+          params: {
+            session_id: this._nativeSessionId,
+            request_id: input.nativeRequestId,
+            decision: approved ? 'approve' : 'deny',
+            ...(input.formValues ? { form_values: input.formValues } : {}),
+            ...(input.note ? { note: input.note } : {}),
+          },
+        }));
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async reconcileWithServer(commandIdempotencyKey: string | null = null): Promise<ReconcileResult> {
+    if (!this._alive || !this.ws.isOpen) {
+      return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId, detail: 'socket_closed' };
+    }
+    try {
+      const res = await this.sendRpc('session.status', {
+        session_id: this._nativeSessionId,
+        ...(commandIdempotencyKey ? { request_id: commandIdempotencyKey } : {}),
+      });
+      const st = typeof res.status === 'string' ? res.status : '';
+      if (st === 'not_found') return { outcome: 'native_not_found', native_session_id: this._nativeSessionId };
+      if (st === 'running') return { outcome: 'native_running', native_session_id: this._nativeSessionId };
+      if (st === 'idle') {
+        if (commandIdempotencyKey) {
+          return {
+            outcome: res.request_applied === true ? 'native_idle_applied' : 'native_idle_not_applied',
+            native_session_id: this._nativeSessionId,
+          };
+        }
+        return { outcome: 'native_idle_applied', native_session_id: this._nativeSessionId };
+      }
+      return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId };
+    } catch (err) {
+      return {
+        outcome: 'native_unconfirmable',
+        native_session_id: this._nativeSessionId,
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  reconcile(): RelayV2SessionReconcileReport {
+    return {
+      outcome: this._ambiguousDisconnect
+        ? 'native_unconfirmable'
+        : !this._alive
+          ? 'native_not_found'
+          : this._runningTurn
+            ? 'native_running'
+            : this._lastStopReason
+              ? 'native_idle_applied'
+              : 'native_unconfirmable',
+      native_session_id: this._nativeSessionId,
+      pid: null,
+      active_turn_id: this._activeTurnId,
+      last_stop_reason: this._lastStopReason,
+    };
+  }
+
+  async stopGraceful(graceMs = 3_000): Promise<{ stopped: boolean; exitCode: number | null; signal: NodeJS.Signals | null }> {
+    if (!this._alive) return { stopped: true, exitCode: 0, signal: null };
+    if (this.ws.isOpen) {
+      try {
+        await this.sendRpc('session.close', { session_id: this._nativeSessionId }, Math.min(graceMs, 2_000));
+      } catch { /* silent-read-ok: gateway may close immediately on shutdown */ }
+    }
+    this._alive = false;
+    this._runningTurn = false;
+    for (const call of this._pendingRpc.values()) clearTimeout(call.timer);
+    this._pendingRpc.clear();
+    for (const apr of this._pendingApprovals.values()) clearTimeout(apr.timer);
+    this._pendingApprovals.clear();
+    this.ws.close(1000, 'session_stopped');
+    this.notifyExit(null, false);
+    return { stopped: true, exitCode: 0, signal: null };
+  }
+
+  killImmediateSync(_reason?: string): void {
+    this._fenced = true;
+    this._alive = false;
+    this._runningTurn = false;
+    for (const call of this._pendingRpc.values()) {
+      clearTimeout(call.timer);
+      call.reject(new Error('HermesGatewaySession fenced'));
+    }
+    this._pendingRpc.clear();
+    for (const apr of this._pendingApprovals.values()) clearTimeout(apr.timer);
+    this._pendingApprovals.clear();
+    this.ws.terminateSync();
+    this.notifyExit('SIGKILL', true);
+  }
+}
+
+function sendHandshakeRpc(
+  ws: PinnedWebSocketHandle,
+  id: string,
+  method: string,
+  params: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<{ result: Record<string, unknown>; buffered: string[] }> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const bufferedNotifications: string[] = [];
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('Hermes Gateway handshake RPC timed out: ' + method));
+    }, timeoutMs);
+    timer.unref?.();
+    ws.setHandlers({
+      onMessage: (raw) => {
+        if (settled) return;
+        const msg = parseJsonRecord(raw);
+        if (!msg || String(msg.id ?? '') !== id) {
+          bufferedNotifications.push(raw);
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        if (msg.error && typeof msg.error === 'object') {
+          const errObj = msg.error as Record<string, unknown>;
+          reject(new Error('Hermes Gateway ' + method + ' error: ' + String(errObj.message ?? errObj.code ?? 'unknown')));
+          return;
+        }
+        const res = msg.result && typeof msg.result === 'object' && !Array.isArray(msg.result)
+          ? (msg.result as Record<string, unknown>)
+          : {};
+        resolve({ result: res, buffered: bufferedNotifications });
+      },
+      onClose: (info) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error('Hermes Gateway closed during ' + method + ' (' + info.code + ': ' + info.reason + ')'));
+      },
+      onError: (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
+    try {
+      ws.sendText(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+  });
+}
+
+export async function startHermesGatewaySession(opts: HermesGatewayStartOptions): Promise<HermesGatewaySession> {
+  let { url } = resolveHermesGatewayUrl({ url: opts.url, env: opts.env });
+  let token = resolveHermesGatewayToken({ token: opts.token, tokenFile: opts.tokenFile, env: opts.env });
+  const timeoutMs = opts.timeoutMs ?? 10_000;
+
+  if ((!url || !token) && opts.useAttachCli) {
+    const minted = mintHermesAttachTicket({
+      env: opts.env,
+      overrideBin: opts.overrideBin,
+      cwd: opts.cwd,
+      extraAllowedEnvKeys: opts.extraAllowedEnvKeys,
+      timeoutMs,
+    });
+    if (!url) url = minted.url;
+    if (!token) token = minted.ticket;
+  }
+
+  if (!url) {
+    throw new Error('Hermes Gateway URL not configured (set ' + HERMES_GATEWAY_URL_ENV_VAR + ' or worker config)');
+  }
+
+  const ws = await connectPinnedWebSocket({
+    url,
+    protocols: [HERMES_GATEWAY_PROTOCOL_VERSION],
+    headers: token ? { Authorization: 'Bearer ' + token } : {},
+    ...(opts.policy ?? {}),
+    timeoutMs,
+  });
+
+  const createRequestId = opts.idempotencyKey ?? 'hgw_create_' + opts.sessionId;
+  let nativeSessionId: string;
+  let sessionDeduplicated = false;
+  let cursorSupported = false;
+  let supportsMidTurnSteer = false;
+  let buffered: string[] = [];
+
+  try {
+    if (opts.nativeSessionIdToLoad) {
+      const hs = await sendHandshakeRpc(
+        ws,
+        'hgw_attach_1',
+        'session.attach',
+        { session_id: opts.nativeSessionIdToLoad, protocol: HERMES_GATEWAY_PROTOCOL_VERSION },
+        timeoutMs,
+      );
+      const attached = hs.result;
+      buffered = hs.buffered;
+      nativeSessionId = typeof attached.session_id === 'string' ? attached.session_id : opts.nativeSessionIdToLoad;
+      cursorSupported = attached.cursor_supported === true;
+      supportsMidTurnSteer = (attached.capabilities as Record<string, unknown> | undefined)?.mid_turn_steer === true;
+    } else {
+      const hs = await sendHandshakeRpc(
+        ws,
+        'hgw_create_1',
+        'session.create',
+        {
+          request_id: createRequestId,
+          cwd: opts.cwd,
+          ...(opts.title ? { title: opts.title } : {}),
+          protocol: HERMES_GATEWAY_PROTOCOL_VERSION,
+        },
+        timeoutMs,
+      );
+      const created = hs.result;
+      buffered = hs.buffered;
+      if (typeof created.session_id !== 'string' || created.session_id.length === 0) {
+        throw new Error('Hermes Gateway session.create response missing session_id');
+      }
+      nativeSessionId = created.session_id;
+      sessionDeduplicated = created.deduplicated === true;
+      cursorSupported = created.cursor_supported === true;
+      supportsMidTurnSteer = (created.capabilities as Record<string, unknown> | undefined)?.mid_turn_steer === true;
+    }
+  } catch (err) {
+    ws.terminateSync();
+    throw err;
+  }
+
+  const secretNeedles: string[] = [];
+  if (token && token.length >= 8) secretNeedles.push(token);
+  const sanitizeOpts: RelayV2SanitizeOpts = {
+    ...(opts.sanitizeOpts ?? {}),
+    allowedWorkspaceRoots: opts.sanitizeOpts?.allowedWorkspaceRoots ?? [opts.cwd],
+    extraNeedles: [...(opts.sanitizeOpts?.extraNeedles ?? []), ...secretNeedles],
+  };
+
+  const session = new HermesGatewaySession({
+    sessionId: opts.sessionId,
+    targetId: opts.targetId ?? 'local-uds',
+    workspaceHandle: opts.workspaceHandle ?? 'default',
+    leaseEpoch: opts.leaseEpoch ?? 1,
+    workerIncarnationId: opts.workerIncarnationId ?? 'winc_local',
+    nativeSessionId,
+    createRequestId,
+    sessionDeduplicated,
+    cursorSupported,
+    supportsMidTurnSteer,
+    ws,
+    sanitizeOpts,
+    beforeEmitStdout: opts.beforeEmitStdout,
+    approvalTimeoutMs: opts.approvalTimeoutMs ?? RELAY_V2_DEFAULT_APPROVAL_TIMEOUT_MS,
+    timeoutMs,
+    onEvent: opts.onEvent,
+    onApprovalRequest: opts.onApprovalRequest,
+    onApprovalConflict: opts.onApprovalConflict,
+    onExit: opts.onExit,
+  });
+
+  if (buffered.length > 0) session.replayBufferedMessages(buffered);
+
+  if (opts.initialPrompt && opts.initialPrompt.trim().length > 0) {
+    await session.startInitialPrompt(opts.initialPrompt, { timeoutMs });
+  }
+
+  return session;
+}
+
+export class HermesGatewayDriver implements SessionDriverAdapter {
+  readonly driver_id = HERMES_GATEWAY_DRIVER_ID;
+  readonly harness_id = HERMES_GATEWAY_HARNESS_ID;
+  private readonly opts: HermesGatewayDriverOptions;
+  private readonly sessions = new Map<string, HermesGatewaySession>();
+
+  constructor(opts: HermesGatewayDriverOptions = {}) {
+    this.opts = opts;
+  }
+
+  async probe(): Promise<DriverCapabilities> {
+    const desc = await probeHermesGatewayDriver({ ...this.opts, live: true });
+    if (!desc.available) {
+      throw new Error(desc.probe_error ?? 'hermes_gateway_unavailable');
+    }
+    return {
+      driver_id: this.driver_id,
+      harness_id: this.harness_id,
+      harness_version: '1.0.0',
+      protocol_version: HERMES_GATEWAY_PROTOCOL_VERSION,
+      supports_proven_mid_turn_steer: false,
+      supports_queued_prompt: true,
+      supports_interrupt_turn: true,
+      supports_approvals: true,
+      can_enforce_approvals: false,
+      supports_elicitation_form: true,
+      supports_elicitation_url: false,
+      supports_native_resume: true,
+      supports_native_reconcile: true,
+      supports_diff_snapshot: false,
+    };
+  }
+
+  getActiveSession(sessionId: string): HermesGatewaySession | undefined {
+    return this.sessions.get(sessionId);
+  }
+
+  private async openSession(
+    req: {
+      session_id: string;
+      lease_epoch: number;
+      worker_incarnation_id: string;
+      workspace_handle: string;
+      workspace_root?: string;
+      prompt?: string;
+      title?: string;
+      idempotency_key: string;
+      require_enforced_approvals: boolean;
+    },
+    sink: NormalizedEventSink,
+    nativeSessionIdToLoad?: string,
+  ): Promise<DriverSessionHandle> {
+    if (req.require_enforced_approvals) {
+      throw new Error('HermesGatewayDriver advertises can_enforce_approvals=false (gateway hooks run unsandboxed in-process)');
+    }
+    const cwd = req.workspace_root ?? process.cwd();
+    const session = await startHermesGatewaySession({
+      sessionId: req.session_id,
+      cwd,
+      targetId: this.opts.targetId ?? 'local-uds',
+      workspaceHandle: req.workspace_handle,
+      leaseEpoch: req.lease_epoch,
+      workerIncarnationId: req.worker_incarnation_id,
+      url: this.opts.url,
+      token: this.opts.token,
+      tokenFile: this.opts.tokenFile,
+      useAttachCli: this.opts.useAttachCli,
+      overrideBin: this.opts.overrideBin,
+      title: req.title,
+      initialPrompt: req.prompt,
+      nativeSessionIdToLoad,
+      idempotencyKey: req.idempotency_key,
+      approvalTimeoutMs: this.opts.approvalTimeoutMs,
+      env: this.opts.env,
+      policy: this.opts.policy,
+      timeoutMs: this.opts.timeoutMs,
+      onEvent: (ev) => { void sink.emit(ev); },
+      onApprovalRequest: (apr) => {
+        void sink.requestApproval({
+          native_request_id: apr.native_request_id,
+          action_kind: apr.action_kind,
+          action: apr.action,
+          display_title: apr.display_title,
+          display_summary: apr.display_summary,
+          form_schema: apr.form_schema,
+          expires_at: apr.expires_at,
+          turn_id: apr.turn_id ?? undefined,
+          item_id: apr.item_id ?? undefined,
+        });
+      },
+    });
+    this.sessions.set(req.session_id, session);
+    return {
+      session_id: req.session_id,
+      driver_id: this.driver_id,
+      harness_id: this.harness_id,
+      native_session_id: session.nativeSessionId ?? nativeSessionIdToLoad ?? 'hermes_' + req.session_id,
+      lease_epoch: req.lease_epoch,
+      worker_incarnation_id: req.worker_incarnation_id,
+      workspace_root: cwd,
+    };
+  }
+
+  startSession(req: DriverStartRequest, sink: NormalizedEventSink): Promise<DriverSessionHandle> {
+    return this.openSession(req, sink);
+  }
+
+  resumeSession(req: DriverResumeRequest, sink: NormalizedEventSink): Promise<DriverSessionHandle> {
+    return this.openSession(req, sink, req.native_session_id);
+  }
+
+  async reconcileSession(
+    nativeSessionId: string | null,
+    commandIdempotencyKey: string | null,
+  ): Promise<ReconcileResult> {
+    for (const s of this.sessions.values()) {
+      if (nativeSessionId && s.nativeSessionId === nativeSessionId) {
+        return await s.reconcileWithServer(commandIdempotencyKey);
+      }
+    }
+    return { outcome: 'native_not_found', native_session_id: nativeSessionId };
+  }
+
+  async steer(handle: DriverSessionHandle, req: DriverSteerRequest): Promise<DriverSteerResult> {
+    const session = this.sessions.get(handle.session_id);
+    if (!session) throw new Error('HermesGatewayDriver session not found: ' + handle.session_id);
+    const res = await session.steer(req.text, req.mode, { expectedTurnId: req.expected_turn_id });
+    if (res.delivery_state === 'rejected') {
+      if (res.error === 'steer_now_unsupported') {
+        throw relaySteerModeError('relay_steer_now_unsupported', handle.session_id);
+      }
+      throw new Error(res.error ?? 'hermes_gateway_steer_rejected');
+    }
+    return {
+      ack_state: res.confirmed ? 'accepted_proven' : 'written_local',
+      outcome: res.outcome ?? 'started_new_turn',
+      ...(res.turn_id ? { native_turn_id: res.turn_id } : {}),
+    };
+  }
+
+  async resolveApproval(handle: DriverSessionHandle, req: DriverApprovalResolution): Promise<void> {
+    const session = this.sessions.get(handle.session_id);
+    if (!session) throw new Error('HermesGatewayDriver session not found: ' + handle.session_id);
+    const out = session.resolveApprovalDetailed({
+      nativeRequestId: req.native_request_id,
+      decision: req.decision,
+      canonicalActionSha256: req.canonical_action_sha256,
+      formValues: req.form_values,
+      note: req.note,
+    });
+    if (!out.ok) throw new Error(out.error ?? 'hermes_gateway_approval_resolution_failed');
+  }
+
+  async interruptTurn(handle: DriverSessionHandle): Promise<void> {
+    await this.sessions.get(handle.session_id)?.interruptTurn();
+  }
+
+  async quiesceAndStop(handle: DriverSessionHandle): Promise<{ quiesced: boolean; native_receipt?: string }> {
+    const session = this.sessions.get(handle.session_id);
+    if (!session) return { quiesced: true };
+    const res = await session.stopGraceful();
+    this.sessions.delete(handle.session_id);
+    return { quiesced: res.stopped, native_receipt: JSON.stringify({ stopped: res.stopped }) };
+  }
+
+  async exportCheckpoint(handle: DriverSessionHandle): Promise<DriverCheckpointExport> {
+    const session = this.sessions.get(handle.session_id);
+    return {
+      native_session_id: session?.nativeSessionId ?? handle.native_session_id,
+      exported_at: new Date().toISOString(),
+      metadata: {
+        driver_id: this.driver_id,
+        ...(session ? { cursor_supported: session.cursorSupported, last_cursor: session.lastCursor } : {}),
+      },
+    };
+  }
+
+  async close(): Promise<void> {
+    const stops = [...this.sessions.values()].map((s) => s.stopGraceful(1_000));
+    this.sessions.clear();
+    await Promise.allSettled(stops);
+  }
+}
