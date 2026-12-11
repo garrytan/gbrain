@@ -817,7 +817,7 @@ src/eval/longmemeval/call-plan.ts	planPages	call:prepareMarkdownChunks	INLINE
 src/eval/longmemeval/call-plan.ts	planPages	field	INLINE	
 src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the primary's Postgres timeline id in the seed binding (restore detection)
 src/core/repair/visibility.ts	readAtomLineageRows	sql	META	pure move from planLineage; length(compiled_truth) only, never returns body text
-src/core/ops/chunks.ts	get_chunks	field	INLINE	chunk visibility reads the inline body once per page for a remote caller; a segmented page is scanned through its segment stream (segmentedDocHidden) or refused (body_hidden_citation)
+src/core/ops/chunk-window.ts	pageState	field	INLINE	chunk visibility reads the inline body once per page for a remote caller (moved from get_chunks in chunks.ts with the chunk paging); a segmented page is scanned through its segment stream (segmentedDocHidden) or refused (body_hidden_citation)
 src/core/ops/get-page-body.ts	aroundChunk	field	INLINE	the around-chunk fallback checks the chunk against the caller-visible inline body only after the stored span and unique-text match fail; segmented pages were refused earlier with body_hidden_citation
 src/core/ops/search-exact.ts	withoutHiddenExactSnippets	field	INLINE	exact-snippet visibility reads the inline body once per page for a remote caller; a segmented match is dropped by its segment-stream scan (segmentedDocHidden) before any body string is read
 src/core/page-body/tail-digest.ts	tailCitationSeed	sql	STREAM	segmented tail digest: replays the region prefix from the tail row's entry_state when the derived citation mark is missing (an older build or a long line cut)

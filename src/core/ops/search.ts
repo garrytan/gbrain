@@ -47,7 +47,7 @@ import { keepFrontmatterMatches } from '../search/frontmatter-where.ts';
 import { WHERE_PARAM, whereOpParam } from './where-param.ts';
 import { searchFilterHint } from '../search/filter-hint.ts';
 import { TargetTrace, diagnoseProbe, diagnoseTrace, probeTarget, type ExplainTargetDiagnosis } from '../search/explain-target.ts';
-import { withConfirmedSegmentCites } from '../search/segmented-evidence.ts';
+import type { ConfirmedSegmentCites } from '../search/segmented-evidence.ts';
 import { assembleEvidenceForHits, capDeliveredSnippets, capEvidenceToBudget, countEvidenceTokens, deliverEvidence, pagePlanHits, queryBudgetUsesAuto, resolveEvidencePlan, selectLongPages, unsupportedDelivery, withLongPagePolicy, type DeliveryMeta, type DeliveryScope, type EvidencePlan, type FrozenHit, type ReturnUnit } from '../search/evidence-delivery.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, chunkManifestReads } from '../search/safe-chunks.ts';
@@ -1332,20 +1332,20 @@ const assemble_evidence: Operation = {
     }
     const scope = await trustedSearchScope(ctx, p, undefined);
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-    // One scope for delivery and the filter: the filter judges each segmented window by the body its read confirmed.
-    return withConfirmedSegmentCites(async () => {
-      const out = await assembleEvidenceForHits(ctx.engine, {
-        hits: (hits as FrozenHit[]).map(h => ({ source_id: h.source_id, slug: h.slug, chunk_id: h.chunk_id })),
-        return_unit: (p.return_unit as ReturnUnit | undefined) ?? 'page',
-        return_window: p.return_window as number | undefined,
-        budget_tokens: p.token_budget as number | undefined,
-        detail: p.detail as 'low' | 'medium' | 'high' | undefined,
-        caller: { remote: ctx.remote !== false, ...scope, excludePrivate },
-      });
-      // Every delivered window answers through the same hidden-citation filter as the search rows.
-      if (ctx.remote !== false) out.results = await withoutHiddenCitationHits(ctx, undefined, out.results);
-      return ctx.remote !== false ? out : { ...out, results: await stampPageTrust(ctx.engine, out.results, scope.minTrust) };
+    // One map for delivery and the filter: the filter judges each segmented window by the body its read confirmed.
+    const confirmedCites: ConfirmedSegmentCites = new Map();
+    const out = await assembleEvidenceForHits(ctx.engine, {
+      hits: (hits as FrozenHit[]).map(h => ({ source_id: h.source_id, slug: h.slug, chunk_id: h.chunk_id })),
+      return_unit: (p.return_unit as ReturnUnit | undefined) ?? 'page',
+      return_window: p.return_window as number | undefined,
+      budget_tokens: p.token_budget as number | undefined,
+      detail: p.detail as 'low' | 'medium' | 'high' | undefined,
+      caller: { remote: ctx.remote !== false, ...scope, excludePrivate },
+      confirmedCites,
     });
+    // Every delivered window answers through the same hidden-citation filter as the search rows.
+    if (ctx.remote !== false) out.results = await withoutHiddenCitationHits(ctx, undefined, out.results, confirmedCites);
+    return ctx.remote !== false ? out : { ...out, results: await stampPageTrust(ctx.engine, out.results, scope.minTrust) };
   },
 };
 

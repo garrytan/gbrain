@@ -36,7 +36,7 @@ import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility
 import { safeSplitIndex } from '../text-safe.ts';
 import { loadFenceChunkOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { DEFAULT_INLINE_BODY_BYTES, locateChunksByStoredSpans, projectPageText, TIMELINE_SEPARATOR } from '../page-window/document.ts';
-import { readSegmentedWindows } from './segmented-evidence.ts';
+import { readSegmentedWindows, type ConfirmedSegmentCites } from './segmented-evidence.ts';
 import { longPageSizeStatement } from './long-page-sizes.ts';
 import { adjustClippedLineRange, attachDeliveredLineMeta, copyDeliveredLineMeta, deliveredBlockLineRange, type DeliveredLineRangeResult } from '../line-anchors.ts';
 import { stripChunkHeader } from '../chunkers/chunk-header.ts';
@@ -799,12 +799,12 @@ function planBlock(page: ChunkWindowPage, hits: SearchResult[], requested: Exclu
  * hits, never a page text, a whole-page projection or a text search. Each window is a run of the document: emission
  * marks the gap between two runs and a section never crosses one.
  */
-async function planSegmentedBlock(engine: BrainEngine, page: ChunkWindowPage, hits: SearchResult[], requested: Exclude<ReturnUnit, 'chunk' | 'auto'>, radius: number, includeTimeline: boolean, hideHeld: boolean): Promise<PlannedBlock> {
+async function planSegmentedBlock(engine: BrainEngine, page: ChunkWindowPage, hits: SearchResult[], requested: Exclude<ReturnUnit, 'chunk' | 'auto'>, radius: number, includeTimeline: boolean, hideHeld: boolean, confirmedCites?: ConfirmedSegmentCites): Promise<PlannedBlock> {
   const best = hits[0];
   if (!page.sealed) return fallbackBlock(best, hits, 'unsealed_page');
   if (page.chunks.length === 0 && page.row_limited) return fallbackBlock(best, hits, 'row_limit');
   const read = await readSegmentedWindows(engine, page, hits.map(h => ({ chunk_id: h.chunk_id, chunk_index: h.chunk_index, text: hitPageText(h) })),
-    { unit: requested, radius, includeTimeline, hideHeld });
+    { unit: requested, radius, includeTimeline, hideHeld, ...(confirmedCites ? { confirmedCites } : {}) });
   const doc: Doc = { text: '', pieces: [], spans: [], runs: [] };
   const placed = new Map<number, { start: number; end: number }>();
   read.runs.forEach((run, k) => {
@@ -1184,6 +1184,8 @@ export interface DeliverOptions {
   longPages?: LongPageSelection;
   /** The request's query: the tail trim's query-term guard reads it, and the trim never runs without it. */
   query?: string;
+  /** Filled with each confirmed segmented window read's citation sources, for the request's hidden-citation filter. */
+  confirmedCites?: ConfirmedSegmentCites;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -1290,7 +1292,7 @@ export async function deliverEvidence(
   const unit = plan.unit === 'auto' ? 'page' : plan.unit;
   const segmentedReads = new Map(groups.flatMap(g => {
     const page = !fetchFailure && g.reason !== 'long_page' && g.pageId !== null ? pages?.get(g.pageId) : undefined;
-    return page?.segmented ? [[g, planSegmentedBlock(engine, page, g.hits, unit, plan.window, scope.detail !== 'low', worldOnlyFacts(scope.requireSafeChunks)).catch(() => null)] as const] : [];
+    return page?.segmented ? [[g, planSegmentedBlock(engine, page, g.hits, unit, plan.window, scope.detail !== 'low', worldOnlyFacts(scope.requireSafeChunks), opts.confirmedCites).catch(() => null)] as const] : [];
   }));
   // C1 date headers: one line per block (passthrough rows included), paid for inside the budget like the title.
   const headerFor = plan.dateHeader ? await blockDateHeaders(engine, hits, () => fallbacks.add('date_header_unavailable'), { titles: plan.titleHeader === true }) : () => '';
@@ -1637,6 +1639,8 @@ export interface AssembleEvidenceInput {
   auto_packing?: AutoPacking;
   /** Library only: the query the hits answered (the tail trim's guard reads it). */
   query?: string;
+  /** Library only: filled with the citation sources each confirmed segmented window read recorded (DeliverOptions). */
+  confirmedCites?: ConfirmedSegmentCites;
 }
 
 export interface AssembleEvidenceOutput {
@@ -1727,7 +1731,7 @@ export async function assembleEvidenceForHits(engine: BrainEngine, input: Assemb
     const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(rows), false, own), {});
     return { results: fenceTranscriptRows(out.results, undefined, remote, own), delivery: null, unresolved };
   }
-  const d = await deliverEvidence(engine, rows, plan, scope, { liveHits: true, ...(input.query ? { query: input.query } : {}) });
+  const d = await deliverEvidence(engine, rows, plan, scope, { liveHits: true, ...(input.query ? { query: input.query } : {}), ...(input.confirmedCites ? { confirmedCites: input.confirmedCites } : {}) });
   const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(d.results), d.delivery.date_header === true, own), d.delivery);
   return { results: fenceTranscriptRows(capEvidenceToBudget(out.results, out.meta, true, remote, own), { count: text => countEvidenceTokens(text, out.meta.tokenizer), delivery: out.meta }, remote, own), delivery: out.meta, unresolved };
 }

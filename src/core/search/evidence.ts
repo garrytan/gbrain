@@ -6,6 +6,7 @@ import { filterSourceBlocks } from '../timeline-source-blocks.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { ManifestRow } from '../page-body/types.ts';
+import type { ConfirmedSegmentCites } from './segmented-evidence.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/separator.ts';
 /**
  * T4 — evidence + create_safety contract (retrieval-maxpool incident).
@@ -153,7 +154,7 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
   }
 }
 
-export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown> | undefined, rows: SearchResult[]): Promise<SearchResult[]> {
+export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown> | undefined, rows: SearchResult[], confirmedCites?: ConfirmedSegmentCites): Promise<SearchResult[]> {
   if (ctx.remote === false || rows.length === 0) return rows;
   // Saved-fact rows use the synthetic page id 0. They passed the fact arm's
   // own source-read policy already; do not treat them as an unresolved page
@@ -168,8 +169,7 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     const ref = refs.get(id);
     if (!ref) continue;
     if (ref.body_storage === 'segmented') {
-      const state = await segmentedPageState(ctx, id, ref.source_id, segmentedDocHidden);
-      if (state) states.set(id, state);
+      states.set(id, await segmentedPageState(ctx, id, ref.source_id, segmentedDocHidden, confirmedCites));
       continue;
     }
     const snap = await ctx.engine.readPageSnapshot(ref.slug, { sourceId: ref.source_id });
@@ -219,25 +219,24 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
 
 /**
  * A segmented page's state for this caller. The manifest's derived citation sources decide first (those of the body a
- * window read confirmed, when one did in this scope, else the live generation's manifest rows, read through the typed
+ * window read confirmed, when one did in this request (`confirmedCites`), else the live generation's manifest rows, read through the typed
  * `readManifest` every engine serves), so a page that cites nothing hidden costs no segment read. A page the manifest
  * cannot judge (rows an older writer left unmarked, or cut-state rows marked null) is scanned over its stored segment
  * texts as a bounded stream, never held whole (storedSegmentStream). A page with a hidden citation is not cut: its rows
- * fail closed (`closed`), as every other partial read of such a page is refused. A failed read leaves the page
- * unresolved: its rows fail closed too. An engine that cannot serve a read (engine_capability_missing) refuses the
+ * fail closed (`closed`), as every other partial read of such a page is refused. A failed read marks the page
+ * `failed` (closed): its rows fail closed too. An engine that cannot serve a read (engine_capability_missing) refuses the
  * whole request instead, so a remote read never silently loses a page's hits.
  */
 async function segmentedPageState(ctx: OperationContext, id: number, sourceId: string,
-  docHidden: typeof import('../ops/timeline-quote.ts').segmentedDocHidden): Promise<{ closed: true } | { clean: true } | undefined> {
+  docHidden: typeof import('../ops/timeline-quote.ts').segmentedDocHidden, confirmedCites?: ConfirmedSegmentCites): Promise<{ closed: true; failed?: true } | { clean: true }> {
   const { remoteHiddenSource } = await import('../timeline-source-blocks.ts');
-  const { confirmedSegmentCites } = await import('./segmented-evidence.ts');
   const anyHidden = async (slugs: string[]) => {
     for (const slug of slugs) if (await remoteHiddenSource(ctx.engine, sourceId, slug)) return true;
     return false;
   };
   const closed = { closed: true } as const;
   try {
-    const confirmed = confirmedSegmentCites(id);
+    const confirmed = confirmedCites?.get(id);
     if (confirmed && !(await anyHidden(confirmed))) return { clean: true };
     const manifest = await ctx.engine.readManifest(id);
     const derived = manifestCitationSources(manifest);
@@ -245,7 +244,7 @@ async function segmentedPageState(ctx: OperationContext, id: number, sourceId: s
     return (await docHidden(ctx, sourceId, { stream: () => storedSegmentStream(ctx.engine, sourceId, manifest) })) ? closed : { clean: true };
   } catch (error) {
     rethrowCapabilityRefusal(error);
-    return undefined;
+    return { closed: true, failed: true };
   }
 }
 
