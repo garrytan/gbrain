@@ -298,12 +298,98 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
     await serve.proc.exited;
   }, 60_000);
 
-  test('parent-PID watchdog cadence is <= 1s and Linux /proc/self/stat reader reports live PPID', () => {
-    expect(PARENT_WATCHDOG_INTERVAL_MS).toBeLessThanOrEqual(1_000);
+  test('parent-PID watchdog cadence uses 1s on Linux /proc and 5s on ps fallback', () => {
     if (process.platform === 'linux') {
+      expect(PARENT_WATCHDOG_INTERVAL_MS).toBe(1_000);
       expect(probeWatchdogAvailable('linux')).toBe(true);
       expect(readLiveParentPid('linux')).toBe(process.ppid);
+    } else {
+      expect(PARENT_WATCHDOG_INTERVAL_MS).toBe(5_000);
     }
+  });
+
+  test('already-ended stdin with eofDrainMs=0 defers shutdown so callers avoid const-TDZ ReferenceError', async () => {
+    const { installStdioShutdownTriggers } = await import('../src/mcp/stdio-lifecycle.ts');
+    const stdin = Object.assign(new EventEmitter(), { isTTY: false, readableEnded: true });
+    const reasons: string[] = [];
+    let stopCalls = 0;
+    const triggers = installStdioShutdownTriggers(
+      {
+        stdin: stdin as never,
+        signals: new EventEmitter() as never,
+        exit: () => {},
+        log: () => {},
+        setInterval: () => 0 as never,
+        clearInterval: () => {},
+        getParentPid: () => 1,
+        probeWatchdog: () => false,
+      },
+      {
+        beginShutdown: (reason) => {
+          triggers.stopWatchdog();
+          stopCalls++;
+          reasons.push(reason);
+        },
+        isShuttingDown: () => reasons.length > 0,
+        pendingRpcs: () => 0,
+        eofDrainMs: 0,
+        mcpStdio: false,
+      },
+    );
+    expect(reasons).toEqual([]);
+    await new Promise<void>((r) => queueMicrotask(r));
+    expect(reasons).toEqual(['stdin-closed']);
+    expect(stopCalls).toBe(1);
+  });
+
+  test('hung pre-disconnect MCP cleanup yields under sub-budget so engine.disconnect() still runs', async () => {
+    const stdin = new EventEmitter() as EventEmitter & { isTTY?: boolean };
+    const handlers = new Map<string, Array<() => void>>();
+    const signals = {
+      on(sig: string, fn: () => void) {
+        const list = handlers.get(sig) ?? [];
+        list.push(fn);
+        handlers.set(sig, list);
+        return signals;
+      },
+      emit(sig: string) {
+        for (const fn of handlers.get(sig) ?? []) fn();
+      },
+    };
+    let disconnected = false;
+    let resolveExit!: (info: { code: number; forced: boolean }) => void;
+    const exited = new Promise<{ code: number; forced: boolean }>((r) => { resolveExit = r; });
+    const engine = {
+      kind: 'pglite' as const,
+      disconnect: async () => { disconnected = true; },
+    };
+    await runServe(engine as unknown as BrainEngine, [], {
+      stdin: stdin as never,
+      signals: signals as never,
+      exit: (code) => resolveExit({ code: code ?? 0, forced: false }),
+      forceExit: (code) => resolveExit({ code: code ?? 0, forced: true }),
+      log: () => {},
+      cleanupDeadlineMs: 400,
+      eofDrainMs: 0,
+      getParentPid: () => 1,
+      probeWatchdog: () => false,
+      startMcpServer: async (_eng, _srvOpts) => {
+        _srvOpts?.lifecycle?.onShutdown(() => new Promise<void>(() => {}));
+      },
+    });
+    signals.emit('SIGTERM');
+    const res = await exited;
+    expect(disconnected).toBe(true);
+    expect(res).toEqual({ code: 0, forced: false });
+  }, 10_000);
+
+  test('drainRegisteredCleanups pops callbacks so a subsequent drain does not double-run them', async () => {
+    const { registerCleanup, drainRegisteredCleanups } = await import('../src/core/process-cleanup.ts');
+    let runs = 0;
+    registerCleanup('gst6295-once', async () => { runs++; });
+    await drainRegisteredCleanups();
+    await drainRegisteredCleanups();
+    expect(runs).toBe(1);
   });
 
   test('cleanup deadline expiry does not wait an extra stdout-drain window while lock is still held', async () => {
@@ -901,12 +987,44 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
         expect(archErr).not.toContain('pglite_busy');
         expect(JSON.parse(archOut)).toMatchObject({ mode: 'run', enabled: true });
         expect(existsSync(join(dataDir, '.gbrain-lock'))).toBe(false);
-        let serveAlive = false;
-        try { process.kill(servePid, 0); serveAlive = true; } catch { /* exited cleanly */ }
+        const isPidRunning = (pid: number): boolean => {
+          if (process.platform === 'linux') {
+            try {
+              const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+              const rparen = stat.lastIndexOf(')');
+              const state = rparen >= 0 ? stat.slice(rparen + 2, rparen + 3) : '';
+              if (state === 'Z' || state === 'X') return false;
+              return true;
+            } catch {
+              return false;
+            }
+          }
+          try { process.kill(pid, 0); return true; } catch { return false; }
+        };
+        let serveAlive = isPidRunning(servePid);
+        const settleDl = Date.now() + 5_000;
+        while (serveAlive && Date.now() < settleDl) {
+          await Bun.sleep(50);
+          serveAlive = isPidRunning(servePid);
+        }
         expect(serveAlive).toBe(false);
         expect(recallTextViaCli(home, '9911')).toContain('9911');
       } finally {
-        try { process.kill(servePid, 'SIGKILL'); } catch { /* already dead */ }
+        // Only terminate if the child is still running; never signal a dead/recycled PID.
+        let stillUp = false;
+        if (process.platform === 'linux') {
+          try {
+            const stat = readFileSync(`/proc/${servePid}/stat`, 'utf8');
+            const rparen = stat.lastIndexOf(')');
+            const state = rparen >= 0 ? stat.slice(rparen + 2, rparen + 3) : '';
+            stillUp = state !== 'Z' && state !== 'X';
+          } catch { stillUp = false; }
+        } else {
+          try { process.kill(servePid, 0); stillUp = true; } catch { stillUp = false; }
+        }
+        if (stillUp) {
+          try { process.kill(servePid, 'SIGKILL'); } catch { /* exited concurrently */ }
+        }
       }
     };
 
@@ -937,19 +1055,32 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
       expect(existsSync(pidFile)).toBe(true);
       expect(existsSync(lockPath)).toBe(true);
       const servePid = Number(readFileSync(pidFile, 'utf8').trim());
+      let alive = true;
+      const isLinuxRunning = (pid: number): boolean => {
+        try {
+          const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+          const rparen = stat.lastIndexOf(')');
+          const state = rparen >= 0 ? stat.slice(rparen + 2, rparen + 3) : '';
+          return state !== 'Z' && state !== 'X';
+        } catch {
+          return false;
+        }
+      };
       try {
         parent.kill('SIGKILL');
         await parent.exited;
         const exitDl = Date.now() + 15_000;
-        let alive = true;
         while (alive && Date.now() < exitDl) {
-          try { process.kill(servePid, 0); await Bun.sleep(50); } catch { alive = false; }
+          alive = isLinuxRunning(servePid);
+          if (alive) await Bun.sleep(50);
         }
         expect(alive).toBe(false);
         expect(existsSync(lockPath)).toBe(false);
         expect(readFileSync(errFile, 'utf8')).toContain('graceful exit (parent-died-during-boot)');
       } finally {
-        try { process.kill(servePid, 'SIGKILL'); } catch { /* already dead */ }
+        if (alive) {
+          try { process.kill(servePid, 'SIGKILL'); } catch { /* exited concurrently */ }
+        }
       }
     }
   }, 90_000);

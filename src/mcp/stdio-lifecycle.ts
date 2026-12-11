@@ -36,10 +36,9 @@ export function mcpStdioTransport(stdin: Readable = process.stdin, stdout: Writa
 // helper's comment). We don't receive a signal when our parent dies (the
 // kernel just re-parents us to init / launchd / a subreaper-PID), so
 // polling is the only reliable way to detect "parent went away without
-// closing stdin". 1s bounds the orphan lock-leak window after a parent CLI
-// exits (Linux reads /proc/self/stat with no subprocess spawn; Windows uses
-// signal-0).
-export const PARENT_WATCHDOG_INTERVAL_MS = 1_000;
+// closing stdin". Linux uses 1s because reading /proc/self/stat spawns no
+// subprocess; other platforms keep 5s so ps/OpenProcess checks stay cheap.
+export const PARENT_WATCHDOG_INTERVAL_MS = process.platform === 'linux' ? 1_000 : 5_000;
 
 // #4409: stdin-EOF drain bound. Long enough for a real tool call (a query
 // with embedding + LLM expansion) to finish; short enough that a genuinely
@@ -120,7 +119,7 @@ export interface StdioShutdownTriggerOpts {
  * their own, such as a transport close) and a stop for the watchdog, which
  * the shutdown calls first so it cannot fire a second one.
  */
-export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioShutdownTriggerOpts): { drainThenShutdown: (reason: string) => void; stopWatchdog: () => void } {
+export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioShutdownTriggerOpts): { drainThenShutdown: (reason: string) => void; stopWatchdog: () => void; alreadyClosing: boolean } {
   let parentWatchdog: unknown = null;
   const stopWatchdog = (): void => {
     if (parentWatchdog === null) return;
@@ -189,11 +188,15 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
       o.beginShutdown(reason);
     })();
   };
+  let alreadyClosing = false;
   if (!deps.stdin.isTTY && !o.mcpStdio) {
     deps.stdin.once('end', () => drainThenShutdown('stdin-end'));
     deps.stdin.once('close', () => drainThenShutdown('stdin-close'));
     const s = deps.stdin as { readableEnded?: boolean; destroyed?: boolean };
-    if (s.readableEnded || s.destroyed) drainThenShutdown('stdin-closed');
+    if (s.readableEnded || s.destroyed) {
+      alreadyClosing = true;
+      queueMicrotask(() => drainThenShutdown('stdin-closed'));
+    }
   }
 
   // Parent-process watchdog. Some hosts (launchd, cron, certain MCP
@@ -234,8 +237,9 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
   // 'close' already covers a parent that died before we booted.
   const initialParentPid = deps.getParentPid();
   if (o.launchParentPid !== undefined && o.launchParentPid > 1 && initialParentPid !== o.launchParentPid) {
-    o.beginShutdown('parent-died-during-boot');
-    return { drainThenShutdown, stopWatchdog };
+    alreadyClosing = true;
+    queueMicrotask(() => o.beginShutdown('parent-died-during-boot'));
+    return { drainThenShutdown, stopWatchdog, alreadyClosing };
   }
   if (initialParentPid > 1) {
     if (!deps.probeWatchdog()) {
@@ -252,7 +256,7 @@ export function installStdioShutdownTriggers(deps: StdioLifecycleDeps, o: StdioS
     }
   }
 
-  return { drainThenShutdown, stopWatchdog };
+  return { drainThenShutdown, stopWatchdog, alreadyClosing };
 }
 
 /**
@@ -298,7 +302,7 @@ export function isPidAlive(pid: number): boolean {
  * and the watchdog stays the backstop, same posture as POSIX.
  *
  * Cost: ~10ms per ps spawn on POSIX, effectively free on Windows.
- * Called every 5s (PARENT_WATCHDOG_INTERVAL_MS), so amortized < 0.5%
+ * Called on PARENT_WATCHDOG_INTERVAL_MS (1s on Linux /proc, 5s on ps fallback), so amortized < 0.5%
  * CPU. Falls back to `process.ppid` if `ps` fails (best-effort safety
  * net for stripped-down containers, etc.); the startup probe at
  * watchdog-install time loud-logs and skips the interval entirely when

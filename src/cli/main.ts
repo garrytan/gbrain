@@ -2698,8 +2698,8 @@ async function connectMountEngine(brainId: string, opts?: EngineConnectOptions):
     const { configureGateway } = await import('../core/ai/gateway.ts');
     configureGateway(buildGatewayConfig(config));
   }
-  const { loadRegistry } = await import('../core/brain-registry.ts'); const cap = (process.argv.includes('--no-retry-connect') || process.env.GBRAIN_NO_RETRY_CONNECT === '1') ? 0 : opts?.liveServeWaitMs;
-  const handle = await retryOnLiveServeLock((ms) => loadRegistry().getBrain(brainId, cap === undefined ? undefined : { closingWaitCapMs: ms }), cap ?? 0);
+  const { loadRegistry } = await import('../core/brain-registry.ts'); const registry = loadRegistry(); const cap = (process.argv.includes('--no-retry-connect') || process.env.GBRAIN_NO_RETRY_CONNECT === '1') ? 0 : opts?.liveServeWaitMs;
+  const handle = await retryOnLiveServeLock((ms) => registry.getBrain(brainId, cap === undefined ? undefined : { closingWaitCapMs: ms }), cap ?? 0);
   activeBrainId = brainId;
   // Fixup (PR #4186): mark this specific engine as a mount engine so
   // makeContext's DB-plane fallback (see MOUNT_ENGINES above) never re-merges

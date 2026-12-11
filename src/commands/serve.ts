@@ -763,6 +763,8 @@ function installStdioLifecycle(
   let releaseSignalOwner: (() => void) | null = null;
   let disconnectDone = false;
   let shutdownPromise: Promise<void> = Promise.resolve();
+  let resolveShutdownDone!: () => void;
+  const shutdownDone = new Promise<void>((r) => { resolveShutdownDone = r; });
 
   const beginShutdown = (reason: string): void => {
     if (shuttingDown) {
@@ -817,20 +819,32 @@ function installStdioLifecycle(
     armDeadline(cleanupDeadlineMs);
 
     let disconnectOk = false;
+    const preDisconnectBudgetMs = Math.max(50, Math.min(2_000, Math.floor(cleanupDeadlineMs / 2)));
     shutdownPromise = Promise.resolve()
       // Run resident ticker stop (headWatcher + factsDrain) and MCP cleanup
       // (startupSweep cancel + IPC close + checkpoint-harvest abort) together
-      // before delegated-sync settle and engine.disconnect().
-      .then(() => Promise.allSettled([
-        factsDrain?.stop(),
-        settledUpkeep,
-        ...mcpCleanups.splice(0).map((fn) => Promise.resolve().then(fn)),
-      ]))
+      // under a sub-budget so a hung harvest transport cannot starve engine.disconnect().
+      .then(() => {
+        let subTimer: ReturnType<typeof setTimeout> | undefined;
+        const all = Promise.allSettled([
+          factsDrain?.stop(),
+          settledUpkeep,
+          ...mcpCleanups.splice(0).map((fn) => Promise.resolve().then(fn)),
+        ]).finally(() => { if (subTimer) clearTimeout(subTimer); });
+        return Promise.race([
+          all,
+          new Promise<void>((resolve) => {
+            subTimer = setTimeout(resolve, preDisconnectBudgetMs);
+            subTimer.unref?.();
+          }),
+        ]);
+      })
       .then(() => loadSyncRunner())
       .then((runner) => {
         if (runner.isDelegatedSyncRunning()) {
           if (deadline) clearTimeout(deadline);
           armDeadline(cleanupDeadlineMs + runner.delegatedSyncSettleMs());
+          markPgliteClosing(engine);
         }
         return runner.shutdownDelegatedSync();
       })
@@ -846,6 +860,7 @@ function installStdioLifecycle(
       .finally(() => {
         if (deadline) clearTimeout(deadline);
         disconnectDone = true;
+        resolveShutdownDone();
         if (forceExited) return;
         // Once disconnect succeeded the PGLite kernel lock is already released,
         // so stdout can drain cleanly (GST-2760). If disconnect failed (lock
@@ -880,8 +895,9 @@ function installStdioLifecycle(
   // injectable deps.setInterval seam, unref'd per the serve convention so
   // it can never hold the process open. Cleared in beginShutdown. Kill
   // switch: GBRAIN_SWEEP=0 (seam: opts.sweepEnabled). Chunk-level stdin 'data' granularity is sufficient (see armIdle).
+  const isClosing = (): boolean => shuttingDown || triggers.alreadyClosing;
   const lean = readOnlyServeSkipsResidentDuties(isReadOnlyServeArgs(args), engine.kind); // #7599: a read-only Postgres serve
-  const sweepEnabled = !shuttingDown && !lean && (opts.sweepEnabled ?? (process.env.GBRAIN_SWEEP !== '0')); // runs no sweep
+  const sweepEnabled = !isClosing() && !lean && (opts.sweepEnabled ?? (process.env.GBRAIN_SWEEP !== '0')); // runs no sweep
   if (sweepEnabled) {
     const runIdleSweep = opts.sweep ?? (async (e: BrainEngine) => {
       // #4409: the runner loads lazily here too — the sweep fires after
@@ -950,10 +966,10 @@ function installStdioLifecycle(
   }
 
   // Automatic facts drain (Lane D) and the #6317 movement watch: see installResidentTickers.
-  factsDrain = shuttingDown || lean ? null : installResidentTickers(engine, opts, deps, () => shuttingDown); // #7599: nor its resident tickers
+  factsDrain = isClosing() || lean ? null : installResidentTickers(engine, opts, deps, isClosing); // #7599: nor its resident tickers
 
-  if (!shuttingDown) {
-    const idleWatch = installStdioIdleTimeoutWatch(args, deps, () => shuttingDown, beginShutdown);
+  if (!isClosing()) {
+    const idleWatch = installStdioIdleTimeoutWatch(args, deps, isClosing, beginShutdown);
     activateIdleActivityTracking = idleWatch.activate;
     idleTimer = idleWatch.clear;
   }
@@ -962,18 +978,19 @@ function installStdioLifecycle(
     activateIdleActivityTracking,
     lifecycle: {
       onShutdown: (cleanup) => {
-        if (shuttingDown) { void Promise.resolve().then(cleanup); return; }
+        if (isClosing()) { void Promise.resolve().then(cleanup); return; }
         mcpCleanups.push(cleanup);
       },
       triggerShutdown: (reason) => triggers.drainThenShutdown(reason),
-      isShuttingDown: () => shuttingDown,
+      isShuttingDown: isClosing,
     },
     setCliSocket: (sock) => {
-      if (shuttingDown) { sock.close(); return; }
+      if (isClosing()) { sock.close(); return; }
       stdioCliSocket = sock;
     },
     disposeOnBootFailure: () => {
       shuttingDown = true;
+      resolveShutdownDone();
       void import('../core/postgres-engine/keyword-timeout-cache.ts').then(m => m.setKeywordTimeoutReruns(false));
       releaseSignalOwner?.();
       releaseSignalOwner = null;
@@ -987,7 +1004,7 @@ function installStdioLifecycle(
       stdioCliSocket?.close();
       stdioCliSocket = null;
     },
-    waitForShutdown: () => shutdownPromise,
+    waitForShutdown: () => (shuttingDown ? shutdownPromise : triggers.alreadyClosing ? shutdownDone : shutdownPromise),
   };
 }
 
