@@ -149,8 +149,10 @@ export function storePrivacyPolicy(
     const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
     const own = readers.identity.find(p => p.startsWith('member:'))?.slice('member:'.length);
     for (const form of FACT_FORMS) {
+      // The reader-only canonical keeps the record's remote policy (readSchemaVersion picks the forms), so a
+      // caller whose record carries one renders the same forms as the canonical judges by.
       const canonical = withoutCallerAccess(() =>
-        withCallerAccess({ ...readers, hidePrivate: true }, () => form.sql('facts')));
+        withCallerAccess({ ...readers, hidePrivate: true, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => form.sql('facts')));
       if (text !== normalizeConceptInputs(canonical)) continue;
       const memberPage = own === undefined ? undefined : `${MEMBER_PAGE_PREFIX}${own}`;
       const judged = form.memberCase && memberPage !== undefined && canonical.includes(`pp.slug = '${memberPage}'`);
@@ -276,13 +278,17 @@ export function storePageTextPolicy(
   if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(member, baseline);
   if (opts.callerReaders) {
     const access = currentCallerAccess();
-    if (opts.callerReaders && access.restricted !== false && !opts.nativeStore) {
+    // The native-store flag: the member's own tier (callerTiers) read the seed id, or the caller record did when the
+    // request built it (CallerAccess.nativeStore, one read per request). Unset (a hand-built record, a member the
+    // tier never reached) fails closed with the same refusal.
+    const nativeStore = opts.nativeStore ?? access.nativeStore;
+    if (opts.callerReaders && access.restricted !== false && nativeStore !== true) {
       // Checked before the reader-only form too: that form would drop a record's coverage snapshot, and a seeded copy
       // of a restricted brain holds no folder rules to judge any caller by (the reader-only members a caller record
       // does not reach, which no callerTiers passed in here, fail closed with it).
       refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
     }
-    if (opts.pageRows && access.privateReadableSources.length > 0 && !opts.nativeStore) {
+    if (opts.pageRows && access.privateReadableSources.length > 0 && nativeStore !== true) {
       refuseMember(member, 'excludePrivate for a caller with a private-readable grant: the shadow reads its private pages as a leak', 'private_grant');
     }
     const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };
@@ -320,8 +326,11 @@ export function storePageTextPolicy(
         }
       }
     }
+    // The reader-only canonical keeps the record's remote policy, whose schema version picks the owner-only and
+    // concept-input forms (readSchemaVersion): the request's record carries it, so the canonical must render the same
+    // forms or no reader-only caller with a remote policy would ever match.
     const canonical = withoutCallerAccess(() =>
-      withCallerAccess({ ...readers, hidePrivate: true }, () => privatePagesFilterForCaller('p')));
+      withCallerAccess({ ...readers, hidePrivate: true, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) }, () => privatePagesFilterForCaller('p')));
     if (text === normalizeConceptInputs(canonical)) return { ...pagePolicyFlags(member, canonical), ...readers };
   }
   refuseMember(member, 'excludePrivate for a caller whose member pages, grants or lineage widen the policy');

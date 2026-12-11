@@ -347,6 +347,15 @@ export function privatePagesFilterFragmentFast(pageAlias: string): string {
 export interface CallerAccess {
   identity: readonly string[];
   /**
+   * Part 6b (Rust engine): whether the request's store is a native Rust store (no seed wrote to it), read once when
+   * the record is built. A seeded copy of a restricted brain holds no folder rules or stamps, so the Rust
+   * store's caller policy refuses a restricted caller there; a native store holds its own rulebook and
+   * serves the caller's form. A SQL engine sets it true (only the Rust store's policy reads it), an engine
+   * that is not open sets it false (fail closed), and a hand-built record leaves it unset (the same
+   * fail-closed refusal).
+   */
+  nativeStore?: boolean;
+  /**
    * GBRA-231 (shared agents): the normalized audience a request asserted (member:<id>, group:<g>, guest), or null.
    * Reported in _meta.access and whoami, carried by queued writes and agent jobs. With one entry, `identity` is that
    * entry's identity; with more, `identity` is empty (a site that reads it alone over-hides) and
@@ -433,6 +442,7 @@ export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T):
     privateReadableSources: sources.length && sources.every(isValidSourceId) ? Object.freeze([...new Set(sources)]) : Object.freeze([]),
     privateFactSources: factSources.length && factSources.every(isValidSourceId) ? Object.freeze([...new Set(factSources)]) : Object.freeze([]),
     hidePrivate: access.hidePrivate ?? (fresh ? true : base.hidePrivate),
+    nativeStore: access.nativeStore ?? (fresh ? undefined : base.nativeStore),
     owner: access.owner ?? (fresh ? false : base.owner),
     ...lineageReads(access.owner ?? (fresh ? false : base.owner), audienceIdentities.length <= 1,
       access.lineage ?? (fresh ? false : base.lineage), access.ownerReadsRestricted ?? (fresh ? false : base.ownerReadsRestricted),

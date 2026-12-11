@@ -212,7 +212,16 @@ export async function storedActorIdentity(engine: Pick<BrainEngine, 'executeRaw'
  * may_act_for path, which relaxes privacy for a one-member audience.
  */
 export async function attestedCallerAccess(engine: Pick<BrainEngine, 'executeRaw' | 'readFolderAccess' | 'readAccessMembers' | 'getConfig'>, actor: AttestedActor, identity: string[]): Promise<Partial<CallerAccess>> {
+  // The attested record carries the native-store flag too (a native store serves its form; a seeded copy refuses):
+  // read once here, the same way remoteCallerAccess does (the store is open whenever this runs).
+  let open: ((member: string) => { brain: { storedSeedId(): Promise<string | null> } } | null) | undefined;
+  try { open = (engine as { openStoreIfOpen?: (member: string) => { brain: { storedSeedId(): Promise<string | null> } } | null }).openStoreIfOpen; }
+  catch { open = undefined; } // an engine that guards its members: only the Rust policy reads the flag
+  const store = typeof open === 'function' ? open.call(engine, 'nativeStore') : null;
+  let nativeStore = true; // a SQL engine: only the Rust store's policy reads the flag
+  if (store) { try { nativeStore = (await store.brain.storedSeedId()) === null; } catch { nativeStore = false; } }
   return {
+    nativeStore,
     identity,
     audience: [`member:${actor.member}`],
     audienceIdentities: [],

@@ -158,6 +158,34 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     return { ruled: read?.slug ?? null, covered: legacy?.slug ?? null };
   });
 
+  // A reader-only caller on a restricted NATIVE store still reads through every family that serves its form: the
+  // store's rulebook is its own, so nothing fails closed here. A typed refusal inside these reads is the bug (the
+  // member read the brain as a seeded copy), so it is caught and named, never counted as a pass.
+  parityTest('a reader-only caller on a restricted native brain reads through the title, wanted-page, snippet and fact families', { methods: ['insertAccessMember', 'putPage', 'sealChunks', 'insertFacts', 'findPagesByTitles', 'listWantedPages', 'readExactSnippetChunks', 'listFactsByEntity'] }, async (engine, backend) => {
+    await engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+    await engine.putPage('notes/plan', page('Plan'));
+    await engine.sealChunks('notes/plan', [chunk(0, 'the plan of the partner retreat')]);
+    await engine.insertFacts([{ fact: 'the partner retreat plan is ready', row_num: 1, source: 'test', source_markdown_slug: 'notes/plan', entity_slug: 'notes/plan', visibility: 'world' } as never], { source_id: 'default' });
+    const mustServe = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
+      try { return await run(); } catch (e) { throw new Error(`${what} refused on a reader-only native read: ${(e as Error).message}`); }
+    };
+    const bob = await memberRecord(engine, 'bob-example');
+    expect(bob.restricted).toBe(true);
+    const titles = await mustServe('findPagesByTitles', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.findPagesByTitles(['plan'], ['default'], ['note'], { excludePrivate: true }))));
+    const wanted = await mustServe('listWantedPages', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.listWantedPages({ sourceId: 'default', limit: 10, offset: 0, excludePrivate: true }))));
+    const snippets = await mustServe('readExactSnippetChunks', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.readExactSnippetChunks([{ pageId: 1, chunkIndex: 0, snippet: 'the plan' }], { excludePrivate: true }))));
+    const facts = await mustServe('listFactsByEntity', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.listFactsByEntity('default', 'notes/plan', { excludePrivate: true } as never))));
+    expect(titles.map(t => t.slug)).toEqual(['notes/plan']);
+    // The wanted-page and snippet reads carry no fixture of their own here (a wanted link needs a missing target,
+    // a snippet key names a stored chunk): serving the reader's empty answer is the contract this case pins.
+    expect(wanted?.total).toBe(0);
+    expect(Array.isArray(snippets)).toBe(true);
+    expect(facts.length).toBeGreaterThan(0);
+    // The snippet key names a page by its database id, which differs per arm: the read's serving (never refusing) is
+    // what this case pins, so the count stays out of the cross-arm comparison.
+    return { titles: titles.map(t => t.slug), wanted: wanted?.total ?? null, facts: facts.length };
+  });
+
   // The parity cases this file runs must compare on the Rust arm exactly as they do today: a case that starts
   // refusing instead of comparing (or the reverse) changes these counts, and the change is the regression, not a
   // pass. `rustArmTally` counts what this file's own parity cases did.
@@ -165,6 +193,6 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     if (!rustArmRequested()) return;
     const tally = rustArmTally('test/engine-parity/snapshot-record-privacy.test.ts');
     expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-      .toEqual({ compared: 4, refused: 2, diverged: 0 });
+      .toEqual({ compared: 5, refused: 2, diverged: 0 });
   });
 });
