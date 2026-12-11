@@ -8,7 +8,7 @@ Never merge this branch. Living file: updated after each step.
 | `rust-engine/multiuser` | 39bb3153b0 | Do not push. |
 | `vorflux/multiuser-trunk7-backup` | 5cafa46b5b | Never move. |
 | `vorflux/mu-slug-exact` | see log below | ff only. |
-| `vorflux/mu-unitB` | d3ecf4cbeb | Unit B in progress (ff only). |
+| `vorflux/mu-unitB` | 8112dc532f | Unit B in progress (ff only). |
 
 ## Env
 Worktree /var/tmp/wt-mu17, CARGO_TARGET_DIR=/home/ubuntu/.cache/cargo-target/wt-mu17, CARGO_PROFILE_DEV_DEBUG=line-tables-only.
@@ -189,3 +189,18 @@ Probe (PGLite, 1.45 MB page: 4 truth segments + 1 timeline segment, 471 chunk ro
 - No stored projection length: the last truth chunk ends past static_proj_bytes (278163 > 266923), so a segment's end cannot be checked.
 - A truth segment whose projection is empty (static_proj_bytes 0, 415 KB raw) has no chunks. 20 fenced_code chunks carry no span.
 - The timeline segment ends exactly at static_proj_bytes. chunk_index is contiguous 0..470 over all sources.
+
+## SRF ruling A2 (2026-12-11 ~06:10 UTC): DONE, pushed. mu-unitB = 8112dc532f
+- be88ffbfe7 red: test/engine-parity/hidden-citation-segment-fallback.test.ts, cases (a)-(f) on a hand-built segmented page, read forced to fail. Red 5p/1f (a) on pglite, pg, embedded, served, config.
+- 8112dc532f fix: new src/core/search/hidden-citation-fallback.ts (segmentFallbackDrops) + pageView wiring. Green 6/0 on 5 arms. Revert-red 5p/1f (a) on 5 arms.
+- Mutation checks (pglite): removing each check turns exactly its case red: crossing lines (d), gap (b), index hole (c), empty segment (f), chunk texts (e). row_limited cap (50,000 rows) has no case.
+- segmented-evidence 5/0 on pglite and pg (the regression is closed). hidden-citation-chunks 3/0, keyword-count 3/0, keyword-match 2/0 on 5 arms; remote-privacy-sweep 440/0 pglite+pg.
+- Residual (named): on the error path only, a missing final chunk of a segment cannot be seen. Over-drop: a page whose chunk_index has gaps after a replace (segmented chunk_index is an insertion sequence) drops on the error path.
+
+## SECOND Unit B regression found: segmented-evidence-read-cost (DECISION sent)
+- test/large-pages/segmented-evidence-read-cost.test.ts: 1/0 at trunk 52cfac9222, b4bebcff9e and 1782148e6b~1; 0/1 at 1782148e6b and every later commit. Loaded 42,769,375 bytes, bound 2,094,210.
+- Cause: C3-5 pageView reads every segment text of a segmented page for a remote reader (hiddenSourceSlugs over the whole body).
+- test/large-pages/read-cost.test.ts 0/4 is NOT Unit B: red at trunk 52cfac9222 and f1c7ce9be9, green on master b102b1934d. Lane follow-up.
+
+## C3-6a residual vs master: master counts the same way
+- master b102b1934d, pglite, same remote caller (no member, brain with no members and no readers lists): "Keyword matches: 1 page" for the hidden-only word, and master shows the bullet text itself to this caller. Parity item: named residual with a follow-up.
