@@ -123,18 +123,20 @@ for (const backend of testBackends()) describe(`unfenced-facts segmented pages (
     expect(outcome.fenced).toBe(1);
     expect(outcome.failed_pages).toEqual([]);
     expect(readFileSync(filePath, 'utf-8')).toContain(CLAIM);
-    // DB-side privacy/frontmatter, title, ingest provenance, content_author, and page_kind must be preserved.
+    // DB-side privacy/frontmatter, title, ingest provenance, and page_kind must be preserved;
+    // content_author must NOT be re-declared on maintenance-modified text (GST-4056).
     const after = await engine.getPage('people/alice-example', { sourceId: 'default' });
     expect(after?.title).toBe('Alice Example (DB)');
     expect(after?.frontmatter?.private).toBe(true);
     expect(after?.frontmatter?.owner_tag).toBe('db-preserved');
-    const [metaAfter] = await engine.executeRaw<{ page_kind: string; content_author: string | null; source_kind: string | null; source_uri: string | null; ingested_via: string | null; ingested_iso: string }>(
-      `SELECT page_kind, content_author, source_kind, source_uri, ingested_via, to_char(ingested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS ingested_iso FROM pages WHERE id = $1`,
+    const [metaAfter] = await engine.executeRaw<{ page_kind: string; content_author: string | null; content_author_hash: string | null; source_kind: string | null; source_uri: string | null; ingested_via: string | null; ingested_iso: string }>(
+      `SELECT page_kind, content_author, content_author_hash, source_kind, source_uri, ingested_via, to_char(ingested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS ingested_iso FROM pages WHERE id = $1`,
       [seg.id],
     );
     expect(metaAfter).toEqual({
       page_kind: 'code',
-      content_author: 'alice-author',
+      content_author: null,
+      content_author_hash: null,
       source_kind: 'git',
       source_uri: 'https://example.com/alice',
       ingested_via: 'sync-importer',

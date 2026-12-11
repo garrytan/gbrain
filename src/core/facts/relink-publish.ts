@@ -290,7 +290,7 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
     return { ...published, status: 'relinked', slug: row.slug, ...outcome, ...normalized };
   });
   if (!page) return { observedRevision, validate, apply };
-  return { ...page, validate, apply };
+  return { ...page, exclusiveSources: page.exclusiveSources, validate, apply };
 }
 
 export type RelinkGroupResult =

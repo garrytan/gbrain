@@ -100,11 +100,18 @@ describe('lockDerivedLinkPages engine gating (#9535)', () => {
         lockTimeoutMs: 1000,
         wanted: {
           producers: ['body'],
-          rows: [{ producer: 'body', ref_kind: 'slug', target_source_id: 'default', target_ref: 'notes/wanted-busy', link_type: 'references', context: '' }],
+          rows: [
+            { producer: 'body', ref_kind: 'slug', target_source_id: 'default', target_ref: 'notes/wanted-busy', link_type: 'references', context: '' },
+            // Malformed slug and unregistered foreign source must be filtered out before lockPageKeys/validateSlug.
+            { producer: 'body', ref_kind: 'slug', target_source_id: 'default', target_ref: 'people/../escape', link_type: 'references', context: '' },
+            { producer: 'body', ref_kind: 'slug', target_source_id: 'unregistered-source', target_ref: 'notes/ghost', link_type: 'references', context: '' },
+          ],
         },
       },
     )).rejects.toBeInstanceOf(DerivedLinkLockBusyError);
     expect(lockedKeys).toContainEqual({ sourceId: 'default', slug: 'notes/wanted-busy' });
+    expect(lockedKeys).not.toContainEqual({ sourceId: 'default', slug: 'people/../escape' });
+    expect(lockedKeys).not.toContainEqual({ sourceId: 'unregistered-source', slug: 'notes/ghost' });
   });
 });
 

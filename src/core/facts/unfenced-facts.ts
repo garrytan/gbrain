@@ -67,6 +67,7 @@ import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { withPageLock } from '../page-lock.ts';
 import { LockUnavailableError } from '../db-lock.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { assertLifetimeIdHeadroom } from '../persistence/journal.ts';
 import { OperationError, type OperationContext } from '../ops/contract.ts';
@@ -289,8 +290,8 @@ async function databaseOnlyPlacement(engine: BrainEngine, sourceId: string, slug
   Promise<{ kind: 'fence'; reason: NonNullable<WriteAuthority['databaseOnlyReason']> } | { kind: 'refused' } | { kind: 'missing' }> {
   const page = await engine.readPageFileOrigin(sourceId, slug);
   if (!page || page.source_path?.trim() || page.source_uri?.trim()) return { kind: 'missing' };
-  const [source] = await engine.executeRaw<{ local_path: string | null; kind: string | null }>(
-    "SELECT local_path, config->>'kind' AS kind FROM sources WHERE id=$1", [sourceId]);
+  const sourceRow = await engine.readSourceRow(sourceId);
+  const source = sourceRow ? { local_path: sourceRow.local_path, kind: (sourceRow.config as { kind?: string } | null)?.kind ?? null } : null;
   try {
     const target = await resolveFactWriteTarget(engine, sourceId, source!, { fileBacked: false, remote: false });
     return target.kind === 'publish' && !target.binding ? { kind: 'fence', reason: target.databaseOnlyReason ?? 'no_repo_configured' } : { kind: 'missing' };
@@ -666,7 +667,7 @@ async function fenceDatabaseOnlyPage(engine: BrainEngine, sourceId: string, enti
     if (fence.assignments.length === 0) return;
     assertPersistenceAccepting(engine);
     if (!currentVerifiedLocalWriter()) await registerLocalWriter(engine, 'cli');
-    const source = await engine.readSourceIncarnation(sourceId);
+    const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', [sourceId]);
     const writer = await submissionAuthority({ engine, remote: false, sourceId } as OperationContext, 'submit_job', sourceId, source!.incarnation, 'maintenance');
     if (reason) writer.databaseOnlyReason = reason;
     await submitFactFenceAdoption(engine, { writer, binding: null }, entitySlug, { content: fence.body, expectedRevision: snapshot.revision,
@@ -815,11 +816,11 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
         if (!cur || cur.revision !== segSnapshot.revision || cur.bodyGeneration !== segSnapshot.bodyGeneration) return false;
         await createPageVersion(tx, entitySlug, sourceId, cur);
         const sp = cur.page;
-        const [pageMeta] = await tx.executeRaw<{ page_kind: SegmentedPageMeta['page_kind'] | null; content_author: string | null }>(
-          'SELECT page_kind, content_author FROM pages WHERE id = $1', [sp.id]);
+        const [pageMeta] = await tx.executeRaw<{ page_kind: SegmentedPageMeta['page_kind'] | null }>(
+          'SELECT page_kind FROM pages WHERE id = $1', [sp.id]);
         const applied = await staged.apply(tx, {
           type: sp.type, title: sp.title, frontmatter: (sp.frontmatter ?? {}) as Record<string, unknown>,
-          page_kind: pageMeta?.page_kind ?? 'markdown', content_author: pageMeta?.content_author ?? null,
+          page_kind: pageMeta?.page_kind ?? 'markdown', content_author: null,
           effective_date: sp.effective_date ?? null, effective_date_source: sp.effective_date_source ?? null,
           import_filename: sp.import_filename ?? null, source_path: sp.source_path ?? null,
           source_kind: null, source_uri: null, ingested_via: null,
@@ -842,6 +843,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
       renameSync(tmpPath, filePath);
       return true;
     }).catch(async error => {
+      rethrowCapabilityRefusal(error);
       if (error instanceof FileChangedDuringFence || (error instanceof OperationError && error.code === 'revision_changed')) return false;
       rmSync(tmpPath, { force: true });
       if (staged) await abortSegmentedStaging(engine, staged.prepared);
