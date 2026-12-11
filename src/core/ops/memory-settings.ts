@@ -74,6 +74,7 @@ function ruleFor(res: AgentWritebackResolution, mode: WritebackMode, ctx: Operat
     transientTtl: res.operator.transient_ttl,
     visibility: res.operator.visibility,
     extractFactsAvailable: callerCan(ctx, EXTRACT_FACTS_OP),
+    recallAvailable: callerCan(ctx, { name: 'recall', scope: 'read', mutating: false }),
     origin,
     ...(ctx.remote !== false && callerMember() && !ownerSpeaksForItself(ctx) ? { member: true } : {}),
   });

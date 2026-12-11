@@ -228,11 +228,16 @@ export async function findCrossEntityDuplicates(
       excludePrivate,
       slugPrefixes: opts.slugPrefixes,
       eligibility: opts.eligibility,
-      nextParam: 8,
+      nextParam: 9,
     });
 
     const semanticRows = await engine.executeRaw<CandidateRow>(
-      `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.embedding
+      `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.embedding,
+              (gbrain_fact_fingerprint(f.fact) = gbrain_fact_fingerprint($8) AND ((${factWithdrawalSubjectSql('f')} = '*') OR EXISTS (
+                SELECT 1 FROM facts sf
+                WHERE sf.id = $2 AND sf.source_id = $1
+                  AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('f')})
+              ))) AS withdrawal_covers_survivor
        FROM facts f
        WHERE f.source_id = $1
          AND f.id != $2
@@ -257,6 +262,7 @@ export async function findCrossEntityDuplicates(
         savedEmbedding.length,
         [...AUDIT_ROW_SOURCES],
         vecLiteral,
+        trimmed,
         ...visSemantic.params,
       ],
     );
@@ -272,9 +278,11 @@ export async function findCrossEntityDuplicates(
       if (!candEmbedding || candEmbedding.length !== savedEmbedding.length) continue;
       const score = cosineSimilarity(savedEmbedding, candEmbedding);
       if (score < floor) continue;
+      if (meaningfulOperators(row.fact) !== savedOps) continue;
       if (claimsDivergeWithVeto(trimmed, row.fact, { mode: semanticVetoMode })) continue;
       seen.add(id);
-      matches.push({ id, entitySlug: row.entity_slug, match: 'near_duplicate' });
+      const withdrawalCoversSurvivor = row.withdrawal_covers_survivor === true;
+      matches.push({ id, entitySlug: row.entity_slug, match: 'near_duplicate', ...(withdrawalCoversSurvivor ? { withdrawalCoversSurvivor: true } : {}) });
     }
     return matches;
     // silent-read-ok: preserve exact matches if the optional semantic lookup fails
