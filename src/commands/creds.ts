@@ -854,7 +854,20 @@ async function runImport(args: string[]): Promise<void> {
     const findMatch = (list: readonly ProviderClientRecord[]) =>
       list.find((c) => c.provider === e.provider && c.client_id === e.meta.client_id && c.account === acct)
       ?? list.find((c) => c.provider === e.provider && c.client_id === e.meta.client_id && !c.account);
-    const resolved = findMatch(payload.clients) ?? findMatch(await getDestClients(e.provider));
+    const destClients = await getDestClients(e.provider);
+    const bundleMatch = findMatch(payload.clients);
+    if (bundleMatch && !bundleMatch.account && acct) {
+      const shadowingDest = destClients.find(
+        (c) => c.provider === e.provider && c.client_id === e.meta.client_id && c.account === acct,
+      );
+      if (shadowingDest && shadowingDest.client_secret !== bundleMatch.client_secret) {
+        return fail(
+          `Cannot import ${e.id}: destination vault has an account-scoped OAuth client for ${acct} (${e.meta.client_id}) ` +
+            'with a different secret that would shadow the bundle provider-wide client; purge the account client first.',
+        );
+      }
+    }
+    const resolved = bundleMatch ?? findMatch(destClients);
     if (!resolved) {
       return fail(`Cannot import ${e.id}: issuing OAuth client ${e.meta.client_id} is missing from both the bundle and destination vault.`);
     }

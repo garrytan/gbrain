@@ -1009,24 +1009,82 @@ export async function prepareRecoveries(engine: BrainEngine, members: { row: Wri
 
 const RECOVERY_CLEAR_MAX_ATTEMPTS = 4;
 const RECOVERY_CLEAR_RETRY_DELAYS_MS = [50, 100, 200];
+const RECOVERY_CLEAR_ATTEMPT_TIMEOUT_MS = 15_000;
+const RECOVERY_CLEAR_TOTAL_TIMEOUT_MS = 30_000;
 
-/** Retries recovery cleanup on transient DB contention (55P03/40P01/40001) or post-commit deadline abort while the publisher still holds the worktree lock. */
+let recoveryClearTimingForTest: { attemptTimeoutMs: number; totalTimeoutMs: number; retryDelaysMs?: readonly number[] } | undefined;
+
+/** Test seam: override fresh recovery-clear attempt/total deadlines without waiting seconds. */
+export function _setRecoveryClearTimingForTest(
+  timing: { attemptTimeoutMs: number; totalTimeoutMs: number; retryDelaysMs?: readonly number[] } | undefined,
+): void {
+  recoveryClearTimingForTest = timing;
+}
+
+function isRecoveryClearTimeout(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'recovery_clear_timeout';
+}
+
+/** Retries recovery cleanup on transient DB contention (55P03/40P01/40001) or post-commit deadline abort while bounding fresh transaction acquisition and execution. */
 async function runRecoveryClearTransaction<T>(
   engine: BrainEngine,
   transaction: <R>(fn: (tx: BrainEngine) => Promise<R>) => Promise<R>,
   fn: (tx: BrainEngine) => Promise<T>,
 ): Promise<T> {
-  const freshTx = <R>(work: (tx: BrainEngine) => Promise<R>) => engine.transaction(work);
+  const attemptCapMs = recoveryClearTimingForTest?.attemptTimeoutMs ?? RECOVERY_CLEAR_ATTEMPT_TIMEOUT_MS;
+  const totalBudgetMs = recoveryClearTimingForTest?.totalTimeoutMs ?? RECOVERY_CLEAR_TOTAL_TIMEOUT_MS;
+  const retryDelays = recoveryClearTimingForTest?.retryDelaysMs ?? RECOVERY_CLEAR_RETRY_DELAYS_MS;
+  const startedAt = Date.now();
+  const freshTx = async <R>(work: (tx: BrainEngine) => Promise<R>): Promise<R> => {
+    const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+    if (remainingMs <= 0) {
+      throw Object.assign(new Error(`recovery clear budget exhausted after ${totalBudgetMs}ms`), {
+        name: 'AbortError',
+        code: 'recovery_clear_timeout',
+      });
+    }
+    const timeoutMs = Math.min(attemptCapMs, remainingMs);
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort(
+        Object.assign(new Error(`recovery clear transaction timed out after ${timeoutMs}ms`), {
+          name: 'AbortError',
+          code: 'recovery_clear_timeout',
+        }),
+      );
+    }, timeoutMs);
+    let body: Promise<unknown> = Promise.resolve();
+    try {
+      return await engine.transaction(
+        tx => {
+          const run = work(tx);
+          body = run;
+          return run;
+        },
+        { signal: controller.signal },
+      );
+    } catch (error) {
+      await body.then(() => undefined, () => undefined);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   let runner = transaction;
   for (let attempt = 0; ; attempt++) {
     try {
       return await runner(fn);
     } catch (error) {
       const deadlineAbort = runner !== freshTx && publicationDeadlinePassed();
-      if (attempt + 1 >= RECOVERY_CLEAR_MAX_ATTEMPTS || (!transientDatabaseFailure(error) && !deadlineAbort)) throw error;
+      const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+      const retryable = transientDatabaseFailure(error) || deadlineAbort || (isRecoveryClearTimeout(error) && remainingMs > 0);
+      if (attempt + 1 >= RECOVERY_CLEAR_MAX_ATTEMPTS || !retryable || remainingMs <= 0) throw error;
       runner = freshTx;
-      const delayMs = RECOVERY_CLEAR_RETRY_DELAYS_MS[attempt] ?? RECOVERY_CLEAR_RETRY_DELAYS_MS[RECOVERY_CLEAR_RETRY_DELAYS_MS.length - 1]!;
-      await new Promise(resolve => setTimeout(resolve, delayMs));
+      const delayMs = Math.min(
+        retryDelays[attempt] ?? retryDelays[retryDelays.length - 1] ?? 0,
+        remainingMs,
+      );
+      if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
     }
   }
 }

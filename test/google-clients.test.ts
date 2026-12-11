@@ -12,6 +12,7 @@
  * token refresh path is served by the same script (no live OAuth).
  */
 import { describe, expect, test } from 'bun:test';
+import { renderThreadPage } from '../src/core/google/google-render.ts';
 
 import { CredentialError } from '../src/core/creds/errors.ts';
 import { GoogleTokenProvider } from '../src/core/creds/providers/google.ts';
@@ -1237,5 +1238,55 @@ describe('CalendarClient event privacy', () => {
     }));
     const { events } = await new CalendarClient(h.tokens, h.fetchImpl).listEvents('a@example.com', { timeMinIso: '2026-09-01T00:00:00Z' });
     expect(events.map((e) => [e.id, e.private])).toEqual([['ev0', true], ['ev1', true], ['ev2', false], ['ev3', false], ['ev4', false]]);
+  });
+});
+
+describe('GoogleApiClient independent retry budgets + thread completeness', () => {
+  test('two 503 transient retries followed by a 401 still run forceRefresh and succeed', async () => {
+    let calls = 0;
+    const h = makeHarness(() => {
+      calls++;
+      if (calls <= 2) return json({ error: { code: 503, message: 'unavailable' } }, 503, { 'retry-after': '0' });
+      if (calls === 3) return json({ error: { code: 401, message: 'expired' } }, 401);
+      return json({ ok: true });
+    });
+    const api = new GoogleApiClient(h.tokens, h.fetchImpl);
+    const out = await api.fetchJSON<{ ok: boolean }>('https://gmail.googleapis.com/gmail/v1/users/me/threads', 'gmail');
+    expect(out).toEqual({ ok: true });
+    expect(calls).toBe(4);
+    expect(h.tokenPosts()).toBe(1);
+  });
+
+  test('renderThreadPage stamps thread_incomplete: true only when a message was truncated or omitted', () => {
+    const baseMsg = {
+      id: '1900000000000001',
+      threadId: 'th-1',
+      from: 'Alice <alice@example.com>',
+      fromAddress: 'alice@example.com',
+      to: ['me@example.com'],
+      cc: [],
+      subject: 'Status',
+      dateIso: '2026-08-25T10:00:00.000Z',
+      internalDateMs: Date.parse('2026-08-25T10:00:00.000Z'),
+      labelIds: ['INBOX'],
+      listUnsubscribe: false,
+      bodyText: 'Hello there',
+    };
+    const complete = renderThreadPage({ threadId: 'th-1', account: 'me@example.com', messages: [baseMsg] });
+    expect(complete?.markdown).not.toContain('thread_incomplete:');
+
+    const truncated = renderThreadPage({
+      threadId: 'th-1',
+      account: 'me@example.com',
+      messages: [{ ...baseMsg, bodyTruncated: true }],
+    });
+    expect(truncated?.markdown).toContain('thread_incomplete: true');
+
+    const omitted = renderThreadPage({
+      threadId: 'th-1',
+      account: 'me@example.com',
+      messages: [{ ...baseMsg, omitted: true }],
+    });
+    expect(omitted?.markdown).toContain('thread_incomplete: true');
   });
 });

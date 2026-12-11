@@ -1088,5 +1088,87 @@ describe('#10514 thread re-extraction retires prior open commitment and decision
     expect(rows).toHaveLength(1);
     expect(rows[0]!.status).toBe('open');
   });
+
+  test('skips retirement when thread_incomplete frontmatter or rendered truncation/omission markers are present', async () => {
+    const cases = [
+      { id: 'th-inc-fm', fm: { thread_incomplete: true }, body: 'Alice: Thanks!' },
+      { id: 'th-inc-trunc', fm: {}, body: 'Alice: Long message...\n[truncated]\n\nBob: Thanks!' },
+      { id: 'th-inc-omit', fm: {}, body: '_message omitted by gbrain.io (conversation cut to fit)_\n\nBob: Thanks!' },
+    ];
+    for (const c of cases) {
+      const slug = `emails/${c.id}`;
+      await engine.putPage(
+        slug,
+        { type: 'email', title: c.id, compiled_truth: c.body, frontmatter: { thread_id: c.id, date: '2026-08-26T10:00:00Z', ...c.fm } },
+        { sourceId: SRC },
+      );
+      await upsertOpenLoop(engine, {
+        sourceId: SRC, loopType: 'commitment_owed_by_me', detector: 'llm_extract', threadId: c.id, pageSlug: slug,
+        summary: 'Existing commitment', dedupKey: `commit:${c.id}`,
+        evidence: [{ page_slug: slug, quote: 'Existing commitment' }], lastActivityAt: '2026-08-25T10:00:00Z',
+      });
+      chatImpl = async () => ({ text: JSON.stringify({ commitments: [], decisions_pending: [] }), stopReason: 'end' });
+      await runLoopsExtract(engine, { slug, sourceId: SRC });
+
+      const rows = await allRows(c.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.status).toBe('open');
+    }
+  });
+
+  test('stale extraction finishing after a newer page revision retires a loop returns stale_revision and never reopens the loop', async () => {
+    const threadId = 'th-stale-reopen-10514';
+    const slug = 'emails/th-stale-reopen-10514';
+    await engine.putPage(
+      slug,
+      { type: 'email', title: 'Race test', compiled_truth: 'Me: I will send the draft today.', frontmatter: { thread_id: threadId, date: '2026-08-25T10:00:00Z' } },
+      { sourceId: SRC },
+    );
+    await upsertOpenLoop(engine, {
+      sourceId: SRC, loopType: 'commitment_owed_by_me', detector: 'llm_extract', threadId, pageSlug: slug,
+      summary: 'Send the draft', dedupKey: 'commit:stale-reopen',
+      evidence: [{ page_slug: slug, quote: 'I will send the draft today.' }], lastActivityAt: '2026-08-25T10:00:00Z',
+    });
+
+    // While slow job for R1 is waiting on the LLM, R2 updates the page and a newer run retires the loop.
+    let call = 0;
+    chatImpl = async () => {
+      call++;
+      if (call === 1) {
+        await engine.putPage(
+          slug,
+          { type: 'email', title: 'Race test', compiled_truth: 'Me: Sent the draft!\nAlice: Got it, thanks.', frontmatter: { thread_id: threadId, date: '2026-08-26T10:00:00Z' } },
+          { sourceId: SRC },
+        );
+        await runLoopsExtract(engine, { slug, sourceId: SRC });
+        // Slow R1 finishes later claiming the old commitment is still open.
+        return {
+          text: JSON.stringify({
+            commitments: [{
+              direction: 'owed_by_me',
+              counterparty_name: 'Alice',
+              counterparty_email: 'alice@example.com',
+              text: 'Send the draft',
+              quote: 'I will send the draft today.',
+              due_iso: null,
+            }],
+            decisions_pending: [],
+          }),
+          stopReason: 'end',
+        };
+      }
+      return { text: JSON.stringify({ commitments: [], decisions_pending: [] }), stopReason: 'end' };
+    };
+
+    const res = await runLoopsExtract(engine, { slug, sourceId: SRC });
+    expect(res.status).toBe('skipped');
+    expect(res.reason).toBe('stale_revision');
+
+    const rows = await allRows(threadId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.summary).toBe('Send the draft');
+    expect(rows[0]!.status).toBe('dropped');
+    expect(rows[0]!.closed_by).toBe('superseded');
+  });
 });
 

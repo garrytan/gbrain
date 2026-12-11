@@ -1053,37 +1053,51 @@ export async function runGoogleDisconnect(args: string[]): Promise<void> {
   const vault = openVault();
   const credId = credentialId(GOOGLE_PROVIDER, email);
   const atomicVault = vault as {
-    disconnectAccount?: (id: string, provider: string, account: string, purgeClient: boolean) => Promise<boolean>;
+    disconnectAccount?: (
+      id: string,
+      provider: string,
+      account: string,
+      purgeClient: boolean,
+    ) => Promise<{ disconnected: boolean; purgedClient: boolean }>;
     deleteAccountClient?: (provider: string, account: string) => Promise<boolean>;
   };
-  let deleted: boolean;
+  let disconnected: boolean;
+  let purgedClient = false;
   if (atomicVault.disconnectAccount) {
-    deleted = await atomicVault.disconnectAccount(credId, GOOGLE_PROVIDER, email, purgeClient);
+    ({ disconnected, purgedClient } = await atomicVault.disconnectAccount(credId, GOOGLE_PROVIDER, email, purgeClient));
   } else {
-    deleted = await vault.delete(credId);
+    disconnected = await vault.delete(credId);
     if (purgeClient) {
-      if (atomicVault.deleteAccountClient) await atomicVault.deleteAccountClient(GOOGLE_PROVIDER, email);
-      await vault.deleteClient(GOOGLE_PROVIDER);
+      const removedAccount = atomicVault.deleteAccountClient
+        ? await atomicVault.deleteAccountClient(GOOGLE_PROVIDER, email)
+        : false;
+      const removedWide = await vault.deleteClient(GOOGLE_PROVIDER);
+      purgedClient = removedAccount || removedWide;
     }
   }
+  const ok = disconnected || purgedClient;
+  const status = disconnected ? 'disconnected' : purgedClient ? 'client_purged' : 'not_found';
+  const userMessage = disconnected
+    ? `Disconnected ${email}. To also revoke gbrain's access on Google's side: https://myaccount.google.com/permissions`
+    : purgedClient
+      ? `No active connection for ${email}; removed its saved OAuth client.`
+      : `No connection found for ${email}.`;
   emit(
     json,
     {
-      ok: deleted,
-      status: deleted ? 'disconnected' : 'not_found',
-      next_action: {
-        user_message: deleted
-          ? `Disconnected ${email}. To also revoke gbrain's access on Google's side: https://myaccount.google.com/permissions`
-          : `No connection found for ${email}.`,
-      },
+      ok,
+      status,
+      next_action: { user_message: userMessage },
     },
     [
-      deleted
+      disconnected
         ? `Disconnected ${email}. Tokens removed locally.\nTo revoke on Google's side too: https://myaccount.google.com/permissions`
-        : `No connection found for ${email}.`,
+        : purgedClient
+          ? `No active connection for ${email}; removed its saved OAuth client.`
+          : `No connection found for ${email}.`,
     ],
   );
-  if (!deleted) setCliExitVerdict(1);
+  if (!ok) setCliExitVerdict(1);
 }
 
 // ── entry ────────────────────────────────────────────────────────────────────

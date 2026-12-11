@@ -132,14 +132,14 @@ export class GoogleApiClient {
     opts: { signal?: AbortSignal; retries?: number; rateLimitRetries?: number; transientRetries?: number; maxResponseBytes?: number } = {},
   ): Promise<T> {
     const retries = opts.retries ?? DEFAULT_RETRIES;
-    // Rate-limit-class failures get their OWN (larger) retry budget — see
-    // the class doc comment. The shared `attempt` counter is bounded by
-    // whichever budget is larger; each branch below still checks its own
-    // budget, so a plain 401 exhausts at `retries` exactly as before.
+    // Track auth-refresh, rate-limit, and transient 5xx/network retries
+    // independently so transient faults never exhaust the 401 refresh budget.
     const rateLimitRetries = opts.rateLimitRetries ?? DEFAULT_RATE_LIMIT_RETRIES;
     const transientRetries = opts.transientRetries ?? DEFAULT_TRANSIENT_RETRIES;
-    const maxAttempt = Math.max(retries, rateLimitRetries, transientRetries);
-    for (let attempt = 0; attempt <= maxAttempt; attempt++) {
+    let authAttempts = 0;
+    let rateLimitAttempts = 0;
+    let transientAttempts = 0;
+    for (;;) {
       const token = await this.tokens.getAccessToken();
       let res: Response;
       const readJSON = (response: Response) => opts.maxResponseBytes
@@ -154,11 +154,12 @@ export class GoogleApiClient {
         });
         if (res.ok) return (await readJSON(res)) as T;
       } catch (e) {
-        if (opts.signal?.aborted || attempt >= transientRetries || !isTransientNetworkError(e)) throw e;
-        const waitMs = transientBackoffMs(attempt);
+        if (opts.signal?.aborted || transientAttempts >= transientRetries || !isTransientNetworkError(e)) throw e;
+        const waitMs = transientBackoffMs(transientAttempts);
+        transientAttempts++;
         this.log(
           `[google] ${e instanceof Error ? e.message : String(e)} on ${apiHint}; retrying in ${Math.round(waitMs / 1000)}s ` +
-            `(transient, attempt ${attempt + 1}/${transientRetries})`,
+            `(transient, attempt ${transientAttempts}/${transientRetries})`,
         );
         await abortableSleep(waitMs, opts.signal);
         if (opts.signal?.aborted) opts.signal.throwIfAborted();
@@ -168,7 +169,8 @@ export class GoogleApiClient {
         throw new CredentialError('upstream', `: HTTP ${res.status} redirect rejected on ${apiHint}`);
       }
 
-      if (res.status === 401 && attempt < retries) {
+      if (res.status === 401 && authAttempts < retries) {
+        authAttempts++;
         this.log('[google] HTTP 401; refreshing access token');
         await this.tokens.forceRefresh();
         continue;
@@ -191,11 +193,12 @@ export class GoogleApiClient {
         }
       }
       if (res.status === 403 || res.status === 429) {
-        const waitMs = parseRetryAfterMs(res.headers.get('retry-after')) ?? rateLimitBackoffMs(attempt);
-        if (attempt < rateLimitRetries) {
+        const waitMs = parseRetryAfterMs(res.headers.get('retry-after')) ?? rateLimitBackoffMs(rateLimitAttempts);
+        if (rateLimitAttempts < rateLimitRetries) {
+          rateLimitAttempts++;
           this.log(
             `[google] HTTP ${res.status}; retrying in ${Math.round(waitMs / 1000)}s ` +
-              `(rate limit, attempt ${attempt + 1}/${rateLimitRetries})`,
+              `(rate limit, attempt ${rateLimitAttempts}/${rateLimitRetries})`,
           );
           await abortableSleep(waitMs, opts.signal);
           if (opts.signal?.aborted) opts.signal.throwIfAborted();
@@ -203,11 +206,12 @@ export class GoogleApiClient {
         }
         throw new CredentialError('rate_limited', undefined, `HTTP ${res.status} on ${url}`);
       }
-      if (TRANSIENT_HTTP_STATUSES.has(res.status) && attempt < transientRetries) {
-        const waitMs = parseRetryAfterMs(res.headers.get('retry-after')) ?? transientBackoffMs(attempt);
+      if (TRANSIENT_HTTP_STATUSES.has(res.status) && transientAttempts < transientRetries) {
+        const waitMs = parseRetryAfterMs(res.headers.get('retry-after')) ?? transientBackoffMs(transientAttempts);
+        transientAttempts++;
         this.log(
           `[google] HTTP ${res.status} on ${apiHint}; retrying in ${Math.round(waitMs / 1000)}s ` +
-            `(transient, attempt ${attempt + 1}/${transientRetries})`,
+            `(transient, attempt ${transientAttempts}/${transientRetries})`,
         );
         await abortableSleep(waitMs, opts.signal);
         if (opts.signal?.aborted) opts.signal.throwIfAborted();
@@ -592,6 +596,7 @@ export class GmailClient extends GoogleApiClient {
       const text = truncateUtf8(rawText, cap * 16);
       let bodyText = isHtml ? htmlToText(text) : text;
       bodyText = trimQuotedReply(bodyText);
+      const bodyTruncated = rawText.length > cap * 16 || bodyText.length > cap;
       if (bodyText.length > cap) bodyText = truncateUtf8(bodyText, cap) + '\n[truncated]';
       const internalDateMs = Number(m.internalDate ?? 0);
       const attachmentInspection = inspectGmailAttachments(m.payload, account, messageId, receiptBudget);
@@ -614,6 +619,7 @@ export class GmailClient extends GoogleApiClient {
         replyTo: splitAddressList(header(m, 'Reply-To')),
         calendarMethod: extractCalendarMethod(m.payload),
         bodyText,
+        ...(bodyTruncated ? { bodyTruncated: true } : {}),
         attachmentInspection,
       };
     });

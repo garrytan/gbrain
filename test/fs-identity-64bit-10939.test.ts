@@ -7,7 +7,7 @@ import { companyBrainProfile } from '../src/core/company-brain/policy.ts';
 import { refuseOutOverPage } from '../src/commands/publish.ts';
 import { sameFile } from '../src/core/repair/slug-spelling.ts';
 import {
-  rebindContentReceipts, rootIdentity, sameRootIdentity, serializeFilesystemId,
+  rebindContentReceipts, rootIdentity, sameFilesystemId, sameRootIdentity, serializeFilesystemId,
 } from '../src/core/shared-skills/receipt-root.ts';
 import type { ContentReceiptStore } from '../src/core/engine-sql/writer-admin.ts';
 
@@ -197,5 +197,14 @@ describe('64-bit and signed filesystem device/inode handling (#10939)', () => {
     const moved = await rebindContentReceipts(store, ['wt-1'], 'host-1');
     expect(moved).toEqual([]);
     expect(swaps).toEqual([]);
+  });
+
+  test('sameFilesystemId rejects empty strings, booleans, and unsafe numbers even when paired with bigint', () => {
+    expect(sameFilesystemId(0n, '')).toBe(false);
+    expect(sameFilesystemId(0n, false)).toBe(false);
+    expect(sameFilesystemId(1n, true)).toBe(false);
+    expect(sameFilesystemId(9007199254740992n, 9007199254740993)).toBe(false);
+    expect(sameFilesystemId(9007199254740993n, '9007199254740993')).toBe(true);
+    expect(sameFilesystemId(42n, 42)).toBe(true);
   });
 });

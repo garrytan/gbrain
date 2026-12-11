@@ -1012,4 +1012,79 @@ describe('multi-account BYO Google OAuth clients (#9201)', () => {
       expect(existsSync(expOut)).toBe(false);
     });
   });
+
+  test('creds import rejects a provider-wide bundle issuer shadowed by a destination account-scoped client with a different secret', async () => {
+    const home = freshHome();
+    const pass = 'fixture-passphrase-shadow';
+    const destPersonal: ProviderClientRecord = {
+      provider: 'google',
+      account: 'alice@example.com',
+      client_id: CLIENT_A.client_id,
+      client_secret: ['old', 'personal', 'secret', 'val'].join('-'),
+      created_at: '2026-08-19T00:00:00.000Z',
+    };
+    const bundleWide: ProviderClientRecord = {
+      provider: 'google',
+      client_id: CLIENT_A.client_id,
+      client_secret: ['new', 'wide', 'secret', 'val'].join('-'),
+      created_at: '2026-08-22T00:00:00.000Z',
+    };
+    const alice = makeByoEntry('alice@example.com', {
+      meta: { ...makeByoEntry('alice@example.com').meta, client_id: CLIENT_A.client_id },
+    });
+    const bundlePath = join(home, 'shadow.bundle.json');
+    writeFileSync(bundlePath, JSON.stringify(exportBundle({ credentials: [alice], clients: [bundleWide] }, pass)));
+
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_TEST_PASS: pass }, async () => {
+      const vault = new FileVaultBackend();
+      await vault.putClient(destPersonal);
+      const before = readVaultJson(home);
+
+      const res = await captured(() => runCreds(['import', bundlePath, '--passphrase-env', 'GBRAIN_TEST_PASS', '--json']));
+      expect(res.exitCalled).toBe(1);
+      expect(JSON.parse(res.out).ok).toBe(false);
+      expect(JSON.parse(res.out).error.message).toContain('shadow');
+      expect(readVaultJson(home)).toEqual(before);
+    });
+  });
+
+  test('google disconnect --purge-client after an earlier disconnect removes the retained account client and preserves sibling issuers', async () => {
+    const home = freshHome();
+    const personalA: ProviderClientRecord = {
+      provider: 'google',
+      account: 'alice@example.com',
+      client_id: '555-personal.apps.googleusercontent.com',
+      client_secret: ['personal', 'alice', 'val'].join('-'),
+      created_at: '2026-08-20T00:00:00.000Z',
+    };
+    const alice = makeByoEntry('alice@example.com', {
+      meta: { ...makeByoEntry('alice@example.com').meta, client_id: personalA.client_id, client_mode: 'personal' },
+    });
+    const bob = makeByoEntry('bob@example.com', {
+      meta: { ...makeByoEntry('bob@example.com').meta, client_id: CLIENT_B.client_id },
+    });
+
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const vault = new FileVaultBackend();
+      await vault.commitGrant({ entry: alice, client: personalA, expectedGeneration: null });
+      await vault.commitGrant({ entry: bob, client: CLIENT_B, expectedGeneration: null });
+
+      // First disconnect without --purge-client removes the grant and leaves personalA on disk.
+      const first = await captured(() => runGoogleDisconnect(['alice@example.com', '--json']));
+      expect(JSON.parse(first.out)).toMatchObject({ ok: true, status: 'disconnected' });
+      expect((await vault.listClients('google')).map((c) => c.client_id).sort()).toEqual([
+        CLIENT_B.client_id,
+        personalA.client_id,
+      ]);
+
+      // Second disconnect with --purge-client removes personalA while preserving bob's issuer.
+      const second = await captured(() => runGoogleDisconnect(['alice@example.com', '--purge-client', '--json']));
+      expect(JSON.parse(second.out)).toMatchObject({ ok: true, status: 'client_purged' });
+      expect((await vault.listClients('google')).map((c) => c.client_id)).toEqual([CLIENT_B.client_id]);
+
+      // Third disconnect finds nothing left to remove.
+      const third = await captured(() => runGoogleDisconnect(['alice@example.com', '--purge-client', '--json']));
+      expect(JSON.parse(third.out)).toMatchObject({ ok: false, status: 'not_found' });
+    });
+  });
 });

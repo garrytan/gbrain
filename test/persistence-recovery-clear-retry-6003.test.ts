@@ -10,7 +10,7 @@ import { submissionAuthority } from '../src/core/persistence/authority.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import {
-  admitWrite, claimNextWrite, clearResolvedRecoveries, clearResolvedRecovery, completeWrite,
+  _setRecoveryClearTimingForTest, admitWrite, claimNextWrite, clearResolvedRecoveries, clearResolvedRecovery, completeWrite,
   getWriteRequestById, prepareRecovery,
 } from '../src/core/persistence/journal.ts';
 import { claimWorktree, type WorktreeBinding } from '../src/core/persistence/ownership.ts';
@@ -243,6 +243,47 @@ describe('clearResolvedRecovery transient lock-contention retry (#6003)', () => 
       expect(attempts).toBe(4);
       expect((await getWriteRequestById(engine, row.id))?.recovery).not.toBeNull();
     } finally {
+      await clearResolvedRecovery(engine, row.id, row);
+    }
+  });
+
+  test('bounds hung fresh cleanup transaction acquisition via AbortSignal deadline instead of waiting indefinitely', async () => {
+    const row = await commitRowWithRecovery('notes/retry-hung-pool');
+    let freshSignals: AbortSignal[] = [];
+    const hungEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') {
+          return async (_fn: unknown, opts?: { signal?: AbortSignal }) => {
+            if (!opts?.signal) {
+              throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+            }
+            freshSignals.push(opts.signal);
+            return await new Promise((_resolve, reject) => {
+              if (opts.signal!.aborted) return reject(opts.signal!.reason);
+              opts.signal!.addEventListener('abort', () => reject(opts.signal!.reason), { once: true });
+            });
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as BrainEngine;
+
+    _setRecoveryClearTimingForTest({ attemptTimeoutMs: 40, totalTimeoutMs: 110, retryDelaysMs: [5, 5, 5] });
+    const started = Date.now();
+    try {
+      let caught: unknown;
+      try {
+        await clearResolvedRecovery(hungEngine, row.id, row);
+      } catch (e) {
+        caught = e;
+      }
+      expect((caught as { code?: string })?.code).toBe('recovery_clear_timeout');
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(freshSignals.length).toBeGreaterThanOrEqual(1);
+      expect(freshSignals.every(s => s.aborted)).toBe(true);
+    } finally {
+      _setRecoveryClearTimingForTest(undefined);
       await clearResolvedRecovery(engine, row.id, row);
     }
   });

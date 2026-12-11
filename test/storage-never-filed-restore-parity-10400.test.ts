@@ -57,7 +57,34 @@ describe('storage status and export --restore-only parity for never-filed derive
       'media/unfiled-media',
     ]);
 
-    const restored = await runExport(engine, ['--dir', restoreOut, '--repo', repo, '--restore-only']);
+    let getPageCalls = 0;
+    const origTransaction = engine.transaction.bind(engine);
+    const instrumented = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') {
+          return (fn: (tx: Parameters<Parameters<typeof engine.transaction>[0]>[0]) => Promise<unknown>, opts?: unknown) =>
+            origTransaction(async (tx) => {
+              const wrappedTx = new Proxy(tx, {
+                get(t, p, r) {
+                  if (p === 'getPage') {
+                    return (...a: unknown[]) => {
+                      getPageCalls++;
+                      return (t.getPage as (...args: unknown[]) => unknown)(...a);
+                    };
+                  }
+                  const v = Reflect.get(t, p, r);
+                  return typeof v === 'function' ? v.bind(t) : v;
+                },
+              });
+              return fn(wrappedTx);
+            }, opts as never);
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const restored = await runExport(instrumented, ['--dir', restoreOut, '--repo', repo, '--restore-only']);
+    expect(getPageCalls).toBe(0);
     expect(restored!.pages).toBe(3);
     expect(existsSync(join(restoreOut, 'concepts/never-filed.md'))).toBe(false);
     expect(existsSync(join(restoreOut, 'concepts/with-uri.md'))).toBe(true);

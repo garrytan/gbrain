@@ -244,7 +244,7 @@ export function grantGeneration(e: CredentialEntry | null): number | null {
 // ── File backend ─────────────────────────────────────────────────────────────
 
 export interface VaultFileShape {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   clients: ProviderClientRecord[];
   credentials: Record<string, CredentialEntry>;
   /** Last generation per credential id, kept past a disconnect so a reconnect never reuses a number. */
@@ -269,7 +269,7 @@ export function parseVaultFile(raw: string): VaultFileShape {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Invalid credentials.json root object');
   }
-  if (parsed.version !== 1 && parsed.version !== 2) {
+  if (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) {
     const verLabel = typeof parsed.version === 'number' && Number.isFinite(parsed.version)
       ? `: ${parsed.version}`
       : '';
@@ -287,13 +287,26 @@ export function parseVaultFile(raw: string): VaultFileShape {
   };
 }
 
+/** Whether any single provider holds more than one provider-wide (non-account-scoped) client record. */
+export function hasMultipleWideClients(clients: readonly ProviderClientRecord[]): boolean {
+  const seen = new Set<string>();
+  for (const c of clients) {
+    if (typeof c.account === 'string' && c.account.length > 0) continue;
+    if (seen.has(c.provider)) return true;
+    seen.add(c.provider);
+  }
+  return false;
+}
+
 /**
- * The version a shape must be written as: 2 as soon as it holds a
- * per-account client record, because a v1 binary's putClient would delete
- * every record of the provider and its getClient could hand a per-account
- * client to a sibling account. v1 refuses to read a version 2 file.
+ * The version a shape must be written as:
+ * - 3 when any provider holds multiple provider-wide client records, because v1/v2
+ *   binaries overwrite all provider-wide records of a provider on the next write.
+ * - 2 when it holds any per-account client record (v1 refuses v2).
+ * - 1 otherwise.
  */
-export function vaultVersionFor(shape: Pick<VaultFileShape, 'clients'>): 1 | 2 {
+export function vaultVersionFor(shape: Pick<VaultFileShape, 'clients'>): 1 | 2 | 3 {
+  if (hasMultipleWideClients(shape.clients)) return 3;
   return shape.clients.some((c) => typeof c.account === 'string' && c.account.length > 0) ? 2 : 1;
 }
 
@@ -614,18 +627,32 @@ export class FileVaultBackend implements GrantVault {
   }
 
   /**
-   * Atomically removes `id` and, when `purgeClient` is true, removes its account-scoped
-   * client plus its provider-wide issuer only if no remaining credential references it.
+   * Atomically removes `id` and, when `purgeClient` is true, removes the account's
+   * saved client (even if the grant was already removed earlier) plus any provider-wide
+   * issuer that no remaining credential references.
    */
-  async disconnectAccount(id: string, provider: string, account: string, purgeClient: boolean): Promise<boolean> {
+  async disconnectAccount(
+    id: string,
+    provider: string,
+    account: string,
+    purgeClient: boolean,
+  ): Promise<{ disconnected: boolean; purgedClient: boolean }> {
     const acct = account.trim().toLowerCase();
     return withVaultLock(this.path, () => {
       const shape = this.read();
       const removed = shape.credentials[id];
-      if (!removed) return false;
-      delete shape.credentials[id];
+      if (!removed && !purgeClient) return { disconnected: false, purgedClient: false };
+      if (removed) {
+        shape.grant_generations = {
+          ...(shape.grant_generations ?? {}),
+          [id]: Math.max(removed.meta.grant_generation ?? 0, shape.grant_generations?.[id] ?? 0),
+        };
+        delete shape.credentials[id];
+      }
+      let purgedClient = false;
       if (purgeClient) {
-        const removedWideId = removed.meta.client_id
+        const clientsBefore = shape.clients.length;
+        const removedWideId = removed?.meta.client_id
           && shape.clients.some((c) => c.provider === provider && !c.account && c.client_id === removed.meta.client_id)
           ? removed.meta.client_id
           : null;
@@ -646,11 +673,13 @@ export class FileVaultBackend implements GrantVault {
           if (c.account) return true;
           if (hasUnbound) return true;
           if (removedWideId) return c.client_id !== removedWideId || referencedWideIds.has(c.client_id);
-          return referencedWideIds.size > 0;
+          if (removed) return referencedWideIds.size > 0;
+          return remainingByo.length > 0;
         });
+        purgedClient = shape.clients.length < clientsBefore;
       }
-      this.write(shape);
-      return true;
+      if (removed || purgedClient) this.write(shape);
+      return { disconnected: Boolean(removed), purgedClient };
     });
   }
 

@@ -23,18 +23,17 @@ export function serializeFilesystemId(id: bigint): FilesystemId {
   return id >= MIN_SAFE_FS_ID && id <= MAX_SAFE_FS_ID ? Number(id) : id.toString();
 }
 
+function parseFilesystemId(value: unknown): bigint | null {
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'number') return Number.isSafeInteger(value) ? BigInt(value) : null;
+  if (typeof value === 'string') return /^-?\d+$/.test(value) ? BigInt(value) : null;
+  return null;
+}
+
 export function sameFilesystemId(a: unknown, b: unknown): boolean {
-  if (a === undefined || a === null || b === undefined || b === null) return false;
-  if (typeof a === 'bigint' || typeof b === 'bigint') {
-    try { return BigInt(a as bigint | number | string) === BigInt(b as bigint | number | string); } catch { return false; }
-  }
-  if (typeof a === 'number' && typeof b === 'number') return Number.isSafeInteger(a) && Number.isSafeInteger(b) && a === b;
-  if (typeof a === 'string' && typeof b === 'string') return /^-?\d+$/.test(a) && a === b;
-  if ((typeof a === 'number' && Number.isSafeInteger(a) && typeof b === 'string' && /^-?\d+$/.test(b))
-    || (typeof b === 'number' && Number.isSafeInteger(b) && typeof a === 'string' && /^-?\d+$/.test(a))) {
-    try { return BigInt(a) === BigInt(b); } catch { return false; }
-  }
-  return false;
+  const left = parseFilesystemId(a);
+  const right = parseFilesystemId(b);
+  return left !== null && right !== null && left === right;
 }
 
 export function sameRootIdentity(
