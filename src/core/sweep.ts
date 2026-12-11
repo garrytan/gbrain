@@ -107,6 +107,8 @@ export interface SweepOpts {
   batchLimit?: number;
   /** Wall-clock budget; the sweep stops between items when exceeded. Default 5000. */
   budgetMs?: number;
+  /** External abort signal (e.g. serve shutdown) that stops the sweep at the next checkpoint. */
+  signal?: AbortSignal;
   /** The clock the budget reads (test seam, so a test's timing does not depend on machine load). Default Date.now. */
   now?: () => number;
   /** Recency window (days) for "recently-modified pages". Default 7. */
@@ -190,13 +192,19 @@ export async function runMaintenanceSweep(
     if (existing) existing.count += count;
     else report.skipped.push({ reason, count });
   };
-  const overBudget = () => now() >= deadline;
-  const budgetLeft = () => budgetMs > 0 ? Math.max(0, deadline - now()) / budgetMs : 0;
+  const overBudget = () => Boolean(opts.signal?.aborted) || now() >= deadline;
+  const budgetLeft = () => opts.signal?.aborted ? 0 : budgetMs > 0 ? Math.max(0, deadline - now()) / budgetMs : 0;
 
   // Budget abort signal: threads into the fence pass's per-page loop so a
   // long item can be interrupted at its own checkpoints. unref'd — the sweep must never hold the
   // process open (the serve unref convention).
   const budgetController = new AbortController();
+  const forwardAbort = () => budgetController.abort();
+  if (opts.signal?.aborted) {
+    budgetController.abort();
+  } else if (opts.signal) {
+    opts.signal.addEventListener('abort', forwardAbort, { once: true });
+  }
   const budgetTimer = setTimeout(
     () => budgetController.abort(),
     Math.max(0, deadline - now()),
@@ -287,7 +295,7 @@ export async function runMaintenanceSweep(
           sourceId,
           batchLimit,
           overBudget,
-          signal: new AbortController().signal,
+          signal: opts.signal ?? new AbortController().signal,
           capabilities: opts.capabilities,
           now,
           report,
@@ -306,6 +314,7 @@ export async function runMaintenanceSweep(
     log(`[sweep] sweep failed: ${e instanceof Error ? e.message : String(e)}`);
   } finally {
     clearTimeout(budgetTimer);
+    opts.signal?.removeEventListener('abort', forwardAbort);
   }
 
   report.durationMs = now() - started;
@@ -1134,10 +1143,12 @@ export function armStartupSweep(
   const setT = opts.setTimeoutFn ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
   const clearT = opts.clearTimeoutFn
     ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
+  const controller = new AbortController();
   const run = opts.sweep
-    ?? ((e: BrainEngine) => runMaintenanceSweep(e, { sourceId: opts.sourceId }));
+    ?? ((e: BrainEngine) => runMaintenanceSweep(e, { sourceId: opts.sourceId, signal: controller.signal }));
 
   const handle = setT(() => {
+    if (controller.signal.aborted) return;
     Promise.resolve()
       .then(() => run(engine))
       .catch(() => { /* startup sweep is best-effort; never crash serve */ });
@@ -1146,6 +1157,7 @@ export function armStartupSweep(
 
   return {
     cancel: () => {
+      controller.abort();
       try { clearT(handle); } catch { /* noop */ }
     },
   };
