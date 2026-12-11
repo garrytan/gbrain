@@ -546,6 +546,7 @@ export async function buildSlimPluginFiles(): Promise<SlimBuildResult> {
     target: 'node',
     format: 'esm',
     minify: true,
+    define: { 'process.env.NODE_ENV': 'process.env.NODE_ENV' },
     sourcemap: 'none',
     splitting: false,
     external: ['openclaw/*'],
