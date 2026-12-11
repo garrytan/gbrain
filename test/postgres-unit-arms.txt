@@ -1241,6 +1241,7 @@ test/vector-embedding-parity.test.ts
 test/vector-manifest-probe-bound.test.ts
 test/visibility-fail-closed-derived-writes.test.ts
 test/visibility-repair-scale.test.ts
+test/wave6-concept-provenance-beliefs.test.ts
 test/withdrawal-keeps-trust-9739.test.ts
 test/withdrawal-overlay-concurrency.test.ts
 test/withdrawal-publication-file.test.ts

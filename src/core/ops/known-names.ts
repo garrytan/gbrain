@@ -118,7 +118,9 @@ function encodeCursor(state: CursorState): string {
 
 function decodeCursor(raw: string): CursorState | null {
   try {
-    const v = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as Record<string, unknown>;
+    const bytes = Buffer.from(raw, 'base64url');
+    if (bytes.length === 0 || bytes.toString('base64url') !== raw) return null;
+    const v = JSON.parse(bytes.toString('utf8')) as Record<string, unknown>;
     if (v.v !== 1 || typeof v.s !== 'string' || typeof v.d !== 'string' || !Number.isSafeInteger(v.o) || (v.o as number) < 1) return null;
     if (!HEX64.test(v.s) || !HEX64.test(v.d)) return null;
     return { s: v.s, d: v.d, o: v.o as number };
@@ -254,6 +256,9 @@ const known_names: Operation = {
     if (cursor && (cursor.s !== brainScope || cursor.d !== digest)) {
       throw opError('known_names_changed', 'The names list changed (or the scope did) since the first page was read, so the pages would not fit together.',
         'Start again without cursor and discard the pages read so far.', { retryable: true });
+    }
+    if (cursor && cursor.o >= people.length) {
+      throw invalidParam(ctx, 'known_names', 'cursor', 'known_names: cursor points past the end of this names list', { example: 'eyJ2IjoxLCJzIjoi...' });
     }
     if (!cursor && ifDigest !== undefined && askedScope === brainScope && ifDigest === digest) {
       return { ...head, complete: true, unchanged: true, next_cursor: null };

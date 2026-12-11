@@ -25,6 +25,7 @@
  * is scanned line by line, so a segmented page is never held whole: memory is
  * the returned text plus one segment and at most context paragraphs.
  */
+import { stepCodeFence } from '../fence-scan.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { opError } from './contract.ts';
 import { invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
@@ -41,7 +42,7 @@ export { SECTION_HEADINGS_LISTED };
 export const GET_PAGE_SLICE_PARAMS: Record<string, ParamDef> = {
   section: { type: 'string', description: 'Heading section (first match), with heading_path and edit_target.' },
   grep: { type: 'string', description: 'Only the paragraphs containing this text (case-insensitive substring, not a regex; an inner "a|b" also matches either side), with line numbers and total_matches.', fullSurfaceOnly: true },
-  context: { type: 'number', appliesWith: 'grep', description: 'Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5).', fullSurfaceOnly: true },
+  context: { type: 'number', appliesWith: 'grep', description: 'Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, max 5).', fullSurfaceOnly: true },
 };
 
 export const DEFAULT_GREP_CONTEXT = 1;
@@ -300,16 +301,21 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
   };
   let para: Paragraph | null = null;
   let paraIsRow = false;
-  let inFence = false;
+  let openFence: string | null = null;
+  const overlap = needles.reduce((max, n) => Math.max(max, n.length), 0) - 1;
+  let previousTail = '';
   for await (const l of documentLines(stream)) {
-    if (!l.continued && /^\s*(```|~~~)/.test(l.text)) inFence = !inFence;
+    if (!l.continued) {
+      previousTail = '';
+      openFence = stepCodeFence(l.text, openFence).open;
+    }
     if (!l.continued && !l.text.trim()) {
       if (para) close(para);
       para = null;
       continue;
     }
     // A table has no blank lines, so each row is its own record instead of one paragraph (#9104).
-    const row = !l.continued && !inFence && l.text.trimStart().startsWith('|');
+    const row = !l.continued && openFence === null && l.text.trimStart().startsWith('|');
     if (para && !l.continued && (row || paraIsRow)) {
       close(para);
       para = null;
@@ -322,7 +328,8 @@ export async function readGrep(stream: AsyncIterable<Buffer>, term: string, cont
     if (para.text.length <= budget) para.text += sep + head(l.text, budget + 1 - para.text.length);
     para.line_end = l.line;
     if (!para.match) {
-      const low = l.text.toLowerCase();
+      const low = previousTail + l.text.toLowerCase();
+      previousTail = overlap > 0 ? low.slice(-overlap) : '';
       if (needles.some(n => low.includes(n))) para.match = true;
     }
   }

@@ -1,0 +1,8 @@
+<!-- public-surface: no-behavior-change: additive relay webhook subcommand and serve/worker flags; existing v1 and v2 relay commands and flags unchanged -->
+**Add Agent Relay v2 quiescence-first git handoff, hardened connect-time SSRF guard, Standard Webhooks v1.0.0 with CLI management, and Direct Tailnet WhoIs verification.**
+
+### Added
+- Add quiescence-first `relay_session_handoff` execution supporting `patch_bundle` and non-mutating `git_ref` transfer via temporary `GIT_INDEX_FILE`, pre-quiesce secret, binary, sensitive-config, and upstream reachability gates, isolated standalone worktree staging under `<GBRAIN_HOME>/relay-worktrees/`, exact-OID remote ref cleanup, stage rollback with lazy resume, `failed_uncertain` command-bound reconciliation, and explicit `allow_unverified_fork` recovery for offline source workers.
+- Add hardened outbound SSRF guard (`src/relay-session/net-guard-v2.ts`) with pre-URL authority checks, full IPv4 and IPv6 special/private/transition range blocking, immutable metadata carve-outs, single-DNS-resolution connect-time IP pinning over raw TCP/TLS, mixed-DNS refusal, and redirect blocking.
+- Add Standard Webhooks v1.0.0 signing, verification, replay-window protection, transactional delivery outbox, mid-flight grant/RBAC pre-send checks, dead-letter queue replay, sanitizer secret-needle protection, and `gbrain relay webhook <create|list|pause|resume|delete|deliveries|replay>` CLI commands with mode-0600 `--out-secret-file`.
+- Add Direct Tailnet WhoIs verification over the local `tailscaled` socket (`--tailnet-whois-socket`) with self-IP blocking and strict refusal under `--behind-serve` and `--funnel`, plus `--webhook-allow-cidr`, `--allow-sensitive-config-files`, `--path`, and `--push-remote` serve and worker flags.

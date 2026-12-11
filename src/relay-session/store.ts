@@ -19,6 +19,7 @@ import {
 } from './errors.ts';
 import { resolveDefaultRelayV2DbPath } from './paths.ts';
 import { relayV2Sanitize, type RelayV2SanitizeOpts } from './sanitize.ts';
+import { collectWebhookSecretNeedles, enqueueWebhookDeliveriesForEventInTx, scrubWebhookDeliveriesForSeqInTx } from './webhooks.ts';
 import { openHardenedRelayV2Db } from './store-open.ts';
 import {
   emptyRollingSnapshot,
@@ -225,19 +226,16 @@ export class RelayV2Store {
     return this.inReadTx(fn);
   }
 
-  /** Return effective sanitizer options configured for a session (including target repo roots). */
+  /** Return effective sanitizer options configured for a session (including target repo roots & webhook secret needles). */
   getSanitizeOptsForSession(sessionId?: string): RelayV2SanitizeOpts {
-    if (!sessionId) return this.defaultSanitizeOpts;
-    const base = this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    const base = sessionId ? (this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts) : this.defaultSanitizeOpts;
+    const whNeedles = collectWebhookSecretNeedles(this);
+    const mergedExtra = whNeedles.length > 0 ? [...(base.extraNeedles ?? []), ...whNeedles] : base.extraNeedles;
+    if (!sessionId) return mergedExtra ? { ...base, extraNeedles: mergedExtra } : base;
     const row = this.prepareCached('SELECT t.allowed_workspace_roots_json FROM relay_v2_sessions s JOIN relay_v2_targets t ON t.target_id = s.lease_owner_target_id WHERE s.session_id = ?').get(sessionId) as { allowed_workspace_roots_json?: string } | null;
-    if (!row?.allowed_workspace_roots_json) return base;
-    try {
-      const parsed = JSON.parse(row.allowed_workspace_roots_json) as unknown;
-      const roots = Array.isArray(parsed) ? parsed.filter((r): r is string => typeof r === 'string' && r.length > 0) : [];
-      return roots.length > 0 ? { ...base, allowedWorkspaceRoots: [...(base.allowedWorkspaceRoots ?? []), ...roots] } : base;
-    } catch { // silent-read-ok: malformed allowed_workspace_roots_json falls back to session sanitizer opts
-      return base;
-    }
+    let roots: string[] = [];
+    try { const p = row?.allowed_workspace_roots_json ? JSON.parse(row.allowed_workspace_roots_json) : null; if (Array.isArray(p)) roots = p.filter((r): r is string => typeof r === 'string' && r.length > 0); } catch { /* silent-read-ok */ }
+    return { ...base, ...(mergedExtra ? { extraNeedles: mergedExtra } : {}), ...(roots.length > 0 ? { allowedWorkspaceRoots: [...(base.allowedWorkspaceRoots ?? []), ...roots] } : {}) };
   }
 
   close(): void {
@@ -1084,8 +1082,9 @@ export class RelayV2Store {
     const dedupeExpiresAt = new Date(nowMs + dedupeTtlMs).toISOString();
     const maxRetainedEvents = opts.maxRetainedEvents ?? RELAY_V2_DEFAULT_MAX_RETAINED_EVENTS;
     const maxRetainedBytes = opts.maxRetainedBytes ?? RELAY_V2_DEFAULT_MAX_RETAINED_BYTES;
-    const sanitizeOpts: RelayV2SanitizeOpts =
-      opts.sanitizeOpts ?? this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    const baseSan = opts.sanitizeOpts ?? this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    const whNeedles = collectWebhookSecretNeedles(this);
+    const sanitizeOpts: RelayV2SanitizeOpts = whNeedles.length > 0 ? { ...baseSan, extraNeedles: [...(baseSan.extraNeedles ?? []), ...whNeedles] } : baseSan;
 
     const result = this.inImmediateTx(() => {
       const sess = this.prepareCached(
@@ -1139,9 +1138,7 @@ export class RelayV2Store {
           Boolean(findDedupe.get(sessionId, eventId) || findRetainedEvent.get(sessionId, eventId)),
       });
 
-      for (const seq of seqsToRedactInDb) {
-        redactPriorEvent.run(sessionId, seq);
-      }
+      for (const seq of seqsToRedactInDb) { redactPriorEvent.run(sessionId, seq); scrubWebhookDeliveriesForSeqInTx(this, sessionId, seq, nowIso); }
 
       let lastSeq = sess.last_seq;
       let latestPlanJson: string | null = null;
@@ -1188,6 +1185,7 @@ export class RelayV2Store {
           bytes,
         );
         insertDedupe.run(sessionId, ev.event_id, seq, payloadSha, dedupeExpiresAt);
+        enqueueWebhookDeliveriesForEventInTx(this, { sessionId, eventSeq: seq, eventId: ev.event_id, eventKind: ev.kind, eventTs: ev.ts, leaseEpoch, redacted: isRedacted, payloadJson: storedPayload, nowMs });
         if (ev.kind === 'plan.update' && !isRedacted && sanitizedObj !== null) {
           latestPlanJson = JSON.stringify(sanitizedObj.plan ?? sanitizedObj);
         }

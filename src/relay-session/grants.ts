@@ -154,6 +154,9 @@ export function issueRelayV2Grant(store: RelayV2Store, opts: IssueRelayV2GrantOp
   if ((opts.allowed_tailnet_node_id || opts.allowed_tailnet_tag) && requireRoute !== 'tailnet') {
     throw new Error('allowed_tailnet_node_id / allowed_tailnet_tag require require_route="tailnet"');
   }
+  if (opts.allowed_tailnet_tag && !/^tag:[A-Za-z0-9_-]+$/.test(opts.allowed_tailnet_tag)) {
+    throw new Error('allowed_tailnet_tag must match ^tag:[A-Za-z0-9_-]+$');
+  }
 
   if (opts.bound_session_id && opts.role !== 'observer') {
     throw new Error('bound_session_id is only permitted on role="observer" grants');

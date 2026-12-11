@@ -71,6 +71,9 @@ export const INTERACTIVE_IO_ALLOW: Readonly<Record<string, Readonly<Record<strin
   'src/commands/hook.ts': {
     'process.stdin.on': 'harness hook payload: bounded, fail-open stream read with its own hard timeout (a hook never blocks the agent)',
   },
+  'src/commands/relay-v2-worker.ts': {
+    'process.stdin.on': 'Claude Code PreToolUse/Elicitation hook-bridge payload: bounded, fail-closed stream read under the hook deadline',
+  },
   'src/shadow/child.ts': {
     createInterface: 'stdin IS the data: the shadow supervisor pipes mirrored reads to its child line by line until EOF',
   },

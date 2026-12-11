@@ -195,7 +195,6 @@ src/commands/doctor/checks/google-calendar.ts#googleCalendarReadableCheck	capabi
 src/commands/doctor/checks/grant-new-ops.ts#checkGrantNewOps	capability_refusal_swallowed	1
 src/commands/doctor/checks/grant-new-ops.ts#checkGrantNewOps	catch_empty	1
 src/commands/doctor/checks/graph-embedding.ts#checkBrainstormHealth	capability_refusal_swallowed	2
-src/commands/doctor/checks/graph-embedding.ts#checkBrainstormHealth	catch_empty	2
 src/commands/doctor/checks/graph-embedding.ts#checkEmbeddingWidthConsistency	catch_empty	1
 src/commands/doctor/checks/graph-embedding.ts#checkFactsEmbeddingWidthConsistency	catch_empty	1
 src/commands/doctor/checks/graph-embedding.ts#checkGraphSignalsCoverage	capability_refusal_swallowed	1

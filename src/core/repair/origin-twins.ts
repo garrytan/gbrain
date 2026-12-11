@@ -220,7 +220,7 @@ export const originTwinsRepair: RepairHandler = {
       if (stored.length) throw ownerRefusal(sourceId, context.reason);
       const hash = previewHash({ kind: 'origin-twins-v1', brain_id: scope.brain_id, selection: { source_ids: scope.source_ids }, empty: true });
       if (!opts?.apply) return { items: [], preview_hash: hash, residuals: { groups: 0 }, warnings: [`Source ${sourceId} has no duplicate-origin group; --apply builds the pages_live_origin_key index once no source has one.`] };
-      const built = await buildOriginIndexIfClean(engine, ORIGIN_INDEX_MIGRATION);
+      const built = await buildOriginIndexIfClean(engine, ORIGIN_INDEX_MIGRATION, undefined, { reportBuilding: true });
       return { items: [], preview_hash: opts.expect ?? hash, residuals: { index_present: built.state === 'present' ? 1 : 0 }, warnings: [built.state === 'pending'
         ? `pages_live_origin_key stays pending: ${built.sources.map(s => `source ${s.source_id} still has ${s.groups} group(s)`).join(', ')}.` : `pages_live_origin_key: ${built.state}.`] };
     }
@@ -260,7 +260,7 @@ export const originTwinsRepair: RepairHandler = {
         { fix: previewFix(sourceId), docs: DOCS });
     }
     if (!approved.items.length) {
-      const built = await buildOriginIndexIfClean(engine, ORIGIN_INDEX_MIGRATION);
+      const built = await buildOriginIndexIfClean(engine, ORIGIN_INDEX_MIGRATION, undefined, { reportBuilding: true });
       return { items: [], preview_hash: opts.expect, residuals: { index_present: built.state === 'present' ? 1 : 0 }, warnings: built.state === 'pending'
         ? [`pages_live_origin_key stays pending: ${built.sources.map(s => `source ${s.source_id} still has ${s.groups} group(s)`).join(', ')}.`] : [`pages_live_origin_key: ${built.state}.`] };
     }
@@ -273,7 +273,7 @@ export const originTwinsRepair: RepairHandler = {
       () => repairRequestId(ctx, 'origin-twins', { source_id: pair.source_id, slug: pair.twin.slug }, `${pair.mode}:${pair.survivor.revision}:${pair.twin.revision}`));
     if (last) {
       await clearApprovedSet(ctx.engine, { command: 'origin-twins', hash });
-      const built = await buildOriginIndexIfClean(ctx.engine, ORIGIN_INDEX_MIGRATION);
+      const built = await buildOriginIndexIfClean(ctx.engine, ORIGIN_INDEX_MIGRATION, undefined, { reportBuilding: true });
       ctx.logger.info(built.state === 'pending' ? `pages_live_origin_key stays pending: ${built.sources.map(s => `source ${s.source_id} still has ${s.groups} group(s)`).join(', ')}` : `pages_live_origin_key: ${built.state}`);
     }
     return outcome;

@@ -186,4 +186,138 @@ describe('uploadPageBody', () => {
     await uploadPageBody(resuming, { slug: 'notes/upload', mode: 'create', request_id: FRAME.upload_id }, body, { transient });
     expect(server.parts.join('')).toBe(text);
   });
+
+  test('forwards content_origin to commit_page_upload when supplied', async () => {
+    const server = fakeUploadServer({ maxFrame: 8192 });
+    let commitArgs: Record<string, unknown> | undefined;
+    const spy: UploadToolCall = async (tool, args) => {
+      if (tool === 'commit_page_upload') commitArgs = args;
+      return server.call(tool, args);
+    };
+    await uploadPageBody(spy, { slug: 'notes/upload', mode: 'create', request_id: FRAME.upload_id }, stringUploadBody(text), {
+      transient,
+      content_origin: 'tool_output',
+    });
+    expect(commitArgs).toMatchObject({ content_origin: 'tool_output' });
+  });
+
+  test('runPutFile forwards --content-origin onto commit_page_upload on chunked thin-client upload', async () => {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { runPutFile } = await import('../src/cli/commands/append.ts');
+    const { withEnv } = await import('./helpers/with-env.ts');
+    const server = fakeUploadServer({ maxFrame: 262_144 });
+    let commitArgs: Record<string, unknown> | undefined;
+    const http: ReturnType<typeof Bun.serve> = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req): Promise<Response> {
+        const path = new URL(req.url).pathname;
+        const base = `http://127.0.0.1:${http.port}`;
+        if (path === '/.well-known/oauth-authorization-server') {
+          return Response.json({ issuer: base, token_endpoint: `${base}/token` });
+        }
+        if (path === '/token') {
+          return Response.json({ access_token: 'fixture', token_type: 'bearer', expires_in: 3600, scope: 'read write' });
+        }
+        if (path !== '/mcp' || req.method !== 'POST') {
+          return new Response(null, { status: 405 });
+        }
+        const body = await req.json() as { id?: number; method: string; params?: { name?: string; arguments?: Record<string, unknown>; protocolVersion?: string } };
+        if (body.id === undefined) return new Response(null, { status: 202 });
+        if (body.method === 'initialize') {
+          return Response.json({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: body.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'test', version: '1' } } });
+        }
+        const name = body.params?.name ?? '';
+        const args = body.params?.arguments ?? {};
+        if (name === 'commit_page_upload') commitArgs = args;
+        const result = await server.call(name, args);
+        return Response.json({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: JSON.stringify(result) }] } });
+      },
+    });
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-put-file-origin-'));
+    try {
+      const base = `http://127.0.0.1:${http.port}`;
+      mkdirSync(join(dir, '.gbrain'), { recursive: true });
+      writeFileSync(join(dir, '.gbrain', 'config.json'), JSON.stringify({
+        engine: 'pglite',
+        remote_mcp: { issuer_url: base, mcp_url: `${base}/mcp`, oauth_client_id: 'fixture', oauth_client_secret: 'fixture' },
+      }));
+      const bigFile = join(dir, 'big.md');
+      writeFileSync(bigFile, '# Big Page\n\n' + 'x'.repeat(1_100_000));
+      await withEnv({ GBRAIN_HOME: dir, HOME: dir, GBRAIN_REMOTE_CLIENT_SECRET: undefined }, async () => {
+        const handled = await runPutFile(
+          { name: 'put_page', cliHints: { stdin: 'content' } },
+          ['notes/big-origin', '--file', bigFile, '--content-origin', 'tool_output'],
+          {
+            parse: (_op, argv) => ({
+              slug: argv[0],
+              content_origin: argv[argv.indexOf('--content-origin') + 1],
+            }),
+            connect: async () => { throw new Error('thin client should not open local engine'); },
+            format: () => '',
+          },
+        );
+        expect(handled).toBe(true);
+      });
+      expect(commitArgs).toMatchObject({ content_origin: 'tool_output' });
+    } finally {
+      http.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+});
+
+describe('local oversized put --file refuses --content-origin fail-closed', () => {
+  test('runPutFile fails closed when local file exceeds PAGE_MAX_BYTES with --content-origin', async () => {
+    const { mkdtempSync, mkdirSync, rmSync, truncateSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { runPutFile } = await import('../src/cli/commands/append.ts');
+    const { _resetCliExitVerdictForTests, currentExitCode } = await import('../src/core/cli-force-exit.ts');
+    const { PAGE_MAX_BYTES } = await import('../src/core/page-size-policy.ts');
+    const { withEnv } = await import('./helpers/with-env.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-put-file-local-origin-'));
+    const priorExitCode = process.exitCode;
+    const origStderrWrite = process.stderr.write.bind(process.stderr);
+    let stderr = '';
+    _resetCliExitVerdictForTests();
+    process.stderr.write = ((chunk: string | Uint8Array) => { stderr += String(chunk); return true; }) as typeof process.stderr.write;
+    try {
+      mkdirSync(join(dir, '.gbrain'), { recursive: true });
+      writeFileSync(join(dir, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite' }));
+      const bigFile = join(dir, 'big-local.md');
+      writeFileSync(bigFile, '# Big Local Origin\n\n');
+      truncateSync(bigFile, PAGE_MAX_BYTES + 1024);
+      let connectCalled = false;
+      let formatCalled = false;
+      await withEnv({ GBRAIN_HOME: dir, HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+        const handled = await runPutFile(
+          { name: 'put_page', cliHints: { stdin: 'content' } },
+          ['notes/big-local-origin', '--file', bigFile, '--content-origin', 'tool_output'],
+          {
+            parse: (_op, argv) => ({
+              slug: argv[0],
+              content_origin: argv[argv.indexOf('--content-origin') + 1],
+            }),
+            connect: async () => { connectCalled = true; throw new Error('must fail closed before opening local engine'); },
+            format: () => { formatCalled = true; return ''; },
+          },
+        );
+        expect(handled).toBe(true);
+      });
+      expect(currentExitCode()).toBe(2);
+      expect(stderr).toContain('invalid_params');
+      expect(stderr).toContain('--content-origin');
+      expect(connectCalled).toBe(false);
+      expect(formatCalled).toBe(false);
+    } finally {
+      process.stderr.write = origStderrWrite;
+      _resetCliExitVerdictForTests();
+      process.exitCode = priorExitCode ?? 0;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

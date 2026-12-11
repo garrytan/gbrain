@@ -31,7 +31,7 @@ import { storageLine, type ManagedStorageRecord } from '../shadow/managed-gate.t
 import { readSeedRecord, RESEED_STEPS } from '../shadow/seed.ts';
 import { LIFECYCLE_BUSY_FIX, lifecycleBusyMessage, takeLifecycleLock } from '../shadow/lifecycle-lock.ts';
 import type { SeedStore } from './engine-shadow-seed.ts';
-import { removeSeedIncomplete, removeSeedProgress } from '../shadow/seed-progress.ts';
+import { isInterruptedRetirement, removeSeedIncomplete, removeSeedProgress } from '../shadow/seed-progress.ts';
 import { sameSchema, type SchemaIdentity } from '../shadow/reseed-state.ts';
 import { outsideQuery } from '../shadow/read-pool.ts';
 import { bindEngineToSchema, hasSchemaIdentity, readSchemaIdentity, schemaChanged } from '../shadow/schema-bound.ts';
@@ -600,7 +600,12 @@ async function status(brain: { key: string; dir: string }, json: boolean, out: (
     const s = partial.summary;
     out(`  seed: partial (${s.tables_done}/${s.tables} tables, ${s.rows_copied} rows copied, last progress ${s.last_progress}); next: gbrain engine shadow seed`);
   } else if (partial) {
-    out(`  seed: ${partial.state.replace('_', ' ')} (${partial.reason}); next: ${partial.state === 'damaged_final' ? 'gbrain engine shadow seed --reseed' : 'gbrain engine shadow seed'}`);
+    const next = partial.state === 'damaged_final'
+      ? 'gbrain engine shadow seed --reseed'
+      : partial.state === 'orphaned' && isInterruptedRetirement(brain.dir)
+        ? 'gbrain engine shadow seed --reseed --yes'
+        : 'gbrain engine shadow seed';
+    out(`  seed: ${partial.state.replace('_', ' ')} (${partial.reason}); next: ${next}`);
   } else {
     out(seeded ? `  seed ${seeded.seed_id} finished ${seeded.finished_at}; unseeded gap rows ${seeded.unseeded_gap_rows_total}` : '  seed: none (gbrain engine shadow seed)');
   }
