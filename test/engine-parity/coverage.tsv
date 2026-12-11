@@ -625,7 +625,7 @@ readAdmittedWriteRequests	sync_admission_direct	yes	1	no	yes	yes	serves
 writeSyncAdmissionStamp	sync_admission_direct	yes	2	no	yes	yes	serves
 readSyncAdmissionEffects	sync_admission_direct	yes	1	no	yes	yes	serves
 listLivePageTitles	fact_write_reads_direct	yes	1	no	yes	yes	serves
-computeFactFingerprints	fact_write_reads_direct	yes	1	no	yes	yes	serves
+computeFactFingerprints	fact_write_reads_direct	yes	2	no	yes	yes	serves
 readReceiptBudget	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 listCompactableReceipts	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 listCapacityCounters	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
@@ -666,11 +666,11 @@ cancelWriteRow	journal_group_direct	yes	1	no	yes	yes	serves
 persistenceUpkeepStore	persistence_upkeep_direct	yes	2	no	yes	yes	serves
 listDerivedStreamSlugs	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listMissingPreimages	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
-redactPurgedBeliefKeys	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
-listBeliefCarrierEvents	belief_purge_ledger_direct	yes	2	no	yes	yes	serves
-readBeliefEventValue	belief_purge_ledger_direct	yes	2	no	yes	yes	serves
-rewriteBeliefEventFields	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
-rechainBeliefPriorHash	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+redactPurgedBeliefKeys	belief_purge_ledger_direct	yes	2	no	yes	yes	serves
+listBeliefCarrierEvents	belief_purge_ledger_direct	yes	3	no	yes	yes	serves
+readBeliefEventValue	belief_purge_ledger_direct	yes	3	no	yes	yes	serves
+rewriteBeliefEventFields	belief_purge_ledger_direct	yes	2	no	yes	yes	serves
+rechainBeliefPriorHash	belief_purge_ledger_direct	yes	2	no	yes	yes	serves
 listBeliefQuotingRows	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listPageBeliefLifetimes	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listPagePurgeLiveClaims	belief_purge_ledger_direct	yes	1	no	yes	yes	serves

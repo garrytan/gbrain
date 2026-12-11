@@ -198,6 +198,14 @@ impl WithdrawalMatcher {
         }
     }
 
+    /// `factFingerprintV2Sql(text)` of a Postgres brain on glibc `en_US.utf8`: the fingerprint before v353, which folded
+    /// whitespace and `lower()` by the locale. A purge of a claim also redacts the events a shadow seed or a restore copied
+    /// under it from such a brain, whatever fold this store keeps; it differs from [`Self::current`] only where the two folds treat
+    /// a character apart (U+0085, U+1680 or one of [`EN_US_LOWERED`]).
+    pub(crate) fn locale_v2(&self, text: &str) -> String {
+        hex(&normalize_with(text, en_us_space, en_us_lower_char))
+    }
+
     pub(crate) fn same_claim(&self, a: &str, b: &str) -> bool {
         self.normalize(a) == self.normalize(b)
     }

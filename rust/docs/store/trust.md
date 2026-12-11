@@ -490,8 +490,12 @@ The statements read an event by id and events by lifetime alone; the store reads
   is not a UUID refuses, as its `::uuid` cast does.
 - `redactPurgedBeliefKeys`: the source's fact and take events with one of the fingerprints, and every event of the
   lifetimes, lose value, value hash and prior hash and are marked purged, unless already so; it answers how many it
-  marked. `legacyClaims` (claims that may have a pre-v341 Postgres fingerprint) matches nothing: the store has always
-  folded the one explicit list, as `readLegacyClaimFingerprints` answers none.
+  marked. `legacyClaims` (claims that may have a pre-v353 Postgres fingerprint, `factFingerprintV2Sql`: the `en_US.utf8`
+  locale fold) also match fact and take events recorded under such a claim's v2 fingerprint, where it differs from the
+  store's current one (a claim with U+0085, U+1680 or a code point `en_US.utf8` lowercases differently) and whose stored
+  `fact` (else `claim`) has the claim's current fingerprint; every fact and take event of those subject keys is
+  redacted, as `legacySubjectKeysSql` does. A shadow seed, shadow follow or restore from an upgraded Postgres brain copies
+  such events with their `claim_fp` as it was (`insertBeliefEvents`). `readLegacyClaimFingerprints` still answers none.
 - `listBeliefCarrierEvents`, `readBeliefEventValue`, `rewriteBeliefEventFields`, `rechainBeliefPriorHash`: the
   carrying-field redaction. A rewrite keeps the event's prior hash only while an earlier event of the same subject key
   (any kind, through the `t 0x09 0x03` subject index) has it as value hash; the re-chain moves the subject's later events
