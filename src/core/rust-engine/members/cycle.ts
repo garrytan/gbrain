@@ -9,4 +9,6 @@ export const CYCLE_MEMBERS = {
   ensureDreamMapConfigRow: 'config',
   lockDreamMapConfigRow: 'config',
   writeDreamMapConfigRow: 'config',
+  listDreamAtomPages: 'pages',
+  listSynthesisPageBodies: 'pages',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

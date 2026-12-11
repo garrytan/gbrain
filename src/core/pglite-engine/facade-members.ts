@@ -98,6 +98,13 @@ import type { PageReadPolicy } from '../types.ts';
 import { validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, rowToChunk, rowToSearchResult, isUndefinedTableError, warnOncePerProcess } from '../utils.ts';
 import * as factsImpl from '../engine-sql/facts.ts';
 import { scopedRead, unscopedExecutor } from '../engine-sql/brands.ts';
+import * as pageExtractionStateImpl from '../engine-sql/page-extraction-state.ts';
+import type { PageExtractionCommit, PageExtractionPipeline } from '../engine-sql/page-extraction-state.ts';
+import * as extractBookkeeping from '../engine-sql/extract-bookkeeping.ts';
+import * as attendancePages from '../engine-sql/attendance-pages.ts';
+import * as atomBacklogImpl from '../engine-sql/atom-backlog.ts';
+import * as doctorDerivedImpl from '../engine-sql/doctor-derived.ts';
+import type { PageAtRevisionRef } from '../engine.ts';
 import * as timelineImpl from '../engine-sql/timeline.ts';
 import * as sourcesImpl from '../engine-sql/sources.ts';
 import * as mentionPassImpl from '../engine-sql/mention-pass.ts';
@@ -206,6 +213,9 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     listPurgeProbeItems(probe: factsPurgePlanImpl.PurgeProbe & { kind: 'named' }) { return factsPurgePlanImpl.listPurgeProbeItems(this.rawRead, probe); }
     readChunkKeepState(pageId: number, provenanceModel: string | null, column: projectionRebuildImpl.KeepColumn) { return projectionRebuildImpl.readChunkKeepState(this.rawRead, pageId, provenanceModel, column); }
     clearUnkeptChunkVectors(pageId: number, provenanceModel: string | null, column: projectionRebuildImpl.KeepColumn, currentIds: readonly number[]) { return projectionRebuildImpl.clearUnkeptChunkVectors(this.rawRead, pageId, provenanceModel, column, currentIds); }
+    readChunkInputHashes(pageId: number) { return projectionRebuildImpl.readChunkInputHashes(this.rawRead, pageId); }
+    clearChunkEmbeddingsByIds(pageId: number, column: projectionRebuildImpl.KeepColumn, ids: readonly number[]) { return projectionRebuildImpl.clearChunkEmbeddingsByIds(this.rawRead, pageId, column, ids); }
+    writeChunkInputHashes(pageId: number, ids: readonly number[], hashes: readonly string[]) { return projectionRebuildImpl.writeChunkInputHashes(this.rawRead, pageId, ids, hashes); }
     setProjectionChunkerVersion(sourceId: string, slug: string, version: number) { return projectionRebuildImpl.setProjectionChunkerVersion(this.rawRead, sourceId, slug, version); }
     hasDrainableProjectionJob(opts: { media?: boolean } = {}) { return projectionRebuildImpl.hasDrainableProjectionJob(this.rawRead, opts); }
     readChunkRowsFingerprint(pageId: number) { return projectionRebuildImpl.readChunkRowsFingerprint(this.rawRead, pageId); }
@@ -541,6 +551,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readFactForForget(id: number) { return factsTrustImpl.readFactForForget(this.rawRead, id); }
     // The delete and its history marks commit together, on the engine itself too (a savepoint inside a transaction).
     pruneHoldingPageVersions(pageId: number) { return this.transaction(tx => versionPrune.pruneHoldingPageVersions(tx, pageId)); }
+    pruneInlineVersionsById(page: { pageId: number; sourceId: string; slug: string; type?: string | null; keep?: number | null }, versionIds: readonly number[]) { return this.transaction(tx => versionPrune.pruneInlineVersionsById(tx, page, versionIds)); }
     countPageVersionRows(pageId: number) { return versionPrune.countPageVersionRows(this, pageId); }
     readCurrentWriteTrust() { return transactionSettingsImpl.readCurrentWriteTrust(unscopedExecutor(this.engineSql, 'transaction settings: write trust read ran through the transaction executeRaw')); }
     listLiveSlugSourceIds(slug: string) { return listReadsImpl.listLiveSlugSourceIds(this.rawRead, slug); }
@@ -814,6 +825,13 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readPageFileOrigin(sourceId: string, slug: string, opts?: { includeDeleted?: boolean }) { return factsCycleImpl.readPageFileOrigin(this.rawRead, sourceId, slug, opts); }
     listMentionSourceIds() { return mentionPassImpl.listMentionSourceIds(this); }
     readPageStampTimes(slugs: string[], sourceIds: string[]) { return mentionReadsImpl.readPageStampTimes(this, slugs, sourceIds); }
+    readPageRevisionForShare(sourceId: string, slug: string) { return mentionReadsImpl.readPageRevisionForShare(this, sourceId, slug); }
+    readExplainPage(sourceId: string, slug: string) { return mentionReadsImpl.readExplainPage(this, sourceId, slug); }
+    readExplainScanPage(sourceId: string, slug: string, version: number) { return mentionReadsImpl.readExplainScanPage(this, sourceId, slug, version); }
+    countMentionLinksTo(pageId: number, sourceId: string, targets: readonly string[]) { return mentionReadsImpl.countMentionLinksTo(this, pageId, sourceId, targets); }
+    readPageNameText(sourceId: string, slug: string) { return mentionReadsImpl.readPageNameText(this, sourceId, slug); }
+    listFrontmatterAliasNorms(sourceId: string, slug: string) { return mentionReadsImpl.listFrontmatterAliasNorms(this, sourceId, slug); }
+    listRejectedDeclarationPages(sourceId: string, types: readonly string[], pattern: string) { return mentionReadsImpl.listRejectedDeclarationPages(this, sourceId, types, pattern); }
     pruneSatisfiedWantedMarkers(sourceIds: string[]) { return notifierImpl.pruneSatisfiedWantedMarkers(this.engineSql, sourceIds); }
     recordNotifierSyncerHost(sourceId: string, hostId: string) { return notifierImpl.recordNotifierSyncerHost(this.engineSql, sourceId, hostId); }
     async readOpCheckpointDoc(op: string, fingerprint: string) { return takeProposals.readOpCheckpointDoc(this, op, fingerprint); }

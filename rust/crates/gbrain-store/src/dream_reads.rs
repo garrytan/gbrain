@@ -222,8 +222,9 @@ impl Store {
     }
 
     /// `listDreamAtomPages(sourceId)`: the live `atom` pages of the source with no
-    /// `imported_from`: `{ slug, title, compiled_truth, frontmatter, private }`, where `private` is
-    /// whether `policy` (the no-caller page policy) hides the page.
+    /// `imported_from`: `{ slug, title, compiled_truth, revision, frontmatter, private }`, where
+    /// `revision` is the page's knowledge revision and `private` is whether `policy` (the no-caller
+    /// page policy) hides the page.
     pub fn list_dream_atom_pages(
         &self,
         source_id: &str,
@@ -244,6 +245,7 @@ impl Store {
                 "slug": page.slug,
                 "title": page.title,
                 "compiled_truth": page.compiled_truth,
+                "revision": page.knowledge_revision,
                 "frontmatter": page.frontmatter,
                 "private": hidden,
             }));

@@ -2963,6 +2963,12 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * at most HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE older ones, marks the history it cut; answers how many it deleted.
    */
   pruneHoldingPageVersions(pageId: number): Promise<number>;
+  /**
+   * #9737 (engine-sql/version-prune.ts): deletes exactly the named inline (not segmented) versions of the page, under the caller's
+   * page lock, marks the history it cut and answers how many it deleted. An agent_policy page, a soft-deleted page, a page no longer at
+   * `sourceId`/`slug` or of another `type`, and the page's newest `keep` versions keep every version.
+   */
+  pruneInlineVersionsById(page: { pageId: number; sourceId: string; slug: string; type?: string | null; keep?: number | null }, versionIds: readonly number[]): Promise<number>;
 
   // Stats + health
   /**

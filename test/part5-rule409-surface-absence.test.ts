@@ -21,8 +21,13 @@ const PART7A_CHRONICLE_ALLOWED = [
   'readPageTruthLead',
   'reserveChronicleJudgeSlot',
 ];
+// Part 8.1's synthesize page reads, each served on all three engines:
+// listDreamAtomPages, listSynthesisPageBodies: test/engine-parity/dream-cycle-reads.test.ts (atoms with their privacy and revision, page bodies by slug).
 // scrubGenerationPageRows, scrubGenerationTextRows: test/engine-parity/generation-ledger-members.test.ts (the purge scrubs of the generation ledger).
+// listAttendanceMatches: test/engine-parity/attendance-pages.test.ts (a meeting's attendees resolve to one live person page).
 const PART8_81_ALLOWED = [
+  'listDreamAtomPages',
+  'listSynthesisPageBodies',
   'scrubGenerationPageRows',
   'scrubGenerationTextRows',
 ];

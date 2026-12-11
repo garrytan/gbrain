@@ -17,7 +17,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // part7b-7375
   // part7b-74
   // part7b-76
-  'readDreamJobStatus',
+  'readDreamJobStatus', 'readChunkInputHashes',
   'lockDreamMapConfigRow',
   'hasWakeTermsAcceptance',
   'readOauthAccessTokenRows',
@@ -272,6 +272,15 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readPageDatabaseOnlyReason',
   'listMentionSourceIds',
   'readPageStampTimes',
+  'readPageRevisionForShare',
+  'readExplainPage',
+  'readExplainScanPage',
+  'countMentionLinksTo',
+  'readPageNameText',
+  'listFrontmatterAliasNorms',
+  'listRejectedDeclarationPages',
+  'listDreamAtomPages',
+  'listSynthesisPageBodies',
   'readStoredPageTier',
   'readRetirementHop',
   'probeTargetRows',
@@ -597,6 +606,8 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   lockEffectGuard: 'nothing: the lock is released when the call ends, so running it again repeats no write',
   deleteProjectionJob: 'hasDrainableProjectionJob',
   clearUnkeptChunkVectors: 'readChunkKeepState',
+  clearChunkEmbeddingsByIds: 'readChunkInputHashes for that page (a cleared chunk records no input hash)',
+  writeChunkInputHashes: 'readChunkInputHashes for that page',
   setProjectionChunkerVersion: 'readProjectionHead',
   queuePageProjectionJob: 'readProjectionHead',
   deleteUnkeptChunks: 'readChunkKeepState',
@@ -736,6 +747,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
 
   insertConfigIfAbsent: 'readStoredConfigValue for that key',
   setTakeSupersededBy: 'operator inspection required',
+  pruneInlineVersionsById: 'getVersions for that slug',
   pruneHoldingPageVersions: 'nothing: no rerun is needed. A prune deletes only the oldest excess versions, at most 100 versions a call and never one of the newest 5, and the next save of the holding page prunes again, so a lost prune is drained there',
   supersedeDuplicateFacts: 'operator inspection required',
   linkStruckDuplicateFacts: 'operator inspection required',

@@ -189,6 +189,7 @@ test/engine-parity/chat-census-direct.test.ts
 test/engine-parity/checkpoint-records-direct.test.ts
 test/engine-parity/checkpoint-validation-direct.test.ts
 test/engine-parity/chronicle-backfill.test.ts
+test/engine-parity/chunk-input-hashes.test.ts
 test/engine-parity/chunk-page-segmented.test.ts
 test/engine-parity/chunk-safe-fence.test.ts
 test/engine-parity/chunk-vector-overflow.test.ts
@@ -214,6 +215,7 @@ test/engine-parity/derivation-record-direct.test.ts
 test/engine-parity/derivation-sweep-direct.test.ts
 test/engine-parity/doctor-fence-census.test.ts
 test/engine-parity/dream-config-direct.test.ts
+test/engine-parity/dream-cycle-reads.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
 test/engine-parity/effect-settle-direct.test.ts
@@ -276,6 +278,7 @@ test/engine-parity/managed-sync-statements-direct.test.ts
 test/engine-parity/mcp-lifetime-direct.test.ts
 test/engine-parity/mcp-log-direct.test.ts
 test/engine-parity/member-token-direct.test.ts
+test/engine-parity/mention-reads.test.ts
 test/engine-parity/nearest-fact-rows-direct.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/newest-facts-direct.test.ts
@@ -423,6 +426,7 @@ test/engine-parity/untiled-scan-direct.test.ts
 test/engine-parity/uuid-text-errors-direct.test.ts
 test/engine-parity/vectorless-chunks-direct.test.ts
 test/engine-parity/version-purge-reads-direct.test.ts
+test/engine-parity/versions-prune-policy.test.ts
 test/engine-parity/versions-raw.test.ts
 test/engine-parity/wake-due-direct.test.ts
 test/engine-parity/wake-forget-direct.test.ts

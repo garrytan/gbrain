@@ -333,7 +333,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'expireFactsOfGonePages', 'lockSourceShared', 'lockAgentWritebackSetting',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
   'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates', 'detachFenceRowFacts',
-  'setTakeSupersededBy', 'pruneHoldingPageVersions', 'insertConfigIfAbsent',
+  'setTakeSupersededBy', 'pruneHoldingPageVersions', 'pruneInlineVersionsById', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'insertConfigIfAbsent',
   // The chronicle ledger writes: the store chronicleStore returns writes through the engine itself, so the call is unmapped.
   'chronicleStore', 'upsertChronicleRow', 'reserveChronicleJudgeSlot', 'pruneChronicleReservations',
   // Part 6 writes retain fail-closed invalidation until a complete relation plan exists.
