@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { DerivedLinkLockBusyError, lockDerivedLinkPages } from '../src/core/derived-link-lock.ts';
-import { replaceDerivedLinksBatchOrReplay } from '../src/core/derived-links.ts';
+import { replaceDerivedLinks, replaceDerivedLinksBatchOrReplay } from '../src/core/derived-links.ts';
 import { extractStaleFromDB } from '../src/commands/extract.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -71,6 +71,40 @@ describe('lockDerivedLinkPages engine gating (#9535)', () => {
       { origin: { slug: 'notes/free', sourceId: 'default', expectedRevision: 'r2', sourceIncarnation: 'i1' }, links: [] },
     ]);
     expect(out).toEqual(['lock_busy', { created: 1, removed: 0 }]);
+  });
+
+  test('replaceDerivedLinks locks wanted slug targets inside bounded lockDerivedLinkPages before replaceWantedLinks', async () => {
+    let lockedKeys: Array<{ sourceId: string; slug: string }> = [];
+    const fakeTx = {
+      kind: 'postgres',
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_settings')) return [{ value: '0', ms: '0' }];
+        return [];
+      },
+      lockPageKeys: async (keys: Array<{ sourceId: string; slug: string }>) => {
+        lockedKeys = keys;
+        throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+      },
+    };
+    const fakeEngine = {
+      transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(fakeTx),
+      executeRaw: async () => [],
+      markBeliefCommits: async () => {},
+    } as unknown as BrainEngine;
+    await expect(replaceDerivedLinks(
+      fakeEngine,
+      { slug: 'notes/origin', sourceId: 'default', expectedRevision: 'r1', sourceIncarnation: 'i1' },
+      [],
+      {
+        semanticsPrimed: true,
+        lockTimeoutMs: 1000,
+        wanted: {
+          producers: ['body'],
+          rows: [{ producer: 'body', ref_kind: 'slug', target_source_id: 'default', target_ref: 'notes/wanted-busy', link_type: 'references', context: '' }],
+        },
+      },
+    )).rejects.toBeInstanceOf(DerivedLinkLockBusyError);
+    expect(lockedKeys).toContainEqual({ sourceId: 'default', slug: 'notes/wanted-busy' });
   });
 });
 

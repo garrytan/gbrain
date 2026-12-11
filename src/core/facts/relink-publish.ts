@@ -39,6 +39,8 @@ import { normalizeTargetFences } from '../fence-repair/import-step.ts';
 import { refuseUnparsedRewrite } from '../fence-repair/refusal.ts';
 import { pageFencesNormalized } from '../fence-repair/report.ts';
 import { segmentedOverCeiling, wholeBodySnapshot } from '../persistence/segmented-apply.ts';
+import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
+import { isTrustTier, minTrust, type TrustTier } from '../trust/tier.ts';
 
 export const RELINK_OPERATION = 'relink_facts';
 
@@ -61,7 +63,7 @@ export function relinkFactHash(snapshot: FactSnapshot): string {
 export type RelinkSkipReason = 'revision_conflict' | 'withdrawn' | 'claim_unfenceable' | 'visibility_conflict';
 
 type Classified =
-  | { id: number; action: 'link'; value: Record<string, unknown> }
+  | { id: number; action: 'link'; value: Record<string, unknown>; trustTier?: TrustTier; flagged?: boolean }
   | { id: number; action: 'retire'; duplicateOf: number }
   | { id: number; action: 'skip'; reason: RelinkSkipReason };
 
@@ -171,7 +173,7 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
       continue;
     }
     seen.set(key, { id: f.id, visibility });
-    out.push({ id: f.id, action: 'link', value: v });
+    out.push({ id: f.id, action: 'link', value: v, ...(isTrustTier(snap.trust_tier) ? { trustTier: snap.trust_tier } : {}), ...(snap.flagged ? { flagged: true } : {}) });
   }
   return out;
 }
@@ -222,9 +224,24 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
     }
     ({ compiled_truth: body, timeline } = fenced);
   }
-  const page = links.length ? await (await import('../persistence/page-prepare.ts')).preparePageMutation(engine, { ...row, intent: {
+  const pendingNums: number[] = [];
+  let pendingTier: TrustTier | null = null;
+  let pendingUnconfirmed = false;
+  for (const link of links) {
+    if (link.trustTier && link.trustTier !== 'user_confirmed') {
+      pendingNums.push(rowNums.get(link.id)!);
+      pendingTier = pendingTier ? minTrust(pendingTier, link.trustTier) : link.trustTier;
+      if (link.flagged === true) pendingUnconfirmed = true;
+    }
+  }
+  const prepareRelinkPage = async () => (await import('../persistence/page-prepare.ts')).preparePageMutation(engine, { ...row, intent: {
     content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body, timeline }, snapshot.tags), expected_revision: observedRevision, force: false,
-  } }, config) : undefined;
+  } }, config);
+  const page = links.length
+    ? await (pendingNums.length && pendingTier
+      ? withPendingFenceRows({ sourceId: row.source_id, slug: row.slug, rowNums: pendingNums, tier: pendingTier, unconfirmed: pendingUnconfirmed }, prepareRelinkPage)
+      : prepareRelinkPage())
+    : undefined;
   if (page && page.observedRevision !== observedRevision) throw changed('The relink target page changed during preparation.');
 
   const validate = async (tx: BrainEngine) => {

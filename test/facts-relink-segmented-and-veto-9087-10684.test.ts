@@ -11,6 +11,8 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
+import { fenceTrustMarker } from '../src/core/eligibility/fence-overlay.ts';
+import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { inferFactSubject, parseNonNameTokens } from '../src/core/facts/subject-infer.ts';
 import { runFactsRelink } from '../src/core/facts/relink.ts';
 import { formatRelinkReport } from '../src/commands/facts.ts';
@@ -41,11 +43,12 @@ for (const backend of testBackends()) describe(`facts relink segmented pages & v
   });
 
   test('#9087: relinks facts onto segmented entity pages <= 24 MiB and classifies > 24 MiB pages as page_too_large in dry-run and apply', async () => {
-    await createSegmentedPage(engine, {
+    const segAcme = await createSegmentedPage(engine, {
       slug: 'companies/acme-example',
       truth: '# Acme Example\n\nSegmented entity profile.\n',
       meta: { type: 'company', title: 'Acme Example' },
     });
+    await setRowTier(engine, { table: 'pages', id: segAcme.id, sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' });
     const oversized = await createSegmentedPage(engine, {
       slug: 'companies/giant-example',
       truth: '# Giant Example\n\nOversized entity profile.\n',
@@ -53,7 +56,8 @@ for (const backend of testBackends()) describe(`facts relink segmented pages & v
     });
     await engine.executeRaw('UPDATE pages SET body_bytes = $1 WHERE id = $2', [PAGE_MAX_BYTES + 1024, oversized.id]);
 
-    await engine.insertFact({ fact: 'Acme Example opened a new branch last month', kind: 'fact', source: 'test', visibility: 'world', attributed_to: 'user' }, { source_id: 'default' });
+    const untrustedFact = await engine.insertFact({ fact: 'Acme Example opened a new branch last month', kind: 'fact', source: 'test', visibility: 'world', attributed_to: 'user' }, { source_id: 'default' });
+    await setRowTier(engine, { table: 'facts', id: Number(untrustedFact.id), sourceId: 'default', tier: 'external_untrusted' });
     await engine.insertFact({ fact: 'Giant Example opened a new branch last month', kind: 'fact', source: 'test', visibility: 'world', attributed_to: 'user' }, { source_id: 'default' });
 
     const dry = await runFactsRelink(engine, { sourceId: 'default', dryRun: true, llm: false, config: CONFIG });
@@ -70,6 +74,10 @@ for (const backend of testBackends()) describe(`facts relink segmented pages & v
     expect(rows[0]).toMatchObject({ entity_slug: 'companies/acme-example' });
     expect(rows[0]!.row_num).toBeGreaterThan(0);
     expect(rows[1]).toMatchObject({ entity_slug: null, row_num: null });
+    const acmeChunks = await engine.getChunks('companies/acme-example', { sourceId: 'default' });
+    const relinkChunk = acmeChunks.find(c => c.chunk_text.includes('Acme Example opened a new branch last month'));
+    expect(relinkChunk).toBeDefined();
+    expect(relinkChunk!.chunk_text.startsWith(fenceTrustMarker('external_untrusted'))).toBe(true);
   }, 60_000);
 
   test('#10684: reports vetoed_by tokens on inferFactSubject & RelinkReport, exempts RFP, and honors --non-name-tokens / GBRAIN_FACTS_NON_NAME_TOKENS', async () => {

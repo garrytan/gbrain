@@ -95,6 +95,10 @@ import { isOwnedClone } from '../url-clone.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { isRuleSlug } from '../rules/record.ts';
+import { activationSuppressedSql } from '../eligibility/sql.ts';
+import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
+import { isTrustTier, minTrust, type TrustTier } from '../trust/tier.ts';
+import type { SegmentedPageMeta } from '../page-body/types.ts';
 
 export interface UnfencedFactRow {
   id: string;
@@ -115,6 +119,8 @@ export interface UnfencedFactRow {
   claim_period: string | null;
   /** Speaker attribution; the fence carries it in its 15th column, so adoption keeps it. */
   attributed_to?: FactAttribution | null;
+  trust_tier?: string | null;
+  flagged?: boolean;
   page_exists: boolean;
 }
 
@@ -343,7 +349,8 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
   const rows = fenceableSources.size === 0 ? [] : await engine.executeRaw<UnfencedFactRow>(
     `SELECT id, source_id, entity_slug, fact, kind, visibility, notability,
             context, valid_from, valid_until, source, confidence,
-            claim_metric, claim_value, claim_unit, claim_period, attributed_to, TRUE AS page_exists
+            claim_metric, claim_value, claim_unit, claim_period, attributed_to,
+            trust_tier, ${activationSuppressedSql('facts', 'f')} AS flagged, TRUE AS page_exists
        FROM facts f
       WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
         AND source_id = ANY($1::text[]) AND entity_slug IS NOT NULL AND ${pageLive}
@@ -659,7 +666,7 @@ async function fenceDatabaseOnlyPage(engine: BrainEngine, sourceId: string, enti
     if (fence.assignments.length === 0) return;
     assertPersistenceAccepting(engine);
     if (!currentVerifiedLocalWriter()) await registerLocalWriter(engine, 'cli');
-    const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', [sourceId]);
+    const source = await engine.readSourceIncarnation(sourceId);
     const writer = await submissionAuthority({ engine, remote: false, sourceId } as OperationContext, 'submit_job', sourceId, source!.incarnation, 'maintenance');
     if (reason) writer.databaseOnlyReason = reason;
     await submitFactFenceAdoption(engine, { writer, binding: null }, entitySlug, { content: fence.body, expectedRevision: snapshot.revision,
@@ -744,7 +751,20 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
         const policy = await readPageBodyPolicy(engine);
         const cr = await resolveImportContextualMode(engine, sourceId, segSnapshot.page.frontmatter ?? {}, false);
         segCtx = { mode: cr.mode, corpusGeneration: cr.corpusGeneration };
-        staged = await stageSegmentedImport(engine, {
+        const groupById = new Map(group.map(r => [String(r.id), r]));
+        const pendingNums: number[] = [];
+        let pendingTier: TrustTier | null = null;
+        let pendingUnconfirmed = false;
+        for (const a of fence.assignments) {
+          const row = groupById.get(String(a.id));
+          if (row && isTrustTier(row.trust_tier) && row.trust_tier !== 'user_confirmed') {
+            pendingNums.push(a.row_num);
+            pendingTier = pendingTier ? minTrust(pendingTier, row.trust_tier) : row.trust_tier;
+            if (row.flagged === true) pendingUnconfirmed = true;
+          }
+        }
+        const chunkTier: 'title' | 'none' = cr.mode === 'title' ? 'title' : 'none';
+        const stageInput = {
           slug: entitySlug, sourceId, existing: segSnapshot.page,
           page: {
             title: segSnapshot.page.title, type: segSnapshot.page.type,
@@ -752,8 +772,11 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
             frontmatter: segSnapshot.page.frontmatter ?? {}, tags: segSnapshot.tags,
           },
           policy, baseRevision: segSnapshot.revision,
-          chunking: { quarantined: segSnapshot.page.frontmatter?.quarantined === true, corpusGeneration: cr.corpusGeneration, tier: cr.mode === 'title' ? 'title' : 'none' },
-        });
+          chunking: { quarantined: segSnapshot.page.frontmatter?.quarantined === true, corpusGeneration: cr.corpusGeneration, tier: chunkTier },
+        };
+        staged = pendingNums.length && pendingTier
+          ? await withPendingFenceRows({ sourceId, slug: entitySlug, rowNums: pendingNums, tier: pendingTier, unconfirmed: pendingUnconfirmed }, () => stageSegmentedImport(engine, stageInput))
+          : await stageSegmentedImport(engine, stageInput);
       } catch (err) {
         if (err instanceof OperationError && err.code === 'revision_changed') {
           outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'during'));
@@ -762,9 +785,16 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
         throw err;
       }
     }
-    assertSourceFilesystemActive();
-    writeFileSync(tmpPath, fence.body, 'utf-8');
-    const tmpBody = readFileSync(tmpPath, 'utf-8');
+    let tmpBody: string;
+    try {
+      assertSourceFilesystemActive();
+      writeFileSync(tmpPath, fence.body, 'utf-8');
+      tmpBody = readFileSync(tmpPath, 'utf-8');
+    } catch (err) {
+      rmSync(tmpPath, { force: true });
+      if (staged) await abortSegmentedStaging(engine, staged.prepared);
+      throw err;
+    }
     const parsed = parseFactsFence(tmpBody);
     if (parsed.warnings.length > 0) {
       if (staged) await abortSegmentedStaging(engine, staged.prepared);
@@ -785,12 +815,14 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
         if (!cur || cur.revision !== segSnapshot.revision || cur.bodyGeneration !== segSnapshot.bodyGeneration) return false;
         await createPageVersion(tx, entitySlug, sourceId, cur);
         const sp = cur.page;
+        const [pageMeta] = await tx.executeRaw<{ page_kind: SegmentedPageMeta['page_kind'] | null; content_author: string | null }>(
+          'SELECT page_kind, content_author FROM pages WHERE id = $1', [sp.id]);
         const applied = await staged.apply(tx, {
           type: sp.type, title: sp.title, frontmatter: (sp.frontmatter ?? {}) as Record<string, unknown>,
-          page_kind: (sp as { page_kind?: import('../page-body/types.ts').SegmentedPageMeta['page_kind'] }).page_kind ?? 'markdown', effective_date: sp.effective_date ?? null,
-          effective_date_source: sp.effective_date_source ?? null, import_filename: sp.import_filename ?? null,
-          source_path: sp.source_path ?? null, source_kind: sp.source_kind ?? null, source_uri: sp.source_uri ?? null,
-          ingested_via: sp.ingested_via ?? null,
+          page_kind: pageMeta?.page_kind ?? 'markdown', content_author: pageMeta?.content_author ?? null,
+          effective_date: sp.effective_date ?? null, effective_date_source: sp.effective_date_source ?? null,
+          import_filename: sp.import_filename ?? null, source_path: sp.source_path ?? null,
+          source_kind: null, source_uri: null, ingested_via: null,
         }, segCtx);
         if (applied.complete) await sealSegmentedPage(tx, applied.pageId);
       } else if (readFileSync(filePath, 'utf-8') !== bytes || !await mirrorFileBody(tx, sourceId, entitySlug, tmpBody, stored!)) {

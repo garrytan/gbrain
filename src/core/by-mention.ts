@@ -990,7 +990,7 @@ function maskLinkSyntax(text: string): string {
         j++;
       }
       if (nestedOpen !== -1) {
-        i = nestedOpen;
+        i += 2;
         continue;
       }
       if (closed !== -1) {

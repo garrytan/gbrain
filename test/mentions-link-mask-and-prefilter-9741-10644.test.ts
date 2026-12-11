@@ -83,11 +83,12 @@ describe('mention link-syntax & balanced-paren URL masking (#9741)', () => {
     expect(scan(plainTitle).map(h => [h.slug, h.offset])).toEqual([
       ['projects/acme-example', plainTitle.indexOf('Acme Example')],
     ]);
-    // Unclosed [[ before a later wikilink must not blank intervening prose.
+    // Unclosed [[ before a later wikilink must not blank intervening prose AND must still mask intervening links/URLs.
     const nestedOpen = 'Note [[draft: met Acme Example about [[projects/other-slug|Roadmap]]';
     expect(scan(nestedOpen).map(h => [h.slug, h.offset])).toEqual([
       ['projects/acme-example', nestedOpen.indexOf('Acme Example')],
     ]);
+    expect(scan('[[unclosed [bio](https://example.com/Acme_Example) https://example.com/Acme_Example [[projects/other-slug]]')).toEqual([]);
     // Unclosed ]( with nested paren must not suppress masking of a valid link later on the same line.
     expect(scan('[a](x (y [b](people/Acme_Example.md)')).toEqual([]);
     const t0 = performance.now();

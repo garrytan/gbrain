@@ -12,6 +12,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { auditUnadoptableFacts, fenceUnfencedFacts, planUnfencedFacts } from '../src/core/facts/unfenced-facts.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
+import { fenceTrustMarker } from '../src/core/eligibility/fence-overlay.ts';
+import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { createSegmentedPage } from './helpers/segmented-page.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
@@ -96,27 +98,53 @@ for (const backend of testBackends()) describe(`unfenced-facts segmented pages (
     await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [repoDir]);
     await engine.setConfig('sync.write_through', 'true');
     _resetWriteThroughCacheForTest();
-    await createSegmentedPage(engine, {
+    const seg = await createSegmentedPage(engine, {
       slug: 'people/alice-example',
       truth,
       meta: {
-        type: 'person', title: 'Alice Example (DB)',
+        type: 'person', title: 'Alice Example (DB)', page_kind: 'code',
         frontmatter: { private: true, owner_tag: 'db-preserved' },
         source_path: 'people/alice-example.md',
+        source_kind: 'git', source_uri: 'https://example.com/alice', ingested_via: 'sync-importer',
+        content_author: 'alice-author',
       },
     });
-    await engine.insertFact({ fact: CLAIM, kind: 'fact', entity_slug: 'people/alice-example', source: 'mcp:remember', visibility: 'world' }, { source_id: 'default' });
+    const fixedIngestedAt = '2025-01-15T12:00:00.000Z';
+    await setRowTier(engine, { table: 'pages', id: seg.id, sourceId: 'default', tier: 'user_confirmed', ceiling: 'user_confirmed' });
+    await engine.executeRaw(
+      "UPDATE pages SET ingested_at = $2::timestamptz, content_author = 'alice-author', page_kind = 'code' WHERE id = $1",
+      [seg.id, fixedIngestedAt],
+    );
+    const inserted = await engine.insertFact({ fact: CLAIM, kind: 'fact', entity_slug: 'people/alice-example', source: 'mcp:remember', visibility: 'world' }, { source_id: 'default' });
+    await setRowTier(engine, { table: 'facts', id: Number(inserted.id), sourceId: 'default', tier: 'external_untrusted' });
 
     const plan = await planUnfencedFacts(engine, { sourceId: 'default' });
     const outcome = await fenceUnfencedFacts(engine, plan);
     expect(outcome.fenced).toBe(1);
     expect(outcome.failed_pages).toEqual([]);
     expect(readFileSync(filePath, 'utf-8')).toContain(CLAIM);
-    // DB-side privacy/frontmatter and title must be preserved (body-only mirror, no metadata clobber from disk).
+    // DB-side privacy/frontmatter, title, ingest provenance, content_author, and page_kind must be preserved.
     const after = await engine.getPage('people/alice-example', { sourceId: 'default' });
     expect(after?.title).toBe('Alice Example (DB)');
     expect(after?.frontmatter?.private).toBe(true);
     expect(after?.frontmatter?.owner_tag).toBe('db-preserved');
+    const [metaAfter] = await engine.executeRaw<{ page_kind: string; content_author: string | null; source_kind: string | null; source_uri: string | null; ingested_via: string | null; ingested_iso: string }>(
+      `SELECT page_kind, content_author, source_kind, source_uri, ingested_via, to_char(ingested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS ingested_iso FROM pages WHERE id = $1`,
+      [seg.id],
+    );
+    expect(metaAfter).toEqual({
+      page_kind: 'code',
+      content_author: 'alice-author',
+      source_kind: 'git',
+      source_uri: 'https://example.com/alice',
+      ingested_via: 'sync-importer',
+      ingested_iso: fixedIngestedAt,
+    });
+    // Newly fenced external_untrusted fact must be demoted in chunks (never elevated to page's user_confirmed tier).
+    const chunks = await engine.getChunks('people/alice-example', { sourceId: 'default' });
+    const claimChunk = chunks.find(c => c.chunk_text.includes(CLAIM));
+    expect(claimChunk).toBeDefined();
+    expect(claimChunk!.chunk_text.startsWith(fenceTrustMarker('external_untrusted'))).toBe(true);
 
     // Introduce file drift -> second unfenced fact reports drift instead of overwriting disk.
     writeFileSync(filePath, readFileSync(filePath, 'utf-8') + '\nLocal unindexed edit.\n', 'utf-8');
