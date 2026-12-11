@@ -97,8 +97,8 @@ export function assertNotLoweringTrust(
   trust: WriteTrust | undefined,
   stored: TrustTier | null,
 ): void {
-  if (row.intent?.refuse_lowering !== true || isFenceEditWrite(row) || stored === null) return;
-  const writerTier: TrustTier = trust?.tier ?? 'unknown';
+  if (row.intent?.refuse_lowering !== true || isFenceEditWrite(row) || stored === null || !trust) return;
+  const writerTier: TrustTier = trust.tier;
   if (compareTrust(writerTier, stored) >= 0) return;
   throw opError(
     'trust_lowering_refused',

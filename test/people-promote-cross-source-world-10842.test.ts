@@ -22,6 +22,9 @@ import { listCandidates } from '../src/core/people/candidates.ts';
 import { planPromote } from '../src/core/people/plan.ts';
 import { promote, undoPromote } from '../src/core/people/promote.ts';
 import { sweepPeopleStores } from '../src/core/people/purge.ts';
+import { inheritRelinkedEntities } from '../src/core/facts/conversation-relink-carry.ts';
+import { scanFactsHome } from '../src/core/facts/facts-home.ts';
+import { unlinkedNamesakes } from '../src/core/facts/question-recall.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -244,5 +247,156 @@ for (const backend of testBackends()) describe(`[${backend}] #10842 people promo
     expect(okPreview.status).toBe('would_promote');
     await engine.setConfig('brain.audience', 'shared');
     await expect(promote(ctx(), { sourceId: CHAT_SRC, candidate: dana2.candidate_id, visibility: 'world', expect: okPreview.digest })).rejects.toMatchObject({ code: 'people_promote_refused' });
+  });
+
+  test('Review fixes: cross-source promote survives relink carry, facts-home, federated recall, and refuses local namesakes', async () => {
+    await resetAndSeed({ visibility: 'world', audience: 'personal' });
+    await importFromContent(engine, 'people/alice-example', '---\ntype: person\ntitle: Alice Example\n---\n\n# Alice Example\n', { sourceId: DEFAULT_SRC, noEmbed: true });
+    const alice = (await listCandidates(engine, CHAT_SRC)).candidates.find(c => c.key === 'alice-example')!;
+    const preview = await promote(ctx(), { sourceId: CHAT_SRC, candidate: alice.candidate_id, into: 'people/alice-example', dryRun: true });
+    expect(preview.status).toBe('would_promote');
+    const applied = await promote(ctx(), { sourceId: CHAT_SRC, candidate: alice.candidate_id, into: 'people/alice-example', expect: preview.digest });
+    expect(applied.status).toBe('promoted');
+
+    // 1. facts-home classifies cross-source promoted unfenced rows as entity_page_exists (not entity_page_missing / homeable)
+    await engine.executeRaw("UPDATE facts SET row_num = NULL WHERE source_id = $1 AND id = $2", [CHAT_SRC, applied.moved[0]!]);
+    const homeScan = await scanFactsHome(engine, CHAT_SRC);
+    expect(homeScan.counts.entity_page_missing).toBe(0);
+    expect(homeScan.homeable).toEqual([]);
+    expect(homeScan.counts.entity_page_exists).toBeGreaterThanOrEqual(1);
+
+    // 2. conversation-relink-carry preserves the cross-source promoted entity across re-extraction
+    const carried = await inheritRelinkedEntities<{ fact: string; entity_slug: string | null; context: string | null }>(engine, CHAT_SRC, CHATS[0]!.slug, [
+      { fact: CHATS[0]!.facts[0]!.fact, entity_slug: null, context: null },
+    ], { activeScope: { kind: 'all' } });
+    expect(carried[0]?.entity_slug).toBe('people/alice-example');
+
+    // 3. unlinkedNamesakes collapses cross-source promoted (chat, people/alice-example) into (default, people/alice-example)
+    const namesakes = await unlinkedNamesakes(engine, [
+      [{ source_id: DEFAULT_SRC, entity_slug: 'people/alice-example' }],
+      [{ source_id: CHAT_SRC, entity_slug: 'people/alice-example' }],
+    ]);
+    expect(namesakes).toBeNull();
+
+    // 4. Local namesake in CHAT_SRC blocks cross-source promote into default:people/alice-example
+    await resetAndSeed({ visibility: 'world', audience: 'personal' });
+    await importFromContent(engine, 'people/alice-example', '---\ntype: person\ntitle: Alice Example\n---\n\n# Alice Example\n', { sourceId: DEFAULT_SRC, noEmbed: true });
+    await importFromContent(engine, 'people/alice-example', '---\ntype: person\ntitle: Other Alice\n---\n\n# Other Alice\n', { sourceId: CHAT_SRC, noEmbed: true });
+    const alice2 = (await listCandidates(engine, CHAT_SRC)).candidates.find(c => c.key === 'alice-example')!;
+    const collisionPlan = await planPromote(engine, { sourceId: CHAT_SRC, candidate: alice2.candidate_id, into: 'people/alice-example', intoSource: DEFAULT_SRC });
+    expect(collisionPlan.blocked?.reason).toBe('target_exists');
+  });
+
+  test('Review fixes: cross-source credential audience widening, withdrawn-before-publish, incarnation drift, multi-source undo, and world-create purge', async () => {
+    await resetAndSeed({ visibility: 'world', audience: 'personal' });
+    await importFromContent(engine, 'people/alice-example', '---\ntype: person\ntitle: Alice Example\n---\n\n# Alice Example\n', { sourceId: DEFAULT_SRC, noEmbed: true });
+    const alice = (await listCandidates(engine, CHAT_SRC)).candidates.find(c => c.key === 'alice-example')!;
+
+    // 1. Access token granted ONLY default (cannot read CHAT_SRC) blocks cross-source promote with readers_widen
+    await engine.executeRaw(
+      "INSERT INTO access_tokens (name, token_hash, scopes, source_grant, source_id) VALUES ('default-only', 'hash-default-only', ARRAY['read'], 'scalar', $1)",
+      [DEFAULT_SRC],
+    );
+    const tokBlocked = await planPromote(engine, { sourceId: CHAT_SRC, candidate: alice.candidate_id, into: 'people/alice-example', intoSource: DEFAULT_SRC });
+    expect(tokBlocked.blocked?.reason).toBe('readers_widen');
+    await engine.executeRaw("DELETE FROM access_tokens WHERE name = 'default-only'");
+
+    // 2. OAuth client granted ONLY default blocks cross-source promote with readers_widen; federated grant including CHAT_SRC allows it
+    await engine.executeRaw(
+      "INSERT INTO oauth_clients (client_id, client_name, source_id, federated_read) VALUES ('client-default-only', 'Default Only', $1, '{}')",
+      [DEFAULT_SRC],
+    );
+    const clientBlocked = await planPromote(engine, { sourceId: CHAT_SRC, candidate: alice.candidate_id, into: 'people/alice-example', intoSource: DEFAULT_SRC });
+    expect(clientBlocked.blocked?.reason).toBe('readers_widen');
+    await engine.executeRaw("UPDATE oauth_clients SET federated_read = ARRAY[$1::text, $2::text] WHERE client_id = 'client-default-only'", [DEFAULT_SRC, CHAT_SRC]);
+    const clientAllowed = await planPromote(engine, { sourceId: CHAT_SRC, candidate: alice.candidate_id, into: 'people/alice-example', intoSource: DEFAULT_SRC });
+    expect(clientAllowed.blocked).toBeNull();
+    await engine.executeRaw("DELETE FROM oauth_clients WHERE client_id = 'client-default-only'");
+
+    // 3. Withdrawing a planned fact before world-page creation refuses BEFORE publishPage (page stays absent)
+    const dana = (await listCandidates(engine, CHAT_SRC)).candidates.find(c => c.key === 'dana-example')!;
+    const worldPrev = await promote(ctx(), { sourceId: CHAT_SRC, candidate: dana.candidate_id, intoSource: DEFAULT_SRC, visibility: 'world', dryRun: true });
+    expect(worldPrev.status).toBe('would_promote');
+    // Insert a pending receipt directly to simulate resume after withdrawal
+    await engine.insertPeoplePromotionReceipt({
+      id: 'resumewithdrawn1', source_id: CHAT_SRC, source_incarnation: worldPrev.plan!.source_incarnation,
+      candidate_id: dana.candidate_id, digest: worldPrev.digest, mode: 'create', target_slug: 'people/dana-example',
+      plan: {
+        candidate_id: worldPrev.plan!.candidate_id, key: worldPrev.plan!.key, held: worldPrev.plan!.held,
+        mode: worldPrev.plan!.mode, target: worldPrev.plan!.target, target_source_id: DEFAULT_SRC,
+        target_source_incarnation: worldPrev.plan!.target_source_incarnation, target_revision: null,
+        target_private: false, title: worldPrev.plan!.title, type: worldPrev.plan!.type,
+        aliases: worldPrev.plan!.aliases, moves: worldPrev.plan!.moves, ineligible: worldPrev.plan!.ineligible,
+      },
+    });
+    await engine.executeRaw("UPDATE facts SET expired_at = now() WHERE source_id = $1 AND id = $2", [CHAT_SRC, worldPrev.plan!.moves[0]!.id]);
+    await expect(promote(ctx(), { sourceId: CHAT_SRC, candidate: dana.candidate_id, intoSource: DEFAULT_SRC, visibility: 'world', expect: worldPrev.digest }))
+      .rejects.toMatchObject({ code: 'preview_changed' });
+    expect(await engine.getPage('people/dana-example', { sourceId: DEFAULT_SRC })).toBeNull();
+
+    // 3b. Target source incarnation drift (removed & recreated) between preview and resume refuses preview_changed before publishPage
+    await resetAndSeed({ visibility: 'world', audience: 'personal' });
+    const RECREATED_SRC = 'target-recreated-10842';
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, NULL, '{}'::jsonb)", [RECREATED_SRC]);
+    const danaInc = (await listCandidates(engine, CHAT_SRC)).candidates.find(c => c.key === 'dana-example')!;
+    const incPrev = await promote(ctx(), { sourceId: CHAT_SRC, candidate: danaInc.candidate_id, intoSource: RECREATED_SRC, visibility: 'world', dryRun: true });
+    expect(incPrev.plan!.target_source_incarnation).toBeTruthy();
+    await engine.insertPeoplePromotionReceipt({
+      id: 'resumeincdrift01', source_id: CHAT_SRC, source_incarnation: incPrev.plan!.source_incarnation,
+      candidate_id: danaInc.candidate_id, digest: incPrev.digest, mode: 'create', target_slug: 'people/dana-example',
+      plan: {
+        candidate_id: incPrev.plan!.candidate_id, key: incPrev.plan!.key, held: incPrev.plan!.held,
+        mode: incPrev.plan!.mode, target: incPrev.plan!.target, target_source_id: RECREATED_SRC,
+        target_source_incarnation: incPrev.plan!.target_source_incarnation, target_revision: null,
+        target_private: false, title: incPrev.plan!.title, type: incPrev.plan!.type,
+        aliases: incPrev.plan!.aliases, moves: incPrev.plan!.moves, ineligible: incPrev.plan!.ineligible,
+      },
+    });
+    await engine.executeRaw("DELETE FROM sources WHERE id = $1", [RECREATED_SRC]);
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, NULL, '{}'::jsonb)", [RECREATED_SRC]);
+    await expect(promote(ctx(), { sourceId: CHAT_SRC, candidate: danaInc.candidate_id, intoSource: RECREATED_SRC, visibility: 'world', expect: incPrev.digest }))
+      .rejects.toMatchObject({ code: 'preview_changed' });
+    expect(await engine.getPage('people/dana-example', { sourceId: RECREATED_SRC })).toBeNull();
+
+    // 4. Multi-source undo: chat-a creates default:people/dana-example, chat-b merges facts without aliases; undoing chat-a keeps the page
+    await resetAndSeed({ visibility: 'world', audience: 'personal' });
+    const CHAT_B = 'chat-b-10842';
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ($1, $1, NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING", [CHAT_B]);
+    for (const [ci, c] of CHATS.entries()) {
+      await importFromContent(engine, c.slug, `---\ntype: conversation\ntitle: ${c.slug}\ndate: ${c.date}\n---\n\nDana Example in B.\n`, { sourceId: CHAT_B, noEmbed: true });
+      const count = ci === 0 ? 2 : ci === 1 ? 2 : 1;
+      for (let k = 0; k < count; k++) {
+        await engine.executeRaw(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source_markdown_slug, source, valid_from, attributed_to)
+           VALUES ($1, 'dana-example', $2, 'fact', 'world', $3, 'cli:extract-conversation-facts', $4::timestamptz, 'user')`,
+          [CHAT_B, `Dana Example note B ${ci}-${k}`, c.slug, c.date],
+        );
+      }
+    }
+    const danaA = (await listCandidates(engine, CHAT_SRC)).candidates.find(c => c.key === 'dana-example')!;
+    const prevA = await promote(ctx(), { sourceId: CHAT_SRC, candidate: danaA.candidate_id, intoSource: DEFAULT_SRC, visibility: 'world', dryRun: true });
+    const appA = await promote(ctx(), { sourceId: CHAT_SRC, candidate: danaA.candidate_id, intoSource: DEFAULT_SRC, visibility: 'world', expect: prevA.digest });
+    expect(appA.page).toBe('created');
+    const danaB = (await listCandidates(engine, CHAT_B)).candidates.find(c => c.key === 'dana-example')!;
+    const prevB = await promote(ctx(CHAT_B), { sourceId: CHAT_B, candidate: danaB.candidate_id, into: 'people/dana-example', intoSource: DEFAULT_SRC, dryRun: true });
+    const appB = await promote(ctx(CHAT_B), { sourceId: CHAT_B, candidate: danaB.candidate_id, into: 'people/dana-example', intoSource: DEFAULT_SRC, expect: prevB.digest });
+    expect(appB.status).toBe('promoted');
+    expect(appB.page).toBe('unchanged');
+    const undoA = await undoPromote(ctx(), appA.receipt_id!, CHAT_SRC);
+    expect(undoA.page).toBe('kept_in_use');
+    expect(await engine.getPage('people/dana-example', { sourceId: DEFAULT_SRC })).not.toBeNull();
+
+    // 5. create-world-cross-source × purge state-matrix cell: sweeping DEFAULT_SRC invalidates receipt and clears plan
+    await resetAndSeed({ visibility: 'world', audience: 'personal' });
+    const danaP = (await listCandidates(engine, CHAT_SRC)).candidates.find(c => c.key === 'dana-example')!;
+    const prevP = await promote(ctx(), { sourceId: CHAT_SRC, candidate: danaP.candidate_id, intoSource: DEFAULT_SRC, visibility: 'world', dryRun: true });
+    const appP = await promote(ctx(), { sourceId: CHAT_SRC, candidate: danaP.candidate_id, intoSource: DEFAULT_SRC, visibility: 'world', expect: prevP.digest });
+    const swept = await sweepPeopleStores(engine, DEFAULT_SRC, { slugs: ['people/dana-example'] });
+    expect(swept.people_promotion_receipts).toBeGreaterThanOrEqual(1);
+    const [recAfter] = await engine.executeRaw<{ state: string; plan: Record<string, unknown> }>(
+      'SELECT state, plan FROM people_promotion_receipts WHERE id = $1', [appP.receipt_id!],
+    );
+    expect(recAfter?.state).toBe('invalidated');
+    expect(Object.keys(recAfter?.plan ?? {})).toEqual([]);
   });
 });

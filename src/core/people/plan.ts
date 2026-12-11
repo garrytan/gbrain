@@ -20,7 +20,8 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
-import { normalizeSlug } from '../utils.ts';
+import { isMissingSchemaObject, normalizeSlug } from '../utils.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { slugify } from '../entities/resolve.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { resolvePersonTypes } from '../schema-pack/entity-types.ts';
@@ -71,6 +72,7 @@ export interface PromotePlan {
   mode: 'create' | 'into';
   target: string;
   target_source_id: string;
+  target_source_incarnation?: string;
   target_revision: string | null;
   target_private: boolean;
   title: string;
@@ -104,7 +106,7 @@ function planDigest(p: Omit<PromotePlan, 'receipt_id' | 'digest' | 'blocked' | '
   return createHash('sha256').update(JSON.stringify(['people-promote-v1', p.source_id, p.source_incarnation, p.candidate_id, p.mode, p.target,
     p.target_revision, p.target_private, p.title, p.type, [...p.aliases].sort(), p.held,
     p.moves.map(m => [m.id, m.revision, m.from_entity, m.page, m.to_context]), p.ineligible.map(i => [i.id, i.reason]),
-    ...(p.target_source_id !== p.source_id ? [p.target_source_id] : [])])).digest('hex').slice(0, 16);
+    ...(p.target_source_id !== p.source_id ? [p.target_source_id, p.target_source_incarnation ?? ''] : [])])).digest('hex').slice(0, 16);
 }
 
 const refuse = (reason: string, message: string, suggestion: string) => ({ reason, message, suggestion });
@@ -136,17 +138,48 @@ export async function readersWiden(engine: BrainEngine, sourceId: string, target
       AND ${derivationPrivateSql('p')}`, [sourceId, pages])).map(r => r.slug));
   const anyPrivate = facts.some(f => f.visibility === 'private' || privatePages.has(f.page));
   if (anyPrivate && !targetPrivate) return `${target} is not private, so readers who cannot read private facts or private conversations would read names taken from them`;
-  if (anyPrivate) {
-    const checkSources = [...new Set([sourceId, targetSourceId])];
-    for (const src of checkSources) {
-      const [cred] = await engine.executeRaw<{ label: string }>(`SELECT 'token ' || name AS label FROM access_tokens WHERE revoked_at IS NULL
-          AND private_pages = 'granted_sources'
-          AND (source_id = $1 OR $1 = ANY(COALESCE(federated_read, '{}')) OR source_grant IS NOT NULL OR (source_id IS NULL AND federated_read IS NULL))
-        UNION ALL SELECT 'OAuth client ' || client_id FROM oauth_clients WHERE deleted_at IS NULL
-          AND private_pages = 'granted_sources'
-          AND (source_id = $1 OR $1 = ANY(COALESCE(federated_read, '{}')) OR source_grant IS NOT NULL OR (source_id IS NULL AND federated_read IS NULL))
-        LIMIT 1`, [src]);
-      if (cred) return `${cred.label} reads private pages in source ${src} but no credential reads chat facts, so it would read names taken from private facts`;
+  const crossSource = targetSourceId !== sourceId;
+  if (anyPrivate || crossSource) {
+    // One fail-closed credential check covering BOTH:
+    // (1) anyPrivate: any live token/client with private_pages='granted_sources' that may read sourceId or targetSourceId;
+    // (2) crossSource: any live token/client that may read targetSourceId without provably reading evidence sourceId.
+    const [cred] = await engine.executeRaw<{ label: string; kind: 'private' | 'cross_source' }>(`
+      SELECT label, kind FROM (
+        SELECT 'token ' || name AS label, 'private'::text AS kind FROM access_tokens t
+         WHERE $3::boolean AND revoked_at IS NULL AND private_pages = 'granted_sources'
+           AND COALESCE(source_grant, '') <> 'none'
+           AND (source_id IN ($1, $2) OR $1 = ANY(COALESCE(federated_read, '{}')) OR $2 = ANY(COALESCE(federated_read, '{}'))
+             OR source_grant IS NOT NULL OR (source_id IS NULL AND federated_read IS NULL)
+             OR (to_jsonb(t)->>'read_shared_revision' IS NOT NULL AND to_jsonb(t)->>'read_shared_revision' = to_jsonb(t)->>'grant_revision'))
+        UNION ALL
+        SELECT 'OAuth client ' || client_id AS label, 'private'::text AS kind FROM oauth_clients c
+         WHERE $3::boolean AND deleted_at IS NULL AND private_pages = 'granted_sources'
+           AND COALESCE(source_grant, '') <> 'none'
+           AND (source_id IN ($1, $2) OR $1 = ANY(COALESCE(federated_read, '{}')) OR $2 = ANY(COALESCE(federated_read, '{}'))
+             OR source_grant IS NOT NULL OR (source_id IS NULL AND federated_read IS NULL)
+             OR (to_jsonb(c)->>'read_shared_revision' IS NOT NULL AND to_jsonb(c)->>'read_shared_revision' = to_jsonb(c)->>'grant_revision'))
+        UNION ALL
+        SELECT 'token ' || name AS label, 'cross_source'::text AS kind FROM access_tokens t
+         WHERE $4::boolean AND revoked_at IS NULL AND COALESCE(source_grant, '') <> 'none'
+           AND (source_id = $2 OR $2 = ANY(COALESCE(federated_read, '{}'))
+             OR (source_id IS NULL AND cardinality(COALESCE(federated_read, '{}')) = 0)
+             OR (source_grant IS NULL AND to_jsonb(t)->'permissions' IS NOT NULL)
+             OR (to_jsonb(t)->>'read_shared_revision' IS NOT NULL AND to_jsonb(t)->>'read_shared_revision' = to_jsonb(t)->>'grant_revision'))
+           AND NOT (source_id = $1 OR $1 = ANY(COALESCE(federated_read, '{}'))
+             OR (source_grant = 'default' AND source_id IS NULL AND cardinality(COALESCE(federated_read, '{}')) = 0))
+        UNION ALL
+        SELECT 'OAuth client ' || client_id AS label, 'cross_source'::text AS kind FROM oauth_clients c
+         WHERE $4::boolean AND deleted_at IS NULL AND COALESCE(source_grant, '') <> 'none'
+           AND (source_id = $2 OR $2 = ANY(COALESCE(federated_read, '{}'))
+             OR (source_id IS NULL AND cardinality(COALESCE(federated_read, '{}')) = 0)
+             OR (to_jsonb(c)->>'read_shared_revision' IS NOT NULL AND to_jsonb(c)->>'read_shared_revision' = to_jsonb(c)->>'grant_revision'))
+           AND NOT (source_id = $1 OR $1 = ANY(COALESCE(federated_read, '{}'))
+             OR (source_id IS NULL AND cardinality(COALESCE(federated_read, '{}')) = 0 AND source_grant IS NULL))
+      ) q LIMIT 1`, [sourceId, targetSourceId, anyPrivate, crossSource]);
+    if (cred) {
+      return cred.kind === 'private'
+        ? `${cred.label} reads private pages in source ${targetSourceId} but no credential reads chat facts, so it would read names taken from private facts`
+        : `${cred.label} reads source ${targetSourceId} without provably reading evidence source ${sourceId}, so cross-source publication would disclose names or aliases to a wider audience`;
     }
   }
   const [narrow] = await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[])
@@ -167,7 +200,7 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
     throw opError('people_candidate_not_found', `No live chat fact in source ${opts.sourceId} names candidate ${opts.candidate}, so nothing was planned.`,
       `List candidates with gbrain people candidates --source ${opts.sourceId}; a candidate id is 16 hex characters.`, { docs: `${PEOPLE_DOCS}#promote` });
   }
-  const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id = $1', [opts.sourceId]);
+  const source = await engine.readSourceIncarnation(opts.sourceId);
   let blocked: PromotePlan['blocked'] = null;
   const block = (b: NonNullable<PromotePlan['blocked']>) => { blocked ??= b; };
   const mode: 'create' | 'into' = opts.into ? 'into' : 'create';
@@ -230,6 +263,16 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
       block(refuse('duplicate_unresolved', `${c.name} already matches ${c.duplicate.pages.join(', ')}${c.duplicate.source_id && c.duplicate.source_id !== opts.sourceId ? ` in source ${c.duplicate.source_id}` : ''}.`, `Merge with --into ${c.duplicate.pages[0]}${intoHint}, or pass --slug to create a separate page on purpose.`));
     }
   }
+  if (targetSourceId !== opts.sourceId && target) {
+    const localNamesake = await engine.readPageSnapshot(target, { sourceId: opts.sourceId, includeDeleted: true });
+    if (localNamesake) {
+      block(refuse('target_exists', `Source ${opts.sourceId} already has a page ${target} (${localNamesake.page.deleted_at ? 'deleted' : 'live'}), so moving chat facts onto ${targetSourceId}:${target} would collide with that namesake.`,
+        `Merge into ${opts.sourceId}'s own ${target}, or choose a distinct slug.`));
+    }
+  }
+  const targetSourceIncarnation = targetSourceId === opts.sourceId
+    ? (source?.incarnation ?? '')
+    : ((await engine.readSourceIncarnation(targetSourceId))?.incarnation ?? '');
   const { type } = await personType(engine, targetSourceId);
   if (c.duplicate.status === 'check_incomplete') block(refuse('duplicate_check_incomplete', `The check for existing pages named ${c.name} did not finish.`, 'Run the command again.'));
   if (c.held && !opts.facts?.length) block(refuse('held_needs_facts', `${c.name} is held as a name two people share, so it is never moved whole.`, 'Pass --facts <id,id,...> naming the rows that are this person (gbrain people candidates --json lists them).'));
@@ -293,7 +336,55 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
     WHERE source_id = $1 AND candidate_id = $2 AND evidence_hash = $3`, [opts.sourceId, c.candidate_id, c.evidence_hash]);
   const suggested = Array.isArray(labelRow?.suggested_aliases) ? (labelRow!.suggested_aliases as unknown[]).filter((a): a is string => typeof a === 'string') : [];
   const base = { source_id: opts.sourceId, source_incarnation: source?.incarnation ?? '', candidate_id: c.candidate_id, key: c.key, kind: c.kind, held: c.held,
-    mode, target, target_source_id: targetSourceId, target_revision: targetRevision, target_private: targetPrivate, title, type, aliases, moves, ineligible };
+    mode, target, target_source_id: targetSourceId, ...(targetSourceId !== opts.sourceId ? { target_source_incarnation: targetSourceIncarnation } : {}),
+    target_revision: targetRevision, target_private: targetPrivate, title, type, aliases, moves, ineligible };
   const digest = planDigest(base);
   return { ...base, digest, receipt_id: digest, suggested_aliases: suggested.filter(s => !aliases.includes(s)), label: labelRow?.label ?? null, conversations: c.conversations, duplicate: c.duplicate, blocked };
+}
+
+export interface CrossSourcePromotionTarget {
+  source_id: string;
+  slug: string;
+  target_source_id: string;
+  target_live: boolean;
+  target_deleted: boolean;
+}
+
+/**
+ * #10842: resolves `(source_id, slug)` pairs that have NO local page in `source_id`
+ * to their committed cross-source `people_promotion_receipts` target page, if any.
+ */
+export async function readCommittedCrossSourcePromotions(
+  engine: BrainEngine,
+  pairs: ReadonlyArray<{ source_id: string; slug: string }>,
+): Promise<Map<string, CrossSourcePromotionTarget>> {
+  const out = new Map<string, CrossSourcePromotionTarget>();
+  if (!pairs.length || typeof engine.executeRaw !== 'function') return out;
+  const dedup = [...new Map(pairs.map(p => [`${p.source_id}\u0000${p.slug}`, p])).values()];
+  try {
+    const rows = await engine.executeRaw<CrossSourcePromotionTarget>(
+      `SELECT DISTINCT ON (r.source_id, r.target_slug)
+         r.source_id,
+         r.target_slug AS slug,
+         COALESCE(r.plan->>'target_source_id', r.source_id) AS target_source_id,
+         (p.id IS NOT NULL AND p.deleted_at IS NULL) AS target_live,
+         (p.id IS NOT NULL AND p.deleted_at IS NOT NULL) AS target_deleted
+       FROM people_promotion_receipts r
+       JOIN unnest($1::text[], $2::text[]) AS q(source_id, slug)
+         ON r.source_id = q.source_id AND r.target_slug = q.slug
+       LEFT JOIN pages p
+         ON p.source_id = COALESCE(r.plan->>'target_source_id', r.source_id)
+        AND p.slug = r.target_slug
+       WHERE r.state = 'committed'
+         AND COALESCE(r.plan->>'target_source_id', r.source_id) <> r.source_id
+         AND NOT EXISTS (SELECT 1 FROM pages lp WHERE lp.source_id = r.source_id AND lp.slug = r.target_slug)
+       ORDER BY r.source_id, r.target_slug, r.updated_at DESC`,
+      [dedup.map(p => p.source_id), dedup.map(p => p.slug)],
+    );
+    for (const r of rows) out.set(`${r.source_id}\u0000${r.slug}`, r);
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (!isMissingSchemaObject(err, 'table', ['people_promotion_receipts'])) throw err;
+  }
+  return out;
 }

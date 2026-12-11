@@ -115,8 +115,9 @@ async function runCandidates(engine: BrainEngine, rest: string[]): Promise<void>
       if (c.duplicate.near) lines.push(`  Similar name: ${c.duplicate.near_source_id && c.duplicate.near_source_id !== sourceId ? `${c.duplicate.near_source_id}:${c.duplicate.near}` : c.duplicate.near}`);
       if (c.label) lines.push(`  Model check says: ${c.label.replace(/_/g, ' ')} (advisory)`);
       if (c.suggested_aliases.length) lines.push(`  Suggested aliases (not applied): ${c.suggested_aliases.join(', ')}`);
-      lines.push(c.digest ? `  Preview: gbrain people promote ${c.candidate_id} --source ${sourceId} --dry-run   (digest ${c.digest})`
-        : `  Needs options before promote (${c.blocked}): gbrain people promote ${c.candidate_id} --source ${sourceId} --dry-run`);
+      const targetFlag = intoSource ? ` --into-source ${intoSource}` : '';
+      lines.push(c.digest ? `  Preview: gbrain people promote ${c.candidate_id} --source ${sourceId}${targetFlag} --dry-run   (digest ${c.digest})`
+        : `  Needs options before promote (${c.blocked}): gbrain people promote ${c.candidate_id} --source ${sourceId}${targetFlag} --dry-run`);
     }
     lines.push('', `Facts read: ${d.facts_by_path.name_key} under a name with no page, ${d.facts_by_path.mention} with no person, ${d.facts_by_path.holding} on holding pages; `
       + `${d.linked_facts} already linked to a page; ${d.conversations_without_facts} conversation(s) not extracted yet; ${d.groups_below_threshold} name(s) below the thresholds; `
@@ -146,7 +147,8 @@ async function runPromote(engine: BrainEngine, rest: string[]): Promise<void> {
     if (report.status === 'would_promote' || report.status === 'blocked') {
       const p = report.plan!;
       const targetLabel = p.target_source_id !== p.source_id ? `${p.target_source_id}:${p.target}` : p.target;
-      const lines = [`Preview (nothing written): ${p.mode === 'create' ? `create ${p.target_private ? 'private' : 'world'} page ${targetLabel}` : `merge into ${targetLabel}`}${p.title ? ` titled "${p.title}"` : ''}, type ${p.type}.`,
+      const defaultFallbackNote = p.mode === 'into' && !intoSource && p.target_source_id !== p.source_id ? ` (resolved in source ${p.target_source_id})` : '';
+      const lines = [`Preview (nothing written): ${p.mode === 'create' ? `create ${p.target_private ? 'private' : 'world'} page ${targetLabel}` : `merge into ${targetLabel}${defaultFallbackNote}`}${p.title ? ` titled "${p.title}"` : ''}, type ${p.type}.`,
         `  Moves ${p.moves.length} fact(s): ${p.moves.map(m => m.id).join(', ') || 'none'}`,
         ...(p.ineligible.length ? [`  Not movable: ${p.ineligible.map(i => `${i.id} (${i.reason})`).join(', ')}`] : []),
         ...(p.aliases.length ? [`  Aliases added: ${p.aliases.join(', ')}`] : []),

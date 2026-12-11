@@ -48,7 +48,7 @@ import { assertPeopleOwner, PEOPLE_DOCS } from './access.ts';
 export const PROMOTED_FROM = 'promoted_from_candidate';
 
 /** What a receipt keeps of the plan: enough to resume and to undo. Names: purge clears it. */
-type StoredPlan = Pick<PromotePlan, 'candidate_id' | 'key' | 'held' | 'mode' | 'target' | 'target_revision' | 'target_private' | 'title' | 'type' | 'aliases' | 'moves' | 'ineligible'> & { target_source_id?: string };
+type StoredPlan = Pick<PromotePlan, 'candidate_id' | 'key' | 'held' | 'mode' | 'target' | 'target_revision' | 'target_private' | 'title' | 'type' | 'aliases' | 'moves' | 'ineligible'> & { target_source_id?: string; target_source_incarnation?: string };
 const targetSourceOf = (r: Pick<PromotionReceipt, 'source_id'>, plan: Pick<StoredPlan, 'target_source_id'>) => plan.target_source_id ?? r.source_id;
 export interface PromotionReceipt {
   id: string;
@@ -262,13 +262,42 @@ async function resumeLeased(ctx: OperationContext, r: PromotionReceipt, resumed:
     return { ...report, status: 'already_promoted', page: (r.outcome?.page as PromoteReport['page']) ?? null, moved: (r.outcome?.moved as number[]) ?? [] };
   }
   const readers = async (what: string) => {
-    const liveFacts = await readCandidateFacts(engine, r.source_id, plan.moves.map(m => m.id));
-    if (plan.mode === 'create' && !plan.target_private) {
-      const aud = await isDeclaredPersonalBrain(engine, ctx.config);
-      if (!aud.ok) throw refused('visibility_world_requires_personal', `Promote stopped before ${what}: brain.audience is no longer declared personal (${aud.audience}).`, `Release this promote with gbrain people undo ${r.id}.`);
-      if (liveFacts.some(f => f.visibility === 'private')) throw refused('private_fact_in_world_promote', `Promote stopped before ${what}: a selected fact is now private and cannot move onto a world page.`, `Release this promote with gbrain people undo ${r.id}.`);
+    if (targetSourceId !== r.source_id && plan.target_source_incarnation) {
+      const cur = (await engine.readSourceIncarnation(targetSourceId))?.incarnation ?? '';
+      if (cur !== plan.target_source_incarnation) {
+        throw opError('preview_changed', `Promote stopped before ${what}: target source ${targetSourceId} was removed or recreated since the preview.`,
+          `Release this promote with gbrain people undo ${r.id}, then preview again.`, { docs: `${PEOPLE_DOCS}#promote` });
+      }
     }
-    const widen = await readersWiden(engine, r.source_id, plan.target, plan.target_private, liveFacts, targetSourceId);
+    if (targetSourceId !== r.source_id && what === 'writing anything') {
+      const localNamesake = await engine.readPageSnapshot(plan.target, { sourceId: r.source_id, includeDeleted: true });
+      if (localNamesake) {
+        throw refused('target_exists', `Promote stopped before ${what}: source ${r.source_id} now has a page ${plan.target}, which collides with ${targetSourceId}:${plan.target}.`,
+          `Release this promote with gbrain people undo ${r.id}, then preview again.`);
+      }
+    }
+    const fetched = await readCandidateFacts(engine, r.source_id, plan.moves.map(m => m.id), 'promote_recheck');
+    const byId = new Map(fetched.map(f => [f.id, f]));
+    const verifiedFacts = [];
+    for (const m of plan.moves) {
+      const row = byId.get(m.id);
+      const alreadyMoved = !!row && row.entity_slug === plan.target && row.context === m.to_context;
+      if (!row || !row.live || (!alreadyMoved && row.revision !== m.revision)) {
+        throw opError('preview_changed', `Promote stopped before ${what}: planned fact row ${m.id} was withdrawn, deleted, or modified since the preview.`,
+          `Release this promote with gbrain people undo ${r.id}, then preview again.`, { docs: `${PEOPLE_DOCS}#promote` });
+      }
+      verifiedFacts.push(row);
+    }
+    if (!plan.target_private) {
+      if (plan.mode === 'create') {
+        const aud = await isDeclaredPersonalBrain(engine, ctx.config);
+        if (!aud.ok) throw refused('visibility_world_requires_personal', `Promote stopped before ${what}: brain.audience is no longer declared personal (${aud.audience}).`, `Release this promote with gbrain people undo ${r.id}.`);
+      }
+      if (verifiedFacts.some(f => f.visibility === 'private')) {
+        throw refused('private_fact_in_world_promote', `Promote stopped before ${what}: a selected fact is now private and cannot move onto a world page.`, `Release this promote with gbrain people undo ${r.id}.`);
+      }
+    }
+    const widen = await readersWiden(engine, r.source_id, plan.target, plan.target_private, verifiedFacts, targetSourceId);
     if (widen) throw refused('readers_widen', `Promote stopped before ${what}: ${widen}.`, `Release this promote with gbrain people undo ${r.id}.`);
   };
   await readers('writing anything');
@@ -312,8 +341,8 @@ export async function promote(ctx: OperationContext, opts: PromoteOptions & { ex
   }
   const id = randomBytes(8).toString('hex');
   const keep: StoredPlan = { candidate_id: plan.candidate_id, key: plan.key, held: plan.held, mode: plan.mode, target: plan.target,
-    ...(plan.target_source_id !== plan.source_id ? { target_source_id: plan.target_source_id } : {}), target_revision: plan.target_revision,
-    target_private: plan.target_private, title: plan.title, type: plan.type, aliases: plan.aliases, moves: plan.moves, ineligible: plan.ineligible };
+    ...(plan.target_source_id !== plan.source_id ? { target_source_id: plan.target_source_id, ...(plan.target_source_incarnation ? { target_source_incarnation: plan.target_source_incarnation } : {}) } : {}),
+    target_revision: plan.target_revision, target_private: plan.target_private, title: plan.title, type: plan.type, aliases: plan.aliases, moves: plan.moves, ineligible: plan.ineligible };
   const claimed = await engine.insertPeoplePromotionReceipt({ id, source_id: plan.source_id, source_incarnation: plan.source_incarnation,
     candidate_id: plan.candidate_id, digest: plan.digest, mode: plan.mode, target_slug: plan.target, plan: keep as unknown as Record<string, unknown> });
   if (!claimed) {
@@ -377,8 +406,22 @@ async function undoLeased(ctx: OperationContext, r: PromotionReceipt): Promise<U
   const { submitPageMutation } = await import('../persistence/page-mutations.ts');
   if (snapshot && !snapshot.page.deleted_at && plan.mode === 'create' && snapshot.page.frontmatter?.[PROMOTED_FROM] === plan.candidate_id) {
     const checkSources = [...new Set([r.source_id, targetSourceId])];
-    const [inUse] = await engine.executeRaw(`SELECT 1 FROM facts WHERE source_id = ANY($1::text[]) AND entity_slug = $2 AND expired_at IS NULL
-        AND (valid_until IS NULL OR valid_until > now()) LIMIT 1`, [checkSources, plan.target]);
+    const [inUse] = await engine.executeRaw(`SELECT 1 FROM facts f WHERE f.entity_slug = $2 AND f.expired_at IS NULL
+        AND (f.valid_until IS NULL OR f.valid_until > now())
+        AND (f.source_id = ANY($1::text[]) OR EXISTS (
+          SELECT 1 FROM people_promotion_receipts pr
+           WHERE pr.source_id = f.source_id
+             AND COALESCE(pr.plan->>'target_source_id', pr.source_id) = $3
+             AND pr.target_slug = $2
+             AND pr.state IN ('committed', 'pending')
+             AND pr.id <> $4))
+      UNION ALL
+      SELECT 1 FROM people_promotion_receipts pr
+       WHERE COALESCE(pr.plan->>'target_source_id', pr.source_id) = $3
+         AND pr.target_slug = $2
+         AND pr.state = 'pending'
+         AND pr.id <> $4
+      LIMIT 1`, [checkSources, plan.target, targetSourceId, r.id]);
     if (!(r.page_revision !== null ? snapshot.revision === r.page_revision : asCreated(snapshot, plan))) page = 'kept_changed';
     else if (inUse) page = 'kept_in_use';
     else {

@@ -18,6 +18,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { computePlanHash } from '../consent.ts';
+import { opError } from '../ops/contract.ts';
 import { normalizeSlug } from '../utils.ts';
 import { IMPORTER_INGESTED_VIA, importerWroteLiveTextSql } from './importer-provenance.ts';
 
@@ -128,8 +129,16 @@ export interface FenceAcceptancePlan {
 export async function planFenceAcceptance(engine: BrainEngine, opts: PlanFenceAcceptanceOptions = {}): Promise<FenceAcceptancePlan> {
   const [listed, acceptance] = await Promise.all([listOutsideFencePages(engine), loadFenceAcceptance(engine)]);
   const includeReviewed = opts.includeReviewed === true;
-  const types = opts.types?.length ? [...new Set(opts.types.map(t => t.trim().toLowerCase()).filter(Boolean))].sort() : [];
-  const slugs = opts.slugs?.length ? [...new Set(opts.slugs.map(s => normalizeSlug(s.trim())).filter(Boolean))].sort() : [];
+  if (opts.types?.some(t => !t.trim())) {
+    throw opError('invalid_params', '--type cannot be empty or whitespace-only; nothing was previewed.',
+      'Pass a page type such as --type email or --type conversation.');
+  }
+  if (opts.slugs?.some(s => !normalizeSlug(s.trim()))) {
+    throw opError('invalid_params', '--slug cannot be empty or whitespace-only; nothing was previewed.',
+      'Pass a non-empty page slug such as --slug emails/thread-1.');
+  }
+  const types = opts.types?.length ? [...new Set(opts.types.map(t => t.trim().toLowerCase()))].sort() : [];
+  const slugs = opts.slugs?.length ? [...new Set(opts.slugs.map(s => normalizeSlug(s.trim())))].sort() : [];
   const typeSet = types.length ? new Set(types) : null;
   const slugSet = slugs.length ? new Set(slugs) : null;
   const scoped = listed.filter(p => (opts.sourceId === undefined || p.source_id === opts.sourceId)

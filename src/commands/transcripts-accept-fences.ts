@@ -49,8 +49,9 @@ export async function runTranscriptsAcceptFences(engine: BrainEngine, args: stri
       if (a === '--json') continue;
       if (a === '--yes') { yes = true; continue; }
       if (a === '--include-reviewed') { includeReviewed = true; continue; }
-      if ((a === '--source-id' || a === '--expect' || a === '--type' || a === '--slug') && args[i + 1] && !args[i + 1]!.startsWith('-')) {
+      if ((a === '--source-id' || a === '--expect' || a === '--type' || a === '--slug') && args[i + 1] !== undefined && !args[i + 1]!.startsWith('-')) {
         const value = args[++i]!;
+        if (!value.trim()) throw usageError(`${a} cannot be empty or whitespace-only; nothing was changed.`, 'Run `gbrain transcripts accept-fences --json` to preview.');
         if (a === '--source-id') sourceId = value;
         else if (a === '--expect') expect = value;
         else if (a === '--type') types.push(value);

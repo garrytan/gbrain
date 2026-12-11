@@ -140,18 +140,43 @@ export const CANDIDATE_FACT_WHERE = `f.source_id = $1 AND ${LIVE} AND NOT ${outc
     OR (${holdingSlugSql('f.source_markdown_slug')} AND f.entity_slug IS NOT NULL AND ${unbackedEntitySql('f')}))`;
 
 interface RawFact { id: number | string; fact: string; entity_slug: string | null; page: string; visibility: 'private' | 'world'; dimension: string | null;
-  superseded_by: number | string | null; user_attributed: boolean; revision: string; observed_at: string; conversation: string; path: DiscoveryPath }
+  superseded_by: number | string | null; user_attributed: boolean; revision: string; observed_at: string; conversation: string; path: DiscoveryPath;
+  context?: string | null; live?: boolean }
+
+export interface PromoteRecheckFact extends CandidateFact {
+  context: string | null;
+  live: boolean;
+}
 
 const toFact = (r: RawFact): CandidateFact => ({ id: Number(r.id), fact: r.fact, entity_slug: r.entity_slug, page: r.page, conversation: r.conversation,
   observed_at: r.observed_at, visibility: r.visibility, user_attributed: r.user_attributed === true, path: r.path, revision: r.revision,
   dimension: r.dimension, superseded_by: r.superseded_by === null ? null : Number(r.superseded_by) });
 
-/** Reads the rows of named fact ids still matching a discovery path (promote's recheck), in id order. */
-export async function readCandidateFacts(engine: BrainEngine, sourceId: string, ids: readonly number[]): Promise<CandidateFact[]> {
+/**
+ * Reads the rows of named fact ids in id order.
+ * Default ('candidate') returns only rows still matching a live discovery path (synthesize).
+ * 'promote_recheck' returns every requested row with live/withdrawn/context status so promote validates all planned
+ * IDs, revisions, visibility, and resumed moves before writing or publishing any page.
+ */
+export async function readCandidateFacts(engine: BrainEngine, sourceId: string, ids: readonly number[]): Promise<CandidateFact[]>;
+export async function readCandidateFacts(engine: BrainEngine, sourceId: string, ids: readonly number[], mode: 'promote_recheck'): Promise<PromoteRecheckFact[]>;
+export async function readCandidateFacts(engine: BrainEngine, sourceId: string, ids: readonly number[], mode: 'candidate' | 'promote_recheck' = 'candidate'): Promise<CandidateFact[] | PromoteRecheckFact[]> {
   if (!ids.length) return [];
-  const rows = await engine.executeRaw<RawFact>(`${CANDIDATE_FACT_SELECT} WHERE ${CANDIDATE_FACT_WHERE} AND f.id = ANY($3::bigint[]) ORDER BY f.id`,
-    [sourceId, [...AUDIT_ROW_SOURCES], [...ids]]);
-  return rows.map(toFact);
+  const sql = mode === 'promote_recheck'
+    ? `SELECT f.id, f.fact, f.entity_slug, f.source_markdown_slug AS page, f.visibility, f.dimension, f.superseded_by, f.context,
+        ${ENTITY_LINKABLE_SQL} AS user_attributed, ${FACT_REVISION_SQL} AS revision,
+        to_char(COALESCE(f.valid_from, f.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS observed_at,
+        '' AS conversation,
+        CASE WHEN ${holdingSlugSql('f.source_markdown_slug')} THEN 'holding' WHEN f.entity_slug IS NULL THEN 'mention' ELSE 'name_key' END AS path,
+        (${LIVE} AND NOT ${outcomeMarkerSql('f')} AND ${NOT_WITHDRAWN}
+          AND NOT EXISTS (SELECT 1 FROM pages dp WHERE dp.source_id = f.source_id AND dp.slug = f.source_markdown_slug AND dp.deleted_at IS NOT NULL)) AS live
+      FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
+      WHERE f.source_id = $1 AND f.id = ANY($3::bigint[]) AND NOT (f.source = ANY($2::text[])) ORDER BY f.id`
+    : `${CANDIDATE_FACT_SELECT} WHERE ${CANDIDATE_FACT_WHERE} AND f.id = ANY($3::bigint[]) ORDER BY f.id`;
+  const rows = await engine.executeRaw<RawFact>(sql, [sourceId, [...AUDIT_ROW_SOURCES], [...ids]]);
+  return mode === 'promote_recheck'
+    ? rows.map(r => ({ ...toFact(r), context: r.context ?? null, live: r.live === true }))
+    : rows.map(toFact);
 }
 
 interface Group { key: string; name: string; kind: CandidateKind; facts: Map<number, CandidateFact> }

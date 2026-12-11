@@ -16,7 +16,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { outsideContentFencesEntry } from '../src/commands/doctor/checks/outside-content-fences.ts';
 import { runTranscripts } from '../src/commands/transcripts.ts';
-import { FENCE_ACCEPTANCE_KEY, isAccepted, listOutsideFencePages, loadFenceAcceptance } from '../src/core/transcripts/fence-acceptance.ts';
+import { FENCE_ACCEPTANCE_KEY, isAccepted, listOutsideFencePages, loadFenceAcceptance, planFenceAcceptance } from '../src/core/transcripts/fence-acceptance.ts';
 import { EXACT_AUTHOR_MARK } from '../src/core/persistence/content-author-schema.ts';
 import { _resetCliExitVerdictForTests, currentExitCode, setStdoutCapture } from '../src/core/cli-force-exit.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
@@ -173,5 +173,12 @@ for (const backend of testBackends()) describe(`[${backend}] #11314 + #10792 gen
     const acc = await loadFenceAcceptance(engine);
     expect(isAccepted(pages.find(p => p.slug === EMAIL_SLUG)!, acc)).toBe(false);
     expect(isAccepted(pages.find(p => p.slug === EDITED_CONV)!, acc)).toBe(false);
+  });
+
+  test('validation: whitespace-only --type or --slug refuses invalid_params instead of silently widening scope', async () => {
+    await expect(planFenceAcceptance(engine, { includeReviewed: true, types: ['   '] }))
+      .rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(planFenceAcceptance(engine, { includeReviewed: true, slugs: ['   '] }))
+      .rejects.toMatchObject({ code: 'invalid_params' });
   });
 });

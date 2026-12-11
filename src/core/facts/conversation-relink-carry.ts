@@ -91,7 +91,10 @@ export async function inheritRelinkedEntities<T extends { fact: string; entity_s
   }
   const prior = await db.executeRaw<{ fact: string; entity_slug: string; context: string; carried: boolean }>(
     `SELECT f.fact, f.entity_slug, f.context, (${carryEligibleSql} AND ${RELINKED_DERIVED_ROW}
-        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
+        AND (EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
+          OR EXISTS (SELECT 1 FROM people_promotion_receipts r JOIN pages p
+              ON p.source_id = COALESCE(r.plan->>'target_source_id', r.source_id) AND p.slug = r.target_slug AND p.deleted_at IS NULL
+             WHERE r.source_id = f.source_id AND r.target_slug = f.entity_slug AND r.state = 'committed'))) AS carried
       FROM facts f
       WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.fact = ANY($3::text[])
         AND f.source LIKE 'cli:extract-conversation-facts%'${expiryFilter}
