@@ -22,7 +22,10 @@
 //!
 //! Other families call these functions (searchTakes and others), so the items carry
 //! `allow(dead_code)` until a caller in this crate uses them.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "other families call these; no caller in this crate uses them yet"
+)]
 
 use super::parser::is_alnum_char;
 use super::stem::pg_lower;

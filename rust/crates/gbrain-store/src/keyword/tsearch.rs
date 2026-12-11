@@ -21,7 +21,10 @@
 // The keyword members (countKeywordPages, searchKeywordPages, searchTitles,
 // searchKeywordChunks) and lane 4's findCandidateDuplicates call these next; until they land,
 // only the golden tests use them.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "only the golden tests use these until the keyword members call them"
+)]
 
 use super::parser::{TokenType, parse};
 use super::stem::{english_stem, pg_lower};
@@ -135,7 +138,10 @@ fn wep_make(weight: u16, pos: u16) -> u16 {
 }
 
 /// A tsvector weight label.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "mirrors all four Postgres tsvector weights; not all are built"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Weight {
     A = 3,
@@ -921,7 +927,10 @@ fn mblen(s: &[u8], at: usize) -> usize {
 
 // The names follow the C enum (WAITFIRSTOPERAND, WAITOPERAND, WAITOPERATOR).
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::enum_variant_names)]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "the names follow the C enum (WAITFIRSTOPERAND, WAITOPERAND, WAITOPERATOR)"
+)]
 enum WebState {
     WaitFirstOperand,
     WaitOperand,

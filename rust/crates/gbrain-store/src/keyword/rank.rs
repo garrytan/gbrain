@@ -10,7 +10,10 @@
 // The keyword members (countKeywordPages, searchKeywordPages, searchTitles,
 // searchKeywordChunks) and lane 4's findCandidateDuplicates call these next; until they land,
 // only the golden tests use them.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "only the golden tests use these until the keyword members call them"
+)]
 
 use super::tsearch::{
     CheckCondition, MAXENTRYPOS, PhraseData, QItem, Tern, TsQuery, TsVector, ts_execute, wep_pos,

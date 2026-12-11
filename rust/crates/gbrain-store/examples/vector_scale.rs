@@ -498,6 +498,7 @@ fn with_scan<T>(path: &str, f: impl FnOnce() -> T) -> T {
     // SAFETY: the tool runs on one thread and no other thread reads the environment.
     unsafe { std::env::set_var("GBRAIN_RUST_VECTOR_SCAN", path) };
     let out = f();
+    // SAFETY: the tool runs on one thread and no other thread reads the environment.
     unsafe { std::env::remove_var("GBRAIN_RUST_VECTOR_SCAN") };
     out
 }
