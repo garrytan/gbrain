@@ -120,10 +120,11 @@ runtime compactor, set any of:
 By default (`tail_ephemeral` mode), `gbrain-context-engine` keeps
 `systemPromptAddition` byte-frozen across turns to maximize provider
 prompt-cache hits whenever `before_model_request` is granted, and falls back
-directly to `legacy` on hosts or configs lacking `allowModelRequest` so
-private context is never written into stored user transcripts without explicit
-opt-in (setting `promptCacheMode: "tail_ephemeral"` explicitly keeps
-`before_prompt_build` Layout B fallback). To
+directly to `legacy` when `allowModelRequest` is unavailable or if
+`before_model_request` degrades at runtime so private context is never written
+into stored user transcripts without explicit opt-in (setting
+`promptCacheMode: "tail_ephemeral"` explicitly keeps `before_prompt_build`
+Layout B fallback). To
 opt back into `legacy` mode (placing all context together in
 `systemPromptAddition`), set any of:
 
@@ -171,12 +172,14 @@ ride ephemerally in a `<gbrain_turn_context>` tail:
   definitions, supporting Google Gemini (`generateContent` and Interactions
   API), Anthropic Messages (strictly after `cache_control`, `tool_result`, and
   media blocks), and OpenAI (Responses API and Chat Completions).
-- **Layout B (`before_prompt_build`, fallback):** when `allowModelRequest` is
-  not granted (or an unrecognized wire shape appears) and
-  `allowConversationAccess` is enabled, the plugin falls back automatically to
+- **Layout B (`before_prompt_build`, explicit-mode fallback):** when
+  `tail_ephemeral` is explicitly configured and `allowModelRequest` is not
+  granted (or an unrecognized wire shape appears) with
+  `allowConversationAccess` enabled, the plugin falls back automatically to
   `before_prompt_build` `{ appendContext }` while gating
   `before_model_request` off so the two hooks never double-inject on the same
-  turn.
+  turn. Under the implicit default, `before_prompt_build` is not registered and
+  fallback goes directly to `legacy`.
 - **Legacy fallback:** on older hosts without either hook, or if neither hook
   fires for a turn, the session degrades automatically to Layout B or `legacy`
   starting from the next turn.

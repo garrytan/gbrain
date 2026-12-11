@@ -2077,6 +2077,7 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
           on: (name, handler) => { hooksDefault[name] = handler; },
         });
         expect(typeof hooksDefault.before_model_request).toBe('function');
+        expect(hooksDefault.before_prompt_build).toBeUndefined();
         const defaultEngine = defaultFactory({ workspaceDir: ws });
         const t1 = await defaultEngine.assemble({ sessionId: 's-def-a', sessionKey: 'agent:main:main', messages: [], prompt: 'Check tasks' });
         expect(t1.systemPromptAddition ?? '').not.toContain('Default mode task');
@@ -2085,6 +2086,78 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
           { sessionId: 's-def-a', sessionKey: 'agent:main:main', runId: 'r-def-1' },
         ) as { payload?: { contents?: unknown } } | undefined;
         expect(JSON.stringify(modReq?.payload?.contents ?? '')).toContain('Default mode task');
+
+        // 1a. Runtime fallback under implicit default (unrecognized wire payload, Anthropic trailing cached-system
+        //     block, or undelivered hook) MUST degrade directly to legacy rather than Layout B before_prompt_build,
+        //     so private context is never persisted into stored user turns without explicit tail_ephemeral opt-in.
+        const tAnthropic = await defaultEngine.assemble({
+          sessionId: 's-def-anth',
+          sessionKey: 'agent:main:anth',
+          messages: [],
+          prompt: 'Check Anthropic cached system',
+        });
+        expect(tAnthropic.systemPromptAddition ?? '').not.toContain('Default mode task');
+        const anthFallback = hooksDefault.before_model_request(
+          {
+            runtime: 'embedded',
+            requestKind: 'turn',
+            provider: 'anthropic',
+            model: 'claude-opus-5-5',
+            payload: {
+              messages: [
+                { role: 'user', content: [{ type: 'text', text: 'Check Anthropic cached system' }] },
+                { role: 'system', content: [{ type: 'text', text: 'Pinned trailing system', cache_control: { type: 'ephemeral' } }] },
+              ],
+            },
+            messages: [],
+          },
+          { sessionId: 's-def-anth', sessionKey: 'agent:main:anth', runId: 'r-def-anth-1' },
+        );
+        expect(anthFallback).toBeUndefined();
+        const tAnthropicNext = await defaultEngine.assemble({
+          sessionId: 's-def-anth',
+          sessionKey: 'agent:main:anth',
+          messages: [{ role: 'user', content: 'Check Anthropic cached system' }],
+          prompt: 'Next Anthropic turn',
+        });
+        expect(tAnthropicNext.systemPromptAddition).toContain('Default mode task');
+
+        // Undelivered hook (liveness degradation) under implicit default also degrades directly to legacy.
+        const tSilent1 = await defaultEngine.assemble({
+          sessionId: 's-def-silent',
+          sessionKey: 'agent:main:silent',
+          messages: [],
+          prompt: 'Silent turn 1',
+        });
+        expect(tSilent1.systemPromptAddition ?? '').not.toContain('Default mode task');
+        const tSilent2 = await defaultEngine.assemble({
+          sessionId: 's-def-silent',
+          sessionKey: 'agent:main:silent',
+          messages: [{ role: 'user', content: 'Silent turn 1' }],
+          prompt: 'Silent turn 2',
+        });
+        expect(tSilent2.systemPromptAddition).toContain('Default mode task');
+
+        // Unrecognized wire payload (process-wide fallback) degrades directly to legacy for all sessions.
+        const tUnknown1 = await defaultEngine.assemble({
+          sessionId: 's-def-unk',
+          sessionKey: 'agent:main:unk',
+          messages: [],
+          prompt: 'Unknown wire shape turn 1',
+        });
+        expect(tUnknown1.systemPromptAddition ?? '').not.toContain('Default mode task');
+        const unknownFallback = hooksDefault.before_model_request(
+          { runtime: 'embedded', requestKind: 'turn', provider: 'custom-alien', payload: { opaque: true }, messages: [] },
+          { sessionId: 's-def-unk', sessionKey: 'agent:main:unk', runId: 'r-def-unk-1' },
+        );
+        expect(unknownFallback).toBeUndefined();
+        const tUnknown2 = await defaultEngine.assemble({
+          sessionId: 's-def-unk',
+          sessionKey: 'agent:main:unk',
+          messages: [{ role: 'user', content: 'Unknown wire shape turn 1' }],
+          prompt: 'Unknown wire shape turn 2',
+        });
+        expect(tUnknown2.systemPromptAddition).toContain('Default mode task');
 
         // 1b. Omitted promptCacheMode with allowConversationAccess: true ONLY (no allowModelRequest) MUST fall back
         // directly to legacy instead of silently activating SQLite-persisting before_prompt_build Layout B.

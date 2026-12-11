@@ -58,7 +58,7 @@
           "tail_ephemeral",
           "legacy"
         ],
-        "description": "Prompt-cache layout for OpenClaw turns: tail_ephemeral (default, byte-frozen systemPromptAddition + ephemeral per-turn dynamic tail via before_model_request with automatic before_prompt_build/legacy fallback) or legacy (opt-out, all context in systemPromptAddition)"
+        "description": "Prompt-cache layout for OpenClaw turns: tail_ephemeral (default, byte-frozen systemPromptAddition + ephemeral per-turn dynamic tail via before_model_request with direct legacy fallback; explicit tail_ephemeral also enables before_prompt_build fallback) or legacy (opt-out, all context in systemPromptAddition)"
       },
       "excludedAgentIds": {
         "type": "array",

@@ -441,10 +441,13 @@ export function register(api: PluginApi) {
     ? readHookCapabilities(api)
     : { canModelRequest: false, canPromptBuild: false, initialMode: 'legacy' as EphemeralDeliveryMode };
   // Implicit/default tail_ephemeral only activates wire-only before_model_request (Layout A);
-  // hosts lacking allowModelRequest fall back directly to legacy so private context is never
-  // persisted into stored user transcripts via before_prompt_build without explicit opt-in.
-  const hookCaps = !resolvedCacheMode.explicit && !rawHookCaps.canModelRequest
-    ? { canModelRequest: false, canPromptBuild: false, initialMode: 'legacy' as EphemeralDeliveryMode }
+  // hosts lacking allowModelRequest—or degrading at runtime—fall back directly to legacy so
+  // private context is never persisted into stored user transcripts via before_prompt_build
+  // without explicit tail_ephemeral opt-in.
+  const hookCaps = !resolvedCacheMode.explicit
+    ? rawHookCaps.canModelRequest
+      ? { canModelRequest: true, canPromptBuild: false, initialMode: 'model_request' as EphemeralDeliveryMode }
+      : { canModelRequest: false, canPromptBuild: false, initialMode: 'legacy' as EphemeralDeliveryMode }
     : rawHookCaps;
   const tailCoordinator = promptCacheMode === 'tail_ephemeral' && hookCaps.initialMode !== 'legacy'
     ? new TurnTailCoordinator({ initialMode: hookCaps.initialMode, hasPromptBuildHook: hookCaps.canPromptBuild })
