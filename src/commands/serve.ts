@@ -728,16 +728,23 @@ function installStdioLifecycle(
   const cleanupDeadlineMs = opts.cleanupDeadlineMs ?? CLEANUP_DEADLINE_MS;
 
   let shuttingDown = false;
-  let exited = false;
-  const exitOnce = (fn: (code?: number) => void, code: number): void => {
-    if (exited) return;
-    exited = true;
-    fn(code);
+  let sawSigpipe = false;
+  let gracefulExitStarted = false;
+  let forceExited = false;
+  const runForceExit = (code: number): void => {
+    if (forceExited) return;
+    forceExited = true;
+    forceExit(code);
+  };
+  const runGracefulExit = (code: number): void => {
+    if (forceExited || gracefulExitStarted) return;
+    gracefulExitStarted = true;
+    deps.exit(code);
   };
   let stopWatchdog = (): void => {};
   let idleSweepTimer: unknown = null;
   let idleSweepAbort: AbortController | null = null;
-  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let idleTimer: (() => void) | null = null;
   const idleUpkeep = idleUpkeepSlot(opts.upkeep ?? defaultIdleUpkeep(deps.log)); // GBRA-438
   let activateIdleActivityTracking = (): void => {};
   let factsDrain: { stop(): Promise<void> } | null = null;
@@ -748,10 +755,14 @@ function installStdioLifecycle(
 
   const beginShutdown = (reason: string): void => {
     if (shuttingDown) {
-      if (disconnectDone && reason === 'SIGPIPE') exitOnce(forceExit, 0);
+      if (reason === 'SIGPIPE') {
+        sawSigpipe = true;
+        if (disconnectDone) runForceExit(0);
+      }
       return;
     }
     shuttingDown = true;
+    if (reason === 'SIGPIPE') sawSigpipe = true;
     markPgliteClosing(engine);
     void import('../core/postgres-engine/keyword-timeout-cache.ts').then(m => m.setKeywordTimeoutReruns(false));
 
@@ -766,10 +777,7 @@ function installStdioLifecycle(
       deps.clearInterval(idleSweepTimer);
       idleSweepTimer = null;
     }
-    if (idleTimer !== null) {
-      clearTimeout(idleTimer);
-      idleTimer = null;
-    }
+    idleTimer?.(); idleTimer = null;
     idleSweepAbort?.abort();
     idleUpkeep.stop();
     wakeDrain.stop();
@@ -791,7 +799,7 @@ function installStdioLifecycle(
         deps.log(
           `GBrain MCP server: cleanup deadline (${ms}ms) exceeded — forcing exit`,
         );
-        exitOnce(forceExit, 0);
+        runForceExit(0);
       }, ms);
       deadline.unref?.();
     };
@@ -825,10 +833,12 @@ function installStdioLifecycle(
       .finally(() => {
         if (deadline) clearTimeout(deadline);
         disconnectDone = true;
+        if (forceExited) return;
         // Once disconnect succeeded the PGLite kernel lock is already released,
         // so stdout can drain cleanly (GST-2760). If disconnect failed (lock
         // still held) or stdout is broken (SIGPIPE), force-exit immediately.
-        exitOnce(disconnectOk && reason !== 'SIGPIPE' ? deps.exit : forceExit, 0);
+        if (disconnectOk && !sawSigpipe) runGracefulExit(0);
+        else runForceExit(0);
       });
   };
 
@@ -928,41 +938,9 @@ function installStdioLifecycle(
   // Automatic facts drain (Lane D) and the #6317 movement watch: see installResidentTickers.
   factsDrain = lean ? null : installResidentTickers(engine, opts, deps, () => shuttingDown); // #7599: nor its resident tickers
 
-  // Optional idle-timeout safety net. Default OFF; opt-in via
-  // `--stdio-idle-timeout <seconds>`. The flag is for the rare case where
-  // the parent leaks the stdin pipe but never closes it (so 'end' never
-  // fires) and never sends another message — we'd otherwise sit on the
-  // PGLite lock forever. Off by default because most parents close
-  // properly and an over-eager idle timeout would surprise long-poll
-  // workloads.
-  const idleTimeoutSec = parseStdioIdleTimeout(args);
-  if (idleTimeoutSec > 0) {
-    let activityListenerAttached = false;
-    const armIdle = (): void => {
-      if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = setTimeout(
-        () => beginShutdown(`stdio-idle-timeout (${idleTimeoutSec}s)`),
-        idleTimeoutSec * 1000,
-      );
-      idleTimer.unref?.();
-    };
-    armIdle();
-    activateIdleActivityTracking = (): void => {
-      if (activityListenerAttached || shuttingDown) return;
-      activityListenerAttached = true;
-      // Reset on every chunk. We can't observe SDK-parsed messages from
-      // here, but every JSON-RPC frame causes a 'data' event on stdin, so
-      // chunk-level granularity is sufficient. This listener is activated
-      // only after startMcpServer returns: adding it during lifecycle install
-      // would put stdin in flowing mode before the SDK transport attaches and
-      // race away the initialize frame.
-      deps.stdin.on('data', armIdle);
-      // Restart the countdown now that activity can actually be observed,
-      // so boot time no longer eats into the idle window.
-      armIdle();
-    };
-    deps.log(`GBrain MCP server: stdio idle timeout = ${idleTimeoutSec}s`);
-  }
+  const idleWatch = installStdioIdleTimeoutWatch(args, deps, () => shuttingDown, beginShutdown);
+  activateIdleActivityTracking = idleWatch.activate;
+  idleTimer = idleWatch.clear;
 
   return {
     activateIdleActivityTracking,
@@ -984,13 +962,43 @@ function installStdioLifecycle(
       releaseSignalOwner = null;
       stopWatchdog();
       if (idleSweepTimer !== null) { deps.clearInterval(idleSweepTimer); idleSweepTimer = null; }
-      if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
+      idleTimer?.(); idleTimer = null;
       idleSweepAbort?.abort();
       idleUpkeep.stop();
       void factsDrain?.stop();
       for (const fn of mcpCleanups.splice(0)) void Promise.resolve().then(fn);
       stdioCliSocket?.close();
       stdioCliSocket = null;
+    },
+  };
+}
+
+function installStdioIdleTimeoutWatch(
+  args: string[],
+  deps: Pick<StdioLifecycleDeps, 'stdin' | 'log'>,
+  isShuttingDown: () => boolean,
+  beginShutdown: (reason: string) => void,
+): { activate: () => void; clear: () => void } {
+  const idleTimeoutSec = parseStdioIdleTimeout(args);
+  if (idleTimeoutSec <= 0) return { activate: () => {}, clear: () => {} };
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let activityListenerAttached = false;
+  const armIdle = (): void => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => beginShutdown(`stdio-idle-timeout (${idleTimeoutSec}s)`), idleTimeoutSec * 1000);
+    timer.unref?.();
+  };
+  armIdle();
+  deps.log(`GBrain MCP server: stdio idle timeout = ${idleTimeoutSec}s`);
+  return {
+    activate: () => {
+      if (activityListenerAttached || isShuttingDown()) return;
+      activityListenerAttached = true;
+      deps.stdin.on('data', armIdle);
+      armIdle();
+    },
+    clear: () => {
+      if (timer) { clearTimeout(timer); timer = null; }
     },
   };
 }

@@ -23,6 +23,7 @@ import { acquireLock, LiveServeLockError, readMetadata, releaseLock, type LockHa
 import { markPgliteClosing, registerPgliteClosingMarker, withPgliteClosingWaitCap } from '../src/core/pglite-lifecycle.ts';
 import { ENGINE_ROOT } from '../src/core/engine-root.ts';
 import { DEFAULT_ARCHIVE_LIVE_SERVE_WAIT_MS, liveServeWaitMsForCliCommand, MAX_LIVE_SERVE_WAIT_MS, resolveLiveServeWaitMs, retryOnLiveServeLock } from '../src/core/engine-connect.ts';
+import { BrainRegistry } from '../src/core/brain-registry.ts';
 import { PARENT_WATCHDOG_INTERVAL_MS, readLiveParentPid, probeWatchdogAvailable } from '../src/mcp/stdio-lifecycle.ts';
 import { runServe } from '../src/commands/serve.ts';
 import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
@@ -165,7 +166,9 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
     );
     children.push(arch);
 
-    await Bun.sleep(800);
+    // Hold serve open well past cold Bun startup (~730ms) so archive run
+    // deterministically enters acquireLock while serve still holds the lock.
+    await Bun.sleep(2_000);
     serve.proc.stdin.end();
 
     const [serveCode, archCode, archOut, archErr] = await Promise.all([
@@ -409,6 +412,13 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
     // gstack-timing-ok: verifies explicit closingWaitCap=200 caps closing wait well below 4s timeout
     expect(performance.now() - tCap200).toBeLessThan(1_500);
 
+    // 4b. Mounted PGLite brain via BrainRegistry.getBrain forwards closingWaitCapMs=0 cleanly (no 6s default cap overshoot).
+    const mountReg = new BrainRegistry([{ id: 'mount-a', path: dir, engine: 'pglite', database_path: dataDir, enabled: true }]);
+    const tMount = performance.now();
+    await expect(mountReg.getBrain('mount-a', { closingWaitCapMs: 0 })).rejects.toBeInstanceOf(LiveServeLockError);
+    // gstack-timing-ok: verifies mounted PGLite brain honors closingWaitCapMs=0 (<1.5s vs 6s default cap)
+    expect(performance.now() - tMount).toBeLessThan(1_500);
+
     // 5. Fresh owner-matched closing marker (default cap) -> acquireLock waits cleanly until holder releases.
     const acquirePromise = acquireLock(dataDir, { timeoutMs: 4_000 });
     await Bun.sleep(250);
@@ -526,5 +536,114 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
     expect(await runCase('clean')).toBe('exit');
     expect(await runCase('disconnect-error')).toBe('forceExit');
     expect(await runCase('sigpipe')).toBe('forceExit');
+  });
+
+  test('late SIGPIPE during stdout drain and mid-disconnect SIGPIPE invoke forceExit immediately, and disposeOnBootFailure cleans up on boot failure', async () => {
+    const makeSignals = () => {
+      const handlers = new Map<string, Array<() => void>>();
+      const signals = {
+        on(sig: string, fn: () => void) {
+          const list = handlers.get(sig) ?? [];
+          list.push(fn);
+          handlers.set(sig, list);
+          return signals;
+        },
+        emit(sig: string) {
+          for (const fn of handlers.get(sig) ?? []) fn();
+        },
+      };
+      return signals;
+    };
+
+    // 1. SIGPIPE arriving after disconnect while stdout is draining invokes forceExit immediately.
+    {
+      const stdin = new EventEmitter() as EventEmitter & { isTTY?: boolean };
+      const signals = makeSignals();
+      const stuckStdout = Object.assign(new PassThrough(), { end: () => stuckStdout });
+      let resolveExit!: (via: 'exit' | 'forceExit') => void;
+      const done = new Promise<'exit' | 'forceExit'>((r) => { resolveExit = r; });
+      const { exitAfterStdoutDrains } = await import('../src/mcp/stdio-lifecycle.ts');
+      let resolveDisconnected!: () => void;
+      const disconnected = new Promise<void>((r) => { resolveDisconnected = r; });
+      await runServe({ kind: 'pglite', disconnect: async () => { resolveDisconnected(); } } as unknown as BrainEngine, [], {
+        stdin: stdin as never,
+        signals: signals as never,
+        exit: exitAfterStdoutDrains(() => resolveExit('exit'), stuckStdout as never, 4_000),
+        forceExit: () => resolveExit('forceExit'),
+        log: () => {},
+        startMcpServer: async () => {},
+        getParentPid: () => 1,
+        setInterval: () => 0,
+        clearInterval: () => {},
+        probeWatchdog: () => false,
+        sweepEnabled: false,
+        factsDrain: false,
+        mcpLogPrune: false,
+      });
+      signals.emit('SIGTERM');
+      await disconnected;
+      await Bun.sleep(20);
+      const t0 = performance.now();
+      signals.emit('SIGPIPE');
+      expect(await done).toBe('forceExit');
+      // gstack-timing-ok: verifies late SIGPIPE during stdout drain exits immediately without waiting for 4s drain
+      expect(performance.now() - t0).toBeLessThan(1_000);
+    }
+
+    // 2. SIGPIPE arriving mid-disconnect marks sawSigpipe so .finally() uses forceExit instead of stdout drain.
+    {
+      const stdin = new EventEmitter() as EventEmitter & { isTTY?: boolean };
+      const signals = makeSignals();
+      let resolveExit!: (via: 'exit' | 'forceExit') => void;
+      const done = new Promise<'exit' | 'forceExit'>((r) => { resolveExit = r; });
+      let releaseDisconnect!: () => void;
+      await runServe({ kind: 'pglite', disconnect: () => new Promise<void>((r) => { releaseDisconnect = r; }) } as unknown as BrainEngine, [], {
+        stdin: stdin as never,
+        signals: signals as never,
+        exit: () => resolveExit('exit'),
+        forceExit: () => resolveExit('forceExit'),
+        log: () => {},
+        startMcpServer: async () => {},
+        getParentPid: () => 1,
+        setInterval: () => 0,
+        clearInterval: () => {},
+        probeWatchdog: () => false,
+        sweepEnabled: false,
+        factsDrain: false,
+        mcpLogPrune: false,
+      });
+      signals.emit('SIGTERM');
+      await Bun.sleep(20);
+      signals.emit('SIGPIPE');
+      releaseDisconnect();
+      expect(await done).toBe('forceExit');
+    }
+
+    // 3. Boot failure invokes disposeOnBootFailure: runs registered MCP cleanups and clears timers.
+    {
+      const stdin = new EventEmitter() as EventEmitter & { isTTY?: boolean };
+      const signals = makeSignals();
+      let cleaned = false;
+      let cleared = 0;
+      await expect(runServe({ kind: 'pglite', disconnect: async () => {} } as unknown as BrainEngine, [], {
+        stdin: stdin as never,
+        signals: signals as never,
+        exit: () => {},
+        log: () => {},
+        startMcpServer: async (_e, o) => {
+          o?.lifecycle?.onShutdown(() => { cleaned = true; });
+          throw new Error('boot boom');
+        },
+        getParentPid: () => 99999,
+        setInterval: () => 123,
+        clearInterval: () => { cleared++; },
+        probeWatchdog: () => true,
+        sweepEnabled: false,
+        factsDrain: false,
+        mcpLogPrune: false,
+      })).rejects.toThrow('boot boom');
+      expect(cleaned).toBe(true);
+      expect(cleared).toBeGreaterThanOrEqual(1);
+    }
   });
 });
