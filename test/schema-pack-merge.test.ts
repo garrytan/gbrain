@@ -173,6 +173,90 @@ describe('mergeInheritedManifest — link/frontmatter/enrichable/filing', () => 
   });
 });
 
+// ── 3b. link_types multi-rule per verb (#10773) ──────────────────────────
+describe('mergeInheritedManifest — link_types keeps all rules per verb in winning layer (#10773)', () => {
+  const rule = (name: string, page_type: string, target_type: string): PackLinkType =>
+    ({ name, inference: { page_type, target_type } });
+  const pairs = (arr: PackLinkType[], verb: string) =>
+    arr.filter(l => l.name === verb).map(l => `${l.inference?.page_type}->${l.inference?.target_type}`);
+
+  test('every rule a single pack declares for a verb survives the merge in order', () => {
+    const solo = mk('solo', {
+      link_types: [
+        rule('supports', 'system', 'process'),
+        rule('supports', 'system', 'capability'),
+        rule('located_at', 'project', 'facility'),
+        rule('located_at', 'equipment', 'facility'),
+      ],
+    });
+    const merged = mergeInheritedManifest([], solo, noBorrow);
+    expect(merged.link_types).toHaveLength(4);
+    expect(pairs(merged.link_types, 'supports')).toEqual(['system->process', 'system->capability']);
+    expect(pairs(merged.link_types, 'located_at')).toEqual(['project->facility', 'equipment->facility']);
+  });
+
+  test('a child that declares a verb replaces ALL parent rules for it while keeping all of its own', () => {
+    const parent = mk('parent', {
+      link_types: [
+        rule('supports', 'tool', 'task'),
+        rule('supports', 'tool', 'goal'),
+        rule('founded', 'person', 'company'),
+      ],
+    });
+    const child = mk('child', {
+      extends: 'parent',
+      link_types: [
+        rule('supports', 'system', 'process'),
+        rule('supports', 'system', 'capability'),
+      ],
+    });
+    const merged = mergeInheritedManifest([parent], child, noBorrow);
+    expect(pairs(merged.link_types, 'supports')).toEqual(['system->process', 'system->capability']);
+    expect(pairs(merged.link_types, 'founded')).toEqual(['person->company']);
+  });
+
+  test('borrowed rules of a verb stay together and yield to the child', () => {
+    const child = mk('child', { link_types: [rule('cites', 'paper', 'paper')] });
+    const borrowed: BorrowedTypes = {
+      page_types: [],
+      link_types: [
+        rule('cites', 'note', 'paper'),
+        rule('derived_from', 'atom', 'source'),
+        rule('derived_from', 'atom', 'meeting'),
+      ],
+    };
+    const merged = mergeInheritedManifest([], child, borrowed);
+    expect(pairs(merged.link_types, 'cites')).toEqual(['paper->paper']);
+    expect(pairs(merged.link_types, 'derived_from')).toEqual(['atom->source', 'atom->meeting']);
+  });
+
+  test('resolvePack treats each borrow_from entry as its own layer (first borrow wins a shared verb)', async () => {
+    const packA = mk('pack-a', {
+      link_types: [
+        rule('supports', 'system', 'process'),
+        rule('supports', 'system', 'capability'),
+      ],
+    });
+    const packB = mk('pack-b', {
+      link_types: [
+        rule('supports', 'tool', 'task'),
+        rule('located_at', 'project', 'facility'),
+        rule('located_at', 'equipment', 'facility'),
+      ],
+    });
+    const child = mk('child', {
+      extends: null,
+      borrow_from: [
+        { pack: 'pack-a', link_types: ['supports'] },
+        { pack: 'pack-b', link_types: ['supports', 'located_at'] },
+      ],
+    });
+    const resolved = await resolvePack(child, loaderFor({ 'pack-a': packA, 'pack-b': packB }));
+    expect(pairs(resolved.manifest.link_types, 'supports')).toEqual(['system->process', 'system->capability']);
+    expect(pairs(resolved.manifest.link_types, 'located_at')).toEqual(['project->facility', 'equipment->facility']);
+  });
+});
+
 // ── 4. takes_kinds union ─────────────────────────────────────────────────
 describe('mergeInheritedManifest — takes_kinds union', () => {
   test('child omitting takes_kinds keeps the parent set', () => {
