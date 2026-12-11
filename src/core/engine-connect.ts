@@ -109,15 +109,15 @@ const LIVE_SERVE_RETRY_BACKOFF_MS = [50, 100, 200, 400, 500] as const;
  */
 export async function retryOnLiveServeLock<T>(connect: (remainingMs: number) => Promise<T>, waitMs: number): Promise<T> {
   if (waitMs <= 0) return connect(0);
-  const deadline = Date.now() + waitMs;
+  const deadline = performance.now() + waitMs;
   let attempt = 0;
   for (;;) {
-    const remainingBefore = Math.max(0, deadline - Date.now());
+    const remainingBefore = Math.max(0, deadline - performance.now());
     try {
       return await connect(remainingBefore);
     } catch (err) {
       if (!isLiveServeLockError(err)) throw err;
-      const remaining = deadline - Date.now();
+      const remaining = deadline - performance.now();
       if (remaining <= 0) throw err;
       const delay = Math.min(
         LIVE_SERVE_RETRY_BACKOFF_MS[Math.min(attempt, LIVE_SERVE_RETRY_BACKOFF_MS.length - 1)]!,

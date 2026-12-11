@@ -161,6 +161,15 @@ export async function triggerCleanupAndExit(code: number): Promise<void> {
   process.exit(code);
 }
 
+/**
+ * Run every registered cleanup callback (DB lock release, checkpoint flush, child
+ * abort) bounded by CLEANUP_DEADLINE_MS without exiting. Used by signal owners
+ * (e.g. stdio `gbrain serve`) right before `engine.disconnect()`.
+ */
+export function drainRegisteredCleanups(): Promise<void> {
+  return runCleanupCallbacks();
+}
+
 function runCleanupPass(): Promise<void> {
   cleanupPass ??= runCleanupCallbacks();
   return cleanupPass;

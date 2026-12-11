@@ -9,7 +9,7 @@ import { isEngineDegraded as isEngineDegradedForServe } from '../core/degraded-m
 import { startMcpServer, stdioRpcsInFlightCount, resolveMcpStdioSourceScope, type StdioMcpLifecycle } from '../mcp/server.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from '../mcp/stdio-lifecycle.ts';
 import { markPgliteClosing } from '../core/pglite-lifecycle.ts';
-import { registerSignalOwner } from '../core/process-cleanup.ts';
+import { drainRegisteredCleanups, registerSignalOwner } from '../core/process-cleanup.ts';
 // The parent-liveness readers moved to the engine-free stdio lifecycle the thin-client bridge shares.
 export { isPidAlive, probeWatchdogAvailable, readLiveParentPid } from '../mcp/stdio-lifecycle.ts';
 import { VERB_NAMES } from '../core/verbs.ts';
@@ -89,8 +89,9 @@ function defaultIdleUpkeep(log: (line: string) => void): IdleUpkeep {
  * GBRA-438: the stdio serve's idle upkeep, one run at a time. abort() (stdin data), a foreground request or stop()
  * (shutdown) aborts the run in flight. run() never throws.
  */
-function idleUpkeepSlot(upkeep: IdleUpkeep): { run(engine: BrainEngine): Promise<void>; abort(): void; stop(): void } {
+function idleUpkeepSlot(upkeep: IdleUpkeep): { run(engine: BrainEngine): Promise<void>; abort(): void; stop(): Promise<void> } {
   let running: AbortController | null = null;
+  let inflight: Promise<void> | null = null;
   let first = true;
   const abort = (): void => { running?.abort(); };
   const unsubscribe = onForegroundRequest(abort);
@@ -101,10 +102,16 @@ function idleUpkeepSlot(upkeep: IdleUpkeep): { run(engine: BrainEngine): Promise
       running = controller;
       const retryParked = first;
       first = false;
-      try { await upkeep(engine, controller.signal, retryParked); } catch { /* idle upkeep is best-effort; never kill serve */ } finally { running = null; }
+      let p: Promise<void> | null = null;
+      p = (async () => {
+        try { await upkeep(engine, controller.signal, retryParked); } catch { /* idle upkeep is best-effort; never kill serve */ }
+        finally { running = null; if (inflight === p) inflight = null; }
+      })();
+      inflight = p;
+      await p;
     },
     abort,
-    stop() { unsubscribe(); abort(); },
+    stop() { unsubscribe(); abort(); return inflight ?? Promise.resolve(); },
   };
 }
 
@@ -780,7 +787,7 @@ function installStdioLifecycle(
     }
     idleTimer?.(); idleTimer = null;
     idleSweepAbort?.abort();
-    idleUpkeep.stop();
+    const settledUpkeep = idleUpkeep.stop();
     wakeDrain.stop();
     stdioCliSocket?.close();
     stdioCliSocket = null;
@@ -813,6 +820,7 @@ function installStdioLifecycle(
       // before delegated-sync settle and engine.disconnect().
       .then(() => Promise.allSettled([
         factsDrain?.stop(),
+        settledUpkeep,
         ...mcpCleanups.splice(0).map((fn) => Promise.resolve().then(fn)),
       ]))
       .then(() => loadSyncRunner())
@@ -823,6 +831,7 @@ function installStdioLifecycle(
         }
         return runner.shutdownDelegatedSync();
       })
+      .then(() => drainRegisteredCleanups())
       .then(async () => {
         await engine.disconnect();
         disconnectOk = true;
@@ -966,7 +975,7 @@ function installStdioLifecycle(
       if (idleSweepTimer !== null) { deps.clearInterval(idleSweepTimer); idleSweepTimer = null; }
       idleTimer?.(); idleTimer = null;
       idleSweepAbort?.abort();
-      idleUpkeep.stop();
+      void idleUpkeep.stop();
       void factsDrain?.stop();
       for (const fn of mcpCleanups.splice(0)) void Promise.resolve().then(fn);
       stdioCliSocket?.close();

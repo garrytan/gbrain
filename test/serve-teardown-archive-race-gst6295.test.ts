@@ -29,6 +29,7 @@ import { runServe } from '../src/commands/serve.ts';
 import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
 import { __resetDelegatedSyncForTests } from '../src/core/serve-sync-runner.ts';
 import { setKeywordTimeoutReruns } from '../src/core/postgres-engine/keyword-timeout-cache.ts';
+import { registerCleanup } from '../src/core/process-cleanup.ts';
 import { runMaintenanceSweep } from '../src/core/sweep.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
@@ -539,7 +540,7 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
 
     expect(await runCase('clean')).toBe('exit');
     expect(await runCase('disconnect-error')).toBe('forceExit');
-    expect(await runCase('sigpipe')).toBe('forceExit');
+    if (process.platform !== 'win32') expect(await runCase('sigpipe')).toBe('forceExit');
   });
 
   test('late SIGPIPE during stdout drain and mid-disconnect SIGPIPE invoke forceExit immediately, and disposeOnBootFailure cleans up on boot failure', async () => {
@@ -559,11 +560,12 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
       return signals;
     };
 
-    // 1. SIGPIPE arriving after disconnect while stdout is draining invokes forceExit immediately.
-    {
+    // 1. SIGPIPE arriving after disconnect while stdout is draining invokes forceExit immediately (POSIX).
+    if (process.platform !== 'win32') {
       const stdin = new EventEmitter() as EventEmitter & { isTTY?: boolean };
       const signals = makeSignals();
-      const stuckStdout = Object.assign(new PassThrough(), { end: () => stuckStdout });
+      const endCbs: Array<() => void> = [];
+      const stuckStdout = Object.assign(new PassThrough(), { end: (cb?: () => void) => { if (cb) endCbs.push(cb); return stuckStdout; } });
       let resolveExit!: (via: 'exit' | 'forceExit') => void;
       const done = new Promise<'exit' | 'forceExit'>((r) => { resolveExit = r; });
       const { exitAfterStdoutDrains } = await import('../src/mcp/stdio-lifecycle.ts');
@@ -592,10 +594,11 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
       expect(await done).toBe('forceExit');
       // gstack-timing-ok: verifies late SIGPIPE during stdout drain exits immediately without waiting for 4s drain
       expect(performance.now() - t0).toBeLessThan(1_000);
+      for (const cb of endCbs) cb();
     }
 
-    // 2. SIGPIPE arriving mid-disconnect marks sawSigpipe so .finally() uses forceExit instead of stdout drain.
-    {
+    // 2. SIGPIPE arriving mid-disconnect marks sawSigpipe so .finally() uses forceExit instead of stdout drain (POSIX).
+    if (process.platform !== 'win32') {
       const stdin = new EventEmitter() as EventEmitter & { isTTY?: boolean };
       const signals = makeSignals();
       let resolveExit!: (via: 'exit' | 'forceExit') => void;
@@ -686,6 +689,43 @@ describe('GST-6295: gbrain serve teardown vs transcripts archive run race', () =
       await exited;
       expect(disconnectResolved).toBe(true);
       expect(exitCode).toBe(0);
+    }
+
+    // 5. Graceful shutdown drains process-cleanup callbacks (e.g. db-lock:transcripts-archive:*) BEFORE engine.disconnect().
+    {
+      const stdin = new EventEmitter() as EventEmitter & { isTTY?: boolean };
+      const signals = makeSignals();
+      const order: string[] = [];
+      let resolveExit!: () => void;
+      const exited = new Promise<void>((r) => { resolveExit = r; });
+      const deregister = registerCleanup('db-lock:transcripts-archive:default', async () => {
+        order.push('cleanup');
+        deregister();
+      });
+      try {
+        await runServe({
+          kind: 'pglite',
+          disconnect: async () => { order.push('disconnect'); },
+        } as unknown as BrainEngine, [], {
+          stdin: stdin as never,
+          signals: signals as never,
+          exit: () => resolveExit(),
+          log: () => {},
+          startMcpServer: async () => {},
+          getParentPid: () => 1,
+          setInterval: () => 0,
+          clearInterval: () => {},
+          probeWatchdog: () => false,
+          sweepEnabled: false,
+          factsDrain: false,
+          mcpLogPrune: false,
+        });
+        signals.emit('SIGTERM');
+        await exited;
+        expect(order).toEqual(['cleanup', 'disconnect']);
+      } finally {
+        deregister();
+      }
     }
   });
 });
