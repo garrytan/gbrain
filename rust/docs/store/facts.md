@@ -221,7 +221,9 @@ fact purge ledger (`fact_purges`) and the take purge ledger (`take_purges`) add 
 The page guard (`refuse_purged_page`) refuses a page write that stores a tombstoned content hash in its source with
 `purged_content`, as the `pages_refuse_purged` trigger does: `putPage` on every write, other page writes on insert or
 when the hash or source changes; a page with no hash (a segmented shell) passes. The restore replay
-(`belief/purge-mirror.ts`) still writes the ledger with raw SQL, which a Rust brain refuses.
+(`belief/purge-mirror.ts`) writes its page tombstones through the served `replayPagePurges` member: the same writer as
+`upsertPagePurges`, except a hash already tombstoned in the source keeps its `purged_at`, as the replay's master
+`ON CONFLICT` update does. This covers the page purge ledger only: the replay's fact and take purge inserts still use raw SQL.
 
 ### Relink attempts (`facts/relink.rs`)
 
