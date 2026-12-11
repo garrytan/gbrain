@@ -298,7 +298,7 @@ test/openclaw-plugin-manifest.test.ts	bundled-skill reference closure (nothing b
 test/openclaw-plugin-manifest.test.ts	plugin membership curation (skills = plugin ∪ exclusions, disjoint)	9	readFileSync
 test/openclaw-plugin-manifest.test.ts	root OpenClaw plugin manifest	2	readFileSync
 test/openclaw-route.test.ts	OpenClaw route	4	readFileSync
-test/openclaw-skill-plugin.test.ts	(file-level)	110	readFileSync
+test/openclaw-skill-plugin.test.ts	(file-level)	111	readFileSync
 test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/page-purge-text-sweep-parity.test.ts	(file-level)	3	readFileSync
@@ -459,7 +459,7 @@ test/session-start-budget-fitter.test.ts	import-allowlist & engine-free guard	1	
 test/setup-brain-layout-personal.test.ts	setup --shape personal	9	readFileSync
 test/setup-household.test.ts	setup --shape household	3	readFileSync
 test/setup-migrations.test.ts	gbrain setup: setup migrations on the brain it creates (Cat 41 run 4)	4	readFileSync
-test/setup-pi-skill-extension.test.ts	(file-level)	8	readFileSync
+test/setup-pi-skill-extension.test.ts	(file-level)	9	readFileSync
 test/shadow-adapter-identity.test.ts	parallel branches	6	readFileSync
 test/shadow-drill.test.ts	the probe of the opened copy	7	readFileSync
 test/shadow-drill.test.ts	the stop word list is the Rust engine list (review round 2)	2	readFileSync
@@ -487,6 +487,7 @@ test/shared-skills-writer-boundary.test.ts	(file-level)	7	readFileSync
 test/ship-policy-stamp-files.test.ts	.gstack/ship-policy.json stamp_files coverage	3	readFileSync
 test/skill-resolver-contract.test.ts	build input (the --from-json catalog)	2	readFileSync
 test/skill-resolver-contract.test.ts	turn input	1	readFileSync
+test/skill-resolver-contract.test.ts	turn output and build receipt	4	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: codex project catalog	2	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: compiled binaries	1	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: delivery per harness	5	readFileSync

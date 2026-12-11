@@ -121,7 +121,8 @@
                   "ineligible",
                   "symlink_outside_root",
                   "unreadable",
-                  "invalid_entry"
+                  "invalid_entry",
+                  "invalid_composes"
                 ]
               },
               "id": {
@@ -131,6 +132,9 @@
                 "type": "string"
               },
               "kept": {
+                "type": "string"
+              },
+              "detail": {
                 "type": "string"
               }
             }
@@ -157,6 +161,8 @@
             "qm",
             "pi",
             "cursor",
+            "gemini",
+            "muse",
             null
           ]
         },
@@ -197,6 +203,9 @@
         "declared_jobs": {
           "type": "integer",
           "minimum": 1
+        },
+        "composes": {
+          "const": 1
         }
       }
     },
@@ -222,7 +231,8 @@
           "enum": [
             1,
             2,
-            3
+            3,
+            4
           ]
         },
         "variant": {
