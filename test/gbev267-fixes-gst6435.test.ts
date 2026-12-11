@@ -20,6 +20,7 @@ import { capWeakKeywordDeliveredSnippets, classifyEvidence, createSafetyFor, dro
 import { countEvidenceTokens, type DeliveryMeta } from '../src/core/search/evidence-delivery.ts';
 import { isUnfencedFrontmatterScalar } from '../src/core/search/transcript-quote.ts';
 import { pageNotFoundError } from '../src/core/ops/context.ts';
+import { hasVisibleSoftDeletedPage } from '../src/core/ops/get-page-body.ts';
 import { startHttpTransport } from '../src/mcp/http-transport.ts';
 import { legacyToken } from './helpers/live-mcp-servers.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -623,6 +624,23 @@ for (const backend of testBackends()) {
       // PRIVACY: soft-deleted agent_written page below min_trust: 'operator_curated' MUST NOT leak!
       const delBelowTrust = await dispatchToolCall(engine, 'get_page', { slug: 'notes/deleted-agent-example', min_trust: 'operator_curated' }, remoteFull);
       expect(JSON.parse(delBelowTrust.content[0]!.text).fix).toBeUndefined();
+
+      // Local __all__ lookup hitting a soft-deleted page in source-b MUST pin source_id: 'source-b' in the verified retry!
+      const delAllLocal = await dispatchToolCall(engine, 'get_page', { slug: 'notes/deleted-source-b', source_id: '__all__' }, local);
+      const delAllEnv = JSON.parse(delAllLocal.content[0]!.text);
+      expect(delAllEnv.fix?.mcp).toEqual({ tool: 'get_page', arguments: { slug: 'notes/deleted-source-b', include_deleted: true, source_id: 'source-b' } });
+
+      // PRIVACY (Rust capability refusal oracle): optional tombstone probe fails closed (null) on capability refusal errors!
+      const capErr = Object.assign(new Error('capability missing'), { code: 'engine_capability_missing' });
+      const stubEngine = { readPageSnapshot: async () => { throw capErr; } } as unknown as BrainEngine;
+      expect(await hasVisibleSoftDeletedPage({ engine: stubEngine, remote: true } as any, 'notes/any', { sourceOpts: {}, excludePrivate: true, minTrust: 'operator_curated' })).toBeNull();
+
+      // request_tools { tools } in dryRun/HTTP mode filters descriptions against the caller's effective surface (starter omits append_page/put_pages).
+      const reqRes = await dispatchToolCall(engine, 'request_tools', { tools: ['put_page'], dry_run: true }, remoteStarter);
+      const reqBody = JSON.parse(reqRes.content[0]!.text) as { tools: Array<{ name: string; description: string }> };
+      const putDesc = reqBody.tools.find(t => t.name === 'put_page')?.description ?? '';
+      expect(putDesc).not.toContain('append_page');
+      expect(putDesc).not.toContain('put_pages');
     }, 120_000);
 
     test('Fix 4: keyword-only off-topic query emits weak_keyword and cuts low-score noise flood without regressing relevant hits', async () => {

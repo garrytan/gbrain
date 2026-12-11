@@ -65,7 +65,6 @@ import { normalizeSectionHeading, scanMarkdownSectionsStream } from '../markdown
 import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
 import { fenceTranscriptText, neutralizeToolCalls } from '../search/transcript-quote.ts';
 import { pageTrustForRead, quotedPageMeta, type QuarantinedView } from './get-page-projection.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSectionWithSpan, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
 import { inspectSlugLineAnchor, LINE_ANCHOR_CONTEXT, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor, type SlugLineAnchorResult } from '../line-anchors.ts';
 export { inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor };
@@ -953,9 +952,9 @@ export async function hasVisibleSoftDeletedPage(
   ctx: OperationContext,
   slug: string,
   opts: { sourceIdParam?: string; sourceOpts: { sourceId?: string; sourceIds?: string[] }; excludePrivate: boolean; minTrust: unknown },
-): Promise<boolean> {
-  if (ctx.remote !== false && ctx.auth?.member) return false;
-  if (ctx.remote !== false && ctx.isCallable && !ctx.isCallable('get_page', { slug, include_deleted: true })) return false;
+): Promise<string | null> {
+  if (ctx.remote !== false && ctx.auth?.member) return null;
+  if (ctx.remote !== false && ctx.isCallable && !ctx.isCallable('get_page', { slug, include_deleted: true })) return null;
   try {
     const raw = await ctx.engine.readPageSnapshot(slug, {
       includeDeleted: true,
@@ -972,15 +971,14 @@ export async function hasVisibleSoftDeletedPage(
       minTrust: opts.minTrust,
     });
     const deletedPage = snap?.page ?? null;
-    if (!deletedPage || deletedPage.deleted_at == null) return false;
-    if (opts.excludePrivate && isPrivatePageForCaller(deletedPage)) return false;
+    if (!deletedPage || deletedPage.deleted_at == null) return null;
+    if (opts.excludePrivate && isPrivatePageForCaller(deletedPage)) return null;
     const readable = await pageTrustForRead(ctx, deletedPage, opts.minTrust);
-    if (!readable) return false;
-    if (await isPageHiddenByRederive(ctx.engine, deletedPage, { includeDeleted: true })) return false;
-    return true;
-  // silent-read-ok: tombstone hint probe fails closed on read errors rather than masking the caller's page_not_found
-  } catch (err) {
-    rethrowCapabilityRefusal(err);
-    return false;
+    if (!readable) return null;
+    if (await isPageHiddenByRederive(ctx.engine, deletedPage, { includeDeleted: true })) return null;
+    return deletedPage.source_id;
+  // silent-read-ok: optional tombstone hint probe must fail closed on any error (including Rust capability refusals) so it never leaks below-trust tombstones or masks page_not_found
+  } catch {
+    return null;
   }
 }

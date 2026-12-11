@@ -187,13 +187,14 @@ const get_page: Operation = {
           // Diagnostic only — a probe failure must never mask the real error.
         }
       }
-      const softDeletedExists = !includeDeleted && elsewhereSource === undefined
-        ? await hasVisibleSoftDeletedPage(ctx, slug, { sourceIdParam, sourceOpts, excludePrivate, minTrust: p.min_trust }) : false;
+      const softDeletedSource = !includeDeleted && elsewhereSource === undefined
+        ? await hasVisibleSoftDeletedPage(ctx, slug, { sourceIdParam, sourceOpts, excludePrivate, minTrust: p.min_trust }) : null;
       throw pageNotFoundError(ctx, slug, {
         includeDeleted,
         sourceIdParam,
         elsewhereSource,
-        softDeletedExists,
+        softDeletedExists: softDeletedSource !== null,
+        softDeletedSource: softDeletedSource ?? undefined,
         minTrust: typeof p.min_trust === 'string' ? p.min_trust : undefined,
         body: typeof p.body === 'string' ? p.body : undefined,
       });

@@ -631,12 +631,16 @@ const request_tools: Operation = {
       const { buildToolDefs } = await import('../../mcp/tool-defs.ts');
       const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
       const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
+      // A widenable session's catalog reaches past what it serves; filter cross-references against the caller's effective callable set in every branch.
+      const effectiveSurface = ctx.surface ?? (ctx.remote === false ? 'full' : ceiling);
+      const baseCallable = catalogCeiling === effectiveSurface ? visibleSet : new Set((await visibleOpsForCaller(ctx, effectiveSurface)).map(o => o.name));
+      const compat = grantedCompatOpsForAuth(ctx.auth, effectiveSurface, ceiling);
+      const callable = new Set([
+        ...baseCallable,
+        ...[...compat].filter(n => visibleSet.has(n)),
+        ...(session?.allowedOps ? [...session.allowedOps].filter(n => visibleSet.has(n)) : []),
+      ]);
       if (ctx.revealTools && !ctx.dryRun) {
-        // A widenable session's catalog reaches past what it serves; only tools it can call now are listed.
-        const baseCallable = catalogCeiling === ceiling ? visibleSet : new Set((await visibleOpsForCaller(ctx, ceiling)).map(o => o.name));
-        const callable = session?.allowedOps
-          ? new Set([...baseCallable, ...[...session.allowedOps].filter(n => visibleSet.has(n))])
-          : baseCallable;
         const reachableOps = picked.filter(o => callable.has(o.name));
         const reachable = reachableOps.map(o => o.name);
         const outsideOps = picked.filter(o => !callable.has(o.name));
@@ -668,7 +672,7 @@ const request_tools: Operation = {
           note: `${reachable.length ? `${reachable.map(n => `\`${n}\``).join(', ')} are now in your tool list (tools/list_changed was sent). ` : ''}${outside.join(', ')} are outside this session's '${ceiling}' surface, so they are not listed and cannot be called yet: call ${packHint} to this session, then call them by name.`,
         };
       }
-      return { tools: buildToolDefs(picked, { strictParams, isCallable: n => visibleSet.has(n) }) };
+      return { tools: buildToolDefs(picked, { strictParams, isCallable: n => callable.has(n) }) };
     }
 
     // ── single-area drill-down ({area}) ─────────────────────────────────

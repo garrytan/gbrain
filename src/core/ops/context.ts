@@ -90,7 +90,7 @@ export function withFix(fix: Action | undefined): { fix?: Action } {
 export function pageNotFoundError(
   ctx: Pick<OperationContext, 'remote' | 'transport' | 'auth' | 'isCallable'>,
   slug: string,
-  opts: { includeDeleted: boolean; sourceIdParam?: string; elsewhereSource?: string; softDeletedExists?: boolean; knownAsOf?: string; minTrust?: string; body?: string },
+  opts: { includeDeleted: boolean; sourceIdParam?: string; elsewhereSource?: string; softDeletedExists?: boolean; softDeletedSource?: string; knownAsOf?: string; minTrust?: string; body?: string },
 ): OperationError {
   // GBRA-585: a member's credential misses pages kept to other members too, and it reads the same for both, so it is
   // sent neither after a deletion nor to the host CLI.
@@ -108,16 +108,17 @@ export function pageNotFoundError(
   const can = (param: string, extra: Record<string, unknown> = {}) =>
     ctx.remote === false || !ctx.isCallable || ctx.isCallable('get_page', { slug, [param]: true, ...extra });
   const fuzzy = can('fuzzy');
-  const deleted = !opts.includeDeleted && opts.softDeletedExists === true && can('include_deleted', preserved);
+  const deleted = !opts.includeDeleted && (opts.softDeletedExists === true || opts.softDeletedSource !== undefined) && can('include_deleted', preserved);
   const check = fuzzy ? `Check the slug or use ${paramUse(ctx, 'fuzzy')}` : 'Check the slug, or search for the page';
   const retry = deleted ? `Page is soft-deleted; pass ${paramUse(ctx, 'include_deleted')} to read it` : check;
   const where = opts.elsewhereSource;
   const explicit = opts.sourceIdParam !== ALL_SOURCES ? opts.sourceIdParam : undefined;
+  const retrySource = opts.sourceIdParam === ALL_SOURCES ? opts.softDeletedSource : explicit;
   return opError('page_not_found', `Page not found: ${slug}`,
     where !== undefined ? `Page exists in source '${where}' — pass ${paramUse(ctx, 'source', where)}. ${retry}` : retry,
     withFix(where !== undefined
       ? getPageFix(slug, `Reads the page from source ${where}, where it exists.`, { sourceId: where })
-      : deleted ? getPageFix(slug, 'Shows the soft-deleted page (deleted_at set).', { sourceId: explicit, includeDeleted: true, knownAsOf: opts.knownAsOf, minTrust: opts.minTrust, body: opts.body })
+      : deleted ? getPageFix(slug, 'Shows the soft-deleted page (deleted_at set).', { sourceId: retrySource, includeDeleted: true, knownAsOf: opts.knownAsOf, minTrust: opts.minTrust, body: opts.body })
       : undefined));
 }
 
