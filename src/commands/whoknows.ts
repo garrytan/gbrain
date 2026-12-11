@@ -64,6 +64,13 @@ export interface WhoknowsOpts extends PageReadPolicy {
   /** GBRA-200: the inner search's meta, so the op can stamp a degraded (keyword-only, cut) ranking. */
   onMeta?: (meta: HybridSearchMeta) => void;
   /**
+   * The hits a reader may read, applied to the raw search hits before ranking and counting. A remote caller passes the
+   * hidden-citation filter, so an entity that matches only a citation bullet of a page the reader cannot read is not a
+   * candidate. It keeps order and only drops rows or trims their text, so scores and ranking of the rest are unchanged.
+   * An error propagates (fail closed). Undefined: the trusted local caller.
+   */
+  readableHits?: (rows: SearchResult[]) => Promise<SearchResult[]>;
+  /**
    * v0.34.1 (#861, D3 — P0 leak seal): scope expert candidates to a
    * single source. The op-handler at operations.ts:find_experts threads
    * `ctx.sourceId` here so an authenticated MCP client scoped to src-A
@@ -195,7 +202,7 @@ export async function findExperts(
   //    locked formula on top of the raw relevance score.
   //    v0.34.1 (#861, D3): thread source-scope so an authenticated MCP
   //    client only ranks experts within its accessible sources.
-  const results: SearchResult[] = await hybridSearch(engine, opts.topic, {
+  const found: SearchResult[] = await hybridSearch(engine, opts.topic, {
     ...INTERNAL_BREADTH_SEARCH_OPTS,
     types,
     limit: innerLimit,
@@ -208,6 +215,7 @@ export async function findExperts(
     takesHoldersAllowList: opts.takesHoldersAllowList,
     onMeta: opts.onMeta,
   });
+  const results = opts.readableHits ? await opts.readableHits(found) : found;
 
   if (results.length === 0) return [];
 

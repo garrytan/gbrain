@@ -12,6 +12,10 @@
  * only when both sides are visible and both still read exactly as judged, so
  * its axis never describes text the caller cannot see. Text, source identity,
  * trust labels and the resolution command all come from the live rows.
+ *
+ * A remote reader's side is also cut by the hidden-citation rule (carbon 6): a chunk that holds a citation bullet of a
+ * page the reader cannot read, or a chunk cut from inside such a block, is not a visible side, and the finding drops
+ * whole (its axis may describe the hidden text). Only a strictly trusted local caller (remote === false) skips it.
  */
 import type { BrainEngine } from '../engine.ts';
 import { parseDateLoose } from '../effective-date.ts';
@@ -20,6 +24,9 @@ import type { Contested } from '../eligibility/labels.ts';
 import type { LiveChunkRow, LiveTakeRow } from '../engine-sql/contradictions-cycle.ts';
 import { admitsTrust, compareTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import type { PageReadPolicy } from '../types.ts';
+import type { OperationContext } from '../ops/contract.ts';
+import { withoutHiddenCitationChunks } from '../search/hidden-citation-chunks.ts';
+import { withoutHiddenSourceBullets } from '../ops/timeline-quote.ts';
 import { renderResolutionCommand } from './auto-supersession.ts';
 import type { ContradictionFinding, PairMember } from './types.ts';
 
@@ -47,9 +54,17 @@ type LabeledTake = LiveTake & Labels;
 const finiteIds = (values: Array<number | null | undefined>) =>
   [...new Set(values.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))];
 
-async function loadChunks(engine: Pick<BrainEngine, 'executeRaw' | 'listLiveChunksByIds' | 'readPageTrustRows' | 'readRowTrustRows' | 'listHeldFenceCells' | 'listFenceRowTrust' | 'readGuestMarks'>, ids: number[], policy: PageReadPolicy, floor: TrustTier | undefined) {
+/** The chunks a remote reader may read as they are: not inside, and not holding, a citation block of a page it cannot read. */
+async function readableChunks<T extends LiveChunk>(ctx: OperationContext, rows: T[]): Promise<T[]> {
+  if (ctx.remote === false) return rows;
+  const outside = await withoutHiddenCitationChunks(ctx, rows);
+  const whole = await Promise.all(outside.map(async r => await withoutHiddenSourceBullets(ctx, r.source_id, r.chunk_text) === r.chunk_text));
+  return outside.filter((_, i) => whole[i]);
+}
+
+async function loadChunks(engine: Pick<BrainEngine, 'executeRaw' | 'listLiveChunksByIds' | 'readPageTrustRows' | 'readRowTrustRows' | 'listHeldFenceCells' | 'listFenceRowTrust' | 'readGuestMarks'>, ctx: OperationContext, ids: number[], policy: PageReadPolicy, floor: TrustTier | undefined) {
   if (!ids.length) return new Map<number, LabeledChunk>();
-  const rows = await engine.listLiveChunksByIds(ids, policy, floor);
+  const rows = await readableChunks(ctx, (await engine.listLiveChunksByIds(ids, policy, floor)).map(r => ({ ...r, page_id: Number(r.page_id) })));
   const live = rows.map(r => ({ ...r, id: Number(r.id), page_id: Number(r.page_id), judged_text: r.chunk_text } as LiveChunk & { judged_text: string; trust_tier?: string; origin?: string; unconfirmed?: true; contested?: Contested }));
   const stamped = await stampPageTrust(engine, live, floor);
   return new Map(stamped.map((r): [number, LabeledChunk] => [r.id, { ...r, trust_tier: storedTrustTier(r.trust_tier), origin: r.origin ?? 'unrecorded' }]));
@@ -88,10 +103,11 @@ export async function resolveScopedFindings(
   findings: ContradictionFinding[],
   policy: PageReadPolicy,
   floor: TrustTier | undefined,
+  ctx: OperationContext,
 ): Promise<ScopedFinding[]> {
   const members = findings.flatMap(f => [f.a, f.b]);
   const [chunks, takes] = await Promise.all([
-    loadChunks(engine, finiteIds(members.filter(m => m?.take_id == null).map(m => m?.chunk_id)), policy, floor),
+    loadChunks(engine, ctx, finiteIds(members.filter(m => m?.take_id == null).map(m => m?.chunk_id)), policy, floor),
     loadTakes(engine, finiteIds(members.map(m => m?.take_id)), policy, floor),
   ]);
 

@@ -17,6 +17,8 @@ import { activationSuppressionNotice, suppressionSummary } from '../eligibility/
 import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { withoutHiddenSourceBullets } from './timeline-quote.ts';
+import { withoutHiddenCitationHits } from '../search/evidence.ts';
+import type { SearchResult } from '../types.ts';
 import { invalidParam, paramUse } from './op-fix.ts';
 import { federatedSearchScope, sourceScopeOpts, readPolicyOpts } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
@@ -199,6 +201,8 @@ const find_experts: Operation = {
       explain: p.explain === true,
       types: types as never,
       ...scope,
+      // carbon 6: a remote reader's ranking counts only hits it may read (a hit made of a hidden citation bullet is no match).
+      ...(ctx.remote === false ? {} : { readableHits: (rows: SearchResult[]) => withoutHiddenCitationHits(ctx, { query: topic }, rows) }),
       onMeta: m => { degraded = m.degraded ?? []; },
     });
     // GBRA-200: a keyword-only or cut ranking is stamped like search, never read as "nobody knows".
@@ -278,7 +282,7 @@ const find_contradictions: Operation = {
     if (scoped) {
       // D9: every side is re-read live under the caller's policy; stored text,
       // totals and commands never leave for a scoped reader.
-      const visible = (await resolveScopedFindings(ctx.engine, allFindings, await readPolicyOpts(ctx, readScope), floor)).filter(matches);
+      const visible = (await resolveScopedFindings(ctx.engine, allFindings, await readPolicyOpts(ctx, readScope), floor, ctx)).filter(matches);
       return {
         run_id: latest.run_id,
         ran_at: latest.ran_at,
