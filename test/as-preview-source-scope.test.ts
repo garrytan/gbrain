@@ -34,6 +34,7 @@ const ALICE = 'people/alice-scope-example';
 const LONELY = 'people/lonely-scope-example';
 const SECRET = 'people/carol-scope-secret';
 const TEAMMATE = 'people/team-scope-example';
+const PRIVATE_PAGE = 'people/private-scope-example';
 const TWIN = 'people/twin-scope-example';
 
 type Caller = AuthInfo & { principal: { kind: 'legacy_token'; id: string } };
@@ -69,12 +70,14 @@ for (const kind of testBackends()) {
       await put(LONELY, 'Lonely Scope Example', 'default');
       await put(TEAMMATE, 'Team Scope Example', TEAM);
       await put(SECRET, 'Carol Scope Secret', HIDDEN_SOURCE);
+      await engine.putPage(PRIVATE_PAGE, { type: 'person', title: 'Private Scope Example', compiled_truth: 'Kept private.', timeline: '', frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
       await put(TWIN, 'Twin Scope Example', 'default');
       await put(TWIN, 'Twin Scope Example', HIDDEN_SOURCE);
       const link = (from: string, fromSource: string, to: string, toSource: string, type: string) =>
         engine.addLink(from, to, '', type, 'manual', undefined, undefined, { fromSourceId: fromSource, toSourceId: toSource });
       await link(ALICE, 'default', SECRET, HIDDEN_SOURCE, 'knows');
       await link(ALICE, 'default', TEAMMATE, TEAM, 'knows');
+      await link(ALICE, 'default', PRIVATE_PAGE, 'default', 'knows');
       await link(SECRET, HIDDEN_SOURCE, ALICE, 'default', 'knows');
       await link(SECRET, HIDDEN_SOURCE, LONELY, 'default', 'knows');
       await link(TWIN, HIDDEN_SOURCE, ALICE, 'default', 'knows');
@@ -149,6 +152,18 @@ for (const kind of testBackends()) {
         test('find_orphans: a --as preview counts no inbound link from a source another member owns', async () => {
           const lists = (t: string) => t.includes(LONELY);
           expect(await threeWays(floor, 'find_orphans', {}, lists)).toEqual({ remote: true, as: true, local: false });
+        });
+
+        test('rank_entities: a --as preview states coverage as a state alone, as a remote member gets it', async () => {
+          const coverage = (t: string) => Object.keys((JSON.parse(t.split('\n')[0]!) as { coverage: Record<string, unknown> }).coverage).sort();
+          const seen = await threeWays(floor, 'rank_entities', {}, coverage);
+          expect(seen.remote).toEqual(['state']);
+          expect(seen.as).toEqual(['state']);
+          expect(seen.local).not.toEqual(['state']);
+        });
+
+        test('rank_entities: a --as preview ranks no private page, as a remote member does', async () => {
+          expect(await threeWays(floor, 'rank_entities', { types: ['person'] }, has(PRIVATE_PAGE))).toEqual({ remote: false, as: false, local: true });
         });
       });
     }
