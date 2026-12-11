@@ -2438,10 +2438,10 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
       refuseThinClient('jobs', cfgJobs!.remote_mcp!.mcp_url);
     }
     if (args[0] === 'supervisor' && args[1] === 'status') {
-      const { DEFAULT_PID_FILE } = await import('../core/minions/supervisor.ts');
+      const { resolveExistingSupervisorPidFile } = await import('../core/minions/supervisor.ts');
       const { readSupervisorPid } = await import('../core/minions/supervisor-pid.ts');
       const pidFileIndex = args.indexOf('--pid-file');
-      const pidFile = pidFileIndex >= 0 ? args[pidFileIndex + 1] ?? DEFAULT_PID_FILE : DEFAULT_PID_FILE;
+      const pidFile = pidFileIndex >= 0 ? args[pidFileIndex + 1] ?? resolveExistingSupervisorPidFile() : resolveExistingSupervisorPidFile();
       if (readSupervisorPid(pidFile).running) {
         const { runJobs } = await import('../commands/jobs.ts');
         await runJobs(null, args);

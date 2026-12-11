@@ -81,6 +81,8 @@ Map user intent deterministically before touching state:
 
 Read [hardening.md](hardening.md) for the full `#11257` eval-loop hardened operational workflow, safety gates, and verified CLI/MCP commands for this skill (kept past the 4,096-byte BM25F routing prefix so calibrated `v0.60.781.0` routing stays intact).
 
+- **Scope boundary (`#9526`):** `ops/tasks` in the brain is the user's **personal task list** (searchable across agent swaps; see `docs/guides/repo-architecture.md` — never duplicate it in `agent-repo/tasks/current.md`). Project or engineering backlogs belong in the project's own repository or issue tracker, not in `ops/tasks`.
+
 ## Output Format
 
 ### Persisted page format

@@ -131,6 +131,9 @@ export interface PersistenceEffect {
     commit_trailer?: string;
     /** G2 (git-door.ts): the file was committed with its publication (a strict source); the effect only pushes. */
     push_only?: boolean;
+    /** #10357: coordinated multi-file Git target for a shared-skill bundle publication. */
+    skill_bundle?: boolean;
+    bundle_files?: Array<{ relative_path: string; expected_hash: string | null }>;
     /** GST-5715 (Loop 3 #1): V1 pre-publication Git HEAD baseline pin verified under the worktree lock in commitGitTargets. */
     head_pin?: GitHeadPin;
     /** GST-5715 (Loop 3 #1): V2 per-path pre-publication Git HEAD baseline pins (worktree-relative path -> pin, including removals). */
