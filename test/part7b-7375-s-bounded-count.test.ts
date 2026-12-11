@@ -36,7 +36,7 @@ for (const kind of testBackends()) {
     const count = calls.filter(call => call.sql.includes('FROM pages WHERE source_id=$1 AND deleted_at IS NULL'));
     expect(count).toHaveLength(1);
     if (kind === 'postgres') {
-      expect(count[0]!.opts?.deadlineAt).toBe(scope.deadlineAt);
+      expect(count[0]!.opts?.deadlineAt).toBe(scope.deadlineAt as number);
       expect(count[0]!.opts?.timeoutMs).toBeLessThanOrEqual(60_000);
     }
   });

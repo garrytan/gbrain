@@ -37,8 +37,7 @@ import { waitForWrite, writeResponse } from '../persistence/service.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
-import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
-import { factFingerprintsLateralSql, isWithdrawnFactSql, notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
+import { sourceIncarnations } from '../source-incarnations.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan } from './core.ts';
 
 export const PURGED_PAGE_FACTS_INTENT = 'managed_maintenance_expire_purged_page_facts';
@@ -66,34 +65,9 @@ export interface PurgedPageFact {
 interface Approved { source_id: string; include_ambiguous: boolean; scope: string[]; facts: PurgedPageFact[] }
 interface BatchItem extends RepairItem { batch: Approved; request_id: string; hash: string; last: boolean }
 
-const HEAD = contextHeadSql('f');
-const SOURCES = PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ');
-const PURGED_SQL = `EXISTS (SELECT 1 FROM page_purges pp WHERE pp.source_id = f.source_id AND pp.slug = ${HEAD} AND pp.purged_at >= f.created_at)`;
-const CANDIDATE_WHERE = `f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.source_markdown_slug IS NULL AND f.source IN (${SOURCES})
-     AND ${HEAD} <> '' AND ${HEAD} !~ '[[:space:]]' AND (strpos(${HEAD}, '/') > 0 OR ${PURGED_SQL})
-     AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = ${HEAD})`;
-const EXCLUDED_SQL = {
-  withdrawn: isWithdrawnFactSql({ subjectSql: "(w.subject = '*' OR w.subject = f.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' }),
-  superseded: 'f.superseded_by IS NOT NULL',
-  referenced: 'EXISTS (SELECT 1 FROM facts g WHERE g.superseded_by = f.id)',
-  open_loop: 'EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id = f.id)',
-};
-
-interface CandidateRow {
-  id: number | string; source_id: string; slug: string; fact: string; context: string; entity_slug: string | null; visibility: string; source: string;
-  withdrawn: boolean; superseded: boolean; referenced: boolean; open_loop: boolean; purged: boolean;
-}
-
 /** Every candidate of these sources (or only these ids), classified, in (source, slug, id) order. Read-only. */
 export async function classifyPurgedPageFacts(db: BrainEngine, sourceIds: string[], opts: { ids?: number[] } = {}): Promise<PurgedPageFact[]> {
-  const rows = await db.executeRaw<CandidateRow>(`
-    SELECT f.id, f.source_id, ${HEAD} AS slug, f.fact, f.context, f.entity_slug, f.visibility, f.source,
-           ${EXCLUDED_SQL.withdrawn} AS withdrawn, ${EXCLUDED_SQL.superseded} AS superseded, ${EXCLUDED_SQL.referenced} AS referenced,
-           ${EXCLUDED_SQL.open_loop} AS open_loop, ${PURGED_SQL} AS purged
-      FROM facts f
-      ${factFingerprintsLateralSql('f', 'fp')}
-     WHERE ${CANDIDATE_WHERE} AND ($2::bigint[] IS NULL OR f.id = ANY($2::bigint[]))
-     ORDER BY f.source_id, ${HEAD}, f.id`, [sourceIds, opts.ids ?? null]);
+  const rows = await db.listPurgedPageFactCandidates(sourceIds, opts.ids ?? null);
   return rows.map(row => {
     const [klass, reason]: [PurgedPageFactClass, string] = row.withdrawn ? ['excluded', 'withdrawn'] : row.superseded ? ['excluded', 'superseded']
       : row.referenced ? ['excluded', 'superseded_by_reference'] : row.open_loop ? ['excluded', 'open_loop_reference']
@@ -109,14 +83,7 @@ export async function classifyPurgedPageFacts(db: BrainEngine, sourceIds: string
  * on every active fact of a healthy brain.
  */
 export async function countPurgedPageFacts(db: BrainEngine, sourceIds: string[], cap: number): Promise<{ evidenced: number; ambiguous: number; capped: boolean }> {
-  const rows = await db.executeRaw<{ purged: boolean }>(`WITH f AS MATERIALIZED (
-    SELECT f.id, f.source_id, f.fact, f.context, f.entity_slug, f.visibility, f.superseded_by, f.created_at FROM facts f
-     WHERE f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.source_markdown_slug IS NULL AND f.source IN (${SOURCES})
-       AND ${HEAD} <> '' AND ${HEAD} !~ '[[:space:]]' AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = ${HEAD}))
-    SELECT ${PURGED_SQL} AS purged FROM f ${factFingerprintsLateralSql('f', 'fp')} WHERE (strpos(${HEAD}, '/') > 0 OR ${PURGED_SQL}) AND ${notWithdrawnFactSql({ subjectSql: "(w.subject = '*' OR w.subject = f.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' })} AND NOT (${EXCLUDED_SQL.superseded} OR ${EXCLUDED_SQL.referenced} OR ${EXCLUDED_SQL.open_loop}) LIMIT $2`,
-    [sourceIds, cap + 1]);
-  const kept = rows.slice(0, cap);
-  return { evidenced: kept.filter(r => r.purged).length, ambiguous: kept.filter(r => !r.purged).length, capped: rows.length > cap };
+  return db.countPurgedPageFacts(sourceIds, cap);
 }
 
 const DETAILS: Record<string, string> = {
@@ -129,8 +96,8 @@ const DETAILS: Record<string, string> = {
 };
 
 async function previewCommand(engine: BrainEngine, sourceIds: string[], includeAmbiguous: boolean): Promise<string> {
-  const [{ n }] = await engine.executeRaw<{ n: number | string }>('SELECT count(*)::int AS n FROM sources WHERE archived IS NOT TRUE');
-  return `gbrain repair ${COMMAND}${sourceIds.length === 1 && Number(n) > 1 ? ` --source ${sourceIds[0]}` : ''}${includeAmbiguous ? ' --include-ambiguous' : ''}`;
+  const n = (await engine.listAllSources()).length;
+  return `gbrain repair ${COMMAND}${sourceIds.length === 1 && n > 1 ? ` --source ${sourceIds[0]}` : ''}${includeAmbiguous ? ' --include-ambiguous' : ''}`;
 }
 
 function requestIdFor(hash: string, batch: Approved, attempt: number): string {
@@ -143,16 +110,13 @@ function batchItems(batches: Approved[], hash: string): BatchItem[] {
     action: `retire ${batch.facts.length} fact(s) left by purged page(s)`, batch, request_id: requestIdFor(hash, batch, 0), hash, last: index === batches.length - 1 }));
 }
 
-const sourcesOf = (engine: BrainEngine, ids: string[]) => engine.executeRaw<{ id: string; incarnation: string }>(
-  'SELECT id, incarnation::text AS incarnation FROM sources WHERE id = ANY($1::text[]) ORDER BY id', [ids]);
-
 export const purgedPageFactsRepair: RepairHandler = {
   kind: COMMAND,
   embeds: false,
   async plan(engine, scope, after, opts): Promise<RepairPlan> {
     const includeAmbiguous = opts?.includeAmbiguous === true;
     const command = await previewCommand(engine, scope.source_ids, includeAmbiguous);
-    const hashOf = async (facts: PurgedPageFact[]) => previewHash({ kind: 'purged-page-facts-v1', brain_id: scope.brain_id, sources: await sourcesOf(engine, scope.source_ids),
+    const hashOf = async (facts: PurgedPageFact[]) => previewHash({ kind: 'purged-page-facts-v1', brain_id: scope.brain_id, sources: await sourceIncarnations(engine, scope.source_ids),
       selection: { source_ids: scope.source_ids, include_ambiguous: includeAmbiguous }, facts });
     if (opts?.apply) {
       if (!opts.expect) {

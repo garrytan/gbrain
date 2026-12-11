@@ -252,6 +252,7 @@ function markdownFiles(root: string): string[] {
   return [...new Set(paths)].filter(path => /\.mdx?$/i.test(path) && !path.split('/').some(part => part.startsWith('.')) && !isReservedSkillBundlePath(path)).sort();
 }
 
+const TOMBSTONE_PAGE = 1000;
 interface PageRow { id: number; slug: string; source_path: string; revision: string; title: string; head: string }
 
 /**
@@ -259,15 +260,21 @@ interface PageRow { id: number; slug: string; source_path: string; revision: str
  * and each recorded origin's soft-deleted page slugs, from one read.
  */
 async function pagesByOrigin(engine: BrainEngine, sourceId: string): Promise<{ live: Map<string, PageRow | { ambiguous: string[] }>; deleted: Map<string, string[]> }> {
-  const rows = await engine.executeRaw<PageRow & { gone: boolean }>(`SELECT id, slug, source_path, knowledge_revision::text AS revision, title,
-      CASE WHEN deleted_at IS NULL THEN left(compiled_truth, 400) ELSE '' END AS head, deleted_at IS NOT NULL AS gone
-    FROM pages WHERE source_id=$1 AND source_path IS NOT NULL ORDER BY slug`, [sourceId]);
+  const rows = await engine.executeRaw<PageRow>(`SELECT id, slug, source_path, knowledge_revision::text AS revision, title,
+      left(compiled_truth, 400) AS head
+    FROM pages WHERE source_id=$1 AND source_path IS NOT NULL AND deleted_at IS NULL ORDER BY slug`, [sourceId]);
   const grouped = new Map<string, PageRow[]>();
-  const deleted = new Map<string, string[]>();
-  for (const { gone, ...row } of rows) {
-    if (gone) deleted.set(row.source_path, [...deleted.get(row.source_path) ?? [], row.slug]);
-    else grouped.set(row.source_path, [...grouped.get(row.source_path) ?? [], { ...row, id: Number(row.id) }]);
+  for (const row of rows) grouped.set(row.source_path, [...grouped.get(row.source_path) ?? [], { ...row, id: Number(row.id) }]);
+  // The soft-deleted pages' slugs per recorded origin, by slug as the single read ordered them (the tombstone read answers by id).
+  const gone: Array<{ source_path: string; slug: string }> = [];
+  for (let before: number | null = null; ;) {
+    const page = await engine.listFileTombstones(sourceId, { before, limit: TOMBSTONE_PAGE });
+    gone.push(...page);
+    if (page.length < TOMBSTONE_PAGE) break;
+    before = page[page.length - 1]!.id;
   }
+  const deleted = new Map<string, string[]>();
+  for (const row of gone.sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)) deleted.set(row.source_path, [...deleted.get(row.source_path) ?? [], row.slug]);
   return { live: new Map([...grouped].map(([path, pages]) => [path, pickCanonicalOrigin(pages, path)!])), deleted };
 }
 

@@ -160,7 +160,7 @@ parityTest('listProvenAttributionTargets and countUnfilledAttribution read the r
   await journal(e, b, { operation: 'put_page', sourceId: 'work', slug: 'notes/never', done: { state: 'committed', outcome: { status: 'created_or_updated', noop: true, revision: never.knowledge_revision } } });
   await journal(e, b, { operation: 'put_page', sourceId: 'default', slug: 'notes/other', done: ok(elsewhere.knowledge_revision) });
   await journal(e, b, { operation: 'put_page', sourceId: 'work', slug: 'notes/versioned', done: ok(versioned.knowledge_revision) });
-  const fact = (text: string) => ({ fact: text, entity_slug: 'people/s', source: 'part7b-s', kind: 'fact' as const, visibility: 'world' as const, attributed_to: 'user', row_num: 1, source_markdown_slug: 'people/s' });
+  const fact = (text: string) => ({ fact: text, entity_slug: 'people/s', source: 'part7b-s', kind: 'fact' as const, visibility: 'world' as const, attributed_to: 'user' as const, row_num: 1, source_markdown_slug: 'people/s' });
   const { ids: [claimed, doubled, orphan] } = await e.insertFacts([{ ...fact('claimed'), row_num: 1 }, { ...fact('doubled'), row_num: 2 }, { ...fact('orphan'), row_num: 3 }], { source_id: 'work' });
   const remembered = (id: number | undefined) => ({ state: 'committed' as const, outcome: { status: 'inserted', id: String(id) } });
   await journal(e, b, { operation: 'remember', sourceId: 'work', slug: 'people/s', done: remembered(claimed) });

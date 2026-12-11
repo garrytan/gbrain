@@ -265,9 +265,7 @@ async function finishedPages(engine: BrainEngine, hash: string, pages: Extractor
     WHERE state='committed' AND operation='submit_job' AND source_id=ANY($1::text[]) AND slug=ANY($2::text[])
       AND (intent->>'preview_hash'=$3 OR request_id=ANY($4::uuid[]))`,
   [[...new Set(pages.map(p => p.source_id))], [...new Set(pages.map(p => p.slug))], hash, pages.map(p => p.request_id)]);
-  const active = await engine.executeRaw<{ id: number | string }>(
-    'SELECT id FROM facts WHERE id=ANY($1::bigint[]) AND expired_at IS NULL AND row_num IS NOT NULL', [pages.flatMap(p => p.facts.map(f => f.id))]);
-  const restored = new Set(active.map(row => Number(row.id)));
+  const restored = new Set(await engine.listActivePositionedFactIds(pages.flatMap(p => p.facts.map(f => f.id))));
   const done = new Set(committed.map(row => `${row.source_id}\u0000${row.slug}`));
   for (const page of pages) if (page.facts.every(f => restored.has(f.id))) done.add(`${page.source_id}\u0000${page.slug}`);
   return done;

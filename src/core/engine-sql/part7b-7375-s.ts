@@ -1,4 +1,5 @@
 /** Part 7b (7.5 page scans): the SQL each member runs, moved from its caller at master 509054b0be. */
+import type { WriteAuthority } from '../persistence/model.ts';
 import type { RawQuery } from './executor.ts';
 import { DRIFT_REFUSAL_SQL, GUARD_REFUSAL_SQL } from '../persistence/terminal-classify.ts';
 
@@ -15,7 +16,7 @@ export interface FailedWriteQuery { replayable: readonly string[]; factsMovedMes
 /** A refused request as the failed-writes preview reads it; `producer` is null for a write a caller made. */
 export interface FailedWriteRow {
   id: string; request_id: string; sequence: string; operation: string; source_id: string; slug: string; digest: string; state: string;
-  intent: Record<string, unknown>; authority: Record<string, unknown>; created_at: string; origin: string | null; error_code: string | null;
+  intent: Record<string, unknown>; authority: WriteAuthority; created_at: string; origin: string | null; error_code: string | null;
   page_id: string | null; producer: string | null;
 }
 
