@@ -397,6 +397,16 @@ test/engine-parity/hard-delete-holds.test.ts
 test/engine-parity/harness-consumer-stop.test.ts
 test/engine-parity/held-fact-folder-rule.test.ts
 test/engine-parity/held-fence-cells.test.ts
+test/engine-parity/hidden-citation-carbon-chunk-reads.test.ts
+test/engine-parity/hidden-citation-carbon-core-memory.test.ts
+test/engine-parity/hidden-citation-carbon-entity-names.test.ts
+test/engine-parity/hidden-citation-carbon-insights.test.ts
+test/engine-parity/hidden-citation-carbon-markers.test.ts
+test/engine-parity/hidden-citation-carbon-search-oracles.test.ts
+test/engine-parity/hidden-citation-carbon-slices.test.ts
+test/engine-parity/hidden-citation-carbon-srf.test.ts
+test/engine-parity/hidden-citation-carbon-think.test.ts
+test/engine-parity/hidden-citation-carbon-timeline.test.ts
 test/engine-parity/hidden-citation-chunks.test.ts
 test/engine-parity/hidden-citation-keyword-count.test.ts
 test/engine-parity/hidden-citation-keyword-match.test.ts
@@ -902,6 +912,7 @@ test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
 test/get-chunks-paging.test.ts
 test/get-versions-alias-10586.test.ts
+test/get-versions-hidden-source-carbon.test.ts
 test/ghost-pages-git-canonical-7967.test.ts
 test/ghost-pages-move-evidence.test.ts
 test/ghost-pages-only-copy-gst3637.test.ts
@@ -1062,6 +1073,7 @@ test/large-pages/segmented-frontmatter-reimport.test.ts
 test/large-pages/segmented-get-cli.test.ts
 test/large-pages/segmented-get-cross-cut-withdrawal.test.ts
 test/large-pages/segmented-get-page-parity.test.ts
+test/large-pages/segmented-hidden-citation.test.ts
 test/large-pages/segmented-leads.test.ts
 test/large-pages/segmented-loser-chunks.test.ts
 test/large-pages/segmented-maintenance-commands.test.ts
