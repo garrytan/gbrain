@@ -179,3 +179,26 @@ parityTest('referrer previews give a remote member no hidden bullet on get_backl
   });
   return seen;
 });
+
+/** neon NOTE 8: the brief compares the current page against older revisions with the same hidden blocks taken out of both. */
+parityTest('the proactive brief judges an older revision without its hidden bullets too', {
+  methods: ['putPage', 'createVersion', 'readBriefEditPage', 'readBriefPageVersions'],
+}, async engine => {
+  await engine.putPage(HIDDEN, { type: 'meeting', title: 'Rowan private', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private' } } as never);
+  // The older revision holds the hidden bullet, whose indented detail line reads exactly like the line added later.
+  await engine.putPage(ENTITY, { type: 'person', title: 'Rowan Example', timeline: '', frontmatter: {},
+    compiled_truth: `Rowan Example runs the widget desk.\n${BULLET}\n  Rowan Example joined the board of a-company.` } as never);
+  await engine.createVersion(ENTITY, { sourceId: 'default' });
+  await engine.putPage(ENTITY, { type: 'person', title: 'Rowan Example', timeline: '', frontmatter: {},
+    compiled_truth: 'Rowan Example runs the widget desk.\nRowan Example joined the board of a-company.' } as never);
+  const now = Date.now();
+  const brief = (local: boolean) => assembleBrief(engine, { trigger: 'pull', local, ...(local ? { includePrivate: true } : {}),
+    counterparties: [{ slug: ENTITY, source_id: 'default', display: 'Rowan Example', confidence: 1 }], clock: { now, stopAt: now + 30_000 } });
+  const remote = (await brief(false))?.text ?? '';
+  const widened = (await brief(true))?.text ?? '';
+  // The world-only reader sees the line as added (its older page, as that reader sees it, lacks it); the widened reader
+  // reads the hidden detail line in the older revision, so for it nothing was added.
+  const seen = { remoteAdded: remote.includes('joined the board'), remoteBullet: remote.includes(SECRET), widenedAdded: widened.includes('joined the board') };
+  expect(seen).toEqual({ remoteAdded: true, remoteBullet: false, widenedAdded: false });
+  return seen;
+});
