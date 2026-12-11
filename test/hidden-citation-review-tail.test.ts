@@ -27,9 +27,14 @@ const SECRET = 'canary-hidden-tail-citation';
 const INLINE_PARENT = 'notes/tail-inline-citation-parent';
 const INLINE_SEGMENTED = 'notes/tail-inline-citation-segmented';
 const INLINE_SECRET = 'canary-hidden-inline-tail';
+// The hidden citation's detail continues across several segments without a pipe. Every test that reads PARENT gets it
+// from beforeAll, so each runs on its own (filtered or in any order).
+const PARENT_CONTINUATION = `  ${SECRET} ${'continued citation detail '.repeat(40_000)}\n`;
+const PARENT_TRUTH = `- **2026-12-01** | ${HIDDEN} — hidden source\n${PARENT_CONTINUATION.repeat(2)}`;
 
 for (const kind of testBackends()) {
   let engine: BrainEngine; let close: () => Promise<void>;
+  let parentPage: Awaited<ReturnType<typeof createSegmentedPage>>;
   beforeAll(async () => {
     if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
     else { const e = new PGLiteEngine(); await e.connect({ engine: 'pglite' } as never); await e.initSchema(); engine = e; close = () => e.disconnect(); }
@@ -37,13 +42,13 @@ for (const kind of testBackends()) {
     await setOwner(engine, OWNER); await engine.setConfig('pages.segmented_storage', 'on'); __resetPrivateVisibilityCacheForTests();
     await engine.putPage(HIDDEN, { type: 'note', title: 'Private tail source', compiled_truth: 'Private.', timeline: '', frontmatter: { readable_by: [OWNER, READER] } }, { sourceId: 'default' });
     await engine.putPage(PUBLIC, { type: 'note', title: 'Public tail source', compiled_truth: 'Public.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    parentPage = await createSegmentedPage(engine, { slug: PARENT, truth: PARENT_TRUTH, meta: { type: 'note', title: 'Tail citation parent', frontmatter: {} } });
   }, 180_000);
   afterAll(async () => { await close(); });
 
   test(`withholds a digest for a hidden multi-segment continuation tail without a pipe (${kind})`, async () => {
-    const continuation = `  ${SECRET} ${'continued citation detail '.repeat(40_000)}\n`;
-    const truth = `- **2026-12-01** | ${HIDDEN} — hidden source\n${continuation.repeat(2)}`;
-    const page = await createSegmentedPage(engine, { slug: PARENT, truth, meta: { type: 'note', title: 'Tail citation parent', frontmatter: {} } });
+    const truth = PARENT_TRUTH;
+    const page = parentPage;
     const rows = await engine.readManifest(page.id, { region: 'truth' });
     const texts = await engine.readSegmentTexts('default', rows.map(row => row.sha256));
     const last = Buffer.from(texts.get(Buffer.from(rows.at(-1)!.sha256).toString('hex'))!).toString('utf8');
