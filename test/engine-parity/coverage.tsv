@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 970/1210
+# covered: 972/1212
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -184,10 +184,10 @@
 # worktree_admission: 5/5
 # fence_checkpoint_writes: 3/3
 # fence_census: 12/12
-# access_control: 6/6
+# access_control: 7/7
 # telemetry: 5/5
 # salience: 1/1
-# sources: 15/15
+# sources: 16/16
 # keyword_search: 3/3
 # mention_pass: 0/1
 # belief_purge: 0/2
@@ -737,9 +737,10 @@ writeFenceScanRecord	fence_census	yes	1	no	yes	yes	serves
 upsertFenceCandidatePart	fence_census	yes	2	no	yes	yes	serves
 clearFenceCandidateParts	fence_census	yes	1	no	yes	yes	serves
 readFenceTrendRecords	fence_census	yes	2	no	yes	yes	serves
-listMalformedReaderPages	access_control	yes	1	no	yes	yes	serves
-listUnknownReaders	access_control	yes	1	no	yes	yes	serves
-listRecentReaderNarrowings	access_control	yes	1	no	yes	yes	serves
+listMalformedReaderPages	access_control	yes	2	no	yes	yes	serves
+listUnknownReaders	access_control	yes	2	no	yes	yes	serves
+listRecentReaderNarrowings	access_control	yes	2	no	yes	yes	serves
+countAccessReaderDrift	access_control	yes	2	no	yes	yes	serves
 listPageAccessKeys	access_control	yes	1	no	yes	yes	serves
 hasOAuthBoundSourceColumn	access_control	yes	1	no	yes	yes	serves
 listDanglingOAuthClients	access_control	yes	1	no	yes	yes	serves
@@ -751,11 +752,12 @@ readChatUsage	telemetry	yes	4	no	yes	yes	serves
 countZeroWeightWithTakes	salience	yes	1	no	yes	yes	serves
 renameSource	sources	yes	2	no	yes	yes	serves
 advanceSourceCommit	sources	yes	2	no	yes	yes	serves
-readDoctorSources	sources	yes	2	no	yes	yes	serves
+readDoctorSources	sources	yes	3	no	yes	yes	serves
 listGuestSourceRows	sources	yes	1	no	yes	yes	serves
 listCheckoutRoots	sources	yes	2	no	yes	yes	serves
 listPendingRoster	sources	yes	2	no	yes	yes	serves
-countDefaultSourceFiles	sources	yes	1	no	yes	yes	serves
+countDefaultSourceFiles	sources	yes	2	no	yes	yes	serves
+countSharedSourcePaths	sources	yes	2	no	yes	yes	serves
 listAdoptedSkillPackSourceIds	sources	yes	1	no	yes	yes	serves
 listTrustClaimTargets	sources	yes	1	no	yes	yes	serves
 listStaleSyncSourceIds	sources	yes	1	no	yes	yes	serves
@@ -946,7 +948,7 @@ getPage	pages	yes	85	yes	yes	yes	serves
 readPageSnapshot	pages	yes	37	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	313	yes	yes	yes	serves
+putPage	pages	yes	314	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -969,7 +971,7 @@ applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listAllPageRefs	pages	yes	1	yes	yes	yes	serves
 listAllSources	pages	yes	5	no	yes	yes	serves
 updateSourceConfig	pages	yes	18	no	yes	yes	serves
-getSource	pages	yes	8	no	yes	yes	serves
+getSource	pages	yes	9	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	no	0	no	-	-	-
 listSourceRoutingRows	pages	no	0	no	-	-	-
@@ -1008,7 +1010,7 @@ generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
 upsertChunks	chunks	yes	29	yes	yes	yes	serves
-sealChunks	chunks	yes	33	no	yes	yes	serves
+sealChunks	chunks	yes	34	no	yes	yes	serves
 getChunks	chunks	yes	29	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
@@ -1048,7 +1050,7 @@ countStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 listStaleFrontmatterKeyPages	extraction	yes	1	no	yes	yes	serves
 stripStaleFrontmatterKeys	extraction	yes	1	no	yes	yes	serves
 addLink	links	yes	41	yes	yes	yes	serves
-addLinksBatch	links	yes	3	yes	yes	yes	serves
+addLinksBatch	links	yes	4	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	7	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	7	no	yes	yes	serves
 removeLink	links	yes	3	no	yes	yes	serves
@@ -1070,16 +1072,16 @@ getPageTimestamps	links	yes	1	no	yes	yes	serves
 getEffectiveDates	links	yes	6	no	yes	yes	serves
 getSalienceScores	links	yes	9	yes	yes	yes	serves
 findOrphanPages	links	yes	1	yes	yes	yes	serves
-writeLinkRelationshipState	links	yes	1	no	yes	yes	serves
+writeLinkRelationshipState	links	yes	2	no	yes	yes	serves
 writeManualLinkTransitions	links	yes	1	no	yes	yes	serves
 moveTwinRelationships	links	yes	2	no	yes	yes	serves
 probePageTypes	links	yes	1	no	yes	yes	serves
-readLongPageSizes	links	yes	2	no	yes	yes	serves
+readLongPageSizes	links	yes	3	no	yes	yes	serves
 listAttendedOriginSlugs	links	yes	1	no	yes	yes	serves
 linkRelationshipKeysForPages	links	yes	3	no	yes	yes	serves
 staleLinkRelationshipKeys	links	yes	1	no	yes	yes	serves
 removeManualLinkTransitions	links	yes	1	no	yes	yes	serves
-edgeValidityCounts	links	yes	1	no	yes	yes	serves
+edgeValidityCounts	links	yes	2	no	yes	yes	serves
 listPageStatusByRef	links	yes	3	no	yes	yes	serves
 readPageReferenceDate	links	yes	1	no	yes	yes	serves
 addTag	tags	yes	10	yes	yes	yes	serves
@@ -1198,7 +1200,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	2	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	12	no	yes	yes	serves
-setConfig	config	yes	29	no	yes	yes	serves
+setConfig	config	yes	30	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -1228,7 +1230,7 @@ deleteCycleLockIfStale	cycle_locks	yes	1	no	yes	yes	refuses:minion_queue
 takePageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 renewPageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 releasePageEmbeddingLease	cycle_locks	no	0	no	-	-	-
-listCatalogForeignKeys	catalog	yes	1	no	yes	yes	refuses:raw_sql
+listCatalogForeignKeys	catalog	yes	2	no	yes	yes	refuses:raw_sql
 runMigration	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 executeRaw	raw_sql	yes	8	yes	yes	yes	refuses:raw_sql
 executeRawDirect	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
