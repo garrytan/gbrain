@@ -75,7 +75,19 @@ export function hasTemporalCue(query: string): boolean {
   return TEMPORAL_CUE.test(query);
 }
 
-const HISTORY_CUE = /\b(before|earlier|earliest|previous(ly)?|prior|former(ly)?|used to|originally|first|history|historically|timeline|ever|over time|over the years|in order|chronolog\w*|sequence|ago|back then|at the time|no longer|any ?more|in the past|stints?|changed|changes|changing|evolv\w*|progression|trajectory)\b/i;
+const HISTORY_CUE = /\b(before|earlier|earliest|previous(ly)?|prior|former(ly)?|used to|originally|first|history|historically|timeline|ever|over time|over the years|chronolog\w*|sequence|ago|back then|at the time|no longer|any ?more|in the past|stints?|changed|changes|changing|evolv\w*|progression|trajectory)\b/i;
+const CHRONO_START_ANCHOR = String.raw`(?:oldest|earliest|first|initial|start|beginning)`;
+const CHRONO_END_ANCHOR = String.raw`(?:newest|latest|most\s+recent(?:ly)?|current(?:\s+one)?|(?:the\s+)?present|today|now)`;
+const CHRONO_RANGE_CONNECTOR = String.raw`(?:to|through|until|till|up\s+to|and\s+ending\s+(?:with|at))`;
+const CHRONO_FIRST_VETO = String.raw`(?!\s+(?:quarter|half|name|time|place|step|class|day|week|month|year|round|draft|version|edition|floor|line|page|item|part|row|column|entry|option|choice)\b)`;
+const CHRONO_POSSESSIVE = String.raw`(?:(?:the|her|his|their|its|our|my)\s+)?`;
+const CHRONO_RANGE_ENDPOINT_SRC = String.raw`\b(?:(?:from|starting\s+(?:with|from|at))\s+${CHRONO_POSSESSIVE}${CHRONO_START_ANCHOR}(?:\s+[\p{L}\p{N}'’-]+){0,2}\s+${CHRONO_RANGE_CONNECTOR}\s+${CHRONO_POSSESSIVE}${CHRONO_END_ANCHOR}|${CHRONO_START_ANCHOR}(?:\s+${CHRONO_RANGE_CONNECTOR}\s+|-to-)(?:the\s+)?${CHRONO_END_ANCHOR}|(?:from\s+)?(?:the\s+)?(?:most\s+recent|latest|newest)\s+first${CHRONO_FIRST_VETO}|(?:from\s+)?(?:the\s+)?(?:most\s+recent|latest|newest|current(?:\s+one)?)\s+(?:back\s+)?to\s+(?:the\s+)?${CHRONO_START_ANCHOR})\b`;
+const CHRONO_RANGE_ENDPOINT_RE = new RegExp(CHRONO_RANGE_ENDPOINT_SRC, 'iu');
+const CHRONO_RANGE_ENDPOINT_GLOBAL = new RegExp(CHRONO_RANGE_ENDPOINT_SRC, 'giu');
+const CHRONO_ORDER_CUE = new RegExp(
+  String.raw`\b(?:(?:from|since)\s+the\s+(?:start|beginning|outset)|start\s+to\s+finish|beginning\s+to\s+end|step\s+by\s+step|one\s+by\s+one|over\s+the\s+course\s+of|succession|successive|track\s+record|in\s+(?:(?:chronological|time|date|reverse(?:\s+chronological)?)\s+)?order(?!\s+to\b)|(?:starting\s+(?:with|from|at)|from)\s+(?:the\s+)?(?:oldest|earliest|first${CHRONO_FIRST_VETO})|(?:oldest|earliest)\s+(?:first|to|through|until|till)|(?:newest|latest)\s+(?:first|to|through)|most\s+recent\s+(?:first${CHRONO_FIRST_VETO}|to\s+(?:the\s+)?(?:oldest|earliest|first))|(?:trace|walk(?:\s+me)?\s+through)\s+(?:the\s+)?(?:history|timeline|changes?|progression|succession|career|tenure|record|evolution|every|all|where|who|which|what|(?:[\p{L}\p{N}'’.-]+\s+){0,3}[\p{L}\p{N}'’.-]+['’]s\s+(?:history|timeline|changes?|progression|succession|career|tenure|record|roles?|titles?|jobs?|positions?|employers?|companies|cities|locations?|headquarters|hq|vendors?|suppliers?|leads?|leaders?|managers?|salaries|compensation)))\b`,
+  'iu',
+);
 const CURRENT_VALUE_CUE = /\b(now|nowadays|currently|current|latest(?!\s+first)|most recent(?:ly)?|newest(?!\s+first)|today|these days|at the moment|at present|presently|as of (?:today|now))\b/i;
 const PRESENT_ENDPOINT_CUE = /\b(?:(?:up\s+to|until|till|through|vs\.?|versus|compared\s+(?:to|with))\s+(?:today|now|the\s+present)|(?:(?:from|since)\s+[^?,.;]{1,40}?\s+(?:to|until|till|through)|between\s+[^?,.;]{1,40}?\s+and)\s+(?:today|now|the\s+present))\b/gi;
 const PAST_REFERENCE_CUE = /\b(?:(?:before|prior\s+to|earlier\s+than|until|till)\s+(?:[^?,.;]{0,32}?\b)?(?:current|currently|latest|most\s+recent(?:ly)?|today|now|present)\b|(?:latest|most\s+recent(?:ly)?|newest)\s+[^?,.;]{1,32}?\b(?:before|prior\s+to|until|till|in|as\s+of)\s+(?:(?:19|20)\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+(?:19|20)\d{2}|q[1-4]\s+(?:19|20)\d{2})\b)/gi;
@@ -124,7 +136,7 @@ function parseTemporalWindows(query: string, asOf = today()): ParsedTemporalWind
     const adjusted = applyWindowDirection(query, m.index, endIdx, { start: m.start, end: m.end }, asOf);
     if (adjusted) rawEntries.push({ pos: m.index, range: adjusted });
   }
-  const hasOtherHistoryCue = HISTORY_CUE.test(query);
+  const hasOtherHistoryCue = HISTORY_CUE.test(query) || CHRONO_ORDER_CUE.test(query) || CHRONO_RANGE_ENDPOINT_RE.test(query);
   for (const m of query.matchAll(/\b((?:19|20)\d{2})\b/gi)) {
     const pos = m.index ?? 0;
     const endIdx = pos + m[0].length;
@@ -164,18 +176,24 @@ export function extractTemporalWindows(query: string, asOf = today()): DayRange[
  * reference points inside past clauses ("before her current job", "latest valuation before 2020") are not vetoes.
  */
 export function isCurrentValueQuery(query: string): boolean {
-  const stripped = query.replace(PRESENT_ENDPOINT_CUE, ' ').replace(PAST_REFERENCE_CUE, ' ');
+  const stripped = query
+    .replace(PRESENT_ENDPOINT_CUE, ' ')
+    .replace(PAST_REFERENCE_CUE, ' ')
+    .replace(CHRONO_RANGE_ENDPOINT_GLOBAL, ' ');
   return CURRENT_VALUE_CUE.test(stripped);
 }
 
 /**
- * GBRA-574 B1 + GST-4534: whether `query` asks about the past, by a plain-English history word or a parsed historical
- * window (sharing the same temporal-grammar + bare-year/directional parser used by readSlotHistory). Current-value
- * questions (e.g. "current refund policy after the changes") are vetoed so ended facts never leak into present reads.
+ * GBRA-574 B1 + GST-4534 + GST-5852: whether `query` asks about the past, by a plain-English history/ordering cue or a
+ * parsed historical window (sharing the same temporal-grammar + bare-year/directional parser used by readSlotHistory).
+ * Current-value questions (e.g. "current refund policy after the changes") are vetoed so ended facts never leak into present reads.
  */
 export function hasHistoryCue(query: string, asOf = today()): boolean {
   if (isCurrentValueQuery(query)) return false;
-  return HISTORY_CUE.test(query) || parseTemporalWindows(query, asOf).some(w => w.historical);
+  return HISTORY_CUE.test(query)
+    || CHRONO_ORDER_CUE.test(query)
+    || CHRONO_RANGE_ENDPOINT_RE.test(query)
+    || parseTemporalWindows(query, asOf).some(w => w.historical);
 }
 
 /** GBRA-574 B3: the one date `query` names (the last day of it, YYYY-MM-DD, by the shared temporal grammar), or null for none or several. */
