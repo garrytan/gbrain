@@ -66,9 +66,13 @@ describe('B1 pure unit: diversityBucketKey & applyTopBucketDiversity', () => {
 
     // Distinct standard wiki entity folders are NEVER capped
     expect(diversityBucketKey({ source_id: 'default', slug: 'people/alice-example' })).toBeNull();
+    expect(diversityBucketKey({ source_id: 'default', slug: 'people/alice-1' })).toBeNull();
     expect(diversityBucketKey({ source_id: 'default', slug: 'companies/acme-example' })).toBeNull();
+    expect(diversityBucketKey({ source_id: 'default', slug: 'companies/fund-1' })).toBeNull();
     expect(diversityBucketKey({ source_id: 'default', slug: 'meetings/2026-10-14-weekly-sync' })).toBeNull();
+    expect(diversityBucketKey({ source_id: 'default', slug: 'meetings/sync-2' })).toBeNull();
     expect(diversityBucketKey({ source_id: 'default', slug: 'projects/alpha-launch' })).toBeNull();
+    expect(diversityBucketKey({ source_id: 'default', slug: 'projects/alpha-3' })).toBeNull();
   });
 
   test('caps flat pr-101..pr-110 to <=2 in Top-5 and promotes qualified conversations/ & code hits', () => {

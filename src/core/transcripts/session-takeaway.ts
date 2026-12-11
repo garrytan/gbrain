@@ -54,16 +54,11 @@ const ERROR_SIGNATURE_PATTERNS: readonly RegExp[] = [
   /\bexit (?:code |status )?([1-9]\d{0,2})\b/gi,
 ];
 
-function localDayOf(iso: string, timeZone: string): string | null {
+function localDayOf(iso: string, fmt: Intl.DateTimeFormat): string | null {
   if (!iso) return null;
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return null;
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date(ms));
+  const parts = fmt.formatToParts(new Date(ms));
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
   const y = get('year');
   const m = get('month');
@@ -289,6 +284,7 @@ export function extractToolCallSignals(
 
   void cwd;
   if (FILE_EDIT_TOOLS.has(name)) {
+    if (outcome === 'failed') return out;
     if (typeof input === 'string') {
       PATCH_FILE_RE.lastIndex = 0;
       let m: RegExpExecArray | null;
@@ -320,14 +316,16 @@ export function extractToolCallSignals(
 
   if (SHELL_TOOLS.has(name)) {
     let cmdStr = '';
+    let shellOutcome: CodingSignalOutcome = outcome;
     if (typeof input === 'string') cmdStr = input;
     else if (input && typeof input === 'object' && !Array.isArray(input)) {
       const obj = input as Record<string, unknown>;
       if (typeof obj.command === 'string') cmdStr = obj.command;
       else if (typeof obj.cmd === 'string') cmdStr = obj.cmd;
+      if (obj.run_in_background === true) shellOutcome = 'attempted';
     }
     if (!cmdStr) return out;
-    for (const entry of extractAllowlistedTestCommands(cmdStr, outcome)) {
+    for (const entry of extractAllowlistedTestCommands(cmdStr, shellOutcome)) {
       out.push({ kind: 'test_cmd', timestamp, value: entry.command, outcome: entry.outcome });
     }
   }
@@ -364,7 +362,8 @@ export function filterSignalsForDay(
   timeZone: string,
 ): TranscriptCodingSignal[] {
   if (!signals || signals.length === 0) return [];
-  return signals.filter((s) => localDayOf(s.timestamp, timeZone) === day);
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  return signals.filter((s) => localDayOf(s.timestamp, fmt) === day);
 }
 
 function sanitizeBulletValue(raw: string, maxLen = 80): string {

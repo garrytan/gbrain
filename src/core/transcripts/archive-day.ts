@@ -311,13 +311,40 @@ export function canPrefilterBackfillDay(opts: {
  * Always evaluates against the FRESH redacted session and FRESH readable_by so new
  * cross-day secret echo redactions or ACL changes still trigger a rewrite immediately.
  */
+function parseProjectionScrubberMode(projectionKey: string | undefined): AgentNoiseScrubberMode | null {
+  if (!projectionKey) return null;
+  const m = /^v\d+:(on|off|shadow)$/.exec(projectionKey);
+  return m ? (m[1] as AgentNoiseScrubberMode) : null;
+}
+
+/**
+ * R12: when an existing archived page scrubs to all-noise, never retain stale unredacted bytes
+ * if redaction rules changed or current redaction (including cross-day echoes) alters the day.
+ */
+export function maybeRewriteRedactedAllNoiseDay(
+  before: { hash?: string; redaction?: string } | undefined,
+  dayInput: ArchiveDayInput,
+  redactionVersion: string,
+): { rendered: ArchiveDayRender; contentHash: string } | null {
+  if (!before?.hash) return null;
+  const plain = renderArchiveDay({ ...dayInput, scrubberMode: 'off', omitTakeaway: true });
+  if (plain.allNoise || plain.parts.length === 0) return null;
+  const plainHash = createHash('sha256').update(plain.parts.map(p => p.content).join('\u0000')).digest('hex');
+  const plainHasRedactions = Object.values(plain.redactions ?? {}).some(n => n > 0);
+  if (plainHash !== before.hash && (before.redaction !== redactionVersion || plainHasRedactions)) {
+    return { rendered: plain, contentHash: plainHash };
+  }
+  return null;
+}
+
 export function maybeKeepPlainArchiveDay(
   beforeHash: string | undefined,
   dayInput: ArchiveDayInput,
   rendered: ArchiveDayRender,
   contentHash: string,
   preserveClosedPreProjection = false,
-): { rendered: ArchiveDayRender; contentHash: string } {
+  priorProjectionKey?: string,
+): { rendered: ArchiveDayRender; contentHash: string; matchedPriorProjection?: boolean } {
   const hasOwner = rendered.parts.some(p => p.frontmatter[SPEAKER_OWNER_KEY]) || Boolean(dayInput.owner?.member);
   const hasCron = Boolean(dayInput.channel?.verified && dayInput.channel?.cronJob);
   if (!beforeHash || (beforeHash === contentHash && !rendered.allNoise) || (!hasOwner && !hasCron && !preserveClosedPreProjection)) {
@@ -329,17 +356,24 @@ export function maybeKeepPlainArchiveDay(
     ...(hasOwner ? [{ owner: undefined }] : []),
     ...(hasCron && hasOwner ? [{ owner: undefined, omitCronJobStamp: true as const }] : []),
   ];
+  const priorMode = parseProjectionScrubberMode(priorProjectionKey);
+  const priorProjectionVariants: Array<Partial<ArchiveDayInput>> = preserveClosedPreProjection
+    ? priorMode
+      ? baseVariants.map(v => ({ ...v, scrubberMode: priorMode }))
+      : baseVariants.map(v => ({ ...v, scrubberMode: 'off' as const, omitTakeaway: true as const }))
+    : [];
   const variants: Array<Partial<ArchiveDayInput>> = [
     ...baseVariants.slice(1),
-    ...(preserveClosedPreProjection
-      ? baseVariants.map(v => ({ ...v, scrubberMode: 'off' as const, omitTakeaway: true as const }))
-      : []),
+    ...priorProjectionVariants,
   ];
   for (const v of variants) {
     const plain = renderArchiveDay({ ...dayInput, ...v });
     if (plain.allNoise || plain.parts.length === 0) continue;
     const plainHash = createHash('sha256').update(plain.parts.map(p => p.content).join('\u0000')).digest('hex');
-    if (plainHash === beforeHash) { Object.assign(dayInput, v); return { rendered: plain, contentHash: plainHash }; }
+    if (plainHash === beforeHash) {
+      const matchedPriorProjection = v.scrubberMode !== undefined || v.omitTakeaway === true;
+      return { rendered: plain, contentHash: plainHash, matchedPriorProjection };
+    }
   }
   return { rendered, contentHash };
 }

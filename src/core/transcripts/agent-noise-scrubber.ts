@@ -636,7 +636,6 @@ const ARCHIVE_XML_WRAPPER_TAGS: readonly string[] = [
   'environment_details',
   'user_instructions',
   'available_skills',
-  'drive',
   'local-command-stdout',
   'local-command-stderr',
   'command-name',
@@ -659,62 +658,64 @@ function stripArchiveXmlWrappers(text: string): { text: string; stripped: boolea
   let stripped = false;
   let fenceChar = '';
   let fenceLen = 0;
-  let inInlineTicks = 0;
+  // Cache tags known to have no closing tag anywhere remaining in text (keeps scan O(N) on hostile input).
+  const missingCloseFrom = new Map<string, number>();
 
   while (pos < text.length) {
-    const atLineStart = pos === 0 || text[pos - 1] === '\n';
-    if (atLineStart && inInlineTicks === 0) {
-      const lineEnd = lineEndAt(text, pos);
-      const rawLine = stripCr(text.slice(pos, lineEnd));
-      const m = FENCE_OPEN_RE.exec(rawLine);
-      if (m) {
-        const marker = m[1]!;
-        if (fenceLen === 0) {
-          fenceChar = marker[0]!;
-          fenceLen = marker.length;
-        } else if (marker[0] === fenceChar && marker.length >= fenceLen && rawLine.trim().length === marker.length) {
-          fenceChar = '';
-          fenceLen = 0;
-        }
-        out += text.slice(pos, lineEnd < text.length ? lineEnd + 1 : lineEnd);
-        pos = lineEnd < text.length ? lineEnd + 1 : lineEnd;
-        continue;
+    const lineEnd = lineEndAt(text, pos);
+    const nextLine = lineEnd < text.length ? lineEnd + 1 : lineEnd;
+    const rawLine = stripCr(text.slice(pos, lineEnd));
+    const fm = FENCE_OPEN_RE.exec(rawLine);
+    if (fm) {
+      const marker = fm[1]!;
+      if (fenceLen === 0) {
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && rawLine.trim().length === marker.length) {
+        fenceChar = '';
+        fenceLen = 0;
       }
-      if (fenceLen > 0) {
-        out += text.slice(pos, lineEnd < text.length ? lineEnd + 1 : lineEnd);
-        pos = lineEnd < text.length ? lineEnd + 1 : lineEnd;
-        continue;
-      }
+      out += text.slice(pos, nextLine);
+      pos = nextLine;
+      continue;
     }
-
-    if (fenceLen === 0 && text[pos] === '`') {
-      let run = 1;
-      while (pos + run < text.length && text[pos + run] === '`') run++;
-      if (inInlineTicks === 0) inInlineTicks = run;
-      else if (inInlineTicks === run) inInlineTicks = 0;
-      out += text.slice(pos, pos + run);
-      pos += run;
+    if (fenceLen > 0) {
+      out += text.slice(pos, nextLine);
+      pos = nextLine;
       continue;
     }
 
-    if (fenceLen === 0 && inInlineTicks === 0 && text[pos] === '<') {
+    // Match harness XML wrappers ONLY when anchored as whole blocks at line start (never mid-sentence prose).
+    let ws = pos;
+    while (ws < lineEnd && (text[ws] === ' ' || text[ws] === '\t')) ws++;
+    if (ws < lineEnd && text[ws] === '<') {
       let matchedEnd = -1;
       for (const tag of ARCHIVE_XML_WRAPPER_TAGS) {
         const prefix = '<' + tag;
-        if (!text.startsWith(prefix, pos)) continue;
-        const afterName = pos + prefix.length;
+        if (!text.startsWith(prefix, ws)) continue;
+        const afterName = ws + prefix.length;
         const nextCh = text[afterName];
         if (nextCh !== '>' && nextCh !== ' ' && nextCh !== '\t' && nextCh !== '\n') continue;
-        const openEnd = text.indexOf('>', afterName);
-        if (openEnd < 0 || openEnd - afterName > 256) continue;
+        const openLimit = Math.min(text.length, afterName + 257);
+        const relOpen = text.slice(afterName, openLimit).indexOf('>');
+        if (relOpen < 0) continue;
+        const openEnd = afterName + relOpen;
+        const missFrom = missingCloseFrom.get(tag);
+        if (missFrom !== undefined && openEnd + 1 >= missFrom) continue;
         const closeTag = '</' + tag + '>';
         const cap = Math.min(text.length, openEnd + 1 + MAX_ARCHIVE_XML_WRAPPER_CHARS);
         const closeAt = text.indexOf(closeTag, openEnd + 1);
-        if (closeAt < 0 || closeAt + closeTag.length > cap) continue;
-        let end = closeAt + closeTag.length;
-        if (end < text.length && text[end] === '\r') end++;
-        if (end < text.length && text[end] === '\n') end++;
-        matchedEnd = end;
+        if (closeAt < 0) {
+          missingCloseFrom.set(tag, openEnd + 1);
+          continue;
+        }
+        if (closeAt + closeTag.length > cap) continue;
+        const afterClose = closeAt + closeTag.length;
+        const closeLineEnd = lineEndAt(text, afterClose);
+        // Require the closing tag to finish the line (or be immediately followed by another wrapper tag).
+        const trailing = stripCr(text.slice(afterClose, closeLineEnd)).trim();
+        if (trailing.length > 0) continue;
+        matchedEnd = closeLineEnd < text.length ? closeLineEnd + 1 : closeLineEnd;
         break;
       }
       if (matchedEnd > pos) {
@@ -724,8 +725,8 @@ function stripArchiveXmlWrappers(text: string): { text: string; stripped: boolea
       }
     }
 
-    out += text[pos]!;
-    pos++;
+    out += text.slice(pos, nextLine);
+    pos = nextLine;
   }
 
   return stripped ? { text: out, stripped: true } : { text, stripped: false };

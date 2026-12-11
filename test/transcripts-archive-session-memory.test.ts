@@ -13,7 +13,7 @@ import { requirePostgresTestDatabase, testBackends } from './helpers/test-backen
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { archivedPages, conversation, staticReader } from './helpers/transcript-archive.ts';
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION, scrubArchiveTurn } from '../src/core/transcripts/agent-noise-scrubber.ts';
-import { ARCHIVE_BACKFILL_CAP_KEY, ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
+import { ARCHIVE_BACKFILL_CAP_KEY, ARCHIVE_TIMEZONE_KEY, archiveStatus, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { AGENT_NOISE_SCRUBBER_KEY } from '../src/core/facts/noise-scrubber-config.ts';
 import { parseClaudeSessionFile, parseTranscript } from '../src/core/transcripts/claude-code-jsonl.ts';
 import { claudeCodeAdapter } from '../src/core/transcripts/claude-code.ts';
@@ -99,12 +99,22 @@ describe('A1 pure unit: scrubArchiveTurn & rules version invariant', () => {
       '<environment_details>OS: Linux</environment_details>',
       '<user_instructions>Global instructions</user_instructions>',
       '<available_skills>Skill list</available_skills>',
-      '<drive>Drive mounts</drive>',
       'Actual engineering note: keep Symbol keys when cloning patch.',
     ].join('\n');
     const r4 = scrubArchiveTurn(xmlWrapped, { harness: 'claude-code' });
     expect(r4.stripped).toBe(true);
     expect(r4.text).toBe('Actual engineering note: keep Symbol keys when cloning patch.');
+
+    // Generic <drive> XML and mid-sentence <system-reminder> mentions stay intact; hostile unclosed tags stay O(N)
+    const driveConfig = 'Config snippet:\n<drive>\n  <path>/mnt/data</path>\n</drive>\nwhy does it fail?';
+    expect(scrubArchiveTurn(driveConfig, { harness: 'claude-code' }).text).toBe(driveConfig);
+    const inlineMention = 'Explain what the <system-reminder>tag</system-reminder> does';
+    expect(scrubArchiveTurn(inlineMention, { harness: 'claude-code' }).text).toBe(inlineMention);
+    const hostile = '<system-reminder>x'.repeat(20_000);
+    const t0 = Date.now();
+    const hostileRes = scrubArchiveTurn(hostile, { harness: 'claude-code' });
+    expect(hostileRes.stripped).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(200);
   });
 
   test('preserves clean text byte-identically and preserves fenced code blocks quoting placeholders or XML tags', () => {
@@ -262,6 +272,12 @@ describe('C1 pure unit: typed coding signals, redaction, neutralization & 1-turn
 
     const cdFail = extractToolCallSignals('Bash', { command: 'cd /work/repo && pytest tests/a.py' }, '2026-10-14T10:04:00Z', 'failed');
     expect(cdFail).toEqual([]);
+
+    // Failed file edits are omitted; background Bash calls record attempted (never passed)
+    expect(extractToolCallSignals('Edit', { file_path: '/work/repo/bad.ts' }, '2026-10-14T10:06:00Z', 'failed')).toEqual([]);
+    expect(extractToolCallSignals('Bash', { command: 'bun test', run_in_background: true }, '2026-10-14T10:07:00Z', 'passed')).toEqual([
+      { kind: 'test_cmd', timestamp: '2026-10-14T10:07:00Z', value: 'bun test', outcome: 'attempted' },
+    ]);
 
     const singleFail = extractToolCallSignals('Bash', { command: 'pytest tests/a.py' }, '2026-10-14T10:05:00Z', 'failed');
     expect(singleFail).toEqual([{ kind: 'test_cmd', timestamp: '2026-10-14T10:05:00Z', value: 'pytest tests/a.py', outcome: 'failed' }]);
@@ -878,6 +894,67 @@ for (const backend of testBackends()) {
         now: new Date('2026-10-20T12:15:00Z'),
       });
       expect(unScrubReproj.written).toBe(1);
+
+      // 6. R12: existing all-noise pre-upgrade page containing a secret inside a harness wrapper MUST be rewritten when cross-day echo redacts it
+      const WRAP_SECRET = ['Zm8Qp4', 'wrapper', '5533'].join('-');
+      const wrapDay1 = conversation('claude-code', 'wrap-secret-conv', [
+        ['user', '2026-10-18T10:00:00Z', '<local-command-stdout>leaked ' + WRAP_SECRET + '</local-command-stdout>'],
+      ]);
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [wrapDay1])],
+        now: new Date('2026-10-19T12:00:00Z'),
+      });
+      const wrapBefore = (await archivedPages(engine)).find((p) => p.slug.includes('/2026-10-18/'))!;
+      expect(wrapBefore.body).toContain(WRAP_SECRET);
+
+      const wrapDay1And2 = conversation('claude-code', 'wrap-secret-conv', [
+        ['user', '2026-10-18T10:00:00Z', '<local-command-stdout>leaked ' + WRAP_SECRET + '</local-command-stdout>'],
+        ['user', '2026-10-19T10:00:00Z', 'db password: ' + WRAP_SECRET],
+      ]);
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [wrapDay1And2])],
+        now: new Date('2026-10-19T14:00:00Z'),
+      });
+      const wrapAfter = (await archivedPages(engine)).find((p) => p.slug.includes('/2026-10-18/'))!;
+      expect(wrapAfter.body).not.toContain(WRAP_SECRET);
+
+      // 7. Closed v2:on day stays unchanged without --reproject even if scrubber is later toggled off
+      const v2Day = conversation('claude-code', 'v2-closed-stay', [
+        ['user', '2026-10-17T10:00:00Z', 'Investigate cache'],
+        ['assistant', '2026-10-17T10:01:00Z', '[tool: Bash]'],
+        ['assistant', '2026-10-17T10:02:00Z', 'Fixed cache.'],
+      ]);
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [v2Day])],
+        now: new Date('2026-10-18T12:00:00Z'),
+      });
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      const stayRes = await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [v2Day])],
+        now: new Date('2026-10-18T12:05:00Z'),
+      });
+      expect(stayRes.written).toBe(0);
+      expect(stayRes.unchanged).toBe(1);
+
+      // 8. Settled noise-only day counts toward archiveStatus.newest_archived_day
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      const freshNoise = conversation('claude-code', 'fresh-noise', [
+        ['assistant', '2026-10-21T10:00:00Z', '[tool: Bash]'],
+      ]);
+      await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [freshNoise])],
+        now: new Date('2026-10-21T15:00:00Z'),
+      });
+      const st = await archiveStatus(engine, { readers: [staticReader('claude-code', [freshNoise])] });
+      expect(st.harnesses[0]?.newest_archived_day).toBe('2026-10-21');
     }, 60_000);
   });
 }

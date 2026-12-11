@@ -343,6 +343,7 @@ export const TOP_BUCKET_DIVERSITY_STRICT_COSINE_MIN = 0.55;
 
 const NUMBERED_SERIES_LEAF_RE = /^([a-z][a-z0-9_]*)[-_][0-9]+$/i;
 const ARCHIVE_DAY_INDEX_SLUG_RE = /^conversations\/days\/(\d{4}-\d{2}-\d{2})$/i;
+const EXEMPT_ENTITY_ROOTS: ReadonlySet<string> = new Set(['people', 'companies', 'meetings', 'projects']);
 
 export interface TopBucketDiversityOpts {
   /** Top window size to diversify (default 5). */
@@ -373,6 +374,8 @@ export function diversityBucketKey(row: Pick<SearchResult, 'source_id' | 'slug'>
 
   const lastSlash = slug.lastIndexOf('/');
   const dir = lastSlash >= 0 ? slug.slice(0, lastSlash) : '';
+  const topDir = dir ? dir.split('/')[0]!.toLowerCase() : '';
+  if (EXEMPT_ENTITY_ROOTS.has(topDir)) return null;
   const leaf = lastSlash >= 0 ? slug.slice(lastSlash + 1) : slug;
   const m = NUMBERED_SERIES_LEAF_RE.exec(leaf);
   if (!m) return null;
