@@ -606,7 +606,8 @@ async function renderThinkPages(engine: BrainEngine, opts: RunThinkOpts, pages: 
   });
   // GST-2900: delivery re-reads page text from the database, so the held fence rows are dropped again (GST-2891).
   // carbon 2: delivery re-reads page text too, so it passes search's hidden-citation filter again (an error throws: fail closed).
-  const readable = await readableThinkHits(engine, opts.remote, { query: opts.question }, delivered.results);
+  const readable = await readableThinkHits(engine, opts.remote, { query: opts.question }, delivered.results,
+    opts.allowedSources !== undefined && opts.allowedSources.length > 0 ? { sourceIds: opts.allowedSources } : { sourceId: opts.sourceId });
   const results = worldOnlyFacts(opts.remote) ? await dropHeldFenceRows(engine, readable) : readable;
   const rendered = applied.unit === 'auto'
     ? renderPagesBlockDetailed(results, excerptLen, opts.question,

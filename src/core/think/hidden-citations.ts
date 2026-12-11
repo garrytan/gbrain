@@ -10,17 +10,26 @@ import type { SearchResult } from '../types.ts';
 import { withoutHiddenCitationHits } from '../search/evidence.ts';
 import { withoutHiddenSourceBullets } from '../ops/timeline-quote.ts';
 
-/** The reader as the citation filters see it: untrusted, on this engine (page visibility is the world-only reader's). */
-const readerCtx = (engine: BrainEngine): OperationContext => ({ engine, remote: true }) as unknown as OperationContext;
+/** The page scope a think call reads under: the allowed sources when it has any, else its one source. */
+export interface ThinkPageScope { sourceId?: string; sourceIds?: string[] }
+
+/**
+ * The reader as the citation filters see it: untrusted, on this engine (page visibility is the world-only reader's),
+ * reading the sources the think call itself reads (so the chunk read behind the filters keeps the call's source grant).
+ */
+const readerCtx = (engine: BrainEngine, scope: ThinkPageScope = {}): OperationContext => ({
+  engine, remote: true,
+  ...(scope.sourceIds && scope.sourceIds.length > 0 ? { auth: { allowedSources: scope.sourceIds } } : scope.sourceId !== undefined ? { sourceId: scope.sourceId } : {}),
+}) as unknown as OperationContext;
 
 /**
  * Search hits (a hybrid gather, delivered evidence) as an untrusted reader may see them: a hit that is only hidden
  * citation text drops, a hit that holds a hidden bullet keeps its visible text. `call` keys the per-call caches and
  * carries the query the keyword re-check uses. An error throws (the caller drops the stream: fail closed).
  */
-export async function readableThinkHits<T extends SearchResult>(engine: BrainEngine, remote: boolean | undefined, call: Record<string, unknown>, rows: T[]): Promise<T[]> {
+export async function readableThinkHits<T extends SearchResult>(engine: BrainEngine, remote: boolean | undefined, call: Record<string, unknown>, rows: T[], scope: ThinkPageScope = {}): Promise<T[]> {
   if (remote === false) return rows;
-  return await withoutHiddenCitationHits(readerCtx(engine), call, rows) as T[];
+  return await withoutHiddenCitationHits(readerCtx(engine, scope), call, rows) as T[];
 }
 
 /** A page's lead text as an untrusted reader may see it: each citation block whose cited page they cannot read is cut. */

@@ -155,7 +155,7 @@ export async function runGather(
       .map(async r => opts.remote === false ? r.compiled_truth ?? '' : boundedProjectedPrefix(await readableThinkLead(engine, opts.remote, r.source_id, r.compiled_truth ?? ''))));
   // carbon 2: hybrid hits drop or shed hidden citation text (search's own filter); an error drops the stream, never reveals.
   const citeCall: Record<string, unknown> = { query: opts.question };
-  const readable = (rows: SearchResult[]) => readableThinkHits(engine, opts.remote, citeCall, rows);
+  const readable = (rows: SearchResult[]) => readableThinkHits(engine, opts.remote, citeCall, rows, { sourceId: opts.sourceId, sourceIds: opts.sourceIds });
 
   // Sanitize the question for any path that includes it in an LLM prompt.
   // (Direct DB search is fine — those are parameterized queries.)
