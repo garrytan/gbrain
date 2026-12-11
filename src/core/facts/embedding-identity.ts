@@ -21,10 +21,14 @@ export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_
  * ledger once into a hash and probes it per fact, but only while that hash fits in hash memory (work_mem x
  * hash_mem_multiplier). When it does not fit, Postgres re-runs the ledger scan for each gated fact
  * (01M9H9FFFRYG931C4BBM26KDEE). The gate in front keeps facts on a page-qualified or backed name from probing it at all.
+ * A scoped caller names its source (sourceIdExpr) or its nullable source parameter (sourceParam), so the hash, or each
+ * rescan, holds only that source's withdrawals.
  */
-function unbackedLedgerMissSql(fpExpr: string, sourceIdExpr?: string): string {
+function unbackedLedgerMissSql(fpExpr: string, scope: { sourceIdExpr?: string; sourceParam?: string }): string {
+  const sourceFilter = scope.sourceIdExpr ? ` AND wu.source_id = ${scope.sourceIdExpr}`
+    : scope.sourceParam ? ` AND (${scope.sourceParam}::text IS NULL OR wu.source_id = ${scope.sourceParam})` : '';
   return `NOT COALESCE((f.source_id, f.visibility, ${fpExpr}) IN (SELECT wu.source_id, wu.visibility, wu.fact_hash
-    FROM fact_withdrawals wu WHERE NOT ${ownedMemorySubjectSql('wu.subject')}${sourceIdExpr ? ` AND wu.source_id = ${sourceIdExpr}` : ''}), false)`;
+    FROM fact_withdrawals wu WHERE NOT ${ownedMemorySubjectSql('wu.subject')}${sourceFilter}), false)`;
 }
 
 // #6960 / #11350: one anti-join per fingerprint. Bulk scans pass fpAlias
@@ -39,7 +43,7 @@ function unbackedLedgerMissSql(fpExpr: string, sourceIdExpr?: string): string {
 // The bounded '=' probes keep the gate outside too (withdrawalCoversRowSplitSql).
 export function notWithdrawnEmbeddingFactSql(
   fpAlias?: string,
-  opts: { sourceIdExpr?: string; keyMatch?: 'distinct' | 'equal' } = {},
+  opts: { sourceIdExpr?: string; sourceParam?: string; keyMatch?: 'distinct' | 'equal' } = {},
 ): string {
   const match = {
     ...(opts.sourceIdExpr ? { sourceIdExpr: opts.sourceIdExpr } : {}),
@@ -48,8 +52,8 @@ export function notWithdrawnEmbeddingFactSql(
       : { keyMatch: opts.keyMatch ?? 'equal' }),
   };
   const unbacked = match.keyMatch === 'distinct' && fpAlias
-    ? `(NOT ${WITHDRAWAL_COVERS.rowUnbacked} OR (${unbackedLedgerMissSql(`${fpAlias}.fp`, opts.sourceIdExpr)}
-      AND ${unbackedLedgerMissSql(`${fpAlias}.fp_v1`, opts.sourceIdExpr)}))`
+    ? `(NOT ${WITHDRAWAL_COVERS.rowUnbacked} OR (${unbackedLedgerMissSql(`${fpAlias}.fp`, opts)}
+      AND ${unbackedLedgerMissSql(`${fpAlias}.fp_v1`, opts)}))`
     : `(NOT ${WITHDRAWAL_COVERS.rowUnbacked} OR ${notWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.subjectReachesUnbacked, ...match })})`;
   return `(${notWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.keyed, ...match })}
     AND ${unbacked})`;
@@ -85,7 +89,7 @@ export async function countStaleFactEmbeddings(engine: Pick<BrainEngine, 'execut
     COALESCE(sum(length(f.fact)),0)::text AS chars FROM facts f
     ${factFingerprintsLateralSql('f', 'fp')}
     WHERE ($1::text IS NULL OR f.source_id=$1) AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
-      AND ${notWithdrawnEmbeddingFactSql('fp')}`,
+      AND ${notWithdrawnEmbeddingFactSql('fp', { sourceParam: '$1' })}`,
   [sourceId ?? null, [...AUDIT_ROW_SOURCES], model, dimensions]);
   return { count: Number(row.count), chars: Number(row.chars) };
 }
@@ -108,7 +112,7 @@ export async function readOversizedStaleFacts(engine: Pick<BrainEngine, 'execute
     `SELECT f.id::text, f.source_id, f.source_markdown_slug AS slug, f.fact FROM facts f
       ${factFingerprintsLateralSql('f', 'fp')}
       WHERE ($1::text IS NULL OR f.source_id = $1) AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
-        AND octet_length(f.fact) > $5::int AND ${notWithdrawnEmbeddingFactSql('fp')} ORDER BY f.id LIMIT ${OVERSIZED_SCAN_CAP}`,
+        AND octet_length(f.fact) > $5::int AND ${notWithdrawnEmbeddingFactSql('fp', { sourceParam: '$1' })} ORDER BY f.id LIMIT ${OVERSIZED_SCAN_CAP}`,
     [opts.sourceId ?? null, [...AUDIT_ROW_SOURCES], opts.model, opts.dims, opts.maxTokens]);
   return rows.map(row => ({ id: row.id, source_id: row.source_id, slug: row.slug, tokens: estimateTokens(row.fact) }))
     .filter(row => row.tokens > opts.maxTokens);

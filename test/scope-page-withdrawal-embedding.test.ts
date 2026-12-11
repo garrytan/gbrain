@@ -96,7 +96,10 @@ for (const backend of testBackends()) describe(`scope-page withdrawal vs embeddi
     await withdraw('memory/scope', claim);
     expect(await state(id)).toMatchObject({ covered: true, expired: false });
     expect((await countStaleFactEmbeddings(engine, MODEL, dims, SOURCE)).count).toBe(0);
-    expect(await backfill()).not.toContain(claim);
+    // An eligible fact with a higher ID puts the withdrawn one inside the candidate batch, so the batch-time check decides.
+    const eligible = 'an eligible scope claim saved after the forgotten one';
+    await placedFact(eligible, 'memory/scope', null);
+    expect(await backfill()).toEqual([eligible]);
   });
 
   test('the backfill neither counts nor sends a claim on an unbacked name key that a withdrawal under another subject covers', async () => {
@@ -105,7 +108,9 @@ for (const backend of testBackends()) describe(`scope-page withdrawal vs embeddi
     await withdraw('people/someone-else-example', claim);
     expect(await state(id)).toMatchObject({ covered: true, expired: false });
     expect((await countStaleFactEmbeddings(engine, MODEL, dims, SOURCE)).count).toBe(0);
-    expect(await backfill()).not.toContain(claim);
+    const eligible = 'an eligible claim about another person with no page';
+    await placedFact(eligible, null, 'ghost-eligible-example');
+    expect(await backfill()).toEqual([eligible]);
   });
 
   test('a scope-page claim whose withdrawal names another subject is still embedded', async () => {
@@ -175,6 +180,31 @@ for (const backend of testBackends()) describe(`scope-page withdrawal vs embeddi
     // facts on a name with no page, so it must not scan the ledger for these.
     const loops = await censusLedgerScanLoops(`${SOURCE}-bulk-backed`, `'people/example'`, { nestedLoops: true });
     expect(perFact(loops)).toHaveLength(2);
+  });
+
+  test('a source-scoped census under low work_mem replays no withdrawal of another source per fact', async () => {
+    // 150 facts on names with no page in one source, 2500 withdrawals in another. With work_mem too small to hash the
+    // ledger, Postgres replays the unbacked-name sublink's rows for each fact, so those rows must be the scoped source's.
+    const [local, other] = [`${SOURCE}-scoped`, `${SOURCE}-scoped-other`];
+    for (const s of [local, other]) await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [s]);
+    await engine.executeRaw(`INSERT INTO facts (source_id, fact, kind, source, visibility, entity_slug)
+      SELECT $1, 'scoped claim ' || n, 'fact', 'notes', 'world', 'ghost-scoped-' || n FROM generate_series(1, 150) n`, [local]);
+    await engine.executeRaw(`INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+      SELECT $1, 'world', 'people/sample-' || n, gbrain_fact_fingerprint('other source claim ' || n) FROM generate_series(1, 2500) n`, [other]);
+    await engine.executeRaw('ANALYZE facts');
+    await engine.executeRaw('ANALYZE fact_withdrawals');
+    let sql = '';
+    let params: unknown[] = [];
+    const capture = { executeRaw: (q: string, p: unknown[]) => { sql = q; params = p; return engine.executeRaw(q, p as never); } };
+    expect((await countStaleFactEmbeddings(capture as never, MODEL, dims, local)).count).toBe(150);
+    const plan = await engine.transaction(async tx => {
+      await tx.executeRaw(`SET LOCAL work_mem = '64kB'`);
+      return tx.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) ${sql}`, params as never);
+    });
+    // Rows each repeated ledger read returns (Materialize replays and fact_withdrawals rescans with loops > 1).
+    const replayed = plan.map(r => String(Object.values(r)[0])).filter(l => /Materialize|\bon fact_withdrawals\b/.test(l))
+      .map(l => l.match(/rows=(\d+) loops=(\d+)/)).filter(m => m && Number(m[2]) > 1).map(m => Number(m![1]));
+    expect(replayed.filter(rows => rows > 0)).toEqual([]);
   });
 
   test('the migration changes no fact row, and on a managed brain that held the old guards it makes a re-saved scope claim expire', async () => {
