@@ -391,6 +391,7 @@ export async function runMigrateGraduation(args: readonly string[], deps: Gradua
         `Rolled back: ${result.state === 'abandoned' ? 'the Postgres copy was abandoned; the PGLite brain never stopped being authoritative' : `the PGLite brain at ${result.restoredPath} is authoritative again`}.${result.dropped.length ? ` Dropped operational rows: ${result.dropped.map(d => `${d.relation} (${d.rows})`).join(', ')}.` : ''}\n`);
       return 0;
     }
+    const priorState = a.mode === 'resume' ? (await api.graduationStatus()).state : null;
     const receipt = a.mode === 'resume' ? await api.resumeGraduation(opts) : await api.runGraduation(opts);
     done();
     if (receipt.state === 'rolled_back') {
@@ -398,7 +399,15 @@ export async function runMigrateGraduation(args: readonly string[], deps: Gradua
         `Rolled back (run ${receipt.runId}): the interrupted rollback finished and the PGLite brain is authoritative again.\n`);
       return 0;
     }
-    recordConfirmedDestructiveConsent('migrate', ['egress', 'destructive']);
+    const resumedTransition = a.mode === 'resume'
+      && priorState !== null
+      && priorState !== 'graduated'
+      && priorState !== 'none'
+      && priorState !== 'rolled_back'
+      && priorState !== 'abandoned';
+    if (a.mode === 'run' || resumedTransition) {
+      recordConfirmedDestructiveConsent('migrate', ['egress', 'destructive']);
+    }
     emit(successDoc(receipt), successLines(receipt));
     return 0;
   } catch (e) {

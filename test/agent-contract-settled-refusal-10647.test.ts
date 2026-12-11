@@ -220,5 +220,39 @@ describe('migrate graduation settles its destructive consent refusal (#10647)', 
         details: { consent_refused: 1 },
       });
     });
+
+    const replayHome = join(root, 'home-migrate-resume-replay');
+    await withEnv({ GBRAIN_HOME: replayHome }, async () => {
+      recordAgentContractEvent({
+        command: 'migrate',
+        transport: 'cli',
+        code: 'confirmation_required',
+        effects: ['egress', 'destructive'],
+        outcome: 'refused',
+      });
+      const replayCode = await runMigrateGraduation(
+        ['--resume', '--json'],
+        quietDeps({
+          graduationStatus: async () => ({ state: 'graduated' }),
+          resumeGraduation: async () => baseReceipt,
+        }),
+      );
+      expect(replayCode).toBe(0);
+      const afterReplay = readAgentContractEvents(Infinity);
+      expect(afterReplay.some((e) => e.outcome === 'confirmed')).toBe(false);
+      expect(agentContractCheck(afterReplay)).toMatchObject({ status: 'warn', details: { consent_refused: 1 } });
+
+      const finishCode = await runMigrateGraduation(
+        ['--resume', '--json'],
+        quietDeps({
+          graduationStatus: async () => ({ state: 'copying' }),
+          resumeGraduation: async () => baseReceipt,
+        }),
+      );
+      expect(finishCode).toBe(0);
+      const afterFinish = readAgentContractEvents(Infinity);
+      expect(afterFinish.some((e) => e.command === 'migrate' && e.outcome === 'confirmed')).toBe(true);
+      expect(agentContractCheck(afterFinish)).toMatchObject({ status: 'ok', details: { consent_refused: 0 } });
+    });
   });
 });
