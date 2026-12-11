@@ -47,6 +47,7 @@ import * as renameAliasRows from '../engine-sql/rename-alias-rows.ts';
 import * as accessPolicyImpl from '../engine-sql/access-policy.ts';
 import * as ontologyRepairImpl from '../engine-sql/ontology-repair.ts';
 import * as doctorAccImpl from '../engine-sql/doctor-acc.ts';
+import * as doctorSourcesImpl from '../engine-sql/doctor-sources.ts';
 import * as telemetryImpl from '../engine-sql/telemetry.ts';
 import type { SearchTelemetryBucket } from '../engine-sql/telemetry.ts';
 import * as retrievalFeedbackImpl from '../engine-sql/retrieval-feedback.ts';
@@ -602,6 +603,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     recordSearchTelemetry(bucket: SearchTelemetryBucket) { return telemetryImpl.recordSearchTelemetry(this.engineSql, bucket); }
     readSearchStats(cutoffDate: string) { return telemetryImpl.readSearchStats(unscopedExecutor(this.engineSql, 'search telemetry has no source or caller policy'), cutoffDate); }
     isAccessStateUnreadable() { return doctorAccImpl.isAccessStateUnreadable(this.rawRead); }
+    countAccessReaderDrift() { return doctorAccImpl.countAccessReaderDrift(this.rawRead); }
+    countSharedSourcePaths(sourceId: string, otherSourceId: string) { return doctorSourcesImpl.countSharedSourcePaths(this.rawRead, sourceId, otherSourceId); }
     listAccessMemberRows(includeRemoved: boolean) { return doctorAccImpl.listAccessMemberRows(this.rawRead, includeRemoved); }
     readFeedbackStatus() { return doctorAccImpl.readFeedbackStatus(this.rawRead); }
     findExactSlug(sourceId: string, slugs: readonly string[], opts?: { retired?: boolean }) { return entityReadsImpl.findExactSlug(unscopedExecutor(this.engineSql, 'entities: exact slug ran unscoped through executeRaw'), sourceId, slugs, opts); }
