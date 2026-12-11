@@ -89,6 +89,18 @@ for (const backend of testBackends()) describe(`citation retrieval provenance ($
     expect(rows[1]!.chunk_text).toContain(PUBLIC);
   });
 
+  test('an unresolved page fails closed: a keyword row is dropped, any other row loses its text and stale delivery spans', async () => {
+    const missing = { ...hiddenHit, page_id: 2147483600, slug: 'missing-page', chunk_id: 2147483600 };
+    const delivered = { unit: 'window', match_spans: [{ chunk_id: 2147483600, start: 0, end: 4 }], tokens: 40 } as unknown as SearchResult['delivered'];
+    const keyword = await withoutHiddenCitationHits({ engine, remote: true } as never, { query: PUBLIC, match: 'keyword' }, [{ ...missing, keyword_hit: true }]);
+    expect(keyword).toEqual([]);
+    const [row] = await withoutHiddenCitationHits({ engine, remote: true } as never, { query: PUBLIC },
+      [{ ...missing, keyword_hit: false, line_start: 3, line_end: 9, delivered }]);
+    expect(row!.chunk_text).toBe('');
+    expect({ line_start: row!.line_start, line_end: row!.line_end, spans: row!.delivered?.match_spans, unmapped: row!.delivered?.unmapped_chunk_ids, tokens: row!.delivered?.tokens })
+      .toEqual({ line_start: undefined, line_end: undefined, spans: [], unmapped: [2147483600], tokens: 0 });
+  });
+
   test('stable-key mapping preserves interleaving if a nonlexical filter drops a row', async () => {
     const missing = { ...hiddenHit, page_id: 2147483600, slug: 'missing-page', chunk_id: 2147483600, keyword_hit: false };
     const lexical = { ...hiddenHit, keyword_hit: true };

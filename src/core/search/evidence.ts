@@ -189,8 +189,9 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     if (row.fact_row && Number(row.page_id) === 0) { out.push(row); continue; }
     const id = Number(row.page_id);
     const state = states.get(id);
-    // A page whose row the caller cannot even resolve fails closed: the row stays, its text does not.
-    if (state === undefined) { out.push({ ...row, ...(row.chunk_text ? { chunk_text: '' } : {}) }); continue; }
+    // A page whose row the caller cannot even resolve fails closed: a keyword row cannot be witnessed and drops; any
+    // other row stays without its text or the delivery metadata that described it.
+    if (state === undefined) { if (!keyword) out.push(invalidateDeliveredMeta(row, '')); continue; }
     const sourceId = refs.get(id)?.source_id ?? 'default';
     const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
     // Nothing hidden for this caller (a segmented page it can cut safely, or a page whose every citation it can read): bytes unchanged.
