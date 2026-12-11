@@ -1,0 +1,96 @@
+//! `searchKeywordPages(query, opts, { readable })`: `buildKeywordReadableScoreStatement`
+//! (search/keyword-statement.ts), the keyword score of given chunk ids over given texts.
+//!
+//! The SQL statement joins `unnest(chunk_ids, texts)` to `content_chunks`, `pages` and `sources`
+//! with no filter, and scores each pair `((ts_rank(v, q) * phrase) * factor)::float8`, where `v`
+//! is the chunk's `search_vector` rebuilt with the given text in place of `chunk_text` (doc comment
+//! and qualified symbol name at weight A, the text at weight B), `phrase` is 2 when `keywordPhrase`
+//! is on and `v` matches `phraseto_tsquery($q)`, else 1, and `factor` is the page's source factor.
+//! A pair whose chunk id names no stored chunk has no row; the rows carry only `chunk_id` and
+//! `score`, one per pair, in the pairs' order (SQL gives no order; the caller keys by chunk id).
+
+use std::collections::{HashMap, HashSet};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::filters::{KeywordOptions, chunk_vector, source_factor};
+use super::rank::ts_rank;
+use super::tsearch::{phraseto_tsquery, ts_matches, websearch_to_tsquery, with_query_stack};
+use crate::Store;
+use crate::chunks::{ChunkRecord, read_chunks};
+use crate::error::{Result, StoreError};
+use crate::pages::{PageRecord, read_page_by_id};
+
+/// `KEYWORD_PHRASE_FACTOR` (search/sql-ranking.ts).
+const KEYWORD_PHRASE_FACTOR: f64 = 2.0;
+
+/// The chunk ids and the texts to score them over, pairwise.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadableTexts {
+    pub chunk_ids: Vec<u64>,
+    pub texts: Vec<String>,
+}
+
+impl Store {
+    /// The `{ chunk_id, score }` rows of `readable` under `query` (see the module comment).
+    pub(super) fn readable_scores(
+        &self,
+        query: &str,
+        options: &KeywordOptions,
+        readable: &ReadableTexts,
+    ) -> Result<Vec<Value>> {
+        if readable.chunk_ids.len() != readable.texts.len() {
+            return Err(StoreError::invalid(
+                "readable chunk ids and texts differ in length".to_string(),
+            ));
+        }
+        if query.trim().is_empty() || readable.chunk_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tsq = websearch_to_tsquery(query)?;
+        let phrase = if options.phrase {
+            Some(phraseto_tsquery(query)?)
+        } else {
+            None
+        };
+        let items = tsq
+            .items
+            .len()
+            .max(phrase.as_ref().map_or(0, |p| p.items.len()));
+        with_query_stack(items, || {
+            let read = self.read()?;
+            let wanted: HashSet<u64> = readable.chunk_ids.iter().copied().collect();
+            let mut found: HashMap<u64, (ChunkRecord, f64)> = HashMap::new();
+            for page_id in crate::keyed_index::pages_holding_chunks(&*read, &wanted)? {
+                let Some(page): Option<PageRecord> = read_page_by_id(&*read, page_id)? else {
+                    continue;
+                };
+                let factor = source_factor(&page, &options.boosts);
+                for chunk in read_chunks(&*read, page.id)? {
+                    if wanted.contains(&chunk.id) {
+                        found.insert(chunk.id, (chunk, factor));
+                    }
+                }
+            }
+            let mut rows = Vec::new();
+            for (id, text) in readable.chunk_ids.iter().zip(&readable.texts) {
+                let Some((chunk, factor)) = found.get(id) else {
+                    continue;
+                };
+                let vector = chunk_vector(&ChunkRecord {
+                    chunk_text: text.clone(),
+                    ..chunk.clone()
+                })?;
+                let phrase = match &phrase {
+                    Some(p) if ts_matches(&vector, p) => KEYWORD_PHRASE_FACTOR,
+                    _ => 1.0,
+                };
+                let score = f64::from(ts_rank(&vector, &tsq)) * phrase * factor;
+                rows.push(json!({ "chunk_id": id, "score": score }));
+            }
+            Ok(rows)
+        })
+    }
+}

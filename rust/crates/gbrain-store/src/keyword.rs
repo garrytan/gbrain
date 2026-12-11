@@ -66,6 +66,7 @@ pub(crate) mod parser;
 mod pending;
 mod prefold;
 mod rank;
+mod readable_score;
 mod stem;
 pub(crate) mod stem_german;
 mod title_fuzzy;

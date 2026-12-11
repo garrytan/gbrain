@@ -32,6 +32,7 @@ import { titleNameVariants } from '../../search/title-match.ts';
 import { titleWholeVectorCandidates } from '../../search/title-statement.ts';
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
+import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
@@ -52,6 +53,8 @@ export const findByTitleFuzzy: StoreMember<[name: string, dirPrefix?: string, mi
 const NOT_READ = new Set([
   'onVectorPoolMeta', 'vectorLegacyGuard', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
   'autocut', 'nearSymbol', 'walkDepth', 'orFallback', 'recallProbes', 'orFill', 'keywordTimeoutCache', 'rankQuery', 'embeddingColumn',
+  // A remote caller's view of the rows (search/visible-keyword.ts): keywordArmRows applies it, as on the SQL engines.
+  'visibleKeyword',
   'recencyBoost', 'salience', 'recency', 'since', 'until', 'tokenBudget', 'takesHoldersAllowList', 'useCache',
   'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals', 'relationalRetrieval',
   'relationalRetrievalDepth', 'relationalRerankPin', 'relationalPlanner', 'relationalOrientOneHop',
@@ -221,6 +224,7 @@ export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & 
 
 export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | undefined, page: KeywordPageWindow], SearchResult[]> =
   async (brain, query, opts, page) => {
+    if (page?.readable) return readableScores(brain, query, opts, page.readable);
     const options = keywordOptions('searchKeywordPages', query, opts);
     if (query.trim() === '') return [];
     options.handles = slugHandles(query, true) ?? [];
@@ -235,6 +239,25 @@ export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | 
     const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
     return rows.map(rowToSearchResult);
   };
+
+/**
+ * `buildKeywordReadableScoreStatement`: the score of each given chunk id over its given text. The statement reads the
+ * query, the phrase factor and the source factor (`source_boosts`, `detail`) and applies no filter, so every other
+ * option, the page policy included, has no effect on it there and none here.
+ */
+async function readableScores(brain: StoreBrain, query: string, opts: SearchOpts | undefined,
+  readable: NonNullable<KeywordPageWindow['readable']>): Promise<SearchResult[]> {
+  const { chunkIds, texts } = readable;
+  if (!Array.isArray(chunkIds) || !Array.isArray(texts) || chunkIds.length !== texts.length) refuseMember('searchKeywordPages', 'a readable whose chunk ids and texts are not lists of one length');
+  if (chunkIds.some(id => typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0)) refuseMember('searchKeywordPages', 'a readable chunk id that is not a whole number');
+  if (texts.some(text => typeof text !== 'string')) refuseMember('searchKeywordPages', 'a readable text that is not a string');
+  if (typeof query === 'string' && hasCJK(query)) return [];
+  const options = keywordOptions('searchKeywordPages', query, { keywordPhrase: opts?.keywordPhrase, source_boosts: opts?.source_boosts, detail: opts?.detail });
+  if (query.trim() === '') return [];
+  options.readable = { chunkIds, texts };
+  const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
+  return rows.map(row => ({ chunk_id: Number(row.chunk_id), score: Number(row.score) }) as SearchResult);
+}
 
 type Row = Record<string, unknown>;
 
