@@ -28,7 +28,7 @@
  * The same entry emits `tracked_ownership_marker` (#5186) for the same roots.
  */
 import { execFileSync } from '../../../core/spawn.ts';
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
@@ -54,6 +54,77 @@ export const GIT_CONVERGENCE_FAIL_MS = 24 * 3_600_000;
 const GIT_TIMEOUT_MS = 5_000;
 const MAX_ROOTS = 50;
 const MAX_DIRTY_PATHS = 200;
+const MAX_SKILLPACK_MANIFEST_BYTES = 2 * 1024 * 1024;
+const SKILL_DIR_RE = /^skills\/[a-z0-9][a-z0-9-]*$/;
+const SKILL_FILE_RE = /^skills\/[a-z0-9][a-z0-9-]*(?:\/[^/\0]+)+$/;
+
+function isSafeSkillFilePath(path: string): boolean {
+  if (!SKILL_FILE_RE.test(path)) return false;
+  return path.split('/').every(seg => seg !== '.' && seg !== '..');
+}
+
+/**
+ * #11177: when tracked uncommitted pages include a skillpack.json, include untracked canonical
+ * bundle files declared by that manifest under skills/ so doctor never proposes a partial commit
+ * that publishes skillpack.json without the new skill files it references.
+ */
+function untrackedSkillpackFiles(root: string, pages: readonly string[], timedOut: Set<string>): string[] {
+  const extra: string[] = [];
+  for (const manifestPath of pages) {
+    if (manifestPath !== 'skillpack.json' && !manifestPath.endsWith('/skillpack.json')) continue;
+    const abs = join(root, manifestPath);
+    if (!existsSync(abs)) continue;
+    let parsed: { skills?: unknown; shared_skills?: { skills?: unknown } } | null = null;
+    try {
+      const st = lstatSync(abs);
+      if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_SKILLPACK_MANIFEST_BYTES) continue;
+      const raw = JSON.parse(readFileSync(abs, 'utf8'));
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) parsed = raw;
+    } catch (error) {
+      if (error instanceof SyntaxError || ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) continue;
+      throw error;
+    }
+    if (!parsed) continue;
+    const dir = manifestPath.includes('/') ? manifestPath.slice(0, manifestPath.lastIndexOf('/')) : '';
+    const prefix = dir ? `${dir}/` : '';
+    const specs: string[] = [];
+    const explicitSkills = new Set<string>();
+    const sharedSkills = parsed.shared_skills && typeof parsed.shared_skills === 'object' && Array.isArray(parsed.shared_skills.skills)
+      ? parsed.shared_skills.skills : null;
+    if (sharedSkills) {
+      for (const entry of sharedSkills) {
+        if (!entry || typeof entry !== 'object') continue;
+        const name = (entry as { name?: unknown }).name;
+        const files = (entry as { files?: unknown }).files;
+        if (typeof name === 'string' && Array.isArray(files)) {
+          explicitSkills.add(`skills/${name}`);
+          for (const file of files) {
+            const fp = (file as { path?: unknown } | null)?.path;
+            if (typeof fp === 'string' && isSafeSkillFilePath(fp)) specs.push(`${prefix}${fp}`);
+          }
+        }
+      }
+    }
+    if (Array.isArray(parsed.skills)) {
+      for (const entry of parsed.skills) {
+        if (typeof entry === 'string' && SKILL_DIR_RE.test(entry) && !explicitSkills.has(entry)) {
+          specs.push(`${prefix}${entry}/`);
+        }
+      }
+    }
+    if (!specs.length) continue;
+    const listed = git(root, ['status', '--porcelain', '-uall', '-z', '--', ...specs], timedOut);
+    if (!listed) continue;
+    const skillsPrefix = `${prefix}skills/`;
+    for (const entry of listed.split('\0')) {
+      if (!entry.startsWith('?? ')) continue;
+      const file = entry.slice(3);
+      if (!file.startsWith(skillsPrefix) || file.split('/').some(seg => seg === '.' || seg === '..')) continue;
+      extra.push(file);
+    }
+  }
+  return [...new Set(extra)].sort();
+}
 
 interface RootReport { root: string; source_ids: string[]; branch: string | null; ahead: number; behind: number; dirty: number;
   oldest_unpushed_at: string | null; oldest_dirty_at: string | null; status: 'ok' | 'warn' | 'fail'; stranded?: true; uncommitted_pages?: string[];
@@ -209,7 +280,9 @@ export async function gitConvergenceCheck(engine: BrainEngine, now = Date.now())
   for (const report of reports) {
     const prefixes = unwatched.get(canonicalPath(report.root));
     if (!prefixes) continue;
-    const pages = [...new Set(tracked.get(report.root) ?? [])].filter(path => prefixes.some(prefix => !prefix || path.startsWith(`${prefix}/`))).slice(0, MAX_DIRTY_PATHS);
+    const trackedPages = [...new Set(tracked.get(report.root) ?? [])].filter(path => prefixes.some(prefix => !prefix || path.startsWith(`${prefix}/`))).slice(0, MAX_DIRTY_PATHS);
+    const bundleFiles = untrackedSkillpackFiles(report.root, trackedPages, timedOut);
+    const pages = bundleFiles.length ? [...new Set([...trackedPages, ...bundleFiles])].slice(0, MAX_DIRTY_PATHS) : trackedPages;
     if (report.ahead === 0 && !pages.length) continue;
     report.stranded = true;
     if (pages.length) report.uncommitted_pages = pages;

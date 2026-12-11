@@ -204,5 +204,21 @@ for (const backend of testBackends()) {
       await recordExtraction('source-d', 'held-completed', { ...page, slug: 'archive/held' });
       expect(await listHeldManagedAtoms(engine, ['source-d'])).toEqual([]);
     });
+
+    test('#11154: listHeldManagedAtoms flags receipt_expired when the held submit_job receipt was compacted', async () => {
+      await seedSource('source-e');
+      const page = await note('source-e', 'notes/held-exp', 'Held exp body.');
+      const reqId = '11111111-1111-4111-8111-111111111111';
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='source-e'");
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (id, source_id, source_incarnation, principal_kind, principal_id, request_id, operation, slug, digest, state, authority, intent, intent_bytes, terminal_reservation, compacted)
+         VALUES ($1::uuid, 'source-e', $2::uuid, 'application', 'test', $1::uuid, 'submit_job', '__managed_atom_complete__', 'd', 'committed', '{}'::jsonb, '{"kind":"managed_atom_complete","runKey":"rk"}'::jsonb, 64, 0, false)`,
+        [reqId, src.incarnation],
+      );
+      await recordExtraction('source-e', 'held-exp-run', page, { failure: 'provider_error', held: true, requestId: reqId, attempts: 3 });
+      expect((await listHeldManagedAtoms(engine, ['source-e']))[0]?.receipt_expired).toBe(false);
+      await engine.executeRaw('UPDATE persistence_requests SET compacted=true, intent=NULL WHERE id=$1::uuid', [reqId]);
+      expect((await listHeldManagedAtoms(engine, ['source-e']))[0]?.receipt_expired).toBe(true);
+    });
   });
 }

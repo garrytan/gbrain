@@ -13,6 +13,7 @@ import { managedPersistenceEnabled } from '../../../core/persistence/ownership.t
 import { dirname, join } from 'path';
 import { gbrainPath } from '../../../core/config.ts';
 import { multiSourceDriftCheck, multiSourceDriftNotVerified } from '../schema-pack-checks.ts';
+import { checkPriority } from '../priority.ts';
 import { computeConversationFormatCoverageCheck } from './conversation-coverage.ts';
 import {
   computeExtractHealthCheck,
@@ -134,6 +135,7 @@ export const stubGuardEntry: DoctorEntry = {
 async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   const { engine } = ctx;
   const checks: Check[] = [];
+  const want = (name: string) => (!ctx.only || ctx.only.has(name)) && (!ctx.priority || ctx.priority === 'all' || checkPriority(name) === ctx.priority);
 
   // 3d.05 Malformed-path pages. DB pages whose backing FILENAME contains
   // bracket/control characters (markdown-link syntax as a literal filename).
@@ -142,7 +144,7 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   // core/sync.ts: POISONED rows (`](`/control chars) reconcile away on a full
   // sync; bare-bracket rows are kept (deleting them while their file exists
   // would be data loss) and need a rename + re-sync.
-  if (engine) {
+  if (engine && want('malformed_path_pages')) {
     try {
       const { hasMalformedPathSegment, isPoisonedPath } = await import('../../../core/sync.ts');
       const candidates = await engine.executeRaw<{ slug: string; source_id: string; source_path: string }>(
@@ -179,7 +181,7 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   // WARN on any FAIL / ERROR / BUDGET_EXCEEDED row in the window; OK when
   // all rows are PASS. The probe itself is wired into autopilot, NOT into
   // doctor — doctor just surfaces what the probe wrote.
-  try {
+  if (want('nightly_quality_probe_health')) try {
     const { readRecentQualityProbeEvents } = await import('../../../core/audit-quality-probe.ts');
     const { loadConfig } = await import('../../../core/config.ts');
     const { resolveProbeEnabled } = await import('../../../core/cycle/nightly-quality-probe.ts');
@@ -206,7 +208,7 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   // for per-kind aggregates. Empty rollup → OK. High halt rate per kind
   // → WARN. Rollup write failures → WARN (audit JSONL is the SoT, but
   // operator should know the DB cache is degraded). See plan A5 + D-EXTRACT-32.
-  if (engine) {
+  if (engine && want('extract_health')) {
     try {
       // An explicit extract_atoms cap that refused an unpriced model is an
       // expected limit in the rollup, not a halt; the overlay names the fix.
@@ -231,7 +233,7 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   // SKIPPED-with-enable-hint when the cycle phase is disabled (opt-out
   // users don't get noise debt); OK at backlog=0; WARN at backlog>10
   // with a paste-ready fix command. Emits a Remediation when WARN.
-  if (engine) {
+  if (engine && want('conversation_facts_backlog')) {
     try {
       const check = await computeConversationFactsBacklogCheck(engine);
       // Wire a remediation step on WARN so `gbrain doctor --remediate`
@@ -267,12 +269,14 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   // pack-gated-phase backlog: when the active pack doesn't run extract_atoms
   // but eligible pages pile up, WARN with the `--drain` command. OK when the
   // pack runs the phase (routine cycle drains it) or there's no backlog.
-  if (engine) {
+  if (engine && want('extract_atoms_backlog')) {
     try {
       checks.push(await computeExtractAtomsBacklogCheck(engine));
     } catch {
       // Best-effort; backlog query failure shouldn't stop doctor.
     }
+  }
+  if (engine && want('atom_provenance_drift')) {
     // The mirror of the backlog check: atoms whose source_hash no longer
     // resolves to any live page (#4566). Same best-effort posture.
     try {
@@ -286,7 +290,7 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   // doctor/checks/conversation-coverage.ts (#4193) so it is unit-testable;
   // summary-only conversation pages report separately instead of counting
   // as parser misses. Error handling lives inside the compute function.
-  if (engine) {
+  if (engine && want('conversation_format_coverage')) {
     checks.push(await computeConversationFormatCoverageCheck(engine));
   }
 
@@ -294,7 +298,7 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   // days of `~/.gbrain/audit/progressive-batch-YYYY-Www.jsonl` and
   // surfaces operations that aborted with `abort_*` verdicts so
   // operators see what went wrong without grep'ing the JSONL by hand.
-  try {
+  if (want('progressive_batch_audit_health')) try {
     const { readRecentProgressiveBatchEvents } = await import(
       '../../../core/progressive-batch/audit.ts'
     );
@@ -340,7 +344,7 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   // Surfaces the last 7 days of nightly-probe audit events; warn on any
   // non-pass outcome (fail / budget_exceeded / adversarial_false_positive).
   // (Until the autopilot wire-up this was a hardcoded "Skipped" stub.)
-  try {
+  if (want('conversation_parser_probe_health')) try {
     const { readRecentParserProbeEvents } = await import('../../../core/audit-parser-probe.ts');
     let parserProbeEnabled = false;
     try {

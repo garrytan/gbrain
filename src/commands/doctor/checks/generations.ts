@@ -21,7 +21,7 @@ import { readGenerationsConfig } from '../../../core/generations/config.ts';
 import { RELEASABLE_HELD_REASONS, type HeldReason } from '../../../core/generations/contract.ts';
 import { generationsPreviewArgv } from '../../../core/generations/repair.ts';
 import { listOrphanCandidates, listPendingMembers } from '../../../core/generations/managed.ts';
-import { fenceHoldEntries } from '../../../core/generations/fence.ts';
+import { fenceHoldEntries, listOrphanedFenceHolds } from '../../../core/generations/fence.ts';
 
 const DOCS = 'docs/guides/repair.md#generations';
 
@@ -65,15 +65,33 @@ export async function generationHeldCheck(engine: BrainEngine, sourceIds?: strin
     const count = byReason.reduce((sum, row) => sum + row.count, 0);
     const details = { count, releasable: byReason.filter(row => row.releasable).reduce((sum, row) => sum + row.count, 0), by_reason: byReason, repair: 'generations', docs: DOCS };
     if (!count) return { name: 'generation_held', status: 'ok', details, message: 'No derived generation is held.' };
-    const fences = await fenceHoldEntries(engine, sources);
+    const orphanedFences = await listOrphanedFenceHolds(engine, sources);
+    const fences = await fenceHoldEntries(engine, sources, { excludeOrphaned: true });
+    const orphanDetails = orphanedFences.length ? {
+      orphaned_fence_holds: orphanedFences.length,
+      orphaned_fence_holds_sample: orphanedFences.slice(0, 20).map(({ id: _id, hold_id: _holdId, ...hold }) => hold),
+    } : {};
     if (fences.length) {
       const fence = fences[0]!;
-      return { name: 'generation_held', status: 'warn', details: { ...details, fence_holds: fences.map(({ fix: _fix, ...hold }) => hold) },
+      const orphanPreview = orphanedFences.length
+        ? generationsPreviewArgv({ kind: orphanedFences[0]!.kind, sourceId: orphanedFences[0]!.source_id }, 'cleanup') : null;
+      const orphanNote = orphanPreview
+        ? ` Additionally, ${orphanedFences.length} orphaned fence hold(s) belong to purged pages with no remaining rows; preview cleanup with ${orphanPreview.join(' ')} (read-only).` : '';
+      return { name: 'generation_held', status: 'warn', details: { ...details, ...orphanDetails, fence_holds: fences.map(({ fix: _fix, ...hold }) => hold) },
         message: `${count} derived result(s) were held instead of published (${byReason.map(row => `${row.source_id}/${row.kind} ${row.held_reason}: ${row.count}`).join('; ')}); `
           + 'the previous generation of each key stays live and nothing was retired. '
           + `${fences.length} page(s) lost a facts or takes fence (first: ${fence.slug} in ${fence.source_id}, ${fence.kind} ${fence.reason}, ${fence.rows} row(s) kept); `
-          + 'whether to restore the section or retire its rows is the user\'s decision.',
+          + `whether to restore the section or retire its rows is the user's decision.${orphanNote}`,
         fix: fence.fix };
+    }
+    if (orphanedFences.length) {
+      const firstOrphan = orphanedFences[0]!;
+      const preview = generationsPreviewArgv({ kind: firstOrphan.kind, sourceId: firstOrphan.source_id }, 'cleanup');
+      return { name: 'generation_held', status: 'warn', details: { ...details, ...orphanDetails },
+        message: `${count} derived result(s) were held instead of published (${byReason.map(row => `${row.source_id}/${row.kind} ${row.held_reason}: ${row.count}`).join('; ')}); `
+          + `${orphanedFences.length} orphaned fence hold(s) belong to purged pages with no remaining rows (first: ${firstOrphan.slug} in ${firstOrphan.source_id}, ${firstOrphan.kind} ${firstOrphan.reason}). `
+          + `Preview cleanup with ${preview.join(' ')} (read-only).`,
+        fix: agentFix(preview, 'Lists each orphaned fence hold whose page and rows no longer exist and prints the preview-bound cleanup command; it writes nothing.', 'generation_held', { docs: DOCS }) };
     }
     const first = byReason.find(row => row.releasable) ?? byReason[0]!;
     const preview = generationsPreviewArgv({ kind: first.kind, sourceId: first.source_id }, 'release-held');

@@ -40,7 +40,7 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'publication_refusals', 'segmented_tiling', 'strict_facts_outside_git', 'sync_overwritten_db_edits', 'sync_rows_behind_checkpoint',
   'uncommitted_sync_deletions',
   // Hard outage: the brain cannot connect, migrate, serve, write, sync or run its workers until someone acts.
-  'connection', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'global_maintenance_stalled',
+  'connection', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
   'legacy_job_authority', 'managed_guard_schema_drift', 'managed_sync_blocked', 'managed_sync_not_moving', 'minions_migration', 'pages_upsert_arbiter',
   'runtime_build_skew', 'schema_missing_tables', 'schema_version', 'wedged_queue', 'worker_oom_loop',
   // Money: a paid loop that keeps spending until it is stopped.
@@ -74,7 +74,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'embedding_env_override', 'embedding_identity_unqualified', 'embedding_key_source', 'embedding_migration_state',
   'embedding_plane_disagreement', 'embedding_provider', 'embedding_query_prefix', 'embedding_state',
   'embedding_width_consistency', 'embeddings', 'entity_duplicates', 'entity_link_coverage', 'eval_capture',
-  'eval_drift', 'extract_atoms_backlog', 'extract_atoms_held_failed', 'extract_health', 'extraction_date_grounding',
+  'eval_drift', 'extract_atoms_backlog', 'extract_atoms_held_failed', 'extraction_date_grounding',
   'extraction_input_truncated', 'extractor_facts_expired', 'fact_admission_floors', 'fact_bulk_dates',
   'fact_take_vectors', 'facts_drain', 'facts_embedding_width_consistency', 'facts_extraction_health', 'facts_health',
   'facts_redaction_marker', 'facts_undated_lines', 'federation_health', 'fence_integrity',
