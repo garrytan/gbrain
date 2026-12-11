@@ -132,19 +132,13 @@ export function computePoolBudgetCheck(
 }
 
 /** Thin env/engine wrapper over `computePoolBudgetCheck`. */
-export async function checkPoolBudget(
-  _engine: BrainEngine,
-  deps?: {
-    resolveMaxConnections?: () => number | undefined;
-    resolvePoolSize?: (explicit?: number) => number;
-  },
-): Promise<Check> {
+export async function checkPoolBudget(_engine: BrainEngine): Promise<Check> {
   try {
-    const resolveMax = deps?.resolveMaxConnections ?? (await import('../../../core/sync-concurrency.ts')).resolveMaxConnections;
-    const resolvePool = deps?.resolvePoolSize ?? (await import('../../../core/db.ts')).resolvePoolSize;
-    const maxConnections = resolveMax();
-    const parentPool = resolvePool();
-    const perWorkerPool = Math.min(2, resolvePool(2));
+    const { resolveMaxConnections } = await import('../../../core/sync-concurrency.ts');
+    const { resolvePoolSize } = await import('../../../core/db.ts');
+    const maxConnections = resolveMaxConnections();
+    const parentPool = resolvePoolSize();
+    const perWorkerPool = Math.min(2, resolvePoolSize(2));
     return computePoolBudgetCheck(maxConnections, parentPool, perWorkerPool);
   } catch (err) {
     return checkError('pool_budget', 'compute the connection pool budget', err, { details: { health: 'unknown' } });

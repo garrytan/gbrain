@@ -11,7 +11,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAuditWriter } from '../src/core/audit/audit-writer.ts';
@@ -89,6 +89,28 @@ describe('createAuditWriter.readRecentChecked (#10948)', () => {
     const partialRes = await withEnv({ GBRAIN_AUDIT_DIR: partialDir }, () => writer.readRecentChecked(7, now));
     expect(partialRes.events).toEqual([{ ts: now.toISOString(), label: 'ok' }]);
     expect(partialRes.unreadable).toEqual([`${prevFile}: EISDIR`]);
+  });
+
+  test('reads known week files inside a traverse-only directory without directory-listing permission', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const writer = createAuditWriter<{ ts: string; label: string }>({
+      featureName: 'test-traverse',
+      errorLabel: 'test-traverse',
+    });
+    const now = new Date('2026-12-09T12:00:00.000Z');
+    const dir = join(home, 'unit-traverse-only');
+    mkdirSync(dir, { recursive: true });
+    const curFile = writer.computeFilename(now);
+    writeFileSync(join(dir, curFile), JSON.stringify({ ts: now.toISOString(), label: 'visible' }) + '\n');
+    chmodSync(dir, 0o111);
+    try {
+      const checked = await withEnv({ GBRAIN_AUDIT_DIR: dir }, () => writer.readRecentChecked(7, now));
+      expect(checked).toEqual({ events: [{ ts: now.toISOString(), label: 'visible' }], unreadable: [] });
+      const plain = await withEnv({ GBRAIN_AUDIT_DIR: dir }, () => writer.readRecent(7, now));
+      expect(plain).toEqual([{ ts: now.toISOString(), label: 'visible' }]);
+    } finally {
+      chmodSync(dir, 0o755);
+    }
   });
 });
 

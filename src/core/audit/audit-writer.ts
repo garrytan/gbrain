@@ -235,20 +235,20 @@ export function createAuditWriter<T extends { ts: string }>(
   function readRecentChecked(days = 7, now: Date = new Date()): { events: T[]; unreadable: string[] } {
     const dir = resolveAuditDir();
     const unreadable: string[] = [];
-    let entries: Set<string>;
     try {
       if (!fs.statSync(dir).isDirectory()) {
         return { events: [], unreadable: ['audit directory: not a directory'] };
       }
-      entries = new Set(fs.readdirSync(dir));
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code === 'ENOENT') {
         try {
           fs.lstatSync(dir);
           return { events: [], unreadable: ['audit directory: ENOENT'] };
-        } catch {
-          return { events: [], unreadable };
+        } catch (lstatErr) {
+          const lstatCode = (lstatErr as NodeJS.ErrnoException)?.code;
+          if (lstatCode === 'ENOENT') return { events: [], unreadable };
+          return { events: [], unreadable: [`audit directory: ${lstatCode ?? (lstatErr instanceof Error ? lstatErr.message : String(lstatErr))}`] };
         }
       }
       return { events: [], unreadable: [`audit directory: ${code ?? (err instanceof Error ? err.message : String(err))}`] };
@@ -266,7 +266,17 @@ export function createAuditWriter<T extends { ts: string }>(
         content = fs.readFileSync(file, 'utf8');
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
-        if (code !== 'ENOENT' || entries.has(filename)) {
+        if (code === 'ENOENT') {
+          try {
+            fs.lstatSync(file);
+            unreadable.push(`${filename}: ENOENT`);
+          } catch (lstatErr) {
+            const lstatCode = (lstatErr as NodeJS.ErrnoException)?.code;
+            if (lstatCode !== 'ENOENT') {
+              unreadable.push(`${filename}: ${lstatCode ?? (lstatErr instanceof Error ? lstatErr.message : String(lstatErr))}`);
+            }
+          }
+        } else {
           unreadable.push(`${filename}: ${code ?? (err instanceof Error ? err.message : String(err))}`);
         }
         continue;

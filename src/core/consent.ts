@@ -193,6 +193,17 @@ interface PendingConfirmedDestructive {
 
 let pendingConfirmedDestructive: PendingConfirmedDestructive[] | null = null;
 
+/** Record a completed destructive command confirmation directly (for callers that bypass requireConsent after verifying --yes/--expect). */
+export function recordConfirmedDestructiveConsent(command: string, effects: readonly Effect[]): void {
+  recordAgentContractEvent({
+    command,
+    transport: 'cli',
+    code: 'confirmation_required',
+    effects: [...effects],
+    outcome: 'confirmed',
+  });
+}
+
 function scheduleConfirmedDestructiveOnExit(command: string, effects: readonly Effect[]): void {
   const logPath = agentContractLogPath();
   const entry: PendingConfirmedDestructive = {

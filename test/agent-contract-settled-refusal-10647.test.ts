@@ -16,6 +16,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agentContractCheck } from '../src/commands/doctor/checks/agent-contract.ts';
+import { runMigrateGraduation } from '../src/commands/migrate-graduation.ts';
 import { readAgentContractEvents, recordAgentContractEvent } from '../src/core/agent-contract-log.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -135,5 +136,89 @@ describe('requireConsent exit-0 confirmation logging (#10647)', () => {
     const events = await withEnv({ GBRAIN_HOME: gbrainHome }, () => readAgentContractEvents(Infinity));
     expect(events.some((e) => e.outcome === 'confirmed')).toBe(false);
     expect(agentContractCheck(events).status).toBe('warn');
+  });
+});
+
+describe('migrate graduation settles its destructive consent refusal (#10647)', () => {
+  const fakePlan = {
+    planHash: 'ph_1234567890abcdef',
+    routes: { main: 'db.acme-example.test:5432/brain' },
+    target: { host: 'db.acme-example.test', port: 5432, database: 'brain', displayUrl: 'postgresql://db.acme-example.test:5432/brain' },
+    source: { dataDir: '/tmp/pglite', brainId: 'brain-1', bytes: 1024 },
+    blockers: [],
+    tables: [],
+    estimateSeconds: { copy: 1, verify: 1, doctor: 1, total: 3 },
+  };
+  const baseReceipt = {
+    runId: 'run-1',
+    state: 'completed',
+    source: { dataDir: '/tmp/pglite', brainId: 'brain-1', movedTo: '/tmp/pglite.graduated' },
+    target: { displayUrl: 'postgresql://db.acme-example.test:5432/brain' },
+    tables: [],
+    timings: { totalMs: 10 },
+    replay: { status: 'ok' },
+  };
+  const quietDeps = (api: Record<string, unknown>) => ({
+    api: api as never,
+    env: { GBRAIN_TARGET_URL: 'postgresql://db.acme-example.test:5432/brain' },
+    out: () => {},
+    err: () => {},
+    signal: new AbortController().signal,
+  });
+
+  test('approved migration settles prior refusal, while plan, failed, and rolled_back runs do not', async () => {
+    const gbrainHome = join(root, 'home-migrate');
+    await withEnv({ GBRAIN_HOME: gbrainHome }, async () => {
+      const refuseCode = await runMigrateGraduation(
+        ['--to', 'postgres', '--url-env', 'GBRAIN_TARGET_URL', '--json'],
+        quietDeps({ planGraduation: async () => fakePlan }),
+      );
+      expect(refuseCode).toBe(3);
+      expect(agentContractCheck(readAgentContractEvents(Infinity)).status).toBe('warn');
+
+      const planCode = await runMigrateGraduation(
+        ['--plan', '--to', 'postgres', '--url-env', 'GBRAIN_TARGET_URL', '--json'],
+        quietDeps({ planGraduation: async () => fakePlan }),
+      );
+      expect(planCode).toBe(0);
+      expect(agentContractCheck(readAgentContractEvents(Infinity)).status).toBe('warn');
+
+      const rolledBackCode = await runMigrateGraduation(
+        ['--to', 'postgres', '--url-env', 'GBRAIN_TARGET_URL', '--yes', '--expect', fakePlan.planHash, '--json'],
+        quietDeps({ runGraduation: async () => ({ ...baseReceipt, state: 'rolled_back' }) }),
+      );
+      expect(rolledBackCode).toBe(0);
+      expect(agentContractCheck(readAgentContractEvents(Infinity)).status).toBe('warn');
+
+      const okCode = await runMigrateGraduation(
+        ['--to', 'postgres', '--url-env', 'GBRAIN_TARGET_URL', '--yes', '--expect', fakePlan.planHash, '--json'],
+        quietDeps({ runGraduation: async () => baseReceipt }),
+      );
+      expect(okCode).toBe(0);
+      expect(agentContractCheck(readAgentContractEvents(Infinity))).toMatchObject({
+        status: 'ok',
+        details: { consent_refused: 0 },
+      });
+    });
+
+    const failHome = join(root, 'home-migrate-fail');
+    await withEnv({ GBRAIN_HOME: failHome }, async () => {
+      const refuseCode = await runMigrateGraduation(
+        ['--to', 'postgres', '--url-env', 'GBRAIN_TARGET_URL', '--json'],
+        quietDeps({ planGraduation: async () => fakePlan }),
+      );
+      expect(refuseCode).toBe(3);
+      const failCode = await runMigrateGraduation(
+        ['--to', 'postgres', '--url-env', 'GBRAIN_TARGET_URL', '--yes', '--expect', fakePlan.planHash, '--json'],
+        quietDeps({ runGraduation: async () => { throw new Error('copy failed'); }, writeError: () => 1 }),
+      );
+      expect(failCode).toBe(1);
+      const events = readAgentContractEvents(Infinity);
+      expect(events.some((e) => e.outcome === 'confirmed')).toBe(false);
+      expect(agentContractCheck(events)).toMatchObject({
+        status: 'warn',
+        details: { consent_refused: 1 },
+      });
+    });
   });
 });

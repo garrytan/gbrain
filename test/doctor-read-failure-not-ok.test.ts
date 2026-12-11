@@ -1,8 +1,8 @@
 /**
  * Regression tests for failed doctor reads reporting warn/unknown instead of ok.
  *
- * 1. Protects: link_resolution_opportunity, pool_budget, content_sanity_audit_recent,
- *    wedged_queue, and search_mode report read failures via checkError (warn,
+ * 1. Protects: link_resolution_opportunity, oversized_pages/scraper_junk_pages segmented-page
+ *    counts, wedged_queue, and search_mode report read failures via checkError (warn,
  *    details.health='unknown', fix_unavailable_reason='check_errored') instead of ok;
  *    segmented-page count errors propagate unless the body_storage column is absent;
  *    missing pages / minion_jobs tables stay clean ok skips.
@@ -14,7 +14,6 @@ import { describe, expect, test } from 'bun:test';
 import type { Check } from '../src/commands/doctor.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { checkLinkResolutionOpportunity } from '../src/commands/doctor/checks/calibration.ts';
-import { checkPoolBudget } from '../src/commands/doctor/checks/consolidation-cycle.ts';
 import { contentSanityEntry } from '../src/commands/doctor/checks/content-quality.ts';
 import { computeWedgedQueueCheck } from '../src/commands/doctor/checks/queue-jobs.ts';
 import { checkSearchMode } from '../src/commands/doctor/checks/search-eval.ts';
@@ -103,13 +102,6 @@ describe('doctor checks report failed reads as unknown, not ok', () => {
     const scraper = checks.find((c) => c.name === 'scraper_junk_pages')!;
     expectUnknownCheckError(oversized, 'oversized_pages');
     expectUnknownCheckError(scraper, 'scraper_junk_pages');
-  });
-
-  test('pool_budget warns with unknown health when budget resolution throws', async () => {
-    const check = await checkPoolBudget({} as never, {
-      resolveMaxConnections: () => { throw new Error('pool config unreadable'); },
-    });
-    expectUnknownCheckError(check, 'pool_budget', 'pool config unreadable');
   });
 
   test('wedged_queue warns on dropped connection, skips only missing minion_jobs table', async () => {

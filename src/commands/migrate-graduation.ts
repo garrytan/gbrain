@@ -17,7 +17,7 @@
  * `--json` prints one document on stdout; progress goes to stderr.
  */
 import { cliRenderContext, shellQuote, type Effect } from '../core/agent-output.ts';
-import { buildConsentRefusal, isConsentRefusal, printConsentRefusal, requireConsent, type ConsentRequest } from '../core/consent.ts';
+import { buildConsentRefusal, isConsentRefusal, printConsentRefusal, recordConfirmedDestructiveConsent, requireConsent, type ConsentRequest } from '../core/consent.ts';
 import { loadConfigFileOnly, type GBrainConfig } from '../core/config.ts';
 import { cliOptsToProgressOptions, getCliOptions } from '../core/cli-options.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
@@ -398,6 +398,7 @@ export async function runMigrateGraduation(args: readonly string[], deps: Gradua
         `Rolled back (run ${receipt.runId}): the interrupted rollback finished and the PGLite brain is authoritative again.\n`);
       return 0;
     }
+    recordConfirmedDestructiveConsent('migrate', ['egress', 'destructive']);
     emit(successDoc(receipt), successLines(receipt));
     return 0;
   } catch (e) {
