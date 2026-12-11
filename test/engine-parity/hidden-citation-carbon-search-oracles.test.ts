@@ -176,3 +176,44 @@ parityTest('explain_target still ranks a page for a public word (remote) and for
   expect(out).toEqual({ 'search remote public': 'target_returned', 'search local hidden': 'target_returned', 'query remote public': 'target_returned', 'query local hidden': 'target_returned' });
   return out;
 });
+
+// NOTE 13(b): the hidden-citation recheck of a keyword hit read the caller's raw query where the engine matched the
+// compiled one, and resolved a saved fact's citations (a row with no page id) in the default source.
+const CJK_PAGE = 'notes/rowan-oracle-cjk';
+const OTHER_HIDDEN = 'meetings/rowan-oracle-other-private'; // a page only the other source holds, so the default source cannot answer for it
+
+parityTest('a remote member keeps a public CJK keyword hit whose query carries an excluded term (the recheck reads the compiled query)', {
+  methods: ['putPage'],
+}, async engine => {
+  const alice = await seed(engine);
+  await importFromContent(engine, CJK_PAGE, page('Rowan oracle cjk', `苹果笔记在账本里。\n\n- **2025-06-18** | ${HIDDEN} — 橙子隐藏备注`), { noEmbed: true } as never);
+  const out: Record<string, boolean> = {};
+  for (const tool of ['search', 'query']) {
+    out[`${tool} local`] = (await call(engine, tool, { query: '苹果 -香蕉' })).includes(CJK_PAGE);
+    out[`${tool} remote`] = (await call(engine, tool, { query: '苹果 -香蕉' }, alice)).includes(CJK_PAGE);
+    out[`${tool} remote hidden text`] = (await call(engine, tool, { query: '苹果 -香蕉' }, alice)).includes('橙子隐藏备注');
+  }
+  expect(out).toEqual({ 'search local': true, 'search remote': true, 'search remote hidden text': false, 'query local': true, 'query remote': true, 'query remote hidden text': false });
+  return out;
+});
+
+parityTest('a remote member reads no hidden citation line of a saved fact kept in another source (the fact row names its own source)', {
+  methods: ['putPage', 'setConfig', 'executeRaw'], requires: 'raw_sql',
+}, async engine => {
+  const alice = await seed(engine);
+  await engine.setConfig('search.query_facts_arm', 'true');
+  await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('rowan-other', 'rowan-other') ON CONFLICT (id) DO NOTHING`);
+  await engine.putPage(OTHER_HIDDEN, { type: 'meeting', title: 'Rowan oracle private elsewhere', compiled_truth: 'Private.', timeline: '',
+    frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } } as never, { sourceId: 'rowan-other' });
+  await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source) VALUES ('rowan-other', 'notes/rowan-oracle-fact', $1, 'fact', 'world', 'user update')`,
+    [`Zqrowanofactpublic ledger note.\n- **2025-06-18** | ${OTHER_HIDDEN} — zqrowanofactsecret remark`]);
+  const params = { query: 'Zqrowanofactpublic ledger note', source_id: 'rowan-other' };
+  const remote = await call(engine, 'query', params, { ...alice, allowedSources: ['default', 'rowan-other'] } as Caller);
+  const out = {
+    'remote reads the fact': remote.includes('Zqrowanofactpublic'),
+    'remote reads the hidden line': remote.includes('zqrowanofactsecret'),
+    'local reads the hidden line': (await call(engine, 'query', params)).includes('zqrowanofactsecret'),
+  };
+  expect(out).toEqual({ 'remote reads the fact': true, 'remote reads the hidden line': false, 'local reads the hidden line': true });
+  return out;
+});
