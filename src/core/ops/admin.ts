@@ -3,7 +3,7 @@ import { readPolicyOpts } from './context.ts';
 import { attributeVersions, canReadWriteAttribution } from './attribution.ts';
 import { GET_VERSIONS_DEFAULT_LIMIT, GET_VERSIONS_REMOTE_MAX_LIMIT, pagingLimit, reportVersionPage } from './read-paging.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
-import { heldRowsForCaller, worldFenceRows } from '../eligibility/fence-overlay.ts';
+import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { fenceTranscriptText, quotesStored } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
@@ -327,14 +327,18 @@ const get_versions: Operation = {
       const quote = quotesStored(v.type, tier, v.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: Number(v.page_id) }, v, tier, { historical: true, writeOrigin: versionOrigins.get(Number(v.id)) }));
       const live = lives.get(Number(v.page_id));
       const sourceId = live?.source_id ?? (ctx.sourceId === ALL_SOURCES ? undefined : ctx.sourceId);
-      const omitRows = sourceId !== undefined
-        ? await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId, slug: live?.slug ?? String(p.slug), compiled_truth: v.compiled_truth, timeline: v.timeline })
-        : worldOnlyFacts(ctx.remote) ? new Set([...worldFenceRows(v.compiled_truth), ...worldFenceRows(v.timeline)].map(row => row.rowNum)) : undefined;
+      if (sourceId === undefined) {
+        // Which source this version's citations resolve in is unknown, so its body cannot be checked for a bullet citing a page this caller cannot read: fail closed, body withheld.
+        const { compiled_truth: _b, timeline: _t, ...rest } = v;
+        out.push({ ...rest, ...reason(v), body_unreadable: true });
+        continue;
+      }
+      const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId, slug: live?.slug ?? String(p.slug), compiled_truth: v.compiled_truth, timeline: v.timeline });
       const body = async (text: string) => {
         const clean = sanitizeRemoteBody(text, { omitRows });
         // The version body answers through the same hidden-source filter as the live page (ops/pages.ts): a public
         // parent's citation of a page this caller cannot read never reaches a remote reader through history either.
-        const visible = typeof sourceId === 'string' ? await withoutHiddenSourceBullets(ctx, sourceId, clean) : clean;
+        const visible = await withoutHiddenSourceBullets(ctx, sourceId, clean);
         return quote && visible ? fenceTranscriptText(visible, String(p.slug)) : visible;
       };
       out.push({ ...v, compiled_truth: await body(v.compiled_truth), ...reason(v),
