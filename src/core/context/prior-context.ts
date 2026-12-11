@@ -54,6 +54,8 @@ const CATALOG_WRAPPER_KEYS = ['pages', 'matches', 'results', 'resolved', 'slugs'
 // 4-column `gbrain list` (slug, type, date|?, title) and 5-column `gbrain find` (slug, source_id, type, date|?|empty, title).
 const TSV_LIST_LINE = /^\S+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?)\t/;
 const TSV_FIND_LINE = /^\S+\t[^\t]+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?|)\t/;
+const GBRAIN_TRAILER_LINE_RE = /\r?\n+\[gbrain /;
+const GBRAIN_TRAILER_SPACE_RE = /[ \t]+\[gbrain /g;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -88,11 +90,60 @@ function isToolResultBlock(block: Record<string, unknown>): boolean {
   return block.type === 'tool_result' || (typeof block.type === 'string' && block.type.endsWith('_tool_result'));
 }
 
+function stripGbrainNoticeTrailer(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.startsWith('[gbrain ')) return '';
+  const match = GBRAIN_TRAILER_LINE_RE.exec(trimmed);
+  return (match ? trimmed.slice(0, match.index) : trimmed).trim();
+}
+
+function extractToolResultPayloadText(content: unknown): string {
+  if (typeof content === 'string') return stripGbrainNoticeTrailer(content);
+  if (Array.isArray(content)) {
+    return content
+      .map((b) => (isRecord(b) && typeof b.text === 'string' ? stripGbrainNoticeTrailer(b.text) : ''))
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
 function extractToolResultBlockText(block: Record<string, unknown>): string {
   if (typeof block.content === 'string') return block.content;
   if (Array.isArray(block.content)) return extractMessageText(block.content);
   if (typeof block.text === 'string') return block.text;
   return '';
+}
+
+function extractToolResultBlockPayloadText(block: Record<string, unknown>): string {
+  if (typeof block.content === 'string') return stripGbrainNoticeTrailer(block.content);
+  if (Array.isArray(block.content)) return extractToolResultPayloadText(block.content);
+  if (typeof block.text === 'string') return stripGbrainNoticeTrailer(block.text);
+  return '';
+}
+
+function parseJsonIgnoringGbrainTrailer(core: string): { ok: true; value: unknown } | { ok: false } {
+  if (!core.startsWith('[') && !core.startsWith('{')) return { ok: false };
+  try {
+    return { ok: true, value: JSON.parse(core) };
+  } catch { // silent-read-ok: non-JSON or space-joined [gbrain ...] trailer falls through
+    // Hosts that join MCP text blocks with a space produce `[{...}] [gbrain notice ...]`.
+    // Try cutting before a trailing `[gbrain ` immediately after a closing JSON delimiter.
+  }
+  const cutPoints: number[] = [];
+  GBRAIN_TRAILER_SPACE_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = GBRAIN_TRAILER_SPACE_RE.exec(core)) !== null) {
+    const prev = core[m.index - 1];
+    if (prev === '}' || prev === ']') cutPoints.push(m.index);
+  }
+  for (let i = cutPoints.length - 1; i >= 0; i--) {
+    try {
+      return { ok: true, value: JSON.parse(core.slice(0, cutPoints[i]).trim()) };
+    } catch { // silent-read-ok: candidate `[gbrain ` appeared inside a JSON string; try earlier cut
+    }
+  }
+  return { ok: false };
 }
 
 function collectToolNamesByCallId(messages: readonly PriorContextMessage[]): Map<string, string> {
@@ -140,27 +191,21 @@ function isCatalogEntry(item: unknown): boolean {
  * without page bodies, or TSV `gbrain list` output).
  */
 export function isCatalogToolPayload(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  // Strip any trailing [gbrain notice ...] footer before checking JSON shape.
-  const noticeIdx = trimmed.indexOf('\n\n[gbrain ');
-  const core = (noticeIdx >= 0 ? trimmed.slice(0, noticeIdx) : trimmed).trim();
-  if (core.startsWith('[') || core.startsWith('{')) {
-    try {
-      const parsed: unknown = JSON.parse(core);
-      if (Array.isArray(parsed)) {
-        return parsed.length > 0 && parsed.every((item) => isRecord(item) && typeof item.slug === 'string' && !hasPageBodyField(item));
+  const core = stripGbrainNoticeTrailer(text);
+  if (!core) return false;
+  const parsedResult = parseJsonIgnoringGbrainTrailer(core);
+  if (parsedResult.ok) {
+    const parsed = parsedResult.value;
+    if (Array.isArray(parsed)) {
+      return parsed.length > 0 && parsed.every((item) => isRecord(item) && typeof item.slug === 'string' && !hasPageBodyField(item));
+    }
+    if (isRecord(parsed)) {
+      if (hasPageBodyField(parsed)) return false;
+      for (const key of CATALOG_WRAPPER_KEYS) {
+        const val = parsed[key];
+        if (Array.isArray(val) && val.length > 0 && val.every(isCatalogEntry)) return true;
       }
-      if (isRecord(parsed)) {
-        if (hasPageBodyField(parsed)) return false;
-        for (const key of CATALOG_WRAPPER_KEYS) {
-          const val = parsed[key];
-          if (Array.isArray(val) && val.length > 0 && val.every(isCatalogEntry)) return true;
-        }
-        return false;
-      }
-    } catch { // silent-read-ok: non-JSON tool output falls through to TSV catalog check
-      // Fall through to TSV listing check.
+      return false;
     }
   }
   const lines = core
@@ -171,17 +216,11 @@ export function isCatalogToolPayload(text: string): boolean {
 }
 
 function isOpenedPagePayload(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  const noticeIdx = trimmed.indexOf('\n\n[gbrain ');
-  const core = (noticeIdx >= 0 ? trimmed.slice(0, noticeIdx) : trimmed).trim();
+  const core = stripGbrainNoticeTrailer(text);
+  if (!core) return false;
   if (core.startsWith('{')) {
-    try {
-      const parsed: unknown = JSON.parse(core);
-      return isRecord(parsed) && hasPageBodyField(parsed);
-    } catch { // silent-read-ok: non-JSON tool_result block falls through to frontmatter check
-      return false;
-    }
+    const parsedResult = parseJsonIgnoringGbrainTrailer(core);
+    return parsedResult.ok && isRecord(parsedResult.value) && hasPageBodyField(parsedResult.value);
   }
   // Plain markdown page body opened via shell (e.g. `gbrain get <slug>`) starts with YAML frontmatter.
   return /^---\r?\n[\s\S]+?\r?\n---(?:\r?\n|$)/.test(core);
@@ -223,9 +262,10 @@ export function getPriorContextText(messages: readonly PriorContextMessage[]): s
     if (m.role === 'toolResult' || m.role === 'tool') {
       const text = extractMessageText(m.content);
       if (!text) continue;
+      const payloadText = extractToolResultPayloadText(m.content);
       const callId = typeof m.toolCallId === 'string' ? m.toolCallId : typeof m.tool_call_id === 'string' ? m.tool_call_id : undefined;
       const rawName = m.toolName ?? m.tool_name ?? m.name ?? (callId ? toolNamesByCallId.get(callId) : undefined);
-      if (shouldIncludeToolResult(rawName, text)) parts.push(text);
+      if (shouldIncludeToolResult(rawName, payloadText)) parts.push(text);
       continue;
     }
     if (Array.isArray(m.content)) {
@@ -235,9 +275,10 @@ export function getPriorContextText(messages: readonly PriorContextMessage[]): s
         if (isToolResultBlock(b)) {
           const text = extractToolResultBlockText(b);
           if (!text) continue;
+          const payloadText = extractToolResultBlockPayloadText(b);
           const callId = typeof b.tool_use_id === 'string' ? b.tool_use_id : typeof b.toolCallId === 'string' ? b.toolCallId : undefined;
           const rawName = b.toolName ?? b.tool_name ?? b.name ?? (callId ? toolNamesByCallId.get(callId) : undefined);
-          if (shouldIncludeToolResultBlock(rawName, text)) blockTexts.push(text);
+          if (shouldIncludeToolResultBlock(rawName, payloadText)) blockTexts.push(text);
         } else if (typeof b.text === 'string' && b.text) {
           blockTexts.push(b.text);
         }

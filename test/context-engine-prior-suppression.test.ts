@@ -21,6 +21,7 @@ import { serializeMarkdown } from '../src/core/markdown.ts';
 import { createGBrainContextEngine } from '../src/core/context-engine.ts';
 import { resolveEntitiesToPointers } from '../src/core/context/retrieval-reflex.ts';
 import { formatFindPages } from '../src/cli/format-page-lookup.ts';
+import { isCatalogToolPayload } from '../src/core/context/prior-context.ts';
 import { asOwner } from './helpers/owner-tier.ts';
 
 const TARGET_SLUG = 'reference/calibration-ledger';
@@ -304,5 +305,109 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
       ],
     });
     expect(res.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
+  });
+
+  test('unnamed tool results with single-newline, CRLF, space-joined, or multi-block [gbrain ...] trailers still classify accurately (GST-6162)', async () => {
+    const notice = '[gbrain notice freshness kind=info]\nwhy: 1 page pending sync.\nnext: report';
+    const degraded = '[gbrain degraded: fts_only] Keyword fallback active.';
+
+    // Direct parser checks for single-\n, \r\n, and space-joined MCP trailers.
+    expect(isCatalogToolPayload(`${LIST_PAGES_JSON}\n${notice}`)).toBe(true);
+    expect(isCatalogToolPayload(`${LIST_PAGES_JSON}\r\n${notice}`)).toBe(true);
+    expect(isCatalogToolPayload(`${LIST_PAGES_JSON} ${notice}`)).toBe(true);
+    expect(isCatalogToolPayload(`${LIST_PAGES_JSON} ${notice} ${degraded}`)).toBe(true);
+    expect(isCatalogToolPayload(`{"pages":${LIST_PAGES_JSON}}\n${notice}`)).toBe(true);
+    expect(isCatalogToolPayload(`{"pages":${LIST_PAGES_JSON}} ${degraded}`)).toBe(true);
+
+    // Opened page mentioning [gbrain notice ...] inside JSON content must NOT be misclassified as catalog.
+    const pageWithNoticeInside = JSON.stringify({
+      slug: TARGET_SLUG,
+      title: 'How [gbrain notice foo] works',
+      compiled_truth: 'Notes on [gbrain notice bar] and Calibration Ledger.',
+    });
+    expect(isCatalogToolPayload(pageWithNoticeInside)).toBe(false);
+    expect(isCatalogToolPayload(`${pageWithNoticeInside} ${notice}`)).toBe(false);
+
+    const ce = makeContextEngine();
+    const unnamedCatalogCases: Array<{ label: string; prior: Array<{ role: string; content: unknown; [k: string]: unknown }> }> = [
+      {
+        label: 'unnamed role:tool with single-newline [gbrain notice]',
+        prior: [{ role: 'tool', tool_call_id: 'u1', content: `${LIST_PAGES_JSON}\n${notice}` }],
+      },
+      {
+        label: 'unnamed role:tool with CRLF [gbrain notice]',
+        prior: [{ role: 'tool', tool_call_id: 'u2', content: `${LIST_PAGES_JSON}\r\n${notice}` }],
+      },
+      {
+        label: 'unnamed role:tool with space-joined [gbrain notice]',
+        prior: [{ role: 'tool', tool_call_id: 'u3', content: `${LIST_PAGES_JSON} ${notice}` }],
+      },
+      {
+        label: 'unnamed toolResult with multi-block MCP content array [json, notice]',
+        prior: [
+          {
+            role: 'toolResult',
+            toolCallId: 'u4',
+            content: [
+              { type: 'text', text: LIST_PAGES_JSON },
+              { type: 'text', text: notice },
+            ],
+          },
+        ],
+      },
+      {
+        label: 'unnamed toolResult with multi-block MCP content array (inline single-newline + separate degraded block)',
+        prior: [
+          {
+            role: 'toolResult',
+            toolCallId: 'u5',
+            content: [
+              { type: 'text', text: `${LIST_PAGES_JSON}\n${notice}` },
+              { type: 'text', text: degraded },
+            ],
+          },
+        ],
+      },
+      {
+        label: 'unnamed role:tool wrapper object with space-joined notice',
+        prior: [{ role: 'tool', tool_call_id: 'u6', content: `{"pages":${LIST_PAGES_JSON}} ${notice}` }],
+      },
+    ];
+
+    for (const c of unnamedCatalogCases) {
+      const res = await ce.assemble({
+        sessionId: `gst6162-${c.label}`,
+        messages: [
+          { role: 'user', content: 'Browse workspace pages.' },
+          ...c.prior,
+          { role: 'assistant', content: 'Done browsing.' },
+          { role: 'user', content: 'Check the Calibration Ledger for me.' },
+        ],
+      });
+      expect(res.systemPromptAddition, `catalog case suppressed pointer: ${c.label}`).toContain(TARGET_SLUG);
+    }
+
+    // Unnamed Anthropic tool_result blocks carrying genuinely opened get_page payloads
+    // with single-newline, space-joined, or multi-block [gbrain ...] trailers MUST still suppress.
+    const openedCases: Array<{ label: string; content: unknown }> = [
+      { label: 'single-newline trailer', content: `${GET_PAGE_JSON}\n${notice}` },
+      { label: 'CRLF trailer', content: `${GET_PAGE_JSON}\r\n${notice}` },
+      { label: 'space-joined trailer', content: `${GET_PAGE_JSON} ${notice}` },
+      { label: 'multi-block MCP array [json, notice]', content: [{ type: 'text', text: GET_PAGE_JSON }, { type: 'text', text: notice }] },
+      { label: 'page mentioning [gbrain notice] in body + trailing notice', content: `${pageWithNoticeInside} ${notice}` },
+    ];
+
+    for (const c of openedCases) {
+      const res = await ce.assemble({
+        sessionId: `gst6162-opened-${c.label}`,
+        messages: [
+          { role: 'user', content: 'Open the Calibration Ledger.' },
+          { role: 'user', content: [{ type: 'tool_result', tool_use_id: `tu_open_${c.label}`, content: c.content }] },
+          { role: 'assistant', content: 'Opened.' },
+          { role: 'user', content: 'What else is in the Calibration Ledger?' },
+        ],
+      });
+      expect(res.systemPromptAddition ?? '', `opened case failed to suppress: ${c.label}`).not.toContain(TARGET_SLUG);
+    }
   });
 });
