@@ -309,3 +309,43 @@ parityTest('(k) COST: the cheap read fails and the page cites a hidden page: the
   expect(got).toEqual(costDropped());
   return got;
 });
+
+/** neon MUST 2: the segment read answers without one blob (no throw): does the needle reach the member, and does the hidden bullet? */
+async function missingBlobOutcome(engine: BrainEngine, slug: string, member: Caller, lost: Uint8Array) {
+  const { chunks } = await engine.getChunkPage(slug, { sourceId: 'default', fromIndex: 0, limit: 50 });
+  const needle = chunks.find(c => c.chunk_text.includes('zqneedle'))!;
+  const fenced = chunks.find(c => c.chunk_source === 'fenced_code');
+  const read = engine.readSegmentTexts;
+  const hex = Buffer.from(lost).toString('hex');
+  let dropped = 0;
+  engine.readSegmentTexts = async (...args) => {
+    const texts = await read.apply(engine, args);
+    if (texts.delete(hex)) dropped++;
+    return texts;
+  };
+  try {
+    const listed = await call(engine, 'get_chunks', { slug }, member);
+    const out: Record<string, boolean> = { get_chunks: listed.includes('zqneedle') };
+    if (!rustServedRequested()) {
+      const evidence = async (id: number) => call(engine, 'assemble_evidence', { hits: [{ source_id: 'default', slug, chunk_id: id }] }, member);
+      out.evidence = (await evidence(needle.id)).includes('zqneedle');
+      out.evidence_fenced = fenced ? (await evidence(fenced.id)).includes('zqfence') : false;
+    }
+    out.leak = /zqsecret\d/.test(listed);
+    expect(dropped).toBeGreaterThan(0);
+    return out;
+  } finally {
+    engine.readSegmentTexts = read;
+  }
+}
+
+parityTest('(l) neon MUST 2: the segment read answers without the blob that holds a hidden bullet: the hit drops, as on a failed read', {
+  methods: ['getChunkWindows', 'readSegmentTexts'],
+}, async engine => {
+  const member = await seed(engine);
+  const s0 = seg0(PUBLIC_BULLET); const s1 = seg1(`${BULLET}\n`);
+  await publish(engine, 'notes/srf-l', [s0, s1], layout(s0, s1));
+  const got = await missingBlobOutcome(engine, 'notes/srf-l', member, segmentText(s1).sha256);
+  expect(got).toEqual(dropped());
+  return got;
+});
