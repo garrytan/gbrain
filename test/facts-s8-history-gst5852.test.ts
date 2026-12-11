@@ -159,6 +159,16 @@ describe('GST-5852 Fix 1 & Fix 2: chronological range endpoints, un-dated histor
       'Walk me through what to install on Linux.',
       'Why did the build fail step by step?',
       'Move the config files in order.',
+      // Pass 3 cross-family negative controls: present-tense walk-through/have & hyphenated/noun-modifier first
+      'Walk me through where Ana Example lives.',
+      'Walk me through who leads Project Alpha.',
+      'Which vendors have access to Project Alpha?',
+      'Which managers have direct reports?',
+      'What is the latest first-quarter revenue for Acme?',
+      "What is Acme's most recent first-half revenue?",
+      "Who is Acme's most recent first-time hire?",
+      "Who is Acme's most recent first hire?",
+      'What is the most recent first responder headcount?',
     ];
     expect(negativeControls.length).toBeGreaterThanOrEqual(39);
     for (const q of negativeControls) {
@@ -178,6 +188,12 @@ describe('GST-5852 Fix 1 & Fix 2: chronological range endpoints, un-dated histor
     ]) {
       expect(hasHistoryCue(q, AS_OF)).toBe(true);
     }
+    // EVERY_PAST_VERBS String.raw fix: singular noun + 'has overseen' / 'has ever run'
+    expect(isTemporalHistoryQuery('List every department Ana Example has overseen.', AS_OF)).toBe(true);
+    expect(isTemporalHistoryQuery('Name every team Ana Example has ever run.', AS_OF)).toBe(true);
+    // Past/perfect walk-through interrogative stays true while present-tense stays false above
+    expect(hasHistoryCue('Walk me through where Ana Example has lived.', AS_OF)).toBe(true);
+    expect(hasHistoryCue('Walk me through who led Project Alpha.', AS_OF)).toBe(true);
   });
 });
 
@@ -420,6 +436,19 @@ for (const backend of testBackends()) {
       expect(rows.length).toBeLessThanOrEqual(MAX_FACTS_BLOCK_ROWS);
       expect(rows.reduce((sum, r) => sum + resultTokens(r as never), 0)).toBeLessThanOrEqual(Math.floor(budget * QUERY_FACTS_BLOCK_SHARE));
 
+      // Return stint A -> (unslotted B) -> A is classified as a distinct head ahead of Tier-1, never a restatement
+      await insertFact('Nora Example works at Apex Corp.', 'nora-example', '2020-01-10', { slot: ['employer', 'Apex Corp'] });
+      await insertFact('Nora Example left Apex Corp and joined Beacon Labs.', 'nora-example', '2021-06-01', { kind: 'event' });
+      await insertFact('Nora Example returned to Apex Corp as principal.', 'nora-example', '2023-03-01', { slot: ['employer', 'Apex Corp'] });
+      const returnHist = await readSlotHistory(engine, 'List every employer Nora Example has worked for from oldest to newest.', scopeLocal(), readScopeLocal(), AS_OF);
+      expect(returnHist).not.toBeNull();
+      const returnFacts = returnHist!.rows.map(r => r.fact);
+      const returnIdx = returnFacts.findIndex(f => f.includes('returned to Apex Corp'));
+      const beaconIdx = returnFacts.findIndex(f => f.includes('joined Beacon Labs'));
+      expect(returnIdx).toBeGreaterThanOrEqual(0);
+      expect(beaconIdx).toBeGreaterThanOrEqual(0);
+      expect(returnIdx).toBeLessThan(beaconIdx);
+
       // s6_as_of bounded ordering (windows.length > 0) stays intact
       const bounded = await readSlotHistory(engine, 'Which cloud vendor did Project Alpha use in 2023?', scopeLocal(), readScopeLocal(), AS_OF);
       expect(bounded).not.toBeNull();
@@ -534,6 +563,10 @@ for (const backend of testBackends()) {
       const genText = gen!.rows.map(r => r.fact).join('\n');
       expect(genText).toContain('Diego Park handed over Project Alpha');
       expect(genText).not.toContain('Project Alpha Two');
+
+      // Topic-specific general-history query does NOT promote zero-topic cross-entity transitions into Tier-1
+      const topicGen = await readSlotHistory(engine, "Trace Project Alpha's patent history from start to finish.", scopeLocal(), readScopeLocal(), AS_OF);
+      expect(topicGen?.rows.map(r => r.fact).join('\n') ?? '').not.toContain('Diego Park handed over Project Alpha');
 
       // 6b. Custody cues: at the helm (lead), active-voice hired/recruited (employer), purchased from / contracted with (vendor)
       const helm = await readSlotHistory(engine, 'Who has been at the helm of Project Alpha from oldest to newest?', scopeLocal(), readScopeLocal(), AS_OF);

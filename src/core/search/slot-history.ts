@@ -46,12 +46,12 @@ const MAX_FALLBACK_EMPTY_ROWS = 16;
 const MAX_FALLBACK_SPARSE_ROWS = 12;
 const MAX_FALLBACK_PARTIAL_ROWS = 8;
 
-const ORDER_LIST_CUE = /\b(?:oldest first|newest first|latest first|most recent first)\b/i;
+const ORDER_LIST_CUE = /\b(?:oldest|earliest|newest|latest|most\s+recent)\s+first(?!(?:-|–|—))(?=\s*(?:[,.;:?!\)\]]|$|\b(?:to|through|until|till|and|or|then|for|in|of|at|from|with|by|please|list|show|give|name|tell|where|who|what|which)\b))/i;
 const HELD_LIST_CUE = /(?<!\b(?:be|being|is|are|get|gets|getting|stay|stays|kept|keep|keeps|keeping|remain|remains|remained)\s+)\bheld(?!\s+(?:up|back|off|onto|on\s+to|responsible|accountable|liable|captive|hostage|steady|firm|constant)\b|\s+on(?=\s*[?!.;,]|$))\b/i;
 const PRESENT_VENUE_HELD_RE = /\b(?:where|when)\s+(?:is|are)\b[^?!.;]{0,80}\bheld\b/i;
 
 const EVERY_UNIT_BLOCK = '(?:day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes|morning|mornings|afternoon|evening|night|weekday|weekdays|weekend|weekends|monday|tuesday|wednesday|thursday|friday|saturday|sunday|time|single|other)';
-const EVERY_PAST_VERBS = 'had|held|used|worked|lived|been|was|were|did|ever|over time|history|stints?|led|ran|headed|managed|directed|oversaw|supplied|contracted|resided|relocated|moved|joined|served|(?:has|have)\s+(?:ever\s+)?(?:run|overseen)';
+const EVERY_PAST_VERBS = String.raw`had|held|used|worked|lived|been|was|were|did|ever|over time|history|stints?|led|ran|headed|managed|directed|oversaw|supplied|contracted|resided|relocated|moved|joined|served|(?:has|have)\s+(?:ever\s+)?(?:run|overseen)`;
 const EVERY_STINT_NOUNS = 'stints?|versions?|changes?|updates?|roles|titles|jobs|positions|employers|companies|cities|salaries|managers|addresses|valuations|vendors|suppliers|providers|contractors|leads|leaders|heads|firms|organizations|workplaces|places|head offices|headquarters';
 const EVERY_STINT_CUE = new RegExp(
   `\\bevery\\s+(?!${EVERY_UNIT_BLOCK}\\b)[\\p{L}\\p{N}_-]+(?:\\s+[\\p{L}\\p{N}_-]+){0,4}\\b.*\\b(${EVERY_PAST_VERBS})\\b`
@@ -60,9 +60,10 @@ const EVERY_STINT_CUE = new RegExp(
   'iu',
 );
 const PLURAL_HISTORY_NOUNS = String.raw`vendors|suppliers|providers|contractors|(?<!\b(?:sales|inbound|outbound|qualified|marketing|warm|cold|pipeline|generated|converted|prospect|customer|new|monthly|weekly|daily)\s)leads(?!\s+time\b)|leaders|heads|managers|bosses|supervisors|teams|departments|divisions|plans|tiers|subscriptions|offices|head\s+offices|headquarters|firms|organizations|workplaces|places|locations|cities|roles|titles|jobs|positions|employers|companies|salaries|valuations|budgets`;
+const PERFECT_PARTICIPLES = String.raw`(?:had|been|used|worked|lived|held|led|run|ran|headed|managed|directed|overseen|oversaw|supplied|contracted|hired|resided|relocated|moved|served|joined|partnered|purchased|bought|sourced|owned|employed|occupied|operated|billed|charged|paid|received|earned|raised|changed|switched)`;
 const PLURAL_PAST_CUE = new RegExp(
-  String.raw`\b(?:which|what|list|name|show|give|tell\s+(?:me|us))\b[^?!.;]{0,40}\b(?:${PLURAL_HISTORY_NOUNS})\b[^?!.;]{0,80}\b(?:has|have|had|did|was|were|ran|oversaw|worked|lived|resided|relocated|(?:who|that)\s+(?:led|ran|headed|managed|directed|oversaw|supplied|used|contracted))\b`,
-  'i',
+  String.raw`\b(?:which|what|list|name|show|give|tell\s+(?:me|us))\b[^?!.;]{0,40}\b(?:${PLURAL_HISTORY_NOUNS})\b[^?!.;]{0,80}\b(?:(?:has|have)\s+(?:[\p{L}\p{N}'’.-]+\s+){0,5}(?:ever\s+)?${PERFECT_PARTICIPLES}|had|did|was|were|ran|oversaw|worked|lived|resided|relocated|(?:who|that)\s+(?:led|ran|headed|managed|directed|oversaw|supplied|used|contracted))\b`,
+  'iu',
 );
 
 /**
@@ -215,6 +216,7 @@ const HISTORY_FRAME_WORDS = new Set([
   'plain', 'words', 'been', 'had', 'were', 'was', 'did', 'does', 'has', 'have', 'throughout',
   'beginning', 'start', 'started', 'starting', 'ending', 'finish', 'outset', 'succession', 'successive',
   'reverse', 'trace', 'walk', 'since', 'until', 'between', 'from', 'during', 'when',
+  'full', 'complete', 'entire', 'whole', 'overall',
 ]);
 
 const SLUG_DIR_WORDS = new Set(['people', 'person', 'companies', 'company', 'orgs', 'org', 'projects', 'project', 'teams', 'team', 'concepts', 'notes', 'memory']);
@@ -404,24 +406,6 @@ function orderSlotStints(
   unslottedTransitions?: readonly UnslottedTransitionRow[],
 ): RankedHistoryEntry[] {
   const values = rows.map(r => ({ ...r, id: Number(r.id), entity: true }));
-  const lastHashByDim = new Map<string, string | null | undefined>();
-  const heads: FactCandidate[] = [];
-  const restatements: FactCandidate[] = [];
-  for (const r of values) {
-    const dimKey = r.dimension ?? '';
-    if (!lastHashByDim.has(dimKey) || lastHashByDim.get(dimKey) !== r.value_hash) {
-      heads.push(r);
-      lastHashByDim.set(dimKey, r.value_hash);
-    } else {
-      restatements.push(r);
-    }
-  }
-  if (!windows.length) {
-    return [
-      ...heads.reverse().map(row => ({ row, dateTier: 0, windowIdx: -1, isRestatement: false })),
-      ...restatements.reverse().map(row => ({ row, dateTier: 0, windowIdx: -1, isRestatement: true })),
-    ];
-  }
   const derivedEnds = deriveSlotEnds(
     values.flatMap(r =>
       r.entity_slug && r.dimension && r.value_hash
@@ -442,6 +426,29 @@ function orderSlotStints(
     ),
     unslottedTransitions,
   );
+  const lastRowByDim = new Map<string, FactCandidate>();
+  const heads: FactCandidate[] = [];
+  const restatements: FactCandidate[] = [];
+  for (const r of values) {
+    const dimKey = r.dimension ?? '';
+    const prev = lastRowByDim.get(dimKey);
+    const prevEnd = prev ? (prev.valid_until ?? derivedEnds.get(prev.id) ?? null) : null;
+    const prevEndMs = prevEnd != null ? new Date(prevEnd).getTime() : Number.NaN;
+    const rStartMs = r.valid_from != null ? new Date(r.valid_from).getTime() : Number.NaN;
+    const endedBefore = !Number.isNaN(prevEndMs) && !Number.isNaN(rStartMs) && prevEndMs <= rStartMs;
+    if (!prev || prev.value_hash !== r.value_hash || endedBefore) {
+      heads.push(r);
+    } else {
+      restatements.push(r);
+    }
+    lastRowByDim.set(dimKey, r);
+  }
+  if (!windows.length) {
+    return [
+      ...heads.reverse().map(row => ({ row, dateTier: 0, windowIdx: -1, isRestatement: false })),
+      ...restatements.reverse().map(row => ({ row, dateTier: 0, windowIdx: -1, isRestatement: true })),
+    ];
+  }
   const scoreRow = (row: FactCandidate): RankedHistoryEntry => {
     const effectiveUntil = row.valid_until ?? derivedEnds.get(row.id) ?? null;
     const m = temporalWindowMatch(row.valid_from, effectiveUntil, windows);
@@ -954,7 +961,7 @@ function selectTemporalFacts(
     const matchesAnyNarrowedScope = !allDimsNarrowed
       || [...narrowedMatchers.values()].some(m => factMatchesScopeEvidence(scopeText, scopeStems, m));
     const untaggedAllowed = !allDimsNarrowed || (!isCrossEntity && row.dimension != null) || matchesAnyNarrowedScope;
-    const generalCrossDirect = dims.length === 0 && (topicHits > 0 || isTransitionFact(row));
+    const generalCrossDirect = dims.length === 0 && (topicHits > 0 || (effectiveTopics.length === 0 && isTransitionFact(row)));
     const direct = isCrossEntity
       ? (dimCueMatch || generalCrossDirect)
       : (dimMatch || siblingDimMatch || dimCueMatch || ((claimMatch || topicHits > 0) && untaggedAllowed));
