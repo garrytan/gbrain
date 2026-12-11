@@ -89,6 +89,7 @@ test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
 test/claim-head-deferred-decisions.test.ts
 test/claim-lease-holder-only-6712.test.ts
+test/claims-as-preview-fences.test.ts
 test/claude-cli-output-cap.test.ts
 test/cli-page-writes.serial.test.ts
 test/code-edges-parity.test.ts
@@ -401,8 +402,10 @@ test/engine-parity/hidden-citation-as-preview-as-of.test.ts
 test/engine-parity/hidden-citation-as-preview-contradictions.test.ts
 test/engine-parity/hidden-citation-as-preview-entity-reads.test.ts
 test/engine-parity/hidden-citation-as-preview-exact-chunks.test.ts
+test/engine-parity/hidden-citation-as-preview-fences.test.ts
 test/engine-parity/hidden-citation-as-preview-page-body.test.ts
 test/engine-parity/hidden-citation-as-preview-reads.test.ts
+test/engine-parity/hidden-citation-as-preview-segmented-bytes.test.ts
 test/engine-parity/hidden-citation-as-preview-segmented-full.test.ts
 test/engine-parity/hidden-citation-bullet-forms.test.ts
 test/engine-parity/hidden-citation-chronicle.test.ts
@@ -413,6 +416,7 @@ test/engine-parity/hidden-citation-entity-link-count.test.ts
 test/engine-parity/hidden-citation-entity-names.test.ts
 test/engine-parity/hidden-citation-experts-contradictions.test.ts
 test/engine-parity/hidden-citation-explain-crag.test.ts
+test/engine-parity/hidden-citation-explain-returned.test.ts
 test/engine-parity/hidden-citation-failed-segment-fallback.test.ts
 test/engine-parity/hidden-citation-keyword-count.test.ts
 test/engine-parity/hidden-citation-keyword-match.test.ts
@@ -983,6 +987,7 @@ test/held-fence-readers-gst2492.test.ts
 test/held-move-plan-gst2497.test.ts
 test/held-private-replies-2900.test.ts
 test/held-read-signals.test.ts
+test/held-row-as-preview-evidence.test.ts
 test/held-row-fact-reads-2979.test.ts
 test/held-row-page-reads-2891.test.ts
 test/held-row-review-2891.test.ts
@@ -1011,6 +1016,8 @@ test/keep-checkout-publish-stderr.test.ts
 test/keyword-statement-timeout-knob-6495.test.ts
 test/keyword-timeout-negative-cache-6495.test.ts
 test/keyword-timeout-rerun-7082.test.ts
+test/known-as-of-as-preview-coverage.test.ts
+test/known-as-of-as-preview-fences.test.ts
 test/known-as-of-as-preview.test.ts
 test/known-as-of-hidden-citation.test.ts
 test/known-as-of-owner-r94.test.ts

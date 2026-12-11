@@ -226,8 +226,10 @@ test/engine-parity/hidden-citation-as-preview-as-of.test.ts	1	0
 test/engine-parity/hidden-citation-as-preview-contradictions.test.ts	2	0
 test/engine-parity/hidden-citation-as-preview-entity-reads.test.ts	3	0
 test/engine-parity/hidden-citation-as-preview-exact-chunks.test.ts	4	0
+test/engine-parity/hidden-citation-as-preview-fences.test.ts	4	0
 test/engine-parity/hidden-citation-as-preview-page-body.test.ts	2	0
 test/engine-parity/hidden-citation-as-preview-reads.test.ts	6	0
+test/engine-parity/hidden-citation-as-preview-segmented-bytes.test.ts	2	0
 test/engine-parity/hidden-citation-as-preview-segmented-full.test.ts	1	0
 test/engine-parity/hidden-citation-bullet-forms.test.ts	8	0
 test/engine-parity/hidden-citation-chronicle.test.ts	3	0
@@ -238,6 +240,7 @@ test/engine-parity/hidden-citation-entity-link-count.test.ts	0	3
 test/engine-parity/hidden-citation-entity-names.test.ts	1	0
 test/engine-parity/hidden-citation-experts-contradictions.test.ts	2	0
 test/engine-parity/hidden-citation-explain-crag.test.ts	4	0
+test/engine-parity/hidden-citation-explain-returned.test.ts	2	0
 test/engine-parity/hidden-citation-failed-segment-fallback.test.ts	4	0
 test/engine-parity/hidden-citation-keyword-count.test.ts	3	0
 test/engine-parity/hidden-citation-keyword-match.test.ts	2	0

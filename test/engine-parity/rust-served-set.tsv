@@ -95,8 +95,10 @@ test/engine-parity/hidden-citation-as-preview-as-of.test.ts	served
 test/engine-parity/hidden-citation-as-preview-contradictions.test.ts	served
 test/engine-parity/hidden-citation-as-preview-entity-reads.test.ts	served
 test/engine-parity/hidden-citation-as-preview-exact-chunks.test.ts	served
+test/engine-parity/hidden-citation-as-preview-fences.test.ts	served
 test/engine-parity/hidden-citation-as-preview-page-body.test.ts	served
 test/engine-parity/hidden-citation-as-preview-reads.test.ts	served
+test/engine-parity/hidden-citation-as-preview-segmented-bytes.test.ts	served
 test/engine-parity/hidden-citation-as-preview-segmented-full.test.ts	served
 test/engine-parity/hidden-citation-bullet-forms.test.ts	served
 test/engine-parity/hidden-citation-chronicle.test.ts	served
@@ -106,6 +108,7 @@ test/engine-parity/hidden-citation-entity-link-count.test.ts	served
 test/engine-parity/hidden-citation-entity-names.test.ts	served
 test/engine-parity/hidden-citation-experts-contradictions.test.ts	served
 test/engine-parity/hidden-citation-explain-crag.test.ts	served
+test/engine-parity/hidden-citation-explain-returned.test.ts	served
 test/engine-parity/hidden-citation-failed-segment-fallback.test.ts	served
 test/engine-parity/hidden-citation-negative-operator.test.ts	served
 test/engine-parity/hidden-citation-referrer-cut.test.ts	served
