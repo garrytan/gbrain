@@ -56,6 +56,19 @@ export async function hiddenBlockRanges(engine: BrainEngine, sourceId: string, b
   return ranges;
 }
 
+/** C3-4: the line numbers of `body` that a citation block `hidden` hides. */
+export async function hiddenBlockLines(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string) => Promise<boolean>): Promise<Set<number>> {
+  const lines = new Set<number>();
+  if (!body.includes('|')) return lines;
+  let at = 0;
+  for (const block of await hiddenBlocks(engine, sourceId, body, hidden)) {
+    const n = block.text.split('\n').length;
+    if (block.hidden) for (let i = 0; i < n; i++) lines.add(at + i);
+    at += n;
+  }
+  return lines;
+}
+
 /** Missing or reworded unseen blocks are not a request to delete them. Visible blocks remain caller-owned. */
 export async function restoreSourceBlocks(engine: BrainEngine, sourceId: string, slug: string, content: string, existing: Page,
   hidden: (slug: string) => Promise<boolean>): Promise<string> {

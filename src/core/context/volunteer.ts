@@ -84,6 +84,8 @@ export interface VolunteerOpts {
   eligibility?: ReadEligibility;
   /** #5575 DX-10: receives the page keys (`source_id:slug`) activation control withheld. */
   onWithheld?: (keys: string[]) => void;
+  /** C3-4: see ResolvePointersOpts.withoutHiddenBullets; the volunteer_context op supplies it. */
+  withoutHiddenBullets?: (sourceId: string, body: string) => Promise<string>;
 }
 
 /** Shared wire protocol for window turns — watch.ts imports this so the two
@@ -305,6 +307,7 @@ export async function volunteerContext(
         excludePrivate: opts.excludePrivate,
         eligibility,
         onWithheld: opts.onWithheld,
+        withoutHiddenBullets: opts.withoutHiddenBullets,
       }),
     candidates,
     turns.length,

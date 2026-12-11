@@ -53,7 +53,7 @@ import type { Notice } from '../agent-output.ts';
 import { readCardIdentity, type CardIdentity } from './entity-card-identity.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
-import { quoteTimelineRows, sourceMentionPolicy } from '../ops/timeline-quote.ts';
+import { quoteTimelineRows, sourceMentionPolicy, withoutHiddenSourceBullets } from '../ops/timeline-quote.ts';
 import { overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { ENTITY_CARD_COLUMNS_SQL } from '../engine-sql/entity-reads.ts';
 
@@ -688,7 +688,9 @@ async function assembleCard(
     ...[...outCandidates].sort((a, b) => rank(a) - rank(b)),
     ...[...inCandidates].sort((a, b) => rank(a) - rank(b)),
   ].slice(0, EDGE_CAP);
-  const summary = safeSynopsis(row, { keepVisibility: remote ? ['world'] : ['private', 'world'] });
+  // C3-4: a remote reader's summary is never a citation bullet whose cited page it cannot read.
+  const summaryRow = readerRemote ? { ...row, compiled_truth: row.compiled_truth && await withoutHiddenSourceBullets({ engine }, sourceId, row.compiled_truth) } : row;
+  const summary = safeSynopsis(summaryRow, { keepVisibility: remote ? ['world'] : ['private', 'world'] });
   const relationshipNote = await loadRelationshipNotes(engine, [{ slug: pageSlug, source_id: sourceId, summary }], { excludePrivate })
     .then(m => m.get(relationshipNoteKey(sourceId, pageSlug))).catch(failOpen(undefined));
 

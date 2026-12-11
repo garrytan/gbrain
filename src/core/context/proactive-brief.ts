@@ -34,6 +34,7 @@ import { resolveEntitiesToPointers, type ReflexPointer } from './retrieval-refle
 import { TURN_CONTEXT_ENVELOPE } from './turn-context.ts';
 import { BRIEF_HEADER, BRIEF_PULL_HEADER } from './pack-headings.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
+import { filterSourceBlocks } from '../timeline-source-blocks.ts';
 
 export const PROACTIVE_BRIEF_KEY = 'context.proactive_brief';
 export const BRIEF_MAX_ITEMS = 3;
@@ -477,7 +478,9 @@ async function editItem(engine: BrainEngine, cp: BriefCounterparty, clock: Brief
     engine.readBriefTimelineEntry(pg.id, since, read),
     pg.compiled_truth === null ? Promise.resolve([]) : engine.readBriefPageVersions(pg.id, since, EDIT_MAX_PAGE_BYTES, EDIT_MAX_VERSIONS),
   ]);
-  const current = pg.compiled_truth === null ? [] : narrativeLines(pg.compiled_truth, pg.timeline);
+  // C3-4: a world-only brief never adds a citation bullet whose cited page the reader cannot read.
+  const visible = (text: string) => opts.includePrivate ? text : filterSourceBlocks(engine, cp.source_id, text, (slug) => remoteTargetHidden(engine, true, cp.source_id, slug));
+  const current = pg.compiled_truth === null ? [] : narrativeLines(await visible(pg.compiled_truth), pg.timeline === null ? null : await visible(pg.timeline));
   const still = new Set(current);
   let revision: { id: string; at: number; added: string[] } | null = null;
   let newer = current;

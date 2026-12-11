@@ -16,6 +16,7 @@ import { proactiveEligibility } from '../eligibility/registry.ts';
 import { activationSuppressionNotice, suppressionSummary } from '../eligibility/activation.ts';
 import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
+import { withoutHiddenSourceBullets } from './timeline-quote.ts';
 import { invalidParam, paramUse } from './op-fix.ts';
 import { federatedSearchScope, sourceScopeOpts, readPolicyOpts } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
@@ -113,6 +114,8 @@ const volunteer_context: Operation = {
       // #5575: token floor + min_trust + activation control (CEO-20, DX-10).
       eligibility: await proactiveEligibility(ctx, 'volunteer', { minTrust: p.min_trust }),
       onWithheld: keys => { for (const k of keys) withheldKeys.add(k); },
+      // C3-4: a world-only pointer synopsis drops the citation bullets whose cited page this caller cannot read.
+      withoutHiddenBullets: (sourceId, body) => withoutHiddenSourceBullets(ctx, sourceId, body),
     });
     const withheld = withheldKeys.size;
     const notice = activationSuppressionNotice(withheld, 'volunteered context');

@@ -14,8 +14,10 @@ import {
   phrasePattern, runExactScan,
 } from '../search/exact-scan.ts';
 import type { ExactMatch } from '../search/exact-scan.ts';
-import type { BrainEngine } from '../engine.ts';
 import { heldFenceLines } from '../eligibility/stamp.ts';
+import { remoteSourceHidesAnyOnce, remoteTargetHidden } from '../persistence/page-visibility.ts';
+import { withoutHiddenCitationChunks, type CitationChunk } from '../search/hidden-citation-chunks.ts';
+import { hiddenBlockLines } from '../timeline-source-blocks.ts';
 
 const TYPE_NAME = /^[A-Za-z0-9_.:/-]+$/;
 
@@ -25,28 +27,42 @@ const TYPE_NAME = /^[A-Za-z0-9_.:/-]+$/;
  * whose snippets all read as stored, one per matching chunk, keeps them. Any other page is scanned again over every
  * visible chunk with its held lines taken out, so a public hit after a held one is still found and a held hit is
  * neither shown nor counted; a page left without a hit goes, since its presence alone would confirm the phrase.
+ * C3-4: every remote caller's held lines also include a citation block hidden from it (hiddenCitationLines); a
+ * caller whose fact reads are not world-only is rescanned only on pages whose source holds a page hidden from it.
  */
-async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, matches: M[], find: (text: string) => [number, number] | null, excludePrivate: boolean): Promise<M[]> {
+async function withoutHeldSnippets<M extends ExactMatch>(ctx: OperationContext, matches: M[], find: (text: string) => [number, number] | null, excludePrivate: boolean, world: boolean): Promise<M[]> {
+  const engine = ctx.engine;
   const keys = matches.flatMap(m => m.snippets.map(s => ({ m, s })));
   if (!keys.length) return matches;
+  // C3-4: the sources that hold a page hidden from a remote caller; only their pages can hold a hidden citation.
+  const hides = new Set<string>();
+  if (ctx.remote !== false) for (const id of new Set(matches.map(m => m.source_id))) if (await remoteSourceHidesAnyOnce(ctx, engine, id)) hides.add(id);
+  if (!world && hides.size === 0) return matches;
+  const held = async (rows: Array<CitationRow & { slug: string }>) => {
+    const fence = world ? await heldFenceLines(engine, rows.map(({ source_id, slug, chunk_text }) => ({ source_id, slug, chunk_text }))) : rows.map(() => new Set<number>());
+    const cited = await hiddenCitationLines(ctx, hides, rows);
+    return fence.map((lines, n) => new Set([...lines, ...cited[n]!]));
+  };
   const found = await engine.readExactSnippetChunks(keys.map(k => ({ pageId: k.m.page_id, chunkIndex: k.s.chunk_index, snippet: k.s.text })), { excludePrivate });
   const chunks = found.map(f => ({ key: keys[Number(f.i) - 1]!, text: f.chunk_text }));
-  const held = await heldFenceLines(engine, chunks.map(c => ({ source_id: c.key.m.source_id, slug: c.key.m.slug, chunk_text: c.text })));
+  const heldLines = await held(chunks.map(c => ({ page_id: c.key.m.page_id, chunk_index: c.key.s.chunk_index, chunk_source: c.key.s.chunk_source,
+    source_id: c.key.m.source_id, slug: c.key.m.slug, chunk_text: c.text })));
   const touched = new Set<ExactMatch['snippets'][number]>(keys.map(k => k.s));
   chunks.forEach((c, n) => {
     let at = 0;
     const ranges: Array<[number, number]> = [];
-    c.text.split('\n').forEach((line, l) => { if (held[n]!.has(l)) ranges.push([at, at + line.length + 1]); at += line.length + 1; });
+    c.text.split('\n').forEach((line, l) => { if (heldLines[n]!.has(l)) ranges.push([at, at + line.length + 1]); at += line.length + 1; });
     for (let o = c.text.indexOf(c.key.s.text); o !== -1; o = c.text.indexOf(c.key.s.text, o + 1)) {
       if (ranges.some(([a, b]) => a < o + c.key.s.text.length && b > o)) return;
     }
     touched.delete(c.key.s);
   });
-  const rescan = matches.filter(m => m.matching_chunks !== m.snippets.length || m.snippets.some(s => touched.has(s)));
+  const rescan = matches.filter(m => (world || hides.has(m.source_id)) && (m.matching_chunks !== m.snippets.length || m.snippets.some(s => touched.has(s))));
   if (!rescan.length) return matches;
   const rows = await engine.listExactRescanChunks(rescan.map(m => m.page_id), { excludePrivate });
   const owner = new Map(rescan.map(m => [m.page_id, m] as const));
-  const lines = await heldFenceLines(engine, rows.map(r => ({ source_id: owner.get(Number(r.page_id))?.source_id, slug: owner.get(Number(r.page_id))?.slug ?? '', chunk_text: r.chunk_text })));
+  const lines = await held(rows.map(r => ({ page_id: r.page_id, chunk_index: Number(r.chunk_index), chunk_source: r.chunk_source,
+    source_id: owner.get(Number(r.page_id))!.source_id, slug: owner.get(Number(r.page_id))!.slug, chunk_text: r.chunk_text })));
   const hits = new Map<number, ExactMatch['snippets']>();
   rows.forEach((r, n) => {
     const text = r.chunk_text.split('\n').map((line, l) => (lines[n]!.has(l) ? '\u0000' : line)).join('\n');
@@ -61,6 +77,21 @@ async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, ma
     const page = hits.get(m.page_id) ?? [];
     return page.length ? [{ ...m, matching_chunks: page.length, snippets: page.slice(0, EXACT_SNIPPETS_PER_PAGE) }] : [];
   });
+}
+
+type CitationRow = CitationChunk & { source_id: string; chunk_text: string };
+
+/**
+ * C3-4: per chunk, the lines a citation block hidden from the remote caller holds, in the sources `hides` names. A
+ * chunk the C3-5 resolver drops (the continuation of such a block, or any chunk of a segmented page that holds one)
+ * is held whole.
+ */
+async function hiddenCitationLines(ctx: OperationContext, hides: ReadonlySet<string>, rows: CitationRow[]): Promise<Array<Set<number>>> {
+  const scoped = rows.filter(r => hides.has(r.source_id));
+  const kept = new Set(scoped.length ? await withoutHiddenCitationChunks(ctx, scoped) : []);
+  return Promise.all(rows.map(async r => !hides.has(r.source_id) ? new Set<number>()
+    : !kept.has(r) ? new Set(r.chunk_text.split('\n').keys())
+    : hiddenBlockLines(ctx.engine, r.source_id, r.chunk_text, slug => remoteTargetHidden(ctx.engine, true, r.source_id, slug))));
 }
 
 function parseParams(ctx: OperationContext, p: Record<string, unknown>) {
@@ -153,9 +184,9 @@ const search_exact: Operation = {
       const o = folded.indexOf(needle);
       return o === -1 ? null : [at[o]!, at[o + needle.length - 1]! + 1];
     };
-    const visible = worldOnlyFacts(ctx.remote)
-      ? pattern ? await withoutHeldSnippets(ctx.engine, result.matches, find, excludePrivate) : []
-      : result.matches;
+    const world = worldOnlyFacts(ctx.remote);
+    const visible = world ? pattern ? await withoutHeldSnippets(ctx, result.matches, find, excludePrivate, true) : []
+      : ctx.remote !== false ? await withoutHeldSnippets(ctx, result.matches, find, excludePrivate, false) : result.matches;
     const matches = await stampPageTrust(ctx.engine, visible.map(m => ({ ...m, chunk_text: m.snippets.map(s => s.text).join('\n') })), floor);
     // GST-687: an untrusted reader gets a chat page's snippets, or snippets below the owner's tier, quoted (tool calls summarized on a chat page).
     const { quotePageText, quotesStored } = await import('../search/transcript-quote.ts');
