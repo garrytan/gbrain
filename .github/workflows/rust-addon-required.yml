@@ -178,6 +178,11 @@ jobs:
             test/loop-members-request-abort.test.ts "$r"
           lane page-purge-text-sweep-parity "suite:the Rust store against PGLite" \
             test/page-purge-text-sweep-parity.test.ts "$r"
+          # Hidden-citation privacy files outside test/engine-parity whose Rust arm no other workflow runs.
+          lane hidden-citation-review-tail-rust "suite:rust" test/hidden-citation-review-tail.test.ts "$r"
+          lane hidden-citation-review-timeline-rust "test:1:native store filters an aliased source mention before every timeline limit" \
+            test/hidden-citation-review-timeline.test.ts "$pg $r"
+          lane chronicle-last-seen-source-mention-rust all:2 test/chronicle-last-seen-source-mention.test.ts "$pg $r"
           # Every parity file with the Rust arm. The lifecycle file checks that initSchema on an existing brain keeps
           # its data, so it runs without the PGLite snapshot. coverage.test.ts checks the suite's wiring and opens no
           # engine, so it is the one file with no Rust proof. A discovery that finds no parity file fails the step.
