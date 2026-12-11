@@ -119,6 +119,38 @@ parityTest('the proactive brief gives a world-only reader no revision line that 
   return seen;
 });
 
+/** neon MUST 4: search_exact with a small limit answers a hidden-only word exactly like an absent word, completeness included. */
+parityTest('search_exact with limit 1 answers a word only hidden bullets hold like a word that is nowhere, complete and cursor too', {
+  methods: ['putPage', 'readExactSnippetChunks', 'listExactRescanChunks'],
+}, async engine => {
+  const alice = await seed(engine);
+  await importFromContent(engine, 'notes/rowan-second', `---\ntitle: Rowan second\ntype: note\n---\n\nA second page.\n\n${BULLET}\n`, { noEmbed: true } as never);
+  // A visible match first (lower page id), then a page where the same word sits only in a hidden bullet.
+  await importFromContent(engine, 'notes/rowan-shared-a', `---\ntitle: Rowan shared a\ntype: note\n---\n\nVisible zqrowanshared word.\n`, { noEmbed: true } as never);
+  await importFromContent(engine, 'notes/rowan-shared-b', `---\ntitle: Rowan shared b\ntype: note\n---\n\nAnother page.\n\n- **2025-06-19** | ${HIDDEN} — zqrowanshared hidden remark\n`, { noEmbed: true } as never);
+  const shape = (text: string) => {
+    // The JSON reply, before any trailing notice block.
+    const r = JSON.parse(text.split('\n[gbrain ')[0]!) as { matches: Array<{ slug: string }>; complete: boolean; incomplete_reasons: string[]; resume_after: number | null };
+    return { matches: r.matches.map(m => m.slug), complete: r.complete, incomplete_reasons: r.incomplete_reasons, resume_after: r.resume_after };
+  };
+  const hidden = shape(await call(engine, 'search_exact', { phrase: SECRET, limit: 1 }, alice));
+  const absent = shape(await call(engine, 'search_exact', { phrase: 'zqrowannowhereatall', limit: 1 }, alice));
+  const shared = shape(await call(engine, 'search_exact', { phrase: 'zqrowanshared', limit: 1 }, alice));
+  const localHidden = shape(await call(engine, 'search_exact', { phrase: SECRET, limit: 1 }));
+  const localShared = shape(await call(engine, 'search_exact', { phrase: 'zqrowanshared', limit: 1 }));
+  const seen = { hidden, absent, shared, // The trusted local caller also counts the private page, unprojected here, as unreadable; only its limit stop matters.
+    localHidden: { matches: localHidden.matches, limit: localHidden.incomplete_reasons.includes('limit') },
+    localShared: { matches: localShared.matches, limit: localShared.incomplete_reasons.includes('limit') } };
+  expect(seen).toEqual({
+    hidden: { matches: [], complete: true, incomplete_reasons: [], resume_after: null },
+    absent: { matches: [], complete: true, incomplete_reasons: [], resume_after: null },
+    shared: { matches: ['notes/rowan-shared-a'], complete: true, incomplete_reasons: [], resume_after: null },
+    localHidden: { matches: [ENTITY], limit: true },
+    localShared: { matches: ['notes/rowan-shared-a'], limit: true },
+  });
+  return seen;
+});
+
 const REF_ENTITY = 'people/sloane-example';
 const REFERRER = 'notes/sloane-referrer';
 
