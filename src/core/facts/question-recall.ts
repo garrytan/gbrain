@@ -29,7 +29,7 @@ import {
   type FactPoolFilters, type FactPoolScope, type QuestionAdmissionRule,
 } from '../search/fact-relevance.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
-import { SavedFactsWithheld, withoutHiddenCitationFacts } from '../search/saved-fact-citations.ts';
+import { SavedFactsWithheld, visibleSavedFacts, withoutHiddenCitationFacts } from '../search/saved-fact-citations.ts';
 import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 import { confidenceFactor, recallConfidence } from './decay.ts';
 import { readRecallSwitches } from './recall-config.ts';
@@ -232,6 +232,25 @@ export interface QuestionRecall {
 }
 
 /** Active facts (all facts with `includeExpired`) ranked by relevance to `question` under recall's read policy and filters. */
+/** rankFactsByQuestion that withholds instead of failing: a failed hidden-citation check ranks no fact and answers `withheld`. */
+export async function rankFactsOrWithhold(ctx: OperationContext, input: QuestionRecallInput): Promise<{ ranking: QuestionRecall; withheld: boolean }> {
+  try { return { ranking: await rankFactsByQuestion(ctx, input), withheld: false }; } catch (error) {
+    if (!(error instanceof SavedFactsWithheld)) throw error;
+    return { ranking: { rows: [], relevance: new Map(), ambiguousEntity: null }, withheld: true };
+  }
+}
+
+/**
+ * The saved facts a recall reader may see. A saved fact quoting a citation bullet of a page this reader cannot read loses
+ * that bullet (a remote caller and a local --as preview); a failed check withholds every fact, never the raw rows.
+ */
+export async function recallVisibleFacts<T extends { fact: string; source_id?: string | null }>(
+  ctx: OperationContext, rows: T[], withheld: boolean,
+): Promise<{ rows: T[]; withheld: boolean }> {
+  if (withheld || !appliesHiddenCitationPolicy(ctx)) return { rows, withheld };
+  return visibleSavedFacts(ctx.engine, rows);
+}
+
 export async function rankFactsByQuestion(ctx: OperationContext, input: QuestionRecallInput): Promise<QuestionRecall> {
   const { question, scope } = input;
   const filters: FactPoolFilters = {

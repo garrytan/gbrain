@@ -62,7 +62,7 @@ import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { parseSinceParam } from '../facts/since-parse.ts';
 import { callerSessionKey } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
-import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsByQuestion, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
+import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsOrWithhold, recallVisibleFacts, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
 
 // ============================================================
 // v0.31 — Hot memory ops: extract_facts / recall / forget_fact
@@ -436,8 +436,7 @@ const recall: Operation = {
     // QUESTION_MAX_CHARS), never search-operator syntax.
     const question = explicitQuestion ?? (queryOps && !entityParam && !sessionParam && !since && p.supersessions !== true
       ? queryOps.cleanQuery.slice(0, QUESTION_MAX_CHARS) : null);
-    let ranking: QuestionRecall | null = null;
-    let rankingWithheld = false;
+    let ranking: QuestionRecall | null = null, factsWithheld = false;
     // Shared per-source opts for the fact-list arms (visibility, grep and the
     // audit exclusion all filter at the ENGINE level, before each source's
     // LIMIT, so a hidden newest row never consumes a slot).
@@ -449,14 +448,7 @@ const recall: Operation = {
     };
 
     if (question !== null && !readsNoSource) {
-      try {
-        ranking = await rankFactsByQuestion(ctx, { question, params: p, factSources, limit, entity: entityParam, sessionId: sessionParam, since, grep, includeExpired, scope: factScope, fromQuery: explicitQuestion === null, includeUndated: p.include_undated === true, operators: activeFactOps });
-      } catch (error) {
-        // The hidden-citation check of the ranked pool failed: the saved facts are withheld, never ranked unfiltered.
-        if (!(error instanceof Error && error.name === 'SavedFactsWithheld')) throw error;
-        ranking = { rows: [], relevance: new Map(), ambiguousEntity: null };
-        rankingWithheld = true;
-      }
+      ({ ranking, withheld: factsWithheld } = await rankFactsOrWithhold(ctx, { question, params: p, factSources, limit, entity: entityParam, sessionId: sessionParam, since, grep, includeExpired, scope: factScope, fromQuery: explicitQuestion === null, includeUndated: p.include_undated === true, operators: activeFactOps }));
       ({ rows, ambiguousEntity } = ranking); mergedSources = ranking.mergedSources ?? null;
       for (const notice of questionRecallNotices(ranking, ctx.brainId)) ctx.emitNotice?.(notice);
     } else if (p.supersessions === true) {
@@ -517,12 +509,8 @@ const recall: Operation = {
     // the facts table. They are checkpoints, not user facts. Every arm
     // above already passes excludeAuditRows: true (SQL-level, both
     // engines, keyed on `source` not `fact` text) — this client-side
-    // filter is belt-and-braces defense in depth, not the primary guard.
-    rows = rows.filter((r) => !(AUDIT_ROW_SOURCES as readonly string[]).includes(r.source));
-    // A saved fact quoting a citation bullet of a page this reader cannot read loses that bullet (a remote caller and a
-    // local --as preview); a failed check withholds every fact (facts_degraded saved_facts_withheld), never the raw rows.
-    let factsWithheld = rankingWithheld;
-    if (appliesHiddenCitationPolicy(ctx) && !factsWithheld) ({ rows, withheld: factsWithheld } = await (await import('../search/saved-fact-citations.ts')).visibleSavedFacts(ctx.engine, rows));
+    // filter is belt-and-braces defense in depth, not the primary guard. Then recallVisibleFacts drops hidden citations.
+    ({ rows, withheld: factsWithheld } = await recallVisibleFacts(ctx, rows.filter((r) => !(AUDIT_ROW_SOURCES as readonly string[]).includes(r.source)), factsWithheld));
     if (p.supersessions !== true && !ranking) rows = await applySlotEnds(ctx.engine, factScope, rows, { activeOnly: !includeExpired, entities: entityParam ? factSources.map(src => ({ source_id: src, slugs: [...new Set(rows.flatMap(r => (r.source_id === src && r.entity_slug ? [r.entity_slug] : [])))] })) : undefined }); // GST-3170: read-time slot ends
 
     // Engines apply grep in SQL (pre-limit). This client-side pass stays only
@@ -811,7 +799,6 @@ const context_pack: Operation = {
     // pass it). Open loops are trusted-local only; the change arm is
     // world-only unless a trusted caller widened with include_private.
     const pullBrief = await (await import('../context/pack-brief.ts')).contextPackBrief(ctx, p, { sourceId, includePrivate, eligibility });
-    const { appliesHiddenCitationPolicy } = await import('../search/private-visibility.ts');
     const res = entities.length === 0
       ? { cards: [], facts: [], text: '', pointers: [], factsCount: 0 } as unknown as Awaited<ReturnType<typeof assembleContextPack>>
       : await assembleContextPack(ctx.engine, {
@@ -826,13 +813,13 @@ const context_pack: Operation = {
         eligibility,
         // #5575 ENG-15: same rule as get_page: quarantined cards only on an authorized explicit ask.
         includeQuarantined,
-        untrusted: appliesHiddenCitationPolicy(ctx),
+        untrusted: (await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx),
       });
     // Always-loaded core tier (core-memory.ts): owner-designated pages of
     // `default` plus this source, inside the caller's grant; it packs first.
     const { loadCoreBlock } = await import('../core-memory.ts');
     const allowed = named ? [sourceId] : ctx.auth?.allowedSources?.length ? ctx.auth.allowedSources : null;
-    const core = await loadCoreBlock(ctx.engine, { sessionSourceId: sourceId, allowedSources: allowed, excludePrivate: !includePrivate, forCaller: true, eligibility, remote: appliesHiddenCitationPolicy(ctx) })
+    const core = await loadCoreBlock(ctx.engine, { sessionSourceId: sourceId, allowedSources: allowed, excludePrivate: !includePrivate, forCaller: true, eligibility, remote: (await import('../search/private-visibility.ts')).appliesHiddenCitationPolicy(ctx) })
       .catch(() => null);
     const coreText = core?.text ?? '';
     const coreTokens = estimateTokens(coreText);
