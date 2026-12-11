@@ -256,6 +256,18 @@ for (const kind of testBackends()) {
       // Disconnected cycle A <-> B alongside independent C must NOT elect C
       await engine.putPage('people/alice-independent', { type: 'person', title: 'Alice Example', compiled_truth: 'C.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
       expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+      await engine.deletePage('people/alice-independent', { sourceId: 'default' });
+
+      // Contradictory stub: valid canonical_page -> A AND unresolved redirect_to -> missing must stay ambiguous
+      await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Canonical.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'default' });
+      await engine.putPage('contacts/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Contradictory.', frontmatter: { email: OWNER_MAIL, canonical_page: 'default:people/alice-example', redirect_to: 'people/missing-page' } }, { sourceId: 'cal-a' });
+      expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
+      await engine.deletePage('contacts/alice-example', { sourceId: 'cal-a' });
+
+      // Bare self-slug canonical_page on default:people/alice-example must NOT demote it to cal-a:people/alice-example
+      await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Canonical.', frontmatter: { email: OWNER_MAIL, canonical_page: 'people/alice-example' } }, { sourceId: 'default' });
+      await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Other source.', frontmatter: { email: OWNER_MAIL } }, { sourceId: 'cal-a' });
+      expect((await ownerIdentity(engine)).entity).toEqual({ slug: 'memory/members/owner-example', source_id: null, basis: 'member_page' });
     });
 
     test('#10936: overflow past candidate cap (>50 email matches) declines to elect an identifier_page', async () => {

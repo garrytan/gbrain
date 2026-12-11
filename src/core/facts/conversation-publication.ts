@@ -622,14 +622,13 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
   const rowSources = rows.map(row => row.source ?? null);
   const rowValidFrom = rows.map(row => row.valid_from ? new Date(row.valid_from).toISOString() : null);
   // #7438 / #10895: in one pass, skip facts tombstoned by fact_purges or already superseded in DB on this page
-  // (matching occurrence valid_from and covering world->private narrowing; undo clears superseded_by).
+  // (matching occurrence valid_from across world <-> private visibility replays; undo clears superseded_by).
   const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_superseded: boolean }>(`SELECT n.ord,
       EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
         AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
       EXISTS (SELECT 1 FROM facts f
         WHERE f.source_id=$1 AND f.source_markdown_slug=$6
           AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
-          AND (f.visibility=n.visibility OR (n.visibility='private' AND f.visibility='world'))
           AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
           AND f.valid_from IS NOT DISTINCT FROM n.valid_from
           AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)) AS is_superseded

@@ -197,7 +197,7 @@ function filterDeclaredCopyPages(candidates: ExactIdentityRow[]): ExactIdentityR
       else unresolvedCopy.add(selfKey);
       return;
     }
-    if (ptr.slug === row.slug && sameSourceWhenBare) return;
+    if (ptr.slug === row.slug) return;
     let matched = false;
     for (const c of candidates) {
       const ck = key(c);
@@ -206,7 +206,7 @@ function filterDeclaredCopyPages(candidates: ExactIdentityRow[]): ExactIdentityR
         matched = true;
       }
     }
-    if (!matched && !(ptr.slug === row.slug)) unresolvedCopy.add(selfKey);
+    if (!matched) unresolvedCopy.add(selfKey);
   };
   const byEntity = new Map<string, Array<{ key: string; canonical: boolean }>>();
   for (const row of candidates) {
@@ -229,7 +229,8 @@ function filterDeclaredCopyPages(candidates: ExactIdentityRow[]): ExactIdentityR
       }
     }
   }
-  const roots = candidates.filter(c => targets.get(key(c))!.size === 0 && !unresolvedCopy.has(key(c)));
+  if (unresolvedCopy.size > 0) return candidates;
+  const roots = candidates.filter(c => targets.get(key(c))!.size === 0);
   if (roots.length !== 1) return candidates;
   // Verify the copy graph is a DAG (no cycle anywhere) and every candidate reaches the sole root.
   const state = new Map<string, 0 | 1 | 2>();

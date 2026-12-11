@@ -109,16 +109,39 @@ export async function readDeclaredBrainAudience(
   }
   const dbNorm = dbRaw == null ? '' : dbRaw.trim().toLowerCase();
   const fileNorm = fileRaw == null ? '' : fileRaw.trim().toLowerCase();
-  // An explicit later file-plane 'shared' (e.g. bootstrap SURFACE_MULTIUSER=shared after solo init)
-  // overrides an automatic init/setup 'personal' stamp so narrowing to shared never loses to an auto default.
-  if (dbNorm === 'personal' && fileNorm === 'shared' && !isAutoStampedAudience(resolvedFileCfg)) {
-    let origin: string | null = null;
+  // Automatic init/setup 'personal' stamps yield both to an explicit later file-plane 'shared'
+  // (e.g. bootstrap SURFACE_MULTIUSER=shared) and to multi-user topology (access.serves='several');
+  // transient DB read failures while checking origin or topology fail closed (unreadable).
+  if (dbNorm === 'personal') {
+    let origin: string | null;
     try {
       origin = await engine.getConfig(BRAIN_AUDIENCE_ORIGIN_KEY);
-    } catch { // silent-read-ok: if origin marker cannot be read, keep authoritative DB value
+    } catch {
+      return { value: null, source: null, unreadable: true };
     }
     if (origin?.trim().toLowerCase() === 'auto') {
-      return { value: 'shared', source: 'file' };
+      if (fileNorm === 'shared' && !isAutoStampedAudience(resolvedFileCfg)) {
+        return { value: 'shared', source: 'file' };
+      }
+      let serves: string | null;
+      try {
+        serves = await engine.getConfig('access.serves');
+      } catch {
+        return { value: null, source: null, unreadable: true };
+      }
+      if (serves?.trim().toLowerCase() === 'several') {
+        return { value: null, source: null };
+      }
+    }
+  } else if (dbRaw == null && fileNorm === 'personal' && isAutoStampedAudience(resolvedFileCfg)) {
+    let serves: string | null;
+    try {
+      serves = await engine.getConfig('access.serves');
+    } catch {
+      return { value: null, source: null, unreadable: true };
+    }
+    if (serves?.trim().toLowerCase() === 'several') {
+      return { value: null, source: null };
     }
   }
   const source: 'db' | 'file' | null = dbRaw != null ? 'db' : fileRaw != null ? 'file' : null;
@@ -126,6 +149,26 @@ export async function readDeclaredBrainAudience(
   const d = raw == null ? '' : raw.trim().toLowerCase();
   if (d === 'shared' || d === 'personal') return { value: d, source };
   return { value: null, source: null, ...(d ? { invalid: d } : {}) };
+}
+
+async function tryInsertAutoPersonal(engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>): Promise<boolean> {
+  const full = engine as Partial<BrainEngine>;
+  if (typeof full.transaction === 'function' && typeof full.executeRaw === 'function') {
+    return full.transaction(async (tx) => {
+      const serves = (await tx.getConfig('access.serves'))?.trim().toLowerCase();
+      if (serves === 'several') return false;
+      const inserted = await tx.executeRaw<{ key: string }>(
+        'INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING RETURNING key',
+        [BRAIN_AUDIENCE_KEY, 'personal'],
+      );
+      if (inserted.length === 0) return false;
+      await tx.setConfig(BRAIN_AUDIENCE_ORIGIN_KEY, 'auto');
+      return true;
+    });
+  }
+  await engine.setConfig(BRAIN_AUDIENCE_KEY, 'personal');
+  await engine.setConfig(BRAIN_AUDIENCE_ORIGIN_KEY, 'auto');
+  return true;
 }
 
 /**
@@ -147,8 +190,7 @@ export async function ensureSoloDeclaredAudience(
   if (existingDb === 'personal' || existingDb === 'shared') return false;
   const serves = (await engine.getConfig('access.serves'))?.trim().toLowerCase();
   if (serves === 'several') return false;
-  await engine.setConfig(BRAIN_AUDIENCE_KEY, 'personal');
-  await engine.setConfig(BRAIN_AUDIENCE_ORIGIN_KEY, 'auto');
+  if (!(await tryInsertAutoPersonal(engine))) return false;
   config.brain = { ...(config.brain as BrainConfigMirror | undefined), audience: 'personal', audience_auto: true } as GBrainConfig['brain'];
   return true;
 }
@@ -165,8 +207,7 @@ export async function applySetupAutoAudience(engine: BrainEngine, cfg: GBrainCon
   if (serves === 'several') return false;
   const inferred = await classifyBrainAudience(engine, hostPlane ? cfg : null);
   if (inferred.audience !== 'personal' || inferred.unproven) return false;
-  await engine.setConfig(BRAIN_AUDIENCE_KEY, 'personal');
-  await engine.setConfig(BRAIN_AUDIENCE_ORIGIN_KEY, 'auto');
+  if (!(await tryInsertAutoPersonal(engine))) return false;
   if (hostPlane) {
     cfg.brain = { ...(cfg.brain as BrainConfigMirror | undefined), audience: 'personal', audience_auto: true } as GBrainConfig['brain'];
     saveConfig(cfg);

@@ -86,6 +86,19 @@ describe('D1 (#11372): solo gbrain init declares brain.audience=personal', () =>
     const undeclaredCfg = { engine: 'pglite' as const };
     expect(await applySetupAutoAudience(soloEngine, undeclaredCfg, false)).toBe(false);
     expect(await soloEngine.getConfig(BRAIN_AUDIENCE_KEY)).toBeNull();
+
+    // Atomic conditional write: if a concurrent writer inserts brain.audience=shared right before the transaction commits,
+    // ON CONFLICT DO NOTHING refuses to overwrite it and returns false.
+    const racingEngine = Object.assign(Object.create(Object.getPrototypeOf(soloEngine)), soloEngine, {
+      transaction: async <T>(fn: Parameters<typeof soloEngine.transaction<T>>[0]): Promise<T> => {
+        await soloEngine.setConfig(BRAIN_AUDIENCE_KEY, 'shared');
+        return soloEngine.transaction(fn);
+      },
+    });
+    await soloEngine.executeRaw('DELETE FROM mcp_request_log');
+    expect(await applySetupAutoAudience(racingEngine, undeclaredCfg, false)).toBe(false);
+    expect(await soloEngine.getConfig(BRAIN_AUDIENCE_KEY)).toBe('shared');
+    expect(await soloEngine.getConfig(BRAIN_AUDIENCE_ORIGIN_KEY)).toBeNull();
   }, 120_000);
 
   test('gbrain init --force preserves an existing brain.audience=shared declaration', async () => {
@@ -102,21 +115,34 @@ describe('D1 (#11372): solo gbrain init declares brain.audience=personal', () =>
     expect(getAud.stdout.trim()).toBe('shared');
   }, 120_000);
 
-  test('single-principal gbrain bootstrap declares brain.audience=personal (set-if-unset)', async () => {
+  test('single-principal gbrain bootstrap declares brain.audience=personal only on explicit answer and never overwrites unreadable config.json', async () => {
     const parent = tmpDir('d1-bootstrap-aud-');
     const ws = join(parent, 'ws');
     mkdirSync(join(ws, 'state'), { recursive: true });
     await withEnv({ GBRAIN_HOME: parent }, async () => {
       initState(ws);
-      applyDeclaredAudienceFromInterview(ws);
       const cfgPath = join(parent, '.gbrain', 'config.json');
+      // Unanswered SURFACE_MULTIUSER must NOT write an explicit personal declaration
+      applyDeclaredAudienceFromInterview(ws);
+      expect(existsSync(cfgPath)).toBe(false);
+
+      // Existing malformed config.json must NEVER be overwritten with an empty pglite config
+      mkdirSync(join(parent, '.gbrain'), { recursive: true });
+      const malformed = '{ "engine": "postgres", broken';
+      writeFileSync(cfgPath, malformed);
+      setAnswer(ws, 'SURFACE_MULTIUSER', 'single-principal');
+      applyDeclaredAudienceFromInterview(ws);
+      expect(readFileSync(cfgPath, 'utf8')).toBe(malformed);
+
+      // Clean absent config.json + explicit single-principal answer declares personal (set-if-unset)
+      rmSync(cfgPath);
+      applyDeclaredAudienceFromInterview(ws);
       expect(existsSync(cfgPath)).toBe(true);
       const cfg = JSON.parse(readFileSync(cfgPath, 'utf8')) as { brain?: { audience?: string } };
       expect(cfg.brain?.audience).toBe('personal');
 
       cfg.brain!.audience = 'shared';
       writeFileSync(cfgPath, JSON.stringify(cfg));
-      setAnswer(ws, 'SURFACE_MULTIUSER', 'single-principal');
       applyDeclaredAudienceFromInterview(ws);
       const cfg2 = JSON.parse(readFileSync(cfgPath, 'utf8')) as { brain?: { audience?: string } };
       expect(cfg2.brain?.audience).toBe('shared');
@@ -190,6 +216,35 @@ describe('D1 (#11372): solo gbrain init declares brain.audience=personal', () =>
       // Also works when callers omit fileCfg (e.g. newSourceJoinsDefaultSearch / brainIsPersonal)
       const declImplicit = await readDeclaredBrainAudience(fakeEngine);
       expect(declImplicit).toEqual({ value: 'shared', source: 'file' });
+
+      // Origin marker read failure when explicit file 'shared' overrides DB 'personal' fails closed (unreadable), never 'personal'
+      const failingOriginEngine = {
+        getConfig: async (k: string) => {
+          if (k === BRAIN_AUDIENCE_KEY) return 'personal';
+          if (k === BRAIN_AUDIENCE_ORIGIN_KEY) throw new Error('transient DB read error');
+          return null;
+        },
+      };
+      expect(await readDeclaredBrainAudience(failingOriginEngine, updatedCfg as never)).toEqual({ value: null, source: null, unreadable: true });
+
+      // Auto-stamped personal yields automatically when access.serves='several' (e.g. gbrain access serves several / team), while explicit personal stays
+      const servesSeveralAutoEngine = {
+        getConfig: async (k: string) => {
+          if (k === BRAIN_AUDIENCE_KEY) return 'personal';
+          if (k === BRAIN_AUDIENCE_ORIGIN_KEY) return 'auto';
+          if (k === 'access.serves') return 'several';
+          return null;
+        },
+      };
+      expect(await readDeclaredBrainAudience(servesSeveralAutoEngine, null)).toEqual({ value: null, source: null });
+      const servesSeveralExplicitEngine = {
+        getConfig: async (k: string) => {
+          if (k === BRAIN_AUDIENCE_KEY) return 'personal';
+          if (k === 'access.serves') return 'several';
+          return null;
+        },
+      };
+      expect(await readDeclaredBrainAudience(servesSeveralExplicitEngine, null)).toEqual({ value: 'personal', source: 'db' });
     });
   });
 });

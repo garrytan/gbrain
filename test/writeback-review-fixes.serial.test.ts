@@ -177,28 +177,27 @@ describe('brain.audience dual-plane + interview declaration (#31/#32)', () => {
     });
   });
 
-  test('interview SURFACE_MULTIUSER → single-principal declares personal, shared declares shared, set-if-unset (#11372)', async () => {
+  test('interview SURFACE_MULTIUSER=shared → file-plane declaration; set-if-unset; single-principal declares nothing', async () => {
     const parent = mkdtempSync(join(tmpdir(), 'gb-aud2-'));
     const ws = join(parent, 'ws');
     mkdirSync(join(ws, 'state'), { recursive: true });
     await withEnv({ GBRAIN_HOME: parent }, async () => {
       initState(ws);
-      // default (single-principal) → declares personal (#11372)
-      await captureLog(async () => applyDeclaredAudienceFromInterview(ws));
-      const cfg0 = JSON.parse(readFileSync(join(parent, '.gbrain', 'config.json'), 'utf8')) as { brain?: { audience?: string } };
-      expect(cfg0.brain?.audience).toBe('personal');
+      // default (single-principal) → nothing declared
+      applyDeclaredAudienceFromInterview(ws);
+      expect(existsSync(join(parent, '.gbrain', 'config.json'))).toBe(false);
 
-      // set-if-unset: an existing explicit declaration is never overwritten
       setAnswer(ws, 'SURFACE_MULTIUSER', 'shared');
       await captureLog(async () => applyDeclaredAudienceFromInterview(ws));
-      const cfg1 = JSON.parse(readFileSync(join(parent, '.gbrain', 'config.json'), 'utf8')) as { brain?: { audience?: string } };
-      expect(cfg1.brain?.audience).toBe('personal');
+      const cfg = JSON.parse(readFileSync(join(parent, '.gbrain', 'config.json'), 'utf8')) as { brain?: { audience?: string } };
+      expect(cfg.brain?.audience).toBe('shared');
 
-      // fresh config with SURFACE_MULTIUSER=shared → declares shared
-      rmSync(join(parent, '.gbrain', 'config.json'));
-      await captureLog(async () => applyDeclaredAudienceFromInterview(ws));
+      // set-if-unset: an existing explicit declaration is never overwritten
+      cfg.brain!.audience = 'personal';
+      writeFileSync(join(parent, '.gbrain', 'config.json'), JSON.stringify(cfg));
+      applyDeclaredAudienceFromInterview(ws);
       const cfg2 = JSON.parse(readFileSync(join(parent, '.gbrain', 'config.json'), 'utf8')) as { brain?: { audience?: string } };
-      expect(cfg2.brain?.audience).toBe('shared');
+      expect(cfg2.brain?.audience).toBe('personal');
     });
   });
 

@@ -343,6 +343,30 @@ for (const kind of testBackends()) {
       );
       expect(afterNarrow).toHaveLength(0);
 
+      // Simulate line-586 historical narrowing (superseded row narrowed to private) then replay as world: must still NOT resurrect
+      await engine.executeRaw("UPDATE facts SET visibility = 'private' WHERE id = $1", [oldWorldId]);
+      await replaceConversationFacts(
+        engine,
+        'default',
+        convSlug,
+        [{
+          fact: 'Alice works at Acme.',
+          kind: 'fact',
+          entity_slug: 'people/alice-example',
+          visibility: 'world',
+          source: CONVERSATION_FACTS_SOURCE_PREFIX + ':v2b',
+          confidence: 0.9,
+          notability: 'medium',
+          valid_from: new Date('2026-04-02T00:00:00Z'),
+        }],
+        { skipRelinkCarry: true },
+      );
+      const afterRoundTrip = await engine.executeRaw<{ id: number }>(
+        "SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND expired_at IS NULL AND superseded_by IS NULL",
+        [convSlug],
+      );
+      expect(afterRoundTrip).toHaveLength(0);
+
       // A -> B -> A with a NEWER valid_from IS admitted
       await replaceConversationFacts(
         engine,
