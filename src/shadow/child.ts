@@ -244,7 +244,7 @@ async function openRustStore(
   // The first one must find the seed the child read before it opened, the seed its evidence epoch names.
   const guard = storeGuard(shadowDir, { waitMs: deps.admissionWaitMs, pollMs: deps.admissionPollMs, expectSeedId: startSeedId });
   try {
-    const open = deps.openEngine ?? ((addon, store, admit, verifyStore) => openRustEngine({ addon, databasePath: store, seeded: true, admit, verifyStore }) as unknown as ShadowEngine);
+    const open = deps.openEngine ?? ((addon, store, admit, verifyStore) => openRustEngine({ addon, databasePath: store, admit, verifyStore }) as unknown as ShadowEngine);
     const storePath = join(shadowDir, 'store');
     engine = open(load.addon, storePath, guard.admit, guard.verifyStore);
     // A connect that never returns would keep the exit deadline (armed after input ends) from ever starting; a child with a deadline gives up on it.

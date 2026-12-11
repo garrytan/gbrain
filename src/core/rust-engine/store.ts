@@ -80,6 +80,8 @@ export interface RustStore {
    * not reported; an unknown relation in `primaryMax` is `invalid_argument`.
    */
   allocatorCheck(seedId: string, primaryMax: Record<string, string | null>): Promise<SeedAllocatorCheck[]>;
+  /** Raises every id counter so its next id is above the floor (the primary's highest id per relation); never lowers one. Resolves the allocatorCheck report taken after the write. */
+  allocatorAdvance(seedId: string, primaryFloor: Record<string, string | null>): Promise<SeedAllocatorCheck[]>;
   /** The store's fact fingerprints of `texts`: the normalized one and the earlier raw-text one. */
   factFingerprints(texts: string[]): Promise<FactFingerprints[]>;
   /**
@@ -111,8 +113,17 @@ export interface RustStore {
    * does not match the store and `invalid_state` for a restore id already applied; each leaves the store as it was.
    */
   restoreQuarantine(plan: RestoreQuarantinePlan): Promise<RestoreQuarantineReport>;
+  /**
+   * `gbrain engine swap --to rust` only (rust/docs/store/swap-fence.md): `install` fences every store write for the
+   * run until `accept` records that its route probe passed; `read` returns the marker, or null when no run ever
+   * fenced the store. Rejects `invalid_state` for another run's fence. Refused writes reject `engine_swap_write_fenced`.
+   */
+  swapFence(op: 'install' | 'accept' | 'read', runId?: string): Promise<SwapFenceMarker | null>;
   close(): Promise<void>;
 }
+
+/** The engine swap's fence record in a Rust store. */
+export interface SwapFenceMarker { run_id: string; state: 'fenced' | 'accepted' }
 
 /** What `snapshotTo` takes. The two test seams only slow a copy down so a test can reach its middle. */
 export interface StoreSnapshotOptions {
@@ -324,6 +335,7 @@ export async function openRustStore(addon: object, databasePath: string, options
     relationDigest: (seedId, relation, lo, hi) => call('relationDigest', () => brain.relationDigest(seedId, relation, lo, hi)),
     relationEntries: (seedId, relation, lo, hi, limit) => call('relationEntries', () => brain.relationEntries(seedId, relation, lo, hi, limit)),
     allocatorCheck: (seedId, primaryMax) => call('allocatorCheck', () => brain.allocatorCheck(seedId, primaryMax)),
+    allocatorAdvance: (seedId, primaryFloor) => call('allocatorAdvance', () => brain.allocatorAdvance(seedId, primaryFloor)),
     factFingerprints: (texts) => call('factFingerprints', () => brain.factFingerprints(texts)),
     seedPlan: () => call('seedPlan', () => brain.seedPlan()),
     snapshotTo: (target, options) => call('snapshotTo', () => brain.snapshotTo(target, { v: 1, ...options })),
@@ -333,6 +345,7 @@ export async function openRustStore(addon: object, databasePath: string, options
     },
     restoreCensus: (purgeRequestIds) => call('restoreCensus', () => brain.restoreCensus(purgeRequestIds)),
     restoreQuarantine: (plan) => call('restoreQuarantine', () => brain.restoreQuarantine(plan)),
+    swapFence: (op, runId) => call('swapFence', () => brain.swapFence(op, runId ?? null)),
     async close() {
       try { await brain.close(); } finally { await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).catch(() => undefined); }
     },
@@ -414,6 +427,22 @@ export async function verifyStoreDir(addon: object, dir: string, expected?: Stor
     return await pool.verifyStoreDir(dir, { v: 1, ...(expected ? { expected } : {}) }) as StoreVerifyReport;
   } catch (error) {
     throw mapStoreError(error, { member: 'verifyStoreDir' });
+  } finally {
+    await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
+  }
+}
+
+/**
+ * The seed plan of this addon build, read without opening a store (`Pool#seedPlan`): no store, lock or writer, so it
+ * answers while the shadow child holds the store. Advisory: the swap's fence step reads the store's own plan
+ * (`seedPlan` RPC) and refuses when the two differ.
+ */
+export async function readSeedPlanWithoutStore(addon: object): Promise<SeedPlan> {
+  const { Pool } = addon as { Pool: new (threads: number) => StorePool & { seedPlan?: () => unknown } };
+  const pool = new Pool(1);
+  try {
+    if (typeof pool.seedPlan !== 'function') throw new Error('this addon has no Pool#seedPlan');
+    return pool.seedPlan() as SeedPlan;
   } finally {
     await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
   }

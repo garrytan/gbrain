@@ -26,7 +26,7 @@ import { callerIsRemote, ownerConnectionFor, ownerRejoinFor, untilCallEnds, type
 import { ownerGone, ownerIpcRefusal } from './routes.ts';
 
 export type WholeOperationName =
-  | 'importFromContent' | 'importFromFile' | 'importImageFile' | 'importManagedFiles' | 'snapshotStore' | 'snapshotStatus';
+  | 'importFromContent' | 'importFromFile' | 'importImageFile' | 'importManagedFiles' | 'snapshotStore' | 'snapshotStatus' | 'engineSwapFence';
 
 /** True when `engine` reaches its brain through another process (a client of the Rust brain's owner). */
 export function isOwnerClient(engine: object): boolean {
@@ -42,6 +42,7 @@ const PATH_ARGS: Readonly<Record<WholeOperationName, readonly number[]>> = {
   importManagedFiles: [],
   snapshotStore: [0],
   snapshotStatus: [],
+  engineSwapFence: [],
 };
 
 /**
