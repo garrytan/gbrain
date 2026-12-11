@@ -8,7 +8,7 @@ Never merge this branch. Living file: updated after each step.
 | `rust-engine/multiuser` | 39bb3153b0 | Do not push. |
 | `vorflux/multiuser-trunk7-backup` | 5cafa46b5b | Never move. |
 | `vorflux/mu-slug-exact` | see log below | ff only. |
-| `vorflux/mu-unitB` | 8112dc532f | Unit B in progress (ff only). |
+| `vorflux/mu-unitB` | e0ae736195 | Unit B in progress (ff only). |
 
 ## Env
 Worktree /var/tmp/wt-mu17, CARGO_TARGET_DIR=/home/ubuntu/.cache/cargo-target/wt-mu17, CARGO_PROFILE_DEV_DEBUG=line-tables-only.
@@ -204,3 +204,27 @@ Probe (PGLite, 1.45 MB page: 4 truth segments + 1 timeline segment, 471 chunk ro
 
 ## C3-6a residual vs master: master counts the same way
 - master b102b1934d, pglite, same remote caller (no member, brain with no members and no readers lists): "Keyword matches: 1 page" for the hidden-only word, and master shows the bullet text itself to this caller. Parity item: named residual with a follow-up.
+
+## COST ruling A + read-cost fix (2026-12-11 ~06:55 UTC): DONE, pushed. mu-unitB = e0ae736195
+- 953a2168e3 red (tests), e0ae736195 fix. The red commit alone may not typecheck: its tests name the new member.
+- New engine member readAnyPageHiddenFromCaller(sourceId, {policy}): `SELECT 1 FROM pages WHERE source_id=$1 AND NOT <policy> LIMIT 1` (same predicate as readPageHiddenFromCaller; live and soft-deleted rows count). PGLite, Postgres, Rust store + napi + StoreMember, owner IPC remote read, served arg scope (source outside the grant answers true). Interface member in engine-members/read-statements.ts (engine.ts net zero).
+- Gate: remoteSourceHidesAnyOnce(ctx-or-call, engine, sourceId), memoized once per request and source; any error answers true (fail closed, current path). Used in hidden-citation-chunks pageView (segmented branch), get-page-body assertSegmentedReadsPermitted, assertSegmentedBodyPermitted and the tailDigest hiddenIn.
+- Per-source exactness: hiddenBlocks resolves each citation with resolveSlugWithAlias(block.source, sourceId) and tests it with remoteTargetHidden(engine,true,sourceId,slug), which only calls readPageHiddenFromCaller(sourceId, slug); a missing slug is not hidden. assertNoHiddenSourceBlocks uses the same pair in the same sourceId. A citation can only resolve inside the hit's own source, so "no page of this source is hidden" proves no citation is hidden.
+- Green: hidden-citation-segment-fallback 11/0, page-visibility 9/0, hidden-citation-chunks 3/0, keyword-count 3/0, keyword-match 2/0 on 5 arms. pglite+pg: segmented-hidden-citation 5/0, read-cost 4/0, segmented-evidence-read-cost 1/0 (bound unchanged), segmented-evidence 5/0, remote-privacy-sweep 440/0, page-visibility-sql-pin 23/0. cargo page_visibility 15/0, access_flag 10/0.
+- Revert-red (hidden-citation-chunks.ts + get-page-body.ts restored from 8112dc532f): fallback 6p/5f on 5 arms ((g) segment_read true; (h)-(k) declaredButNotCalled), read-cost 0/4 pglite+pg, segmented-evidence-read-cost 0/1 pglite+pg, read-cost bisect case 0/1 pglite+pg. Member revert-red: pglite only (parity 0/1 before the member existed) plus the new cargo test.
+- Named residual (follow-up): when the caller has any hidden page in the source, segmented evidence, get_chunks and get_page still read the page whole.
+- Slip, now fixed: the SRF commits be88ffbfe7/8112dc532f shipped a TS2769 typecheck error in hidden-citation-segment-fallback.test.ts (kept/dropped). Fixed in 953a2168e3 by typing them Record<string, boolean>.
+- Untraced row: served-remote-proof-inventory.tsv row for readAnyPageHiddenFromCaller was hand-inserted (unproven, basis none, owner L3b), from the static run, not traced.
+- rust-census.json not regenerated (runtime census product, not gated; check:derived-census passes).
+- Follow-up: hidden-citation-segment-fallback and page-visibility.test.ts are not in rust-served-set.tsv.
+- Tallies: hidden-citation-segment-fallback 6 -> 11, page-visibility.test.ts 8 -> 9.
+
+## read-cost.test.ts bisect: fixed in the lane by the COST commit
+- First bad first-parent commit 5e59cae35f (merge of Unit A); inside Unit A the first bad commit is f659d6534b ("Citations of unreadable pages stay hidden on every remaining surface"): assertSegmentedReadsPermitted read every segment text for every remote caller, plus the tailDigest hiddenIn check.
+- N3-7 (98779d1ae2) skipped the assert for body 'none' but made tailDigest scan the whole region, so body 'none' stayed red.
+- Fix: the same cheap-read gate. read-cost 4/0 pglite+pg. Logs /var/tmp/mu17/bisect/.
+
+## C3-6a follow-up
+- Accepted as a named parity residual: master counts the same way (see above). KEYWORD_COUNT_CAP is 10,000.
+
+## Next: C3-4 (test-first), then closure naming and READY.
