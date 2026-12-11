@@ -17,11 +17,14 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
 import { dedupConversationChunks } from '../../src/core/search/dedup.ts';
 import { selectRareLexRerankCandidates } from '../../src/core/search/keyword-or-rarity.ts';
-import { resolveEffectiveRerankerOpts } from '../../src/core/search/hybrid/rank.ts';
+import { assembleRerankPool, capConversationHead, resolveEffectiveRerankerOpts } from '../../src/core/search/hybrid/rank.ts';
 import { knobsHash, resolveSearchMode } from '../../src/core/search/mode.ts';
+import { operationsByName } from '../../src/core/operations.ts';
+import type { OperationContext } from '../../src/core/ops/contract.ts';
 import {
   configureGateway,
   resetGateway,
+  __setEmbedTransportForTests,
   __setRerankTransportForTests,
   type RerankInput,
   type RerankResult,
@@ -69,15 +72,18 @@ describe('GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite)',
       embedding_dimensions: DIM,
       env: { OPENAI_API_KEY: 'sk-test-step-a', VOYAGE_API_KEY: 'pa-test-step-a' },
     });
+    __setEmbedTransportForTests(null);
     __setRerankTransportForTests(null);
   });
 
   afterEach(() => {
+    __setEmbedTransportForTests(null);
     __setRerankTransportForTests(null);
     resetGateway();
   });
 
   afterAll(async () => {
+    __setEmbedTransportForTests(null);
     __setRerankTransportForTests(null);
     resetGateway();
     await engine.disconnect();
@@ -1043,6 +1049,187 @@ describe('GST-6233 Step A — query-time multi-hop retrieval bugfixes (PGLite)',
       expect(capturedDegraded?.some((d) => d.stage === 'reranker_skipped' && d.reason === 'egress_denied')).toBe(true);
     }, 60_000);
   });
+
+  describe('Step 11 outside-voice fixes — keyword_fill strip, persisted top_n_in, generated provenance, conversation head cap', () => {
+    test('public search and query operations preserve B3 orFill rare hit at rank 1 without keyword_fill stripping', async () => {
+      // 1 strict hit matching all 3 query words (so 1 <= strict < 5 triggers orFill).
+      await seedPage('chat/fill-strict-1', {
+        type: 'conversation',
+        title: 'Strict 1',
+        chunks: [{ text: 'cobalt lantern quasarword brief note', embedding: vec2(18, 0.96, 800) }],
+      });
+      // Background vector pages push the rare page outside vector top-N.
+      for (let i = 0; i < 6; i++) {
+        await seedPage(`chat/fill-bg-${i}`, {
+          type: 'conversation',
+          title: `Fill BG ${i}`,
+          chunks: [{ text: `background topic chatter ${i}`, embedding: vec2(18, 0.94 - i * 0.02, 801 + i) }],
+        });
+      }
+      // Rare page holds only 'quasarword' (not 'cobalt' or 'lantern'), low vector cosine -> admitted only via orFill.
+      await seedPage('chat/fill-rare-winner', {
+        type: 'conversation',
+        title: 'Rare Winner',
+        chunks: [{ text: 'quasarword definitive answer details', embedding: vec2(18, 0.05, 820) }],
+      });
+      await engine.setConfig('search.reranker.enabled', 'true');
+      await engine.setConfig('search.reranker.top_n_in', '6');
+      __setEmbedTransportForTests(async ({ values }) => ({
+        values,
+        embeddings: values.map(() => Array.from(basis(18))),
+        usage: { tokens: values.length },
+        warnings: [],
+      }));
+      __setRerankTransportForTests(async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { documents: string[] };
+        const results = body.documents
+          .map((doc, index) => ({
+            index,
+            relevance_score: doc.includes('quasarword definitive answer details') ? 0.99 : 0.40 - index * 0.02,
+          }))
+          .sort((a, b) => b.relevance_score - a.relevance_score);
+        return new Response(JSON.stringify({ results }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+      const ctx = {
+        engine,
+        remote: false,
+        config: { engine: 'pglite' },
+        dryRun: false,
+        logger: { info() {}, warn() {}, error() {} },
+      } as unknown as OperationContext;
+
+      const searchOut = await operationsByName.search!.handler(ctx, {
+        query: 'cobalt lantern quasarword',
+        limit: 5,
+        expand: false,
+      }) as Array<{ slug: string; keyword_fill?: boolean }>;
+      const queryOut = await operationsByName.query!.handler(ctx, {
+        query: 'cobalt lantern quasarword',
+        limit: 5,
+        expand: false,
+      }) as Array<{ slug: string; keyword_fill?: boolean }>;
+
+      expect(searchOut[0]?.slug).toBe('chat/fill-rare-winner');
+      expect(searchOut[0]?.keyword_fill).toBeUndefined();
+      expect(queryOut[0]?.slug).toBe('chat/fill-rare-winner');
+      expect(queryOut[0]?.keyword_fill).toBeUndefined();
+    }, 60_000);
+
+    test('persisted search.reranker.top_n_in config override is never overridden by large caller limit', async () => {
+      for (let i = 0; i < 15; i++) {
+        await seedPage(`chat/cap-cfg-${String(i).padStart(2, '0')}`, {
+          type: 'conversation',
+          title: `Cap Cfg ${i}`,
+          chunks: [{ text: `persisted cap test document ${i}`, embedding: vec2(19, 0.98 - i * 0.01, 830 + i) }],
+        });
+      }
+      await engine.setConfig('search.reranker.enabled', 'true');
+      await engine.setConfig('search.reranker.top_n_in', '5');
+      let seenDocs = 0;
+      __setRerankTransportForTests(async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { documents: string[] };
+        seenDocs = body.documents.length;
+        const results = body.documents.map((_, index) => ({ index, relevance_score: 1 - index * 0.01 }));
+        return new Response(JSON.stringify({ results }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      await hybridSearch(engine, 'persisted cap test', {
+        limit: 40,
+        expansion: false,
+        queryEmbedFn: async () => basis(19),
+      });
+
+      expect(seenDocs).toBe(5);
+    }, 60_000);
+
+    test('rare-tail admitted generated page receives provenance=generated stamp', async () => {
+      for (let i = 0; i < 6; i++) {
+        await seedPage(`chat/gen-bg-${i}`, {
+          type: 'conversation',
+          title: `Gen BG ${i}`,
+          chunks: [{ text: `unrelated generated test background ${i}`, embedding: vec2(20, 0.98 - i * 0.02, 860 + i) }],
+        });
+      }
+      await seedPage('notes/dream-generated-rare', {
+        type: 'note',
+        title: 'Dream Generated',
+        frontmatter: { dream_generated: true },
+        chunks: [{ text: 'solsticedreamtoken synthesized summary', embedding: vec2(20, 0.03, 870) }],
+      });
+
+      const out = await hybridSearch(engine, 'solsticedreamtoken unfoundcompanion', {
+        limit: 10,
+        expansion: false,
+        queryEmbedFn: async () => basis(20),
+        reranker: {
+          enabled: true,
+          topNIn: 6,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> =>
+            input.documents
+              .map((doc, index) => ({
+                index,
+                relevanceScore: doc.includes('solsticedreamtoken') ? 0.99 : 0.40 - index * 0.02,
+              }))
+              .sort((a, b) => b.relevanceScore - a.relevanceScore),
+        },
+      });
+
+      const genRow = out.find((r) => r.slug === 'notes/dream-generated-rare');
+      expect(genRow?.provenance).toBe('generated');
+    }, 60_000);
+
+    test('pre-existing >2 chunks of one conversation page are capped to 2ch/page in rerank head with backfill', async () => {
+      await seedPage('chat/over-chunked-conv', {
+        type: 'conversation',
+        title: 'Over Chunked',
+        chunks: [
+          { text: 'Over chunk 0', embedding: vec2(21, 0.99, 880) },
+          { text: 'Over chunk 1', embedding: vec2(21, 0.98, 881) },
+          { text: 'Over chunk 2', embedding: vec2(21, 0.97, 882) },
+          { text: 'Over chunk 3', embedding: vec2(21, 0.96, 883) },
+        ],
+      });
+      await seedPage('notes/backfill-a', {
+        type: 'note',
+        title: 'Backfill A',
+        chunks: [{ text: 'Backfill note alpha', embedding: vec2(21, 0.90, 884) }],
+      });
+      await seedPage('notes/backfill-b', {
+        type: 'note',
+        title: 'Backfill B',
+        chunks: [{ text: 'Backfill note beta', embedding: vec2(21, 0.85, 885) }],
+      });
+
+      let rerankDocs: string[] = [];
+      await hybridSearch(engine, 'over chunked backfill', {
+        limit: 4,
+        expansion: false,
+        dedupOpts: { maxPerPage: 4 },
+        queryEmbedFn: async () => basis(21),
+        reranker: {
+          enabled: true,
+          topNIn: 4,
+          topNOut: null,
+          rerankerFn: async (input: RerankInput): Promise<RerankResult[]> => {
+            rerankDocs = input.documents;
+            return input.documents.map((_, index) => ({ index, relevanceScore: 1 - index * 0.01 }));
+          },
+        },
+      });
+
+      const overConvDocs = rerankDocs.filter((d) => d.includes('Over chunk'));
+      expect(overConvDocs.length).toBe(2);
+      expect(rerankDocs.some((d) => d.includes('Backfill note alpha'))).toBe(true);
+      expect(rerankDocs.some((d) => d.includes('Backfill note beta'))).toBe(true);
+    }, 60_000);
+  });
 });
 
 describe('GST-6233 Step A — pure helper invariants (B1, B2, B3, cache key)', () => {
@@ -1116,5 +1303,81 @@ describe('GST-6233 Step A — pure helper invariants (B1, B2, B3, cache key)', (
       'chat/r-6',
       'chat/r-7',
     ]);
+  });
+
+  test('resolveEffectiveRerankerOpts preserves persisted modeInput.overrides.reranker_top_n_in cap', () => {
+    const capped = resolveSearchMode({ mode: 'balanced', overrides: { reranker_top_n_in: 5 } });
+    expect(
+      resolveEffectiveRerankerOpts({
+        opts: undefined,
+        resolvedMode: capped,
+        modeInput: { overrides: { reranker_top_n_in: 5 } },
+        limit: 40,
+      }).topNIn,
+    ).toBe(5);
+  });
+
+  test('assembleRerankPool preserves unrelated chunk_id=0 tail rows and enforces session cap across head+tail', () => {
+    const mk = (slug: string, chunk_id: number, type: 'conversation' | 'note' = 'note', relaxed = false): SearchResult => ({
+      slug,
+      page_id: 1,
+      title: slug,
+      type,
+      source_id: 'default',
+      chunk_id,
+      chunk_index: 0,
+      chunk_text: slug,
+      chunk_source: 'compiled_truth',
+      score: 1,
+      stale: false,
+      ...(relaxed ? { keyword_relaxed: true as const } : {}),
+    });
+    // chunk_id=0 in both head and tail on different pages: tail row MUST survive.
+    const dedupedZero = [mk('notes/title-head', 0), mk('notes/body-1', 10), mk('notes/title-tail', 0)];
+    const resZero = assembleRerankPool(dedupedZero, 2, [], [mk('notes/rare-1', 99, 'note', true)], () => true, false);
+    expect(resZero.pool.map((r) => r.slug)).toContain('notes/title-tail');
+
+    // capSessions=true: rare admission from session 'chat/s1' drops any tail row also in session 'chat/s1'.
+    const dedupedSess = [
+      mk('chat/s0/p1', 1, 'conversation'),
+      mk('chat/s2/p1', 2, 'conversation'),
+      mk('chat/s3/p1', 3, 'conversation'),
+      mk('chat/s4/p1', 4, 'conversation'),
+      mk('chat/s1/tail', 5, 'conversation'),
+    ];
+    const resSess = assembleRerankPool(dedupedSess, 4, [], [mk('chat/s1/rare', 6, 'conversation', true)], () => true, true);
+    expect(resSess.pool.filter((r) => r.slug.startsWith('chat/s1/')).map((r) => r.slug)).toEqual(['chat/s1/rare']);
+  });
+
+  test('capConversationHead caps pre-existing >2 chunks per conversation and backfills freed slots', () => {
+    const mk = (slug: string, chunk_id: number, type: 'conversation' | 'note'): SearchResult => ({
+      slug,
+      page_id: 1,
+      title: slug,
+      type,
+      source_id: 'default',
+      chunk_id,
+      chunk_index: chunk_id,
+      chunk_text: `${slug}#${chunk_id}`,
+      chunk_source: 'compiled_truth',
+      score: 1,
+      stale: false,
+    });
+    const rows = [
+      mk('chat/c1', 1, 'conversation'),
+      mk('chat/c1', 2, 'conversation'),
+      mk('chat/c1', 3, 'conversation'),
+      mk('chat/c1', 4, 'conversation'),
+      mk('notes/n1', 5, 'note'),
+      mk('notes/n2', 6, 'note'),
+    ];
+    const capped = capConversationHead(rows, 4);
+    expect(capped.slice(0, 4).map((r) => `${r.slug}#${r.chunk_id}`)).toEqual([
+      'chat/c1#1',
+      'chat/c1#2',
+      'notes/n1#5',
+      'notes/n2#6',
+    ]);
+    expect(capped.slice(4).map((r) => `${r.slug}#${r.chunk_id}`)).toEqual(['chat/c1#3', 'chat/c1#4']);
   });
 });
