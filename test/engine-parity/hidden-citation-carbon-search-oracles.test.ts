@@ -13,6 +13,7 @@ import { addMember, bindCredential } from '../../src/core/access/members.ts';
 import { mintLegacyToken } from '../../src/core/token-mint.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { NoticeLedger } from '../../src/core/notice-ledger.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
 import { parityArms } from './harness.ts';
@@ -57,8 +58,8 @@ async function seed(engine: BrainEngine): Promise<Caller> {
 
 async function reply(engine: BrainEngine, tool: string, params: Record<string, unknown>, auth?: Caller): Promise<{ text: string; meta: { retrieval?: Record<string, unknown> } | null }> {
   const out = await dispatchToolCall(engine, tool, { ...params, include_meta: true }, auth
-    ? { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] }
-    : { remote: false, sourceId: 'default' });
+    ? { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'], noticeLedger: new NoticeLedger() }
+    : { remote: false, sourceId: 'default', noticeLedger: new NoticeLedger() }); // a fresh ledger: an info notice shows once per ledger, so a shared one would answer the second call differently
   const meta = JSON.parse(JSON.stringify((out as { _meta?: unknown })._meta ?? null)) as { retrieval?: Record<string, unknown> } | null;
   if (meta?.retrieval) delete meta.retrieval.timings; // wall-clock time differs between any two calls
   return { text: out.content.map(c => c.text).join('\n'), meta };
@@ -143,4 +144,35 @@ parityTest('a single-word query or search for a hidden word answers a remote mem
   const { differs, replies } = await oracleDiffs(engine, alice, [['search', 'search', w => ({ query: w })], ['query', 'query', w => ({ query: w })]], call);
   expect(differs).toEqual([]);
   return replies;
+});
+
+const EXPLAIN: Array<[string, string, (w: string) => Record<string, unknown>]> = [
+  ['search explain_target', 'search', w => ({ query: w, explain_target: PAGE })],
+  ['query explain_target', 'query', w => ({ query: w, explain_target: PAGE })],
+];
+
+parityTest('explain_target on a hidden word answers a remote member as it does for an absent word, not as a returned page', {
+  methods: ['putPage', 'matchTextsToWebsearch'],
+}, async engine => {
+  const alice = await seed(engine);
+  const { differs, replies } = await oracleDiffs(engine, alice, EXPLAIN, call);
+  // The hidden word's page is not a returned page: the reply says rank 1 only for a bullet the reader cannot read.
+  expect(Object.entries(replies).map(([name, reply]) => [name, reply.includes('"code":"target_returned"')])).toEqual([['search explain_target', false], ['query explain_target', false]]);
+  expect(differs).toEqual([]);
+  return replies;
+});
+
+parityTest('explain_target still ranks a page for a public word (remote) and for a hidden word (the trusted local caller)', {
+  methods: ['putPage'],
+}, async engine => {
+  const alice = await seed(engine);
+  const out: Record<string, string> = {};
+  for (const [name, tool] of [['search', 'search'], ['query', 'query']] as const) {
+    const remotePublic = await call(engine, tool, { query: 'Zqrowanoraclepublic', explain_target: PAGE }, alice);
+    out[`${name} remote public`] = /"code":"(target_[a-z_]+)"/.exec(remotePublic)?.[1] ?? 'none';
+    const localHidden = await call(engine, tool, { query: SECRET, explain_target: PAGE });
+    out[`${name} local hidden`] = /"code":"(target_[a-z_]+)"/.exec(localHidden)?.[1] ?? 'none';
+  }
+  expect(out).toEqual({ 'search remote public': 'target_returned', 'search local hidden': 'target_returned', 'query remote public': 'target_returned', 'query local hidden': 'target_returned' });
+  return out;
 });
