@@ -24,7 +24,8 @@ function plainRecord(value: unknown): value is Record<string, unknown> {
 /**
  * The sources a call writes `storedSlug` in, read from the member's own slots, or null when the claim cannot apply:
  * an unlisted member, a target that is not byte-equal, or an options record of the wrong shape. lockPageKeys names
- * each key's source; every key whose slug is `storedSlug` must be a plain record with a string source.
+ * each key's source; every key whose slug is `storedSlug` must be a plain record with a string source. An empty source
+ * id names no source, so it drops the claim.
  */
 function claimedSources(member: string, storedSlug: string, args: unknown[]): string[] | null {
   if (member === 'lockPageKeys') {
@@ -34,7 +35,7 @@ function claimedSources(member: string, storedSlug: string, args: unknown[]): st
     for (const key of keys) {
       if (!plainRecord(key)) return null;
       if (key.slug !== storedSlug) continue;
-      if (typeof key.sourceId !== 'string') return null;
+      if (typeof key.sourceId !== 'string' || key.sourceId.length === 0) return null;
       sources.add(key.sourceId);
     }
     return sources.size ? [...sources] : null;
@@ -45,7 +46,7 @@ function claimedSources(member: string, storedSlug: string, args: unknown[]): st
   if (opts === undefined) return ['default'];
   if (!plainRecord(opts)) return null;
   if (opts.sourceId === undefined) return ['default'];
-  return typeof opts.sourceId === 'string' ? [opts.sourceId] : null;
+  return typeof opts.sourceId === 'string' && opts.sourceId.length > 0 ? [opts.sourceId] : null;
 }
 
 /**
@@ -68,7 +69,7 @@ export async function storedSlugClaimHolds(engine: unknown, member: string, stor
   const sources = claimedSources(member, storedSlug, args);
   if (!sources) return false;
   if (ctx.claim && sources.some(source => source !== ctx.claim!.sourceId)) return false;
-  const reader = engine as { readPageSnapshot?(slug: string, opts: object): Promise<{ page?: { slug?: unknown; deleted_at?: unknown } } | null> };
+  const reader = engine as { readPageSnapshot?(slug: string, opts: object): Promise<{ page?: { slug?: unknown; source_id?: unknown; deleted_at?: unknown } } | null> };
   if (typeof reader.readPageSnapshot !== 'function') return false;
   for (const sourceId of sources) {
     // A caller with an access record reads under its page policy (a page it may not read is missing); one without is entitled.
@@ -76,7 +77,8 @@ export async function storedSlugClaimHolds(engine: unknown, member: string, stor
     try {
       const snapshot = await withRemoteCaller(ctx.remote, () => withMemberClaim(ctx.claim,
         () => (ctx.access ? withCallerAccess(ctx.access, read) : withoutCallerAccess(read))));
-      if (snapshot?.page?.slug !== storedSlug || (snapshot.page.deleted_at !== null && snapshot.page.deleted_at !== undefined)) return false;
+      // The page must be the one stored under that spelling in the source asked, not a row another source answered.
+      if (snapshot?.page?.slug !== storedSlug || snapshot.page.source_id !== sourceId || (snapshot.page.deleted_at !== null && snapshot.page.deleted_at !== undefined)) return false;
     } catch { return false; }
   }
   return true;

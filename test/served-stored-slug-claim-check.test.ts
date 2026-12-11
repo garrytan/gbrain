@@ -7,7 +7,8 @@
  *    lockPageKeys holds only when every key of the claimed slug names a live page.
  * 2. Fails on: a check that takes the source from the first object argument (a hostile PageInput chooses it), one that
  *    probes a source outside the member claim (an existence oracle), one that probes for a read, or one that checks
- *    only the first lock key.
+ *    only the first lock key, one that takes an empty source id as a source, or one that accepts a page read back from
+ *    another source than the one it asked.
  * 3. Seam: the engine's readPageSnapshot, replaced by a recorder over a fixed set of live rows.
  */
 import { describe, expect, test } from 'bun:test';
@@ -22,7 +23,7 @@ function recorder() {
   const engine = {
     async readPageSnapshot(slug: string, opts: { sourceId: string }) {
       reads.push({ slug, sourceId: opts.sourceId, claim: currentMemberClaim() });
-      return LIVE[opts.sourceId]?.includes(slug) ? { page: { slug, deleted_at: null } } : null;
+      return LIVE[opts.sourceId]?.includes(slug) ? { page: { slug, deleted_at: null, source_id: opts.sourceId } } : null;
     },
   };
   return { engine, reads };
@@ -90,6 +91,31 @@ describe('the stored-slug claim check', () => {
     const { engine, reads } = recorder();
     await storedSlugClaimHolds(engine, 'putPage', 'Notes/Cap', ['Notes/Cap', page, { sourceId: 'team' }], ctx);
     expect(reads.map(r => r.claim)).toEqual([teamOnly]);
+  });
+
+  test('a source must be named (no empty id), and the page read must come back from that source', async () => {
+    const key = (sourceId: unknown) => ({ sourceId, slug: 'Notes/Cap' });
+    // A reader that answers every source with the default page: a check that trusts the answer's slug alone holds.
+    const elsewhere = async (sourceId: string) => {
+      const reads: string[] = [];
+      const engine = { async readPageSnapshot(slug: string, opts: { sourceId: string }) {
+        reads.push(opts.sourceId);
+        return { page: { slug, deleted_at: null, source_id: 'default' } };
+      } };
+      const holds = await storedSlugClaimHolds(engine, 'putPage', 'Notes/Cap', ['Notes/Cap', page, { sourceId }], entitled);
+      return { holds, reads };
+    };
+    expect({
+      'putPage, empty source': await check('putPage', ['Notes/Cap', page, { sourceId: '' }]),
+      'lockPageKeys, empty source': await check('lockPageKeys', [[key('default'), key('')]]),
+      'page from the asked source': await elsewhere('default'),
+      'page from another source': await elsewhere('team'),
+    }).toEqual({
+      'putPage, empty source': { holds: false, reads: [] },
+      'lockPageKeys, empty source': { holds: false, reads: [] },
+      'page from the asked source': { holds: true, reads: ['default'] },
+      'page from another source': { holds: false, reads: ['team'] },
+    });
   });
 
   test('lockPageKeys holds only when every key of the claimed slug names a live page', async () => {
