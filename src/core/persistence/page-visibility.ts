@@ -223,9 +223,7 @@ export async function remoteReadPolicyPart(engine: BrainEngine): Promise<'read' 
  */
 export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | undefined, sourceId: string, slug: string, memberAccessOnly = false): Promise<boolean> {
   if (remote === false) return false;
-  const policy = memberAccessOnly ? callerAccessAllowedSql('pages') : await remoteReadPolicySql(engine, 'pages');
-  const rows = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT ${policy} LIMIT 1`, [sourceId, slug]);
-  return rows.length > 0;
+  return engine.readPageHiddenFromCaller(sourceId, slug, { policy: memberAccessOnly ? 'access' : await remoteReadPolicyPart(engine) });
 }
 
 /**

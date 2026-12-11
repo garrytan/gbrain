@@ -7,8 +7,8 @@
 //!   and timeline entry rows at a listed stored tier above a cursor.
 //! - [`Store::list_version_trust_tiers`] / [`Store::list_version_reason_writers`]: the snapshot
 //!   tier of a version, and the type and tier of the write that replaced it.
-//! - [`Store::list_page_refs_by_ids`]: the source, slug and type of each listed page, for the
-//!   reads that quote a third-party page's rows.
+//! - [`Store::list_page_refs_by_ids`]: the source, slug, type and body storage of each listed
+//!   page, for the reads that quote a third-party page's rows and the hidden citation witness.
 //! - [`Store::list_page_quote_tiers`]: the type and tier of the listed pages, or of the live pages
 //!   with a slug in the listed sources, for the reads that quote a page's tags or event kind.
 //!
@@ -458,8 +458,9 @@ impl Store {
         Ok(out)
     }
 
-    /// `listPageRefsByIds`: the source, slug and stored type of each listed page record, deleted
-    /// or not, by id, once each. An id no page has (a purged page, a negative id) answers nothing.
+    /// `listPageRefsByIds`: the source, slug, stored type and body storage (`inline` or
+    /// `segmented`) of each listed page record, deleted or not, by id, once each. An id no page
+    /// has (a purged page, a negative id) answers nothing.
     pub fn list_page_refs_by_ids(&self, q: &PageIdsQuery) -> Result<Vec<Value>> {
         let read = self.read()?;
         let wanted: BTreeSet<u64> = q
@@ -470,11 +471,13 @@ impl Store {
         let mut out = Vec::new();
         for id in wanted {
             if let Some(page) = read_page_by_id(&*read, id)? {
+                let segmented = crate::page_body::purge_scan::page_is_segmented(&*read, page.id)?;
                 out.push(json!({
                     "id": page.id,
                     "source_id": page.source_id,
                     "slug": page.slug,
                     "type": page.page_type,
+                    "body_storage": if segmented { "segmented" } else { "inline" },
                 }));
             }
         }

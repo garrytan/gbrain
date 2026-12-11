@@ -169,7 +169,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "eece86f6a955632980c2eb32f5ad074c2f2bb698101134ce9a320c80d4734c59"],
 
-  ["store-members/index.ts", "14063f36609df062d2d7501c75ed2ba804a4afcd57a478a18f4021a93151817b"],
+  ["store-members/index.ts", "705e691eed2f72451dac580cb4fddf4efc946d70e6e8547aa7c48a3eda0942d2"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
@@ -177,7 +177,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "de8fa45449e924319531e95cfb8e10cab766ba2ae14965edbd5feb65893c7dd3"],
 
-  ["store-members/keyword.ts", "f0963c64093a8e5dd3b5ffce7c4099cc57f3ef9eddbcb55f4579e7243cc9de59"],
+  ["store-members/keyword.ts", "af7c4fa2250052b9d7ce3fa54a5881471abf1f86a70ec54c2f2689ea105ac868"],
 
   ["store-members/lexical-reads.ts", "951bf2a2b010c0807625ad745ca1daaf8b2229ff0cb53b57df03a92d8333854a"],
 
@@ -263,7 +263,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pool-pairs.ts", "1b053a022d9a5e91477b3d3c212b01d7eee103086e031bba88f376f39bbfe92f"],
 
-  ["store-members/private-provenance.ts", "7318acb4c95668e3db32676183b0b01f18b55887af11007354d911ebc6a2e3ce"],
+  ["store-members/private-provenance.ts", "7a4aa48223f115271603cfc55f7e4bdeb9647ac4d5c2d772383285c3adcebe56"],
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 
@@ -328,6 +328,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/transactions.ts", "76e11e4726b91e0498a82a915f1e3decb17e593b945f2c6e2e9b35a08c95dee3"],
 
   ["store-members/trust-fence.ts", "1d98db71fd437a258868a4a6e85a3a3c5a2f5a7aa1b84e62af8dcdcb5be6e86e"],
+
+  ["store-members/trust-tier-reads.ts", "8f7172e6663b5185aae943dd28750e48c42f6c9f236f0876731a31cc20a11b46"],
 
   ["store-members/trust-withdrawals.ts", "2e7e140c63b5d2a5dae917ce38f4ba220290ceeeff4bbd19c0155e0c7b79a9c4"],
 

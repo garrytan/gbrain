@@ -877,7 +877,7 @@ src/core/persistence/page-mutations.ts	execute_raw	4
 src/core/persistence/page-prepare.ts	execute_raw	11
 src/core/persistence/page-purge.ts	execute_raw	30
 src/core/persistence/page-upload.ts	execute_raw	16
-src/core/persistence/page-visibility.ts	execute_raw	10
+src/core/persistence/page-visibility.ts	execute_raw	9
 src/core/persistence/parked-groups.ts	execute_raw	1
 src/core/persistence/pending-import.ts	execute_raw	1
 src/core/persistence/physical-root.ts	execute_raw	13
@@ -1296,4 +1296,3 @@ src/shadow/writer-observations.ts	execute_raw	4	swap eligibility's writer observ
 src/core/ops/chunk-window.ts	execute_raw	1	hidden-citation read guard: one page refs/body_storage read to build each chunked page visible canon
 src/core/ops/search-citation.ts	execute_raw	1	no-vector lexical rows retain independent readable title membership after citation redaction
 src/core/ops/search-exact.ts	execute_raw	2	hidden-citation read guard: page refs and all eligible chunk witnesses before visible exact-match count and snippet cap
-src/core/search/evidence.ts	execute_raw	5	hidden-citation guard: page refs, segmented matches, eligible chunk witness, visible FTS/CJK witness, and handle witness preserve strict keyword membership

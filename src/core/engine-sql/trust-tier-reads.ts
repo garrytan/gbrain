@@ -294,18 +294,18 @@ export async function listVersionReasonWriters(engine: Raw, ids: readonly number
 // ---------------------------------------------------------------------------------------------------------------
 // Quoting
 
-/** A page named by id: its source, slug and stored type. */
-export interface PageIdRef { id: number; source_id: string; slug: string; type: string | null }
+/** A page named by id: its source, slug, stored type and body storage ('inline' or 'segmented'). */
+export interface PageIdRef { id: number; source_id: string; slug: string; type: string | null; body_storage: string }
 
 /**
- * The source, slug and stored type of each listed page, deleted or not, by id; an id no page has answers nothing. No
- * scope or policy filter: the callers pass ids of rows they already read under the caller's scope.
+ * The source, slug, stored type and body storage of each listed page, deleted or not, by id; an id no page has answers
+ * nothing. No scope or policy filter: the callers pass ids of rows they already read under the caller's scope.
  */
 export async function listPageRefsByIds(tx: Raw, ids: readonly number[]): Promise<PageIdRef[]> {
   if (ids.length === 0) return [];
-  const got = await rows<{ id: number | string; source_id: string; slug: string; type: string | null }>(tx,
-    sqlFragment`SELECT id, source_id, slug, type FROM pages WHERE id = ANY(${[...new Set(ids.map(Number))]}::bigint[]) ORDER BY id`);
-  return got.map(r => ({ id: Number(r.id), source_id: r.source_id, slug: r.slug, type: r.type ?? null }));
+  const got = await rows<{ id: number | string; source_id: string; slug: string; type: string | null; body_storage: string }>(tx,
+    sqlFragment`SELECT id, source_id, slug, type, body_storage FROM pages WHERE id = ANY(${[...new Set(ids.map(Number))]}::bigint[]) ORDER BY id`);
+  return got.map(r => ({ id: Number(r.id), source_id: r.source_id, slug: r.slug, type: r.type ?? null, body_storage: r.body_storage }));
 }
 
 /** A page named by source and slug. */

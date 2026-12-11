@@ -206,6 +206,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readPageWorldVisible',
   'readCallerPageAccess',
   'readPageHiddenFromCaller',
+  'listPageRefsByIds',
   'isFactWithdrawn',
   'readPrivateOnlySlugs',
   'listWantedPages',

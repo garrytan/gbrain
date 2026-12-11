@@ -1318,7 +1318,7 @@ listClaimPendingSourceIds	trust_tier_reads	no	0	no	-	-	-
 readTrustScanCeilings	trust_tier_reads	no	0	no	-	-	-
 readBeliefHistoryRows	trust_tier_reads	no	0	no	-	-	-
 listVisibleBeliefLifetimes	trust_tier_reads	no	0	no	-	-	-
-listPageRefsByIds	trust_tier_reads	yes	1	no	yes	yes	refuses:pages
+listPageRefsByIds	trust_tier_reads	yes	1	no	yes	yes	serves
 listPageTrustTiersByKey	trust_tier_reads	no	0	no	-	-	-
 lockLivePagesByKey	trust_tier_reads	no	0	no	-	-	-
 listValidTimeIdentities	trust_tier_reads	no	0	no	-	-	-

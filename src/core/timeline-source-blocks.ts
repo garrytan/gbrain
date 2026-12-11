@@ -207,7 +207,7 @@ export async function streamCitationSources(read: (bytes: number) => Promise<Uin
 }
 
 /** The save and read paths ask the same question: is this citation source hidden from the current remote caller? */
-export async function remoteHiddenSource(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugWithAlias'>, sourceId: string, slug: string): Promise<boolean> {
+export async function remoteHiddenSource(engine: Pick<BrainEngine, 'readPageHiddenFromCaller' | 'resolveSlugWithAlias'>, sourceId: string, slug: string): Promise<boolean> {
   return remoteTargetHidden(engine as BrainEngine, true, sourceId, await engine.resolveSlugWithAlias(slug, sourceId));
 }
 

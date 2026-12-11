@@ -31,6 +31,7 @@ import { resolveBoostMap, resolveHardExcludes } from './source-boost.ts';
 import { buildHardExcludeClause, buildSourceFactorCase, buildVisibilityClause, keywordPhraseFactorSql } from './sql-ranking.ts';
 import { handleMatchSql, slugHandles } from './keyword-handles.ts';
 import { KEYWORD_COUNT_CAP } from './keyword-count-text.ts';
+import type { KeywordWitness } from './keyword-witness-statement.ts';
 
 export { KEYWORD_COUNT_CAP };
 
@@ -40,8 +41,12 @@ export interface KeywordPageAfter { score: number; page_id: number }
 /**
  * `readable`: instead of the matching pages, score these chunks (`chunkIds[i]`) by the statement's own score expression
  * over `texts[i]` as their text, returning `{ chunk_id, score }` rows (search/keyword-rescore.ts: the text a remote caller can read).
+ * `witness` and `matchTexts`: the hidden citation witness's reads instead (search/keyword-witness-statement.ts).
  */
-export interface KeywordPageWindow { limit: number; offset?: number; after?: KeywordPageAfter; readable?: { chunkIds: number[]; texts: string[] } }
+export interface KeywordPageWindow {
+  limit: number; offset?: number; after?: KeywordPageAfter; readable?: { chunkIds: number[]; texts: string[] };
+  witness?: KeywordWitness; matchTexts?: string[];
+}
 
 /** The score of each chunk of `readable` as the keyword statement for `query` would give it were its text `texts[i]`; null when nothing can match. */
 export function buildKeywordReadableScoreStatement(query: string, opts: SearchOpts | undefined, readable: { chunkIds: number[]; texts: string[] }): { sql: string; params: unknown[] } | null {

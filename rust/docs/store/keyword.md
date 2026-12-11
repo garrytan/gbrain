@@ -17,7 +17,7 @@ Code: `rust/crates/gbrain-store/src/keyword.rs` and its `keyword/` modules, the 
 | `searchKeyword(query, opts?)` | served (`keyword/arm.rs`), with the hybrid keyword arm's options; CJK in `keyword/cjk.rs` |
 | `searchKeywordChunks(query, opts?)` | served (`keyword/chunk_search.rs`); CJK in `keyword/cjk.rs` |
 | `countKeywordPages(query, opts?)` | served (`keyword/page_search.rs`) |
-| `searchKeywordPages(query, opts, page)` | served (`keyword/page_search.rs`); `page.readable` in `keyword/readable_score.rs` |
+| `searchKeywordPages(query, opts, page)` | served (`keyword/page_search.rs`); `page.readable` in `keyword/readable_score.rs`; `page.witness` and `page.matchTexts` in `keyword/witness.rs` |
 | `searchTitles(query, opts?)` | served (`keyword/titles.rs`), the hybrid title arm |
 
 The building blocks are stable and shared with other families: the pg_trgm scorer (`keyword/trgm.rs`), the `english`
@@ -135,8 +135,15 @@ arm does; the other members ignore `visibleKeyword`, as the SQL engines do. `sea
 `searchKeywordPages` with `page.readable` (`buildKeywordReadableScoreStatement`) scores each given chunk id over its
 given text: the chunk's vector rebuilt with that text, `ts_rank` times the phrase factor times the page's source factor,
 one `{ chunk_id, score }` row per pair whose chunk exists. That statement applies no filter, so it reads only
-`keywordPhrase`, `source_boosts` and `detail`, and the page policy and the safe-chunks rule have no effect on it. `searchTitles` answers nothing for `language` or
-`symbolKind`, as the SQL engines do.
+`keywordPhrase`, `source_boosts` and `detail`, and the page policy and the safe-chunks rule have no effect on it.
+`searchKeywordPages` with `page.witness` (`buildKeywordWitnessStatement`, the hidden citation witness of
+search/evidence.ts) reads one page under every filter the options carry, `excludePrivate` included (with the count's
+caller opt-in): the `text` arm returns `{ chunk_id, chunk_text }` for each admitted text chunk whose vector matches
+`websearch_to_tsquery(query)`, ascending by chunk id, and the `handle` arm returns at most one `{ chunk_id }` when a
+slug handle of the query names the page and one of its text chunks is admitted. `page.matchTexts`
+(`buildKeywordTextMatchStatement`) returns one `{ score }` per text, 1 when
+`to_tsvector(gbrain_fts_input(text)) @@ websearch_to_tsquery(gbrain_fts_input(query))`, else 0, and reads no option.
+Both refuse a CJK query. `searchTitles` answers nothing for `language` or `symbolKind`, as the SQL engines do.
 
 ## Keys
 

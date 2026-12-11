@@ -5,20 +5,19 @@
  *  - Contract: no keyword member refuses a remote read's visible-keyword hook (SearchOpts.visibleKeyword,
  *    search/visible-keyword.ts). searchTitles and countKeywordPages answer it beside the page policy on every arm, equal
  *    to PGLite. searchKeyword hands its rows to the hook, which redacts the parent's hidden citation line and reads its
- *    score again over the text the caller can read: Postgres equals PGLite, and the Rust arm either equals PGLite or
- *    refuses only for the raw_sql capability the hook's citation witness (search/evidence.ts) reads with, never for
- *    the option. searchKeywordPages with `readable` (search/keyword-rescore.ts) scores exactly the given chunk ids over
+ *    score again over the text the caller can read: Postgres and the Rust arm equal PGLite. The hook's citation witness
+ *    (search/evidence.ts) reads through typed members every arm serves, so no arm refuses. searchKeywordPages with `readable` (search/keyword-rescore.ts) scores exactly the given chunk ids over
  *    the given texts, with scores identical to PGLite's, under the page policy and the safe chunks rule a remote read
  *    passes too.
  *  - Regression: the Rust keyword members refused every option they do not list, so the function-valued hook made a
  *    remote keyword read on a Rust brain refuse with engine_capability_missing before any arm ran. Rust's
  *    searchKeywordPages ignored `readable` and answered the stored text's page window, so a redacted row kept a score
- *    the hidden text had raised.
+ *    the hidden text had raised. The witness then read page refs and chunk matches with executeRaw, which a Rust brain
+ *    refuses (raw_sql capability), so the remote keyword read still refused there.
  *  - Why existing coverage misses it: test/hidden-citation-keyword-recall.test.ts runs PGLite and Postgres only, and
  *    search-privacy.test.ts passes no hook and no `readable`.
  *  - Seam: none. Real engines and the real hook. These are plain tests over every open arm, not parity cases: a parity
- *    case counts any typed refusal on the Rust arm as a pass, and both regressions are refusals or wrong scores. The one
- *    refusal accepted here is named exactly: the witness's executeRaw on an engine without raw_sql.
+ *    case counts any typed refusal on the Rust arm as a pass, and every regression here is a refusal or a wrong score.
  *    The Rust arm runs with GBRAIN_TEST_RUST_ARM=1 (CI's rust-addon-required lane runs every file here with it).
  */
 import { describe, expect, test } from 'bun:test';
@@ -86,35 +85,23 @@ describe('engine parity: remote keyword reads with the visible-keyword hook', ()
     for (const other of rest) expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
   }, 120_000);
 
-  test('searchKeyword hands its rows to the hook: equal to PGLite, or on Rust refused only for the witness raw_sql read', async () => {
+  test('searchKeyword hands its rows to the hook: every arm equals PGLite', async () => {
     const answers = await onEveryArm(async (engine, backend) => {
       const opts = await remoteOpts(engine, backend);
-      try {
-        return {
-          strict: rows(await engine.searchKeyword('quokka', opts)),
-          anyWord: rows(await engine.searchKeyword('quokka zebra', { ...opts, orFallback: true })),
-        };
-      } catch (error) {
-        if (backend !== 'rust') throw error;
-        return { refused: { code: (error as { code?: unknown }).code, message: (error as Error).message } };
-      }
+      return {
+        strict: rows(await engine.searchKeyword('quokka', opts)),
+        anyWord: rows(await engine.searchKeyword('quokka zebra', { ...opts, orFallback: true })),
+      };
     });
     const [first, ...rest] = answers;
     // PGLite's own answer, so an equal answer on another arm is a checked one: the hidden line is gone from the parent.
     expect(first!.backend).toBe('pglite');
-    const value = first!.value as { strict: ReturnType<typeof rows>; anyWord: ReturnType<typeof rows> };
+    const value = first!.value;
     const parent = value.strict.find(r => r.slug === 'people/parent');
     expect(parent?.text).toBeDefined();
     expect(parent!.text).not.toContain('zebra');
     expect(value.strict.map(r => r.slug).sort()).toEqual(['code/helper', 'notes/other', 'people/parent']);
-    for (const other of rest) {
-      if (other.backend === 'rust' && 'refused' in other.value) {
-        expect(other.value.refused).toEqual({ code: 'engine_capability_missing',
-          message: "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." });
-        continue;
-      }
-      expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
-    }
+    for (const other of rest) expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
   }, 120_000);
 });
 

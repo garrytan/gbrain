@@ -74,8 +74,12 @@ const PRIVATE_PAGES_MEMBERS: readonly Member[] = ['searchKeyword', 'searchTitles
 
 type Member = 'searchKeyword' | 'searchKeywordChunks' | 'countKeywordPages' | 'searchKeywordPages' | 'searchTitles';
 
-/** Checks every option `member` gets, refusing one it cannot answer exactly, and returns the store options. */
-function keywordOptions(member: Member, query: string, opts: (SearchOpts & { timeoutMs?: number }) | undefined): Record<string, unknown> {
+/**
+ * Checks every option `member` gets, refusing one it cannot answer exactly, and returns the store options. `witness`:
+ * the citation witness's read of one page, which serves `excludePrivate` as the keyword count does.
+ */
+function keywordOptions(member: Member, query: string, opts: (SearchOpts & { timeoutMs?: number }) | undefined, witness = false): Record<string, unknown> {
+  const privatePages = witness || PRIVATE_PAGES_MEMBERS.includes(member);
   if (typeof query !== 'string') refuseMember(member, 'a query that is not a string');
   if (hasCJK(query)) refuseMember(member, 'a CJK query (follow-up keyword-cjk)');
   if (getFtsLanguage() !== 'english') refuseMember(member, `the ${getFtsLanguage()} text search configuration`);
@@ -95,7 +99,7 @@ function keywordOptions(member: Member, query: string, opts: (SearchOpts & { tim
     }
     // `excludePrivate` turns on the safe-chunks rule (`requiresSafeChunks`: `requireSafeChunks ?? excludePrivate`), so a
     // `requireSafeChunks` beside it is the same rule when true, and switches it off when false (read below).
-    if (PRIVATE_PAGES_MEMBERS.includes(member) && o.excludePrivate && (key === 'excludePrivate' || key === 'requireSafeChunks')) continue;
+    if (privatePages && o.excludePrivate && (key === 'excludePrivate' || key === 'requireSafeChunks')) continue;
     if ((VISIBILITY as readonly string[]).includes(key) || key === 'excludePrivate') {
       if (!value) continue;
       refuseMember(member, `option ${key}`);
@@ -104,10 +108,10 @@ function keywordOptions(member: Member, query: string, opts: (SearchOpts & { tim
   }
 
   const out: Record<string, unknown> = {};
-  if (PRIVATE_PAGES_MEMBERS.includes(member) && o.excludePrivate) {
+  if (privatePages && o.excludePrivate) {
     // `buildVisibilityClause`: the page policy, and the safe-chunks rule unless `requireSafeChunks` says otherwise. A caller
     // whose policy is wider than the store's refuses (private-provenance.ts).
-    out.excludePrivate = storePagePolicy(member, o.excludePrivate, member === 'countKeywordPages' ? CALLER_RECORD : {});
+    out.excludePrivate = storePagePolicy(member, o.excludePrivate, member === 'countKeywordPages' || witness ? CALLER_RECORD : {});
     out.requireSafeChunks = o.requireSafeChunks ?? true;
   }
   if (o.detail === 'low') out.detailLow = true;
@@ -225,6 +229,8 @@ export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & 
 export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | undefined, page: KeywordPageWindow], SearchResult[]> =
   async (brain, query, opts, page) => {
     if (page?.readable) return readableScores(brain, query, opts, page.readable);
+    if (page?.witness) return witnessRows(brain, query, opts, page.witness);
+    if (page?.matchTexts) return matchTextScores(brain, query, page.matchTexts);
     const options = keywordOptions('searchKeywordPages', query, opts);
     if (query.trim() === '') return [];
     options.handles = slugHandles(query, true) ?? [];
@@ -257,6 +263,34 @@ async function readableScores(brain: StoreBrain, query: string, opts: SearchOpts
   options.readable = { chunkIds, texts };
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
   return rows.map(row => ({ chunk_id: Number(row.chunk_id), score: Number(row.score) }) as SearchResult);
+}
+
+/**
+ * `buildKeywordWitnessStatement`: one page's chunks under the strict statement's text arm (`{ chunk_id, chunk_text }`)
+ * or handle arm (at most one `{ chunk_id }`), under every filter `opts` carries.
+ */
+async function witnessRows(brain: StoreBrain, query: string, opts: SearchOpts | undefined,
+  witness: NonNullable<KeywordPageWindow['witness']>): Promise<SearchResult[]> {
+  const { pageId, arm } = witness;
+  if (typeof pageId !== 'number' || !Number.isSafeInteger(pageId)) refuseMember('searchKeywordPages', 'a witness page id that is not a whole number');
+  if (arm !== 'text' && arm !== 'handle') refuseMember('searchKeywordPages', 'a witness arm that is not text or handle');
+  const options = keywordOptions('searchKeywordPages', query, opts, true);
+  if (query.trim() === '') return [];
+  await refuseUnmodelledLineage(brain, 'searchKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
+  options.handles = arm === 'handle' ? slugHandles(query, true) ?? [] : [];
+  options.witness = { pageId, arm };
+  const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
+  return rows.map(row => ({ chunk_id: Number(row.chunk_id), ...(arm === 'text' ? { chunk_text: String(row.chunk_text ?? '') } : {}) }) as SearchResult);
+}
+
+/** `buildKeywordTextMatchStatement`: one `{ score }` per text, 1 when it satisfies `query`. It reads no option. */
+async function matchTextScores(brain: StoreBrain, query: string, texts: string[]): Promise<SearchResult[]> {
+  if (!Array.isArray(texts) || texts.some(text => typeof text !== 'string')) refuseMember('searchKeywordPages', 'match texts that are not a list of strings');
+  const options = keywordOptions('searchKeywordPages', query, undefined);
+  if (texts.length === 0) return [];
+  options.matchTexts = texts;
+  const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
+  return rows.map(row => ({ score: Number(row.score) }) as SearchResult);
 }
 
 type Row = Record<string, unknown>;

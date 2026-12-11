@@ -696,10 +696,10 @@ fn page_refs_by_id_name_each_listed_page_once_deleted_pages_and_other_sources_in
     assert_eq!(
         b.list_page_refs_by_ids(&q).unwrap(),
         [
-            json!({ "id": chat, "source_id": "default", "slug": "quote/chat", "type": "chat" }),
-            json!({ "id": note, "source_id": "default", "slug": "quote/note", "type": "note" }),
-            json!({ "id": gone, "source_id": "default", "slug": "quote/gone", "type": "transcript" }),
-            json!({ "id": elsewhere, "source_id": "other", "slug": "quote/elsewhere", "type": "person" }),
+            json!({ "id": chat, "source_id": "default", "slug": "quote/chat", "type": "chat", "body_storage": "inline" }),
+            json!({ "id": note, "source_id": "default", "slug": "quote/note", "type": "note", "body_storage": "inline" }),
+            json!({ "id": gone, "source_id": "default", "slug": "quote/gone", "type": "transcript", "body_storage": "inline" }),
+            json!({ "id": elsewhere, "source_id": "other", "slug": "quote/elsewhere", "type": "person", "body_storage": "inline" }),
         ]
     );
     let none: PageIdsQuery = args(json!({ "ids": [] }));

@@ -75,6 +75,7 @@ mod trgm;
 mod tsearch;
 mod vector_cache;
 mod walk;
+mod witness;
 
 pub use cjk::{CjkBound, CjkKeywordResult, CjkRun, CjkTerm};
 pub use filters::{AfterKey, DateBound, KeywordOptions};
