@@ -89,6 +89,12 @@ function byNameNote(f: GrantFinding): string {
     + `so ${f.argv ? 'that command leaves them out' : 'there is no default repair'}; an owner who approves them adds them with ${shownCommand(f.by_name_argv)}`;
 }
 
+function isDeliberatelyNarrowed(f: GrantFinding): boolean {
+  return f.grant_age.state === 'provenance_recorded'
+    && f.grant_age.predates_count === 0
+    && f.excluded_operations.client_pin.length === 0;
+}
+
 export async function checkGrantNewOps(engine: BrainEngine, opts: { cfg?: GBrainConfig | null } = {}): Promise<Check> {
   try {
     let cfg = opts.cfg;
@@ -137,13 +143,31 @@ export async function checkGrantNewOps(engine: BrainEngine, opts: { cfg?: GBrain
       return { name: 'grant_new_ops_available', status: 'ok', message: `Every active client and token can call the operations its scopes allow.${ceilingNote}`,
         details: { grants: [], server_surface: ceiling, docs: DOCS } };
     }
-    const first = findings.find(f => f.argv);
+    const first = findings.find(f => f.argv && !isDeliberatelyNarrowed(f));
     if (!first) {
-      return { name: 'grant_new_ops_available', status: 'ok',
-        message: 'Every active client and token can call the operations its scopes allow, except operations the owner approves by name: '
-          + findings.map(f => `${labelOf(f)}: ${f.by_name_operations.join(', ')}; an owner who approves them adds them with ${shownCommand(f.by_name_argv!)}`).join('; ')
-          + `. Leave them out unless the owner names them.${ceilingNote} See ${DOCS}.`,
-        details: { grants: findings, server_surface: ceiling, docs: DOCS } };
+      const byNameOnly = findings.filter(f => !f.argv && f.by_name_argv);
+      const narrowed = findings.filter(f => f.argv && isDeliberatelyNarrowed(f));
+      const parts: string[] = [];
+      if (byNameOnly.length) {
+        parts.push(
+          'operations the owner approves by name: '
+          + byNameOnly.map(f => `${labelOf(f)}: ${f.by_name_operations.join(', ')}; an owner who approves them adds them with ${shownCommand(f.by_name_argv!)}`).join('; ')
+          + '. Leave them out unless the owner names them',
+        );
+      }
+      if (narrowed.length) {
+        parts.push(
+          `${narrowed.length} grant(s) with deliberately narrowed operation snapshots: `
+          + narrowed.slice(0, 5).map(describeFinding).join('; ')
+          + `${narrowed.length > 5 ? `; and ${narrowed.length - 5} more in details.grants` : ''}`,
+        );
+      }
+      return {
+        name: 'grant_new_ops_available',
+        status: 'ok',
+        message: `Every active client and token can call the operations its scopes allow, except ${parts.join('; and ')}.${ceilingNote} See ${DOCS}.`,
+        details: { grants: findings, server_surface: ceiling, docs: DOCS },
+      };
     }
     const placeholder = first.argv!.includes('<OPERATIONS>');
     const fix: Action = {

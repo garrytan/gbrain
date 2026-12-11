@@ -58,6 +58,19 @@ export async function lockEmbeddingSwitch(exec: SqlExecutor): Promise<void> {
   await exec.executeRaw("SELECT key FROM config WHERE key='embedding_disabled' FOR SHARE");
 }
 
+/** lockFactEmbeddingInstallConfig's one statement: the three keys a fact vector install depends on, share-locked in key order. */
+export const FACT_EMBEDDING_INSTALL_CONFIG_SQL = "SELECT key, value FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE";
+
+/**
+ * The stored embedding model, dimensions and switch as `{ key: value }` (a key with no row is absent), share-locked
+ * until the transaction ends, so none of them can change while fact vectors install (facts/embedding-stale-members.ts
+ * installFactEmbeddings; the Rust store's install_fact_embeddings reads the same keys inside its write).
+ */
+export async function lockFactEmbeddingInstallConfig(exec: SqlExecutor): Promise<Map<string, string>> {
+  const rows = await exec.executeRaw<{ key: string; value: string }>(FACT_EMBEDDING_INSTALL_CONFIG_SQL);
+  return new Map(rows.map(row => [row.key, row.value]));
+}
+
 /**
  * One batch of the vector install (jsonRowBatches of `{ id, chunk_text, embedding, image, model, input_hash }`):
  * each row's vectors land on the page's chunk with that id while it still holds the row's text.

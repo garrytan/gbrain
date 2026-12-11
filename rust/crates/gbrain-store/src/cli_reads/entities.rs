@@ -11,9 +11,11 @@ use crate::cli_reads::pg_text::{pg_lower, regex_char_matches};
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy, like, page_hidden};
+use crate::jsonb::arrow_text;
 use crate::kv::KvRead;
 use crate::link_queries::ranks;
 use crate::links::out_links;
+use crate::pages::is_retired;
 use crate::pages::{PageRecord, all_pages, read_page_by_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -1082,23 +1084,6 @@ fn any_like(text: &str, patterns: &[String], fold: bool) -> Result<bool> {
     Ok(false)
 }
 
-/// `retiredPageSql`: `canonical` is false or no, `superseded_by` or `merged_into` names a page, or
-/// `status` contains the word alias, redirect or redirected.
-pub(crate) fn is_retired(p: &PageRecord) -> bool {
-    let text = |key: &str| {
-        p.frontmatter
-            .get(key)
-            .and_then(arrow_text)
-            .unwrap_or_default()
-    };
-    let canonical = text("canonical").to_lowercase();
-    canonical == "false"
-        || canonical == "no"
-        || !text("superseded_by").trim_matches(' ').is_empty()
-        || !text("merged_into").trim_matches(' ').is_empty()
-        || has_retired_status_word(&text("status").to_lowercase())
-}
-
 /// The collapsed-page test of `listEntityKeyRows({ collapsed: true })`: `frontmatter -> 'dedupe_collapse'`
 /// is not NULL (a JSON null value counts) and `btrim(frontmatter ->> 'merged_into')` is not empty.
 pub(crate) fn is_collapsed(p: &PageRecord) -> bool {
@@ -1110,53 +1095,6 @@ pub(crate) fn is_collapsed(p: &PageRecord) -> bool {
             .unwrap_or_default()
             .trim_matches(' ')
             .is_empty()
-}
-
-/// The regex `(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)` on lowercased text.
-fn has_retired_status_word(status: &str) -> bool {
-    let bytes = status.as_bytes();
-    let not_letter = |i: Option<&u8>| i.is_none_or(|b| !b.is_ascii_lowercase());
-    ["alias", "redirect", "redirected"].iter().any(|word| {
-        status.match_indices(word).any(|(at, _)| {
-            let before = if at == 0 { None } else { bytes.get(at - 1) };
-            not_letter(before) && not_letter(bytes.get(at + word.len()))
-        })
-    })
-}
-
-/// A frontmatter value as PostgreSQL's `->>` returns it: a string as is, JSON null as SQL NULL,
-/// and anything else as its jsonb text.
-pub(crate) fn arrow_text(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => None,
-        Value::String(s) => Some(s.clone()),
-        other => Some(jsonb_text(other)),
-    }
-}
-
-/// The jsonb output form: `", "` and `": "` separators, object keys shorter first, then by bytes.
-fn jsonb_text(value: &Value) -> String {
-    match value {
-        Value::Array(items) => {
-            format!(
-                "[{}]",
-                items.iter().map(jsonb_text).collect::<Vec<_>>().join(", ")
-            )
-        }
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort_by(|a, b| {
-                a.len()
-                    .cmp(&b.len())
-                    .then_with(|| a.as_bytes().cmp(b.as_bytes()))
-            });
-            let fields = keys
-                .iter()
-                .map(|k| format!("{}: {}", Value::String((*k).clone()), jsonb_text(&map[*k])));
-            format!("{{{}}}", fields.collect::<Vec<_>>().join(", "))
-        }
-        other => other.to_string(),
-    }
 }
 
 /// A word character of a Postgres regular expression (`\w`): a letter, a digit or `_`.
@@ -1246,33 +1184,4 @@ fn card_row(read: &dyn KvRead, p: PageRecord) -> Result<EntityCardRow> {
         title: p.title,
         page_type: p.page_type,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn status_words_need_word_boundaries() {
-        assert!(has_retired_status_word("alias"));
-        assert!(has_retired_status_word("old-redirect"));
-        assert!(has_retired_status_word("redirected to x"));
-        assert!(has_retired_status_word("an alias2"));
-        assert!(!has_retired_status_word("aliases"));
-        assert!(!has_retired_status_word("redirector"));
-        assert!(!has_retired_status_word("active"));
-    }
-
-    #[test]
-    fn arrow_text_reads_as_postgres() {
-        assert_eq!(arrow_text(&json!(null)), None);
-        assert_eq!(arrow_text(&json!("x")).as_deref(), Some("x"));
-        assert_eq!(arrow_text(&json!(false)).as_deref(), Some("false"));
-        assert_eq!(arrow_text(&json!(12)).as_deref(), Some("12"));
-        assert_eq!(
-            arrow_text(&json!({"bb": [1, "a"], "a": null})).as_deref(),
-            Some(r#"{"a": null, "bb": [1, "a"]}"#)
-        );
-    }
 }

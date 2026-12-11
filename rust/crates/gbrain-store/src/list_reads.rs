@@ -9,13 +9,13 @@ use crate::Store;
 use crate::aliases::all_alias_rows;
 use crate::aliases::page_alias_rows;
 use crate::chunks::{keyed_chunks, segmented};
-use crate::cli_reads::entities::arrow_text;
 use crate::cli_reads::pg_text::{btrim, pg_lower};
 use crate::cli_reads::pg_text::{fm_text, jsonb_value, timestamptz_text};
 use crate::env::iso;
 use crate::error::Result;
 use crate::facts::PrivacyPolicy;
 use crate::facts::privacy::{page_access_allowed, page_folder_rules_allowed, stamped_rules};
+use crate::jsonb::arrow_text;
 use crate::keyword::{
     plainto_tsquery_simple, sql_like, to_tsvector_simple, trgm_word_similarity, ts_matches,
 };

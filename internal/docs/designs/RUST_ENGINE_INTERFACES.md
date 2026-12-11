@@ -261,6 +261,9 @@ in its module header:
 | `0x0F` | `TELEMETRY_CHRONICLE_RESERVATION` | `chronicle_judge_reservations` (read by `countRecentChronicleReservations`) |
 | `0x10` | `TELEMETRY_CHRONICLE_SEQUENCE` | the `chronicle_judge_reservations` id counter |
 | `0x11` | `TELEMETRY_ACCESS_READ_LOG` | `access_read_log` (`access_read_log.rs`) |
+| `0x12` | `TELEMETRY_MIGRATION_IMPACT` | `migration_impact_log` (`insertImpactLogRow`) |
+| `0x13` | `TELEMETRY_MIGRATION_IMPACT_SEQUENCE` | the `migration_impact_log` id counter |
+| `0x14` | `TELEMETRY_MIGRATION_IMPACT_BY_JOB` | `migration_impact_log_attribution_idx`: job id, then row id (a job delete still scans `0x12`, because rows written before this index have no entry) |
 
 `eval_candidates` stays with eval_capture (`Z`). A new telemetry table takes the next unused sub-tag in a reviewed
 change to this table and to `keys.rs`.
@@ -1085,8 +1088,10 @@ Facts and their supersession chains.
     receipts from the write journal's committed requests. Pinned by `test/engine-parity/facts-repair.test.ts`.
     The four repair previews that list facts (`gbrain repair consolidate-ties`, `facts-rehome`, `ontology-facts` and `duplicate-facts`)
     read through `listClosedConsolidationTies`, `listPagelessEntityFacts`, `listOntologyFactCandidates` and `listDuplicateFactRows`
-    (`facts/repair_previews.rs`); the apply of each still writes through raw SQL. Pinned by
-    `test/engine-parity/repair-facts-previews.test.ts`.
+    (`facts/repair_previews.rs`). The applies of `facts-rehome`, `ontology-facts` and `duplicate-facts` write through typed
+    members (`rehomeEntityFacts`, `restoreOntologyFact`, `supersedeDuplicateFacts`, `linkStruckDuplicateFacts`), but their
+    candidate reads, source reads and rechecks still use raw SQL, so those commands still refuse on a Rust brain. The
+    `consolidate-ties` apply still writes through raw SQL. Pinned by `test/engine-parity/repair-facts-previews.test.ts`.
     The previews of `fact-claim-dates` (`listFactsOnValidDay`), `url-clone-fences` (`readLivePageByPath`) and `purged-page-facts`
     (`listPurgedPageFactCandidates`) are typed the same way, and the `captured-facts` preview was already served. Their applies
     are typed too (`engine-sql/repair-applies.ts`, `rust/docs/store/repair-applies.md`), so they run on a Rust brain; a

@@ -281,6 +281,20 @@ pub(crate) fn seed_withdrawal(
     Ok(true)
 }
 
+/// Whether a withdrawal of exactly `subject` (not `*`) in this source and visibility has this
+/// fact hash: the member-page rule, where only the page's own withdrawals cover its facts.
+pub(crate) fn withdrawal_hash_exactly(
+    read: &dyn KvRead,
+    source_id: &str,
+    visibility: &str,
+    subject: &str,
+    hash: &str,
+) -> Result<bool> {
+    Ok(read
+        .get(&key(&[source_id, visibility, subject, hash]))?
+        .is_some())
+}
+
 /// `EXISTS (SELECT 1 FROM fact_withdrawals WHERE source_id = $source AND visibility = $visibility
 /// AND fact_hash = $hash AND ($subject IS NULL OR subject = '*' OR subject = $subject))`: a withdrawal
 /// at `visibility` with exactly `hash`, under subject `*` or `subject`, any subject when None.
@@ -667,34 +681,43 @@ impl Store {
                 "{op}: LIMIT must not be negative"
             )));
         }
-        let read = self.read()?;
-        let prefix = source_prefix(source_id);
-        let mut rows = Vec::new();
-        scan_prefix(&*read, &prefix, false, &mut |k, _| {
-            if let Some((visibility, subject, fact_hash)) = split(k, prefix.len()) {
-                rows.push(WithdrawalKey {
-                    visibility,
-                    fact_hash,
-                    subject,
-                });
-            }
-            true
-        })?;
-        rows.sort_by(|a, b| {
-            (
-                a.visibility.as_bytes(),
-                a.fact_hash.as_bytes(),
-                a.subject.as_bytes(),
-            )
-                .cmp(&(
-                    b.visibility.as_bytes(),
-                    b.fact_hash.as_bytes(),
-                    b.subject.as_bytes(),
-                ))
-        });
+        let mut rows = fact_withdrawal_keys(&*self.read()?, source_id)?;
         rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(rows)
     }
+}
+
+/// Every withdrawal key of the source in `read`, ordered by visibility, fact hash and subject bytes: the rows of
+/// `listFactWithdrawalKeys`, for a caller that must read them in the snapshot it read its fact from.
+pub(crate) fn fact_withdrawal_keys(
+    read: &dyn KvRead,
+    source_id: &str,
+) -> Result<Vec<WithdrawalKey>> {
+    let prefix = source_prefix(source_id);
+    let mut rows = Vec::new();
+    scan_prefix(read, &prefix, false, &mut |k, _| {
+        if let Some((visibility, subject, fact_hash)) = split(k, prefix.len()) {
+            rows.push(WithdrawalKey {
+                visibility,
+                fact_hash,
+                subject,
+            });
+        }
+        true
+    })?;
+    rows.sort_by(|a, b| {
+        (
+            a.visibility.as_bytes(),
+            a.fact_hash.as_bytes(),
+            a.subject.as_bytes(),
+        )
+            .cmp(&(
+                b.visibility.as_bytes(),
+                b.fact_hash.as_bytes(),
+                b.subject.as_bytes(),
+            ))
+    });
+    Ok(rows)
 }
 
 /// The watermark's folder access digest, as the SQL renders it: `md5` of every folder rule as

@@ -320,3 +320,26 @@ fn page_states_list_the_page_then_its_newest_body_versions() {
     assert_eq!(b.read_source_checkout_path("bare").unwrap(), None);
     assert_eq!(b.read_source_checkout_path("none").unwrap(), None);
 }
+
+#[test]
+fn the_writeback_setting_lock_validates_its_key_and_relies_on_the_single_writer() {
+    let b = brain("write-path-writeback-lock");
+    // The writeback key (facts/writeback-settings.ts, AGENT_WRITEBACK_KEY) resolves at once: the store's write
+    // transaction is the serialization the SQL advisory lock provided, so there is nothing to take.
+    b.lock_agent_writeback_setting("memory.agent_writeback")
+        .unwrap();
+    // A blank or NUL-carrying key is refused before anything runs.
+    assert!(
+        b.lock_agent_writeback_setting("")
+            .unwrap_err()
+            .to_string()
+            .contains("the setting key is a non-empty string")
+    );
+    assert!(
+        b.lock_agent_writeback_setting("   ")
+            .unwrap_err()
+            .to_string()
+            .contains("the setting key is a non-empty string")
+    );
+    assert!(b.lock_agent_writeback_setting("a\0b").is_err());
+}

@@ -363,9 +363,15 @@ fn volatile(key: &[u8]) -> bool {
         b"M\0seq",
         b"Ctrust.backfill_completed_at",
         b"Cwrite_gate.scan_baseline",
+        // The fact write-token counter (facts.rs WRITE_TOKEN_COUNTER) and, below, each fact's
+        // write-token stamp are this build's own `xmin`-like records: a fresh store writes them,
+        // the v0.60.766 seed predates them, and no old-seed record is affected.
+        b"Mnext_fact_write_token",
         &[keys::ACCESS_MEMBERS, crate::shared_skill_members::STATE],
     ]
     .contains(&key)
+        // A fact row's write-token stamp (facts.rs `fact_write_token_key`: FACT, 0x12, id).
+        || key.starts_with(&[crate::keys::FACT, 0x12])
 }
 
 /// A record with the fields a fresh store draws at random or from its clock taken out: the

@@ -185,13 +185,11 @@ export const purgedChangeReasonsRepair: RepairHandler = {
  * Under the source lock a purge takes: set each approved row that the apply's own Git read still finds (`still`, with the
  * text it found) to '[purged]' only while it holds exactly that text. Nothing outside the approved ids is written.
  */
-async function clearBatch(tx: BrainEngine, batch: Approved, still: Array<{ id: number; text: string }>): Promise<{ cleared: number[]; changed: number[] }> {
+/** The batch apply (exported for the Exact-21 caller capture test). */
+export async function clearBatch(tx: BrainEngine, batch: Approved, still: Array<{ id: number; text: string }>): Promise<{ cleared: number[]; changed: number[] }> {
   await tx.executeRaw('SELECT id FROM sources WHERE id = $1 FOR UPDATE', [batch.source_id]);
   const ids = batch.rows.map(row => row.id);
-  const cleared = still.length ? (await tx.executeRaw<{ id: number | string }>(
-    `UPDATE page_versions v SET change_reason = $1 FROM pages p, unnest($3::bigint[], $4::text[]) AS t(id, reason)
-      WHERE p.id = v.page_id AND p.source_id = $2 AND v.id = t.id AND v.change_reason = t.reason RETURNING v.id`,
-    [PURGED_REASON, batch.source_id, still.map(row => row.id), still.map(row => row.text)])).map(row => Number(row.id)) : [];
+  const cleared = await tx.replaceVersionChangeReasons(batch.source_id, still.map(({ id, text }) => ({ id, reason: text })), PURGED_REASON);
   const done = new Set(cleared);
   return { cleared: cleared.sort((a, b) => a - b), changed: ids.filter(id => !done.has(id)) };
 }
