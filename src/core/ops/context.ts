@@ -699,15 +699,19 @@ export function sourceScopeOpts(ctx: OperationContext): { sourceId?: string; sou
   return {};
 }
 
-/** Review m1 finding 4: whether this caller's reads reach `sourceId`, by sourceScopeOpts' own resolution (a trusted
- * local caller always; else the granted read sources, then the scalar source). A citation of a page in a source the
- * caller cannot read is graded as hidden, never judged there. Never throws: an ungranted caller reads no source. */
+/** Review m1 finding 4: whether this caller's reads reach `sourceId`. Carbon r12 MUST 3.1: exactly as its own
+ * `get_page --source_id` admits it (federatedSearchScope: a grant alone, else the binding's or the federated set, an
+ * archived source refused). A citation of a page in a source the caller cannot read is graded as hidden, never judged
+ * there. A refusal answers false; any other failure propagates. */
 export function callerReadsSource(ctx: OperationContext, sourceId: string): boolean {
   if (ctx.remote === false) return true;
-  if (ctx.sourceId === NO_SOURCES || ctx.auth?.sourceId === NO_SOURCES) return false;
-  const allowed = ctx.auth?.allowedSources;
-  if (allowed && allowed.length > 0) return allowed.includes(sourceId);
-  return ctx.sourceId !== ALL_SOURCES && ctx.sourceId === sourceId;
+  try {
+    federatedSearchScope(ctx, sourceId);
+    return true;
+  } catch (err) {
+    if (err instanceof OperationError) return false;
+    throw err;
+  }
 }
 
 /**

@@ -20,7 +20,7 @@ import { catalogueError } from '../error-catalogue.ts';
 import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readConfigMap, type ConfigReader } from '../config-values.ts';
-import { noGrantFloorReads } from '../source-resolver.ts';
+import { localFederatedSourceIds, noGrantFloorReads } from '../source-resolver.ts';
 import { hasScope } from '../scope.ts';
 import { viewedEngine } from './switches.ts';
 import { ownerOnlyPresentSql, ownerOnlySourceSql, ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
@@ -190,7 +190,8 @@ async function credentialGrant(engine: Pick<BrainEngine, 'executeRaw'>, principa
     return row ? grantFromTokenRow(row) : null;
   }
   if (principal.kind === 'oauth_client') {
-    const [row] = await engine.executeRaw('SELECT * FROM oauth_clients WHERE client_id = $1', [principal.id]);
+    // Carbon r12 MUST 3.3: a deleted client grants nothing, as its token verification refuses it.
+    const [row] = await engine.executeRaw('SELECT * FROM oauth_clients WHERE client_id = $1 AND deleted_at IS NULL', [principal.id]);
     return row ? grantFromClient(grantFromRow(row)) : null;
   }
   return null;
@@ -199,11 +200,30 @@ async function credentialGrant(engine: Pick<BrainEngine, 'executeRaw'>, principa
 /** The sources a stored remote writer's reads reach now (credentialReadSources over its live grant and bound member):
  * a citation of a page in another source is judged there only when this set holds that source. */
 async function writerReadSources(engine: BrainEngine, authority: WriteAuthority): Promise<string[]> {
+  if (authority.principal.kind === 'local_stdio') return localWriterReadSources(engine, authority);
   const grant = await credentialGrant(engine, authority.principal);
   if (!grant) return [];
   const { credentialReadSources } = await import('../grants/shared-exposure.ts');
   const member = (await memberIdentityFor(engine, authority)).find(p => p.startsWith('member:'))?.slice('member:'.length) ?? null;
   return credentialReadSources(engine, grant, member);
+}
+
+/** Carbon r12 MUST 3.2: a stored stdio writer's reads reach the federated set of its source, as an unbound stdio
+ * serve's unqualified reads span it (localFederatedSourceIds), within its live registration's grant ceiling. A
+ * revoked or missing registration, or one without the read scope, reads no other source. The authority does not
+ * record a `--source` flag binding, so a flag-bound serve's scalar reads are judged by this wider set. */
+async function localWriterReadSources(engine: BrainEngine, authority: WriteAuthority): Promise<string[]> {
+  const row = await engine.readLocalWriterRow(authority.principal.id);
+  if (!row || row.revoked_at || !row.grant_ceiling.scopes.includes('read')) return [];
+  const ceiling = row.grant_ceiling.sourceIds;
+  const federated = await localFederatedSourceIds(engine, authority.sourceId, 'seed_default') ?? [authority.sourceId];
+  return ceiling.includes('*') ? federated : federated.filter(id => ceiling.includes(id));
+}
+
+/** Carbon r12 MUST 3.3: an archived (or unknown) source reads nothing, as get_page refuses its pages. */
+export async function sourceUnreadable(engine: Pick<BrainEngine, 'readSourceRow'>, sourceId: string): Promise<boolean> {
+  const row = await engine.readSourceRow(sourceId);
+  return !row || row.archived === true;
 }
 
 /**
@@ -320,6 +340,7 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
  */
 export async function remoteTargetHiddenForRead(engine: BrainEngine, remote: boolean | undefined, auth: { minTrust?: TrustTier } | undefined, sourceId: string, slug: string, ownerSpeaksForItself?: () => Promise<boolean>): Promise<boolean> {
   if (remote === false) return false;
+  if (await sourceUnreadable(engine, sourceId)) return true;
   const policy = await remoteReadPolicySql(engine, 'pages');
   const [row] = await engine.executeRaw<{ trust_tier: string | null }>(
     `SELECT trust_tier FROM pages WHERE source_id=$1 AND slug=$2 AND (NOT (${policy}) OR NOT ${rederiveHiddenSql('pages', 'pages')}) LIMIT 1`, [sourceId, slug]);
@@ -619,7 +640,8 @@ export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority)
   // Review m1 finding 4: a citation of a page in another source is judged in that source, and only when the writer's
   // live read sources hold it; any other source reads as hidden, as the writer's own get_page there refuses.
   let sourcesOnce: Promise<string[]> | undefined;
-  const readsSource = async (sourceId: string) => sourceId === authority.sourceId || (await (sourcesOnce ??= writerReadSources(engine, authority))).includes(sourceId);
+  const readsSource = async (sourceId: string) => sourceId === authority.sourceId
+    || ((await (sourcesOnce ??= writerReadSources(engine, authority))).includes(sourceId) && !await sourceUnreadable(engine, sourceId));
   return (slug, sourceId = authority.sourceId) => (async () => {
     if (!await readsSource(sourceId)) return true;
     const [row] = await engine.executeRaw<{ trust_tier: string | null; readable: boolean | null }>(
