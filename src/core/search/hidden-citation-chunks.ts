@@ -19,7 +19,7 @@ import { hiddenBlockRanges, hiddenSourceSlugs } from '../timeline-source-blocks.
 import { unquoteAnyTranscriptText } from './transcript-quote.ts';
 import { segmentFallbackDrops } from './hidden-citation-fallback.ts';
 import { locate, type Range } from './hidden-citation-locate.ts';
-import { appliesHiddenCitationPolicy, resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
+import { appliesHiddenCitationPolicy, resolveExcludePrivatePages } from './private-visibility.ts';
 
 /** The one read the resolver makes per call (a seam tests count). */
 export const citationReads = {
@@ -104,8 +104,8 @@ async function pageView(ctx: OperationContext, page: ChunkWindowPage, sourceHide
     return drops ? { drop: true } : kept;
   }
   // carbon 10: the document the caller reads hides the fact rows held from a non-owner caller.
-  // A --as preview reads held rows as get_page gives them to it (ctx.remote is false), so the chunks and the document agree.
-  const doc = await readPageDocument(ctx.engine, page, { hideHeld: worldOnlyFacts(ctx.remote) });
+  // A --as preview shows what the member sees, and the member does not see held fact rows; a chunk that quotes one is not located and drops.
+  const doc = await readPageDocument(ctx.engine, page, { hideHeld: appliesHiddenCitationPolicy(ctx) });
   const text = doc.bytes.toString('utf8');
   // Truth and timeline separately, so an unclosed fence in compiled truth cannot hide the timeline's bullets.
   const truthEnd = doc.timelineByte < 0 ? doc.bytes.length : doc.timelineByte - Buffer.byteLength(TIMELINE_SEPARATOR, 'utf8');
