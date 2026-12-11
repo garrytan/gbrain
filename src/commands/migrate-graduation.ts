@@ -399,7 +399,7 @@ export async function runMigrateGraduation(args: readonly string[], deps: Gradua
         `Rolled back (run ${receipt.runId}): the interrupted rollback finished and the PGLite brain is authoritative again.\n`);
       return 0;
     }
-    if (!receipt.alreadyGraduated) {
+    if (receipt.state === 'authoritative' && !receipt.alreadyGraduated) {
       recordConfirmedDestructiveConsent('migrate', ['egress', 'destructive']);
     }
     emit(successDoc(receipt), successLines(receipt));

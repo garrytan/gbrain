@@ -151,7 +151,7 @@ describe('migrate graduation settles its destructive consent refusal (#10647)', 
   };
   const baseReceipt = {
     runId: 'run-1',
-    state: 'completed',
+    state: 'authoritative',
     source: { dataDir: '/tmp/pglite', brainId: 'brain-1', movedTo: '/tmp/pglite.graduated' },
     target: { displayUrl: 'postgresql://db.acme-example.test:5432/brain' },
     tables: [],
@@ -247,6 +247,15 @@ describe('migrate graduation settles its destructive consent refusal (#10647)', 
       const afterReplay = readAgentContractEvents(Infinity);
       expect(afterReplay.some((e) => e.outcome === 'confirmed')).toBe(false);
       expect(agentContractCheck(afterReplay)).toMatchObject({ status: 'warn', details: { consent_refused: 1 } });
+
+      const abandonedCode = await runMigrateGraduation(
+        ['--resume', '--json'],
+        quietDeps({
+          resumeGraduation: async () => ({ ...baseReceipt, state: 'abandoned' }),
+        }),
+      );
+      expect(abandonedCode).toBe(0);
+      expect(readAgentContractEvents(Infinity).some((e) => e.outcome === 'confirmed')).toBe(false);
 
       const finishCode = await runMigrateGraduation(
         ['--resume', '--json'],
