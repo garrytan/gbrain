@@ -18,11 +18,12 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
-import { getPriorContextText } from '../src/core/context/prior-context.ts';
+import { getPriorContextText, isCatalogToolPayload, isPartialPagePayload } from '../src/core/context/prior-context.ts';
 import { createGBrainContextEngine } from '../src/core/context-engine.ts';
-import { resolveEntitiesToPointers } from '../src/core/context/retrieval-reflex.ts';
+import { PROACTIVE_CANONICAL_COMPLETENESS_CUE, resolveEntitiesToPointers } from '../src/core/context/retrieval-reflex.ts';
+import { PROACTIVE_CONTEXT_VERIFICATION_CUE } from '../src/core/context/turn-context-envelope.ts';
+import { TurnTailCoordinator } from '../src/core/context/turn-tail.ts';
 import { formatFindPages } from '../src/cli/format-page-lookup.ts';
-import { isCatalogToolPayload } from '../src/core/context/prior-context.ts';
 import { asOwner } from './helpers/owner-tier.ts';
 
 const TARGET_SLUG = 'reference/calibration-ledger';
@@ -458,5 +459,290 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
       });
       expect(res.systemPromptAddition, `TSV catalog case suppressed pointer: ${c.label}`).toContain(TARGET_SLUG);
     }
+  });
+
+  test('partial/filtered get_page reads (grep, section, lines, bytes, around_chunk_id, cursor, outline, window, #line=) do NOT suppress full-page proactive pointers (GST-6257)', async () => {
+    const ce = makeContextEngine();
+    const notice = '[gbrain notice freshness kind=info]\nwhy: 1 page pending sync.';
+
+    const grepJson = JSON.stringify({
+      slug: TARGET_SLUG,
+      title: TARGET_TITLE,
+      body: 'grep',
+      grep: { term: 'score floors', context: 1, total_matches: 1, returned_matches: 1, omitted_matches: 0, blocks: [{ line_start: 4, line_end: 6, match_starts: [5], text: 'score floors' }] },
+      chars: 12,
+      truncated: false,
+    });
+    const sectionJson = JSON.stringify({
+      slug: TARGET_SLUG,
+      title: TARGET_TITLE,
+      body: 'section',
+      section: { heading: 'Thresholds', level: 2, heading_path: ['Thresholds'], line_start: 10, line_end: 18, text: '## Thresholds\nfloor 0.9' },
+      chars: 23,
+      truncated: false,
+    });
+    const windowJson = JSON.stringify({
+      slug: TARGET_SLUG,
+      title: TARGET_TITLE,
+      body: 'window',
+      window: { line_start: 1, line_end: 20, byte_start: 0, byte_end: 400, text: 'partial window' },
+      chars: 14,
+      truncated: true,
+      next_cursor: 'gpw1.abc',
+    });
+    const autoTruncatedOutlineJson = JSON.stringify({
+      slug: TARGET_SLUG,
+      title: TARGET_TITLE,
+      body: 'outline',
+      outline: { total_entries: 12, entries: [{ heading: 'Overview', level: 1, line_start: 1, line_end: 20 }] },
+      window: { line_start: 1, line_end: 20, byte_start: 0, byte_end: 16000, text: 'first window' },
+      truncated: true,
+      auto_reason: 'over_inline_bytes',
+    });
+    const noneJson = JSON.stringify({
+      slug: TARGET_SLUG,
+      title: TARGET_TITLE,
+      body: 'none',
+      truncated: true,
+    });
+    const fetchWindowedJson = JSON.stringify({
+      id: TARGET_SLUG,
+      title: TARGET_TITLE,
+      text: 'first window of large page',
+      url: `gbrain://default/${TARGET_SLUG}`,
+      metadata: { revision: 'r1', truncated: true, total_bytes: 400000, next_id: 'next-anchor' },
+    });
+
+    const partialCases: Array<{ label: string; prior: Array<{ role: string; content: unknown; [k: string]: unknown }> }> = [
+      {
+        label: 'OpenClaw get_page with grep arg',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_grep', name: 'get_page', arguments: { slug: TARGET_SLUG, grep: 'score floors' } }] },
+          { role: 'toolResult', toolCallId: 'p_grep', toolName: 'get_page', content: [{ type: 'text', text: grepJson }] },
+        ],
+      },
+      {
+        label: 'MCP-prefixed get_page with section arg',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_sec', name: 'mcp__gbrain__get_page', arguments: { slug: TARGET_SLUG, section: 'Thresholds' } }] },
+          { role: 'toolResult', toolCallId: 'p_sec', toolName: 'mcp__gbrain__get_page', content: sectionJson },
+        ],
+      },
+      {
+        label: 'OpenAI role:tool get_page with JSON-string lines arg',
+        prior: [
+          { role: 'assistant', content: null, tool_calls: [{ id: 'p_lines', type: 'function', function: { name: 'gbrain_get_page', arguments: JSON.stringify({ slug: TARGET_SLUG, lines: { from: 1, count: 20 } }) } }] },
+          { role: 'tool', tool_call_id: 'p_lines', content: windowJson },
+        ],
+      },
+      {
+        label: 'Anthropic tool_use get_page with around_chunk_id arg',
+        prior: [
+          { role: 'assistant', content: [{ type: 'tool_use', id: 'p_chunk', name: 'get_page', input: { slug: TARGET_SLUG, around_chunk_id: 42 } }] },
+          { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'p_chunk', content: windowJson }] },
+        ],
+      },
+      {
+        label: 'OpenClaw get_page with bytes arg',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_bytes', name: 'get_page', arguments: { slug: TARGET_SLUG, bytes: { offset: 0, length: 400 } } }] },
+          { role: 'toolResult', toolCallId: 'p_bytes', toolName: 'get_page', content: windowJson },
+        ],
+      },
+      {
+        label: 'OpenClaw get_page with cursor arg',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_cur', name: 'get_page', arguments: { slug: TARGET_SLUG, cursor: 'gpw1.abc' } }] },
+          { role: 'toolResult', toolCallId: 'p_cur', toolName: 'get_page', content: windowJson },
+        ],
+      },
+      {
+        label: 'OpenClaw get_page with slug#line= anchor',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_anchor', name: 'get_page', arguments: { slug: `${TARGET_SLUG}#line=10-20` } }] },
+          { role: 'toolResult', toolCallId: 'p_anchor', toolName: 'get_page', content: windowJson },
+        ],
+      },
+      {
+        label: 'OpenClaw get_page body:auto auto-truncated to outline+window',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_auto', name: 'get_page', arguments: { slug: TARGET_SLUG } }] },
+          { role: 'toolResult', toolCallId: 'p_auto', toolName: 'get_page', content: autoTruncatedOutlineJson },
+        ],
+      },
+      {
+        label: 'OpenClaw get_page body:none metadata read',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_none', name: 'get_page', arguments: { slug: TARGET_SLUG, body: 'none' } }] },
+          { role: 'toolResult', toolCallId: 'p_none', toolName: 'get_page', content: noneJson },
+        ],
+      },
+      {
+        label: 'orphaned get_page grep result with single-newline notice trailer (no prior toolCall)',
+        prior: [
+          { role: 'toolResult', toolCallId: 'p_orphan_grep', toolName: 'get_page', content: `${grepJson}\n${notice}` },
+        ],
+      },
+      {
+        label: 'orphaned get_page section result with space-joined notice trailer',
+        prior: [
+          { role: 'tool', tool_call_id: 'p_orphan_sec', name: 'get_page', content: `${sectionJson} ${notice}` },
+        ],
+      },
+      {
+        label: 'windowed fetch result (metadata.truncated: true)',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_fetch', name: 'fetch', arguments: { id: TARGET_SLUG } }] },
+          { role: 'toolResult', toolCallId: 'p_fetch', toolName: 'fetch', content: fetchWindowedJson },
+        ],
+      },
+      {
+        label: 'bash gbrain get --grep CLI call',
+        prior: [
+          { role: 'assistant', content: [{ type: 'tool_use', id: 'p_sh_grep', name: 'bash', input: { command: `gbrain get ${TARGET_SLUG} --grep "score floors"` } }] },
+          { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'p_sh_grep', content: `[gbrain] grep "score floors": 1 matching paragraph, 45 chars.\n-- lines 4-6 (match at 5)\n${TARGET_SLUG}: score floors` }] },
+        ],
+      },
+      {
+        label: 'bash gbrain get --section CLI call (OpenClaw toolResult)',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_sh_sec', name: 'bash', arguments: { command: `gbrain get ${TARGET_SLUG} --section Thresholds` } }] },
+          { role: 'toolResult', toolCallId: 'p_sh_sec', toolName: 'bash', content: `## Thresholds\nSee ${TARGET_SLUG} floor 0.9` },
+        ],
+      },
+      {
+        label: 'unnamed toolResult carrying CLI partial stderr note',
+        prior: [
+          { role: 'toolResult', toolCallId: 'p_sh_partial', content: `[gbrain] partial page: bytes 0-400 of 300000 bytes (lines 1-20).\n${TARGET_SLUG} excerpt` },
+        ],
+      },
+      {
+        label: 'errored get_page toolResult (isError: true)',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_err', name: 'get_page', arguments: { slug: TARGET_SLUG } }] },
+          { role: 'toolResult', toolCallId: 'p_err', toolName: 'get_page', isError: true, content: `page_not_found: ${TARGET_SLUG}` },
+        ],
+      },
+    ];
+
+    for (const c of partialCases) {
+      const res = await ce.assemble({
+        sessionId: `gst6257-partial-${c.label}`,
+        messages: [
+          { role: 'user', content: 'Check one threshold.' },
+          ...c.prior,
+          { role: 'assistant', content: 'Checked one snippet.' },
+          { role: 'user', content: 'Give me the full Calibration Ledger details.' },
+        ],
+      });
+      expect(res.systemPromptAddition, `partial read suppressed pointer: ${c.label}`).toContain(TARGET_SLUG);
+    }
+
+    // Partial read on Turn 1 followed by genuine full get_page on Turn 2 MUST suppress on Turn 3.
+    const afterPartialThenFull = await ce.assemble({
+      sessionId: 'gst6257-partial-then-full',
+      messages: [
+        { role: 'user', content: 'Grep the ledger.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 't1', name: 'get_page', arguments: { slug: TARGET_SLUG, grep: 'score' } }] },
+        { role: 'toolResult', toolCallId: 't1', toolName: 'get_page', content: grepJson },
+        { role: 'assistant', content: 'Found a match.' },
+        { role: 'user', content: 'Now read the full Calibration Ledger.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 't2', name: 'get_page', arguments: { slug: TARGET_SLUG } }] },
+        { role: 'toolResult', toolCallId: 't2', toolName: 'get_page', content: GET_PAGE_JSON },
+        { role: 'assistant', content: 'Read the full ledger.' },
+        { role: 'user', content: 'Anything else in Calibration Ledger?' },
+      ],
+    });
+    expect(afterPartialThenFull.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
+
+    // Genuine full get_page whose body mentions CLI partial markers MUST still suppress.
+    const fullPageMentioningPartialMarkers = JSON.stringify({
+      slug: TARGET_SLUG,
+      title: TARGET_TITLE,
+      type: 'reference',
+      compiled_truth: 'Docs note: [gbrain] grep "foo" and [gbrain] partial page: bytes 0-10 and "body": "grep" are CLI outputs.',
+    });
+    const afterFullWithDocStrings = await ce.assemble({
+      sessionId: 'gst6257-full-with-doc-strings',
+      messages: [
+        { role: 'user', content: 'Open the Calibration Ledger.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 't3', name: 'get_page', arguments: { slug: TARGET_SLUG } }] },
+        { role: 'toolResult', toolCallId: 't3', toolName: 'get_page', content: `${fullPageMentioningPartialMarkers}\n${notice}` },
+        { role: 'assistant', content: 'Done.' },
+        { role: 'user', content: 'Re-check Calibration Ledger.' },
+      ],
+    });
+    expect(afterFullWithDocStrings.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
+
+    // Direct isPartialPagePayload unit checks + linear-time check
+    expect(isPartialPagePayload(grepJson)).toBe(true);
+    expect(isPartialPagePayload(`${grepJson}\n${notice}`)).toBe(true);
+    expect(isPartialPagePayload(`${sectionJson} ${notice}`)).toBe(true);
+    expect(isPartialPagePayload(windowJson)).toBe(true);
+    expect(isPartialPagePayload(autoTruncatedOutlineJson)).toBe(true);
+    expect(isPartialPagePayload(noneJson)).toBe(true);
+    expect(isPartialPagePayload(fetchWindowedJson)).toBe(true);
+    expect(isPartialPagePayload(`[gbrain] grep "x": 1 matching paragraph, 10 chars.\n-- lines 1-2 (match at 1)\nfoo`)).toBe(true);
+    expect(isPartialPagePayload(`## Active\nfoo\n[gbrain] section Active: lines 1-2, 10 chars.`)).toBe(true);
+    expect(isPartialPagePayload(GET_PAGE_JSON)).toBe(false);
+    expect(isPartialPagePayload(fullPageMentioningPartialMarkers)).toBe(false);
+    expect(isPartialPagePayload(`---\ntitle: ${TARGET_TITLE}\n---\n# ${TARGET_TITLE}\nBody`)).toBe(false);
+
+    // End-to-end tail_ephemeral: partial get_page(grep) on Turn 1 preserves full-page
+    // proactive pointer + completeness cue in Turn 2 dynamicTail with byte-identical frozen prefix.
+    const coordinator = new TurnTailCoordinator({ initialMode: 'model_request' });
+    const tailCe = createGBrainContextEngine({
+      workspaceDir: tmpDir,
+      promptCacheMode: 'tail_ephemeral',
+      tailCoordinator: coordinator,
+      contextFolding: false,
+      resolveEntities: (candidates, opts) =>
+        resolveEntitiesToPointers(engine, 'default', candidates, {
+          priorContextText: opts?.priorContextText,
+          maxPointers: opts?.maxPointers,
+          suppression: opts?.suppression,
+        }),
+    });
+    const turn2Res = await tailCe.assemble({
+      sessionId: 'gst6257-tail-ephemeral',
+      turnId: 'turn-2',
+      messages: [
+        { role: 'user', content: 'Check one score floor.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'te1', name: 'get_page', arguments: { slug: TARGET_SLUG, grep: 'score floors' } }] },
+        { role: 'toolResult', toolCallId: 'te1', toolName: 'get_page', content: grepJson },
+        { role: 'assistant', content: 'Checked one snippet.' },
+        { role: 'user', content: 'Give me the full Calibration Ledger details.' },
+      ],
+    });
+    expect(turn2Res.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
+    expect(turn2Res.systemPromptAddition ?? '').not.toContain(PROACTIVE_CANONICAL_COMPLETENESS_CUE);
+    const turn2Tail = coordinator.resolveForModelRequest({ sessionId: 'gst6257-tail-ephemeral', turnId: 'turn-2' });
+    expect(turn2Tail).toBeTruthy();
+    expect(turn2Tail).toContain(TARGET_SLUG);
+    expect(turn2Tail).toContain(PROACTIVE_CANONICAL_COMPLETENESS_CUE);
+    expect(turn2Tail!.split(PROACTIVE_CANONICAL_COMPLETENESS_CUE)).toHaveLength(2);
+    expect(turn2Tail).toContain(PROACTIVE_CONTEXT_VERIFICATION_CUE);
+    expect(turn2Tail!.split(PROACTIVE_CONTEXT_VERIFICATION_CUE)).toHaveLength(2);
+    coordinator.markModelRequestDelivered({ sessionId: 'gst6257-tail-ephemeral' });
+
+    // After genuine full get_page on Turn 2, Turn 3 keeps the exact frozen prefix and suppresses the pointer.
+    const turn3Res = await tailCe.assemble({
+      sessionId: 'gst6257-tail-ephemeral',
+      turnId: 'turn-3',
+      messages: [
+        { role: 'user', content: 'Check one score floor.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'te1', name: 'get_page', arguments: { slug: TARGET_SLUG, grep: 'score floors' } }] },
+        { role: 'toolResult', toolCallId: 'te1', toolName: 'get_page', content: grepJson },
+        { role: 'assistant', content: 'Checked one snippet.' },
+        { role: 'user', content: 'Give me the full Calibration Ledger details.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'te2', name: 'get_page', arguments: { slug: TARGET_SLUG } }] },
+        { role: 'toolResult', toolCallId: 'te2', toolName: 'get_page', content: GET_PAGE_JSON },
+        { role: 'assistant', content: 'Here is the complete ledger.' },
+        { role: 'user', content: 'Double-check Calibration Ledger again.' },
+      ],
+    });
+    expect(turn3Res.systemPromptAddition).toBe(turn2Res.systemPromptAddition);
+    const turn3Tail = coordinator.resolveForModelRequest({ sessionId: 'gst6257-tail-ephemeral', turnId: 'turn-3' });
+    expect(turn3Tail ?? '').not.toContain(TARGET_SLUG);
   });
 });

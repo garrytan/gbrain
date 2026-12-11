@@ -35,6 +35,13 @@ describe('ambient pointers name callable next steps', () => {
     expect(renderPointerBlock([pointer])).toContain('this connection cannot open pages');
   });
 
+  test('the pointer block includes a concise honest completeness cue for opened canonical registries (GST-6257)', () => {
+    const block = renderPointerBlock([pointer]);
+    expect(block.toLowerCase()).toContain('canonical registry');
+    expect(block.toLowerCase()).toContain('child pages');
+    expect(block.toLowerCase()).toContain('partial');
+  });
+
   test('an entity card gives entity {name: <slug>} and the get_page call, with the source when it is not home', () => {
     const home = renderCardLine(card('default'), 'default');
     expect(home).toContain('entity {name: "people/alice-example"}');

@@ -50,7 +50,11 @@ import { resolveReadEligibility, type ReadEligibility } from '../eligibility/pol
 import { proactiveEligibility } from '../eligibility/registry.ts';
 import { pageActivationVerdicts, pageKey, suppressionSummary, type SuppressionSummary } from '../eligibility/activation.ts';
 import { renderTrustedInline, trustFields, type TrustFields } from '../eligibility/labels.ts';
-import { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
+import {
+  PROACTIVE_CANONICAL_COMPLETENESS_CUE,
+  PROACTIVE_CONTEXT_VERIFICATION_CUE,
+  TURN_CONTEXT_ENVELOPE,
+} from './turn-context-envelope.ts';
 import {
   CHECKPOINTS_FOOTER,
   CHECKPOINTS_HEADER,
@@ -78,7 +82,7 @@ import { quoteFacts, quotesTier, unquoteFactText } from '../search/transcript-qu
  */
 export type ContextMode = 'turn' | 'pack' | 'delta';
 
-export { PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE };
+export { PROACTIVE_CANONICAL_COMPLETENESS_CUE, PROACTIVE_CONTEXT_VERIFICATION_CUE, TURN_CONTEXT_ENVELOPE };
 
 /** [ENG-1] Default assembled-block budget (Claude Code hook output cap headroom). */
 export const TURN_CONTEXT_DEFAULT_MAX_BYTES = 8192;
@@ -509,14 +513,15 @@ function renderWithinBudget(
   const keptVolunteered = [...volunteered];
   const keptFacts = [...facts];
   let includeCue = true;
-  let text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+  let includeCompletenessCue = true;
+  let text = render(keptPointers, keptVolunteered, keptFacts, includeCue, includeCompletenessCue);
   if (byteLen(text) <= maxBytes) {
     return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts };
   }
   // Drop the static verification cue first so recalled facts and volunteered
   // pages are never evicted just to retain boilerplate under tight budgets.
   includeCue = false;
-  text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+  text = render(keptPointers, keptVolunteered, keptFacts, includeCue, includeCompletenessCue);
   if (byteLen(text) <= maxBytes) {
     return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts };
   }
@@ -525,24 +530,28 @@ function renderWithinBudget(
     // Drop any single fact that cannot fit inside maxBytes alongside the current
     // pointers and volunteered pages before evicting shorter facts that do fit.
     for (let i = keptFacts.length - 1; i >= 0; i--) {
-      if (byteLen(render(keptPointers, keptVolunteered, [keptFacts[i]!], includeCue)) > maxBytes) {
+      if (byteLen(render(keptPointers, keptVolunteered, [keptFacts[i]!], includeCue, includeCompletenessCue)) > maxBytes) {
         keptFacts.splice(i, 1);
       }
     }
-    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, includeCompletenessCue);
   }
   while (byteLen(text) > maxBytes && keptFacts.length) {
     if (rankedMode) dropRankedFact(keptFacts);
     else dropLowestConfidence(keptFacts);
-    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, includeCompletenessCue);
   }
   while (byteLen(text) > maxBytes && keptVolunteered.length) {
     dropLowestConfidence(keptVolunteered);
-    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, includeCompletenessCue);
+  }
+  if (byteLen(text) > maxBytes && includeCompletenessCue && (keptPointers.length || keptVolunteered.length)) {
+    includeCompletenessCue = false;
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, includeCompletenessCue);
   }
   while (byteLen(text) > maxBytes && keptPointers.length) {
     dropLowestConfidence(keptPointers);
-    text = render(keptPointers, keptVolunteered, keptFacts, includeCue);
+    text = render(keptPointers, keptVolunteered, keptFacts, includeCue, includeCompletenessCue);
   }
   // Even the bare envelope exceeds an absurdly small budget → inject nothing.
   if (byteLen(text) > maxBytes) text = '';
@@ -579,15 +588,18 @@ function render(
   volunteered: VolunteeredPage[],
   facts: TurnContextFact[],
   includeCue = true,
+  includeCompletenessCue = true,
 ): string {
   if (!pointers.length && !volunteered.length && !facts.length) return '';
   const lines: string[] = [TURN_CONTEXT_ENVELOPE];
   if (pointers.length) {
     lines.push('', '## Brain pages mentioned this turn', GET_PAGE_REACH);
+    if (includeCompletenessCue) lines.push(PROACTIVE_CANONICAL_COMPLETENESS_CUE);
     for (const p of pointers) lines.push(renderPointerLine(p));
   }
   if (volunteered.length) {
     lines.push('', '## Brain pages the brain volunteers');
+    if (includeCompletenessCue && !pointers.length) lines.push(PROACTIVE_CANONICAL_COMPLETENESS_CUE);
     for (const v of volunteered) {
       const syn = v.trust_tier ? ` — ${renderTrustedInline(v.synopsis, labelOf(v))}` : v.synopsis ? ` — ${v.synopsis}` : '';
       lines.push(`- **${v.display}** → \`${v.slug}\` (${v.confidence.toFixed(2)}, ${v.rationale})${syn}`);

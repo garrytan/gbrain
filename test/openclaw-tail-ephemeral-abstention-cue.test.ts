@@ -14,10 +14,19 @@ import { assembleTurn } from '../src/core/context/assemble-turn.ts';
 import { injectDynamicTailIntoModelRequest, TURN_TAIL_OPEN_TAG } from '../src/core/context/model-request-tail.ts';
 import {
   assembleTurnContext,
+  PROACTIVE_CANONICAL_COMPLETENESS_CUE,
   PROACTIVE_CONTEXT_VERIFICATION_CUE,
   TURN_CONTEXT_ENVELOPE,
 } from '../src/core/context/turn-context.ts';
-import { PROACTIVE_CONTEXT_VERIFICATION_CUE as LEAF_CUE } from '../src/core/context/turn-context-envelope.ts';
+import {
+  PROACTIVE_CANONICAL_COMPLETENESS_CUE as LEAF_COMPLETENESS_CUE,
+  PROACTIVE_CONTEXT_VERIFICATION_CUE as LEAF_CUE,
+} from '../src/core/context/turn-context-envelope.ts';
+import {
+  PROACTIVE_CANONICAL_COMPLETENESS_CUE as REFLEX_COMPLETENESS_CUE,
+  renderPointerBlock,
+} from '../src/core/context/retrieval-reflex.ts';
+import { renderReflexAddition } from '../src/core/context/reflex.ts';
 import { TurnMemory, TurnTailCoordinator } from '../src/core/context/turn-tail.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { __resetHotMemoryCacheForTests } from '../src/core/facts/meta-hook.ts';
@@ -46,6 +55,41 @@ describe('GST-6154: PROACTIVE_CONTEXT_VERIFICATION_CUE contract', () => {
     expect(PROACTIVE_CONTEXT_VERIFICATION_CUE.toLowerCase()).toContain('verify');
     expect(PROACTIVE_CONTEXT_VERIFICATION_CUE.toLowerCase()).toContain('abstain');
     expect(PROACTIVE_CONTEXT_VERIFICATION_CUE.toLowerCase()).toContain('get_page');
+  });
+
+  test('PROACTIVE_CANONICAL_COMPLETENESS_CUE is concise, honest, shared across leaf/reflex/turn-context, and never duplicated (GST-6257)', () => {
+    expect(PROACTIVE_CANONICAL_COMPLETENESS_CUE).toBe(LEAF_COMPLETENESS_CUE);
+    expect(PROACTIVE_CANONICAL_COMPLETENESS_CUE).toBe(REFLEX_COMPLETENESS_CUE);
+    expect(PROACTIVE_CANONICAL_COMPLETENESS_CUE.length).toBeGreaterThan(60);
+    expect(PROACTIVE_CANONICAL_COMPLETENESS_CUE.length).toBeLessThanOrEqual(200);
+    expect(PROACTIVE_CANONICAL_COMPLETENESS_CUE).not.toContain('\n');
+    expect(PROACTIVE_CANONICAL_COMPLETENESS_CUE.toLowerCase()).toContain('canonical registry');
+    expect(PROACTIVE_CANONICAL_COMPLETENESS_CUE.toLowerCase()).toContain('partial');
+    expect(PROACTIVE_CANONICAL_COMPLETENESS_CUE.toLowerCase()).toContain('truncated');
+
+    const pointer = {
+      display: 'Registry Index',
+      slug: 'reference/registry-index',
+      source_id: 'default',
+      synopsis: 'Complete active set.',
+      arm: 'title' as const,
+      confidence: 0.9,
+    };
+    const block = renderPointerBlock([pointer]);
+    expect(block).toContain(PROACTIVE_CANONICAL_COMPLETENESS_CUE);
+    expect(block.split(PROACTIVE_CANONICAL_COMPLETENESS_CUE)).toHaveLength(2);
+
+    const combined = renderReflexAddition(block, [{
+      display: 'Volunteered Index',
+      slug: 'reference/volunteered-index',
+      source_id: 'default',
+      synopsis: 'Secondary index.',
+      arm: 'title',
+      confidence: 0.85,
+      rationale: 'exact title',
+    }]);
+    expect(combined).toBeTruthy();
+    expect(combined!.split(PROACTIVE_CANONICAL_COMPLETENESS_CUE)).toHaveLength(2);
   });
 });
 
@@ -307,6 +351,8 @@ describe('GST-6154: assembleTurnContext emits verification cue on proactive bloc
     expect(filled.text.startsWith(TURN_CONTEXT_ENVELOPE)).toBe(true);
     expect(filled.text).toContain(PROACTIVE_CONTEXT_VERIFICATION_CUE);
     expect(filled.text.split(PROACTIVE_CONTEXT_VERIFICATION_CUE)).toHaveLength(2);
+    // Facts-only turns without pointers/volunteered pages omit the pointer completeness cue.
+    expect(filled.text).not.toContain(PROACTIVE_CANONICAL_COMPLETENESS_CUE);
 
     // Tight budget that fits recalled facts without the static cue MUST drop the cue
     // first rather than evicting recalled facts or volunteered pages.
@@ -322,5 +368,31 @@ describe('GST-6154: assembleTurnContext emits verification cue on proactive bloc
     expect(tight.text).toContain('Apollo v1 launch cap was 50 seats');
     expect(tight.text).not.toContain(PROACTIVE_CONTEXT_VERIFICATION_CUE);
     expect(tight.degradedReason).toBeUndefined();
+  });
+
+  test('includes PROACTIVE_CANONICAL_COMPLETENESS_CUE once when pointers resolve and drops it before evicting pointers under tight budget (GST-6257)', async () => {
+    await engine.executeRaw(
+      `INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline)
+       VALUES ('reference/active-manifest', 'default', 'reference', 'Active Manifest', 'Canonical registry of active entries.', '')`,
+    );
+    const full = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'please check Active Manifest today.' }],
+    });
+    expect(full.pointers.length).toBe(1);
+    expect(full.text).toContain(PROACTIVE_CANONICAL_COMPLETENESS_CUE);
+    expect(full.text.split(PROACTIVE_CANONICAL_COMPLETENESS_CUE)).toHaveLength(2);
+    expect(full.text).toContain(PROACTIVE_CONTEXT_VERIFICATION_CUE);
+
+    // Ultra-tight budget (500B) drops boilerplate cues rather than evicting the pointer itself.
+    const tight = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'please check Active Manifest today.' }],
+      maxBytes: 500,
+    });
+    expect(tight.pointers.length).toBe(1);
+    expect(tight.text).toContain('reference/active-manifest');
+    expect(tight.text).not.toContain(PROACTIVE_CANONICAL_COMPLETENESS_CUE);
+    expect(Buffer.byteLength(tight.text, 'utf8')).toBeLessThanOrEqual(500);
   });
 });

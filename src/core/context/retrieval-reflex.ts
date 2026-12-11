@@ -32,6 +32,7 @@ import type { ReadEligibility } from '../eligibility/policy.ts';
 import { proactiveEligibility } from '../eligibility/registry.ts';
 import { pageActivationVerdicts, pageKey } from '../eligibility/activation.ts';
 import { renderTrustedInline, trustFields, type TrustFields } from '../eligibility/labels.ts';
+import { PROACTIVE_CANONICAL_COMPLETENESS_CUE } from './turn-context-envelope.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { CJK_SLUG_CHARS } from '../cjk.ts';
 import { escapeLikePattern } from '../search/sql-ranking.ts';
@@ -647,11 +648,14 @@ function wholeWordIncludes(haystack: string, needle: string): boolean {
 /** How an agent on the starter tool list (which does not list get_page) reaches the call a pointer names. */
 export const GET_PAGE_REACH = 'If get_page is not in your tool list, call request_tools {tools: ["get_page"]} first; if it still is not callable, this connection cannot open pages, so say that rather than answer from memory.';
 
+export { PROACTIVE_CANONICAL_COMPLETENESS_CUE };
+
 export function renderPointerBlock(pointers: ReflexPointer[]): string {
   const lines = [
     '## Brain pages mentioned this turn',
     'You referenced entities with existing brain pages. Open the page before relying on',
     'details — do not answer from memory.',
+    PROACTIVE_CANONICAL_COMPLETENESS_CUE,
     GET_PAGE_REACH,
     '',
   ];

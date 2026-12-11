@@ -1,17 +1,24 @@
 /**
- * GST-5938: Build prior-context suppression text for the Retrieval Reflex
- * without letting directory/catalog/search tool outputs suppress proactive
- * pointers to unopened pages.
+ * GST-5938 / GST-6257: Build prior-context suppression text for the Retrieval Reflex
+ * without letting directory/catalog/search tool outputs or partial/filtered page reads
+ * (`grep`, `section`, `lines`, `bytes`, `around_chunk_id`, `cursor`, `outline`,
+ * `window`, `#line=`, or truncated reads) suppress proactive pointers to unopened
+ * full pages.
  *
- * Pages genuinely opened by `get_page` / `entity` / `fetch` / `context_pack`,
- * prior user/assistant prose, and already-injected proactive pointer or brief
- * blocks keep full suppression.
+ * Pages genuinely opened in full by `get_page` / `entity` / `fetch` / `context_pack`,
+ * prior user/assistant prose, and already-injected proactive pointer or brief blocks
+ * keep full suppression.
  */
 
 export interface PriorContextMessage {
   role: string;
   content: string | unknown;
   [key: string]: unknown;
+}
+
+interface ToolCallMeta {
+  name: string;
+  args: unknown;
 }
 
 const CATALOG_TOOL_NAMES = new Set([
@@ -34,10 +41,14 @@ const CATALOG_TOOL_NAMES = new Set([
   'known_names',
 ]);
 
-const OPENED_PAGE_TOOL_NAMES = new Set([
+const PAGE_READ_TOOL_NAMES = new Set([
   'get_page',
-  'entity',
+  'get',
   'fetch',
+]);
+
+const FULL_OPEN_TOOL_NAMES = new Set([
+  'entity',
   'context_pack',
 ]);
 
@@ -50,15 +61,51 @@ const SHELL_TOOL_NAMES = new Set([
   'run_command',
 ]);
 
+const PARTIAL_BODY_MODES = new Set([
+  'grep',
+  'section',
+  'window',
+  'outline',
+  'none',
+]);
+
 const CATALOG_WRAPPER_KEYS = ['pages', 'matches', 'results', 'resolved', 'slugs', 'links', 'backlinks', 'items'] as const;
 // 4-column `gbrain list` (slug, type, date|?, title) and 5-column `gbrain find` (slug, source_id, type, date|?|empty, title).
 const TSV_LIST_LINE = /^\S+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?)\t/;
 const TSV_FIND_LINE = /^\S+\t[^\t]+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?|)\t/;
 const NOTICE_TRAILER_PREFIX = '[gbrain ';
 const MAX_TRAILER_JSON_CUT_ATTEMPTS = 8;
+const SLUG_LINE_ANCHOR_RE = /#line=[1-9]\d*(?:-[1-9]\d*)?$/;
+const SHELL_PARTIAL_GET_FLAG_RE = /(?:^|\s)--(?:grep|section|lines|bytes|around[-_]chunk[-_]id|cursor|outline[-_]from)(?:=|\s|$)/i;
+const SHELL_PARTIAL_GET_BODY_RE = /(?:^|\s)--body(?:=|\s+)['"]?(?:none|outline|window|grep|section)['"]?(?:\s|$)/i;
+const SHELL_LINE_ANCHOR_RE = /#line=[1-9]\d*(?:-[1-9]\d*)?(?:['"\s]|$)/;
+const CLI_PARTIAL_HEADER_RE = /^\[gbrain\] (?:partial page[:( ]|grep |section )/;
+const CLI_GREP_BLOCK_RE = /^-- lines \d+-\d+ \(match at \d+/;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function hasNonEmptyArg(v: unknown): boolean {
+  if (v === undefined || v === null || v === false) return false;
+  if (typeof v === 'string') return v.trim().length > 0;
+  return true;
+}
+
+function parseToolCallArgs(raw: unknown): Record<string, unknown> | null {
+  if (isRecord(raw)) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        return isRecord(parsed) ? parsed : null;
+      } catch { // silent-read-ok: malformed tool-call JSON args fall back to payload inspection
+        return null;
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -178,20 +225,20 @@ function parseJsonIgnoringGbrainTrailer(core: string): { ok: true; value: unknow
   return { ok: false };
 }
 
-function collectToolNamesByCallId(messages: readonly PriorContextMessage[]): Map<string, string> {
-  const byId = new Map<string, string>();
+function collectToolCallsByCallId(messages: readonly PriorContextMessage[]): Map<string, ToolCallMeta> {
+  const byId = new Map<string, ToolCallMeta>();
   for (const m of messages) {
     if (!m) continue;
     if (Array.isArray(m.content)) {
       for (const b of m.content) {
         if (!isRecord(b)) continue;
         const type = b.type;
-        if (
-          (type === 'toolCall' || type === 'tool_use' || type === 'mcp_tool_use' || type === 'server_tool_use' || type === 'tool-call') &&
-          typeof b.id === 'string' &&
-          typeof b.name === 'string'
-        ) {
-          byId.set(b.id, b.name);
+        if (type === 'toolCall' || type === 'tool_use' || type === 'mcp_tool_use' || type === 'server_tool_use' || type === 'tool-call') {
+          const id = typeof b.id === 'string' ? b.id : typeof b.toolCallId === 'string' ? b.toolCallId : null;
+          const name = typeof b.name === 'string' ? b.name : typeof b.toolName === 'string' ? b.toolName : null;
+          if (id && name) {
+            byId.set(id, { name, args: b.arguments ?? b.input ?? b.args });
+          }
         }
       }
     }
@@ -200,15 +247,160 @@ function collectToolNamesByCallId(messages: readonly PriorContextMessage[]): Map
         if (!isRecord(tc) || typeof tc.id !== 'string') continue;
         const fn = isRecord(tc.function) ? tc.function : null;
         const name = typeof fn?.name === 'string' ? fn.name : typeof tc.name === 'string' ? tc.name : null;
-        if (name) byId.set(tc.id, name);
+        if (name) {
+          byId.set(tc.id, { name, args: fn?.arguments ?? tc.arguments ?? tc.input ?? tc.args });
+        }
       }
     }
   }
   return byId;
 }
 
+function isPartialShellGetCommand(cmd: string): boolean {
+  if (!/\bgbrain\b/.test(cmd) || !/\bget\b/.test(cmd)) return false;
+  return (
+    SHELL_PARTIAL_GET_FLAG_RE.test(cmd) ||
+    SHELL_PARTIAL_GET_BODY_RE.test(cmd) ||
+    SHELL_LINE_ANCHOR_RE.test(cmd)
+  );
+}
+
+function isPartialPageCall(normToolName: string | null, rawArgs: unknown): boolean {
+  const args = parseToolCallArgs(rawArgs);
+  if (!args) return false;
+  if (normToolName === 'get_page' || normToolName === 'get') {
+    if (
+      hasNonEmptyArg(args.grep) ||
+      hasNonEmptyArg(args.section) ||
+      hasNonEmptyArg(args.lines) ||
+      hasNonEmptyArg(args.bytes) ||
+      hasNonEmptyArg(args.around_chunk_id) ||
+      hasNonEmptyArg(args.cursor) ||
+      hasNonEmptyArg(args.outline_from)
+    ) {
+      return true;
+    }
+    if (typeof args.body === 'string' && PARTIAL_BODY_MODES.has(args.body.trim().toLowerCase())) {
+      return true;
+    }
+    if (typeof args.slug === 'string' && SLUG_LINE_ANCHOR_RE.test(args.slug.trim())) {
+      return true;
+    }
+    return false;
+  }
+  if (!normToolName || SHELL_TOOL_NAMES.has(normToolName)) {
+    const cmd =
+      typeof args.command === 'string'
+        ? args.command
+        : typeof args.cmd === 'string'
+          ? args.cmd
+          : typeof args.script === 'string'
+            ? args.script
+            : null;
+    if (cmd && isPartialShellGetCommand(cmd)) return true;
+  }
+  return false;
+}
+
 function hasPageBodyField(obj: Record<string, unknown>): boolean {
-  return 'compiled_truth' in obj || 'raw_markdown' in obj || 'body' in obj || 'lines' in obj || 'entity' in obj;
+  if ('compiled_truth' in obj || 'raw_markdown' in obj || 'content' in obj || 'entity' in obj) {
+    return true;
+  }
+  if ('body' in obj) {
+    return !(typeof obj.body === 'string' && PARTIAL_BODY_MODES.has(obj.body.trim().toLowerCase()));
+  }
+  return false;
+}
+
+function isPartialPageRecord(obj: Record<string, unknown>): boolean {
+  if (typeof obj.body === 'string' && PARTIAL_BODY_MODES.has(obj.body.trim().toLowerCase())) {
+    return true;
+  }
+  if (obj.truncated === true || obj.body_omitted === true) {
+    return true;
+  }
+  if (isRecord(obj.metadata) && obj.metadata.truncated === true) {
+    return true;
+  }
+  if (isRecord(obj.quarantined) && obj.quarantined.body_omitted === true) {
+    return true;
+  }
+  if (!hasPageBodyField(obj)) {
+    if (
+      isRecord(obj.grep) ||
+      isRecord(obj.section) ||
+      isRecord(obj.window) ||
+      isRecord(obj.outline) ||
+      isRecord(obj.window_selector) ||
+      (typeof obj.next_cursor === 'string' && obj.next_cursor.length > 0) ||
+      typeof obj.auto_reason === 'string' ||
+      typeof obj.focus_line === 'number' ||
+      typeof obj.line_start === 'number' ||
+      typeof obj.line_end === 'number' ||
+      typeof obj.omitted_chars === 'number'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function firstNonEmptyLine(text: string): string {
+  let pos = 0;
+  while (pos < text.length) {
+    const nl = text.indexOf('\n', pos);
+    const end = nl === -1 ? text.length : nl;
+    const line = text.slice(pos, end).trim();
+    if (line) return line;
+    if (nl === -1) break;
+    pos = nl + 1;
+  }
+  return '';
+}
+
+function lastNonEmptyLine(text: string): string {
+  let end = text.length;
+  while (end > 0) {
+    const nl = text.lastIndexOf('\n', end - 1);
+    const start = nl === -1 ? 0 : nl + 1;
+    const line = text.slice(start, end).trim();
+    if (line) return line;
+    if (nl === -1) break;
+    end = nl;
+  }
+  return '';
+}
+
+function isPartialCliPageText(core: string): boolean {
+  const first = firstNonEmptyLine(core);
+  if (CLI_PARTIAL_HEADER_RE.test(first) || CLI_GREP_BLOCK_RE.test(first)) return true;
+  const last = lastNonEmptyLine(core);
+  return last !== first && CLI_PARTIAL_HEADER_RE.test(last);
+}
+
+/**
+ * Detect partial, filtered, sliced, or truncated page-read payloads (JSON
+ * `get_page` grep/section/window/outline/none responses, truncated `fetch`
+ * windows, and CLI `gbrain get` partial stderr/slice outputs), stripping
+ * `[gbrain ...]` notice trailers in linear time.
+ */
+export function isPartialPagePayload(text: string): boolean {
+  const core = stripGbrainNoticeTrailer(text);
+  if (!core) return false;
+  if (core.startsWith('{')) {
+    const parsedResult = parseJsonIgnoringGbrainTrailer(core);
+    if (parsedResult.ok && isRecord(parsedResult.value)) {
+      return isPartialPageRecord(parsedResult.value);
+    }
+  }
+  return isPartialCliPageText(core);
+}
+
+function isToolErrorJsonPayload(text: string): boolean {
+  const core = stripGbrainNoticeTrailer(text);
+  if (!core.startsWith('{')) return false;
+  const parsedResult = parseJsonIgnoringGbrainTrailer(core);
+  return parsedResult.ok && isRecord(parsedResult.value) && 'error' in parsedResult.value && !hasPageBodyField(parsedResult.value);
 }
 
 function isCatalogEntry(item: unknown): boolean {
@@ -268,30 +460,57 @@ function isOpenedPagePayload(text: string): boolean {
   if (!core) return false;
   if (core.startsWith('{')) {
     const parsedResult = parseJsonIgnoringGbrainTrailer(core);
-    return parsedResult.ok && isRecord(parsedResult.value) && hasPageBodyField(parsedResult.value);
+    return (
+      parsedResult.ok &&
+      isRecord(parsedResult.value) &&
+      !isPartialPageRecord(parsedResult.value) &&
+      hasPageBodyField(parsedResult.value)
+    );
   }
+  if (isPartialCliPageText(core)) return false;
   // Plain markdown page body opened via shell (e.g. `gbrain get <slug>`) starts with YAML frontmatter.
   return /^---\r?\n[\s\S]+?\r?\n---(?:\r?\n|$)/.test(core);
 }
 
-function shouldIncludeToolResult(rawToolName: unknown, getPayloadText: () => string): boolean {
+function shouldIncludeToolResult(
+  rawToolName: unknown,
+  rawToolArgs: unknown,
+  getPayloadText: () => string,
+  isError: boolean,
+): boolean {
+  if (isError) return false;
   const norm = normalizeToolName(rawToolName);
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
-  if (norm && OPENED_PAGE_TOOL_NAMES.has(norm)) return true;
-  return !isCatalogToolPayload(getPayloadText());
+  if (norm && FULL_OPEN_TOOL_NAMES.has(norm)) return true;
+  if (isPartialPageCall(norm, rawToolArgs)) return false;
+  const payloadText = getPayloadText();
+  if (isPartialPagePayload(payloadText)) return false;
+  if (norm && PAGE_READ_TOOL_NAMES.has(norm)) return !isToolErrorJsonPayload(payloadText);
+  return !isCatalogToolPayload(payloadText);
 }
 
-function shouldIncludeToolResultBlock(rawToolName: unknown, getPayloadText: () => string): boolean {
+function shouldIncludeToolResultBlock(
+  rawToolName: unknown,
+  rawToolArgs: unknown,
+  getPayloadText: () => string,
+  isError: boolean,
+): boolean {
+  if (isError) return false;
   const norm = normalizeToolName(rawToolName);
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
-  if (norm && OPENED_PAGE_TOOL_NAMES.has(norm)) return true;
-  return (!norm || SHELL_TOOL_NAMES.has(norm)) && isOpenedPagePayload(getPayloadText());
+  if (norm && FULL_OPEN_TOOL_NAMES.has(norm)) return true;
+  if (isPartialPageCall(norm, rawToolArgs)) return false;
+  const payloadText = getPayloadText();
+  if (isPartialPagePayload(payloadText)) return false;
+  if (norm && PAGE_READ_TOOL_NAMES.has(norm)) return !isToolErrorJsonPayload(payloadText);
+  return (!norm || SHELL_TOOL_NAMES.has(norm)) && isOpenedPagePayload(payloadText);
 }
 
 /**
  * Joined text of everything the agent has ALREADY seen — every message EXCEPT
  * the current turn (the last user message), excluding catalog/listing/search
- * tool results whose listed slugs were never opened. Capped for scan cost.
+ * tool results and partial/filtered/truncated page reads whose full page was
+ * never opened. Capped for scan cost.
  */
 export function getPriorContextText(messages: readonly PriorContextMessage[]): string {
   let lastUserIdx = -1;
@@ -301,7 +520,7 @@ export function getPriorContextText(messages: readonly PriorContextMessage[]): s
       break;
     }
   }
-  const toolNamesByCallId = collectToolNamesByCallId(messages);
+  const toolCallsByCallId = collectToolCallsByCallId(messages);
   const parts: string[] = [];
   for (let i = 0; i < messages.length; i++) {
     if (i === lastUserIdx) continue;
@@ -311,8 +530,11 @@ export function getPriorContextText(messages: readonly PriorContextMessage[]): s
       const text = extractMessageText(m.content);
       if (!text) continue;
       const callId = typeof m.toolCallId === 'string' ? m.toolCallId : typeof m.tool_call_id === 'string' ? m.tool_call_id : undefined;
-      const rawName = m.toolName ?? m.tool_name ?? m.name ?? (callId ? toolNamesByCallId.get(callId) : undefined);
-      if (shouldIncludeToolResult(rawName, () => extractToolResultPayloadText(m.content))) parts.push(text);
+      const callMeta = callId ? toolCallsByCallId.get(callId) : undefined;
+      const rawName = m.toolName ?? m.tool_name ?? m.name ?? callMeta?.name;
+      const rawArgs = callMeta?.args ?? m.toolArgs ?? m.arguments ?? m.input;
+      const isError = m.isError === true || m.is_error === true;
+      if (shouldIncludeToolResult(rawName, rawArgs, () => extractToolResultPayloadText(m.content), isError)) parts.push(text);
       continue;
     }
     if (Array.isArray(m.content)) {
@@ -322,9 +544,19 @@ export function getPriorContextText(messages: readonly PriorContextMessage[]): s
         if (isToolResultBlock(b)) {
           const text = extractToolResultBlockText(b);
           if (!text) continue;
-          const callId = typeof b.tool_use_id === 'string' ? b.tool_use_id : typeof b.toolCallId === 'string' ? b.toolCallId : undefined;
-          const rawName = b.toolName ?? b.tool_name ?? b.name ?? (callId ? toolNamesByCallId.get(callId) : undefined);
-          if (shouldIncludeToolResultBlock(rawName, () => extractToolResultBlockPayloadText(b))) blockTexts.push(text);
+          const callId =
+            typeof b.tool_use_id === 'string'
+              ? b.tool_use_id
+              : typeof b.toolCallId === 'string'
+                ? b.toolCallId
+                : typeof b.tool_call_id === 'string'
+                  ? b.tool_call_id
+                  : undefined;
+          const callMeta = callId ? toolCallsByCallId.get(callId) : undefined;
+          const rawName = b.toolName ?? b.tool_name ?? b.name ?? callMeta?.name;
+          const rawArgs = callMeta?.args ?? b.toolArgs ?? b.arguments ?? b.input;
+          const isError = b.isError === true || b.is_error === true;
+          if (shouldIncludeToolResultBlock(rawName, rawArgs, () => extractToolResultBlockPayloadText(b), isError)) blockTexts.push(text);
         } else if (typeof b.text === 'string' && b.text) {
           blockTexts.push(b.text);
         }
