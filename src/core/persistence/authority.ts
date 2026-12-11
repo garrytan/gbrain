@@ -131,6 +131,21 @@ async function assertStoredMemberLive(engine: AuthorityEngine, a: WriteAuthority
 }
 
 /**
+ * The authority a committed write's after-commit work (its fact extraction) admits new requests under. A token or
+ * OAuth write that committed before admission recorded its member carries no member, and the journal admission and
+ * publication of the new requests refuse a memberless authority (`pending`). The copy records the credential's
+ * binding read now, as admission does for a caller with no claim, so a later rebind still refuses the new requests.
+ */
+export async function committedWorkAuthority(engine: Pick<BrainEngine, 'readWriteCredentialMember'>, committed: WriteAuthority): Promise<WriteAuthority> {
+  const a = structuredClone(committed);
+  const kind = a.principal.kind;
+  if ((kind === 'legacy_token' || kind === 'oauth_client') && a.admissionMember === undefined) {
+    a.admissionMember = await engine.readWriteCredentialMember(kind, a.principal.id);
+  }
+  return a;
+}
+
+/**
  * #5984: one local-writer read per transaction; a FOR SHARE read also answers a plain one. #6712 PR 4b: the read the
  * registration check just made answers the authorization that follows it (`withRegisteredLocalWriter`, once).
  */

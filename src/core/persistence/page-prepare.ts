@@ -1328,12 +1328,12 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     `Page ${row.slug} was written by another request while this one was being prepared, so it published nothing. Read the current page and revision, then submit the intended change against it.`,
     pageFix(row.source_id, row.slug));
   if (ready.slug !== row.slug) {
-    await authorizeWrite(engine, row.authority, row.operation, ready.slug);
+    await authorizeWrite(engine, row.authority, row.operation, ready.slug, false, true);
     const duplicate = await engine.readPageSnapshot(ready.slug, { ...source, excludePrivate: row.authority.remote });
     if (!duplicate) throw pageRefusal('permission_denied', 'The duplicate is not readable by this writer.', row,
       `The content duplicates another page in source ${row.source_id} that this writer cannot read, so nothing was published. Write it under a different slug, or ask the user to make the write from a writer that can read the existing page.`);
     return { observedRevision, noop: true, additionalPageKeys:[{sourceId:row.source_id,slug:ready.slug}],validate: async tx => {
-      await authorizeWrite(tx,row.authority,row.operation,ready.slug,true);
+      await authorizeWrite(tx,row.authority,row.operation,ready.slug,true,true);
       const current=await tx.readPageSnapshot(ready.slug,{...source,excludePrivate:row.authority.remote});
       if (!current || current.page.id!==duplicate.page.id || current.revision!==duplicate.revision) throw pageRefusal('revision_conflict','The read-only duplicate changed during preparation.', row,
         `Page ${ready.slug}, which this content duplicates, changed while the write was being prepared, so nothing was published. Read it, then submit the write again if it is still needed.`,

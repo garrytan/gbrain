@@ -552,7 +552,7 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
     async validate(tx) {
       await assertStoredSkillCapability(tx, row.authority, 'skill_editor', true);
       await assertOwnerOnlySkillAuthority(tx, row.source_id, row.authority);
-      for (const target of intent.affected) await authorizeWrite(tx, row.authority, row.operation, `skills/${target.name}/SKILL.md`, true);
+      for (const target of intent.affected) await authorizeWrite(tx, row.authority, row.operation, `skills/${target.name}/SKILL.md`, true, true);
       const ctx = { engine: tx, config } as OperationContext;
       const policy = await readSharedSkillPolicy(tx, row.source_id, row.source_incarnation, await publicationEnabled(ctx), true);
       if (policy.epoch !== intent.policy_epoch) {

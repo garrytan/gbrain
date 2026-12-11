@@ -18,9 +18,11 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { submissionAuthority, ownRequestAccessible, authorizeWrite } from '../src/core/persistence/authority.ts';
+import { submissionAuthority, ownRequestAccessible, authorizeWrite, authorizeStoredRequest } from '../src/core/persistence/authority.ts';
 import { authorizeFactsBackstop } from '../src/core/persistence/effect-facts.ts';
-import { admitWrite, claimNextWrite, getWriteRequestById } from '../src/core/persistence/journal.ts';
+import type { FactsBackstopCtx } from '../src/core/facts/backstop.ts';
+import { prepareManagedFactsSession, publishManagedFacts } from '../src/core/persistence/facts-maintenance.ts';
+import { admitWrite, admitWriteGroupInTransaction, claimNextWrite, getWriteRequestById } from '../src/core/persistence/journal.ts';
 import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
@@ -181,6 +183,54 @@ for (const kind of testBackends()) {
       maintenance: await outcome(() => authorizeWrite(engine as never, committed.authority, 'submit_job', committed.slug)),
       replay: await outcome(async () => { await submissionAuthority({ ...ctx, replayAuthority: committed.authority }, 'put_page', committed.source_id, committed.source_incarnation, TARGET); }),
     }).toEqual({ factsBackstop: 'allowed', maintenance: 'allowed', replay: 'permission_denied' });
+  }), 180_000);
+
+  // The facts a pre-upgrade committed write extracts are admitted and published under that write's authority: the
+  // extraction carries the credential's current binding forward, so it is not refused for the member the old
+  // request never recorded.
+  test(`a write committed before admission recorded its member still extracts and publishes its facts (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-facts-example';
+    const TARGET = 'notes/a-pre-upgrade-facts';
+    const CLAIM = 'The pre-upgrade example ships its roadmap weekly.';
+    await addMember(engine, ALICE);
+    const auth = await memberAuth(ALICE);
+    const content = '---\ntype: note\ntitle: A pre-upgrade facts source\n---\n\nThe pre-upgrade example ships its roadmap weekly.';
+    const { ctx, row, prepared } = await admitPending('put_page', TARGET, { content }, auth);
+    expect((await publishMutation(engine, row, prepared)).state).toBe('committed');
+    await engine.executeRaw("UPDATE persistence_requests SET authority = authority - 'admissionMember' WHERE id = $1::uuid", [row.id]);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const snapshot = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!;
+    const backstop: FactsBackstopCtx = { engine, sourceId: 'default', source: 'mcp:put_page', sessionId: null, persistenceRequestId: row.id, operationContext: ctx };
+    const session = (await prepareManagedFactsSession(backstop, { turnText: snapshot.page.compiled_truth, pageSlug: TARGET }))!;
+    const published = await publishManagedFacts(engine, session, backstop, [{ fact: CLAIM, kind: 'fact', source: 'mcp:put_page',
+      entity_slug: TARGET, confidence: 0.9, notability: 'high', embedding: null }], 'private', TARGET).then(() => 'published', error => (error as { code?: string }).code ?? String(error));
+    const facts = await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE fact = $1', [CLAIM]);
+    expect({ published, facts: facts.length }).toEqual({ published: 'published', facts: 1 });
+  }), 180_000);
+
+  // Pins for each path that publishes a stored write: a token write that records no member must be refused on every one,
+  // so a path that stops passing `pending` to authorizeWrite fails here (test/stored-member-pending-ratchet.test.ts
+  // keeps new callers from skipping the flag).
+  test(`every path that publishes a stored write refuses one that records no member (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-pins-example';
+    const TARGET = 'notes/a-pre-upgrade-pins';
+    await addMember(engine, ALICE);
+    const auth = await memberAuth(ALICE);
+    const content = '---\ntype: note\ntitle: A pre-upgrade pin target\n---\n\nA body queued before the upgrade recorded its member.';
+    const { ctx, row } = await admitPending('put_page', TARGET, { content }, auth);
+    await engine.executeRaw("UPDATE persistence_requests SET authority = authority - 'admissionMember' WHERE id = $1::uuid", [row.id]);
+    const queued = (await getWriteRequestById(engine, row.id))!;
+    expect({ state: queued.state, recordsMember: 'admissionMember' in queued.authority }).toEqual({ state: 'running', recordsMember: false });
+    const memberless = queued.authority;
+    const admission = () => ({ principal: memberless.principal, authority: memberless, operation: 'put_page', sourceId: 'default',
+      sourceIncarnation: queued.source_incarnation, slug: TARGET, pageId: null, requestId: randomUUID(), callerIntent: { content }, intent: { content } });
+    const outcome = async (run: () => Promise<unknown>) => { try { await run(); return 'allowed'; } catch (error) { return (error as { code?: string }).code ?? String(error); } };
+    expect({
+      storedRequest: await outcome(() => authorizeStoredRequest(engine as never, queued)),
+      replay: await outcome(() => submissionAuthority({ ...ctx, replayAuthority: memberless }, 'put_page', 'default', queued.source_incarnation, TARGET)),
+      journalAdmission: await outcome(() => admitWrite(engine, admission() as never)),
+      journalGroupAdmission: await outcome(() => engine.transaction(tx => admitWriteGroupInTransaction(tx, [admission() as never]))),
+    }).toEqual({ storedRequest: 'permission_denied', replay: 'permission_denied', journalAdmission: 'permission_denied', journalGroupAdmission: 'permission_denied' });
   }), 180_000);
 
   // The same rebind for an OAuth client credential (the second principal kind): publication refuses it exactly as a

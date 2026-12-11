@@ -18,7 +18,7 @@ import { resolveDefaultVisibility } from '../facts/visibility.ts';
 import { FACT_WITHDRAWN_MESSAGE, withdrawnFromDetail } from '../facts/withdrawal.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
-import { authorizeStoredRequest, authorizeWrite, submissionAuthority } from './authority.ts';
+import { authorizeStoredRequest, authorizeWrite, committedWorkAuthority, submissionAuthority } from './authority.ts';
 import { authorizePageVisibility } from './page-visibility.ts';
 import { initializeLocalPersistence } from './page-mutations.ts';
 import { prepareFileTarget } from './page-prepare.ts';
@@ -234,7 +234,7 @@ export async function prepareManagedFactsSession(ctx: FactsBackstopCtx,
         original ? { fix: receiptFix(original.request_id) } : {});
     }
     await authorizeFactsBackstop(engine, original);
-    authority = structuredClone(original.authority);
+    authority = await committedWorkAuthority(engine, original.authority);
   } else {
     let operation = ctx.operationContext;
     if (!operation) {
