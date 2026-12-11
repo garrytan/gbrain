@@ -1770,10 +1770,12 @@ describe('runExtractConversationFactsCore', () => {
       frontmatter: {},
     });
     const engineAny = engine as any;
-    const originalExecuteRaw = engineAny.executeRaw;
-    engineAny.executeRaw = async function(this: PGLiteEngine, sql: string, params?: unknown[]) {
-      if (sql.includes('WITH del AS')) throw new Error('synthetic cleanup outage');
-      return originalExecuteRaw.call(this, sql, params);
+    // The full-page cleanup (no windows) runs through the typed member, not executeRaw, so the outage is injected there.
+    const originalClear = engineAny.clearConversationPageFacts;
+    let cleanupCalls = 0;
+    engineAny.clearConversationPageFacts = async function(this: PGLiteEngine, ...args: unknown[]) {
+      if (args[2] === undefined) { cleanupCalls++; throw new Error('synthetic cleanup outage'); }
+      return originalClear.apply(this, args);
     };
     try {
       await expect(
@@ -1785,8 +1787,9 @@ describe('runExtractConversationFactsCore', () => {
         }),
       ).rejects.toThrow('synthetic cleanup outage');
     } finally {
-      engineAny.executeRaw = originalExecuteRaw;
+      engineAny.clearConversationPageFacts = originalClear;
     }
+    expect(cleanupCalls).toBe(1);
     const markers = await engine.executeRaw<{ count: string | number }>(
       `SELECT COUNT(*) AS count FROM facts WHERE source = $1`,
       [NON_EXTRACTABLE_AUDIT_SOURCE],
