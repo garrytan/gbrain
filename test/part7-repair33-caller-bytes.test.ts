@@ -262,13 +262,13 @@ test('facts-rehome repair rechecks the candidate then invokes its typed move', a
   const engine = {
     executeRaw: async (sql: string) => {
       if (sql.includes('persistence_brain')) return [{ enabled: false }];
-      if (sql.includes('AS from_live')) return [{ from_live: false, to_live: true, ids: [4, 9] }];
       return [];
     },
     readLocalWriterRow: async () => null,
     readTransactionSettings: async (names: string[]) => names.map(() => ''),
     applyTransactionSettings: async () => {},
     transaction: async (fn: (tx: BrainEngine) => Promise<unknown>) => fn(engine as unknown as BrainEngine),
+    readEntityRehomeState: async () => ({ from_live: false, to_live: true, ids: [4, 9] }),
     rehomeEntityFacts: async (row: unknown) => { calls.push(row); return 2; },
   } as unknown as BrainEngine;
   const result = await factsRehomeRepair.apply({ engine } as never, {
