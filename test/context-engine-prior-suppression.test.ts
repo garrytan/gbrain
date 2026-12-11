@@ -412,9 +412,10 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
     }
   });
 
-  test('trailer stripping stays linear on long blank-line and space runs without backtracking', () => {
+  test('trailer stripping stays linear on long blank-line, space, and repeated notice-prefix runs without backtracking', () => {
     const manyNewlines = `header${'\n'.repeat(50_000)}footer`;
     const manySpaces = `{${' '.repeat(50_000)}not-json`;
+    const repeatedNotices = `log ${' [gbrain notice x]'.repeat(30_000)} tail`;
     const t0 = performance.now();
     const out1 = getPriorContextText([
       { role: 'toolResult', toolCallId: 'perf1', content: manyNewlines },
@@ -424,9 +425,14 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
       { role: 'toolResult', toolCallId: 'perf2', content: manySpaces },
       { role: 'user', content: 'next turn' },
     ]);
+    const out3 = getPriorContextText([
+      { role: 'toolResult', toolCallId: 'perf3', content: repeatedNotices },
+      { role: 'user', content: 'next turn' },
+    ]);
     const elapsedMs = performance.now() - t0;
     expect(out1).toContain('footer');
     expect(out2).toContain('not-json');
+    expect(out3).toContain('tail');
     expect(elapsedMs).toBeLessThan(250);
   });
 

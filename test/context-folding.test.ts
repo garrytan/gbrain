@@ -1803,4 +1803,41 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
     expect((outRecovered.find((m) => m.toolCallId === 'cr_1')!.content as Array<{ text: string }>)[0]!.text).toContain('[folded f1:');
     expect(existsSync(pendingPath)).toBe(false);
   });
+
+  it('does not prune a sibling session directory while its session lock is held by a concurrent stager', () => {
+    const dir = join(tmpHome, 'prune-lock-coordination');
+    const storeA = new ContextFoldStore({ storeDir: dir, maxSessions: 1 });
+    const storeB = new ContextFoldStore({ storeDir: dir, maxSessions: 1 });
+    const cfg = resolveContextFoldingConfig({ enabled: true, keepRecentSteps: 1, minChars: 100, targetRatio: 0.3, storeDir: dir, maxSessions: 1 });
+
+    // Create an owned session directory for A (via initial fold), then simulate A holding .lock
+    // right before writing pending-fold.json while sibling B attempts to stage under maxSessions=1.
+    const msgsA: FoldableMessage[] = [
+      { role: 'user', content: 'Locked session A' },
+      ...makeToolTurn('pl_1', 'read', bigOutput('prune-lock-a', 45)),
+      ...makeToolTurn('pl_recent', 'read', 'recent'),
+    ];
+    storeA.foldMessages('sess-prune-lock-a', undefined, msgsA, { currentTokenCount: 2000, tokenBudget: 400 }, cfg);
+    const dirA = join(dir, canonicalSessionDirKey('sess-prune-lock-a'));
+    const lockA = join(dirA, '.lock');
+    mkdirSync(lockA);
+
+    const msgsB: FoldableMessage[] = [
+      { role: 'user', content: 'Competing session B' },
+      ...makeToolTurn('pl_b1', 'read', bigOutput('prune-lock-b', 45)),
+      ...makeToolTurn('pl_brecent', 'read', 'recent'),
+    ];
+    const obsB = assembleMessagesWithFolding({ store: storeB, config: cfg, sessionId: 'sess-prune-lock-b', messages: msgsB, tokenBudget: 450 });
+    const planB = planCompactWithFolding({
+      store: storeB,
+      config: cfg,
+      sessionId: 'sess-prune-lock-b',
+      currentTokenCount: estimateMessageTokens(obsB),
+      tokenBudget: 900,
+    });
+    expect(planB).toEqual({ action: 'delegate', reason: 'stage_failed' });
+    expect(existsSync(dirA)).toBe(true);
+    expect(existsSync(lockA)).toBe(true);
+    rmSync(lockA, { recursive: true, force: true });
+  });
 });

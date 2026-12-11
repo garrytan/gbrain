@@ -54,7 +54,7 @@ const CATALOG_WRAPPER_KEYS = ['pages', 'matches', 'results', 'resolved', 'slugs'
 // 4-column `gbrain list` (slug, type, date|?, title) and 5-column `gbrain find` (slug, source_id, type, date|?|empty, title).
 const TSV_LIST_LINE = /^\S+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?)\t/;
 const TSV_FIND_LINE = /^\S+\t[^\t]+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?|)\t/;
-const GBRAIN_TRAILER_PREFIX = '[gbrain ';
+const NOTICE_TRAILER_PREFIX = '[gbrain ';
 const MAX_TRAILER_JSON_CUT_ATTEMPTS = 8;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -104,7 +104,7 @@ function isNoticeContinuationLine(line: string): boolean {
 function stripGbrainNoticeTrailer(text: string): string {
   let trimmed = text.trim();
   if (!trimmed) return '';
-  while (trimmed.startsWith(GBRAIN_TRAILER_PREFIX)) {
+  while (trimmed.startsWith(NOTICE_TRAILER_PREFIX)) {
     let pos = trimmed.indexOf('\n');
     if (pos === -1) return '';
     pos += 1;
@@ -121,7 +121,7 @@ function stripGbrainNoticeTrailer(text: string): string {
     trimmed = trimmed.slice(pos).trim();
   }
   if (!trimmed) return '';
-  const idx = trimmed.indexOf(`\n${GBRAIN_TRAILER_PREFIX}`);
+  const idx = trimmed.indexOf(`\n${NOTICE_TRAILER_PREFIX}`);
   return (idx === -1 ? trimmed : trimmed.slice(0, idx)).trim();
 }
 
@@ -160,13 +160,13 @@ function parseJsonIgnoringGbrainTrailer(core: string): { ok: true; value: unknow
   }
   const cutPoints: number[] = [];
   let pos = 0;
-  while ((pos = core.indexOf(GBRAIN_TRAILER_PREFIX, pos)) !== -1) {
+  while ((pos = core.indexOf(NOTICE_TRAILER_PREFIX, pos)) !== -1) {
     let i = pos - 1;
     while (i >= 0 && (core[i] === ' ' || core[i] === '\t')) i--;
     if (i < pos - 1 && i >= 0 && (core[i] === '}' || core[i] === ']')) {
       cutPoints.push(i + 1);
     }
-    pos += GBRAIN_TRAILER_PREFIX.length;
+    pos += NOTICE_TRAILER_PREFIX.length;
   }
   const start = Math.max(0, cutPoints.length - MAX_TRAILER_JSON_CUT_ATTEMPTS);
   for (let i = cutPoints.length - 1; i >= start; i--) {
@@ -240,26 +240,27 @@ export function isCatalogToolPayload(text: string): boolean {
       return false;
     }
   }
-  let tsvCore = core;
-  let sp = 0;
-  while ((sp = tsvCore.indexOf(GBRAIN_TRAILER_PREFIX, sp)) !== -1) {
-    let i = sp - 1;
-    while (i >= 0 && (tsvCore[i] === ' ' || tsvCore[i] === '\t')) i--;
-    if (i < sp - 1 && i >= 0) {
-      const lineStart = tsvCore.lastIndexOf('\n', i) + 1;
-      const lineBefore = tsvCore.slice(lineStart, i + 1).trim();
-      if (TSV_LIST_LINE.test(lineBefore) || TSV_FIND_LINE.test(lineBefore)) {
-        tsvCore = tsvCore.slice(0, i + 1).trim();
+  const rawLines = core.split(/\r?\n/);
+  let matchedTsv = 0;
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]!.trim();
+    if (!line || line.startsWith('[outside guest') || line.startsWith(NOTICE_TRAILER_PREFIX) || line.startsWith('[find] ')) {
+      continue;
+    }
+    if (!TSV_LIST_LINE.test(line) && !TSV_FIND_LINE.test(line)) return false;
+    matchedTsv += 1;
+    if (line.includes(` ${NOTICE_TRAILER_PREFIX}`) || line.includes(`\t${NOTICE_TRAILER_PREFIX}`)) {
+      let restIsNoticeOnly = true;
+      for (let j = i + 1; j < rawLines.length; j++) {
+        const rest = rawLines[j]!.trim();
+        if (!rest || rest.startsWith(NOTICE_TRAILER_PREFIX) || isNoticeContinuationLine(rest)) continue;
+        restIsNoticeOnly = false;
         break;
       }
+      if (restIsNoticeOnly) return true;
     }
-    sp += GBRAIN_TRAILER_PREFIX.length;
   }
-  const lines = tsvCore
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith('[outside guest') && !l.startsWith('[gbrain ') && !l.startsWith('[find] '));
-  return lines.length > 0 && lines.every((l) => TSV_LIST_LINE.test(l) || TSV_FIND_LINE.test(l));
+  return matchedTsv > 0;
 }
 
 function isOpenedPagePayload(text: string): boolean {

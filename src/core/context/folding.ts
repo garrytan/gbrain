@@ -615,6 +615,25 @@ export class ContextFoldStore {
     return this.pruneDiskSessions(activeDirKey);
   }
 
+  private tryPruneSessionDir(name: string): 'removed' | 'protected' | 'absent' {
+    const full = join(this.storeDir, name);
+    if (!isOwnedSessionDir(full)) {
+      this.sessions.delete(name);
+      return 'absent';
+    }
+    const result = withSessionLock(full, (): 'removed' | 'protected' => {
+      if (!isOwnedSessionDir(full)) return 'removed';
+      if (this.readLivePendingInDir(full) !== null) return 'protected';
+      rmSync(full, { recursive: true, force: true });
+      return 'removed';
+    });
+    if (result === 'removed') {
+      this.sessions.delete(name);
+      return 'removed';
+    }
+    return isOwnedSessionDir(full) ? 'protected' : 'absent';
+  }
+
   private pruneDiskSessions(activeDirKey: string): number {
     let protectedCount = 0;
     try {
@@ -641,8 +660,7 @@ export class ContextFoldStore {
         const inMem = this.sessions.get(name);
         const inMemFresh = Boolean(inMem && now - inMem.lastTouchedAt <= this.sessionTtlMs);
         if (!inMemFresh && now - diskMtimeMs > this.sessionTtlMs) {
-          rmSync(full, { recursive: true, force: true });
-          this.sessions.delete(name);
+          if (this.tryPruneSessionDir(name) === 'protected') protectedCount += 1;
           continue;
         }
         const effectiveMtimeMs = Math.max(diskMtimeMs, inMem?.lastTouchedAt ?? 0);
@@ -653,8 +671,7 @@ export class ContextFoldStore {
         kept.sort((a, b) => a.effectiveMtimeMs - b.effectiveMtimeMs);
         const toDrop = kept.slice(0, kept.length - maxOther);
         for (const item of toDrop) {
-          rmSync(join(this.storeDir, item.name), { recursive: true, force: true });
-          this.sessions.delete(item.name);
+          if (this.tryPruneSessionDir(item.name) === 'protected') protectedCount += 1;
         }
       }
     } catch { // silent-read-ok: best-effort disk session pruning must never break or delay context assembly
@@ -717,6 +734,7 @@ export class ContextFoldStore {
       return 'failed';
     }
     const result = withSessionLock(sessionDir, (): 'staged' | 'pending_unapplied' | 'failed' => {
+      if (!isOwnedSessionDir(sessionDir)) return 'failed';
       if (this.readLivePendingInDir(sessionDir) !== null) return 'pending_unapplied';
       try {
         atomicWriteOwnerFile(join(sessionDir, PENDING_FOLD_FILE), JSON.stringify(payload));
