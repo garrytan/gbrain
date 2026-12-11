@@ -1,6 +1,6 @@
 # Rust engine census
 
-Research map, pinned to `rust-engine/cli-members` at `dc06e84e08`. It runs every CLI command and every MCP tool on
+Research map; the Run section below names the commit it ran on. It runs every CLI command and every MCP tool on
 three brains built from one synthetic fixture (`test/fixtures/rust-cli-parity-brain`): a Rust brain, a PGLite brain
 (the reference) and a Postgres brain. For each command or tool it records whether the Rust answer equals the PGLite
 answer, the refusal the Rust run ended on (member, capability and the file:line that asked), and the store members and
@@ -13,30 +13,27 @@ and the packages without a rerun). The part between the GENERATED markers is rew
 
 ## Summary
 
-- 425 cases: 257 CLI cases over 241 commands (13 skipped on purpose: network, interactive, or engine-specific by
-  design) and all 168 MCP tools. On Rust, 150 CLI cases and 83 MCP tools answer exactly as PGLite does; 72 CLI cases
-  and 77 MCP tools refuse with `engine_capability_missing`; 22 CLI cases and 8 MCP tools answer differently with no
-  refusal in the output. No case crashed or panicked.
-- On the CLI, `import`, `search` and `extract all --source db` already match PGLite. `put`, `sync`, `get`, `list`,
-  `links`, `backlinks`, `graph`, `timeline`, `tag` and `extract links --source fs` refuse. `query` answers, but a
-  question that names an entity ranks with different scores: entity resolution (`src/core/entities/resolve.ts:246`)
-  refuses, a fail-soft path catches it, and the entity boost is lost (P19).
-- Two families explain most refusals:
-  1. **Raw SQL in callers** (55 packages). A caller outside the engine runs `executeRaw` or `executeRawDirect`, which
-     a Rust brain does not serve. Each package names the caller file; the fix is a typed store member (or an existing
-     one) in place of the SQL. The largest is `src/core/persistence/page-visibility.ts` (P01), which every MCP page
-     write reaches (`add_link`, `remove_link`, `delete_page`, `restore_page`, `add_tag`, `remove_tag`, `capture`,
-     `append_page` and the takes writes).
-  2. **Options a served member does not take yet** (21 packages). The member runs on Rust, but the caller passes an
-     option the Rust shell refuses: `excludePrivate` on every MCP read (a stdio MCP caller is remote, so reads hide
-     private pages), `temporal` on the link and graph reads, `resolveAlias` on `get`, `eligibility` on facts and
-     timeline reads, `listColumnsOnly` on `list`. The privacy helpers already exist in
-     `src/core/rust-engine/store-members/private-provenance.ts`; the members' option allow-lists do not admit the
-     option yet.
-- The put write path the CLI uses (`put`, `tag`, `untag`, `delete`, `restore`, `append`, `capture`, `timeline-add`,
-  `revert`) ends on the consumer heartbeat in `src/core/persistence/consumer-heartbeat.ts`. Lane 7 owns that work, so
-  the package (listed last) is marked owned. The MCP `put_page` ends earlier, on the large-page guard (P20), which is
-  not in lane 7's list.
+- 473 cases: 279 CLI cases over 241 of 311 commands (13 skipped on purpose: network, interactive, or engine-specific
+  by design) and all 194 MCP tools. On Rust, 235 CLI cases and 175 MCP tools answer exactly as PGLite does; 13 CLI
+  cases and 14 MCP tools refuse with `engine_capability_missing`; 18 CLI cases and 5 MCP tools answer differently with
+  no refusal in the output. No case crashed or panicked.
+- Every refusal is raw SQL (`raw_sql`): a caller outside the engine runs `executeRaw`, or calls a member that a Rust
+  brain serves only through raw SQL. The refused CLI cases are the shared-skill commands (`skills`, `skill`,
+  `brain-skillpack`, `skill-retention`, `retain-skill-revision`, `prune-skill-revisions`), `brainstorm` and `lsd`,
+  `cache stats`, `db-repair`, `post-upgrade`, `reindex-frontmatter` and `transcripts status`. The refused MCP tools are
+  `cache_stats`, `list_link_sources`, `ontology_dimensions`, `find_conflicts`, `entity_timeline`,
+  `get_status_snapshot`, `known_names`, `check_claims`, `schema_stats`, `schema_review_orphans`, `learned`,
+  `onboarding_off`, `propose_jobs` and `propose_decide`. Each work package names the caller file to change; the fix is
+  a typed store member (or an existing one) in place of the SQL.
+- The hot paths match PGLite: `put`, `import`, `sync`, `get`, `search`, `query`, the link and graph reads and the
+  MCP page reads and writes. Every MCP call still logs one caught refusal, the projection-status read in
+  `src/core/page-state/projection-status.ts:30`; a fail-soft path catches it, so the answers match (see Hidden
+  refusals).
+- Most `differs` rows are status and maintenance reports that name the engine or describe PGLite data directories:
+  `doctor`, `status`, `whoami`, `engine status`, `migrate`, `pglite-repair`, `apply-migrations`, `repair`, `diag`,
+  `dream`, `maintain`, `enrich`, `projections`, `salience`, `skillpack-check`, `smoke-test`, and on MCP `run_doctor`,
+  `whoami`, `policy_snapshot` and `get_recent_salience`. Two need a look: the CLI `remember` and the MCP `entity`
+  answer differently with no refusal traced (P01, P18).
 
 ## How to read the tables
 
