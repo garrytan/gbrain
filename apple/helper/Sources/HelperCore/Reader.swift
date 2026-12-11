@@ -47,6 +47,7 @@ public struct ListMeta: Encodable {
     public let undecodable: Int
     public let activeSince: String?
     public let hasMore: Bool?
+    public let nextCursor: String?
 }
 
 public struct Envelope<Data: Encodable, Meta: Encodable>: Encodable {
@@ -88,25 +89,28 @@ public final class Reader {
         self.db = db
     }
 
-    /// With `activeSince`, pages through threads with a non-reaction message at or after it, by message time, without previews.
-    public func listThreads(limit: Int, includeLastMessage: Bool, activeSince: Date? = nil, offset: Int = 0) throws -> Envelope<[ThreadSummary], ListMeta> {
-        var rows: [(String, Int64, Int64?)] = []
+    /// With `activeSince`, keyset-pages through threads with a non-reaction message at or after it by stable key, without previews.
+    public func listThreads(limit: Int, includeLastMessage: Bool, activeSince: Date? = nil, afterKey: String? = nil) throws -> Envelope<[ThreadSummary], ListMeta> {
+        var rows: [(String, Int64, Int64?, String?)] = []
         let raw = activeSince.map(AppleTime.raw(from:))
-        let binds: [SQLValue] = raw.map { dateRangeBinds($0) + [.int($0), .int(Int64(limit + 1)), .int(Int64(offset))] } ?? [.int(Int64(limit))]
-        try db.query(raw == nil ? listSQL() : activeSQL(), binds) { row in
-            if let identifier = row.text(0) { rows.append((identifier, row.int(1), raw == nil ? nil : row.int(2))) }
+        let binds: [SQLValue] = raw.map { dateRangeBinds($0) + [.int($0)] + (afterKey.map { [.text($0)] } ?? []) + [.int(Int64(limit + 1))] } ?? [.int(Int64(limit))]
+        try db.query(raw == nil ? listSQL() : activeSQL(afterKey: afterKey != nil), binds) { row in
+            if let identifier = row.text(0) { rows.append((identifier, row.int(1), raw == nil ? nil : row.int(2), raw == nil ? nil : row.text(3))) }
         }
         let hasMore: Bool?
+        let nextCursor: String?
         if raw != nil {
             let more = rows.count > limit
             if more { rows.removeLast(rows.count - limit) }
             hasMore = more
+            nextCursor = more ? rows.last?.3 : nil
         } else {
             hasMore = nil
+            nextCursor = nil
         }
         var threads: [ThreadSummary] = []
         var undecodable = 0
-        for (identifier, lastRaw, firstActiveRowid) in rows {
+        for (identifier, lastRaw, firstActiveRowid, _) in rows {
             let chats = try chats(for: .identifier(identifier))
             guard !chats.isEmpty else { continue }
             let participants = try participants(of: chats)
@@ -120,7 +124,7 @@ public final class Reader {
             threads.append(summary(identifier: identifier, chats: chats, participants: participants, last: last,
                                    lastMessageAt: lastMessageAt, firstActiveRowid: firstActiveRowid))
         }
-        return Envelope(data: threads, meta: ListMeta(count: threads.count, undecodable: undecodable, activeSince: activeSince.map(AppleTime.iso), hasMore: hasMore))
+        return Envelope(data: threads, meta: ListMeta(count: threads.count, undecodable: undecodable, activeSince: activeSince.map(AppleTime.iso), hasMore: hasMore, nextCursor: nextCursor))
     }
 
     public func getThread(_ selector: ThreadSelector, sinceRowid: Int64?, since: Date?, limit: Int, includeReactions: Bool) throws -> Envelope<ThreadPage, PageMeta>? {
@@ -167,7 +171,8 @@ public final class Reader {
     public func healthCheck() throws {
         try db.validateSchema()
         try db.check(listSQL())
-        try db.check(activeSQL())
+        try db.check(activeSQL(afterKey: false))
+        try db.check(activeSQL(afterKey: true))
         try db.check(chatSQL(.identifier("")))
         try db.check(chatSQL(.chatRowid(0)))
         try db.check(chatSQL(.chatGuid("")))
@@ -317,9 +322,10 @@ public final class Reader {
         """
     }
 
-    func activeSQL() -> String {
+    func activeSQL(afterKey: Bool = false) -> String {
         let ident = "COALESCE(c.chat_identifier, c.guid)"
         let date = AppleTime.normalizedSQL("m.date")
+        let cursor = afterKey ? " WHERE names.key > lower(?)" : ""
         return """
         WITH recent AS (
             SELECT cmj.chat_id, MAX(\(date)) AS last, MIN(m.ROWID) AS first_rowid
@@ -330,10 +336,10 @@ public final class Reader {
             SELECT lower(\(ident)) AS key, MIN(\(ident)) AS ident FROM chat c
             WHERE EXISTS (SELECT 1 FROM chat_message_join j WHERE j.chat_id = c.ROWID) GROUP BY lower(\(ident))
         )
-        SELECT names.ident, MAX(recent.last) AS last, MIN(recent.first_rowid)
-        FROM recent JOIN chat c ON c.ROWID = recent.chat_id JOIN names ON names.key = lower(\(ident))
-        GROUP BY names.key ORDER BY last DESC, names.key ASC
-        LIMIT ? OFFSET ?
+        SELECT names.ident, MAX(recent.last) AS last, MIN(recent.first_rowid), names.key
+        FROM recent JOIN chat c ON c.ROWID = recent.chat_id JOIN names ON names.key = lower(\(ident))\(cursor)
+        GROUP BY names.key ORDER BY names.key ASC
+        LIMIT ?
         """
     }
 

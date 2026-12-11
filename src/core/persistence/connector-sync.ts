@@ -488,7 +488,7 @@ export class ManagedConnectorSync {
   private failedIds = new Set<string>();
   private committedIds = new Set<string>();
   private purgedIds = new Set<string>();
-  private beforeStagePublish?: (state: unknown) => Promise<void>;
+  private beforeStagePublish?: (state: unknown, laterStates: unknown[]) => Promise<void>;
   private stopped = false;
   private blockedByCheckpoint = false;
   private pendingCheckpoint: ConnectorPendingEntry | null = null;
@@ -816,7 +816,7 @@ export class ManagedConnectorSync {
     if (index < this.staged.length - 1) this.deferred = true;
     if (index < 0) return;
     const stage = this.staged[index]!;
-    await this.beforeStagePublish?.(stage.state);
+    await this.beforeStagePublish?.(stage.state, this.staged.slice(index + 1).map(s => s.state));
     const superseded = this.staged.splice(0, index + 1);
     const fresh = superseded.some(s => s.fresh);
     const newestContentAt = superseded.map(s => s.newestContentAt).filter(Boolean).sort().at(-1);
@@ -908,7 +908,7 @@ export class ManagedConnectorSync {
   pendingSlugs(): Set<string> { return new Set([...[...this.pendingRows.values()].map(p => p.entry.itemRef), ...this.failedPending.map(f => f.itemRef)]); }
   /** #9011: settlement state and pre-checkpoint hook for pending page writes admitted by this run. */
   writeOutcome(writeId: string): 'pending' | 'committed' | 'purged' | 'failed' { return this.committedIds.has(writeId) ? 'committed' : this.purgedIds.has(writeId) ? 'purged' : this.failedIds.has(writeId) ? 'failed' : 'pending'; }
-  onBeforeStagePublish(fn: (state: unknown) => Promise<void>): void { this.beforeStagePublish = fn; }
+  onBeforeStagePublish(fn: (state: unknown, laterStates: unknown[]) => Promise<void>): void { this.beforeStagePublish = fn; }
   /**
    * One page never has two writes in flight from one sweep: a later write
    * would be prepared against the revision the earlier one replaces. Waits

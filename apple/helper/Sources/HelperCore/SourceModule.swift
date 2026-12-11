@@ -61,9 +61,10 @@ public final class IMessageSource: SourceModule {
         if path == "/v1/imessage/threads" {
             let activeSince = try Self.dateParam(query, "active_since")
             let limit = try Self.intParam(query, "limit", 1...200) ?? (activeSince != nil ? 200 : 30)
-            let offset = try Self.intParam(query, "offset", 0...Int64(Int.max)) ?? 0
+            let afterKey = query["after_key"]
+            if let afterKey, afterKey.isEmpty { throw Problem.badParam("after_key must not be empty") }
             let includeLast = try Self.boolParam(query, "include_last_message", default: true)
-            let result = try reader.listThreads(limit: Int(limit), includeLastMessage: includeLast, activeSince: activeSince, offset: Int(offset))
+            let result = try reader.listThreads(limit: Int(limit), includeLastMessage: includeLast, activeSince: activeSince, afterKey: afterKey)
             return (response: .json(200, result), rows: result.data.count)
         }
         let selector = try Self.selector(query)

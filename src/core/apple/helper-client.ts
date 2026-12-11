@@ -104,14 +104,13 @@ export function imessageHelper(opts: IMessageHelperOpts): IMessageHelper {
     async threads(activeSince, signal) {
       const requestedMs = activeSince ? Date.parse(activeSince) : NaN;
       const byId = new Map<string, IMessageThread>();
-      let complete = false;
+      let cursor: string | null = null;
       for (let page = 0; page < MAX_PAGES; page++) {
-        const offset = page * IMESSAGE_THREADS_LIMIT;
         const params: Record<string, string> = {
           limit: String(IMESSAGE_THREADS_LIMIT),
           include_last_message: 'false',
           ...(activeSince ? { active_since: activeSince } : {}),
-          ...(offset > 0 ? { offset: String(offset) } : {}),
+          ...(cursor ? { after_key: cursor } : {}),
         };
         const body = await get('/v1/imessage/threads', params, signal);
         if (!Array.isArray(body.data)) throw new IMessageShapeDriftError('threads.data');
@@ -136,10 +135,19 @@ export function imessageHelper(opts: IMessageHelperOpts): IMessageHelper {
             byId.set(threadId, { ...existing, firstActiveRowid: entry.firstActiveRowid });
           }
         }
-        if (!pageComplete) return { threads: [...byId.values()], complete: false };
-        if (meta.has_more !== true) { complete = true; break; }
+        if (!pageComplete) {
+          if (page > 0) throw new IMessageShapeDriftError('threads.meta.active_since');
+          return { threads: [...byId.values()], complete: false };
+        }
+        if (typeof meta.has_more !== 'boolean') throw new IMessageShapeDriftError('threads.meta.has_more');
+        if (!meta.has_more) return { threads: [...byId.values()], complete: true };
+        const next = str(meta.next_cursor);
+        if (!next || (cursor !== null && next.toLowerCase() <= cursor.toLowerCase())) {
+          throw new IMessageShapeDriftError('threads.meta.next_cursor');
+        }
+        cursor = next;
       }
-      return { threads: [...byId.values()], complete };
+      throw new ConnectorHttpError(`imessage: active thread catalog returned more than ${MAX_PAGES} pages`, 500);
     },
     async messages(threadId, sinceIso, signal, afterRowid) {
       const out: IMessageMessage[] = [];

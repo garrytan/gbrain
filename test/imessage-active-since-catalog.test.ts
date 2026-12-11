@@ -50,7 +50,7 @@ describe('imessage threads wire contract and active_since catalog (#10780)', () 
     const urls: string[] = [];
     const fetchImpl = (async (url: string) => {
       urls.push(String(url));
-      return new Response(JSON.stringify({ data: [], meta: { count: 0, undecodable: 0, active_since: '2026-06-14T00:00:00.000Z' } }), {
+      return new Response(JSON.stringify({ data: [], meta: { count: 0, undecodable: 0, active_since: '2026-06-14T00:00:00.000Z', has_more: false } }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
@@ -82,7 +82,7 @@ describe('imessage threads wire contract and active_since catalog (#10780)', () 
     expect(fake.listQueries!.length).toBe(2);
     expect(fake.listQueries![0]!.get('include_last_message')).toBe('false');
     expect(fake.listQueries![0]!.get('active_since')).toBe('2026-06-14T00:00:00.000Z');
-    expect(fake.listQueries![1]!.get('offset')).toBe(String(IMESSAGE_THREADS_LIMIT));
+    expect(typeof fake.listQueries![1]!.get('after_key')).toBe('string');
     // Every detail read passes since_rowid = first_active_rowid - 1 so SQLite seeks past history.
     expect(fake.detailQueries!.length).toBe(total);
     expect(fake.detailQueries!.every(q => Number(q.get('since_rowid')) >= 4999)).toBe(true);
@@ -149,5 +149,20 @@ describe('imessage threads wire contract and active_since catalog (#10780)', () 
     expect(first.added).toBe(1);
     const second = await run(id, cfg, fake, { now: NOW + 60_000 });
     expect(second.deleted).toBe(0);
+  });
+
+  test('missing or non-boolean meta.has_more on active_since catalog fails closed as shape drift', async () => {
+    for (const meta of [
+      { count: 0, undecodable: 0, active_since: '2026-06-14T00:00:00.000Z' },
+      { count: 0, undecodable: 0, active_since: '2026-06-14T00:00:00.000Z', has_more: null },
+      { count: 0, undecodable: 0, active_since: '2026-06-14T00:00:00.000Z', has_more: 'false' },
+    ]) {
+      const fetchImpl = (async () => new Response(JSON.stringify({ data: [], meta }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as unknown as ConnectorFetch;
+      const client = imessageHelper({ sourceId: 'test', port: 47001, token: 'tok', fetchImpl });
+      await expect(client.threads('2026-06-14T00:00:00.000Z')).rejects.toMatchObject({ code: 'connector_shape_drift' });
+    }
   });
 });

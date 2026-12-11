@@ -188,36 +188,51 @@ async function deriveThreadLoops(
   }
 }
 
-async function flushPendingLoopDerivations(deps: GoogleSyncDeps, state: GoogleSourceState): Promise<void> {
+async function flushPendingLoopDerivations(deps: GoogleSyncDeps, state: GoogleSourceState, extraStates: GoogleSourceState[] = []): Promise<void> {
   const managed = deps.managed;
   const queue = deps.pendingLoopDerivations;
   if (!managed || !queue?.length) return;
   const prevLoopState = deps.loopState;
   deps.loopState = state;
   const remaining: typeof queue = [];
+  const touched: string[] = [];
   try {
     for (const item of queue) {
       const outcome = managed.writeOutcome(item.writeId);
       if (outcome === 'pending') { remaining.push(item); continue; }
-      if (outcome === 'purged') { delete state.loop_grace_holds?.[item.thread.threadId]; continue; }
+      const tid = item.thread.threadId;
+      if (outcome === 'purged') { delete state.loop_grace_holds?.[tid]; touched.push(tid); continue; }
       if (outcome === 'failed') continue;
       await deriveThreadLoops(deps, item.thread, item.slug, item.tier, item.newestMs, item.summary);
+      touched.push(tid);
     }
     queue.length = 0;
     queue.push(...remaining);
+    for (const other of extraStates) {
+      if (!other || other === state) continue;
+      for (const tid of touched) {
+        const nextHold = state.loop_grace_holds?.[tid];
+        if (nextHold) (other.loop_grace_holds ??= {})[tid] = structuredClone(nextHold);
+        else delete other.loop_grace_holds?.[tid];
+      }
+    }
   } finally {
     deps.loopState = prevLoopState;
   }
 }
 
-function bindPendingLoopFlush(deps: GoogleSyncDeps): void {
-  deps.managed?.onBeforeStagePublish(async (stageState) => {
+function bindPendingLoopFlush(deps: GoogleSyncDeps): () => void {
+  let tailDone = false;
+  deps.managed?.onBeforeStagePublish(async (stageState, laterStates) => {
     const target = stageState as GoogleSourceState;
-    await flushPendingLoopDerivations(deps, target);
-    if (deps.loopState && deps.loopState !== target && target.loop_grace_holds) {
-      deps.loopState.loop_grace_holds = { ...target.loop_grace_holds };
+    const propagate: GoogleSourceState[] = [...(deps.loopState && deps.loopState !== target ? [deps.loopState] : []), ...(laterStates as GoogleSourceState[])];
+    await flushPendingLoopDerivations(deps, target, propagate);
+    if (tailDone && deps.extractCandidates.length > 0 && !deps.opts.signal?.aborted) {
+      await enqueueLoopsExtraction(deps);
+      deps.extractCandidates.length = 0;
     }
   });
+  return () => { deps.extractCandidates.length = 0; tailDone = true; };
 }
 
 async function saveGoogleState(deps: GoogleSyncDeps, state: GoogleSourceState, fresh = false, newestContentAt?: string): Promise<void> {
@@ -1150,7 +1165,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
   const privateSenders = cfg.privateSendersFile ? loadPrivateSenders(cfg.privateSendersFile) : null;
   const deps: GoogleSyncDeps = { engine, sourceId, cfg, opts, entry, myAddresses: await ownerAddressSet(engine, entry, cfg.services.includes('gmail'), log), log, tick, exclusion: NO_EXCLUSION, extractCandidates: [], managed, processedThreads: new Set(),
     privateSenders, redactCredentials: await gmailRedactionOn(engine), pendingLoopDerivations: [] };
-  bindPendingLoopFlush(deps);
+  const markExtractionTailDone = bindPendingLoopFlush(deps);
 
   const summary: GoogleSyncSummary = {
     status: 'synced',
@@ -1317,7 +1332,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
       if (managed) {
         try {
           catchup = await runLoopsCatchup({ engine, sourceId, state, log, signal: opts.signal, myAddresses: myAddressSet(entry),
-            exclusion: deps.exclusion, inFlight: new Set(deps.extractCandidates.map(c => c.slug)),
+            exclusion: deps.exclusion, inFlight: new Set([...deps.extractCandidates.map(c => c.slug), ...(deps.pendingLoopDerivations ?? []).map(p => p.slug)]),
             fetchThread: async (tid) => {
               try { return redactThreadBodies(await gmail.getThread(tid, cfg.account, opts.signal ? { signal: opts.signal } : {}), deps.redactCredentials); }
               catch (e) { if (e instanceof GoogleCursorExpiredError && e.status === 404) return null; throw e; }
@@ -1345,16 +1360,11 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     if (!opts.signal?.aborted) {
       await runExtractAndEmbed(deps, summary);
       const enqueued = await enqueueLoopsExtraction(deps);
+      markExtractionTailDone();
       loopsEnqueue = catchup ? { enqueued: enqueued.enqueued + catchup.enqueued, deferred: enqueued.deferred + catchup.deferred,
         skipped_reason: enqueued.skipped_reason } : enqueued;
-      // Auditable per-reason counts (loopExtractionEligibility) — no
-      // addresses, subjects or body text ever reach the log.
       if (Object.keys(summary.extractEligibility).length > 0) {
-        log(
-          `[google] loops_extract eligibility: ${Object.entries(summary.extractEligibility)
-            .map(([k, v]) => `${k}=${v}`)
-            .join(' ')}`,
-        );
+        log(`[google] loops_extract eligibility: ${Object.entries(summary.extractEligibility).map(([k, v]) => `${k}=${v}`).join(' ')}`);
       }
       if (Object.keys(summary.loopsWithheld).length > 0) {
         log(`[google] reply-owed loops withheld: ${Object.entries(summary.loopsWithheld).map(([k, v]) => `${k}=${v}`).join(' ')}`);

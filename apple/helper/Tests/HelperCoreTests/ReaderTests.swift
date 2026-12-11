@@ -108,17 +108,22 @@ import Testing
         fixture.message(6, chat: 5, text: "Loved", date: minutes(9), association: 2000)
         let bound = AppleTime.date(fromRaw: minutes(4))
         let result = try reader(fixture).listThreads(limit: 30, includeLastMessage: true, activeSince: bound)
-        #expect(result.data.map(\.threadId) == ["lag", "secs", "bound"])
-        #expect(result.data.map(\.lastMessageAt) == ["2026-01-01T00:10:00.000Z", "2026-01-01T00:07:00.000Z", "2026-01-01T00:04:00.000Z"])
+        #expect(result.data.map(\.threadId) == ["bound", "lag", "secs"])
+        #expect(result.data.map(\.lastMessageAt) == ["2026-01-01T00:04:00.000Z", "2026-01-01T00:10:00.000Z", "2026-01-01T00:07:00.000Z"])
         #expect(result.data.allSatisfy { $0.lastMessage == nil })
         #expect(result.meta.activeSince == "2026-01-01T00:04:00.000Z")
         #expect(result.meta.hasMore == false)
-        let page1 = try reader(fixture).listThreads(limit: 2, includeLastMessage: false, activeSince: bound, offset: 0)
-        #expect(page1.data.map(\.threadId) == ["lag", "secs"])
+        #expect(result.meta.nextCursor == nil)
+        let page1 = try reader(fixture).listThreads(limit: 2, includeLastMessage: false, activeSince: bound)
+        #expect(page1.data.map(\.threadId) == ["bound", "lag"])
         #expect(page1.meta.hasMore == true)
-        let page2 = try reader(fixture).listThreads(limit: 2, includeLastMessage: false, activeSince: bound, offset: 2)
-        #expect(page2.data.map(\.threadId) == ["bound"])
+        #expect(page1.meta.nextCursor == "lag")
+        // A new message arriving on a later-page chat between pages must never cause keyset pagination to skip it.
+        fixture.message(7, chat: 2, text: "arrived mid-scan", date: minutes(30))
+        let page2 = try reader(fixture).listThreads(limit: 2, includeLastMessage: false, activeSince: bound, afterKey: page1.meta.nextCursor)
+        #expect(page2.data.map(\.threadId) == ["secs"])
         #expect(page2.meta.hasMore == false)
+        #expect(page2.meta.nextCursor == nil)
     }
 
     @Test func activeSinceDoesNotRenormalizeLegacySecondsNearTheReferenceEpoch() throws {

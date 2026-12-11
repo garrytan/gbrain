@@ -165,15 +165,17 @@ func sources(_ routed: Routed) -> [[String: Any]] {
         #expect(routed.response.status == 200)
         #expect(data.count == 3)
         #expect(data.allSatisfy { $0["last_message"] == nil })
-        #expect(data.compactMap { $0["first_active_rowid"] as? Int } == [10, 6, 5])
+        #expect(data.compactMap { $0["first_active_rowid"] as? Int } == [5, 6, 10])
         #expect((body["meta"] as? [String: Any])?["active_since"] as? String == "2026-01-01T00:04:00.000Z")
         #expect((body["meta"] as? [String: Any])?["has_more"] as? Bool == false)
-        let paged = json(send(router(dbPath: fixture.path), request("/v1/imessage/threads?limit=2&offset=0&active_since=2026-01-01T00:04:00Z")))
+        let paged = json(send(router(dbPath: fixture.path), request("/v1/imessage/threads?limit=2&active_since=2026-01-01T00:04:00Z")))
         #expect((paged["data"] as? [[String: Any]])?.count == 2)
         #expect((paged["meta"] as? [String: Any])?["has_more"] as? Bool == true)
-        let page2 = json(send(router(dbPath: fixture.path), request("/v1/imessage/threads?limit=2&offset=2&active_since=2026-01-01T00:04:00Z")))
+        #expect((paged["meta"] as? [String: Any])?["next_cursor"] as? String == "chat900001")
+        let page2 = json(send(router(dbPath: fixture.path), request("/v1/imessage/threads?limit=2&after_key=chat900001&active_since=2026-01-01T00:04:00Z")))
         #expect((page2["data"] as? [[String: Any]])?.count == 1)
         #expect((page2["meta"] as? [String: Any])?["has_more"] as? Bool == false)
+        #expect((page2["meta"] as? [String: Any])?["next_cursor"] == nil)
         let plain = json(send(router(dbPath: fixture.path), request("/v1/imessage/threads?limit=1")))
         #expect((plain["meta"] as? [String: Any])?["active_since"] == nil)
         #expect((plain["meta"] as? [String: Any])?["has_more"] == nil)
@@ -206,7 +208,7 @@ func sources(_ routed: Routed) -> [[String: Any]] {
                        "/v1/imessage/thread?thread_id=x&limit=0", "/v1/imessage/thread?thread_id=x&limit=501",
                        "/v1/imessage/thread?thread_id=x&since_iso=soon", "/v1/imessage/thread?thread_id=x&since_rowid=-1",
                        "/v1/imessage/thread?chat_rowid=abc", "/v1/imessage/threads?limit=201", "/v1/imessage/threads?include_last_message=maybe",
-                       "/v1/imessage/threads?active_since=soon", "/v1/imessage/threads?offset=-1"] {
+                       "/v1/imessage/threads?active_since=soon", "/v1/imessage/threads?after_key="] {
             let routed = send(r, request(target))
             #expect(routed.response.status == 400, "\(target)")
             #expect(code(routed) == "bad_param")

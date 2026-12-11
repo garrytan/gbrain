@@ -70,17 +70,20 @@ export function helperFetch(fake: FakeHelper) {
       const bound = fake.legacy ? null : p.get('active_since');
       const activeSince = bound === null ? null : Date.parse(bound);
       const limit = Number(p.get('limit') ?? (activeSince === null ? 30 : 200));
-      const offset = activeSince === null ? 0 : Number(p.get('offset') ?? 0);
+      const afterKey = activeSince === null ? null : p.get('after_key')?.toLowerCase() ?? null;
       const last = (c: FakeChat) => c.messages.reduce((max, m) => Math.max(max, m.at), -Infinity);
-      const recent = fake.chats.filter(c => activeSince === null || last(c) >= activeSince)
-        .sort((a, b) => last(b) - last(a) || a.threadId.toLowerCase().localeCompare(b.threadId.toLowerCase()));
-      const listed = activeSince === null ? recent.slice(0, limit) : recent.slice(offset, offset + limit);
-      const hasMore = activeSince !== null && offset + listed.length < recent.length;
+      const recent = activeSince === null
+        ? [...fake.chats].sort((a, b) => last(b) - last(a))
+        : fake.chats.filter(c => last(c) >= activeSince && (afterKey === null || c.threadId.toLowerCase() > afterKey))
+          .sort((a, b) => a.threadId.toLowerCase().localeCompare(b.threadId.toLowerCase()));
+      const listed = recent.slice(0, limit);
+      const hasMore = activeSince !== null && listed.length < recent.length;
+      const nextCursor = hasMore ? listed.at(-1)!.threadId.toLowerCase() : undefined;
       const data = listed.map(c => ({
         thread_id: c.threadId, chat_rowids: [1], chat_guids: [`chat-${c.threadId}`], display_name: c.displayName, participant_count: c.participants.length,
         participants: c.participants, is_group: !!c.isGroup, service: 'iMessage', ...(c.messages.length ? { last_message_at: iso(last(c)) } : {}),
         ...(activeSince === null ? {} : { first_active_rowid: c.messages.reduce((min, m) => m.at >= activeSince ? Math.min(min, m.rowid) : min, Infinity) }) })).map(row => fake.threadRow?.(row) ?? row);
-      return json({ data, meta: { count: data.length, undecodable: 0, ...(activeSince === null ? {} : { active_since: iso(activeSince), has_more: hasMore }) } });
+      return json({ data, meta: { count: data.length, undecodable: 0, ...(activeSince === null ? {} : { active_since: iso(activeSince), has_more: hasMore, ...(nextCursor ? { next_cursor: nextCursor } : {}) }) } });
     }
     if (u.pathname === '/v1/imessage/thread') {
       fake.detailQueries?.push(p);
