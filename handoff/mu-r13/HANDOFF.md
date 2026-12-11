@@ -257,3 +257,8 @@ Probe (PGLite, 1.45 MB page: 4 truth segments + 1 timeline segment, 471 chunk ro
 - Revert-red (src restored from 9c2b2a0fac, addon rebuilt): cargo 0/3; page-visibility 9p/1f x5; sql-pin 19p/4f.
 - Gates: typecheck, regen, ratchet, census, rust-parity-tally 8/0 pass. Known pre-existing: modsize, fnsize, engine-surface-coverage 10p/1f, raw-sql-pins 730p/4f. coverage.tsv was stale by 3 counts; refreshed in ea86d8eef1 (coverage.test 6/0).
 - Pushed ff e0ae736195 -> ea86d8eef1.
+
+## RULING EMBER-mu-r13-D1 = B (2026-12-11): round 13 closed
+- Keep the 1,000-row cap in Unit B. No storage-format change in Unit B. Option A (write-time index of hideable pages) is a separate TODO and lands with the other format-changing work, so the evidence epoch resets once.
+- Named case: Garry's brain has about 417k pages in one source. On that brain the COST shortcut never fires, so segmented evidence for a remote reader still reads the page whole until A lands.
+- READY ea86d8eef1 accepted. Next: the Gemini delta round reviews b4bebcff9e..ea86d8eef1; a new owner session takes its findings. Nothing more goes to vorflux/mu-unitB from this session.
