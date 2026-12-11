@@ -568,6 +568,7 @@ test/hidden-citation-image-op.serial.test.ts
 test/hidden-citation-inline-and-markers.test.ts
 test/hidden-citation-keyword-recall.test.ts
 test/hidden-citation-known-as-of.test.ts
+test/hidden-citation-owner-ipc-keyword.test.ts
 test/hidden-citation-read-surfaces.test.ts
 test/hidden-citation-recall-refill.test.ts
 test/hidden-citation-retrieval-provenance.serial.test.ts
