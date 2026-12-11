@@ -8,7 +8,7 @@ Never merge this branch. Living file: updated after each step.
 | `rust-engine/multiuser` | 39bb3153b0 | Do not push. |
 | `vorflux/multiuser-trunk7-backup` | 5cafa46b5b | Never move. |
 | `vorflux/mu-slug-exact` | see log below | ff only. |
-| `vorflux/mu-unitB` | 98779d1ae2 | Unit B in progress (ff only). |
+| `vorflux/mu-unitB` | 643fd99345 | Unit B in progress (ff only). |
 
 ## Env
 Worktree /var/tmp/wt-mu17, CARGO_TARGET_DIR=/home/ubuntu/.cache/cargo-target/wt-mu17, CARGO_PROFILE_DEV_DEBUG=line-tables-only.
@@ -164,3 +164,10 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
 - PRE-EXISTING (not this work): segmented-evidence "a segment read that fails ... segment_read_failed" fails 4p/1f identically at f1c7ce9be9, b4bebcff9e, 4a2708bb68, 1782148e6b, e1075d07e0 (block undefined: remote hidden-citation filter drops fail-closed when readSegmentTexts throws).
 - Gates: same known modsize/fnsize/surface/pins failures only; typecheck/regen/dynimp/ratchet/sqldyn/brands/census 0.
 - Next: N3-9 test part.
+
+## N3-9 test, C3-8, C3-6 image (2026-12-11 ~05:30 UTC): DONE, pushed. mu-unitB = 643fd99345
+- N3-9 test part abffbc4819 (test-only): dead served branch + `.toContain(true)` OR removed; one strict per-row expect {ok:true, code:''} on 5 rows; served arm stays pinned by D12 test. Green 20/38/56/56/56 x5 arms. Mutation check: as_of row on HIDDEN -> fails naming get_page:as_of page_not_found. (Member get_chunks on hidden page answers [] ok, no leak.)
+- C3-8 ec9f046ec9 red / 55c83dba04 fix (+14/-2 page-edit.ts): applyPageSectionEdit no longer counts hidden citation pieces as protected; keepHiddenBlocks re-inserts the replaced span's hidden blocks after the new body. Red 5p/1f x5, green 6p/0f x5, revert-red 5p/1f x5. Fence control still refuses protected_fence_in_section. Regressions edit-page 23, remote-privacy-sweep 440, edit-segmented 17 (pglite+pg) 0 fail.
+- C3-6 image 46adb8069d red / 643fd99345 fix (1 line search.ts): query image branch runs withoutHiddenCitationHits. test/query-image-hidden-citation.serial.test.ts (PGLite only, gateway mock). Red 0/1, green 1/0 (+query-image-flag 3/0), revert-red 0/1.
+- C3-6 (b)(c-stems) closed by N3-4. C3-6 (a) count oracle: DECISION sent (A withhold for restricted remote callers / B exact count by reading+filtering up to cap / C adjust by shown drops, residual named).
+- Next: C3-4 (search_exact, safeSynopsis x4, proactive-brief), C3-9, closure naming.
