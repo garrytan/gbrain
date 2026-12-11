@@ -13,7 +13,10 @@
  *    remote keyword read on a Rust brain refuse with engine_capability_missing before any arm ran. Rust's
  *    searchKeywordPages ignored `readable` and answered the stored text's page window, so a redacted row kept a score
  *    the hidden text had raised. The witness then read page refs and chunk matches with executeRaw, which a Rust brain
- *    refuses (raw_sql capability), so the remote keyword read still refused there.
+ *    refuses (raw_sql capability), so the remote keyword read still refused there. A segmented page without usable
+ *    citation marks (a legacy writer's rows, or cut-state rows marked null) was judged through the raw-SQL segment
+ *    read, so on a Rust brain the whole remote read refused even when the page cites nothing hidden; it is now judged
+ *    from its stored segment texts through readSegmentTexts, which every arm serves.
  *  - Why existing coverage misses it: test/hidden-citation-keyword-recall.test.ts runs PGLite and Postgres only, and
  *    search-privacy.test.ts passes no hook and no `readable`.
  *  - Seam: none. Real engines and the real hook. These are plain tests over every open arm, not parity cases: a parity
@@ -30,7 +33,6 @@ import { parityArms, resetArm, type ParityArm, type ParityBackend } from './harn
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 import { publishCitedSegmentedPage as seedSegmented } from '../helpers/page-body-fixtures.ts';
-import { isEngineCapabilityRefusal } from '../../src/core/engine-capability-refusal.ts';
 
 const { arms } = parityArms(testBackends());
 
@@ -49,8 +51,11 @@ async function seed(engine: BrainEngine): Promise<void> {
 
 /**
  * Segmented pages under their own words, so the inline cases above keep their answers. notes/seg-clean cites only a
- * readable page; people/seg-parent cites the private page (its hidden word is wombatsecret); notes/seg-unmarked was
- * written with no citation marks, so judging it needs the segment stream.
+ * readable page; people/seg-parent cites the private page (its hidden word is wombatsecret). The numbat pages carry no
+ * usable citation marks, so judging them needs their segment texts: notes/seg-unmarked, notes/seg-legacy-cites and
+ * people/seg-legacy-hidden were written before the segmenter marked citations (no cite key); notes/seg-null and
+ * people/seg-null-hidden hold a cut-state row the segmenter could not judge (cite: null). Their hidden word is
+ * numbatsecret.
  */
 async function seedSegmentedPages(engine: BrainEngine): Promise<void> {
   await seedSegmented(engine, 'notes/seg-clean', [
@@ -62,6 +67,22 @@ async function seedSegmentedPages(engine: BrainEngine): Promise<void> {
     { text: '- **2026-12-01** | notes/hidden — wombatsecret\n', cite: ['notes/hidden'] },
   ]);
   await seedSegmented(engine, 'notes/seg-unmarked', [{ text: '# Seg unmarked\nnumbat unmarked segment\n' }, { text: 'numbat second segment\n' }]);
+  await seedSegmented(engine, 'notes/seg-legacy-cites', [
+    { text: '# Seg legacy\nnumbat legacy segment\n' },
+    { text: '- **2026-12-02** | notes/other — numbat legacy citation\n' },
+  ]);
+  await seedSegmented(engine, 'notes/seg-null', [
+    { text: '# Seg null\nnumbat null segment\n', cite: [] },
+    { text: '- **2026-12-02** | notes/other — numbat null citation\n', cite: null },
+  ]);
+  await seedSegmented(engine, 'people/seg-legacy-hidden', [
+    { text: '# Seg legacy hidden\nnumbat public legacy\n' },
+    { text: '- **2026-12-01** | notes/hidden — numbatsecret\n' },
+  ]);
+  await seedSegmented(engine, 'people/seg-null-hidden', [
+    { text: '# Seg null hidden\nnumbat public null\n', cite: [] },
+    { text: '- **2026-12-01** | notes/hidden — numbatsecret\n', cite: null },
+  ]);
 }
 
 function remoteCtx(engine: BrainEngine, backend: ParityBackend): OperationContext {
@@ -147,26 +168,29 @@ describe('engine parity: remote keyword reads of segmented pages', () => {
     for (const other of rest) expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
   }, 120_000);
 
-  test('a segmented page only its segment stream can judge: SQL arms keep it, an engine that cannot read the stream refuses loud', async () => {
+  test('segmented pages without usable citation marks (legacy writer, cite: null cut rows): every arm equals PGLite', async () => {
     const answers = await onEveryArm(async (engine, backend) => {
       await seedSegmentedPages(engine);
       const opts = await remoteOpts(engine, backend);
-      try {
-        return { rows: rows(await engine.searchKeyword('numbat', opts)) };
-      } catch (error) {
-        if (backend === 'rust' && isEngineCapabilityRefusal(error)) return { refused: true };
-        throw error;
-      }
+      return {
+        strict: rows(await engine.searchKeyword('numbat', opts)),
+        anyWord: rows(await engine.searchKeyword('numbat numbatsecret', { ...opts, orFallback: true })),
+        hiddenOnly: rows(await engine.searchKeyword('numbatsecret', opts)),
+      };
     });
     const [first, ...rest] = answers;
     expect(first!.backend).toBe('pglite');
-    expect((first!.value as { rows: Array<{ slug: string; text: string }> }).rows.map(r => [r.slug, r.text]))
-      .toEqual([['notes/seg-unmarked', '# Seg unmarked\nnumbat unmarked segment\n']]);
-    // Never a silent omission: the Rust store does not serve the segment stream read yet, so it refuses the read.
-    for (const other of rest) {
-      const expected = other.backend === 'rust' ? { refused: true } : first!.value;
-      expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: expected });
-    }
+    const value = first!.value;
+    // The pages that cite nothing hidden keep their rows; the pages whose segment texts cite the private page fail
+    // closed, and a word only their hidden line holds finds nothing.
+    const readable = ['notes/seg-legacy-cites', 'notes/seg-null', 'notes/seg-unmarked'];
+    expect(value.strict.map(r => r.slug).sort()).toEqual(readable);
+    expect(value.strict.find(r => r.slug === 'notes/seg-unmarked')?.text).toBe('# Seg unmarked\nnumbat unmarked segment\n');
+    expect(value.anyWord.map(r => r.slug).sort()).toEqual(readable);
+    expect(value.hiddenOnly).toEqual([]);
+    expect(JSON.stringify(value)).not.toContain('numbatsecret');
+    // Never a refusal and never a silent omission: the Rust store judges these pages from the segment texts it serves.
+    for (const other of rest) expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
   }, 120_000);
 });
 

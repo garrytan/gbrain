@@ -102,9 +102,10 @@ export async function publishSegmentedPage(engine: BrainEngine, slug: string, te
 /**
  * A sealed segmented page at generation 1 through typed members only, one segment (and one chunk) per text. `cite` is each
  * row's manifest citation mark, as the segmenter writes it (entry_state.cite; page-body/ingest.ts manifestEntryState);
- * `undefined` leaves a row unmarked, as an older writer did.
+ * `undefined` leaves a row unmarked, as an older writer did; `null` marks a row the segmenter could not judge (a cut
+ * inside an open citation or paragraph).
  */
-export async function publishCitedSegmentedPage(engine: BrainEngine, slug: string, rows: Array<{ text: string; cite?: string[] }>): Promise<void> {
+export async function publishCitedSegmentedPage(engine: BrainEngine, slug: string, rows: Array<{ text: string; cite?: string[] | null }>): Promise<void> {
   const { id: pageId } = await engine.createSegmentedPageShell(slug, pageMeta(slug), { sourceId: 'default' });
   const occ = await engine.allocateBodyOccurrenceIds(rows.length);
   const texts = rows.map(r => segmentText(r.text));

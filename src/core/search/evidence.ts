@@ -6,6 +6,7 @@ import { filterSourceBlocks } from '../timeline-source-blocks.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { ManifestRow } from '../page-body/types.ts';
+import { TIMELINE_SEPARATOR } from '../page-window/separator.ts';
 /**
  * T4 — evidence + create_safety contract (retrieval-maxpool incident).
  *
@@ -220,7 +221,8 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
  * A segmented page's state for this caller. The manifest's derived citation sources decide first (those of the body a
  * window read confirmed, when one did in this scope, else the live generation's manifest rows, read through the typed
  * `readManifest` every engine serves), so a page that cites nothing hidden costs no segment read. A page the manifest
- * cannot judge is scanned as a bounded stream, never held whole. A page with a hidden citation is not cut: its rows
+ * cannot judge (rows an older writer left unmarked, or cut-state rows marked null) is scanned over its stored segment
+ * texts as a bounded stream, never held whole (storedSegmentStream). A page with a hidden citation is not cut: its rows
  * fail closed (`closed`), as every other partial read of such a page is refused. A failed read leaves the page
  * unresolved: its rows fail closed too. An engine that cannot serve a read (engine_capability_missing) refuses the
  * whole request instead, so a remote read never silently loses a page's hits.
@@ -237,16 +239,37 @@ async function segmentedPageState(ctx: OperationContext, id: number, sourceId: s
   try {
     const confirmed = confirmedSegmentCites(id);
     if (confirmed && !(await anyHidden(confirmed))) return { clean: true };
-    const derived = manifestCitationSources(await ctx.engine.readManifest(id));
+    const manifest = await ctx.engine.readManifest(id);
+    const derived = manifestCitationSources(manifest);
     if (derived) return (await anyHidden(derived)) ? closed : { clean: true };
-    const { openSegmentedBody } = await import('../page-body/read-range.ts');
-    const body = await openSegmentedBody(ctx.engine, { pageId: id });
-    const seg = await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine, body);
-    return (await docHidden(ctx, sourceId, seg)) ? closed : { clean: true };
+    return (await docHidden(ctx, sourceId, { stream: () => storedSegmentStream(ctx.engine, sourceId, manifest) })) ? closed : { clean: true };
   } catch (error) {
     rethrowCapabilityRefusal(error);
     return undefined;
   }
+}
+
+/**
+ * The live generation's stored segment texts in document order, one segment at a time, through the typed
+ * `readSegmentTexts` every engine serves (the Rust store included). The truth region comes first, then the timeline
+ * after the read projection's separator, so a citation line never joins across the regions. The stored text holds every
+ * line the read projection shows (the projection only removes and rewrites withdrawn, protected and fenced text), so a
+ * hidden citation the projection could show is always found; a missing text fails the page closed.
+ */
+async function* storedSegmentStream(engine: OperationContext['engine'], sourceId: string, manifest: readonly ManifestRow[]): AsyncIterable<Buffer> {
+  const ordered = [...manifest].sort((a, b) => a.seq - b.seq);
+  const truth = ordered.filter(row => row.region === 'truth');
+  const timeline = ordered.filter(row => row.region === 'timeline');
+  for (const row of truth) yield await storedSegmentText(engine, sourceId, row);
+  if (timeline.length > 0) yield Buffer.from(TIMELINE_SEPARATOR, 'utf8');
+  for (const row of timeline) yield await storedSegmentText(engine, sourceId, row);
+}
+
+async function storedSegmentText(engine: OperationContext['engine'], sourceId: string, row: ManifestRow): Promise<Buffer> {
+  const sha = Buffer.from(row.sha256);
+  const text = (await engine.readSegmentTexts(sourceId, [sha])).get(sha.toString('hex'));
+  if (text === undefined) throw new Error(`segment text ${sha.toString('hex')} of page ${row.pageId} is missing`);
+  return Buffer.from(text.buffer, text.byteOffset, text.byteLength);
 }
 
 /**

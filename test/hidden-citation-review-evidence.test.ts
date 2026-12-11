@@ -124,27 +124,29 @@ for (const kind of testBackends()) {
   test(`a hidden segmented page fails closed without streaming its whole body into memory (${kind})`, async () => {
     const segmentedModule = await import('../src/core/page-window/segmented.ts');
     const original = segmentedModule.segmentedReadDocument;
-    let streamReads = 0;
-    const spy = spyOn(segmentedModule, 'segmentedReadDocument').mockImplementation(async (e, body) => {
-      const doc = await original(e, body);
-      const stream = doc.stream.bind(doc);
-      (doc as { stream: typeof doc.stream }).stream = (() => { streamReads++; return stream(); }) as typeof doc.stream;
-      return doc;
-    });
+    let projectionReads = 0;
+    const projectionSpy = spyOn(segmentedModule, 'segmentedReadDocument').mockImplementation(async (e, body) => { projectionReads++; return original(e, body); });
+    const segmentReads: number[] = [];
+    const readTexts = engine.readSegmentTexts.bind(engine);
+    const textSpy = spyOn(engine, 'readSegmentTexts').mockImplementation(async (sourceId, shas) => { segmentReads.push(shas.length); return readTexts(sourceId, shas); });
     try {
       const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug=$1', [SEGMENTED]);
+      const segments = (await engine.readManifest(page!.id)).length;
       const rows = [
         { slug: SEGMENTED, page_id: page!.id, title: 'Segmented parent', chunk_text: SECRET, score: 1 } as SearchResult,
         { slug: SEGMENTED, page_id: page!.id, title: 'Segmented parent', chunk_text: 'visible segmented control', score: 1 } as SearchResult,
       ];
       const denied = await withoutHiddenCitationHits(remote(engine) as never, { match: 'hybrid' }, rows);
-      // This fixture's manifest cannot judge citations, so one streamed scan (segment by segment) finds the hidden
-      // source. No second read gathers the whole body into memory: every row of the page fails closed (no text),
-      // the way every other partial read of such a page is refused.
-      expect({ texts: denied.map(r => r.chunk_text), leak: JSON.stringify(denied).includes(SECRET), streamReads })
-        .toEqual({ texts: ['', ''], leak: false, streamReads: 1 });
+      // This fixture's manifest cannot judge citations, so one streamed scan of the stored segment texts finds the
+      // hidden source: each segment is read once, one at a time, and nothing gathers the whole body into memory (no
+      // projected document is built either). Every row of the page fails closed (no text), the way every other partial
+      // read of such a page is refused.
+      expect({ texts: denied.map(r => r.chunk_text), leak: JSON.stringify(denied).includes(SECRET), projectionReads, segmentReads })
+        .toEqual({ texts: ['', ''], leak: false, projectionReads: 0, segmentReads: new Array(segments).fill(1) });
+      expect(segments).toBeGreaterThan(0);
     } finally {
-      spy.mockRestore();
+      textSpy.mockRestore();
+      projectionSpy.mockRestore();
     }
   }, 180_000);
 
