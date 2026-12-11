@@ -80,7 +80,7 @@ parityTest('take horizons: set, replace, read, scan and clear one take, with a m
   const [t1, t2, t3, t4] = [idOf('notes/h1', 1), idOf('notes/h1', 2), idOf('notes/h2', 1), idOf('notes/h3', 1)] as const;
   const label = labelOf({ [t1]: 'h1#1', [t2]: 'h1#2', [t3]: 'h2#1', [t4]: 'h3#1' });
   await e.softDeletePage('notes/h3');
-  const view = (rows: ReadonlyArray<TakeHorizonRow>) => rows.sort((a, b) => a.take_id - b.take_id)
+  const view = (rows: TakeHorizonRow[]) => rows.sort((a, b) => a.take_id - b.take_id)
     .map(r => ({ ...r, take_id: label(r.take_id), set_at: typeof r.set_at === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(r.set_at) ? '<iso>' : r.set_at }));
 
   const claims = { present: await e.readTakeClaim(t1), missing: await e.readTakeClaim(999_999) };
