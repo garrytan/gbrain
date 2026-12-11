@@ -2,11 +2,13 @@
  * The citation scan's target budget (PR 11321: Capy 01M9HSNQR6YM4JG8BW2A7F6JFQ, carbon round 16). Both engines: one
  * shared PGLite engine reset per test, and a per-test isolated PostgreSQL database. Fail-first on 391abf2f46.
  *
- *  - Capy: the bound charges each distinct link target once, before any lookup, so 513 links to one page cost one
+ *  - Capy: the bound charges each distinct cited page once, before any lookup, so 513 links to one page cost one
  *    target (one alias lookup) and 200 citation sources of 3 links to one page each cost 200, inline and segmented.
- *  - MUST 1: a self-link is charged too (the real pass looks it up before the extractor drops it), so 2048 self-links
- *    with distinct anchors on one line are refused with no database read; identical self-links are one target and
- *    pass with each lookup run once, and a few self-links beside a real citation behave as before.
+ *    An `#anchor` names no other page (verify-1): 513 distinct anchors on one page cost one target too.
+ *  - MUST 1: a self-link is charged too (the real pass looks it up before the extractor drops it), so 512 distinct
+ *    targets plus one self-link are refused with no database read; 2048 self-links, anchored or not, are one target:
+ *    their result is unchanged and they cost the reads two of them cost, and a few self-links beside a real citation
+ *    behave as before.
  *  - MUST 2: the tail digest (get_page body:'none', append_page's tail_changed) and the receipt diff
  *    (get_write_request, list_write_requests) scan citations under the same budget: 2048 links to one page give the
  *    same output with one alias lookup per scan (append_page scans twice: its write's tail check and its refusal's
@@ -24,6 +26,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { assertEditCitationsStillReadable, assertSegmentedCitationsReadable, hiddenCitationSources } from '../src/core/persistence/page-edit.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { citationTargetKeys } from '../src/core/persistence/citation-budget.ts';
 import { createSegmentedPage } from './helpers/segmented-page.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -115,6 +118,21 @@ async function scan(path: 'inline' | 'segmented', slug: string, body: string, ta
 
 const line = (links: string[], tail = 'summary') => `- **2025-06-18** | ${links.join(' ')} — ${tail}`;
 
+test('verify-1: an #anchor is not a target of its own; two anchors on one page charge one target', async () => {
+  const keys = async (text: string) => [...await citationTargetKeys('default', 'notes/self', text, () => true)];
+  expect({
+    wikilinks: await keys('[[p#a]] [[p#b]]'),
+    markdown: await keys('[x](base.md#s1) [y](base.md#s2) [z](base.md)'),
+    self: await keys('[[notes/self#s0]] [[notes/self#s1]] [[notes/self]]'),
+    distinct: await keys('[[p#a]] [[q#a]]'),
+  }).toEqual({
+    wikilinks: ['default\0p'],
+    markdown: ['default\0notes/base'],
+    self: ['default\0notes/self'],
+    distinct: ['default\0p', 'default\0q'],
+  });
+});
+
 for (const kind of testBackends()) {
   test(`Capy: the bound charges each distinct link target once, inline and segmented (${kind})`, async () => {
     await fixture(kind, async () => {
@@ -122,6 +140,7 @@ for (const kind of testBackends()) {
       const cases: Array<[string, string, number]> = [
         // [name, body, alias lookups]
         ['513 links to one page on one line', line(Array.from({ length: 513 }, () => '[[c/0]]')), 1],
+        ['513 distinct anchors on one page on one line', line(Array.from({ length: 513 }, (_, i) => `[[c/0#a${i}]]`)), 1],
         ['200 sources of 3 links to one page each', Array.from({ length: 200 }, (_, i) => line([`[[c/${i}]]`, `[[c/${i}]]`, `[[c/${i}]]`], `summary ${i}`)).join('\n'), 200],
       ];
       const got: unknown[] = [], want: unknown[] = [];
@@ -140,21 +159,31 @@ for (const kind of testBackends()) {
     await fixture(kind, async () => {
       const got: unknown[] = [], want: unknown[] = [];
       for (const path of ['inline', 'segmented'] as const) {
-        const cases: Array<[string, (slug: string, base: string) => string, string, number | null]> = [
-          // [name, citation lines for the page at slug, refusal, database reads (null: not pinned)]
-          ['2048 self-wikilinks with distinct anchors', slug => line(Array.from({ length: 2048 }, (_, i) => `[[${slug}#s${i}]]`)), 'edit_citation_limit', 0],
-          ['2048 same-directory self markdown links with distinct anchors', (_slug, base) => line(Array.from({ length: 2048 }, (_, i) => `[x](${base}.md#s${i})`)), 'edit_citation_limit', 0],
+        const distinct = Array.from({ length: 512 }, (_, i) => `[[c/${i}]]`);
+        const anchoredSelf = path === 'inline' ? 'hidden' : 'none';
+        const cases: Array<[string, (slug: string, base: string) => string, string, number | string | null]> = [
+          // [name, citation lines for the page at slug, refusal, database reads (null: not pinned; a name: the same
+          // reads as that case, so an anchor costs no lookup of its own)]
+          ['512 distinct targets plus one self-wikilink', slug => line([...distinct, `[[${slug}#a]]`]), 'edit_citation_limit', 0],
+          ['512 distinct targets plus one same-directory self markdown link', (_slug, base) => line([...distinct, `[x](${base}.md)`]), 'edit_citation_limit', 0],
           ['2048 identical self-wikilinks', slug => line(Array.from({ length: 2048 }, () => `[[${slug}]]`)), 'hidden', null],
           ['2048 identical self markdown links', (_slug, base) => line(Array.from({ length: 2048 }, () => `[x](${base}.md)`)), 'hidden', null],
+          // The anchored results are 391abf2f46's (a segmented page's self-wikilinks to itself pass there too).
+          ['two self-wikilinks with distinct anchors', slug => line([`[[${slug}#s0]]`, `[[${slug}#s1]]`]), anchoredSelf, null],
+          ['2048 self-wikilinks with distinct anchors', slug => line(Array.from({ length: 2048 }, (_, i) => `[[${slug}#s${i}]]`)), anchoredSelf, 'two self-wikilinks with distinct anchors'],
+          ['two same-directory self markdown links with distinct anchors', (_slug, base) => line([`[x](${base}.md#s0)`, `[x](${base}.md#s1)`]), 'hidden', null],
+          ['2048 same-directory self markdown links with distinct anchors', (_slug, base) => line(Array.from({ length: 2048 }, (_, i) => `[x](${base}.md#s${i})`)), 'hidden', 'two same-directory self markdown links with distinct anchors'],
           ['two self-links beside a hidden citation', (slug, base) => line([`[[${slug}#a]]`, `[x](${base}.md)`, `[[${CITED}]]`]), 'hidden', null],
         ];
+        const measured = new Map<string, number>();
         for (const [name, citations, refused, reads] of cases) {
           const base = `self-${pages++}`, slug = `notes/${base}`;
           const { target, aliases, raw } = counted();
           const refusal = await scan(path, slug, `Budget intro\n${citations(slug, base)}\n`, target);
           console.log('TARGET_BUDGET_SELF', JSON.stringify({ name, path, aliases: aliases(), raw: raw(), refusal }));
+          measured.set(name, aliases() + raw());
           got.push({ name, path, refusal, reads: reads === null ? null : aliases() + raw(), boundedReads: aliases() + raw() <= 64 });
-          want.push({ name, path, refusal: refused, reads, boundedReads: true });
+          want.push({ name, path, refusal: refused, reads: typeof reads === 'string' ? measured.get(reads) : reads, boundedReads: true });
         }
       }
       expect(got).toEqual(want);
