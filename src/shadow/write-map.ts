@@ -65,6 +65,12 @@ const derivedLinks = (origin: { slug: string; sourceId: string }): Target[] => [
 ];
 
 export const WRITE_MAP: Record<string, WriteSpec> = {
+  // part7b-71a
+  // part7b-71b
+  // part7b-72
+  // part7b-7375
+  // part7b-74
+  // part7b-76
   // Pages
   putPage: { tables: ['pages', 'config'], plan: (a) => [pages(a[0], a[2]?.sourceId), RESTRICTIONS_FLAG] },
   deletePage: { tables: ['pages', 'owner_only_marks'], plan: (a) => [pages(a[0], a[1]?.sourceId, true), ...OWNER_MARKS] },
@@ -250,6 +256,12 @@ export const RAW_MEMBERS: ReadonlySet<string> = new Set(['executeRaw', 'executeR
 const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosines|traverse|relational|batchLoad|discover|load)/;
 /** Read-only members whose names do not start with a read prefix (search-read helpers). */
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
+  // part7b-71a
+  // part7b-71b
+  // part7b-72
+  // part7b-7375
+  // part7b-74
+  // part7b-76
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
   'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
   // The held-move planners' page and due reads: they select rows and never write.
@@ -302,6 +314,12 @@ export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema'
  * changed, as for any member outside the map. The set is exact (test/shadow-follow-producer.test.ts).
  */
 export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  // part7b-71a
+  // part7b-71b
+  // part7b-72
+  // part7b-7375
+  // part7b-74
+  // part7b-76
   // Track 2 preserves fail-closed invalidation for converted caller writes and transaction guards.
   'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
   'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById',
