@@ -103,12 +103,18 @@ export class CitationScan {
   private group: string[] = [];
   private groupFrom = 0;
   private groupTouched = false;
+  // The code fence open after the last line, page-wide. A group is parsed alone, so fenced code (its fence lines too)
+  // ends a group and never joins one: a block holding a blank line would otherwise split, its closing fence read as an
+  // opener and the prose after it as code.
+  private fence: string | undefined;
   constructor(private readonly greedy = false) {}
 
   push(text: string, isProtected: boolean, touched = false): void {
     const index = this.line++;
+    const inCode = this.fence !== undefined;
+    this.fence = nextFence(this.fence, text);
     this.pushBullet(text, index, isProtected, touched);
-    if (isProtected) this.flushGroup();
+    if (isProtected || inCode || this.fence !== undefined) this.flushGroup();
     else this.pushGroup(text, index, touched);
     this.markerFrom = isMaterializedMarkerLine(text) ? (this.markerFrom >= 0 ? this.markerFrom : index) : -1;
   }
@@ -165,6 +171,14 @@ export class CitationScan {
     this.bullet = null;
     return this.take();
   }
+}
+
+/** The code fence open after `line`, by stripCodeBlocks' fence rule (markdown-code.ts). */
+function nextFence(fence: string | undefined, line: string): string | undefined {
+  const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!marker) return fence;
+  if (!fence) return marker[1]![0] === '~' || !marker[2]!.includes('`') ? marker[1] : undefined;
+  return marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim() ? undefined : fence;
 }
 
 /** Every unit of one stored body, under the page-wide protected-region grammar sourceBlocks reads. */
