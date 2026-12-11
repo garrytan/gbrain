@@ -102,7 +102,7 @@ test/large-pages/conversation-facts-property-seeds-07-08.test.ts pgl=0  3 pass  
 test/large-pages/conversation-facts-property-seeds-09-10.test.ts pgl=0  3 pass  0 fail  | pg=0  3 pass  0 fail
 ```
 
-The rest of test/large-pages/*.test.ts was still running when this note was written; finish it at the head.
+test/large-pages has 186 test files. 24 of them ran above (all green) before the run was stopped at the handoff time. The other 162 did not run against f58387eb99; run them at the head before READY. CI at f58387eb99 was not checked.
 
 ## p2 review logging state
 
