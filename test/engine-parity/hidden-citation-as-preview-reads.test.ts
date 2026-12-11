@@ -215,6 +215,7 @@ parityTest('the page the chunk resolver locates a chunk in hides the fact rows h
   const id = (await engine.getPage('notes/asr-facts', { sourceId: 'default' }))!.id;
   const rows = () => [{ page_id: id, chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Alice Example runs acme-example.' }];
   const read = engine.readFenceOverlayRows;
+  const own = Object.prototype.hasOwnProperty.call(engine, 'readFenceOverlayRows');
   const asked: Record<Who, boolean[]> = { as: [], remote: [], local: [] };
   let who: Who = 'as';
   engine.readFenceOverlayRows = async (pg, incoming, opts) => { asked[who].push(opts.hideHeld); return read.call(engine, pg, incoming, opts); };
@@ -226,7 +227,7 @@ parityTest('the page the chunk resolver locates a chunk in hides the fact rows h
     await withoutHiddenCitationChunks({ engine, remote: true, sourceId: 'default', auth: member } as never, rows());
     who = 'local';
     await withoutHiddenCitationChunks({ engine, remote: false, sourceId: 'default' } as never, rows());
-  } finally { engine.readFenceOverlayRows = read; }
+  } finally { if (own) engine.readFenceOverlayRows = read; else delete (engine as { readFenceOverlayRows?: unknown }).readFenceOverlayRows; }
   const seen = Object.fromEntries(WHO.map(w => [w, { asked: asked[w].length > 0, allHidingHeld: asked[w].every(h => h === true) }]));
   // The trusted local caller returns before any read: nothing is asked for it.
   expect(seen).toEqual({ as: { asked: true, allHidingHeld: true }, remote: { asked: true, allHidingHeld: true }, local: { asked: false, allHidingHeld: true } });
