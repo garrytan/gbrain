@@ -139,6 +139,7 @@ export interface ReconcileResult {
     | 'native_unconfirmable'
     | 'native_not_found';
   native_session_id?: string | null;
+  command_confirmed?: boolean;
   detail?: string;
 }
 
