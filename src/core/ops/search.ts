@@ -1034,7 +1034,7 @@ const query: Operation = {
       }))).map(r => ({ ...r }));
       stampDeepResearchIds(results);
       return timings.stage('response', async () => {
-        const labeled = await stampPageTrust(ctx.engine, results, querySourceScope.minTrust, undefined, worldOnlyFacts(ctx.remote));
+        const labeled = await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, results), querySourceScope.minTrust, undefined, worldOnlyFacts(ctx.remote)); // C3-6
         imageMeta.retrieved_count = labeled.length; const operatorMeetings = await loadOperatorMeetings(ctx.engine, labeled); // GST-4961
         return searchOutput(ctx, p, labeled, { ...await buildRetrievalResponseMeta(ctx, querySourceScope, queryText ?? '', labeled, imageMeta, { types, operatorMeetings }), ...(plan && (plan.unit !== 'auto' || plan.explicitUnit) ? { delivery: unsupportedDelivery(plan, 'image_query_unsupported') } : {}) }, snippetCap, timings, undefined, operatorMeetings);
       });
