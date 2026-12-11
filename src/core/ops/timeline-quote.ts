@@ -1,5 +1,6 @@
 import { citationCandidatePresent, filterSourceBlocks, remoteHiddenSource, streamCitationSources } from '../timeline-source-blocks.ts';
-import { remoteReadPolicyPart, remoteTargetHidden } from '../persistence/page-visibility.ts';
+import { citationSourceHidden } from '../persistence/citation-source.ts';
+import { remoteReadPolicyPart } from '../persistence/page-visibility.ts';
 import type { OperationContext } from './contract.ts';
 import { hasUnambiguousTranscriptLine, isOperatorMeetingRef } from '../search/operator-meetings.ts';
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
@@ -14,7 +15,7 @@ import type { SegmentedDocument } from '../page-window/segmented.ts';
  */
 /**
  * The page-policy part getTimeline's `hideSourceMentions` applies for this caller (the part remoteTargetHidden reads),
- * or none for a trusted local read. A read that passes it hands its rows to quoteTimelineRows with `sourcesFiltered`.
+ * or none for a trusted local read. quoteTimelineRows still re-checks every source row (the whole get_page answer).
  */
 export async function sourceMentionPolicy(ctx: Pick<OperationContext, 'engine' | 'remote' | 'applyRemoteReadPolicy'>): Promise<{ hideSourceMentions?: 'read' | 'access' }> {
   if (ctx.remote === false && ctx.applyRemoteReadPolicy !== true) return {};
@@ -26,11 +27,12 @@ export async function sourceMentionPolicy(ctx: Pick<OperationContext, 'engine' |
 
 export async function quoteTimelineRows<T extends { page_id: number; summary: string; detail?: string | null; source?: string | null; trust_tier: string | null }>(
   ctx: Pick<OperationContext, 'engine' | 'remote' | 'applyRemoteReadPolicy'>, slug: string | ((row: T) => string), rows: T[],
-  opts: { sourcesFiltered?: boolean } = {},
+  _opts: { sourcesFiltered?: boolean } = {},
 ): Promise<Array<T | (T & { quoted: 'transcript' })>> {
-  // A readable entity does not make the source of its extracted mention readable. A getTimeline read filters this
-  // before its backend limit (sourceMentionPolicy); this check also protects callers without that option.
-  if ((ctx.remote !== false || ctx.applyRemoteReadPolicy) && rows.length && !opts.sourcesFiltered) {
+  // A readable entity does not make the source of its extracted mention readable. A getTimeline read filters the
+  // member-access and privacy part before its backend limit (sourceMentionPolicy); the whole get_page answer (trust
+  // floor, quarantine, re-derive hold, a source that does not exist) is applied here, so every read decides alike.
+  if ((ctx.remote !== false || ctx.applyRemoteReadPolicy) && rows.length) {
     const pages = await ctx.engine.listPageRefsByIds([...new Set(rows.map(e => e.page_id))]);
     const sourceByPage = new Map(pages.map(page => [Number(page.id), page.source_id]));
     const hidden = new Map<string, boolean>();
@@ -41,7 +43,7 @@ export async function quoteTimelineRows<T extends { page_id: number; summary: st
       if (sourceId === undefined) continue;
       const source = await ctx.engine.resolveSlugWithAlias(row.source, sourceId);
       const key = `${sourceId}\u0000${source}`;
-      if (!hidden.has(key)) hidden.set(key, await remoteTargetHidden(ctx.engine, true, sourceId, source));
+      if (!hidden.has(key)) hidden.set(key, await citationSourceHidden(ctx.engine, sourceId, source));
       if (!hidden.get(key)) visible.push(row);
     }
     rows = visible;
@@ -59,7 +61,7 @@ export async function quoteTimelineRows<T extends { page_id: number; summary: st
 
 /** Drop citation blocks only when the current caller cannot read their source page. */
 export async function withoutHiddenSourceBullets(ctx: Pick<OperationContext, 'engine'>, sourceId: string, body: string): Promise<string> {
-  return filterSourceBlocks(ctx.engine, sourceId, body, source => remoteTargetHidden(ctx.engine, true, sourceId, source));
+  return filterSourceBlocks(ctx.engine, sourceId, body, source => citationSourceHidden(ctx.engine, sourceId, source));
 }
 
 /** True when the body holds at least one citation block this remote caller cannot read. */

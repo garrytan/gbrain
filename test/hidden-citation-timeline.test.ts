@@ -2,7 +2,7 @@
  * A timeline entry whose free-text source names a page the caller cannot read
  * never reaches that caller, and never consumes a read's limit.
  */
-import { beforeAll, afterAll, expect, test } from 'bun:test';
+import { beforeAll, afterAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -15,6 +15,7 @@ import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/
 import { remoteCallerAccess } from '../src/core/access/caller.ts';
 import { timelineOperations } from '../src/core/ops/timeline.ts';
 import { chronicleOperations } from '../src/core/ops/chronicle.ts';
+import { withTrustPromotion } from '../src/core/persistence/context.ts';
 
 const OWNER = 'owner-example', READER = 'reader-example', UNLISTED = 'unlisted-example';
 const HIDDEN = 'notes/timeline-private', ENTITY = 'people/timeline-parent';
@@ -122,4 +123,49 @@ for (const kind of testBackends()) {
     expect({ visible: since.text.includes('visible-one'), hidden: text(since.text), source: slugs(since.text) })
       .toEqual({ visible: true, hidden: false, source: false });
   }, 180_000);
+
+  // Owner ruling red-team#1/2#2: a citation hides under the SAME read check get_page applies to its cited page
+  // (trust floor, quarantine, re-derive hold).
+  const GATE = { text: 'canary-gate-citation-text', floor: 'operator_curated' as const };
+  const cite = (target: string) => `# Gate parent\n\n- **2025-06-18** | ${target} — ${GATE.text}`;
+  const gateTargets = { trust: 'notes/gate-trust-target', quarantine: 'notes/gate-quarantine-target', rederive: 'notes/gate-rederive-target', control: 'notes/gate-control-target' };
+  const gateParent = (name: string) => `people/gate-${name}-parent`;
+
+  describe(`citation gates match get_page (${kind})`, () => {
+    beforeAll(async () => {
+      const promote = (slug: string) => engine.transaction(tx => withTrustPromotion(tx, 'operator_curated', () =>
+        tx.executeRaw("UPDATE pages SET trust_tier = 'operator_curated' WHERE slug = $1 AND source_id = 'default'", [slug])));
+      for (const target of Object.values(gateTargets)) await engine.putPage(target, { type: 'note', title: `Target ${target}`, compiled_truth: 'Target body.', timeline: '', frontmatter: target === gateTargets.quarantine ? { quarantine: { reason: 'junk', detail: 'fixture', assessed_at: '2026-12-01T00:00:00.000Z' } } : {} }, { sourceId: 'default' });
+      await promote(gateTargets.control);
+      const [held] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'", [gateTargets.rederive]);
+      await engine.executeRaw("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'input_purged')", [String(held!.id)]);
+      for (const [name, target] of [['trust', gateTargets.trust], ['quarantine', gateTargets.quarantine], ['rederive', gateTargets.rederive], ['control', gateTargets.control]] as const) {
+        await engine.putPage(gateParent(name), { type: 'person', title: 'Gate parent', compiled_truth: cite(target), timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await promote(gateParent(name));
+      }
+    }, 180_000);
+
+    const floored = (): Auth => ({ ...reader, minTrust: GATE.floor } as Auth);
+    const read = async (auth: Auth, name: string, params: Record<string, unknown> = {}) => (await remote(engine, auth, 'get_page', { slug: gateParent(name), ...params })).text;
+
+    test(`a readable parent still shows a citation whose page get_page also opens (${kind})`, async () => {
+      expect(await read(floored(), 'control')).toContain(GATE.text);
+      expect(await read(unlisted, 'trust')).toContain(GATE.text);
+    }, 180_000);
+
+    test(`a citation to a page below the caller's trust floor is hidden like get_page refuses it (${kind})`, async () => {
+      expect((await remote(engine, floored(), 'get_page', { slug: gateTargets.trust })).error).toBe(true);
+      expect(await read(floored(), 'trust')).not.toContain(GATE.text);
+    }, 180_000);
+
+    test(`a citation to a quarantined page is hidden like get_page withholds its body (${kind})`, async () => {
+      expect((await remote(engine, unlisted, 'get_page', { slug: gateTargets.quarantine })).text).not.toContain('Target body.');
+      expect(await read(unlisted, 'quarantine')).not.toContain(GATE.text);
+    }, 180_000);
+
+    test(`a citation to a page held for re-derivation is hidden like get_page refuses it (${kind})`, async () => {
+      expect((await remote(engine, unlisted, 'get_page', { slug: gateTargets.rederive })).error).toBe(true);
+      expect(await read(unlisted, 'rederive')).not.toContain(GATE.text);
+    }, 180_000);
+  });
 }

@@ -15,6 +15,7 @@ import type { BrainEngine } from '../engine.ts';
 import { readConfigMap, type ConfigReader } from '../config-values.ts';
 import { noGrantFloorReads } from '../source-resolver.ts';
 import { hasScope } from '../scope.ts';
+import { storedMinTrust } from '../trust/tier.ts';
 import { viewedEngine } from './switches.ts';
 import { ownerOnlyPresentSql, ownerOnlySourceSql, ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { renderWriterReadPolicy, type WriterReadPolicy } from '../engine-sql/remote-links.ts';
@@ -371,7 +372,10 @@ export async function storedWriterCallerAccess(engine: BrainEngine, authority: W
   }
   const principal = authority.principal.kind === 'oauth_client' || authority.principal.kind === 'legacy_token'
     ? { kind: authority.principal.kind, id: authority.principal.id } : undefined;
-  return remoteCallerAccess(engine, principal ? { token: '', clientId: principal.id, principal, scopes: [] } : undefined, [],
+  // The connection's trust floor, read live so a floor raised after the write was queued still holds (an OAuth client's
+  // row; a legacy token has no typed read of it, so its queued write's citation check applies the brain-wide floor only).
+  const minTrust = principal?.kind === 'oauth_client' ? storedMinTrust((await engine.readOauthClient(principal.id).catch(() => null))?.min_trust) : undefined;
+  return remoteCallerAccess(engine, principal ? { token: '', clientId: principal.id, principal, scopes: [], ...(minTrust ? { minTrust } : {}) } : undefined, [],
     authority.principal.kind === 'local_stdio' ? 'stdio' : 'http', authority.actingFor as AudiencePrincipal[] | undefined,
     authority.stdioMember);
 }

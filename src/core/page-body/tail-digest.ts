@@ -9,6 +9,7 @@ import type { BrainEngine } from '../engine.ts';
 import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { CitationStream, remoteHiddenSource } from '../timeline-source-blocks.ts';
+import type { CitationSourceEngine } from '../persistence/citation-source.ts';
 import type { LinePosition, RegionTrack } from './region-scan.ts';
 import type { BodyRow, SegmentedBody } from './read-range.ts';
 
@@ -47,7 +48,7 @@ export async function inlineRegions(engine: Pick<BrainEngine, 'executeRaw'>, pag
  * and line position `entry_state` carries, plus the invariant that no citation block is open at a cut — cuts are
  * blocked while one is), so no prefix is read. A tail's citation block then lies wholly inside the scanned rows.
  */
-export async function hiddenCitationTailGuarded(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugWithAlias' | 'readPageHiddenFromCaller'>, sourceId: string,
+export async function hiddenCitationTailGuarded(engine: CitationSourceEngine & Pick<BrainEngine, 'executeRaw' | 'resolveSlugWithAlias'>, sourceId: string,
   tail: string | Uint8Array, prefix: AsyncIterable<Uint8Array> = (async function* () {})(),
   seed?: { track: RegionTrack; at: LinePosition }): Promise<boolean> {
   // The stream keeps the stored body's protected-region grammar across segment boundaries instead of re-parsing
@@ -61,7 +62,7 @@ export async function hiddenCitationTailGuarded(engine: Pick<BrainEngine, 'execu
 }
 
 /** get_page body:'none' for an inline page: the digest of its last non-empty region's tail, as tailDigest reports a segmented page's. */
-export async function inlineTailDigest(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugWithAlias' | 'readPageHiddenFromCaller'>, pageId: number, sourceId: string, remote: boolean): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
+export async function inlineTailDigest(engine: CitationSourceEngine & Pick<BrainEngine, 'executeRaw' | 'resolveSlugWithAlias'>, pageId: number, sourceId: string, remote: boolean): Promise<{ tail_sha256: string; tail_region: string } | Record<string, never>> {
   const { truth, timeline } = await inlineRegions(engine, pageId);
   const tail = timeline ? inlineRegionTail(timeline, 'timeline') : inlineRegionTail(truth, 'truth');
   if (remote && (tail.guarded || await hiddenCitationTailGuarded(engine, sourceId, timeline ? timeline : truth))) return {};

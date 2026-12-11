@@ -313,6 +313,7 @@ export async function remoteCallerAccess(engine: BrainEngine, auth: AuthInfo | u
     audienceKindMembers: owner && lineage ? await audienceMemberIds(engine) : [],
     labelledOnly: !owner && restricted && await labelledOnlyFor(engine, [identity]),
     applyRemoteReadPolicy: false,
+    ...(auth?.minTrust ? { minTrust: auth.minTrust } : {}),
     restricted,
     remotePolicy,
   };
@@ -345,6 +346,7 @@ export async function audienceCallerAccess(engine: BrainEngine, auth: AuthInfo |
     audienceKindMembers: owner && lineage ? await audienceMemberIds(engine) : [],
     labelledOnly: !owner && restricted && await labelledOnlyFor(engine, [...identities, await boundIdentity(engine, auth, transport, stdioMember)]),
     applyRemoteReadPolicy: false,
+    ...(auth?.minTrust ? { minTrust: auth.minTrust } : {}),
     restricted,
     remotePolicy,
   };
