@@ -1,5 +1,8 @@
 import type { RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery,SiblingCandidateRow } from '../../engine-sql/entity-reads.ts';
 import { refuseUnmodelledLineage, retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
+import { storeNativeCached } from './private-provenance.ts';
+import { currentCallerAccess } from '../../search/private-visibility.ts';
+import { refuseMember } from './common.ts';
 /**
  * The privacy-label page reads of the import notice (BrainEngine readIgnoredPrivacyLabelPages, readLivePageFrontmatter), served by
  * gbrain-store `cli_reads::entities`.
@@ -49,6 +52,15 @@ export const readRetirementHop: StoreMember<[sourceId: string, slug: string, pri
   async (brain, sourceId, slug, privacy) => {
     const policy = await retirementHopPolicy(brain, privacy);
     await refuseUnmodelledLineage(brain, 'readRetirementHop', policy, { slug });
+    // The callerless member-access baseline still judges folder rules (the retired page's stamps and the pending
+    // prefixes), and a seeded copy holds none of them: the seed copies no access_rules rows, and no fact on a copy
+    // can prove the primary's rulebook empty. After the lineage guard (a marked store refuses under its own name
+    // first), the hop fails closed by name instead of returning the row the copy's empty rulebook would show —
+    // callerPolicy's named over-refusal: an unrestricted primary's copy would answer identically, but the copy
+    // cannot know that.
+    if (privacy === 'member_access' && currentCallerAccess().restricted !== false && (!brain || (await storeNativeCached(brain)) !== true)) {
+      refuseMember('readRetirementHop', 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+    }
     return storeCall({ member: 'readRetirementHop', slug, sourceId }, () => brain.readRetirementHop(sourceId, slug, policy ?? null));
   };
 

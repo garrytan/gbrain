@@ -144,6 +144,9 @@ export async function storePrivacyPolicy(
 ): Promise<StorePrivacyPolicy | undefined> {
   if (excludePrivate !== true) return undefined;
   const text = normalizeConceptInputs(rendered());
+  // The callerless fact forms serve a seeded copy's baseline: the shadow child answers its fact reads from the
+  // copy (test/rust-engine-private-reads.test.ts pins those bytes and the owner-only refusal names), so this tier
+  // carries no seeded-copy gate of its own; the callerReaders branch below keeps its gate for caller records.
   for (const form of FACT_FORMS) {
     const baseline = withoutCallerAccess(() => form.sql('facts'));
     if (text === normalizeConceptInputs(baseline)) return factPolicyFlags(member, baseline);
@@ -327,7 +330,9 @@ export async function retirementHopPolicy(brain: StoreBrain | null | undefined, 
   const access = currentCallerAccess();
   // The same seeded-copy refusal the policy tiers make: an access-only caller is restricted and its store is a copy,
   // so its evaluator fails closed by name instead of judging the copy's empty rulebook. A missing handle fails
-  // closed with the same refusal (it cannot be proven native).
+  // closed with the same refusal (it cannot be proven native). The callerless member-access baseline serves the
+  // copy (the shadow child answers from it): readRetirementHop's own gate (cli-entities.ts) closes that path after
+  // the lineage guard, so a marked store still refuses under its own name first.
   if (access.restricted !== false && (!brain || (await storeNativeCached(brain)) !== true)) {
     refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
   }
@@ -360,6 +365,9 @@ export function storePageTextPolicy(
 ): StorePrivacyPolicy {
   const text = normalizeConceptInputs(rendered());
   const baseline = withoutCallerAccess(() => privatePagesFilterForCaller('p'));
+  // The callerless page baseline serves a seeded copy: the shadow child answers its page reads from the copy
+  // (test/rust-engine-private-reads.test.ts pins those bytes and the owner-only refusal names), so this tier carries
+  // no seeded-copy gate of its own; the callerReaders branch below keeps its gate for caller records.
   if (text === normalizeConceptInputs(baseline)) return pagePolicyFlags(member, baseline);
   if (opts.callerReaders) {
     const access = currentCallerAccess();

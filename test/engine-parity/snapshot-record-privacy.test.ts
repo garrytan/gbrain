@@ -368,11 +368,11 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);
 
-  // A seeded copy of an unrestricted brain serves the callerless 'read' policy (privacy rides the page rows), but
-  // every guard that judges folder rules refuses by name: the world read, and the callerless 'access' guards,
-  // which fail closed because no fact on a copy can prove the primary's rulebook empty (the named over-refusal —
-  // an unrestricted primary's copy would answer identically, but the copy cannot know that).
-  test('a seeded copy serves the callerless read policy and refuses every rule-judging guard by name', async () => {
+  // A seeded copy of an unrestricted brain serves the callerless 'read' policy (the shadow child answers its page
+  // reads from the copy), but the access guards refuse by name: the callerless 'access' policy and the world read
+  // judge folder rules, and no fact on a copy can prove the primary's rulebook empty. The named over-refusal: a
+  // copy of an UNRESTRICTED primary would answer its empty rulebook identically, but the copy cannot know that.
+  test('a seeded copy serves the callerless read policy and refuses the access guards by name', async () => {
     const arm = arms().find((a) => a.backend === 'rust');
     if (!arm) return; // the Rust arm is off: this case reads the store directly
     const addon = await loadRustArmAddon();
@@ -447,6 +447,80 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
       await outcome('readPageHiddenFromCaller empty identity', () => withEngineScope(seeded, () => withCallerAccess({ identity: [], privateReadableSources: [], hidePrivate: true, restricted: true }, () => seeded.readPageHiddenFromCaller('default', 'notes/hidden', { policy: 'access' })))),
     ];
     for (const outcome of outcomes) expect(outcome).toContain('engine_capability_missing:folder_rules_unseeded');
+    await seeded.disconnect();
+    rmSync(dir, { recursive: true, force: true });
+  }, 120_000);
+
+  // The sweep of every callerless baseline that judges folder rules, on a seeded copy of a restricted primary.
+  // The retirement hop refuses by name (after the lineage guard); the page and fact tiers serve the copy's
+  // baseline — the shadow contract — so a folder-ruled page reads on a copy that the real rulebook hides: that
+  // standing exposure is asserted, not hidden. The SQL arms and the native Rust primary answer the real rulebook
+  // (the hop is gone, the page is hidden, the fact is 0).
+  test('a seeded copy of a restricted primary: the hop refuses by name, the shadow tiers serve their baseline', async () => {
+    const arm = arms().find((a) => a.backend === 'rust');
+    const pgArm = arms().find((a) => a.backend === 'pglite');
+    if (!arm || !pgArm) return; // the Rust arm is off: this case reads the store directly
+    const seedPrimary = async (engine: BrainEngine): Promise<void> => {
+      await engine.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+      await engine.putPage('notes/new', page('New'));
+      await engine.putPage('notes/old', { type: 'note', title: 'Old', compiled_truth: 'old body', timeline: '', frontmatter: { merged_into: 'notes/new' } });
+      await engine.putPage('notes/hidden', page('Hidden'));
+      await engine.insertFacts([{ fact: 'the hidden page fact', row_num: 1, source: 'test', source_markdown_slug: 'notes/hidden', entity_slug: 'notes/hidden', visibility: 'world' } as never], { source_id: 'default' });
+      await engine.ensureAccessPolicyState('default');
+      await engine.applyAccessRuleChanges('default', { remove: [], insert: [{ rule_id: 'r-sweep', prefix: 'notes/', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/old', 'notes/new', 'notes/hidden'], revision: 1, actor: 'owner' });
+      await engine.finishAccessRestamp('default');
+    };
+    const seedCopyPages = async (engine: BrainEngine): Promise<void> => {
+      await engine.putPage('notes/new', page('New'));
+      await engine.putPage('notes/old', { type: 'note', title: 'Old', compiled_truth: 'old body', timeline: '', frontmatter: { merged_into: 'notes/new' } });
+      await engine.putPage('notes/hidden', page('Hidden'));
+      await engine.insertFacts([{ fact: 'the hidden page fact', row_num: 1, source: 'test', source_markdown_slug: 'notes/hidden', entity_slug: 'notes/hidden', visibility: 'world' } as never], { source_id: 'default' });
+    };
+    // The SQL arms and the native Rust primary answer the real rulebook: the retired page's hop is gone, the
+    // folder-ruled page is hidden, its fact is 0.
+    await resetArm(pgArm);
+    await seedPrimary(pgArm.engine);
+    await resetArm(arm);
+    await seedPrimary(arm.engine);
+    const hopPrimary = await withEngineScope(pgArm.engine, () => pgArm.engine.readRetirementHop('default', 'notes/old', 'member_access'));
+    const pagePrimary = await withEngineScope(pgArm.engine, () => pgArm.engine.getPage('notes/hidden', { excludePrivate: true }));
+    const titlesPrimary = await withEngineScope(pgArm.engine, () => pgArm.engine.findPagesByTitles(['hidden'], ['default'], ['note'], { excludePrivate: true }));
+    const factsPrimary = await withEngineScope(pgArm.engine, () => pgArm.engine.listFactsByEntity('default', 'notes/hidden', { excludePrivate: true } as never));
+    const hopRust = await withEngineScope(arm.engine, () => arm.engine.readRetirementHop('default', 'notes/old', 'member_access'));
+    expect(hopPrimary).toBe(null);
+    expect(hopRust).toBe(null);
+    expect(pagePrimary).toBe(null);
+    expect(titlesPrimary.map(t => t.slug)).toEqual([]);
+    expect(factsPrimary.length).toBe(0);
+    // The copy: seeded (marked), the same pages and fact, none of the primary's rules.
+    const addon = await loadRustArmAddon();
+    const dir = mkdtempSync(join(tmpdir(), 'p6b-seeded-sweep-'));
+    const seeded = openRustEngine({ addon, databasePath: dir });
+    await seeded.connect({ engine: 'pglite', database_path: dir } as never);
+    await seeded.initSchema();
+    const seededStore = (seeded as unknown as { openStore(member: string): { brain: { configureSeedFingerprintContext(id: string, context: string): Promise<unknown>; importRelation(id: string, rel: string, rows: unknown[]): Promise<unknown>; storedSeedId(): Promise<string | null> } } }).openStore('importRelation').brain;
+    await seededStore.configureSeedFingerprintContext('seed-sweep', 'native-v1');
+    await seededStore.importRelation('seed-sweep', 'pages', []);
+    expect(await seededStore.storedSeedId()).toBe('seed-sweep');
+    await seedCopyPages(seeded);
+    const outcome = async (what: string, run: () => Promise<unknown>): Promise<string> => {
+      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      try { const value = await run(); return `${what} served:${JSON.stringify(value)}`; } catch (e) { return `${what}: ${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
+    };
+    // The hop refuses on the copy, by name. The page and fact tiers serve the copy's callerless baseline — the
+    // shadow contract (the shadow child answers its page and fact reads from the seeded copy,
+    // test/rust-engine-private-reads.test.ts pins those bytes), so a folder-ruled page reads on a copy that the
+    // real rulebook hides: pinned here as the standing exposure, with the hop closed.
+    const outcomes = [
+      await outcome('readRetirementHop member_access', () => withEngineScope(seeded, () => seeded.readRetirementHop('default', 'notes/old', 'member_access'))),
+      await outcome('getPage excludePrivate', () => withEngineScope(seeded, () => seeded.getPage('notes/hidden', { excludePrivate: true }))),
+      await outcome('findPagesByTitles excludePrivate', () => withEngineScope(seeded, () => seeded.findPagesByTitles(['hidden'], ['default'], ['note'], { excludePrivate: true }))),
+      await outcome('listFactsByEntity excludePrivate', () => withEngineScope(seeded, () => seeded.listFactsByEntity('default', 'notes/hidden', { excludePrivate: true } as never))),
+    ];
+    expect(outcomes[0]).toContain('engine_capability_missing:folder_rules_unseeded');
+    expect(outcomes[1]).toContain('served:');
+    expect(outcomes[2]).toContain('served:');
+    expect(outcomes[3]).toContain('served:');
     await seeded.disconnect();
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);

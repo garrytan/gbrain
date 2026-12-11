@@ -69,7 +69,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/chunks.ts", "6c3f11ae1dd080b04a2a7024f253df61217d59d73e857a956fd64826ab739f85"],
 
-  ["store-members/cli-entities.ts", "6a02d44d1561221c68d50f43b308c7d148a7e695e7313d120ab52c85f53a674e"],
+  ["store-members/cli-entities.ts", "fe18727b20a31682cb1b163d2fb0b765ac35da3d24d5f12c23508927a9787754"],
 
   ["store-members/cli-reads-export.ts", "329ab4b48fee1baf2e15f40334d3d896637b6655dfa8275454d03da71b2d7736"],
 
@@ -265,7 +265,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pool-pairs.ts", "8d557aa8fa880c0e6f79988a7f9091792f0b45f5fc0b128bcf0fe81ea1dbb9f0"],
 
-  ["store-members/private-provenance.ts", "37a9c20039193060486de7cde1422ea558ec6ce0ceb036d7a1c4fbf48f893e95"],
+  ["store-members/private-provenance.ts", "0447dd74d71f13d9e0771624bf3b03c3670c8be3a182ac41cc25435c9321a632"],
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 
