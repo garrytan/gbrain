@@ -41,7 +41,8 @@ let undo: () => void;
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'gbrain-owner-remote-'));
   const owner = {
-    kind: 'pglite', capabilities: new Set<string>(),
+    // The owner reports persistence_journal: a whole operation is sent only to an owner that does (whole-op.ts).
+    kind: 'pglite', capabilities: new Set<string>(['persistence_journal']),
     getPage: async (slug: unknown) => { ran.push(`getPage:${String(slug)}`); return { slug }; },
     putPage: async (slug: unknown) => { ran.push(`putPage:${String(slug)}`); return { slug }; },
     readChatUsage: async () => { ran.push('readChatUsage'); return { rows: [], logged_since: null }; },
@@ -51,6 +52,8 @@ beforeAll(async () => {
     readPageReferenceDate: async () => { ran.push('readPageReferenceDate'); return null; },
     readVolunteerUsage: async () => { ran.push('readVolunteerUsage'); return []; },
     executeRaw: async () => { ran.push('executeRaw'); return []; },
+    listLocalWriters: async () => { ran.push('listLocalWriters'); return []; },
+    readSourcesNotReadable: async () => { ran.push('readSourcesNotReadable'); return false; },
     importFromContent: async () => { ran.push('importFromContent'); return {}; },
   } as unknown as BrainEngine;
   server = (await serveOwnerEngine(owner, join(dir, 'owner.sock'), {
@@ -135,6 +138,17 @@ describe('a client of the owner, for a remote caller', () => {
     expect(out.code).toBe('engine_capability_missing');
     expect(out.message).toContain('transactions, reserved connections and engine callbacks do not cross the owner socket');
     expect(ran).toEqual([]);
+  });
+
+  test('the local writer list is a local-only read: a local caller is sent it, a remote caller is refused it', async () => {
+    // Administration output about writer credentials; a remote (MCP/HTTP) caller never reaches it through the owner.
+    expect(OWNER_IPC_REMOTE_READS.has('listLocalWriters')).toBe(false);
+    expect((OWNER_IPC_ROUTES as Record<string, string>).listLocalWriters).toBe('forward');
+    ran.length = 0;
+    expect(await withRemoteCaller(true, () => refusal(client.listLocalWriters!({ before: null, limit: 2 })))).toMatchObject({ code: 'engine_capability_missing' });
+    expect(ran).toEqual([]);
+    expect(await withRemoteCaller(false, () => client.listLocalWriters!({ before: null, limit: 2 }))).toEqual([]);
+    expect(ran).toEqual(['listLocalWriters']);
   });
 
   test('a read is sent and answered', async () => {

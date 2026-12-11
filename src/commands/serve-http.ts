@@ -14,7 +14,6 @@
  * This file stays the import surface: every symbol the modules took with them
  * is re-exported below.
  */
-
 import { listenOrRefuse, type AdoptableServer } from './serve-http-listen.ts';
 import express from 'express';
 import type { Socket } from 'net';
@@ -678,7 +677,8 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   const resourceMetadataUrl = getOAuthProtectedResourceMetadataUrl(mcpResourceUrl);
   const oauthProvider = new GBrainOAuthProvider({
     sql,
-    transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))),
+    engine,
+    transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx), tx)),
     tokenTtl,
     dcrDisabled: !enableDcr,
     allowClientCredentialsDcr: enableDcrInsecure === true,
