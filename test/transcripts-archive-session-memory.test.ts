@@ -134,6 +134,18 @@ describe('A1 pure unit: scrubArchiveTurn & rules version invariant', () => {
     const rFenced = scrubArchiveTurn(fenced, { harness: 'claude-code' });
     expect(rFenced.text).toContain('[tool: Bash]');
     expect(rFenced.text).toContain('<system-reminder>quoted example</system-reminder>');
+
+    // Unclosed opener outside a fence MUST NOT match a closing tag inside a fenced code block
+    const unclosedBeforeFence = [
+      '<system-reminder>unclosed prose mention',
+      'Here is an example closing tag:',
+      '```xml',
+      '</system-reminder>',
+      '```',
+    ].join('\n');
+    const rUnclosed = scrubArchiveTurn(unclosedBeforeFence, { harness: 'claude-code' });
+    expect(rUnclosed.stripped).toBe(false);
+    expect(rUnclosed.text).toBe(unclosedBeforeFence);
   });
 });
 
@@ -955,6 +967,41 @@ for (const backend of testBackends()) {
       });
       const st = await archiveStatus(engine, { readers: [staticReader('claude-code', [freshNoise])] });
       expect(st.harnesses[0]?.newest_archived_day).toBe('2026-10-21');
+
+      // 9. R12: takeaway-only bare secret on an all-noise v2:off page MUST be rewritten during backfill when today labels it as a credential (even if another turn compacted)
+      const TK_SECRET = ['Vy4Rp9', 'tksecret', '6622'].join('-');
+      const tkDay1 = conversation('claude-code', 'tk-allnoise-secret', [
+        ['assistant', '2026-10-16T10:00:00Z', '[tool: Edit]'],
+        ['user', '2026-10-16T10:00:05Z', '[tool result]'],
+      ]);
+      tkDay1.session.codingSignals = [
+        { kind: 'file_edit', timestamp: '2026-10-16T10:00:00Z', value: 'src/' + TK_SECRET + '/handler.ts' },
+      ];
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      await runTranscriptArchive(engine, {
+        mode: 'run',
+        readers: [staticReader('claude-code', [tkDay1])],
+        now: new Date('2026-10-17T12:00:00Z'),
+      });
+      const tkBefore = (await archivedPages(engine)).find((p) => p.slug.includes('/2026-10-16/'))!;
+      expect(tkBefore.body).toContain(TK_SECRET);
+
+      // Today adds credential label AND day 1 compacts away the tool-result turn -> backfill MUST still redact day 1
+      const tkDay1AndToday = conversation('claude-code', 'tk-allnoise-secret', [
+        ['assistant', '2026-10-16T10:00:00Z', '[tool: Edit]'],
+        ['user', '2026-10-17T13:00:00Z', 'db password: ' + TK_SECRET],
+      ]);
+      tkDay1AndToday.session.codingSignals = tkDay1.session.codingSignals;
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'on');
+      await runTranscriptArchive(engine, {
+        mode: 'backfill',
+        from: '2026-10-16',
+        to: '2026-10-16',
+        readers: [staticReader('claude-code', [tkDay1AndToday])],
+        now: new Date('2026-10-17T14:00:00Z'),
+      });
+      const tkAfter = (await archivedPages(engine)).find((p) => p.slug.includes('/2026-10-16/'))!;
+      expect(tkAfter.body).not.toContain(TK_SECRET);
     }, 60_000);
   });
 }

@@ -270,14 +270,13 @@ export function archiveProjectionKey(scrubberMode: AgentNoiseScrubberMode): stri
 export function closedSessionSignature(
   days: readonly string[],
   dayIds: Record<string, string[]> | undefined,
-  today: string,
+  _today: string,
   daySigFn: (ids: string[]) => string,
 ): string | undefined {
-  if (!dayIds) return undefined;
-  const closed = days.filter(d => d < today).sort();
-  if (closed.length === 0) return undefined;
+  if (!dayIds || days.length === 0) return undefined;
+  const sorted = [...days].sort();
   const parts: string[] = [];
-  for (const d of closed) {
+  for (const d of sorted) {
     const ids = dayIds[d];
     if (!ids) return undefined;
     parts.push(d + ':' + daySigFn(ids));
@@ -322,17 +321,20 @@ function parseProjectionScrubberMode(projectionKey: string | undefined): AgentNo
  * if redaction rules changed or current redaction (including cross-day echoes) alters the day.
  */
 export function maybeRewriteRedactedAllNoiseDay(
-  before: { hash?: string; redaction?: string } | undefined,
+  before: { hash?: string; redaction?: string; projection_key?: string } | undefined,
   dayInput: ArchiveDayInput,
   redactionVersion: string,
-): { rendered: ArchiveDayRender; contentHash: string } | null {
+): { rendered: ArchiveDayRender; contentHash: string; omitTakeaway: boolean } | null {
   if (!before?.hash) return null;
-  const plain = renderArchiveDay({ ...dayInput, scrubberMode: 'off', omitTakeaway: true });
+  const omitTakeaway = parseProjectionScrubberMode(before.projection_key) === null;
+  const plain = renderArchiveDay({ ...dayInput, scrubberMode: 'off', omitTakeaway });
   if (plain.allNoise || plain.parts.length === 0) return null;
   const plainHash = createHash('sha256').update(plain.parts.map(p => p.content).join('\u0000')).digest('hex');
-  const plainHasRedactions = Object.values(plain.redactions ?? {}).some(n => n > 0);
+  const plainHasRedactions =
+    Object.values(plain.redactions ?? {}).some(n => n > 0) ||
+    plain.parts.some(p => p.body.includes('<REDACTED:'));
   if (plainHash !== before.hash && (before.redaction !== redactionVersion || plainHasRedactions)) {
-    return { rendered: plain, contentHash: plainHash };
+    return { rendered: plain, contentHash: plainHash, omitTakeaway };
   }
   return null;
 }

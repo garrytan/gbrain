@@ -651,6 +651,56 @@ const GEMINI_OAUTH_URL_RE = /^https:\/\/accounts\.google\.com\/o\/oauth2\/\S+$/i
 const GEMINI_OAUTH_CODE_PROMPT_RE = /^Enter the authorization code:?\s*$/i;
 const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
 
+/**
+ * Find `closeTag` finishing a line outside Markdown fenced code blocks within `[start, cap)`.
+ * Returns `{ closeAt, closeLineEnd }`, or `{ closeAt: -1, exhausted }` where `exhausted` means
+ * no matching close exists anywhere to the end of `text` (safe to cache for O(N) scanning).
+ */
+function findCloseTagOutsideFences(
+  text: string,
+  start: number,
+  cap: number,
+  closeTag: string,
+): { closeAt: number; closeLineEnd: number; exhausted: boolean } {
+  let cursor = start;
+  let innerFenceChar = '';
+  let innerFenceLen = 0;
+  // Check remainder of the opening line first (single-line <tag>...</tag>).
+  const firstLineEnd = lineEndAt(text, start);
+  const firstHit = text.indexOf(closeTag, start);
+  if (firstHit < 0) return { closeAt: -1, closeLineEnd: -1, exhausted: true };
+  if (firstHit >= start && firstHit + closeTag.length <= Math.min(cap, firstLineEnd)) {
+    const trailing = stripCr(text.slice(firstHit + closeTag.length, firstLineEnd)).trim();
+    if (trailing.length === 0) return { closeAt: firstHit, closeLineEnd: firstLineEnd, exhausted: false };
+  }
+  cursor = firstLineEnd < text.length ? firstLineEnd + 1 : text.length;
+  while (cursor < cap) {
+    const le = lineEndAt(text, cursor);
+    const rawLine = stripCr(text.slice(cursor, le));
+    const fm = FENCE_OPEN_RE.exec(rawLine);
+    if (fm) {
+      const marker = fm[1]!;
+      if (innerFenceLen === 0) {
+        innerFenceChar = marker[0]!;
+        innerFenceLen = marker.length;
+      } else if (marker[0] === innerFenceChar && marker.length >= innerFenceLen && rawLine.trim().length === marker.length) {
+        innerFenceChar = '';
+        innerFenceLen = 0;
+      }
+    } else if (innerFenceLen === 0) {
+      const idx = rawLine.indexOf(closeTag);
+      if (idx >= 0) {
+        const abs = cursor + idx;
+        if (abs + closeTag.length <= cap && rawLine.slice(idx + closeTag.length).trim().length === 0) {
+          return { closeAt: abs, closeLineEnd: le, exhausted: false };
+        }
+      }
+    }
+    cursor = le < text.length ? le + 1 : text.length;
+  }
+  return { closeAt: -1, closeLineEnd: -1, exhausted: false };
+}
+
 function stripArchiveXmlWrappers(text: string): { text: string; stripped: boolean } {
   if (!text.includes('<')) return { text, stripped: false };
   let out = '';
@@ -704,18 +754,12 @@ function stripArchiveXmlWrappers(text: string): { text: string; stripped: boolea
         if (missFrom !== undefined && openEnd + 1 >= missFrom) continue;
         const closeTag = '</' + tag + '>';
         const cap = Math.min(text.length, openEnd + 1 + MAX_ARCHIVE_XML_WRAPPER_CHARS);
-        const closeAt = text.indexOf(closeTag, openEnd + 1);
-        if (closeAt < 0) {
-          missingCloseFrom.set(tag, openEnd + 1);
+        const found = findCloseTagOutsideFences(text, openEnd + 1, cap, closeTag);
+        if (found.closeAt < 0) {
+          if (found.exhausted) missingCloseFrom.set(tag, openEnd + 1);
           continue;
         }
-        if (closeAt + closeTag.length > cap) continue;
-        const afterClose = closeAt + closeTag.length;
-        const closeLineEnd = lineEndAt(text, afterClose);
-        // Require the closing tag to finish the line (or be immediately followed by another wrapper tag).
-        const trailing = stripCr(text.slice(afterClose, closeLineEnd)).trim();
-        if (trailing.length > 0) continue;
-        matchedEnd = closeLineEnd < text.length ? closeLineEnd + 1 : closeLineEnd;
+        matchedEnd = found.closeLineEnd < text.length ? found.closeLineEnd + 1 : found.closeLineEnd;
         break;
       }
       if (matchedEnd > pos) {

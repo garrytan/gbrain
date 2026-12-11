@@ -880,7 +880,6 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
     const hash = transcriptFullId(entry.conversationKey);
     const sessionSig = closedSessionSignature(entry.days, entry.dayIds, today, daySignature);
     const hasChangedClosedDay = opts.mode === 'backfill' && entry.days.some(d => {
-      if (d >= today) return false;
       const s = entry.dayIds?.[d] ? daySignature(entry.dayIds[d]!) : undefined;
       const prev = ledger.get(entry.harness + '.' + hash + '.' + d);
       return !s || !prev || prev.source !== s;
@@ -1001,13 +1000,15 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const freshHash = freshRendered.parts.length > 0 ? sha256(freshRendered.parts.map(p => p.content).join('\u0000')) : '';
       const kept = maybeKeepPlainArchiveDay(before?.hash, dayInput, freshRendered, freshHash, preserveClosed, before?.projection_key);
       let writeInput = dayInput;
+      let forceRedactedRewrite = false;
       let rendered = kept.rendered;
       let contentHash = kept.contentHash;
       if (rendered.allNoise || rendered.parts.length === 0) {
         if (pendingStillActive) { outcome.status = 'accepted'; continue; }
         const redactedRewrite = maybeRewriteRedactedAllNoiseDay(before, dayInput, redactionVersion);
         if (redactedRewrite) {
-          writeInput = { ...dayInput, scrubberMode: 'off', omitTakeaway: true };
+          forceRedactedRewrite = true;
+          writeInput = { ...dayInput, scrubberMode: 'off', omitTakeaway: redactedRewrite.omitTakeaway };
           rendered = redactedRewrite.rendered;
           contentHash = redactedRewrite.contentHash;
         } else {
@@ -1022,10 +1023,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       });
       const allowMutableRewrite = conv.harness === 'gemini-cli' && (conv.session.meta.raw as { mutable_clean_parse?: unknown } | undefined)?.mutable_clean_parse === true;
       const lost = !allowMutableRewrite && (before?.ids ? before.ids.some(id => !ids.includes(id)) : (before?.messages ?? 0) > slice.messages.length);
-      if (before?.hash && lost) {
-        Object.assign(outcome, { status: 'kept', message: 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept' });
-        continue;
-      }
+      if (before?.hash && lost && !forceRedactedRewrite) { Object.assign(outcome, { status: 'kept', message: 'the source no longer holds every message the archive wrote for this day (a reset or compaction); the archived page is kept' }); continue; }
       if (dryRun) { outcome.status = 'planned'; continue; }
       if (pendingStillActive && before?.pending?.hash === contentHash) { outcome.status = 'accepted'; continue; }
       if (before?.hash === contentHash && !before.held && await pageExists(engine, sourceId, rendered.baseSlug)) {
@@ -1035,10 +1033,11 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
         continue;
       }
-      if (kept.matchedPriorProjection && !freshRendered.allNoise && freshRendered.parts.length > 0) {
-        rendered = freshRendered;
-        contentHash = freshHash;
+      if (kept.matchedPriorProjection && (freshRendered.allNoise || freshRendered.parts.length === 0)) {
+        await handleAllNoiseDay({ engine, sourceId, harness: conv.harness, hash, complete, ids, sourceSig, sessionSig, redactionVersion, projectionKey, reproject: opts.reproject, dryRun, before: undefined, rendered: freshRendered, outcome, ledger });
+        continue;
       }
+      if (kept.matchedPriorProjection) { rendered = freshRendered; contentHash = freshHash; }
       const embeddingHold = hold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : hold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
       if (embeddingHold) rendered = renderArchiveDay({ ...writeInput, embeddingHold });
       const renamed = before?.slug && before.slug !== rendered.baseSlug
