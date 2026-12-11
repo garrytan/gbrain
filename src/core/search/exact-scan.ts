@@ -184,8 +184,21 @@ async function callerMayRead(engine: BrainEngine, opts: ExactScanOpts, page: { s
   return rows.some(r => r.source_id === page.source_id);
 }
 
-/** Runs the scan from `afterPageId` until the scope ends, the limit fills or the deadline passes. */
-export async function runExactScan(engine: BrainEngine, opts: ExactScanOpts): Promise<ExactScanResult> {
+/** A batch row with matching chunks, as a match. */
+function exactMatchOf(row: ExactBatchRow): ExactMatch {
+  const id = Number(row.page_id);
+  const snippets = (typeof row.snippets === 'string' ? JSON.parse(row.snippets) : row.snippets) as ExactMatch['snippets'] | null;
+  return { page_id: id, slug: row.slug!, source_id: row.source_id!, title: row.title ?? row.slug!, type: row.type ?? '',
+    matching_chunks: Number(row.matching_chunks), snippets: (snippets ?? []).map(s => ({ chunk_index: Number(s.chunk_index), chunk_source: s.chunk_source, text: s.text })) };
+}
+
+/**
+ * Runs the scan from `afterPageId` until the scope ends, the limit fills or the deadline passes. Given `keep` (the
+ * reader's filter: the matches it may see, snippets cut to what it may read), each batch's matches pass through it
+ * before they count, so the limit, `complete` and `resume_after` describe only kept matches: a match the reader may
+ * not see neither fills the limit nor marks the scan incomplete.
+ */
+export async function runExactScan(engine: BrainEngine, opts: ExactScanOpts, keep?: (matches: ExactMatch[]) => Promise<ExactMatch[]>): Promise<ExactScanResult> {
   const matches: ExactMatch[] = [];
   const gaps: Array<{ page_id: number; slug: string; source_id: string; reason: ExactGapReason }> = [];
   let after = opts.afterPageId ?? 0;
@@ -215,13 +228,15 @@ export async function runExactScan(engine: BrainEngine, opts: ExactScanOpts): Pr
     }
     if (!rows) { done = true; break; }
     if (rows.length === 0) { done = true; break; }
+    const kept = keep ? new Map((await keep(rows.filter(r => r.matching_chunks).map(exactMatchOf))).map(m => [m.page_id, m] as const)) : null;
     for (const row of rows) {
       const id = Number(row.page_id);
       if (row.matching_chunks) {
-        if (matches.length >= opts.limit) { reason = 'limit'; break; }
-        const snippets = (typeof row.snippets === 'string' ? JSON.parse(row.snippets) : row.snippets) as ExactMatch['snippets'] | null;
-        matches.push({ page_id: id, slug: row.slug!, source_id: row.source_id!, title: row.title ?? row.slug!, type: row.type ?? '',
-          matching_chunks: Number(row.matching_chunks), snippets: (snippets ?? []).map(s => ({ chunk_index: Number(s.chunk_index), chunk_source: s.chunk_source, text: s.text })) });
+        const match = kept ? kept.get(id) : exactMatchOf(row);
+        if (match) {
+          if (matches.length >= opts.limit) { reason = 'limit'; break; }
+          matches.push(match);
+        }
       } else if (row.gap) {
         gaps.push({ page_id: id, slug: row.slug!, source_id: row.source_id!, reason: row.gap });
       }

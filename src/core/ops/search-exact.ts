@@ -154,21 +154,6 @@ const search_exact: Operation = {
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     const { resolveHardExcludes } = await import('../search/source-boost.ts');
     const excludeSlugPrefixes = resolveHardExcludes();
-    const result = await runExactScan(ctx.engine, {
-      phrase: params.phrase,
-      caseSensitive: params.caseSensitive,
-      ...scope,
-      ...(params.types ? { types: params.types } : {}),
-      ...(params.slugPrefix ? { slugPrefix: params.slugPrefix, ...alsoPrefixes('slugPrefixAlso', params.slugPrefix) } : {}),
-      excludeSlugPrefixes,
-      excludePrivate,
-      remote: ctx.remote !== false,
-      ...(floor ? { minTrust: floor } : {}),
-      limit: params.limit,
-      ...(params.after !== undefined ? { afterPageId: params.after } : {}),
-      deadlineMs: startedAt + params.seconds * 1000,
-    });
-    const { stampPageTrust } = await import('../eligibility/stamp.ts');
     const pattern = phrasePattern(params.phrase);
     const needle = (params.caseSensitive ? params.phrase.trim() : params.phrase.trim().toLowerCase()).replace(/\s+/g, ' ');
     const find = (text: string): [number, number] | null => {
@@ -184,9 +169,27 @@ const search_exact: Operation = {
       const o = folded.indexOf(needle);
       return o === -1 ? null : [at[o]!, at[o + needle.length - 1]! + 1];
     };
+    // neon MUST 4: the reader's filter runs inside the scan, so the limit counts only the matches this reader keeps and a
+    // match it may not see never marks the scan incomplete (a hidden-only phrase answers exactly like an absent one).
     const world = worldOnlyFacts(ctx.remote);
-    const visible = world ? pattern ? await withoutHeldSnippets(ctx, result.matches, find, excludePrivate, true) : []
-      : ctx.remote !== false ? await withoutHeldSnippets(ctx, result.matches, find, excludePrivate, false) : result.matches;
+    const keep = world ? (ms: ExactMatch[]) => pattern ? withoutHeldSnippets(ctx, ms, find, excludePrivate, true) : Promise.resolve([])
+      : ctx.remote !== false ? (ms: ExactMatch[]) => withoutHeldSnippets(ctx, ms, find, excludePrivate, false) : undefined;
+    const result = await runExactScan(ctx.engine, {
+      phrase: params.phrase,
+      caseSensitive: params.caseSensitive,
+      ...scope,
+      ...(params.types ? { types: params.types } : {}),
+      ...(params.slugPrefix ? { slugPrefix: params.slugPrefix, ...alsoPrefixes('slugPrefixAlso', params.slugPrefix) } : {}),
+      excludeSlugPrefixes,
+      excludePrivate,
+      remote: ctx.remote !== false,
+      ...(floor ? { minTrust: floor } : {}),
+      limit: params.limit,
+      ...(params.after !== undefined ? { afterPageId: params.after } : {}),
+      deadlineMs: startedAt + params.seconds * 1000,
+    }, keep);
+    const visible = result.matches;
+    const { stampPageTrust } = await import('../eligibility/stamp.ts');
     const matches = await stampPageTrust(ctx.engine, visible.map(m => ({ ...m, chunk_text: m.snippets.map(s => s.text).join('\n') })), floor);
     // GST-687: an untrusted reader gets a chat page's snippets, or snippets below the owner's tier, quoted (tool calls summarized on a chat page).
     const { quotePageText, quotesStored } = await import('../search/transcript-quote.ts');
