@@ -66,6 +66,19 @@ async function headStems(engine: OperationContext['engine'], heads: string[], te
 }
 
 /**
+ * The 1-based indexes of the query `terms` that `text` holds, matched as the saved-facts scan matches: whole words after
+ * stemming (matchHeadStems), CJK terms (`pats` non-null) as substrings. Read for a fact whose hidden citation bullets
+ * were cut, so a fact that matched only through words inside a hidden bullet does not surface.
+ */
+async function matchedTermIndexes(engine: OperationContext['engine'], text: string, terms: string[], pats: Array<string | null>): Promise<Set<number>> {
+  const lower = text.toLowerCase();
+  const found = new Set<number>(terms.flatMap((t, i) => (pats[i] && lower.includes(t) ? [i + 1] : [])));
+  const heads = [...new Set(lower.match(/[\p{L}\p{N}][\p{L}\p{N}'-]*/gu) ?? [])];
+  for (const { h: _h, i } of heads.length ? await engine.matchHeadStems(heads, terms) : []) for (const n of i) if (!pats[n - 1]) found.add(Number(n));
+  return found;
+}
+
+/**
  * The figures a fact states: its numbers, with dates ("2026-10-14", "14 Oct", "July 1") and clock times left out,
  * thousands separators and a zero fraction dropped, so 52,000, 52000 and 52000.0 are one figure.
  */
@@ -141,8 +154,12 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     // A quoted bullet of a page the caller cannot read drops from a fact before it is matched, collapsed or capped; an
     // error withholds every saved fact (the catch below), never the unfiltered ones.
     const current = appliesHiddenCitationPolicy(ctx) ? await withoutHiddenCitationFacts(ctx.engine, unexcluded, sources[0]) : unexcluded;
+    // A fact the cut changed is matched again on its visible text alone: a match through a hidden bullet's words is no match.
+    const before = new Map(unexcluded.map(r => [Number(r.id), r.fact]));
+    const recheck = new Map<number, Set<number>>();
+    for (const r of current) if (before.get(Number(r.id)) !== r.fact) recheck.set(Number(r.id), await matchedTermIndexes(ctx.engine, r.fact, terms, pats));
     const found = current.map(({ at, matched, need, cue, trust_rank, pool_rank: _p, dimension: _d, ...fact }) => ({ fact: fact as SavedFactMatch & CollapseColumns,
-      at: new Date(at as string).getTime(), words: new Set(matched.map(Number)), need: Number(need), cue, trust: Number(trust_rank), figures: figures(fact.fact) }));
+      at: new Date(at as string).getTime(), words: recheck.get(Number(fact.id)) ?? new Set(matched.map(Number)), need: Number(need), cue, trust: Number(trust_rank), figures: figures(fact.fact) }));
     const admitted = found.filter(r => r.words.size >= r.need);
     const correcting = new Set<number>();
     if (supersede) {
