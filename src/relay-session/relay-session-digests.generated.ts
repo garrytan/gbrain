@@ -44,7 +44,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/relay-session/grants.ts", "35321da59e9b1418c5247d81b809b64b9c72e84cea0b8bda713220813f82122b"],
   ["src/relay-session/handoff-git.ts", "e2c864b5f81c902032dddab4558ea38409f72ea7e13eca062c5d30b17063c20b"],
   ["src/relay-session/handoff-stage.ts", "bf1acd38e3e77185658dfb14fa563f627da3cb09d07505e5eedeb5747854eae3"],
-  ["src/relay-session/handoff-worker.ts", "72be9b772d2dc6558194a115ab28aa40fd11e057c1e6fffacb62ca4e881eeaed"],
+  ["src/relay-session/handoff-worker.ts", "98fa2e06c19043ccc92832b178224fa90bef051da24e5101871a4232a6372771"],
   ["src/relay-session/handoff.ts", "c1d886c0e11b7c45a72701ece50912f00a902fd987789498701326ad306294d7"],
   ["src/relay-session/mcp-server.ts", "bf5eeed1a71bb884a4a45f3c6a3c640cf4d61a421a64d599d1d616a7ad09195b"],
   ["src/relay-session/net-guard-v2.ts", "7ba130da5a83ec1674d1ed38244a7de1d0472c8f5f31fefdd1e63feb520e8f38"],

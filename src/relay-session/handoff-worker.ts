@@ -423,6 +423,33 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
     const ws = ctx.resolveWorkspaceEntry(cmd.session.workspace_handle);
     if (!bundleRef) {
       if (expectedTransport === 'transcript_only') {
+        const existingOwner = readWorktreeOwnerMarker(cmd.session_id, ctx.env);
+        if (
+          existingOwner &&
+          existingOwner.state === 'activated' &&
+          existingOwner.handoff_id !== handoffId &&
+          (ctx.sessions.has(cmd.session_id) || existingOwner.to_epoch >= cmd.expected_epoch)
+        ) {
+          await ctx.ackCmd(cmd, { outcome: 'rejected', error_code: 'handoff_worktree_active_conflict' });
+          return;
+        }
+        writeWorktreeOwnerMarker(
+          {
+            handoff_id: handoffId,
+            session_id: cmd.session_id,
+            to_epoch: cmd.expected_epoch,
+            state: 'staging',
+            worktree_dir: '',
+            remote_ref_name: null,
+            handoff_commit_oid: null,
+            push_remote: null,
+            native_session_id: null,
+            activation_receipt_id: null,
+            transcript_summary: transcriptSummary,
+            updated_at: new Date().toISOString(),
+          },
+          ctx.env,
+        );
         ctx.stagedHandoffs.set(cmd.session_id, {
           handoffId,
           sessionId: cmd.session_id,
@@ -437,7 +464,11 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
           transcriptSummary,
           manifestSha256: null,
         });
-        await ctx.ackCmd(cmd, { outcome: 'applied', native_receipt: { staged: true, transport: 'transcript_only' } });
+        const ackRes = await ctx.ackCmd(cmd, { outcome: 'applied', native_receipt: { staged: true, transport: 'transcript_only' } });
+        if (!ackRes.ok) {
+          abortHandoffWorkspace({ sessionId: cmd.session_id, handoffId, env: ctx.env });
+          ctx.stagedHandoffs.delete(cmd.session_id);
+        }
         return;
       }
       await ctx.ackCmd(cmd, { outcome: 'rejected', error_code: 'missing_bundle_artifact_ref' });
@@ -556,12 +587,18 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
       const recoveredPinnedUrl = diskOwner.push_remote
         ? firstPinnedRemoteUrl(ws?.entry?.pinned_push_remotes, diskOwner.push_remote)
         : null;
+      const isTranscriptOnlyRecovered =
+        diskOwner.worktree_dir === '' || cmd.payload.resolved_transport === 'transcript_only';
       staged = {
         handoffId,
         sessionId: cmd.session_id,
         toEpoch: cmd.expected_epoch,
-        transport: diskOwner.remote_ref_name ? 'git_ref' : 'patch_bundle',
-        worktreeDir: diskOwner.worktree_dir,
+        transport: isTranscriptOnlyRecovered
+          ? 'transcript_only'
+          : diskOwner.remote_ref_name
+            ? 'git_ref'
+            : 'patch_bundle',
+        worktreeDir: isTranscriptOnlyRecovered ? null : diskOwner.worktree_dir,
         baseRepoDir: ws?.root ?? null,
         remoteRefName: diskOwner.remote_ref_name,
         pushRemote: diskOwner.push_remote,
@@ -736,7 +773,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
         nativeSessionId: nativeSid,
         cwd,
       });
-      if (staged?.worktreeDir) {
+      if (staged?.worktreeDir || (diskOwner && diskOwner.handoff_id === handoffId)) {
         markWorktreeActivated({
           sessionId: cmd.session_id,
           handoffId,
@@ -745,8 +782,8 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
           activationReceiptId: expectedReceipt,
           env: ctx.env,
         });
-        ctx.stagedHandoffs.delete(cmd.session_id);
       }
+      ctx.stagedHandoffs.delete(cmd.session_id);
 
       let ackRes: WorkerRpcCallResult | null = null;
       try {
