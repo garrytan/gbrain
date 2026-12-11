@@ -10,6 +10,85 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.837.0] - 2026-12-11
+
+**Upgraded the offline skill resolver package to @gskills/core 1.1.1.**
+
+**Eliminate three timing-dependent test flakes in the shadow seed, shadow follow, and entity recall test suites without loosening any assertions.**
+
+**Remove hardcoded personal references from the integration recipe test and block non-synthetic US phone numbers in tests and recipes.**
+
+**Ten community-reported fixes across doctor checks, autopilot status, folder-access migration, extraction auth alerting, and orphaned fence-hold cleanup.**
+
+**Ten community-reported fixes across fact withdrawal, purge preflight, review relink quoting, atom extraction fairness, DB link extraction resilience, Postgres lock timeouts, segmented page fencing and relinking, relink veto reporting, and mention pass link masking and prefilter efficiency.**
+
+**Ten community-reported fixes across sync, source management, storage restore, Google connectors, markdown parsing, filesystem identity, and persistence recovery.**
+
+<!-- behavior-change: sync_reports_withheld_deletes -->
+
+**Ten community-reported fixes across CLI upgrades, dream exit codes, expert ranking, shared-skill Git durability, backup checks, worker identity, schema packs, skillpack registry errors, and skill routing docs.**
+
+**Isolate per-shard `GBRAIN_HOME` directories and disable monthly backup notices in the `get_backlinks` hidden-target parity test so concurrent test runs never race on `backup-status.json`.**
+
+### Changed
+- Updated `@gskills/core` to release `v1.0.2` (`1.1.1`), bringing ranker v4 corpus-wide scoring, character n-gram typo matching with giant-hub false-positive dampening, backward-compatible reading of existing v3 skill indexes, and skill-composition support.
+- Updated the skill-resolver JSON schemas to accept ranker version 4, composable suggestion fields, and the new `gemini` and `muse` harness values.
+
+### Fixed
+- Replaced wall-clock budget timing in `test/shadow-seed-command.test.ts` with a deterministic clock spy so slow setup under load never expires the 60 ms sizing budget before the first table count runs.
+- Scoped shortened supervisor timeouts in `test/helpers/shadow-follow-scenarios.ts` to start only once `factCheck` is invoked, with a 2 s ceiling on `relationDirty`, preventing earlier RPCs from spuriously timing out under load before the hung fact check executes.
+- Warmed all 150 entity recall test inputs and switched `test/entity-card-perf.slow.test.ts` ordinary entity recall measurement to best-of-3 separated passes so transient host CPU jitter never fails the unchanged 100 ms p99 gate.
+
+- Replaced hardcoded personal phone digits and private environment identifiers in `test/integrations.test.ts` with a structural phone-number detector and optional `GBRAIN_PRIVACY_EXTRA_TERMS` support.
+- Added a regression guard in `scripts/check-privacy.sh` that rejects hardcoded non-synthetic US phone numbers across tracked test and recipe files (including JSONL and NDJSON fixtures) and inspects staged Git index blobs in `--staged` mode.
+- Removed `test/integrations.test.ts` from the privacy allowlists in `scripts/check-privacy.sh` and `scripts/check-test-real-names.sh`.
+
+- `gbrain autopilot --status` now detects exited lock owners via single-descriptor PID inspection, marks them `stale` without a future `next_tick_at`, and notes in human output that the last daemon exited.
+- `gbrain autopilot --status` now recognizes live externally managed Autopilot daemons (`externally_managed`), `gbrain status` recognizes Autopilot's embedded worker without widening its schema version, and concept synthesis preserves explicit `frontmatter.created` timestamps across republication.
+- Doctor `memory_writeback` now separates pending corpus files whose recorded source was removed (`source_missing`) from the extractable backlog in one memoized source query and avoids advising `gbrain sweep --once` when only removed-source files remain.
+- Corpus extraction now strips session-start `<gbrain_recall>` and `<gbrain_turn_context>` wrapper blocks from the first user turn and writeback turn files, and `docs/guides/ambient-recall.md` documents putting session-start pulls in the system prompt or `SessionStart` hook context.
+- Doctor `unindexed_files`, `gbrain sources retry-held --unindexed`, and the `unindexed_files` maintenance phase now share plain-directory classification so intentional plain directories are omitted or refused as `plain_directory` without writing checkpoints, while broken `.git` markers, missing roots, and previously synced sources stay on the error path.
+- Doctor `git_convergence` now includes untracked canonical bundle files declared by a modified `skillpack.json` under `skills/` in `uncommitted_pages` and `fix.argv` while excluding unrelated scratch files and unsafe paths.
+- Doctor `extract_atoms_held_failed` now detects compacted or expired held extraction receipts (`receipt_expired`), keeps the warning, and omits dead-end `retry_command` and `fix` actions for expired items.
+- `gbrain access rule migrate` now preflights `git check-ignore` on remaining target policy paths before creating any commit or `to_git` journal row, records `git_work_tree_present` on `to_database` migrations, and `access_policy_store_mismatch` respects an explicitly chosen database store on an existing work tree while preserving genuine topology-change warnings.
+- Doctor `extract_health` is now classified P0 (`fail` level in `PAGE_CHECK_LEVELS`) and escalates repeated recent `provider_auth` halts with zero completed rounds to `fail` (`extract_provider_auth_outage`) so `gbrain doctor --alert` pages while non-auth warnings stay non-paging, and `docs/ai-providers/claude-cli.md` documents npm self-update spawn retries and expired-login paging.
+- Doctor `generation_held` now separates orphaned pre-v0.60.620.0 `fact_fence` and `take_fence` holds whose pages were physically purged with no remaining active rows, and `gbrain repair generations --mode cleanup --held` adds preview-bound cleanup to drop only verified orphaned holds under the generation key lock.
+
+- Keep `forget` and `forget_fact` consistent when expiring live copies of a claim that already has an active withdrawal ledger row by bumping the withdrawal version, setting `expired` accurately, and annotating `facts.context` only for the rows expired by that transaction.
+- Interleave newest and oldest pending pages inside `extract_atoms` discovery queries so high-churn workspaces drain older backlogs without loading `compiled_truth` or starving older pending pages.
+- Retry transient connection and DNS drops in derived link batch writes before replaying per-page, and persist cross-rerun progress for `gbrain extract all --source db` so interrupted walks resume cleanly while still re-extracting edited pages.
+- Guard Postgres derived-link writes with a bounded `lock_timeout` restored on completion (without running `pg_settings` queries on PGLite or Rust) and report contended pages as `skipped_lock_busy` instead of aborting the batch.
+- Run `scanPurgeTrailers` during `gbrain forget --purge --dry-run` and surface a non-retryable `reason_purge_scan_failed` error pointing to `gbrain sources status` and `gbrain sources set-path` when a source checkout path is missing or non-directory.
+- Preserve raw stored claim text and `--visibility` in local owner review-list relink commands while keeping quoted text for untrusted callers and MCP suggestions.
+- Materialize segmented entity pages up to the 24 MiB whole-body ceiling during `gbrain facts relink` and `extract_facts` fencing across managed, database-only, and unmanaged file-backed brains while classifying oversized pages as `page_too_large` or `page_body_segmented`.
+- Report `vetoed_by` tokens on skipped relink examples and a top-level `vetoed_tokens` summary, expand built-in role and domain non-name acronyms, and accept extra operator non-name tokens via `GBRAIN_FACTS_NON_NAME_TOKENS`.
+- Mask wikilink targets, markdown link destinations, and balanced-parenthesis bare URLs before mention matching (bumping `MENTION_EXTRACTOR_VERSION` to 8), batch upfront `mention_gazetteer_entries` reads, share one cross-source prefilter scan across changed sources, omit giant `source_id = ANY(...)` arrays on all-sources scans, and return only matched or sentinel rows per batch.
+
+- Google loop extraction now loads existing thread loops once per thread and marks previously open loops that no longer appear in a re-extracted thread as dropped and superseded instead of leaving stale loops open.
+- Google API HTTP requests now retry transient 5xx responses and socket network failures with exponential backoff while continuing to reject redirects and failing immediately on non-transient 4xx errors.
+- Multi-account Google BYO OAuth now retains each issuing client record in the credential vault across account additions, pins legacy single-client grants to their issuing client, refuses ambiguous unbound refreshes, and preserves every selected account's issuing client across credential export and import.
+- Storage status and restore-only export now skip never-filed derived pages alongside normal export, avoiding false unfiled counts and missing-file warnings.
+- Managed sync now surfaces withheld bulk deletes with a one-line notice in human output and a structured `deletes_withheld` object on `--json` envelopes across first trips, repeated idle runs, and watch-mode transitions.
+- Adding a source with `--dry-run` now resolves canonical physical paths to report `worktree_path`, `manifest_scope`, and nested overlap warnings in the preview output without writing files.
+- Managed sync of non-markdown code files now skips redundant versioned writes when the canonical page body, title, and metadata are unchanged, preventing duplicate history rows while still writing changed files and clearing unresolved failures.
+- Filesystem device and inode identity comparisons in `publish`, `repair`, shared-skill receipts, and company-brain policy now use lossless 64-bit `BigInt` stats instead of truncating large IDs through IEEE 754 numbers.
+- Markdown title inference in both full-body parsing and streaming body scans now tracks CommonMark nested code fences by fence character and length so headings inside outer fences are never picked as page titles.
+- Persistence recovery cleanup now retries transient database lock contention and post-commit publication deadlines inside the recovery clear transaction while holding the worktree lock, avoiding false unresolved-recovery states.
+
+- Bootstrap `AGENTS.md` and `GITHUB.md` templates and their vendored template-repo copies now document the managed canonical worktree exception when `gbrain sources push` refuses with `writer_coordinator_required`, directing agents to save pages via `put_page`, inspect writer sync with `gbrain sources writer status --probe --json`, and commit non-page files with `gbrain git commit-push`.
+- Expert routing in `gbrain whoknows` and `gbrain eval whoknows` now threads the merged brain config, active-pack expert types, and read-policy source scope so local CLI and eval rankings match MCP `find_experts`, and changes salience to an additive lift so salience-0 entities are never halved or ranked below missing-salience entries.
+- Shared-skill bundle publications (`adoptSharedSkillpack`, `put_skill`, `delete_skill`, and `import_skill_proposal`) now queue coordinated multi-file Git effects that commit and push `skillpack.json`, `skills/`, and `LICENSE` through the persistence writer and participate in Git durability catch-up, keeping managed canonical worktrees clean and backup-verified.
+- Backup repository verification now handles detached-HEAD linked worktrees instead of failing on `git symbolic-ref`, verifying commit reachability against remote heads via `git ls-remote --heads` while continuing to flag dirty or unpushed worktrees.
+- `gbrain upgrade --channel alpha` and its pre-swap Bun floor check now escape upstream `#stable` and `#latest-stable` Bun global pins by resolving and reinstalling the newest published release tag instead of running a no-op `bun update`.
+- `gbrain dream` now fails with exit code 1, sets `status` to `failed` and `reason` to `database_unreachable`, and suppresses the healthy banner when a configured brain's database cannot be reached.
+- `gbrain-base-v2` (v1.8.0) now declares the non-extractable, frontmatter-only `household` page type so household records pass schema lint without undeclared-type warnings or catch-all retyping.
+- Worker registry brain identity now canonicalizes Postgres URLs and database paths (ignoring password rotation, query parameters, scheme aliases, host casing, and default port 5432) while staying backward-compatible with legacy raw-URL worker entries during reads.
+- Skillpack registry loading now distinguishes HTTP 404 (`registry_not_found`) and other HTTP failures (`registry_http_error`) from offline network errors, and `gbrain skillpack search`, `info`, `registry`, and `scaffold` report them cleanly instead of failing as `internal_error`.
+- `skills/bulk-ingestion/SKILL.md`, `skills/media-ingest/SKILL.md`, `docs/guides/repo-architecture.md`, and `skills/daily-task-manager/SKILL.md` now align bulk media routing with existing type skills, reconcile personal tasks to brain slug `ops/tasks`, and fix the inverted Boundary Test row while keeping locked BM25F routing prefixes intact.
+
+- Isolated `GBRAIN_HOME` per shard in `scripts/test-shard.sh` with `EXIT` cleanup while leaving `HOME` intact for Bun and Cargo caches.
+- Disabled `GBRAIN_BACKUP_CHECK` and isolated `GBRAIN_HOME` in `test/engine-parity/backlinks-hidden-target.test.ts` and disabled `GBRAIN_BACKUP_CHECK` in `test/facts-block-retractions-gbra574.test.ts` so one-shot `backup_coverage` notices cannot break byte-identical hidden-vs-missing MCP assertions.
+
 ## [0.60.836.0] - 2026-12-11
 
 <!-- public-surface: no-behavior-change: opt-in ecosystem driver configuration and worker flags; existing v1 and v2 relay commands, flags, and default driver discovery unchanged -->
