@@ -720,7 +720,7 @@ async function assembleCard(
     // (summaries derive from private mail, often another source), so a
     // world-only card never reads them; open_loops serves remote callers
     // inside their grant.
-    const loopRows = remote ? [] : await engine.readEntityOpenLoops(pageSlug, sourceId, OPEN_THREADS_CAP);
+    const loopRows = remote || readerRemote ? [] : await engine.readEntityOpenLoops(pageSlug, sourceId, OPEN_THREADS_CAP);
     for (const l of loopRows) {
       if (l.fact_id !== null) loopFactIds.add(Number(l.fact_id));
       const direction: EntityOpenThread['direction'] =
