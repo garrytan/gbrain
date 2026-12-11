@@ -486,6 +486,7 @@ src/core/facts/conversation-memo.ts	execute_raw	4
 src/core/facts/conversation-publication.ts	execute_raw	23	#10443: publication narrows the expired copies of a claim it narrows to private, so kept history never shows the claim wider than its replacement (one UPDATE, the conversation facts area converts as a whole)
 src/core/facts/conversation-relink-carry.ts	execute_raw	1
 src/core/facts/conversation-relink.ts	execute_raw	7	GBRA-574 F #9674 (opened before this ratchet): +1 the relink --unbacked read of name-tag rows
+src/core/facts/cross-entity-duplicate.ts	execute_raw	3	GST-6237 (#11411): non-blocking cross-entity duplicate lookup for remember (exact fingerprint, stored embedding read, cosine candidates); converts behind typed facts engine methods with single-prepare.ts
 src/core/facts/dead-absorb-retry.ts	execute_raw	2
 src/core/facts/derivation-inputs.ts	execute_raw	7	#9653: releaseHiddenMoment, a delete of an already-hidden page ends the automatic purge hold
 src/core/facts/drain.ts	execute_raw	2

@@ -1,0 +1,298 @@
+/**
+ * #11411 (R151 Community Wave #8, GST-6237):
+ *   1. Ambient writeback instructions include concise lookup-before-save
+ *      guidance (recall without entity before remember; skip or replaces/forget)
+ *      while staying <= 15 lines.
+ *   2. `remember` emits a non-blocking `cross_entity_duplicate` info notice
+ *      when an active matching or near-identical claim already exists on another
+ *      entity of the same source, without skipping the save, without leaking
+ *      private or out-of-prefix facts to remote callers, and fail-safe on DB errors.
+ *
+ * 1. Protects: `buildAmbientWritebackSection`, `findCrossEntityDuplicates`,
+ *    `remember` op via coordinated write on PGLite and Postgres, and
+ *    `NOTICE_CODES.cross_entity_duplicate`.
+ * 2. Fails when: instructions omit lookup-before-save or exceed 15 lines;
+ *    `remember` misses cross-entity exact or semantic duplicates, blocks/skips
+ *    explicit saves, leaks private/out-of-prefix facts to remote callers,
+ *    noisily flags divergent/withdrawn/same-entity facts, or throws on lookup failure.
+ * 3. Real seams: coordinated `remember` on PGLite (and Postgres with DATABASE_URL),
+ *    real `NOTICE_CODES` / `MUTEABLE_NOTICE_CODES`, real `remote: true` path.
+ */
+import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import type { Notice } from '../src/core/agent-output.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { NOTICE_CODES } from '../src/core/error-registry.ts';
+import { MUTEABLE_NOTICE_CODES } from '../src/core/ops/notices.ts';
+import { findCrossEntityDuplicates } from '../src/core/facts/cross-entity-duplicate.ts';
+import { crossEntityDuplicateNotice } from '../src/core/interop-notices.ts';
+import { buildAmbientWritebackSection } from '../src/core/facts/writeback-instructions.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+
+function withNotices(base: OperationContext, overrides: Partial<OperationContext> = {}) {
+  const notices: Notice[] = [];
+  const ctx: OperationContext = {
+    ...base,
+    ...overrides,
+    emitNotice: n => { if (n) notices.push(n); },
+  };
+  return { ctx, notices };
+}
+
+async function callOp(ctx: OperationContext, name: string, params: Record<string, unknown>) {
+  return await operationsByName[name]!.handler(ctx, { request_id: randomUUID(), ...params }) as Record<string, any>;
+}
+
+function unitVec(dims: number, a: number, b: number): string {
+  const arr = new Array<number>(dims).fill(0);
+  const norm = Math.hypot(a, b);
+  arr[0] = a / norm;
+  arr[1] = b / norm;
+  return `[${arr.join(',')}]`;
+}
+
+describe('#11411: writeback instructions include concise lookup-before-save guidance', () => {
+  const BASE = {
+    mode: 'salient' as const,
+    transientTtl: '3d',
+    visibility: 'world' as const,
+    extractFactsAvailable: true as const,
+  };
+
+  test('mentions recalling without entity before saving and using replaces/forget, while staying <= 15 lines', () => {
+    const section = buildAmbientWritebackSection(BASE);
+    expect(section).toContain('recall');
+    expect(section).toContain('without entity');
+    expect(section).toContain('replaces');
+    expect(section).toContain('forget');
+    expect(section.split('\n').length).toBeLessThanOrEqual(15);
+  });
+
+  test('registers cross_entity_duplicate as a muteable info notice', () => {
+    const entry = (NOTICE_CODES as Record<string, { kind: string; summary: string }>).cross_entity_duplicate;
+    expect(entry?.kind).toBe('info');
+    expect(MUTEABLE_NOTICE_CODES).toContain('cross_entity_duplicate');
+  });
+
+  test('findCrossEntityDuplicates fails safe and returns empty array if DB read throws', async () => {
+    const brokenEngine = {
+      executeRaw: async () => { throw new Error('simulated DB failure'); },
+    } as unknown as BrainEngine;
+    const matches = await findCrossEntityDuplicates(brokenEngine, {
+      sourceId: 'default',
+      savedId: 99,
+      fact: 'Prefers concise answers.',
+      entitySlug: 'projects/alpha',
+      visibility: 'world',
+      remote: false,
+    });
+    expect(matches).toEqual([]);
+  });
+});
+
+for (const backend of testBackends()) describe(`[${backend}] #11411: remember cross-entity duplicate notice`, () => {
+  const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+
+  test('emits non-blocking cross_entity_duplicate notice on exact match across entities without skipping save', async () => {
+    await managedBrain(async ({ ctx }) => {
+      const claim = 'Prefers concise bullet summaries without greetings.';
+      const first = withNotices(ctx);
+      const r1 = await callOp(first.ctx, 'remember', {
+        fact: claim,
+        entity: 'people/alice-example',
+        kind: 'preference',
+        provenance: 'session 1, 2026-12-10',
+      });
+      expect(r1.status).toBe('inserted');
+      expect(first.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      const second = withNotices(ctx);
+      const r2 = await callOp(second.ctx, 'remember', {
+        fact: claim,
+        entity: 'projects/alpha-example',
+        kind: 'preference',
+        provenance: 'session 2, 2026-12-10',
+      });
+      // Explicit remember is never skipped.
+      expect(r2.status).toBe('inserted');
+      expect(r2.id).not.toBe(r1.id);
+
+      const dupNotices = second.notices.filter(n => n.code === 'cross_entity_duplicate');
+      expect(dupNotices).toHaveLength(1);
+      expect(dupNotices[0]!.kind).toBe('info');
+      expect(dupNotices[0]!.why).toContain(`#${r1.id}`);
+      expect(dupNotices[0]!.why).toContain('people/alice-example');
+      expect(dupNotices[0]!.why).toContain(`#${r2.id}`);
+      expect(dupNotices[0]!.why).toContain('projects/alpha-example');
+      // Notice contract: never interpolate raw fact body text.
+      expect(dupNotices[0]!.why).not.toContain('concise bullet summaries');
+    }, { databaseUrl });
+  }, 120_000);
+
+  test('detects semantic near-identical cross-entity duplicate while suppressing divergent negations/proper nouns', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      const r1 = await callOp(ctx, 'remember', {
+        fact: 'Always reply using short bullet summaries.',
+        entity: 'people/alice-example',
+        kind: 'preference',
+        provenance: 'session 1, 2026-12-10',
+      });
+      const r2 = await callOp(ctx, 'remember', {
+        fact: 'Always respond with brief bullet summaries.',
+        entity: 'projects/alpha-example',
+        kind: 'preference',
+        provenance: 'session 2, 2026-12-10',
+      });
+      const rNeg = await callOp(ctx, 'remember', {
+        fact: 'Never reply using short bullet summaries.',
+        entity: 'projects/beta-example',
+        kind: 'preference',
+        provenance: 'session 3, 2026-12-10',
+      });
+
+      // Populate matching-model high-cosine embeddings (cos ~ 0.995) directly on the stored rows.
+      const model = 'openai:text-embedding-3-small';
+      const v1 = unitVec(1536, 1, 0);
+      const v2 = unitVec(1536, 1, 0.1); // cosine ~ 0.995 >= 0.92
+      await engine.executeRaw(
+        `UPDATE facts SET embedding = $1::vector, embedding_model = $2, embedded_text_hash = md5(fact) WHERE id = $3`,
+        [v1, model, Number(r1.id)],
+      );
+      await engine.executeRaw(
+        `UPDATE facts SET embedding = $1::vector, embedding_model = $2, embedded_text_hash = md5(fact) WHERE id = $3`,
+        [v2, model, Number(r2.id)],
+      );
+      await engine.executeRaw(
+        `UPDATE facts SET embedding = $1::vector, embedding_model = $2, embedded_text_hash = md5(fact) WHERE id = $3`,
+        [v2, model, Number(rNeg.id)],
+      );
+
+      const nearMatches = await findCrossEntityDuplicates(engine, {
+        sourceId: 'default',
+        savedId: Number(r2.id),
+        fact: 'Always respond with brief bullet summaries.',
+        entitySlug: 'projects/alpha-example',
+        visibility: 'world',
+        remote: false,
+      });
+      expect(nearMatches.some(m => m.id === Number(r1.id) && m.match === 'near_duplicate')).toBe(true);
+      // Negation divergence ("Never" vs "Always") must NOT match.
+      expect(nearMatches.some(m => m.id === Number(rNeg.id))).toBe(false);
+    }, { databaseUrl });
+  }, 120_000);
+
+  test('does not emit cross_entity_duplicate on same-entity duplicate or after forgetting the earlier copy', async () => {
+    await managedBrain(async ({ ctx }) => {
+      const claim = 'Uses dark mode across all terminals.';
+      const first = withNotices(ctx);
+      const r1 = await callOp(first.ctx, 'remember', {
+        fact: claim,
+        entity: 'people/alice-example',
+        kind: 'preference',
+        provenance: 'session 1, 2026-12-10',
+      });
+      expect(r1.status).toBe('inserted');
+
+      // Same-entity exact repeat deduplicates normally without cross_entity_duplicate.
+      const same = withNotices(ctx);
+      const rSame = await callOp(same.ctx, 'remember', {
+        fact: claim,
+        entity: 'people/alice-example',
+        kind: 'preference',
+        provenance: 'session 2, 2026-12-10',
+      });
+      expect(rSame.status).toBe('duplicate');
+      expect(same.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      // After forgetting the earlier copy, an unrelated save on another entity stays quiet.
+      await callOp(ctx, 'forget', { id: String(r1.id), reason: 'retired' });
+      const afterForget = withNotices(ctx);
+      const r3 = await callOp(afterForget.ctx, 'remember', {
+        fact: 'Uses light mode for print previews.',
+        entity: 'people/bob-example',
+        kind: 'preference',
+        provenance: 'session 3, 2026-12-10',
+      });
+      expect(r3.status).toBe('inserted');
+      expect(afterForget.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+    }, { databaseUrl });
+  }, 120_000);
+
+  test('never leaks private or out-of-prefix facts on another entity to a remote caller', async () => {
+    await managedBrain(async ({ ctx }) => {
+      const privClaim = 'Secret personal preference for internal triage.';
+      await callOp(ctx, 'remember', {
+        fact: privClaim,
+        entity: 'people/alice-example',
+        visibility: 'private',
+        kind: 'preference',
+        provenance: 'local session, 2026-12-10',
+      });
+
+      const remotePriv = withNotices(ctx, { remote: true });
+      const rPriv = await callOp(remotePriv.ctx, 'remember', {
+        fact: privClaim,
+        entity: 'projects/alpha-example',
+        visibility: 'world',
+        kind: 'preference',
+        provenance: 'remote session, 2026-12-10',
+      });
+      expect(rPriv.status).toBe('inserted');
+      expect(remotePriv.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      // Out-of-prefix world fact must also stay hidden from a prefix-scoped remote caller.
+      const prefixClaim = 'Ships release notes every Friday.';
+      await callOp(ctx, 'remember', {
+        fact: prefixClaim,
+        entity: 'people/alice-example',
+        visibility: 'world',
+        kind: 'preference',
+        provenance: 'local session, 2026-12-10',
+      });
+      const scopedRemote = withNotices(ctx, {
+        remote: true,
+        auth: {
+          token: 'fixture',
+          clientId: 'scoped-client',
+          scopes: ['read', 'write'],
+          boundSlugPrefixes: ['projects/'],
+        },
+      });
+      const rScoped = await callOp(scopedRemote.ctx, 'remember', {
+        fact: prefixClaim,
+        entity: 'projects/alpha-example',
+        visibility: 'world',
+        kind: 'preference',
+        provenance: 'remote session, 2026-12-10',
+      });
+      expect(rScoped.status).toBe('inserted');
+      expect(scopedRemote.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+    }, { databaseUrl });
+  }, 120_000);
+});
+
+describe('#11411: crossEntityDuplicateNotice formatting', () => {
+  test('formats ids and entity slugs only with truncation count and dedupe key', () => {
+    const notice = crossEntityDuplicateNotice({
+      sourceId: 'brain-a',
+      savedId: 99,
+      savedEntity: 'people/alice-example',
+      matches: [
+        { id: 10, entitySlug: 'projects/alpha-example', match: 'exact' },
+        { id: 11, entitySlug: null, match: 'near_duplicate' },
+        { id: 12, entitySlug: 'orgs/acme-example', match: 'exact' },
+        { id: 13, entitySlug: 'orgs/beta-example', match: 'exact' },
+      ],
+    });
+    expect(notice.code).toBe('cross_entity_duplicate');
+    expect(notice.kind).toBe('info');
+    expect(notice.dedupe_key).toBe('brain-a\u000099\u000010');
+    expect(notice.why).toContain('Fact #99 was saved on people/alice-example');
+    expect(notice.why).toContain('near-identical');
+    expect(notice.why).toContain('fact #10 (projects/alpha-example), fact #11 (no entity), fact #12 (orgs/acme-example) (+1 more)');
+    expect(notice.why).toContain('forget(id)');
+  });
+});

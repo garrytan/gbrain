@@ -349,6 +349,33 @@ export function degradedDedupNotice(cfg?: GBrainConfig | null): Notice {
   };
 }
 
+/**
+ * #11411: remember saved a fact while an active matching or near-identical claim
+ * already exists on another entity in the same source. Non-blocking info notice;
+ * interpolates fact ids and entity slugs only, never raw fact text.
+ */
+export function crossEntityDuplicateNotice(opts: {
+  sourceId: string;
+  savedId: string | number;
+  savedEntity: string | null;
+  matches: ReadonlyArray<{ id: number; entitySlug: string | null; match: 'exact' | 'near_duplicate' }>;
+}): Notice {
+  const first = opts.matches[0]!;
+  const formatMatch = (m: { id: number; entitySlug: string | null }) =>
+    `fact #${m.id} (${m.entitySlug ?? 'no entity'})`;
+  const list = opts.matches.slice(0, 3).map(formatMatch).join(', ');
+  const extra = opts.matches.length > 3 ? ` (+${opts.matches.length - 3} more)` : '';
+  const savedLabel = opts.savedEntity ?? 'no entity';
+  const kindLabel = opts.matches.every(m => m.match === 'exact') ? 'matching' : 'near-identical';
+  const dedupeKey = [opts.sourceId, String(opts.savedId), String(first.id)].join('\0');
+  return {
+    code: 'cross_entity_duplicate',
+    kind: 'info',
+    dedupe_key: dedupeKey,
+    why: `Fact #${opts.savedId} was saved on ${savedLabel}, and an active ${kindLabel} claim already exists on another entity: ${list}${extra}. Keep both if they belong to separate subjects, or retire a duplicate with forget(id) (replaces applies only within the same entity).`,
+  };
+}
+
 /** Local CLI remember with visibility private: recall-only, never pushed into agent sessions (#6606). */
 export function privateFactNotice(factId?: string | number): Notice {
   const forget = factId !== undefined ? ` (then \`gbrain forget ${factId}\` drops the private copy; replaces cannot change visibility)` : '';

@@ -37,7 +37,8 @@ import { callerMember, factVisibilitySql, memberFactPage, memberPageIsOwn, membe
 import { perCallWriteSource } from '../access/attest-sources.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { isGitCheckoutRoot } from '../git-checkout.ts';
-import { entityPageMissingNotice } from '../interop-notices.ts';
+import { crossEntityDuplicateNotice, entityPageMissingNotice } from '../interop-notices.ts';
+import { findCrossEntityDuplicates } from '../facts/cross-entity-duplicate.ts';
 
 import { otherMemberSubject, ownerSpeaksForItself, peoplePageMember } from '../access/member-facts.ts';
 import { isDerivationPrivate } from '../search/private-visibility.ts';
@@ -340,7 +341,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
  * the reply names that page and the notice says it is committed and when it moves.
  */
 async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationContext, row: WriteRequest, response: T): Promise<T> {
-  const intent = row.intent as { visibility?: unknown; fence?: unknown; entity_slug?: unknown } | null;
+  const intent = row.intent as { visibility?: unknown; fence?: unknown; entity_slug?: unknown; fact?: unknown; member_page?: unknown } | null;
   if (row.authority.heldFor) ctx.emitNotice?.(entityPageMissingNotice(row.source_id, row.authority.heldFor,
     { slug: row.slug, committed: (response.persistence as { mode?: unknown } | undefined)?.mode === 'filesystem' }));
   if ((response.write_through as { skipped?: unknown } | undefined)?.skipped === 'entity_page_missing' && typeof intent?.entity_slug === 'string') {
@@ -350,6 +351,30 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
     // The checkout itself must be the repository: a folder that merely sits under one (a home directory kept in Git) is not.
     if (binding?.canonical_git === true || binding?.git_durability === 'enabled' || root && isGitCheckoutRoot(root)) {
       ctx.emitNotice?.(entityPageMissingNotice(row.source_id, intent.entity_slug));
+    }
+  }
+  const savedStatus = response.status;
+  const savedId = Number(response.id);
+  const effectiveVisibility: 'world' | 'private' = response.held || intent?.visibility === 'private' ? 'private' : 'world';
+  if (ctx.emitNotice && !response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string') {
+    const savedEntity = typeof response.entity_slug === 'string' ? response.entity_slug : null;
+    const dupes = await findCrossEntityDuplicates(ctx.engine, {
+      sourceId: row.source_id,
+      savedId,
+      fact: intent.fact,
+      entitySlug: savedEntity,
+      visibility: effectiveVisibility,
+      remote: ctx.remote !== false,
+      memberPageSlug: intent.member_page === true ? row.slug : null,
+      slugPrefixes: ctx.auth?.boundSlugPrefixes ?? row.authority.slugPrefixes ?? null,
+    });
+    if (dupes.length > 0) {
+      ctx.emitNotice(crossEntityDuplicateNotice({
+        sourceId: row.source_id,
+        savedId: response.id as string | number,
+        savedEntity,
+        matches: dupes,
+      }));
     }
   }
   return { ...response, ...(intent?.fence === true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };

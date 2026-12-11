@@ -66,14 +66,15 @@ export function buildAmbientWritebackSection(opts: AmbientWritebackOpts): string
     : `Ambient memory writeback (enabled by this brain's operator — mode: ${opts.mode}):`;
   return `${header}
 1. Treat every substantive statement the user makes about themselves, their people, projects, or plans as a memory candidate. ${candidatePolicy}
-2. Save with remember: ONE claim per call; set kind (event | preference | commitment | belief | fact) and set entity whenever a person, company, or project is the subject (e.g. people/alice-example, companies/acme-example).
-3. ${multiFact}
-4. Include concise provenance on every save: harness name, session or thread id when available, and the date (e.g. "codex session 8f3a, 2026-09-01").
-5. Durable facts (preferences, corrections, decisions, commitments, relationships, project state): omit ttl — they never expire.
-6. Transient facts (current health, location, travel, mood, near-term schedule): ${transientLine}
-7. Skip: greetings, acknowledgements, questions that carry no new facts, tool output, quoted third-party material, and pasted or imported text — unless the user explicitly asks you to remember it.
-8. Never store your own inference, diagnosis, speculation, or interpretation as a user fact. Never store raw transcripts.
-9. ${visibilityLine}
-10. Stay within the authenticated brain and source scope; write nowhere else.
-11. Write silently — no routine "saved to memory" receipts; mention memory only when the user asks.`;
+2. Look up first: call recall on the claim without entity so copies filed under another entity appear. Skip if the same claim is already stored for the same subject; if it changed, pass the old fact's id as replaces (same entity) or forget it and remember the new one.
+3. Save with remember: ONE claim per call; set kind (event | preference | commitment | belief | fact) and set entity whenever a person, company, or project is the subject (e.g. people/alice-example, companies/acme-example).
+4. ${multiFact}
+5. Include concise provenance on every save: harness name, session or thread id when available, and the date (e.g. "codex session 8f3a, 2026-09-01").
+6. Durable facts (preferences, corrections, decisions, commitments, relationships, project state): omit ttl — they never expire.
+7. Transient facts (current health, location, travel, mood, near-term schedule): ${transientLine}
+8. Skip: greetings, acknowledgements, questions that carry no new facts, tool output, quoted third-party material, and pasted or imported text — unless the user explicitly asks you to remember it.
+9. Never store your own inference, diagnosis, speculation, or interpretation as a user fact. Never store raw transcripts.
+10. ${visibilityLine}
+11. Stay within the authenticated brain and source scope; write nowhere else.
+12. Write silently — no routine "saved to memory" receipts; mention memory only when the user asks.`;
 }
