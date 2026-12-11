@@ -105,6 +105,59 @@ function worktreeDirty(root: string): Promise<boolean> {
   });
 }
 
+function currentHeadBranch(root: string): string | null {
+  try {
+    return git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  } catch {
+    return null;
+  }
+}
+
+function isGitAncestor(root: string, ancestor: string, descendant: string): boolean {
+  try {
+    git(root, ['merge-base', '--is-ancestor', ancestor, descendant]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function localAheadCount(root: string, branch: string | null): number | undefined {
+  if (branch) {
+    try { return Number(git(root, ['rev-list', '--count', `refs/remotes/origin/${branch}..HEAD`])); } catch { return undefined; }
+  }
+  try {
+    const hasOriginRefs = git(root, ['for-each-ref', '--count=1', 'refs/remotes/origin/']);
+    if (!hasOriginRefs) return undefined;
+    return Number(git(root, ['rev-list', '--count', 'HEAD', '--not', '--remotes=origin']));
+  } catch {
+    return undefined;
+  }
+}
+
+function matchRemoteCommit(
+  root: string,
+  output: string,
+  head: string,
+  ref: string | null,
+): { remoteHead: string | undefined; backedUp: boolean } {
+  const entries = output
+    .trim()
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .filter((parts) => parts.length >= 2 && /^[a-f0-9]{40,64}$/.test(parts[0]!))
+    .map((parts) => ({ sha: parts[0]!, ref: parts[1]! }));
+  if (ref) {
+    const remoteHead = entries.find((e) => e.ref === ref)?.sha;
+    return { remoteHead, backedUp: remoteHead === head };
+  }
+  const exact = entries.find((e) => e.sha === head);
+  if (exact) return { remoteHead: exact.sha, backedUp: true };
+  const descendant = entries.find((e) => isGitAncestor(root, head, e.sha));
+  if (descendant) return { remoteHead: descendant.sha, backedUp: true };
+  return { remoteHead: entries[0]?.sha, backedUp: false };
+}
+
 function repositoryFingerprint(root: string, origin: string, branch: string, head: string): string {
   const directory = realpathSync(git(root, ['rev-parse', '--absolute-git-dir']));
   const stat = statSync(directory, { bigint: true });
@@ -149,17 +202,21 @@ export async function assessBackupRepository(
       try { if (readManifest(root).state === 'initialized') asset.fix_argv = ['gbrain', 'bootstrap', 'repo']; } catch {}
       return asset;
     }
-    const branch = git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    const branch = currentHeadBranch(root);
+    const headLabel = branch ?? '(detached)';
     const head = git(root, ['rev-parse', '--verify', 'HEAD']);
     const dirty = await worktreeDirty(root);
-    let ahead: number | undefined;
-    try { ahead = Number(git(root, ['rev-list', '--count', `refs/remotes/origin/${branch}..HEAD`])); } catch {}
+    const ahead = localAheadCount(root, branch);
     asset.state = ahead && ahead > 0 ? 'unpushed' : dirty ? 'dirty' : 'ok';
-    if (ahead && ahead > 0) { asset.ahead = ahead; asset.detail = `${ahead} commit(s) ahead of origin/${branch} (local tracking ref only)`; }
-    else if (dirty) asset.detail = 'uncommitted changes';
+    if (ahead && ahead > 0) {
+      asset.ahead = ahead;
+      asset.detail = branch
+        ? `${ahead} commit(s) ahead of origin/${branch} (local tracking ref only)`
+        : `${ahead} commit(s) on detached HEAD ahead of origin (local tracking ref only)`;
+    } else if (dirty) asset.detail = 'uncommitted changes';
     if (failedPush) { asset.state = 'failing'; asset.detail = 'last_push_failed'; }
     if (managedFix && (dirty || (ahead ?? 0) > 0 || failedPush)) asset.fix_argv = managedFix;
-    const fingerprint = repositoryFingerprint(root, origin, branch, head);
+    const fingerprint = repositoryFingerprint(root, origin, headLabel, head);
     asset.verification = { state: 'not_checked', repository_fingerprint: fingerprint };
     if (!budget) {
       const prior = previous?.verification;
@@ -167,7 +224,9 @@ export async function assessBackupRepository(
       if (previous?.id === id && previous.kind === kind && prior?.repository_fingerprint === fingerprint && Number.isFinite(age) && age >= 0) {
         asset.verification = { ...prior };
         if (prior.state === 'verified') {
-          if (previous.state === 'ok' && !dirty && age <= BACKUP_VERIFICATION_MAX_AGE_MS && prior.local_commit === head && prior.remote_commit === head) {
+          const priorMatches = prior.local_commit === head && typeof prior.remote_commit === 'string'
+            && (prior.remote_commit === head || (branch === null && isGitAncestor(root, head, prior.remote_commit)));
+          if (previous.state === 'ok' && !dirty && age <= BACKUP_VERIFICATION_MAX_AGE_MS && priorMatches) {
             asset.state = 'ok'; asset.fix_argv = null; delete asset.ahead; delete asset.detail;
             return asset;
           }
@@ -187,11 +246,12 @@ export async function assessBackupRepository(
       return asset;
     }
     budget.remaining--;
-    const ref = `refs/heads/${branch}`;
+    const ref = branch ? `refs/heads/${branch}` : null;
+    const lsRemoteArgs = ref ? ['ls-remote', '--exit-code', '--refs', 'origin', ref] : ['ls-remote', '--exit-code', '--heads', 'origin'];
     const output = await new Promise<string>((resolve, reject) => {
       execFile('git', ['-C', root, '-c', 'protocol.allow=never', '-c', 'protocol.file.allow=always',
         '-c', 'protocol.https.allow=always', '-c', 'protocol.http.allow=always', '-c', 'protocol.ssh.allow=always',
-        '-c', 'http.followRedirects=false', '-c', 'credential.interactive=false', 'ls-remote', '--exit-code', '--refs', 'origin', ref], {
+        '-c', 'http.followRedirects=false', '-c', 'credential.interactive=false', ...lsRemoteArgs], {
         encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024,
         env: { ...backupGitEnv(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never',
           GIT_SSH_COMMAND: `ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oConnectTimeout=${Math.ceil(timeoutMs / 1000)}` },
@@ -203,17 +263,17 @@ export async function assessBackupRepository(
       return null;
     });
     if (output === null) return asset;
-    const remoteHead = output.trim().split('\n').map(line => line.split(/\s+/)).find(parts => parts[1] === ref)?.[0];
-    if (!remoteHead || !/^[a-f0-9]{40,64}$/.test(remoteHead)) {
+    const match = matchRemoteCommit(root, output, head, ref);
+    if (!match.remoteHead) {
       asset.verification = { state: 'unavailable', checked_at: now.toISOString(), repository_fingerprint: fingerprint };
       return asset;
     }
     const stillClean = git(root, ['rev-parse', '--verify', 'HEAD']) === head
-      && git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']) === branch
+      && currentHeadBranch(root) === branch
       && !await worktreeDirty(root)
       && git(root, ['remote', 'get-url', 'origin']) === origin
-      && repositoryFingerprint(root, origin, branch, head) === fingerprint;
-    asset.verification = { state: remoteHead === head && stillClean && !dirty ? 'verified' : 'mismatch', checked_at: now.toISOString(), local_commit: head, remote_commit: remoteHead, repository_fingerprint: fingerprint };
+      && repositoryFingerprint(root, origin, headLabel, head) === fingerprint;
+    asset.verification = { state: match.backedUp && stillClean && !dirty ? 'verified' : 'mismatch', checked_at: now.toISOString(), local_commit: head, remote_commit: match.remoteHead, repository_fingerprint: fingerprint };
     if (asset.verification.state === 'verified') {
       asset.state = 'ok';
       asset.fix_argv = null;

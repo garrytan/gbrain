@@ -70,9 +70,21 @@ export interface LoadedRegistry {
 
 export type RegistryClientErrorCode =
   | 'no_cache_no_network'
+  | 'registry_not_found'
+  | 'registry_http_error'
   | 'fetch_succeeded_but_schema_invalid'
   | 'cache_corrupt'
   | 'url_invalid';
+
+class RegistryHttpStatusError extends Error {
+  constructor(
+    public status: number,
+    public statusText: string,
+  ) {
+    super(`HTTP ${status}${statusText ? ` ${statusText}` : ''}`);
+    this.name = 'RegistryHttpStatusError';
+  }
+}
 
 export class RegistryClientError extends Error {
   constructor(
@@ -222,7 +234,7 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
       }
 
       if (!catalogRes.ok) {
-        throw new Error(`HTTP ${catalogRes.status} ${catalogRes.statusText}`);
+        throw new RegistryHttpStatusError(catalogRes.status, catalogRes.statusText);
       }
 
       const catalogJson = await catalogRes.json();
@@ -288,6 +300,21 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
           cache_age_ms: ageMs,
           registry_url: url,
         };
+      }
+      if (err instanceof RegistryHttpStatusError) {
+        if (err.status === 404) {
+          const hint = url === DEFAULT_REGISTRY_URL
+            ? 'The default public skillpack registry is not published yet. Point at a custom registry with `--url <url>` (or `gbrain skillpack registry --url <url>`), or scaffold directly from git or a local path: `gbrain skillpack scaffold <owner/repo|https-url|./local-dir>`.'
+            : 'Check the registry URL, pass `--url <url>`, or update it with `gbrain skillpack registry --url <url>`.';
+          throw new RegistryClientError(
+            `skillpack registry not found (HTTP 404) at ${url}. ${hint}`,
+            'registry_not_found',
+          );
+        }
+        throw new RegistryClientError(
+          `skillpack registry fetch failed (${err.message}) at ${url} and no on-disk cache exists.`,
+          'registry_http_error',
+        );
       }
       throw new RegistryClientError(
         `registry fetch failed (${(err as Error).message}) and no on-disk cache exists. First-run installs require network.`,

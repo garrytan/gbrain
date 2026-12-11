@@ -141,7 +141,7 @@ export interface CompanionPage {
 }
 export type PreparedMutation = PreparedMutationBase & (
   | { target?: 'page'; file?: PageMutationFile; files?: never; companions?: readonly CompanionPage[] }
-  | { target: 'skill_bundle'; file?: never; files: MutationFile[]; validate(tx: BrainEngine): Promise<void> }
+  | { target: 'skill_bundle'; file?: never; files: MutationFile[]; gitCommit?: GitCommitNote; validate(tx: BrainEngine): Promise<void> }
 );
 export interface PublicationHooks {
   boundary?(name: 'prepared' | 'before_publication' | 'after_publication' | 'before_commit' | 'after_commit', request: WriteRequest): Promise<void>;

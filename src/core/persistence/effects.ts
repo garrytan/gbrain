@@ -343,9 +343,77 @@ async function gitPage(engine: BrainEngine, effect: PersistenceEffect, binding: 
   finally { if (reclaimed && effect.worktree_id) await retryIndexLockParks(engine, effect.worktree_id); }
 }
 
+async function publishSkillBundleGitEffect(
+  engine: BrainEngine,
+  effect: PersistenceEffect,
+  binding: WorktreeBinding & { local_path: string },
+  opts: EffectWorkerOptions,
+  attempt: EffectAttempt,
+  hardened: boolean | undefined,
+  owner: GitEffectOwner | undefined,
+): Promise<void> {
+  const root = binding.local_path;
+  const sourceRoot = join(root, binding.relative_path);
+  const entries = Array.isArray(effect.data.bundle_files) ? effect.data.bundle_files : [];
+  if (!entries.length) {
+    throw opError('storage_error', 'The skill-bundle Git effect lost its targets.',
+      `The Git effect queued by request ${effect.request_id} in source ${effect.source_id} has no recorded bundle files, so nothing was committed to Git.`,
+      { fix: effectStatusFix(effect) });
+  }
+  attempt.target = effect.data.slug ?? entries[0]!.relative_path;
+  const matchingPaths: string[] = [];
+  const expected = new Map<string, string | null>();
+  for (const entry of entries) {
+    let fullPath = join(root, entry.relative_path);
+    if (!isWriteTargetContained(fullPath, sourceRoot)) throw gitTargetEscaped(effect);
+    fullPath = nativeFileTarget(root, fullPath, 'git_target_unsafe');
+    if (persistenceFileHash(fullPath) !== entry.expected_hash) continue;
+    const rel = relative(root, fullPath).split(sep).join('/');
+    matchingPaths.push(rel);
+    expected.set(rel, entry.expected_hash);
+  }
+  const durable = hardened ?? (await gitDurabilityPolicy(binding, root)).durable;
+  if (!durable) {
+    await completeEffect(engine, effect, DURABILITY_NOT_ENABLED);
+    return;
+  }
+  if (!matchingPaths.length) {
+    await completeEffect(engine, effect, { git: 'superseded' });
+    return;
+  }
+  const note: GitCommitNote | undefined = typeof effect.data.commit_subject === 'string' && typeof effect.data.commit_line === 'string'
+    ? { subject: effect.data.commit_subject, line: effect.data.commit_line,
+        ...(Array.isArray(effect.data.commit_trailers) ? { trailers: effect.data.commit_trailers.filter((t): t is string => typeof t === 'string') } : {}) }
+    : undefined;
+  const notes = note ? new Map(matchingPaths.map((p) => [p, note] as const)) : undefined;
+  const commits = new Map<string, string>();
+  const outcomes = await commitGitTargets(root, matchingPaths, opts.signal, notes, owner, expected, commits);
+  let committed = false;
+  let commitSha: string | undefined;
+  for (const p of matchingPaths) {
+    const outcome = outcomes.get(p);
+    if (outcome instanceof OperationError) throw outcome;
+    if (outcome?.git === 'committed') committed = true;
+    if (!commitSha && commits.has(p)) commitSha = commits.get(p);
+  }
+  const ahead = !committed && await gitRootAhead(root, opts.signal);
+  const pushed = (committed || ahead) ? await pushGitRoot(root, opts.signal) : undefined;
+  await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
+  await completeEffect(engine, effect, {
+    git: committed ? 'committed' : 'unchanged',
+    files: matchingPaths,
+    ...(commitSha ? { commit: commitSha } : {}),
+    ...(pushed ?? {}),
+  });
+}
+
 async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, binding: WorktreeBinding & { local_path: string }, opts: EffectWorkerOptions,
   attempt: EffectAttempt, hardened: boolean | undefined, owner: GitEffectOwner | undefined): Promise<void> {
   const root = binding.local_path;
+  if (effect.data.skill_bundle === true) {
+    await publishSkillBundleGitEffect(engine, effect, binding, opts, attempt, hardened, owner);
+    return;
+  }
   if (!targetedWithdrawalEffect(effect) && !effect.data.source_scan) {
     const target = await singleFileGitTarget(engine, effect, { ...binding, local_path: root }, attempt);
     if (target === null) return;

@@ -641,8 +641,22 @@ async function cmdSearch(args: string[]): Promise<void> {
     }
   }
 
-  const { loadRegistry, searchPacks } = await import('../core/skillpack/registry-client.ts');
-  const loaded = await loadRegistry({ url: urlOverride, refresh });
+  const { loadRegistry, resolveRegistryUrl, searchPacks, RegistryClientError } = await import('../core/skillpack/registry-client.ts');
+  let loaded;
+  try {
+    loaded = await loadRegistry({ url: urlOverride, refresh });
+  } catch (err) {
+    if (err instanceof RegistryClientError) {
+      const registryUrl = resolveRegistryUrl({ url: urlOverride });
+      if (json) {
+        console.log(JSON.stringify({ ok: false, error: err.code, message: err.message, registry_url: registryUrl }, null, 2));
+      } else {
+        console.error(`Error: ${err.message}`);
+      }
+      process.exit(2);
+    }
+    throw err;
+  }
   const results = searchPacks(loaded, { query, tier });
 
   if (json) {
@@ -711,8 +725,22 @@ async function cmdInfo(args: string[]): Promise<void> {
     process.exit(2);
   }
 
-  const { loadRegistry, findPackWithTier } = await import('../core/skillpack/registry-client.ts');
-  const loaded = await loadRegistry({ url: urlOverride, refresh });
+  const { loadRegistry, resolveRegistryUrl, findPackWithTier, RegistryClientError } = await import('../core/skillpack/registry-client.ts');
+  let loaded;
+  try {
+    loaded = await loadRegistry({ url: urlOverride, refresh });
+  } catch (err) {
+    if (err instanceof RegistryClientError) {
+      const registryUrl = resolveRegistryUrl({ url: urlOverride });
+      if (json) {
+        console.log(JSON.stringify({ ok: false, error: err.code, message: err.message, registry_url: registryUrl }, null, 2));
+      } else {
+        console.error(`Error: ${err.message}`);
+      }
+      process.exit(2);
+    }
+    throw err;
+  }
   const found = findPackWithTier(loaded, name);
   if (!found) {
     console.error(`Error: no skillpack named "${name}" in ${loaded.registry_url}.`);
@@ -836,8 +864,14 @@ async function cmdRegistry(args: string[]): Promise<void> {
     }
     process.exit(0);
   } catch (err) {
-    console.error(`Error: ${(err as Error).message}`);
-    console.error(`Currently configured registry: ${url}`);
+    const code = (err as { code?: string })?.code ?? 'registry_error';
+    const message = (err as Error).message;
+    if (json) {
+      console.log(JSON.stringify({ ok: false, error: code, message, registry_url: url }, null, 2));
+    } else {
+      console.error(`Error: ${message}`);
+      console.error(`Currently configured registry: ${url}`);
+    }
     process.exit(2);
   }
 }

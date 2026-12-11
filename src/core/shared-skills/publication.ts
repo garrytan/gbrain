@@ -485,7 +485,7 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
   await authorizeStoredRequest(engine, row);
   await assertStoredSkillCapability(engine, row.authority, 'skill_editor');
   await assertOwnerOnlySkillAuthority(engine, row.source_id, row.authority);
-  const { root } = await sourceRoot(engine, row.source_id, row.source_incarnation);
+  const { binding, root } = await sourceRoot(engine, row.source_id, row.source_incarnation);
   const [currentPack] = await engine.executeRaw<PackRow>('SELECT * FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [row.source_id, row.source_incarnation]);
   const keys = await headKeys(engine, row.source_id, row.source_incarnation, intent.pack_id);
   const inventory = packInventory(currentPack, keys, row.source_id);
@@ -543,8 +543,10 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
     throw opError('invalid_params', 'The complete canonical publication exceeds the file-set bound.',
       `Request ${row.request_id} would write ${changedFiles.size + Object.keys(intent.extra_files).length + 1} files and ${totalBytes} bytes; one publication may write at most ${SHARED_SKILL_LIMITS.packFiles} files and ${SHARED_SKILL_LIMITS.bundleBytes} bytes. Split the shared-conventions edit into smaller changes and resubmit each with a new request_id.`);
   }
+  const gitBacked = Boolean(binding.local_path && existsSync(join(binding.local_path, '.git')));
   return {
     target: 'skill_bundle', sourceExclusive: true, observedRevision: intent.expected_revision,
+    ...(gitBacked ? { gitCommit: { subject: `shared-skills: ${row.operation} ${intent.pack_id}`, line: `pack=${intent.pack_id}` } } : {}),
     files: [...changedFiles].map(([path, file]) => ({ path: join(root, path), root, content: file ? Buffer.from(file.content, 'base64') : null,
       expectedBeforeHash: intent.before_hashes[path] ?? null })).concat([{ path: join(root, 'skillpack.json'), root,
         content: Buffer.from(manifestContent), expectedBeforeHash: intent.manifest_before_hash },

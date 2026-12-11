@@ -422,3 +422,48 @@ test('a local git probe that times out keeps an established bad verdict and neve
     expect(await assessBackupRepository(root, 'source_repo', 'source-id', now)).toMatchObject({ state: 'unknown', detail: 'probe_failed' });
   } finally { slow.mockRestore(); }
 });
+
+test('#9112: a detached-HEAD linked worktree on a commit backed up on origin verifies as ok', async () => {
+  const { root } = await repository('detached-origin');
+  const worktree = join(tmp, 'detached-wt');
+  git(root, 'worktree', 'add', '--detach', worktree, 'HEAD');
+  const head = git(worktree, 'rev-parse', 'HEAD');
+
+  const result = await computeBackupCoverage(engine([worktree]), verified);
+  expect(result.overall).toBe('ok');
+  expect(result.totals.recoverable_repos).toBe(1);
+  expect(result.assets[0]).toMatchObject({
+    state: 'ok',
+    configured_remote: true,
+    verification: { state: 'verified', local_commit: head, remote_commit: head },
+  });
+
+  // Still verified when origin/main advances and the worktree sits on a backed-up ancestor commit
+  // whose descendant remote commit is present locally.
+  git(root, 'commit', '--allow-empty', '-m', 'newer commit on main');
+  git(root, 'push', 'origin', 'main');
+  const remoteHead = git(root, 'rev-parse', 'HEAD');
+  const ancestorResult = await computeBackupCoverage(engine([worktree]), verified);
+  expect(ancestorResult.overall).toBe('ok');
+  expect(ancestorResult.totals.recoverable_repos).toBe(1);
+  expect(ancestorResult.assets[0]).toMatchObject({
+    state: 'ok',
+    verification: { state: 'verified', local_commit: head, remote_commit: remoteHead },
+  });
+
+  // An unpushed commit on the detached worktree is never certified as recoverable.
+  git(worktree, 'commit', '--allow-empty', '-m', 'local-only detached commit');
+  const unpushedResult = await computeBackupCoverage(engine([worktree]), verified);
+  expect(unpushedResult.overall).toBe('warn');
+  expect(unpushedResult.totals.recoverable_repos).toBe(0);
+  expect(unpushedResult.totals.unpushed).toBe(1);
+  expect(unpushedResult.assets[0].verification?.state).toBe('mismatch');
+
+  // A dirty detached worktree is flagged dirty and not recoverable.
+  git(worktree, 'reset', '--hard', head);
+  writeFileSync(join(worktree, 'note.md'), '# dirty detached edit\n');
+  const dirtyResult = await computeBackupCoverage(engine([worktree]), verified);
+  expect(dirtyResult.overall).toBe('warn');
+  expect(dirtyResult.totals.recoverable_repos).toBe(0);
+  expect(dirtyResult.assets[0].state).toBe('dirty');
+});
