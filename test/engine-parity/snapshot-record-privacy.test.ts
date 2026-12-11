@@ -61,6 +61,21 @@ async function settle(engine: BrainEngine, backend: string): Promise<void> {
   for (let i = 0; i < 100 && await hasPendingMigrations(engine); i++) await new Promise(resolve => setTimeout(resolve, 50));
 }
 
+/** A wanted link, seeded the way each arm serves the write: the Rust engine does not serve the engine member yet
+ * (the links capability is a later part), but its native store does — the same path the sweep writes through — so
+ * every arm writes the same row and the wanted read itself stays a compared member call. */
+async function seedWantedLink(engine: BrainEngine, backend: string, origin: { pageId: number; sourceId: string }, target: string): Promise<void> {
+  const replacement = { rows: [{ producer: 'body' as const, ref_kind: 'slug' as const, target_source_id: 'default', target_ref: target, link_type: '', context: '' }], producers: ['body' as const] };
+  if (backend === 'rust') await (engine as RustEngine).openStore('listWantedPages').brain.replaceWantedLinkRows(origin, replacement);
+  else await engine.replaceWantedLinkRows(origin, replacement);
+}
+
+/** A read that must serve on a restricted native store: a typed refusal inside it is the bug (the member read the
+ * brain as a seeded copy), so it is caught and named, never counted as a pass. */
+const mustServe = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
+  try { return await run(); } catch (e) { throw new Error(`${what} refused on a reader-only native read: ${(e as Error).message}`); }
+};
+
 describe('engine parity: snapshot overlay and caller records under excludePrivate', () => {
   parityTest('readPageSnapshot under excludePrivate strikes a purged claim, as the SQL overlay does', { methods: ['putPage', 'insertFacts', 'insertPageFactPurges', 'readPageSnapshot'] }, async engine => {
     const slug = 'people/erin-example';
@@ -170,20 +185,15 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
   // A reader-only caller on a restricted NATIVE store still reads through every family that serves its form: the
   // store's rulebook is its own, so nothing fails closed here. A typed refusal inside these reads is the bug (the
   // member read the brain as a seeded copy), so it is caught and named, never counted as a pass.
-  parityTest('a reader-only caller on a restricted native brain reads through the title, wanted-page, snippet and fact families', { methods: ['insertAccessMember', 'putPage', 'sealChunks', 'insertFacts', 'findPagesByTitles', 'listWantedPages', 'readExactSnippetChunks', 'listFactsByEntity'] }, async (engine) => {
+  parityTest('a reader-only caller on a restricted native brain reads through the title, wanted-page, snippet and fact families', { methods: ['insertAccessMember', 'putPage', 'sealChunks', 'insertFacts', 'findPagesByTitles', 'listWantedPages', 'readExactSnippetChunks', 'listFactsByEntity'] }, async (engine, backend) => {
     await engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
-    // A visible page and three hidden shapes: readable_by names a reader the caller is not, visibility private, and a
-    // folder-ruled page (the rule is applied on every arm, the page stamped by the restamp the apply runs).
+    // A visible page and two nameable hidden shapes: `readable_by` names a reader the caller is not, and
+    // `visibility: private`. (The folder-ruled shape is its own case below.)
     await engine.putPage('notes/plan', page('Plan'));
     await engine.putPage('notes/hidden-reader', { type: 'note', title: 'Hidden Reader', compiled_truth: 'hidden reader body', timeline: '', frontmatter: { readable_by: ['member:alice-example'] } });
     await engine.putPage('notes/hidden-private', { type: 'note', title: 'Hidden Private', compiled_truth: 'hidden private body', timeline: '', frontmatter: { visibility: 'private' } });
-    await engine.putPage('notes/hidden-ruled', page('Hidden Ruled'));
     await engine.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
-    await engine.ensureAccessPolicyState('default');
-    await engine.applyAccessRuleChanges('default', { remove: [], insert: [{ rule_id: 'r-reader', prefix: 'notes/hidden-ruled', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/hidden-ruled'], revision: 1, actor: 'owner' });
-    await engine.finishAccessRestamp('default');
-    // Wanted links from the visible page and every hidden page, chunks on the visible and both nameable hidden
-    // pages, a visible fact and a hidden fact beside it.
+    // Wanted links from the visible page and every hidden page, chunks on all three, a visible fact and a hidden fact.
     await engine.sealChunks('notes/plan', [chunk(0, 'the plan of the partner retreat')]);
     await engine.sealChunks('notes/hidden-reader', [chunk(0, 'hidden reader chunk text')]);
     await engine.sealChunks('notes/hidden-private', [chunk(0, 'hidden private chunk text')]);
@@ -193,14 +203,8 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     const readerRow = await engine.readPageSnapshot('notes/hidden-reader', {});
     const privateRow = await engine.readPageSnapshot('notes/hidden-private', {});
     for (const [row, target] of [[planRow, 'notes/missing-plan-target'], [readerRow, 'notes/missing-reader-target'], [privateRow, 'notes/missing-private-target']] as const) {
-      await engine.replaceWantedLinkRows({ pageId: Number((row?.page as { id: number }).id), sourceId: 'default' }, {
-        rows: [{ producer: 'body', ref_kind: 'slug', target_source_id: 'default', target_ref: target, link_type: '', context: '' }],
-        producers: ['body'],
-      });
+      await seedWantedLink(engine, backend, { pageId: Number((row?.page as { id: number }).id), sourceId: 'default' }, target);
     }
-    const mustServe = async <T>(what: string, run: () => Promise<T>): Promise<T> => {
-      try { return await run(); } catch (e) { throw new Error(`${what} refused on a reader-only native read: ${(e as Error).message}`); }
-    };
     const bob = await memberRecord(engine, 'bob-example');
     expect(bob.restricted).toBe(true);
     // This arm's real page id (a snippet key names a page by its database id), read through the typed snapshot member.
@@ -231,6 +235,45 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
       snippets: snippets.map(s => String((s as unknown as Record<string, unknown>).chunk_text ?? '')),
       facts: facts.map(f => String((f as unknown as Record<string, unknown>).fact ?? '')),
       hiddenFacts: hiddenFacts.length,
+    };
+  });
+
+  // The folder-ruled shape as its own case: the rule is applied and restamped on every arm, and the ruled page
+  // carries a chunk, a snippet key, a wanted link and a fact, so each family's filter is the only thing that can
+  // keep the ruled page out of a reader-only caller's answer.
+  parityTest('a folder-ruled page the restamp stamps hides from a reader-only caller in every family', { methods: ['insertAccessMember', 'putPage', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'finishAccessRestamp', 'sealChunks', 'insertFacts', 'findPagesByTitles', 'listWantedPages', 'readExactSnippetChunks', 'listFactsByEntity'] }, async (engine, backend) => {
+    await engine.insertAccessMember({ id: 'bob-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+    await engine.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
+    await engine.putPage('notes/plan', page('Plan'));
+    await engine.putPage('notes/hidden-ruled', page('Hidden Ruled'));
+    await engine.ensureAccessPolicyState('default');
+    await engine.applyAccessRuleChanges('default', { remove: [], insert: [{ rule_id: 'r-reader', prefix: 'notes/hidden-ruled', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/hidden-ruled'], revision: 1, actor: 'owner' });
+    await engine.finishAccessRestamp('default');
+    // The ruled page carries a chunk, a wanted link and a fact; the visible page carries the same, as the control.
+    await engine.sealChunks('notes/plan', [chunk(0, 'the plan of the partner retreat')]);
+    await engine.sealChunks('notes/hidden-ruled', [chunk(0, 'the ruled page holds a secret')]);
+    await engine.insertFacts([{ fact: 'the partner retreat plan is ready', row_num: 1, source: 'test', source_markdown_slug: 'notes/plan', entity_slug: 'notes/plan', visibility: 'world' } as never], { source_id: 'default' });
+    await engine.insertFacts([{ fact: 'the ruled page holds a secret fact', row_num: 1, source: 'test', source_markdown_slug: 'notes/hidden-ruled', entity_slug: 'notes/hidden-ruled', visibility: 'world' } as never], { source_id: 'default' });
+    const ruledRow = await engine.readPageSnapshot('notes/hidden-ruled', {});
+    await seedWantedLink(engine, backend, { pageId: Number((ruledRow?.page as { id: number }).id), sourceId: 'default' }, 'notes/missing-ruled-target');
+    const bob = await memberRecord(engine, 'bob-example');
+    expect(bob.restricted).toBe(true);
+    const ruledId = Number((ruledRow?.page as { id: number }).id);
+    const titles = await mustServe('findPagesByTitles', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.findPagesByTitles(['plan', 'hidden ruled'], ['default'], ['note'], { excludePrivate: true }))));
+    const wanted = await mustServe('listWantedPages', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.listWantedPages({ sourceId: 'default', limit: 10, offset: 0, excludePrivate: true }))));
+    const snippets = await mustServe('readExactSnippetChunks', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.readExactSnippetChunks([{ pageId: ruledId, chunkIndex: 0, snippet: 'the ruled page' }], { excludePrivate: true }))));
+    const facts = await mustServe('listFactsByEntity', () => withEngineScope(engine, () => withCallerAccess(bob, () => engine.listFactsByEntity('default', 'notes/hidden-ruled', { excludePrivate: true } as never))));
+    // The visible page is the only thing a reader-only caller reads; the ruled page is absent from every family.
+    expect(titles.map(t => t.slug)).toEqual(['notes/plan']);
+    expect(wanted?.total).toBe(0);
+    expect(snippets.length).toBe(0);
+    expect(facts.length).toBe(0);
+    // Normalized cross-arm observables: the visible page present, the ruled page absent from every family.
+    return {
+      titles: titles.map(t => t.slug),
+      wanted: wanted?.total ?? null,
+      snippets: snippets.map(s => String((s as unknown as Record<string, unknown>).chunk_text ?? '')),
+      facts: facts.map(f => String((f as unknown as Record<string, unknown>).fact ?? '')),
     };
   });
 
@@ -520,6 +563,6 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     if (!rustArmRequested()) return;
     const tally = rustArmTally('test/engine-parity/snapshot-record-privacy.test.ts');
     expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-      .toEqual({ compared: 6, refused: 3, diverged: 0 });
+      .toEqual({ compared: 8, refused: 2, diverged: 0 });
   });
 });
