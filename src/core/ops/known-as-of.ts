@@ -15,7 +15,7 @@ import { parseKnownAsOf, readPageAtTime, remoteMayRead, type PageAtTime, type Pa
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { callerIsOwner, callerReadersAllow, ownerFenceView, privatePagesFilterForCaller, remoteReadFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, callerIsOwner, callerReadersAllow, ownerFenceView, privatePagesFilterForCaller, remoteReadFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { unifiedDiff } from '../skillpack/diff-text.ts';
 import { fenceTranscriptText, quotesStored } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
@@ -74,12 +74,12 @@ async function targetSource(ctx: OperationContext, p: Record<string, unknown>, o
 
 const PAGE_REFUSALS = new Set(['coverage_from', 'coverage_gap', 'known_as_of_unproven']);
 
-/** Reads the page as recorded; a remote caller that cannot see the page now gets `page_not_found` instead of a coverage or proof refusal about it. */
+/** Reads the page as recorded; a remote caller or a --as preview that cannot see the page now gets `page_not_found` instead of a coverage or proof refusal about it. */
 async function readAsCaller(ctx: OperationContext, q: Parameters<typeof readPageAtTime>[1], includeDeleted: boolean, owner: string | null): Promise<PageAtTime> {
   try {
     return await readPageAtTime(ctx.engine, q);
   } catch (error) {
-    if (ctx.remote === false || !PAGE_REFUSALS.has(String((error as { code?: unknown }).code))) throw error;
+    if (!appliesHiddenCitationPolicy(ctx) || !PAGE_REFUSALS.has(String((error as { code?: unknown }).code))) throw error;
     const [row] = await ctx.engine.executeRaw<{ visible: boolean }>(`SELECT ${owner ?? remoteReadFloorSql('p')} AS visible FROM pages p
       WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}`, [q.sourceId, q.slug]);
     if (row?.visible === true) throw error;

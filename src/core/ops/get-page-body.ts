@@ -265,7 +265,7 @@ export async function readHistoricalWithLineAnchor(
     } catch (err) {
       const code = err instanceof OperationError ? (err.canonical ?? err.code) : undefined;
       if (code === 'coverage_from') {
-        if (ctx.remote !== false || (err instanceof OperationError && (err.reason === 'backfill_only' || err.reason === 'backfill_incomplete'))) throw err;
+        if (appliesHiddenCitationPolicy(ctx) || (err instanceof OperationError && (err.reason === 'backfill_only' || err.reason === 'backfill_incomplete'))) throw err;
         const rawSlug = String(p.slug);
         const scope = federatedSearchScope(ctx, parseSourceIdParam(p.source_id, 'get_page', { allowAll: true }));
         const litSnap = await ctx.engine.readPageSnapshot(rawSlug, { includeDeleted: true, ...scope, resolveAlias: true });
