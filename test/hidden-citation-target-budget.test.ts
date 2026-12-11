@@ -15,6 +15,12 @@
  *    same output with one alias lookup per scan (append_page scans twice: its write's tail check and its refusal's
  *    digest); 2048 distinct targets fail closed (no digest, a blanked diff) with at most 512 alias lookups per scan.
  *  - NOTE 1: the publication recheck of a segmented page that took the whole-body fallback refuses past the bound.
+ *  - carbon r17 MUST 1 (a): 511 missing pages plus one hidden-or-missing [[members/...]] (and its page-relative markdown
+ *    twin from memory/) sit at the 512 bound; whether the hidden page exists must not decide the edit's outcome.
+ *  - carbon r17 MUST 1 (b): mixed-case spellings of one page are distinct spellings, each charged before any lookup:
+ *    512 are accepted and 513, 2048 and 2049 refuse, alike whether the page exists hidden or is missing.
+ *  - carbon r17 MUST 1 (d), verify-1: identical links and #anchor variants of one page still charge one spelling, so
+ *    511 distinct pages plus 1026 links to one more page sit exactly at the bound and one more distinct page refuses.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -123,6 +129,27 @@ async function scan(path: 'inline' | 'segmented', slug: string, body: string, ta
 
 const line = (links: string[], tail = 'summary') => `- **2025-06-18** | ${links.join(' ')} — ${tail}`;
 
+/** The remote member's edit of the line above `citation` on a new page at `slug`: whether it failed, and its code. */
+async function editOutcome(slug: string, citation: string): Promise<{ editFailed: boolean; code: unknown }> {
+  await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: `Intro 0\n${citation}\n`, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+  const revision = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
+  const edit = await call('edit_page', { slug, expected_revision: revision, edits: [{ old_text: 'Intro 0', new_text: 'Intro 1' }], request_id: crypto.randomUUID() });
+  return { editFailed: edit.isError, code: edit.isError ? edit.body.code ?? null : null };
+}
+
+/** The hidden page `memory/<who>` (the second arm of a [[members/...]] lookup), or no page at all. */
+async function memberPage(who: string, exists: boolean): Promise<void> {
+  if (exists) await engine.putPage(`memory/${who}`, { type: 'note', title: 'Member', compiled_truth: 'Private synthetic content.', timeline: '', frontmatter: { readable_by: ['budget-owner'] } }, { sourceId: 'default' });
+}
+
+/** The first `n` distinct letter-case spellings of `slug` (the all-lowercase one first). */
+function spellings(slug: string, n: number): string[] {
+  const letters = [...slug].flatMap((c, i) => (/[a-z]/.test(c) ? [i] : []));
+  return Array.from({ length: n }, (_, m) => [...slug].map((c, i) => (letters.indexOf(i) >= 0 && (m >> letters.indexOf(i)) & 1 ? c.toUpperCase() : c)).join(''));
+}
+
+const fillers = Array.from({ length: 511 }, (_, i) => `[[m/${i}]]`);
+
 test('verify-1: an #anchor is not a target of its own; two anchors on one page charge one target', async () => {
   const keys = async (text: string) => [...await citationTargetKeys('default', 'notes/self', text, () => true)];
   expect({
@@ -215,6 +242,63 @@ for (const kind of testBackends()) {
         want.push({ readable, name, path, refusal: readable ? 'none' : 'hidden' });
       }
       expect(got).toEqual(want);
+    });
+  }, 300_000);
+
+  test(`carbon r17 MUST 1 (a): at the 512 bound, a hidden page and a missing one give the same edit outcome (${kind})`, async () => {
+    await fixture(kind, async () => {
+      const got: unknown[] = [], want: unknown[] = [];
+      for (const exists of [true, false]) {
+        const who = exists ? 'members/alice-example' : 'members/missing-example';
+        await memberPage(who, exists);
+        const variants: Array<[string, string, string]> = [
+          // [variant, page slug, citation line]: one wikilink; a wikilink and the markdown link that resolves page-relative.
+          ['wikilink on notes/', `notes/probe-${pages++}`, line([...fillers, `[[${who}]]`])],
+          ['wikilink and markdown on memory/', `memory/probe-${pages++}`, line([...fillers, `[[${who}]]`, `[x](${who}.md)`])],
+        ];
+        for (const [variant, slug, citation] of variants) {
+          const outcome = await editOutcome(slug, citation);
+          console.log('TARGET_BUDGET_R17_A', JSON.stringify({ variant, exists, outcome }));
+          got.push({ variant, exists, ...outcome });
+          want.push({ variant, exists, editFailed: false, code: null });
+        }
+      }
+      expect(got).toEqual(want);
+    });
+  }, 300_000);
+
+  test(`carbon r17 MUST 1 (b): each letter-case spelling of one page is charged, alike for a hidden page and a missing one (${kind})`, async () => {
+    await fixture(kind, async () => {
+      const got: unknown[] = [], want: unknown[] = [];
+      for (const exists of [true, false]) {
+        const who = exists ? 'members/alice-example' : 'members/missing-example';
+        await memberPage(who, exists);
+        // At and over the 512 charge cap, and at and over MAX_CITATION_KIND_LOOKUPS (2048).
+        for (const count of [512, 513, 2048, 2049]) {
+          const outcome = await editOutcome(`notes/spell-${pages++}`, line(spellings(who, count).map(s => `[[${s}]]`)));
+          console.log('TARGET_BUDGET_R17_B', JSON.stringify({ count, exists, outcome }));
+          got.push({ count, exists, ...outcome });
+          want.push({ count, exists, ...(count <= 512 ? { editFailed: false, code: null } : { editFailed: true, code: 'edit_citation_limit' }) });
+        }
+      }
+      expect(got).toEqual(want);
+    });
+  }, 300_000);
+
+  test(`carbon r17 MUST 1 (d), verify-1: identical links and #anchor variants of one page still charge one spelling (${kind})`, async () => {
+    await fixture(kind, async () => {
+      await publicPages(1);
+      const repeats = [...Array.from({ length: 513 }, () => '[[c/0]]'), ...Array.from({ length: 513 }, (_, i) => `[[c/0#a${i}]]`)];
+      const got: unknown[] = [];
+      for (const [name, links] of [['511 distinct pages and 1026 links to one more', fillers],
+        ['512 distinct pages and 1026 links to one more', [...fillers, '[[m/511]]']]] as const) {
+        // The charged set is request-wide: the distinct pages on one citation line, the repeats on the next.
+        got.push({ name, ...await editOutcome(`notes/repeat-${pages++}`, `${line([...links])}\n${line(repeats, 'repeats')}`) });
+      }
+      expect(got).toEqual([
+        { name: '511 distinct pages and 1026 links to one more', editFailed: false, code: null },
+        { name: '512 distinct pages and 1026 links to one more', editFailed: true, code: 'edit_citation_limit' },
+      ]);
     });
   }, 300_000);
 
