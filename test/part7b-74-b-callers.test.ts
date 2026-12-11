@@ -123,3 +123,15 @@ test('a label line or context pattern the store cannot read as literals, a non-i
   expect(await refuse(() => adapters.lockFactRows(brain, 'src', [1.5]))).toBe('engine_capability_missing');
   expect(await refuse(() => adapters.listUnexpiredFactIds(brain, [Number.MAX_SAFE_INTEGER + 2]))).toBe('engine_capability_missing');
 });
+
+test('under a request signal every SQL member runs while it is live and refuses before its statement once it fires', async () => {
+  for (const [name, args] of Object.entries(INVOCATIONS) as Array<[keyof typeof adapters, unknown[]]>) {
+    const member = (engine as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[name]!.bind(engine);
+    const live = new AbortController();
+    await withRequestSignal(live.signal, async () => { await member(...args); }); // reached: no refusal, no SQL error
+    const fired = new AbortController();
+    fired.abort(new Error('client went away'));
+    const refused = await withRequestSignal(fired.signal, async () => member(...args)).then(() => null, error => error);
+    expect((refused as Error | null)?.name, name).toBe('AbortError');
+  }
+});
