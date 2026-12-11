@@ -241,7 +241,8 @@ export const FACTS_MEMBERS = {
   deactivateDerivedTakes: 'pages', // held: no Rust store member yet; served later as 'facts'
   softDeleteDerivedPages: 'pages', // held: no Rust store member yet; served later as 'facts'
   markNeedsRederive: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listSlotRows: 'pages', // held: no Rust store member yet; served later as 'facts'
+  listSlotRows: 'facts',
+  readUnslottedTransitionRows: 'facts',
   insertFactWithdrawal: 'facts',
   isFactPurged: 'pages', // held: no Rust store member yet; served later as 'facts'
   readSourcePurgeFlags: 'pages', // held: no Rust store member yet; served later as 'facts'

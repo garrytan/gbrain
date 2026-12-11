@@ -10,6 +10,7 @@ import type * as FactsCycleSql from '../engine-sql/facts-cycle.ts';
 import type * as FactsPurgePlanSql from '../engine-sql/facts-purge-plan.ts';
 import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
 import type * as FactsRecallSql from '../engine-sql/facts-recall.ts';
+import type { UnslottedTransitionRow } from '../facts/slots.ts';
 import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
 
@@ -307,7 +308,9 @@ export interface FactsStatementMembers {
   /** The columns a forget decides on, for one fact by id, or null. */
   readFactForForget(id: number): Promise<FactsTrustSql.ForgetFactRow | null>;
   /** Every active conversation slot row of the given slots under the pool read policy, by valid_from, id. */
-  listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>): Promise<FactsRecallSql.SlotFactRow[]>;
+  listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: FactsRecallSql.SlotRowsOptions): Promise<FactsRecallSql.SlotFactRow[]>;
+  /** Readable active unslotted conversation facts that can end a slot, newest `limit` per source/entity pair. */
+  readUnslottedTransitionRows(q: FactsRecallSql.UnslottedTransitionQuery): Promise<UnslottedTransitionRow[]>;
 
   /**
    * Declares persistence protocol 2 for the current transaction (`gbrain.persistence_protocol`), with the durable-write

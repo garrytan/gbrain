@@ -5,6 +5,8 @@ const withVector=(row:Row):Row=>Array.isArray(row.embedding)?{...row,embedding:n
 import type {BrainEngine} from '../../engine.ts';
 import type {FactPoolScope,FactPoolFilters} from '../../engine-sql/facts-trust.ts';
 import {escapeLikePattern} from '../../cjk.ts';
+import {SCOPED_SLOT_BASES} from '../../facts/slots.ts';
+import {UNSLOTTED_TRANSITION_STEMS,unslottedTransitionBounds} from '../../engine-sql/facts-recall.ts';
 import {privateProvenanceFilterUnderPolicy} from '../../search/private-visibility.ts';
 import {refuseUnmodelledLineage,storePrivacyPolicy} from './private-provenance.ts';
 import {refuseMember,storeCall,type StoreMember} from './common.ts';
@@ -67,4 +69,33 @@ export const listCallOffCueFacts: Member<'listCallOffCueFacts'> = async (brain, 
     pairs: pairs.map(p => ({ sourceId: p.source_id, entitySlug: p.entity_slug })),
   }));
   return rows(found);
+};
+
+/** The slot reader's active conversation slot rows (BrainEngine listSlotRows), from the store's facts (facts/recall.rs). */
+export const listSlotRows: Member<'listSlotRows'> = async (brain, scope, slots, opts) => {
+  const member = 'listSlotRows';
+  const pool = await poolArgs(brain, member, scope, { includeExpired: true });
+  await refuseUnmodelledLineage(brain, member, pool.excludePrivate as never);
+  const includeScoped = opts?.includeScoped === true && slots.some(s => SCOPED_SLOT_BASES.has(s.dimension));
+  const found: Row[] = await storeCall({ member }, () => brain.listSlotRows({
+    pool,
+    slots: slots.map(s => ({ sourceId: s.source_id, entitySlug: s.entity_slug, dimension: s.dimension })),
+    ...(includeScoped ? { scopedBases: [...SCOPED_SLOT_BASES] } : {}),
+  }));
+  return rows(found);
+};
+
+/** The unslotted transition read that ends a slot (BrainEngine readUnslottedTransitionRows): the same scoped bounds and cue stems as the SQL engines. */
+export const readUnslottedTransitionRows: Member<'readUnslottedTransitionRows'> = async (brain, q) => {
+  const member = 'readUnslottedTransitionRows';
+  const { entities, floor, limit } = unslottedTransitionBounds(q);
+  if (!entities.length) return [];
+  const pool = await poolArgs(brain, member, q.scope, { includeExpired: true });
+  await refuseUnmodelledLineage(brain, member, pool.excludePrivate as never);
+  const found: Row[] = await storeCall({ member }, () => brain.readUnslottedTransitionRows({
+    pool,
+    entities: entities.map(e => ({ sourceId: e.source_id, entitySlug: e.entity_slug })),
+    minValidFrom: floor, limit, cues: [...UNSLOTTED_TRANSITION_STEMS],
+  }));
+  return found.map(row => withDates(row, ['valid_from'])) as never;
 };

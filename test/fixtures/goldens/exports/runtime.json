@@ -6,6 +6,7 @@
         "_closeInternal",
         "_connectInternal",
         "_connectWithRootRegistration",
+        "_part7bSql",
         "_searchKeywordCJK",
         "_upsertChunksOnce",
         "abortPurgedStagings",
@@ -986,6 +987,7 @@
         "readTrustScanCeilings",
         "readTrustScanCursor",
         "readUnembeddedPageSummary",
+        "readUnslottedTransitionRows",
         "readVolunteerUsage",
         "readWedgeSignals",
         "readWindowChunk",
@@ -1243,6 +1245,7 @@
         "writerReleaseStore"
       ],
       "PostgresEngine": [
+        "_part7bSql",
         "_searchKeywordCJK",
         "_upsertChunksOnce",
         "abortPurgedStagings",
@@ -2235,6 +2238,7 @@
         "readTrustScanCeilings",
         "readTrustScanCursor",
         "readUnembeddedPageSummary",
+        "readUnslottedTransitionRows",
         "readVolunteerUsage",
         "readWedgeSignals",
         "readWindowChunk",
