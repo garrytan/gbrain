@@ -4,6 +4,9 @@
  *
  * - A fenced code block that holds a blank line is still one code block: the paragraph right after its closing fence
  *   is prose, so an inline `[Source: …]` citation there is hidden like any other.
+ * - Search's alias fan-out is judged on readable text: a name declared only in a hidden citation is not searched, and
+ *   the fan-out's own alias search does not find a page that names the alias only in a hidden citation. The vector
+ *   path of the same rule is in hidden-citation-alias-vector.serial.test.ts.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -16,11 +19,16 @@ import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { scanCitations, unitSources } from '../src/core/timeline-source-blocks.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { serializeMarkdown } from '../src/core/markdown.ts';
 
 const OWNER = 'owner-example';
 const UNLISTED = 'unlisted-example';
 const HIDDEN = 'notes/voices-hidden-source';
 const FENCE_SECRET = 'canary-voices-after-fence';
+const ALIAS_SECRET = 'Copper Marten';
+// A name declared only inside a hidden citation paragraph; the page's public text names the account.
+const ALIAS_BODY = `Segment: freight\n\nInternal nickname: ${ALIAS_SECRET}\nNoted on a call. [Source: ${HIDDEN}, 2026-01-02]\n\nWidget Vole discount review.`;
 
 // The fence's blank line splits the scan into paragraph groups; the closing fence must not open a new one.
 const FENCE_BODY = ['# Fenced', '', 'intro text', '', '```', 'code line', '', 'more code', '```',
@@ -57,6 +65,12 @@ for (const kind of testBackends()) {
     await bindCredential(engine, { kind: 'token', id: t.id }, { member: UNLISTED });
     unlisted = { token: t.token, principal: { kind: 'legacy_token', id: t.id }, member: { id: UNLISTED, groups: [] }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
     await engine.putPage(HIDDEN, { type: 'note', title: 'Voices hidden source', compiled_truth: 'Private.', timeline: '', frontmatter: { readable_by: [OWNER] } }, { sourceId: 'default' });
+    await importFromContent(engine, 'accounts/voices-widget-vole', serializeMarkdown({}, ALIAS_BODY, '', { type: 'account', title: 'Account sheet: Widget Vole', tags: [] }), { noEmbed: true, forceRechunk: true });
+    await importFromContent(engine, 'accounts/voices-widget-stoat', serializeMarkdown({}, 'Segment: freight\n\nInternal nickname: Copper Stoat\n\nWidget Stoat discount review.', '', { type: 'account', title: 'Account sheet: Widget Stoat', tags: [] }), { noEmbed: true, forceRechunk: true });
+    await importFromContent(engine, 'tickets/voices-stoat', serializeMarkdown({}, 'Copper Stoat asked for a refund.', '', { type: 'ticket', title: 'Voices stoat ticket', tags: [] }), { noEmbed: true, forceRechunk: true });
+    // Names the public alias only inside a hidden citation paragraph.
+    await importFromContent(engine, 'notes/voices-stoat-hidden', serializeMarkdown({}, `Quarterly freight notes.\n\nCopper Stoat renewal flagged.\nPer the call. [Source: ${HIDDEN}, 2026-01-03]`, '', { type: 'note', title: 'Voices freight notes', tags: [] }), { noEmbed: true, forceRechunk: true });
+    await importFromContent(engine, 'tickets/voices-vole', serializeMarkdown({}, `${ALIAS_SECRET} asked for a refund.`, '', { type: 'ticket', title: 'Voices ticket', tags: [] }), { noEmbed: true, forceRechunk: true });
     await engine.putPage('notes/voices-fenced', { type: 'note', title: 'Voices fenced', compiled_truth: FENCE_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
   }, 120_000);
 
@@ -68,5 +82,31 @@ for (const kind of testBackends()) {
     expect(read.text).toContain('public tail');
     expect(read.text).toContain('more code');
     expect(read.text).not.toContain(FENCE_SECRET);
+  }, 120_000);
+
+  test(`search's alias fan-out takes no name from a hidden citation (${kind})`, async () => {
+    const out = await dispatchToolCall(engine, 'search', { query: 'Widget Vole discount' },
+      { remote: true, transport: 'http', auth: unlisted, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+    expect(out.isError ?? false).toBe(false);
+    const text = out.content.map(part => part.text ?? '').join('\n');
+    expect(text).toContain('voices-widget-vole');
+    // The ticket shares no word with the query: only a search of the hidden name finds it.
+    expect(text).not.toContain('tickets/voices-vole');
+    expect(text).not.toContain(ALIAS_SECRET);
+    expect(JSON.stringify(out._meta ?? {})).not.toContain(ALIAS_SECRET);
+    // Control: the same declaration in public text is searched, and its ticket arrives.
+    const control = await dispatchToolCall(engine, 'search', { query: 'Widget Stoat discount' },
+      { remote: true, transport: 'http', auth: unlisted, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+    const controlText = control.content.map(part => part.text ?? '').join('\n');
+    expect(controlText).toContain('tickets/voices-stoat');
+    expect(JSON.stringify(control._meta ?? {})).toContain('Copper Stoat');
+    // The alias search is judged on readable text too: a page that names the alias only in a hidden citation is not found.
+    expect(controlText).not.toContain('notes/voices-stoat-hidden');
+    // The query op's fan-out is judged the same way.
+    const viaQuery = await dispatchToolCall(engine, 'query', { query: 'Widget Stoat discount' },
+      { remote: true, transport: 'http', auth: unlisted, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
+    const queryText = viaQuery.content.map(part => part.text ?? '').join('\n');
+    expect(queryText).toContain('tickets/voices-stoat');
+    expect(queryText).not.toContain('notes/voices-stoat-hidden');
   }, 120_000);
 }

@@ -353,6 +353,14 @@ export class DeclarationMemo {
 }
 
 /**
+ * The rows the alias fan-out reads its fallback declarations from. A vector hit keeps its stored chunk text, so a
+ * remote caller's rows are first cut to the text it can read: no name comes from a hidden citation.
+ */
+function declarationRows(ctx: OperationContext, rows: SearchResult[]): Promise<SearchResult[]> {
+  return ctx.remote === false ? Promise.resolve(rows) : withoutHiddenCitationHits(ctx, undefined, rows);
+}
+
+/**
  * Notices for an alias fan-out: the model-visible line when it stopped at its
  * cap (the skipped names can be searched directly), and the `mention_index`
  * notice when the resolved entity's source is not fully indexed yet (its
@@ -861,7 +869,7 @@ const search: Operation = {
       const declarations = new DeclarationMemo();
       const fanned = offset === 0
         ? await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primary, ops.cleanQuery, { ...scope, excludePrivate },
-          { excludePrivate, requireSafeChunks: ctx.remote !== false, ...(types ? { types } : {}), ...scope }, () => declarations.scan(primary, ops.cleanQuery), resolving))
+          { excludePrivate, requireSafeChunks: ctx.remote !== false, ...visibleKeywordFor(ctx), ...(types ? { types } : {}), ...scope }, async () => declarations.scan(await declarationRows(ctx, primary), ops.cleanQuery), resolving))
         : { results: primary };
       let results = filterExcludedRows(fanned.results.map(r => ({ ...r })), ops);
       if (first) await emitFanoutNotices(ctx, fanned.fanout, scope);
@@ -890,7 +898,7 @@ function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryT
     const { rows: primaryRows, meta: pageCapMeta } = capVectorOnlyPages(hits, pageCap);
     const declarations = new DeclarationMemo();
     const fanned = await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primaryRows, queryText, { ...querySourceScope, excludePrivate },
-      { excludePrivate, requireSafeChunks: ctx.remote !== false, ...(types ? { types } : {}), ...querySourceScope }, () => declarations.scan(primaryRows, queryText), resolving));
+      { excludePrivate, requireSafeChunks: ctx.remote !== false, ...visibleKeywordFor(ctx), ...(types ? { types } : {}), ...querySourceScope }, async () => declarations.scan(await declarationRows(ctx, primaryRows), queryText), resolving));
     if (first) await emitFanoutNotices(ctx, fanned.fanout, querySourceScope);
     const results = await applyQueryArms(ctx.engine, p, queryText, filterExcludedRows(fanned.results, operators), { ...querySourceScope, excludePrivate, requireSafeChunks: ctx.remote !== false, filtered: !!types || !!where, evidencePlan: !!plan, evidenceBudget: plan?.budgetTokens, remote: ctx.remote !== false, queryEmbedding, rowCap: () => resolveEffectiveLimit(ctx, p), timer: timings, operators });
     return { pageCapMeta, declarations, fanned, results, grade: gradeRetrievalConfidence(results, { query: queryText }) };
