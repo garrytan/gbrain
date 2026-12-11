@@ -18,7 +18,7 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { sanitizeText } from '../batch-rows.ts';
-import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, needsEmptyTimelineSentinel, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, parseMarkdown, needsEmptyTimelineSentinel, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { insertNoNewlineMarkers, splitLines, unifiedDiff } from '../skillpack/diff-text.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { scanCanonicalFences, targetFenceRefusal } from '../fence-repair/refusal.ts';
@@ -391,6 +391,37 @@ function hiddenCitationRanges(truth: string, hidden: ReadonlySet<string>): Array
   for (const line of lines) starts.push(starts[starts.length - 1]! + Buffer.byteLength(line, 'utf8') + 1);
   return spans.map(([from, to]) => ({ start: starts[from]!, end: starts[to]! - 1 }));
 }
+/**
+ * The hidden units' text, in order, as the read grammar finds them in these bodies (truth, then timeline): each merged
+ * hidden line span, marker run above a bullet included.
+ */
+function hiddenBlocks(bodies: readonly string[], hidden: ReadonlySet<string>): string[] {
+  return bodies.flatMap(body => {
+    const { lines, units } = scanCitations(body);
+    return hiddenLineSpans(units, hidden).map(([from, to]) => lines.slice(from, to).join('\n'));
+  });
+}
+
+/**
+ * A hidden unit's bytes are protected, but what makes them a unit is editable context: the newline above a bullet, a
+ * blank line, a code fence or comment opened (or closed) above it. So the finished body is read again, exactly as a
+ * later get_page reads it (the stored split of truth and timeline, the same grammar, the same hidden sources): every
+ * hidden unit the page held must still be found there, byte for byte and in order, or the edit is refused before
+ * anything is published. Units the caller's own new text adds are not checked: the caller already holds that text.
+ * The refusal names no text and no source.
+ */
+function assertHiddenCitationsRecognized(page: Page, content: string, hidden: ReadonlySet<string>): void {
+  // Both sides are the trimmed bodies parseMarkdown stores, so trailing whitespace the parse drops is not a difference.
+  const kept = hiddenBlocks([(page.compiled_truth ?? '').trim(), (page.timeline ?? '').trim()], hidden);
+  if (kept.length === 0) return;
+  const next = parseMarkdown(content, page.slug);
+  let found = 0;
+  for (const block of hiddenBlocks([next.compiled_truth, next.timeline ?? ''], hidden)) if (block === kept[found]) found++;
+  if (found === kept.length) return;
+  throw editError('edit_protected_span', 'These edits would change how protected page text around them is read, so nothing was written.',
+    'Keep each edit inside ordinary text: do not delete the blank line between paragraphs, join paragraphs, or open a code fence or comment without closing it in the same edit.');
+}
+
 function unrepairedFence(): OperationError {
   return editError('edit_invalid', 'A takes or facts fence on this page is malformed.',
     'Read the page, then fix the fence (or write the whole page with put_page, which normalizes what it can) before editing it.');
@@ -550,7 +581,9 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
     }
     segments = nextSegments;
   });
-  return { content: join(segments, 'canonical'), before, after: join(segments, 'view') };
+  const content = join(segments, 'canonical');
+  if (remote && hiddenSources?.size) assertHiddenCitationsRecognized(page, content, hiddenSources);
+  return { content, before, after: join(segments, 'view') };
 }
 
 /** Shared section resolution & byte-replacement builder used identically by inline and segmented edit_page section:. */
@@ -736,7 +769,9 @@ export function applyPageSectionEdit(
   const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
   const newTruth = newTruthBuf.toString('utf8');
   const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows, hiddenSources);
-  return { content: join(afterSegments, 'canonical'), before, after: join(afterSegments, 'view') };
+  const content = join(afterSegments, 'canonical');
+  if (remote && hiddenSources?.size) assertHiddenCitationsRecognized(page, content, hiddenSources);
+  return { content, before, after: join(afterSegments, 'view') };
 }
 
 const encodedBytes = (text: string) => Buffer.byteLength(JSON.stringify(text));

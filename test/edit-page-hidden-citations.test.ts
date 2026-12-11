@@ -23,6 +23,8 @@ import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/privat
 import { OperationError } from '../src/core/ops/contract.ts';
 import { applyPageEdits, applyPageSectionEdit, editableView, hiddenEditSources } from '../src/core/persistence/page-edit.ts';
 import { materializedMarker } from '../src/core/timeline-marker.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
+import { TAKES_FENCE_BEGIN } from '../src/core/takes-fence.ts';
 
 const OWNER = 'owner-example';
 const READER = 'reader-example';
@@ -52,6 +54,10 @@ const PUBLIC_MARKER = materializedMarker({ date: '2026-04-06', source: PUBLIC, s
 const INLINE_BODY = `# Inline\n\npublic alpha\n\nInline fact ${INLINE_ONE} was reported. [Source: ${HIDDEN}, 2026-04-01]\n\nWrapped note ${INLINE_WRAP} continues [Source: ${HIDDEN},\n2026-04-02] closing words\n\n${HIDDEN_MARKER}\n${citation('2026-04-03', MARKER_BULLET)}\n\n${PUBLIC_MARKER}\n- **2026-04-06** | ${PUBLIC} — ${PUBLIC_BULLET}\n\npublic beta`;
 const INLINE_SECTION_BODY = `# Inline section\n\nintro before section\n\n## Details\n\nsection one\n\nInline secret ${INLINE_SECTION} here. [Source: ${HIDDEN}, 2026-04-05]\n\nsection two\n`;
 const INLINE_SECRETS = [INLINE_ONE, INLINE_WRAP, MARKER_BULLET, HIDDEN, materializedMarker({ date: '2026-04-03', source: HIDDEN, summary: MARKER_BULLET }).replace(/^.*v1 (\w+).*$/, '$1')];
+
+// The parser context around a hidden block is editable text: its newline, an opening fence or comment above it.
+const CONTEXT_SECTION_BODY = `# Context section\n\n## Notes\n\nnotes one\n\n## Details\n\nsection body one\n\n${citation('2026-05-02', SECRET)}\n  canary context continuation\n\nsection body two\n`;
+const CONTEXT_SLUGS = ['people/editpath-context-newline', 'people/editpath-context-fence', 'people/editpath-context-takes', 'people/editpath-context-benign'];
 
 type Auth = {
   token: string;
@@ -119,6 +125,10 @@ for (const kind of testBackends()) {
     for (const slug of ['people/editpath-oracle-parent', 'people/editpath-preserve-parent', 'people/editpath-remote-edit-parent', 'people/editpath-reader-parent']) {
       await engine.putPage(slug, { type: 'person', title: 'Editpath parent', compiled_truth: PARENT_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     }
+    for (const slug of CONTEXT_SLUGS) {
+      await engine.putPage(slug, { type: 'person', title: 'Editpath context parent', compiled_truth: PARENT_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    }
+    await engine.putPage('people/editpath-context-section', { type: 'person', title: 'Editpath context section', compiled_truth: CONTEXT_SECTION_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await engine.putPage('people/editpath-adjacent-parent', { type: 'person', title: 'Editpath adjacent parent', compiled_truth: ADJACENT_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await engine.putPage('people/editpath-section-parent', { type: 'person', title: 'Editpath section parent', compiled_truth: SECTION_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await engine.putPage('notes/editpath-chat', { type: 'chat', title: 'Editpath chat', compiled_truth: CHAT_BODY, timeline: '', frontmatter: {} }, { sourceId: 'default' });
@@ -369,5 +379,98 @@ for (const kind of testBackends()) {
     const after = await local(engine, 'get_page', { slug: 'people/editpath-inline-section', include_content: true });
     expect((after.body as { content: string }).content).toContain(INLINE_SECTION);
     expect((after.body as { content: string }).content).toContain('section one');
+  }, 180_000);
+
+  // An accepted edit must leave every retained hidden citation recognized as one by the next read: its bytes are
+  // protected, but the newline above it and any fence or comment opened above it are editable parser context.
+  const refusedContextEdit = (slug: string, edits: Array<{ old_text: string; new_text: string }>, requestId: string, who: Auth = unlisted) =>
+    remote(engine, who, 'get_page', { slug, include_content: true }).then(async page => {
+      const refused = await remote(engine, who, 'edit_page', {
+        slug, expected_revision: (page.body as { revision: string }).revision, request_id: requestId, edits,
+      });
+      const stored = await local(engine, 'get_page', { slug, include_content: true });
+      const read = await remote(engine, who, 'get_page', { slug, include_content: true });
+      return { refused, stored: (stored.body as { content: string }).content, read: read.text };
+    });
+
+  test(`an edit that deletes the newline above a hidden bullet is refused and the page is unchanged (${kind})`, async () => {
+    const snap = await snapshotOf(engine, 'people/editpath-oracle-parent');
+    let error: OperationError | undefined;
+    try { applyPageEdits(snap.page, snap.tags, true, [{ old_text: 'public alpha\n\n', new_text: 'public alpha ' }], undefined, undefined, undefined, new Set([HIDDEN])); }
+    catch (e) { error = e as OperationError; }
+    expect(error?.code).toBe('edit_protected_span');
+    expect(`${error?.message} ${error?.suggestion} ${error?.detail}`).not.toContain(SECRET);
+
+    const slug = 'people/editpath-context-newline';
+    const { refused, stored, read } = await refusedContextEdit(slug, [{ old_text: 'public alpha\n\n', new_text: 'public alpha ' }], 'editpath-context-newline');
+    expect(refused.isError).toBe(true);
+    expect(refused.body.error).toBe('edit_protected_span');
+    expect(refused.text).not.toContain(SECRET);
+    expect(refused.text).not.toContain(HIDDEN);
+    expect(stored).toContain(`public alpha\n\n${citation('2026-01-05', SECRET)}\n`);
+    expect(read).not.toContain(SECRET);
+  }, 180_000);
+
+  test(`an edit that glues a public line onto a hidden inline paragraph is refused (${kind})`, async () => {
+    const snap = await snapshotOf(engine, 'people/editpath-inline-parent');
+    let error: OperationError | undefined;
+    try { applyPageEdits(snap.page, snap.tags, true, [{ old_text: 'public alpha\n\n', new_text: 'public alpha ' }], undefined, undefined, undefined, new Set([HIDDEN])); }
+    catch (e) { error = e as OperationError; }
+    expect(error?.code).toBe('edit_protected_span');
+  }, 120_000);
+
+  test(`an edit that wraps a hidden bullet in a facts fence is refused and the page is unchanged (${kind})`, async () => {
+    const snap = await snapshotOf(engine, 'people/editpath-oracle-parent');
+    let error: OperationError | undefined;
+    try { applyPageEdits(snap.page, snap.tags, true, [{ old_text: 'public alpha', new_text: `public alpha\n\n${FACTS_FENCE_BEGIN}` }, { old_text: 'public beta', new_text: `${FACTS_FENCE_END}\n\npublic beta` }], undefined, undefined, undefined, new Set([HIDDEN])); }
+    catch (e) { error = e as OperationError; }
+    expect(error?.code).toBe('edit_protected_span');
+
+    const slug = 'people/editpath-context-fence';
+    const { refused, stored, read } = await refusedContextEdit(slug, [{ old_text: 'public alpha', new_text: `public alpha\n\n${FACTS_FENCE_BEGIN}` }, { old_text: 'public beta', new_text: `${FACTS_FENCE_END}\n\npublic beta` }], 'editpath-context-fence');
+    expect(refused.isError).toBe(true);
+    expect(refused.body.error).toBe('edit_protected_span');
+    expect(refused.text).not.toContain(SECRET);
+    expect(stored).toContain(`public alpha\n\n${citation('2026-01-05', SECRET)}\n`);
+    expect(stored).not.toContain(FACTS_FENCE_BEGIN);
+    expect(read).not.toContain(SECRET);
+  }, 180_000);
+
+  test(`an edit that opens a takes fence above a hidden bullet is refused and the page is unchanged (${kind})`, async () => {
+    const slug = 'people/editpath-context-takes';
+    const { refused, stored, read } = await refusedContextEdit(slug, [{ old_text: 'public alpha', new_text: `public alpha\n\n${TAKES_FENCE_BEGIN}` }], 'editpath-context-takes');
+    expect(refused.isError).toBe(true);
+    expect(refused.body.error).toBe('edit_protected_span');
+    expect(refused.text).not.toContain(SECRET);
+    expect(stored).not.toContain(TAKES_FENCE_BEGIN);
+    expect(read).not.toContain(SECRET);
+  }, 180_000);
+
+  test(`a section replace that opens a facts fence above a hidden bullet is refused (${kind})`, async () => {
+    const snap = await snapshotOf(engine, 'people/editpath-context-section');
+    let error: OperationError | undefined;
+    try { applyPageSectionEdit(snap.page, snap.tags, true, { heading: 'Notes', mode: 'replace', content: `notes one\n\n${FACTS_FENCE_BEGIN}` }, undefined, undefined, new Set([HIDDEN])); }
+    catch (e) { error = e as OperationError; }
+    // The finished body reads an unclosed fence as malformed, so a section edit cannot reach a hidden unit this way.
+    expect(error?.code).toBe('edit_invalid');
+    expect(`${error?.message} ${error?.suggestion} ${error?.detail}`).not.toContain(SECRET);
+    // An ordinary replacement of the same section still publishes, with the hidden block untouched.
+    const ok = applyPageSectionEdit(snap.page, snap.tags, true, { heading: 'Notes', mode: 'replace', content: 'notes rewritten' }, undefined, undefined, new Set([HIDDEN]));
+    expect(ok.content).toContain('notes rewritten');
+    expect(ok.content).toContain(`${citation('2026-05-02', SECRET)}\n  canary context continuation\n`);
+  }, 120_000);
+
+  test(`a benign edit around a hidden bullet still publishes and keeps its bytes (${kind})`, async () => {
+    const slug = 'people/editpath-context-benign';
+    const page = await remote(engine, unlisted, 'get_page', { slug, include_content: true });
+    const done = await remote(engine, unlisted, 'edit_page', {
+      slug, expected_revision: (page.body as { revision: string }).revision, request_id: 'editpath-context-benign',
+      edits: [{ old_text: 'public alpha\n\n', new_text: 'public alpha\n\nadded public line\n\n' }, { old_text: 'public beta', new_text: 'public beta\n\n- plain public bullet' }],
+    });
+    expect({ isError: done.isError, text: done.text }).toMatchObject({ isError: false });
+    const stored = await local(engine, 'get_page', { slug, include_content: true });
+    const content = (stored.body as { content: string }).content;
+    expect(content).toContain(`added public line\n\n${citation('2026-01-05', SECRET)}\n  canary indented continuation line\n`);
+    expect(content).toContain('- plain public bullet');
   }, 180_000);
 }
