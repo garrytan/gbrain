@@ -37,6 +37,7 @@ import { cutOracle, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-ci
 import { extractBodyLinks, findTimelineSourceDelimiter, unwrapWikilink, type LinkCandidate, type SlugResolver } from '../link-extraction.ts';
 import { citationLineSource, continuesCitationBlock } from './segmented-citation-lines.ts';
 import { normalizeSlug } from '../utils.ts';
+import { chargeTargets, citationLimit, citationTargetKeys, lookupOnce, MAX_CITED_SOURCES_CHECKED, newCitationBudget, type CitationBudget } from './citation-budget.ts';
 import { ledgerApplies, type BodyLedger } from '../page-body/segment-ledger.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
@@ -337,7 +338,7 @@ export async function resolveCitationTargets(engine: BrainEngine, sourceId: stri
   // Review m1 finding 4: a source-qualified link (`[[src:slug]]`) cites the page in the source it names, so it is
   // judged there (aliases included), never as a dangling name in the citing page's own source.
   for (const target of await citationSlugs(engine, sourceId, pageSlug, source, budget)) {
-    const slug = await engine.resolveSlugWithAlias(target.slug, target.sourceId);
+    const slug = await lookupOnce(budget, 'alias', `${target.sourceId}\0${target.slug}`, () => engine.resolveSlugWithAlias(target.slug, target.sourceId));
     out.set(`${target.sourceId}\0${slug}`, { slug, sourceId: target.sourceId });
   }
   return [...out.values()];
@@ -347,26 +348,20 @@ export async function resolveCitationTargets(engine: BrainEngine, sourceId: stri
  * one hides). No target is a label, not a citation: nothing to hide. A failure of `hidden` is thrown. */
 export async function citationHidden(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string,
   hidden: (slug: string, sourceId: string) => Promise<boolean>, budget?: CitationBudget): Promise<boolean> {
-  for (const target of await resolveCitationTargets(engine, sourceId, pageSlug, source, budget)) if (await hidden(target.slug, target.sourceId)) return true;
+  for (const target of await resolveCitationTargets(engine, sourceId, pageSlug, source, budget)) {
+    if (await lookupOnce(budget, 'hidden', `${target.sourceId}\0${target.slug}`, () => hidden(target.slug, target.sourceId))) return true;
+  }
   return false;
 }
 
 /** A citation's resolved page: its slug (aliases followed) and the source it lives in. */
 export interface CitationTarget { slug: string; sourceId: string }
 
-/** /ship r3 (EMBER-11321-ship3 A1): one remote edit's scan resolves at most MAX_CITED_SOURCES_CHECKED citation links, a
- * line naming many pages spending one per link, refused before the lookup past it; the stored owner speaking for
- * itself (checked once, on overflow) stays exempt. */
-export interface CitationBudget { left: number; exempt: () => Promise<boolean> }
-export function citationBudget(engine: BrainEngine, authority: WriteAuthority): CitationBudget {
-  let owner: Promise<boolean> | undefined;
-  return { left: MAX_CITED_SOURCES_CHECKED, exempt: () => owner ??= storedOwnerSpeaksForItself(engine, authority) };
-}
-const citationLimit = () => editError('edit_citation_limit', `This page cites more than ${MAX_CITED_SOURCES_CHECKED} distinct pages, over the limit one edit of this connection can check.`,
-  'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
-async function spend(budget: CitationBudget | undefined, links: number): Promise<void> {
-  if (budget && (budget.left -= links) < 0 && !(await budget.exempt())) throw citationLimit();
-}
+/** A remote writer's scan budget (citation-budget.ts): the stored owner speaking for itself stays exempt. `request`
+ * shares a write's charged targets between its preparation and its publication recheck. */
+export const citationBudget = (engine: BrainEngine, authority: WriteAuthority, request?: CitationBudget): CitationBudget =>
+  newCitationBudget(() => storedOwnerSpeaksForItself(engine, authority), request);
+export { MAX_CITED_SOURCES_CHECKED, type CitationBudget };
 
 async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: string | undefined, source: string, budget?: CitationBudget): Promise<CitationTarget[]> {
   // MUST 4 (carbon r2): the link extractor's own resolution — extractBodyLinks over the citation line, its five
@@ -380,26 +375,26 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
   const flat = source.replace(/\[(?!\[)((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(/g, (_m, label: string) => `[${label.replace(/[[\]]/g, ' ')}](`);
   const masked = [...flat.matchAll(/\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+/g)].map(m => [m.index, m.index + m[0].length] as const);
   const unmasked = (link: { pass: number; index: number }) => link.pass !== 5 || !masked.some(([from, to]) => link.index >= from && link.index < to);
-  let spent = 0;
   if (pageSlug) {
-    // A1: the line's link spans, counted with no database read, are spent before any lookup resolves them.
-    if (budget) await spend(budget, spent = new Set((await extractBodyLinks(pageSlug, flat, 'note', { resolve: async () => null, resolveBasenameMatches: async () => [] })).links.filter(unmasked).map(link => link.index)).size);
+    // A1, Capy 01M9HSNQR6YM4JG8BW2A7F6JFQ, carbon r16 MUST 1: the line's distinct link targets, self-links included,
+    // read with no database lookup, are charged before any lookup resolves them; every lookup below runs once per key.
+    if (budget) await chargeTargets(budget, await citationTargetKeys(sourceId, pageSlug, flat, unmasked));
     // MUST 4 (carbon r3): the extractor's own basename resolution, not a narrower probe. The real resolver keys
     // every live slug's raw, lowercased and slugified tail (link-extraction.ts buildBasenameIndex), so a name the
     // href did not lowercase still matches — slugs are stored in normalizeSlug form, so the one normal form of the
     // name is compared — and no LIMIT: a cap lets public pages crowd a private target out of the probe, and the
     // extractor's own consumers only test set membership, never the cap. ORDER BY keeps the first match stable.
-    const matches = async (name: string): Promise<string[]> =>
+    const matches = (name: string): Promise<string[]> => lookupOnce(budget, 'matches', `${sourceId}\0${normalizeSlug(name)}`, async () =>
       (await engine.executeRaw<{ slug: string }>(
         `SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (slug=$2 OR slug LIKE '%/' || $2) ORDER BY slug`,
-        [sourceId, normalizeSlug(name)])).map(r => String(r.slug));
+        [sourceId, normalizeSlug(name)])).map(r => String(r.slug)));
     const resolver: SlugResolver = {
       resolve: async name => (await matches(name))[0] ?? null,
       resolveBasenameMatches: matches,
     };
     const { links } = await extractBodyLinks(pageSlug, flat, 'note', resolver);
-    const live = async (slug: string) => (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`,
-      [sourceId, slug])).length > 0;
+    const live = (slug: string) => lookupOnce(budget, 'live', `${sourceId}\0${slug}`, async () => (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`,
+      [sourceId, slug])).length > 0);
     // Carbon r13 MUST A: the bare-path pass (5) does not mask a markdown link's label or a URL, so a path-shaped run
     // inside one (`[on/off](...)`, `https://example.com/foo/bar`) is not a target. Beside an authored link a bare path
     // is a target only when it names a live page here; a lone bare path keeps the missing-equals-unreadable rule.
@@ -422,7 +417,6 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
       }
       targets.push({ slug: pick.targetSlug, sourceId: pick.targetSourceId ?? sourceId });
     }
-    await spend(budget, Math.max(0, targets.length - spent));
     if (targets.length) return targets;
   }
   // Carbon r14 MUST 1: an external URL or a link to one names no page here, so it leaves the bare fallback; what is
@@ -439,12 +433,12 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
   // Capy 01M9G10Y20CPJ7P8C9703J1GZS: an alias row is not a pages row, so the live-page test alone missed a
   // rename: a bare name slug_aliases points at resolves to its canonical page and stays a citation of it, hidden
   // or not — a bare word is a label only when neither a live page nor an alias resolves it.
-  if (bare) await spend(budget, 1);
+  if (bare) await chargeTargets(budget, [`bare\0${sourceId}\0${bare}`]);
   if (bare && !/[/[]/.test(rest)) {
-    const aliased = await engine.resolveSlugWithAlias(bare, sourceId);
+    const aliased = await lookupOnce(budget, 'alias', `${sourceId}\0${bare}`, () => engine.resolveSlugWithAlias(bare, sourceId));
     if (aliased !== bare) return [{ slug: aliased, sourceId }];
     // getPage is the engine's own live-page existence read: soft-deleted rows answer null, source-scoped.
-    if (!await engine.getPage(bare, { sourceId })) return [];
+    if (!await lookupOnce(budget, 'page', `${sourceId}\0${bare}`, async () => !!await engine.getPage(bare, { sourceId }))) return [];
   }
   return bare ? [{ slug: bare, sourceId }] : [];
 }
@@ -468,7 +462,7 @@ export async function hiddenCitations(engine: BrainEngine, sourceId: string, bod
 
 /** Publication re-checks an edit's citations on the locked snapshot: a page the edit quotes that was revoked while the
  * request waited refuses the publication (GIT_CANONICAL_MEMORY.md: live authorization inside the publication transaction). */
-export async function assertEditCitationsStillReadable(tx: BrainEngine, row: WriteRequest, preparedHidden: ReadonlySet<string> | undefined): Promise<void> {
+export async function assertEditCitationsStillReadable(tx: BrainEngine, row: WriteRequest, preparedHidden: ReadonlySet<string> | undefined, request?: CitationBudget): Promise<void> {
   if (row.operation !== 'edit_page' || !row.authority.remote) return;
   const locked = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
   if (!locked || locked.page.deleted_at) return;
@@ -481,7 +475,7 @@ export async function assertEditCitationsStillReadable(tx: BrainEngine, row: Wri
     const spliced = await splicePage(tx, locked.page.id!);
     if (spliced) {
       const sources = await segmentedCitationSources(tx, row.authority, spliced);
-      const cannotRead = writerCannotRead(tx, row.authority), budget = citationBudget(tx, row.authority);
+      const cannotRead = writerCannotRead(tx, row.authority), budget = citationBudget(tx, row.authority, request);
       for (const source of sources) {
         if (preparedHidden?.has(source)) continue;
         // No target is a label, not a citation (citationHidden): nothing to re-check.
@@ -493,28 +487,25 @@ export async function assertEditCitationsStillReadable(tx: BrainEngine, row: Wri
     }
     return;
   }
-  const nowHidden = await hiddenCitationSources(tx, row.authority, `${locked.page.compiled_truth ?? ''}\n${locked.page.timeline ?? ''}`, row.slug);
+  const nowHidden = await hiddenCitationSources(tx, row.authority, `${locked.page.compiled_truth ?? ''}\n${locked.page.timeline ?? ''}`, row.slug, request);
   for (const source of nowHidden ?? []) if (!preparedHidden?.has(source)) {
     throw new OperationError('permission_denied', 'A page this edit quotes is no longer readable by this connection, so it was not published.',
       'Read the page again, then submit the edit with a new request_id.');
   }
 }
 
-/** One remote edit checks at most this many distinct citation sources; a page citing more is refused whole. */
-export const MAX_CITED_SOURCES_CHECKED = 512;
-
 /** The citation sources in a page body the stored remote writer cannot read (none for a trusted local writer). The
  * guard judges every remote caller — the owner included — by its own read policy, so a cited page its get_page
  * refuses hides the citation; only the 512-source bound is skipped for the owner speaking for itself (master's
  * path: no bound), so its per-citation check stays complete. */
-export async function hiddenCitationSources(engine: BrainEngine, authority: WriteAuthority, body: string, pageSlug?: string): Promise<ReadonlySet<string> | undefined> {
+export async function hiddenCitationSources(engine: BrainEngine, authority: WriteAuthority, body: string, pageSlug?: string, request?: CitationBudget): Promise<ReadonlySet<string> | undefined> {
   if (!authority.remote) return undefined;
   const distinct = new Set(citationBlocks(body).map(block => block.source).filter(Boolean));
   if (distinct.size > MAX_CITED_SOURCES_CHECKED && !(await storedOwnerSpeaksForItself(engine, authority))) {
     throw editError('edit_citation_limit', `This page cites ${distinct.size} distinct pages, over the ${MAX_CITED_SOURCES_CHECKED} one edit of this connection can check.`,
       'Ask the owner to share the cited pages, split the page, or edit it from a connection that can read every page it cites.');
   }
-  return hiddenCitations(engine, authority.sourceId, body, writerCannotRead(engine, authority), { pageSlug, only: distinct, budget: citationBudget(engine, authority) });
+  return hiddenCitations(engine, authority.sourceId, body, writerCannotRead(engine, authority), { pageSlug, only: distinct, budget: citationBudget(engine, authority, request) });
 }
 
 function bodySegments(body: string, remote: boolean, segmented: boolean, omitRows?: ReadonlySet<number>, hiddenSources?: ReadonlySet<string>): Segment[] {
@@ -1585,9 +1576,9 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
  * A segmented page is edited in segments, where a hidden citation block cannot be carried as a zero-view piece, so a
  * remote writer who cannot read a page it cites is refused the edit whole (as get_page refuses its partial reads).
  */
-export async function assertSegmentedCitationsReadable(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>, pageSlug?: string): Promise<void> {
+export async function assertSegmentedCitationsReadable(engine: BrainEngine, authority: WriteAuthority, page: Pick<SplicePage, 'id' | 'generation'>, pageSlug?: string, request?: CitationBudget): Promise<void> {
   const sources = await segmentedCitationSources(engine, authority, page);
-  const cannotRead = writerCannotRead(engine, authority), budget = citationBudget(engine, authority);
+  const cannotRead = writerCannotRead(engine, authority), budget = citationBudget(engine, authority, request);
   for (const source of sources) {
     // A citation resolves to the page its link or wikilink points at, exactly as hiddenCitations resolves it for the
     // whole-body scan; an unresolvable name answers through cannotRead's own missing-page rule. A null resolution
@@ -1798,9 +1789,9 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
   const target = parseEditTarget(row.intent);
   const [{ prepareSegmentedSpliceMutation }, { snapshotLedger }] = await Promise.all([import('./page-append.ts'), import('./page-prepare.ts')]);
   const head = serializePageToMarkdown({ ...withoutBody(stored.page), compiled_truth: '', timeline: '' } as Page, stored.tags).slice(0, -1);
-  const readsHeld = await storedWriterReadsHeld(engine, row.authority);
-  return prepareSegmentedSpliceMutation(engine, row, stored, { replacements: async page => {
-    if (row.authority.remote) await assertSegmentedCitationsReadable(engine, row.authority, page, row.slug);
+  const readsHeld = await storedWriterReadsHeld(engine, row.authority), citations = citationBudget(engine, row.authority);
+  return prepareSegmentedSpliceMutation(engine, row, stored, { citations, replacements: async page => {
+    if (row.authority.remote) await assertSegmentedCitationsReadable(engine, row.authority, page, row.slug, citations);
     const ledger = snapshotLedger(stored);
     const omitRows = readsHeld ? undefined
       : (await projectedLayout(engine, await openSegmentedBody(engine, { pageId: page.id, generation: page.generation, ledger, hideHeld: true }))).overlay?.held;

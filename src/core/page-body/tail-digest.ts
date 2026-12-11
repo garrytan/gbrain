@@ -10,6 +10,7 @@ import type { BrainEngine } from '../engine.ts';
 import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { citationBlocks, hiddenCitations } from '../persistence/page-edit.ts';
+import { isCitationLimit, newCitationBudget } from '../persistence/citation-budget.ts';
 import { readEntryState } from './entry-state.ts';
 import type { SplicePage } from './splice.ts';
 
@@ -25,7 +26,8 @@ export interface RegionTail {
 
 /** The caller's cannot-read predicate a tail digest is guarded with (the read policy, or a stored write's full rule),
  * asked about a cited page in the source the citation names. */
-export type HiddenSlug = (slug: string, sourceId: string) => Promise<boolean>;
+/** `capExempt`: the caller this path exempts from the citation budget (the owner speaking for itself), asked on overflow. */
+export type HiddenSlug = ((slug: string, sourceId: string) => Promise<boolean>) & { capExempt?: () => Promise<boolean> };
 
 /**
  * Whether a citation block `hidden` hides reaches the last `APPEND_TAIL_BYTES` bytes of `text`. `partial` text is a
@@ -45,7 +47,10 @@ export async function tailCitesHidden(engine: BrainEngine, sourceId: string, slu
   const reaching = new Set(blocks.flatMap((block, index) =>
     ends[index]! > from && block.source ? [block.source] : []));
   if (!reaching.size && !(partial && blocks.length && /^\s+\S/.test(blocks[0]!.text) && ends[0]! > from)) return false;
-  const sources = await hiddenCitations(engine, sourceId, text, hidden, { pageSlug: slug, only: reaching });
+  // Carbon r16 MUST 2: the reaching lines' lookups share one budget; past it the tail reads as hidden (fail closed).
+  let sources: ReadonlySet<string> | undefined;
+  try { sources = await hiddenCitations(engine, sourceId, text, hidden, { pageSlug: slug, only: reaching, budget: newCitationBudget(hidden.capExempt ?? (async () => false)) }); }
+  catch (error) { if (isCitationLimit(error)) return true; throw error; }
   return blocks.some((block, index) =>
     ends[index]! > from && (sources?.has(block.source) || (partial && index === 0 && /^\s+\S/.test(block.text))));
 }

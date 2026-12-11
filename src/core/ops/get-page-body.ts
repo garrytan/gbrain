@@ -533,8 +533,9 @@ export function tailDigestCites(ctx: OperationContext, page: Pick<Page, 'source_
   // it away — never re-derived from the auth binding alone.
   // Review m1 finding 4: a cited page in another source is judged there, and reads as hidden unless this caller's
   // reads reach that source.
-  return { sourceId: page.source_id, slug: page.slug, hidden: async (at, sourceId) => (sourceId !== page.source_id && !callerReadsSource(ctx, sourceId))
-    || remoteTargetHiddenForRead(ctx.engine, true, ctx.auth, sourceId, at, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))) };
+  const capExempt = () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx)); // carbon r16 MUST 2: the citation budget's exempt caller
+  return { sourceId: page.source_id, slug: page.slug, hidden: Object.assign(async (at: string, sourceId: string) => (sourceId !== page.source_id && !callerReadsSource(ctx, sourceId))
+    || remoteTargetHiddenForRead(ctx.engine, true, ctx.auth, sourceId, at, capExempt), { capExempt }) };
 }
 
 /**

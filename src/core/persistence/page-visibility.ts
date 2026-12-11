@@ -623,7 +623,7 @@ export async function writerEffectiveReadFloor(engine: BrainEngine, authority: W
  * visibility rules (owner-only sources, the owner's own-write carve-outs) answer writes, not reads, so they have no
  * vote here: a reader the read policy admits must grade as reading. A name no live page row answers as visible, as
  * the caller's own reads treat a dangling citation; a check that fails throws. */
-export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority): (slug: string, sourceId?: string) => Promise<boolean> {
+export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority): ((slug: string, sourceId?: string) => Promise<boolean>) & { capExempt: () => Promise<boolean> } {
   let floorOnce: Promise<TrustTier | undefined> | undefined;
   let policyOnce: Promise<(pageAlias: string) => string> | undefined;
   const effectiveFloor = () => floorOnce ??= writerEffectiveReadFloor(engine, authority);
@@ -647,7 +647,8 @@ export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority)
   let sourcesOnce: Promise<string[]> | undefined;
   const readsSource = async (sourceId: string) => sourceId === authority.sourceId
     || ((await (sourcesOnce ??= writerReadSources(engine, authority))).includes(sourceId) && !await sourceUnreadable(engine, sourceId));
-  return (slug, sourceId = authority.sourceId) => (async () => {
+  // Carbon r16 MUST 2: the citation budget exempts the caller this predicate exempts, the stored owner speaking for itself.
+  return Object.assign((slug: string, sourceId = authority.sourceId) => (async () => {
     if (!await readsSource(sourceId)) return true;
     const [row] = await engine.executeRaw<{ trust_tier: string | null; readable: boolean | null }>(
       `SELECT trust_tier, ${rederiveHiddenSql('pages', 'p')} AS readable FROM pages p WHERE p.source_id=$1 AND p.slug=$2`,
@@ -659,7 +660,7 @@ export function writerCannotRead(engine: BrainEngine, authority: WriteAuthority)
     if (row.readable === false) return true;
     const floor = await effectiveFloor();
     return floor !== undefined && !admitsTrust(isTrustTier(row.trust_tier) ? row.trust_tier : 'unknown', floor);
-  })().catch(missing);
+  })().catch(missing), { capExempt: ownerSpeaks });
 }
 
 /** The current per-credential read floor of a legacy token or OAuth client (none for any other principal). */

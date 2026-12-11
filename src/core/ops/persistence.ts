@@ -125,6 +125,17 @@ async function visible(ctx: OperationContext, row: WriteRequest): Promise<boolea
   }
 }
 
+/** redactHiddenCitationDiff, or, past the citation budget (carbon r16 MUST 2), the diff with every content line blanked. */
+async function redactHiddenCitationDiffOrBlank(ctx: OperationContext, row: WriteRequest, diff: string): Promise<string> {
+  const { isCitationLimit } = await import('../persistence/citation-budget.ts');
+  try {
+    return await redactHiddenCitationDiff(ctx, row, diff);
+  } catch (error) { // carbon r16 MUST 2: past the citation budget the diff's content is withheld (fail closed)
+    if (!isCitationLimit(error)) throw error;
+    return diff.split('\n').map(line => (/^[-+ ]/.test(line) ? `${line.slice(0, 1)}[hidden]` : line)).join('\n');
+  }
+}
+
 /**
  * A receipt's edit diff quotes the page text the edit changed. For a remote reader, every line of a citation block
  * whose cited page that reader can no longer read (a page revoked after the edit committed, a trust floor raised, a
@@ -145,6 +156,8 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   // stricter of its admission and live credential floor, the filter policy, the re-derivation hold) for the request's
   // own credential, and the full read policy for any other remote reader.
   const writer = row.authority?.remote ? writerCannotRead(ctx.engine, row.authority) : null;
+  // Carbon r16 MUST 2: one citation budget for the whole redaction; the exempt caller is the one each reader rule exempts.
+  const budget = (await import('../persistence/citation-budget.ts')).newCitationBudget(writer?.capExempt ?? (() => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))));
   const hidden = new Map<string, Promise<boolean>>();
   const isHidden = (source: string) => {
     let check = hidden.get(source);
@@ -153,7 +166,7 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
       // reach that source, or the citation reads as hidden.
       check = citationHidden(ctx.engine, sourceId, slug, source, async (targetSlug, targetSource) => writer ? writer(targetSlug, targetSource)
         : (targetSource !== sourceId && !callerReadsSource(ctx, targetSource))
-          || remoteTargetHiddenForRead(ctx.engine, ctx.remote !== false, ctx.auth, targetSource, targetSlug, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))));
+          || remoteTargetHiddenForRead(ctx.engine, ctx.remote !== false, ctx.auth, targetSource, targetSlug, () => Promise.resolve(ownerSpeaksForItselfForGrades(ctx))), budget);
       hidden.set(source, check);
     }
     return check;
@@ -379,7 +392,7 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
   // A receipt's edit diff quotes the page text the edit changed. A remote reader must not see the quoted text of a
   // citation whose cited page it can no longer read (revoked after the edit committed): those diff lines are blanked.
   const diffRedacted = ctx.remote !== false && row.operation === 'edit_page' && typeof (outcome as { diff?: unknown } | undefined)?.diff === 'string'
-    ? { ...outcome, diff: await redactHiddenCitationDiff(ctx, row, (outcome as { diff: string }).diff) }
+    ? { ...outcome, diff: await redactHiddenCitationDiffOrBlank(ctx, row, (outcome as { diff: string }).diff) }
     : outcome;
   return {
     ...receipt,

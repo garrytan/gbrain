@@ -55,6 +55,7 @@ import { inlineRegions, inlineRegionTail, segmentedRegionTail, tailCitesHidden, 
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { assertSegmentedCitationsReadable } from './page-edit.ts';
+import type { CitationBudget } from './citation-budget.ts';
 import { writerCannotRead } from './page-visibility.ts';
 import { remoteLinkHint } from './page-advisories.ts';
 import { applySegmentedBody, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
@@ -453,6 +454,8 @@ export interface SegmentedSpliceRequest {
    * replacements applied.
    */
   file?: (frontmatter: Record<string, unknown>) => string;
+  /** A segmented edit's citation budget: its publication recheck shares the targets its preparation charged. */
+  citations?: CitationBudget;
 }
 
 /**
@@ -510,7 +513,7 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
       // same one the inline path keeps, and the refusal codes are edit_page's.
       ...(row.authority.remote && row.operation === 'edit_page' ? { validate: async (tx: BrainEngine) => {
         const locked = await splicePage(tx, pageId);
-        if (locked) await assertSegmentedCitationsReadable(tx, row.authority, locked, row.slug);
+        if (locked) await assertSegmentedCitationsReadable(tx, row.authority, locked, row.slug, request.citations);
       } } : {}),
       ...await pageDatabaseOnlyPublication(engine, row, file), ...(trust ? { trust } : {}),
       apply: async tx => {
