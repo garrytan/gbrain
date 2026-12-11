@@ -22,7 +22,7 @@ import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { exitCliError } from '../cli/cli-error.ts';
 import { autopilotNoRepoRefusal, autopilotPgliteRefusal } from './autopilot-refusals.ts';
 import { readGlobalMaintenanceVerdict } from '../core/minions/global-maintenance-stall.ts';
-import { readDaemonStaleAfter } from '../core/autopilot-heartbeat.ts';
+import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
@@ -1486,6 +1486,7 @@ export type AutopilotState = 'not_installed' | 'disabled' | 'paused' | 'never_ru
 export interface AutopilotStatusReport {
   installed: boolean;
   install_target: InstallTarget | null;
+  externally_managed?: true;
   state: AutopilotState;
   disabled_reason: string | null;
   paused_reason: string | null;
@@ -1526,9 +1527,11 @@ export function autopilotStatusExitCode(state: AutopilotState, globalMaintenance
 export function classifyAutopilotStatus(input: {
   installed: boolean;
   installTarget: InstallTarget | null;
+  runtimeObserved?: boolean;
   disabledReason: string | null;
   pausedReason?: string | null;
   heartbeatAgeSeconds: number | null;
+  heartbeatOwnerExited?: boolean;
   intervalSeconds: number;
   /** #7003: the running daemon's own threshold (autopilot-heartbeat.ts daemonStaleAfterSeconds); wins over intervalSeconds. */
   daemon?: { staleAfter: number; nextTickAt: string | null } | null;
@@ -1549,9 +1552,10 @@ export function classifyAutopilotStatus(input: {
     ? input.intervalSeconds * 6
     : 1800;
   const pausedReason = input.pausedReason ?? null;
+  const externallyManaged = !input.installed && input.runtimeObserved === true;
   let state: AutopilotState;
   if (input.disabledReason !== null) state = 'disabled';
-  else if (!input.installed) state = 'not_installed';
+  else if (!input.installed && !externallyManaged) state = 'not_installed';
   // Paused outranks the heartbeat states: the tick loop refreshes its
   // heartbeat BEFORE honoring the pause marker, so a parked daemon looks
   // 'fresh' by mtime while doing no work. Without this state a pause marker
@@ -1559,11 +1563,12 @@ export function classifyAutopilotStatus(input: {
   // status swears everything is fine (the 71-day incident's shape again).
   else if (pausedReason !== null) state = 'paused';
   else if (input.heartbeatAgeSeconds === null) state = 'never_run';
-  else state = input.heartbeatAgeSeconds > staleAfter ? 'stale' : 'fresh';
+  else state = input.heartbeatOwnerExited || input.heartbeatAgeSeconds > staleAfter ? 'stale' : 'fresh';
 
   return {
     installed: input.installed,
     install_target: input.installTarget,
+    ...(externallyManaged ? { externally_managed: true as const } : {}),
     state,
     disabled_reason: input.disabledReason,
     paused_reason: pausedReason,
@@ -1596,31 +1601,21 @@ function showStatus(json: boolean, intervalSeconds: number) {
 
   const pausedReason = autopilotPauseReason();
 
-  let heartbeatAgeSeconds: number | null = null;
-  try {
-    const { mtimeMs } = statSync(autopilotLockPath());
-    heartbeatAgeSeconds = Math.max(0, Math.floor((Date.now() - mtimeMs) / 1000));
-  } catch { /* never ran, or already cleaned up */ }
-
+  const heartbeat = readAutopilotStatusHeartbeat();
   const jobStatus = autopilotJobStatus(job);
   const installTarget = jobStatus.installTarget;
-  const report = classifyAutopilotStatus({
-    installed: installTarget !== null,
-    installTarget,
-    disabledReason,
-    pausedReason,
-    heartbeatAgeSeconds,
-    intervalSeconds,
-    daemon: readDaemonStaleAfter(),
-    lastLog: lastLine,
-  });
   const processing = readAutopilotProcessingStatus();
+  const report = classifyAutopilotStatus({
+    installed: installTarget !== null, installTarget, runtimeObserved: processing !== null || heartbeat.daemonObserved,
+    disabledReason, pausedReason, ...heartbeat, intervalSeconds, lastLog: lastLine,
+  });
   const globalMaintenance = readGlobalMaintenanceVerdict();
   const stalled = globalMaintenance !== null && globalMaintenance.status !== 'ok';
 
   if (json) {
     console.log(JSON.stringify({ ...report, ...processing, job: jobStatus.report, global_maintenance: globalMaintenance }));
   } else {
+    const manager = report.externally_managed ? 'externally managed' : report.install_target;
     switch (report.state) {
       case 'not_installed':
         console.log('Autopilot: not installed. Install with `gbrain autopilot --install`.');
@@ -1637,19 +1632,13 @@ function showStatus(json: boolean, intervalSeconds: number) {
         console.log('  pid it names is dead and no daemon is running to clean it up.');
         break;
       case 'never_run':
-        console.log(`Autopilot: installed (${report.install_target}) but has NEVER run.`);
+        console.log(`Autopilot: ${report.externally_managed ? 'no heartbeat recorded (externally managed)' : `installed (${manager}) but has NEVER run`}.`);
         break;
       case 'stale':
-        console.log(
-          `Autopilot: installed (${report.install_target}) but NOT ticking — last heartbeat ` +
-          `${report.heartbeat_age_seconds}s ago (stale after ${report.stale_after_seconds}s).`,
-        );
+        console.log(`Autopilot: ${report.externally_managed ? 'not ticking (externally managed)' : `installed (${manager}) but NOT ticking`} — last heartbeat ${report.heartbeat_age_seconds}s ago ${heartbeat.heartbeatOwnerExited ? '(the last daemon exited).' : `(stale after ${report.stale_after_seconds}s).`}`);
         break;
       case 'fresh':
-        console.log(
-          `Autopilot: running (${report.install_target}) — last heartbeat ` +
-          `${report.heartbeat_age_seconds}s ago.`,
-        );
+        console.log(`Autopilot: running (${manager}) — last heartbeat ${report.heartbeat_age_seconds}s ago.`);
         break;
     }
     if (processing) {

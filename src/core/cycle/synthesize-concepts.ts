@@ -176,6 +176,11 @@ async function conceptRebuildFor(engine: BrainEngine, sourceId: string, snapshot
   return held && 'rebuild' in held ? held.rebuild : null;
 }
 
+function resolveConceptCreated(prior: { frontmatter?: Record<string, unknown>; created_at?: Date } | null | undefined, synthesizedAt: string): string {
+  if (typeof prior?.frontmatter?.created === 'string' && prior.frontmatter.created.trim()) return prior.frontmatter.created;
+  return prior?.created_at instanceof Date ? prior.created_at.toISOString() : synthesizedAt;
+}
+
 export async function runPhaseSynthesizeConcepts(
   engine: BrainEngine,
   opts: SynthesizeConceptsOpts = {},
@@ -542,7 +547,9 @@ export async function runPhaseSynthesizeConcepts(
       // the page is chunked (+ embedded when a provider is configured) —
       // mirrors put_page's isAvailable('embedding') → noEmbed gate.
       const synthesizedAt = grandfathered ? String(existing!.frontmatter.synthesized_at ?? new Date().toISOString()) : new Date().toISOString();
+      const created = resolveConceptCreated(prior, synthesizedAt);
       const synthesized = (pageVisibility: Visibility) => ({
+        created,
         tier: group.tier,
         mention_count: group.atomTitles.length,
         composite_score: group.atomTitles.length,

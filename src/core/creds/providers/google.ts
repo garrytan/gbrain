@@ -528,16 +528,27 @@ export class GoogleTokenProvider {
 
   /** The client that minted this entry's tokens; never a different one. */
   private async clientFor(e: CredentialEntry): Promise<ProviderClientRecord> {
-    if (isGrantVault(this.vault) && e.meta.client_id) {
-      const byId = await this.vault.getClientById(GOOGLE_PROVIDER, e.meta.client_id, e.meta.account);
-      if (!byId) throw new CredentialError('client_record_mismatch', ` for ${e.id}`);
-      if (byId.account && byId.account !== (e.meta.account ?? '').toLowerCase()) {
-        throw new CredentialError('client_record_mismatch', ` for ${e.id} (the client on file belongs to another account)`);
+    if (isGrantVault(this.vault)) {
+      if (e.meta.client_id) {
+        const byId = await this.vault.getClientById(GOOGLE_PROVIDER, e.meta.client_id, e.meta.account);
+        if (!byId) throw new CredentialError('client_record_mismatch', ` for ${e.id}`);
+        if (byId.account && byId.account !== (e.meta.account ?? '').toLowerCase()) {
+          throw new CredentialError('client_record_mismatch', ` for ${e.id} (the client on file belongs to another account)`);
+        }
+        return byId;
       }
-      return byId;
+      const wide = (await this.vault.listClients(GOOGLE_PROVIDER)).filter((c) => !c.account);
+      if (wide.length === 0) throw new CredentialError('not_connected', ` (no OAuth client on file)`);
+      if (wide.length > 1) {
+        throw new CredentialError('client_record_mismatch', ` for ${e.id} (multiple OAuth clients on file and no issuing client recorded)`);
+      }
+      return wide[0]!;
     }
     const client = await this.vault.getClient(GOOGLE_PROVIDER);
     if (!client) throw new CredentialError('not_connected', ` (no OAuth client on file)`);
+    if (e.meta.client_id && client.client_id !== e.meta.client_id) {
+      throw new CredentialError('client_record_mismatch', ` for ${e.id}`);
+    }
     return client;
   }
 
@@ -557,12 +568,15 @@ export class GoogleTokenProvider {
       // that grant, and write back against its generation, not the one read before.
       generation = grantGeneration(e) ?? 0;
       let token: TokenResponse;
+      let issuingClientId = e.meta.client_id;
       if (e.client_ref === 'hosted-relay') {
         const base = relayUrl();
         if (!base) throw new CredentialError('relay_disabled');
         token = await refreshViaRelay(base, e, this.fetchImpl);
       } else {
-        token = await refreshAccessToken(e, await this.clientFor(e), this.fetchImpl);
+        const client = await this.clientFor(e);
+        issuingClientId = client.client_id;
+        token = await refreshAccessToken(e, client, this.fetchImpl);
       }
       const granted = e.meta.scopes ?? [];
       const mustConfirm = e.meta.client_mode === 'personal' || writeCapableScopes(granted).length > 0;
@@ -577,7 +591,12 @@ export class GoogleTokenProvider {
         // Google may rotate the refresh token; persist the new one.
         ...(token.refresh_token ? { refresh_token: token.refresh_token } : {}),
       };
-      const meta = { last_refresh_ok_at: nowIso, access_token_read_only: true, ...(confirm ? { personal_confirmed_at: nowIso } : {}) };
+      const meta = {
+        last_refresh_ok_at: nowIso,
+        access_token_read_only: true,
+        ...(e.client_ref === 'byo' && !e.meta.client_id && issuingClientId ? { client_id: issuingClientId } : {}),
+        ...(confirm ? { personal_confirmed_at: nowIso } : {}),
+      };
       if (isGrantVault(this.vault)) {
         await this.vault.casUpdateTokens(this.credentialIdValue, generation, { secret, meta });
         return token.access_token;

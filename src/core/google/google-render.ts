@@ -318,6 +318,7 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
     `participants: ${yamlList([...participants].sort())}`,
     `senders: ${yamlList([...senders].sort())}`,
     `labels: ${yamlList([...new Set(thread.messages.flatMap((m) => m.labelIds))].sort())}`,
+    ...(thread.messages.some((m) => m.bodyTruncated || m.omitted) ? ['thread_incomplete: true'] : []),
     ...(signature ? [`noise: signature-request`] : []),
   ];
   if (owner) {
