@@ -255,7 +255,7 @@ parentPort.on('message', async (m) => {
       ...(routerOn ? { router: 'openclaw' } : {}),
       ...(typeof m.readRoot === 'string' ? { readRoot: m.readRoot } : {}),
       ...(m.audience === 'owner' || m.audience === 'others' ? { audience: m.audience } : {}),
-      ...(Array.isArray(m.hidden) ? { hidden: m.hidden } : {}),
+      ...(Array.isArray(m.hidden) ? { hidden: m.hidden } : {}), ...(Array.isArray(m.preloaded) ? { preloaded: m.preloaded } : {}),
     };
     const handle = getHandle(lib, m.catalog);
     const r = handle ? await handle.resolve(input, turnOpts) : await lib.resolveSkills(input, { home, catalogs: [m.catalog], failOpen: true, ...turnOpts });
@@ -1194,15 +1194,16 @@ async function resolveTurn(event, ctx, opts) {
   const slot = ensureWorker(s);
   if (!slot) return finish({ outcome: 'error', code: 'skill_resolver_worker_unavailable' });
   const reset = !automated && resetNext.delete(resolverSession);
-  const input = { message: text, ...(automated ? {} : { session_id: resolverSession }), harness: 'openclaw', top_k: Number.isInteger(a.top_k) ? a.top_k : 3, exclude: [...new Set([...pinIds, ...briefIds])].slice(0, 64), shadow: arm !== 'live', ...(typeof a.top_gate === 'number' ? { top_gate: a.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
+  const hidden = [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && !groupOwner && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])];
+  const preloaded = [...new Set([...(pinBlock ? pinIds : []), ...(tier === 'owner' && typeof a.brief_block === 'string' && a.brief_block !== '' ? briefIds : [])])].filter((id) => !hidden.includes(id)).slice(0, 64);
+  const input = { message: text, ...(automated ? {} : { session_id: resolverSession }), harness: 'openclaw', top_k: Number.isInteger(a.top_k) ? a.top_k : 3, shadow: arm !== 'live', ...(typeof a.top_gate === 'number' ? { top_gate: a.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
   const routerCfg = opts.selfTest ? ROUTER_OFF : readConfigRouter();
   const deadline = deadlineOf(a, routerCfg);
   const askStart = performance.now();
   const staleSlot = slot.fp !== workerFingerprint(s);
   const reply = await ask(slot, { type: 'resolve', input, catalog: a.catalog, deadlineMs: deadline - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
-    ...(staleSlot ? { skipRebuild: true } : {}),
-    ...(routerCfg.on ? { router: true, routerEnv: pickerEnvFor(routerCfg) } : {}),
-    audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden: [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && !groupOwner && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])] }, deadline);
+    ...(staleSlot ? { skipRebuild: true } : {}), ...(routerCfg.on ? { router: true, routerEnv: pickerEnvFor(routerCfg) } : {}),
+    audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden, preloaded }, deadline);
   const askMs = Math.max(0, performance.now() - askStart);
   if (reply.late) {
     if (reset) resetSoon(resolverSession);
