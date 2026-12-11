@@ -88,10 +88,18 @@ type CitationRow = CitationChunk & { source_id: string; chunk_text: string };
  */
 async function hiddenCitationLines(ctx: OperationContext, hides: ReadonlySet<string>, rows: CitationRow[]): Promise<Array<Set<number>>> {
   const scoped = rows.filter(r => hides.has(r.source_id));
-  const kept = new Set(scoped.length ? await withoutHiddenCitationChunks(ctx, scoped) : []);
-  return Promise.all(rows.map(async r => !hides.has(r.source_id) ? new Set<number>()
-    : !kept.has(r) ? new Set(r.chunk_text.split('\n').keys())
-    : hiddenBlockLines(ctx.engine, r.source_id, r.chunk_text, slug => remoteTargetHidden(ctx.engine, true, r.source_id, slug))));
+  const rowKey = (r: CitationRow) => `${r.page_id}\0${r.chunk_index}\0${r.chunk_source}`;
+  // The resolver keeps a row, drops it, or returns a copy cut back to the text before a hidden block.
+  const kept = new Map((scoped.length ? await withoutHiddenCitationChunks(ctx, scoped) : []).map(r => [rowKey(r as CitationRow), r as CitationRow] as const));
+  return Promise.all(rows.map(async r => {
+    if (!hides.has(r.source_id)) return new Set<number>();
+    const k = kept.get(rowKey(r));
+    if (!k) return new Set(r.chunk_text.split('\n').keys());
+    const held = await hiddenBlockLines(ctx.engine, r.source_id, r.chunk_text, slug => remoteTargetHidden(ctx.engine, true, r.source_id, slug));
+    // A cut copy ends where a hidden block starts: every line past the cut is held, whether or not the text filter sees its bullet.
+    if (k !== r) for (let l = k.chunk_text.split('\n').length; l < r.chunk_text.split('\n').length; l++) held.add(l);
+    return held;
+  }));
 }
 
 function parseParams(ctx: OperationContext, p: Record<string, unknown>) {

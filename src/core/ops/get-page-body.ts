@@ -440,18 +440,21 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
   Promise<{ window: WindowSlice | null; chunkText: string; anchor: 'stored_span' | 'located' | 'chunk_only'; span?: { byte_start: number; byte_end: number } }> {
   const row = await ctx.engine.readWindowChunk(chunkId, Number(page.id));
   // C3-5: a chunk cut inside a citation block this caller cannot see answers like a chunk that is not on the page.
-  if (!row || (doc.segments && !doc.segments.body.rows.some(r => r.occurrenceId === Number(row.occurrence_id)))
-    || (await withoutHiddenCitationChunks(ctx, [{ page_id: Number(page.id), chunk_source: row.chunk_source, chunk_text: row.chunk_text,
-      projected_byte_start: row.projected_byte_start == null ? null : Number(row.projected_byte_start), projected_byte_end: row.projected_byte_end == null ? null : Number(row.projected_byte_end) }])).length === 0) {
+  const checked = !row || (doc.segments && !doc.segments.body.rows.some(r => r.occurrenceId === Number(row.occurrence_id))) ? []
+    : await withoutHiddenCitationChunks(ctx, [{ page_id: Number(page.id), chunk_source: row.chunk_source, chunk_text: row.chunk_text,
+      projected_byte_start: row.projected_byte_start == null ? null : Number(row.projected_byte_start), projected_byte_end: row.projected_byte_end == null ? null : Number(row.projected_byte_end) }]);
+  if (!row || checked.length === 0) {
     throw opError('revision_changed', `Chunk ${chunkId} is not part of page ${page.slug} at its current revision.`,
       "The page was re-chunked or edited since that search. Search again for a current chunk_id, or read the page's outline.",
       { legacy_error: 'invalid_params', detail: JSON.stringify({ revision, chunk_id: chunkId }),
         fix: sizeFix(page.slug, page.source_id, "Returns the current revision and outline; search again for a current chunk_id.") });
   }
+  // The chunk as the resolver returned it (cut back to the text before a hidden block it ran into, else as stored).
+  const seen = String(checked[0]!.chunk_text);
   // GST-2891: a caller whose fact reads are world-only reads the chunk without the fence rows held from it.
   let chunkText = worldOnlyFacts(ctx.remote)
-    ? (await dropHeldFenceRows(ctx.engine, [{ source_id: page.source_id, slug: page.slug, chunk_text: row.chunk_text }]))[0]?.chunk_text ?? ''
-    : row.chunk_text;
+    ? (await dropHeldFenceRows(ctx.engine, [{ source_id: page.source_id, slug: page.slug, chunk_text: seen }]))[0]?.chunk_text ?? ''
+    : seen;
   // D2: the chunk itself answers through the same hidden-citation filter as the page body.
   if (appliesHiddenCitationPolicy(ctx)) chunkText = await withoutHiddenSourceBullets(ctx, page.source_id, chunkText);
   const chunk = { chunk_source: row.chunk_source,

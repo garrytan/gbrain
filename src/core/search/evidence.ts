@@ -199,12 +199,16 @@ async function filterHiddenCitationHits(ctx: OperationContext, p: Record<string,
   const kept: Array<SearchResult | null> = [];
   const recheck: Array<{ at: number; text: string }> = [];
   // C3-5: a hit cut inside a hidden citation block (no bullet line for the text filter below) never surfaces.
+  const input = new Set(rows);
   for (const row of await withoutHiddenCitationChunks(ctx, rows, p)) {
     const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
     if (!text) { kept.push(row); continue; }
+    // A row the resolver replaced was cut back to the text before a hidden block: it counts as changed, so a
+    // keyword hit that only the cut-off words matched is rechecked against what is left.
+    const cut = !input.has(row);
     const visible = await filterSourceBlocks(ctx.engine, refs.get(Number(row.page_id)) ?? row.source_id ?? 'default', text,
       at => remoteTargetHidden(ctx.engine, true, refs.get(Number(row.page_id)) ?? row.source_id ?? 'default', at));
-    if (visible === text) { kept.push(row); continue; }
+    if (visible === text && !cut) { kept.push(row); continue; }
     // A chunk that held only hidden citation text never surfaces; a vector/hybrid hit keeps its visible text.
     if (!visible.trim()) continue;
     // N3-4: a keyword-only hit stays only when its query still matches the visible text and title by the engine's own
