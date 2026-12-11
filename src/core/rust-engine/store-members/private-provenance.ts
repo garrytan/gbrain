@@ -546,6 +546,21 @@ export function storePageTextPolicy(
  * while the guard is on, the store included, so it needs neither. The state is one read before the member's own read:
  * a mark or owner-only source added between the two can only make the primary hide more, a diff, never a false match.
  */
+/**
+ * The seeded-copy half of refuseUnmodelledLineage's gate, factored out so the empty-input early returns
+ * (keyword count, keyword search, an empty access list) can run it alone: a policy-scoped read on a store that is
+ * not native holds no folder rules or stamps to judge by (the seed copies no access_rules rows), so the copy must
+ * never serve what the primary hides, and it fails closed by name. The shadow runner's comparison-only stamp is
+ * the one exemption (the shadow child's answers are comparison records, never answers a user sees). Only this
+ * half runs for an empty input: the owner-only lineage refusals stay with the non-empty path, so a native store
+ * answers 0 and [] byte-identically to SQL even under a closed owner-only mark.
+ */
+export async function refuseSeededCopyRead(brain: StoreBrain | null | undefined, member: string, policy: StorePrivacyPolicy | undefined): Promise<void> {
+  if (policy !== undefined && (!brain || (!comparisonOnlyStore(brain) && (await storeNativeCached(brain)) !== true))) {
+    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+  }
+}
+
 export async function refuseUnmodelledLineage(
   brain: StoreBrain,
   member: string,
@@ -565,14 +580,8 @@ export async function refuseUnmodelledLineage(
       refuseMember(member, 'excludePrivate on a brain that holds owner-only data: the store keeps no timeline-row lineage', 'owner_only_lineage');
     }
   }
-  // The seeded-copy gate, after the owner-only refusals (a marked store still refuses under its own name first): a
-  // policy-scoped read on a store that is not native holds no folder rules or stamps to judge by — the seed copies no
-  // access_rules rows — and the copy must never serve what the primary hides, so it fails closed by name. The shadow
-  // runner's comparison-only stamp is the one exemption: the shadow child's answers are comparison records, never
-  // answers a user sees (the engine swap that would serve from a seeded store is plan-only in this build).
-  if (policy !== undefined && (!brain || (!comparisonOnlyStore(brain) && (await storeNativeCached(brain)) !== true))) {
-    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
-  }
+  // The seeded-copy gate, after the owner-only refusals (a marked store still refuses under its own name first).
+  await refuseSeededCopyRead(brain, member, policy);
 }
 
 /** The refusal the store gives a function-form read of a copy whose seed did not copy the owner-only marks (owner_only.rs `reseed_required`). */

@@ -187,7 +187,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "de8fa45449e924319531e95cfb8e10cab766ba2ae14965edbd5feb65893c7dd3"],
 
-  ["store-members/keyword.ts", "03abb1322f3c958f949b30a8ea7379ed7596cc82ddb68bbfe831fe3e9bc99807"],
+  ["store-members/keyword.ts", "a727c2bacfa5cb17afcda63dc95374c956eb8a59b2e022fed65142df65c53f6f"],
 
   ["store-members/lexical-reads.ts", "951bf2a2b010c0807625ad745ca1daaf8b2229ff0cb53b57df03a92d8333854a"],
 
@@ -249,7 +249,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-spend.ts", "d16b1b1230b688875ded3ba586ab0d29d14d78ea3ed9bebe1a509bf66f7f1476"],
 
-  ["store-members/page-visibility.ts", "9ac364cacf39f5a37b2c73a526c77c5985513582a23266f7d0e0e00e8c2a5b5e"],
+  ["store-members/page-visibility.ts", "929c852a8821af50f576f62ccde59138e097198a9832c79264e230c0dc8b3cd1"],
 
   ["store-members/pages.ts", "beccbe45f290f27af28c55ee44bf49877aae4e08f13d248bb7476c5f162f7ba2"],
 
@@ -275,7 +275,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pool-pairs.ts", "8d557aa8fa880c0e6f79988a7f9091792f0b45f5fc0b128bcf0fe81ea1dbb9f0"],
 
-  ["store-members/private-provenance.ts", "c3354e0d5abdd5fb74707011117b2f79fa319af89175dea4442931479939b592"],
+  ["store-members/private-provenance.ts", "499ad4b52e2f1bd0481d74d16f1e2d48e793833064d7e62610244712ff0f215a"],
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 

@@ -371,7 +371,8 @@ describe('the shadow read child stamps its own engine, so a seeded copy of a res
       expect(hidden).toBe('engine_capability_missing:folder_rules_unseeded');
       expect(emptyAccess).toBe('engine_capability_missing:folder_rules_unseeded');
       // The empty-input early returns (keyword count, keyword search, empty access list) refuse on a seeded copy
-      // too (the guards run before them): a native store still answers 0 and [] byte-identically to SQL.
+      // too (the seeded-copy half of the gate runs before them, never the owner-only lineage refusals): a native
+      // store still answers 0 and [] byte-identically to SQL, even under a closed owner-only mark (the case above).
       const emptyCount = await under(guard(() => withEngineScope(unstamped, () => unstamped.countKeywordPages('   ', { excludePrivate: true }))));
       const emptySearch = await under(guard(() => withEngineScope(unstamped, () => unstamped.searchKeywordPages('   ', { excludePrivate: true }, { limit: 10 }))));
       const emptyRead = await under(guard(() => withEngineScope(unstamped, () => unstamped.readCallerPageAccess([], { policy: 'read' }))));
@@ -974,6 +975,35 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
       .toBe('engine_capability_missing:folder_rules_unseeded');
   });
 
+  // Capy 01M9K3SQDHCEYTF78RW5ZWS03F: a native store under a closed global owner-only mark (the recording
+  // double's ownerOnlyMarkState reports it) answers 0 and [] for empty inputs — only the seeded-copy half of the
+  // gate runs there, never the owner-only lineage refusals. A real query under the same mark still refuses
+  // owner_only_closed: the record carries a remote policy schemaVersion (>= OWNER_ONLY_LINEAGE_SINCE 320, so the
+  // baseline renders the fn/mode owner-only form) and the mark state closes lineage.
+  test('empty inputs answer 0 and [] under a closed owner-only mark; a real query refuses owner_only_closed', async () => {
+    const brain = new Proxy({}, { get: (_t, prop) => async () => {
+      return prop === 'storedSeedId' ? null
+        : prop === 'ownerOnlyMarkState' ? { closed: true, rowSecurity: true, held: true }
+        : prop === 'readPageSnapshot' ? null : prop === 'countKeywordPages' ? 0 : [];
+    } });
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
+    const under = async (fn: () => Promise<unknown>): Promise<string> => {
+      try { const value = await fn(); return `served:${JSON.stringify(value)}`; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
+    };
+    // The caller record the shadow child replays: a reader with a remote policy whose schema version is past the
+    // lineage threshold, so the policy's owner-only form is the lineage one the mark check reads.
+    const record = { identity: ['member:bob-example'] as string[], privateReadableSources: [] as string[], hidePrivate: true, restricted: true, remotePolicy: { schemaVersion: 350 } } as never;
+    const emptyCount = await under(() => withCallerAccess(record, () => members['countKeywordPages']!(brain as never, '   ', { excludePrivate: true })));
+    const emptySearch = await under(() => withCallerAccess(record, () => members['searchKeywordPages']!(brain as never, '   ', { excludePrivate: true }, { limit: 10 })));
+    const emptyAccess = await under(() => withCallerAccess(record, () => members['readCallerPageAccess']!(brain as never, [], { policy: 'access' })));
+    expect(emptyCount).toBe('served:0');
+    expect(emptySearch).toBe('served:[]');
+    expect(emptyAccess).toBe('served:[]');
+    // A real query under the same closed mark refuses by name: the lineage refusals still run for real input.
+    const realCount = await under(() => withCallerAccess(record, () => members['countKeywordPages']!(brain as never, 'plan', { excludePrivate: true })));
+    expect(realCount).toBe('engine_capability_missing:owner_only_closed');
+  });
+
   test('the comparison-only stamp never survives spread, clone, a Proxy trap, or a nullish handle', async () => {
     const { bindStoreNativeRoot, comparisonOnlyStore, markComparisonOnlyStore } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
     // A fresh handle — any engine the CLI, an owner-IPC route or a remote route opens — is never stamped, and no
@@ -1016,13 +1046,18 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
     expect(withRequestSignal(sealed, () => comparisonOnlyStore(stamped))).toBe(false);
     // Outside a request (no signal), the stamped store keeps its exemption: only dispatch signals suppress it.
     expect(comparisonOnlyStore(stamped)).toBe(true);
-    // (T1c) A root-bound handle whose seed-id read throws (a closed or aborted transaction brain) reads as a
-    // copy: the catch fails closed, never native, so the caller refusals hold.
+    // (T1c) A handle whose own seed-id read rejects (the transaction brain the caller hands the policy) reads as
+    // a copy: the catch fails closed, never native, and the rejecting read actually ran. The root binding stays so
+    // the resolution path is the real one.
     const { storeNativeCached } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
-    const throwingRoot = { storedSeedId: () => Promise.reject(new Error('store closed')) } as never as object;
-    const txOfThrowing = {} as object;
+    let rootSeedIdCalls = 0;
+    const throwingRoot = { storedSeedId: () => { rootSeedIdCalls += 1; return Promise.resolve(null); } } as never as object;
+    let handleSeedIdCalls = 0;
+    const txOfThrowing = { storedSeedId: () => { handleSeedIdCalls += 1; return Promise.reject(new Error('store closed')); } } as never as object;
     bindStoreNativeRoot(txOfThrowing, throwingRoot);
     expect(await storeNativeCached(txOfThrowing as never)).toBe(false);
+    expect(handleSeedIdCalls).toBe(1);
+    expect(rootSeedIdCalls).toBe(0);
   });
 
 describe('the owner socket a stamped shadow child serves', () => {

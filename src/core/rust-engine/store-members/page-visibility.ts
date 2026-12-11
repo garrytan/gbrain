@@ -4,7 +4,7 @@ import { callerAccessAllowedSql, callerAccessRecord, currentCallerAccess, privat
 import { ownerOnlyPageSql } from '../../access/owner-only.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { refuseUnmodelledLineage, storeNativeCached, storePagePolicy, storePageTextPolicy, type StorePrivacyPolicy } from './private-provenance.ts';
+import { refuseSeededCopyRead, refuseUnmodelledLineage, storeNativeCached, storePagePolicy, storePageTextPolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 async function callerPolicy(brain: StoreBrain, member: string, part: PagePolicyPart): Promise<StorePrivacyPolicy> {
   if (part === 'read') return (await storePagePolicy(brain, member, true, { callerReaders: true }))!;
@@ -52,10 +52,13 @@ export const readPageHiddenFromCaller: StoreMember<[sourceId: string, slug: stri
 export const readCallerPageAccess: StoreMember<[pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }], CallerPageAccessRow[]> =
   async (brain, pages, opts) => {
     const policy = await callerPolicy(brain, 'readCallerPageAccess', opts.policy);
-    // The guard runs before the empty-list return: an empty list answers [] on a native store (SQL
-    // byte-identical), but a seeded copy refuses by name instead of answering from the empty rulebook.
+    if (pages.length === 0) {
+      // An empty list answers [] on a native store, exactly as SQL does — including under a closed owner-only
+      // mark, because the lineage refusals run only for a real list. A seeded copy still refuses by name.
+      await refuseSeededCopyRead(brain, 'readCallerPageAccess', policy);
+      return [];
+    }
     await refuseUnmodelledLineage(brain, 'readCallerPageAccess', policy, {slug: pages[0]?.slug});
-    if (pages.length === 0) return [];
     return storeCall({ member: 'readCallerPageAccess' }, () =>
       brain.readCallerPageAccess(pages.map(p => ({ sourceId: p.source_id, slug: p.slug })), policy));
   };

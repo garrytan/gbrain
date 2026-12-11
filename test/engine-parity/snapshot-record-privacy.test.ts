@@ -458,6 +458,24 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     rmSync(dir, { recursive: true, force: true });
   }, 120_000);
 
+  // Capy 01M9K3SQDHCEYTF78RW5ZWS03F: the empty-input early returns (keyword count, keyword search, an empty
+  // access list) answer 0 and [] on a native store, exactly as SQL does for an empty input, on every arm
+  // byte-identically. A global owner-only mark cannot sit on a native Rust store through any engine member
+  // (executeRaw refuses raw_sql; only a seeded copy carries marks), so the closed-mark half of the finding is
+  // pinned at the adapter level in test/rust-engine-private-reads.test.ts, where the guard lives.
+  parityTest('empty inputs answer 0 and [] on a native store, as SQL does, on every arm', { methods: ['putPage', 'countKeywordPages', 'searchKeywordPages', 'readCallerPageAccess'] }, async (engine) => {
+    await engine.putPage('notes/plain', page('Plain'));
+    // Callerless, excludePrivate, degenerate empty inputs: the SQL answer, no refusal.
+    const count = await engine.countKeywordPages('   ', { excludePrivate: true });
+    const search = await engine.searchKeywordPages('   ', { excludePrivate: true }, { limit: 10 });
+    const access = await engine.readCallerPageAccess([], { policy: 'access' });
+    expect(count).toBe(0);
+    expect(search).toEqual([]);
+    expect(access).toEqual([]);
+    // Normalized cross-arm observables: the empty answers, nothing refused.
+    return { count, search, access };
+  });
+
   // The sweep of every callerless baseline that judges folder rules, on a seeded copy of a restricted primary:
   // every tier refuses by name — the hop after its lineage guard, the page and fact tiers through their members'
   // lineage guards — because the copy holds no rules or stamps to judge by and the copy must never serve what the
@@ -928,6 +946,6 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     if (!rustArmRequested()) return;
     const tally = rustArmTally('test/engine-parity/snapshot-record-privacy.test.ts');
     expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-      .toEqual({ compared: 10, refused: 2, diverged: 0 });
+      .toEqual({ compared: 11, refused: 2, diverged: 0 });
   });
 });

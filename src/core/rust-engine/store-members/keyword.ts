@@ -34,7 +34,7 @@ import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
-import { CALLER_RECORD, PAGE_ROWS_CALLER, callerTiers, refuseUnmodelledLineage, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
+import { CALLER_RECORD, PAGE_ROWS_CALLER, callerTiers, refuseSeededCopyRead, refuseUnmodelledLineage, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
 
 type FuzzyHit = { slug: string; similarity: number } | null;
 
@@ -216,10 +216,13 @@ export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts]
 
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
   const options = await keywordOptions(brain, 'countKeywordPages', query, opts, () => callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
-  // The lineage and seeded-copy guard runs before the empty-query return: an empty query answers 0 on a native
-  // store (SQL byte-identical), but a seeded copy refuses by name instead of answering from the empty rulebook.
+  if (query.trim() === '') {
+    // An empty query answers 0 on a native store, exactly as SQL does — including under a closed owner-only
+    // mark, because the lineage refusals run only for a real query. A seeded copy still refuses by name.
+    await refuseSeededCopyRead(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
+    return 0;
+  }
   await refuseUnmodelledLineage(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
-  if (query.trim() === '') return 0;
   options.handles = slugHandles(query, true) ?? [];
   return Number(await storeCall({ member: 'countKeywordPages' }, () => brain.countKeywordPages(query, options)));
 };
@@ -227,10 +230,13 @@ export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & 
 export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | undefined, page: KeywordPageWindow], SearchResult[]> =
   async (brain, query, opts, page) => {
     const options = await keywordOptions(brain, 'searchKeywordPages', query, opts, () => callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
-    // The guard runs before the empty-query return, exactly as countKeywordPages: a seeded copy never answers
-    // from its empty rulebook, an empty query on a native store still answers [] (SQL byte-identical).
+    if (query.trim() === '') {
+      // An empty query answers [] on a native store, exactly as SQL does — including under a closed owner-only
+      // mark, because the lineage refusals run only for a real query. A seeded copy still refuses by name.
+      await refuseSeededCopyRead(brain, 'searchKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
+      return [];
+    }
     await refuseUnmodelledLineage(brain, 'searchKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
-    if (query.trim() === '') return [];
     options.handles = slugHandles(query, true) ?? [];
     options.limit = wholeCount('searchKeywordPages', page?.limit, 'a page limit');
     options.offset = wholeCount('searchKeywordPages', page?.offset ?? 0, 'a page offset');
