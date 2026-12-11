@@ -62,10 +62,13 @@ and `grant_repair_reasons` `{}`, `bound_max_concurrent` 1, `delegated_namespace`
 
 `readOauthClient` serves the by-client-id reads of `access.ts` (`access check --client`), `harness/client-setup.ts`,
 `agent-register.ts` (reissue), `minions/submission-authority.ts` (two reads), `shared-skills/policy.ts`,
-`access/requester-scope.ts`, `persistence/effect-facts.ts`, `persistence/authority.ts` (the takes-holders read),
+`access/requester-scope.ts`, `persistence/effect-facts.ts`,
 `persistence/page-visibility.ts` (`defaultSourceMemberWriter`, the client's `member_id`). The separate grant re-check in
 `authorizeWrite` calls `readOAuthClientWriteGrant`, which still refuses on Rust; it does not fall back to
-`readOauthClient` ([journal.md](journal.md)).
+`readOauthClient` ([journal.md](journal.md)). `persistence/authority.ts` no longer calls `readOauthClient`: its takes-holders
+read and the member-binding re-check of a stored write (`member_id`) are named-column raw `SELECT`s on `oauth_clients`, which
+a Rust brain refuses (`raw_sql`). A stored write on Rust already refuses at `readOAuthClientWriteGrant` before either read
+in `authorizeStoredRequest`; the admission-time member check is the first of them a Rust brain meets.
 `listOauthClients` serves `listClientRows` (`commands/auth-client-rows.ts`, behind `gbrain auth clients`), which picks the
 columns it shows out of each row, and the duplicate-name check of `src/commands/agent-register.ts`, which filters the rows by
 `client_name` and `deleted_at`; a brain from before a column returns rows without it, so the old six-step projection

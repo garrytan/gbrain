@@ -94,6 +94,10 @@ through `readCredentialBindingForUpdate`; both reads are served on Rust.
 `authorizeWrite` (`src/core/persistence/authority.ts`) calls `readAccessTokenWriteGrant` when it re-checks a write a legacy
 token owns. On PGLite and Postgres it rejects a missing or revoked token and checks the current grant. On Rust the
 engine member refuses; neither the native primitive nor `readAccessTokenReceiptGrant` makes that authorization path served.
+`authorizeTakeHolder` in the same file reads the token's takes-holders grant through `readAccessTokenWriteGrant` too, so on Rust it
+refuses the same way. The member-binding re-check of a stored write (`access_tokens.member_id`) is a named-column raw `SELECT`,
+which a Rust brain also refuses (`raw_sql`); a stored write already refuses at `readAccessTokenWriteGrant` before either
+read in `authorizeStoredRequest`.
 `credentialScopeFor` (`src/core/access/requester-scope.ts`) calls `readLiveAccessTokenScope` for an agent job's legacy token,
 so the requester-scope gate compares its real creation time with the time the brain began to serve several people.
 
