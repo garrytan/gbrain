@@ -221,6 +221,14 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-71b
   // part7b-72
   // part7b-7375
+  'listContactRowPages': 'out-of-scope:repair-fence-scans (member=listContactRowPages; SQL=src/core/engine-sql/part7b-7375-f.ts; parity=test/engine-parity/part7b-7375-f.test.ts; exact master SQL/binds pinned by test/part7b-7375-f-master-sql-pin.test.ts)',
+  'listSplitFactsPages': 'out-of-scope:repair-fence-scans (member=listSplitFactsPages; SQL=src/core/engine-sql/part7b-7375-f.ts; parity=test/engine-parity/part7b-7375-f.test.ts; exact master SQL/binds pinned by test/part7b-7375-f-master-sql-pin.test.ts)',
+  'listAtomFenceCandidates': 'out-of-scope:repair-fence-scans (member=listAtomFenceCandidates; SQL=src/core/engine-sql/doctor-derived.ts; parity=test/engine-parity/part7b-7375-f.test.ts; exact master SQL/binds pinned by test/part7b-7375-f-master-sql-pin.test.ts)',
+  'listPageTruths': 'out-of-scope:repair-fence-scans (member=listPageTruths; SQL=src/core/engine-sql/doctor-derived.ts; parity=test/engine-parity/part7b-7375-f.test.ts; exact master SQL/binds pinned by test/part7b-7375-f-master-sql-pin.test.ts)',
+  'listConnectorFencePages': 'out-of-scope:timeline-repair-reads (member=listConnectorFencePages; SQL=src/core/engine-sql/part7b-7375-f.ts; parity=test/engine-parity/part7b-7375-f.test.ts; exact master SQL/binds pinned by test/part7b-7375-f-master-sql-pin.test.ts)',
+  'listDateBulletPages': 'out-of-scope:timeline-repair-reads (member=listDateBulletPages; SQL=src/core/engine-sql/part7b-7375-f.ts; parity=test/engine-parity/part7b-7375-f.test.ts; exact master SQL/binds pinned by test/part7b-7375-f-master-sql-pin.test.ts)',
+  'listMaterializedMarkerPages': 'out-of-scope:timeline-repair-reads (member=listMaterializedMarkerPages; SQL=src/core/engine-sql/part7b-7375-f.ts; parity=test/engine-parity/part7b-7375-f.test.ts; exact master SQL/binds pinned by test/part7b-7375-f-master-sql-pin.test.ts)',
+  'listTimelineMarkupRows': 'out-of-scope:timeline-repair-reads (member=listTimelineMarkupRows; SQL=src/core/engine-sql/part7b-7375-f.ts; parity=test/engine-parity/part7b-7375-f.test.ts; exact master SQL/binds pinned by test/part7b-7375-f-master-sql-pin.test.ts)',
   // part7b-74
   // part7b-76
   'advanceEffectRow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
