@@ -136,7 +136,7 @@ async function claimFingerprints(engine: BrainEngine, backend: string): Promise<
 }
 parityTest('belief purge reaches events recorded under a purged claim\'s legacy fingerprint', {
   methods: ['computeFactFingerprints', 'listBeliefCarrierEvents', 'rewriteBeliefEventFields', 'rechainBeliefPriorHash',
-    'redactPurgedBeliefKeys', 'readBeliefEventValue', 'readBeliefHistoryRows'],
+    'redactPurgedBeliefKeys', 'readBeliefEventValue'],
 }, (engine, backend) => withV353Fingerprint(engine, backend, async () => {
   const { current, legacy } = await claimFingerprints(engine, backend);
   if (backend === 'postgres') expect(legacy[0]).not.toBe(current[0]); // en_US.utf8 Postgres: the legacy hash is another one (PGLite's C.UTF-8 fold is its current one)

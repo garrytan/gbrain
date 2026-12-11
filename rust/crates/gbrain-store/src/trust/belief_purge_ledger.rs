@@ -8,9 +8,13 @@
 //!   page holds.
 //! - `redactPurgedBeliefKeys`: the source's fact and take events with one of the fingerprints, and
 //!   every event of the lifetimes, lose value, value hash and prior hash and are marked purged,
-//!   unless already so. `legacyClaims` names claims that may have a pre-v341 Postgres fingerprint;
-//!   the store has always folded the one explicit list, so none of its events carries such a
-//!   fingerprint and the claims match nothing here (as `readLegacyClaimFingerprints` answers none).
+//!   unless already so. `legacyClaims` names claims that may have a pre-v353 Postgres fingerprint
+//!   (`factFingerprintV2Sql`, the `en_US.utf8` locale fold): fact and take events with such a claim's
+//!   v2 fingerprint, where it differs from the store's current one, and whose stored `fact` or `claim`
+//!   has the claim's current fingerprint, are matched too, with every fact and take event of their
+//!   subject keys (`legacySubjectKeysSql`). A Rust store holds such events when a shadow seed, shadow
+//!   follow or restore copies them from an upgraded Postgres brain (`insertBeliefEvents` keeps the
+//!   caller's `claim_fp`). `readLegacyClaimFingerprints` itself still answers none.
 //! - `listBeliefCarrierEvents`, `readBeliefEventValue`, `rewriteBeliefEventFields`,
 //!   `rechainBeliefPriorHash`: the carrying-field redaction's keyset read, value read, rewrite (the
 //!   prior hash stays only while an earlier event of the subject has it as value hash) and the
@@ -160,6 +164,46 @@ fn source_events(read: &dyn KvRead, source_id: &str) -> Result<Vec<(Vec<u8>, Eve
     }
     out.sort_by_key(|(_, rec)| rec.id);
     Ok(out)
+}
+
+/// `legacySubjectKeysSql`: the subject keys of the source's fact and take events recorded under the pre-v353 (locale-fold)
+/// fingerprint of one of the claims, where that fingerprint differs from the store's current one and the event's stored
+/// `fact` (else `claim`) has the claim's current fingerprint. A shadow seed, a shadow follow or a restore copies such events
+/// from an upgraded Postgres brain as they are, so the purge reaches them as it does on PGLite and Postgres; every fact and
+/// take event of those subjects is then redacted, as the SQL does.
+fn legacy_subject_keys(
+    read: &dyn KvRead,
+    events: &[(Vec<u8>, EventRecord)],
+    claims: &[String],
+) -> Result<BTreeSet<String>> {
+    let mut keys = BTreeSet::new();
+    if claims.is_empty() {
+        return Ok(keys);
+    }
+    let matcher = WithdrawalMatcher::load(read)?;
+    // v2 hash -> the current fingerprints of the claims it stands for (two claims may share one v2 hash)
+    let mut legacy: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for claim in claims {
+        let (current, v2) = (matcher.current(claim), matcher.locale_v2(claim));
+        if v2 != current {
+            legacy.entry(v2).or_default().insert(current);
+        }
+    }
+    for (_, rec) in events {
+        let (Some(fp), Some(_)) = (rec.claim_fp.as_deref(), rec.value.as_ref()) else {
+            continue;
+        };
+        let Some(currents) = legacy.get(fp) else {
+            continue;
+        };
+        let recorded = field_text(&rec.value, "fact").or_else(|| field_text(&rec.value, "claim"));
+        if matches!(rec.subject_kind.as_str(), "fact" | "take")
+            && recorded.is_some_and(|text| currents.contains(&matcher.current(&text)))
+        {
+            keys.insert(rec.subject_key.clone());
+        }
+    }
+    Ok(keys)
 }
 
 /// The source's event with `id`, with its key.
@@ -315,9 +359,12 @@ impl Store {
         let fps: BTreeSet<&str> = q.claim_fps.iter().map(String::as_str).collect();
         self.write(|tx| {
             let mut marked = 0u64;
-            for (key, mut rec) in source_events(&*tx, &q.source_id)? {
+            let events = source_events(&*tx, &q.source_id)?;
+            let legacy_keys = legacy_subject_keys(&*tx, &events, &q.legacy_claims)?;
+            for (key, mut rec) in events {
                 let by_claim = matches!(rec.subject_kind.as_str(), "fact" | "take")
-                    && rec.claim_fp.as_deref().is_some_and(|fp| fps.contains(fp));
+                    && (rec.claim_fp.as_deref().is_some_and(|fp| fps.contains(fp))
+                        || legacy_keys.contains(rec.subject_key.as_str()));
                 let by_lifetime = rec
                     .page_lifetime
                     .as_ref()
@@ -934,6 +981,205 @@ mod tests {
                 )
                 .unwrap(),
             vec!["f1", "t2"]
+        );
+    }
+
+    // Pre-v353 (`en_US.utf8` locale fold) fingerprints, `factFingerprintV2Sql` on Postgres 16, and the native current ones.
+    const A85: &str = "Alpha\u{85}Beta.";
+    const A85_V2: &str = "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec";
+    const E1680: &str = "Echo\u{1680}Foxtrot.";
+    const E1680_V2: &str = "bcd2fed2137b72aad69150ebc3c6571ae6bdcde07fb0afced5fbf4a8a6b669b6";
+    const A1680: &str = "Alpha\u{1680}Beta.";
+    // the v2 of A1680 is the native current fingerprint of A85
+    const A1680_V2: &str = "1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1";
+    const G85: &str = "Gamma\u{85}Delta take.";
+    const G85_V2: &str = "3d4bef025412dda45f2ffab0f48ffb959e269f12491ceb1796ca32051b3d68f4";
+
+    fn current(text: &str) -> String {
+        crate::trust::fingerprint::native::fact_fingerprint(text)
+    }
+
+    fn fact_value(key: &str, claim: &str) -> String {
+        json!({ key: claim, "context": "old" }).to_string()
+    }
+
+    /// An event as a seed or restore copies it: the caller's `claim_fp` verbatim, the claim in the stored value.
+    fn legacy(store: &Store, n: usize, kind: &str, key: &str, fp: &str, field: &str, claim: &str) {
+        let value = fact_value(field, claim);
+        insert(
+            store,
+            &Ev {
+                claim_fp: Some(fp),
+                value_hash: Some("h"),
+                ..ev(n, kind, key, Some(&value))
+            },
+        );
+    }
+
+    fn redact(store: &Store, claims: &[&str], legacy: &[&str]) -> u64 {
+        store
+            .redact_purged_belief_keys(&RedactPurgedKeys {
+                source_id: "default".into(),
+                claim_fps: claims.iter().map(|c| current(c)).collect(),
+                lifetimes: Vec::new(),
+                legacy_claims: legacy.iter().map(|c| (*c).to_owned()).collect(),
+            })
+            .unwrap()
+    }
+
+    fn purged(store: &Store, id: u64) -> bool {
+        let e = event(store, id);
+        e.purged && e.value.is_none() && e.value_hash.is_none() && e.prior_hash.is_none()
+    }
+
+    #[test]
+    fn a_purge_reaches_fact_and_take_events_recorded_under_the_pre_v353_fingerprint() {
+        let store = store();
+        legacy(&store, 1, "fact", "f85", A85_V2, "fact", A85);
+        legacy(&store, 2, "fact", "f1680", E1680_V2, "fact", E1680);
+        legacy(&store, 3, "take", "t85", G85_V2, "claim", G85);
+        // a later event of the subject under another fingerprint goes with it, as the SQL's subject-key join does
+        insert(
+            &store,
+            &Ev {
+                claim_fp: Some("edited-fp"),
+                prior_hash: Some("h"),
+                ..ev(4, "fact", "f85", Some(&fact_value("fact", "Alpha edited")))
+            },
+        );
+        insert(
+            &store,
+            &Ev {
+                claim_fp: Some("control-fp"),
+                ..ev(5, "fact", "control", Some(&fact_value("fact", "Unrelated")))
+            },
+        );
+        // a link event of the same key is not a fact or take event
+        insert(&store, &ev(6, "link", "f85", Some(r#"{"context":"kept"}"#)));
+        assert_eq!(redact(&store, &[A85, E1680, G85], &[A85, E1680, G85]), 4);
+        assert!((1..=4).all(|id| purged(&store, id)));
+        assert!(!event(&store, 5).purged && event(&store, 5).value.is_some());
+        assert!(!event(&store, 6).purged && event(&store, 6).value.is_some());
+        assert_eq!(redact(&store, &[A85, E1680, G85], &[A85, E1680, G85]), 0);
+    }
+
+    #[test]
+    fn a_legacy_match_needs_the_claim_in_the_stored_value_and_a_differing_v2() {
+        let store = store();
+        // the v2 fingerprint of A85, but the stored claim is another one: not matched
+        insert(
+            &store,
+            &Ev {
+                claim_fp: Some(A85_V2),
+                ..ev(
+                    1,
+                    "fact",
+                    "other",
+                    Some(&fact_value("fact", "Some other claim")),
+                )
+            },
+        );
+        // no value: not matched, as `e.value IS NOT NULL` leaves it
+        insert(
+            &store,
+            &Ev {
+                claim_fp: Some(A85_V2),
+                ..ev(2, "fact", "empty", None)
+            },
+        );
+        // an ASCII claim has the same v2 and current fingerprint: only `claimFps` reach it
+        insert(
+            &store,
+            &Ev {
+                claim_fp: Some("sibling-fp"),
+                ..ev(3, "fact", "ascii", Some(&fact_value("fact", "Plain claim")))
+            },
+        );
+        insert(
+            &store,
+            &Ev {
+                claim_fp: Some(&current("Plain claim")),
+                ..ev(4, "fact", "ascii", Some(&fact_value("fact", "Plain claim")))
+            },
+        );
+        assert_eq!(redact(&store, &[], &[A85, "Plain claim"]), 0);
+        assert!((1..=4).all(|id| !event(&store, id).purged));
+        assert_eq!(redact(&store, &["Plain claim"], &[A85, "Plain claim"]), 1);
+        assert!(purged(&store, 4) && !event(&store, 3).purged);
+    }
+
+    #[test]
+    fn two_claims_sharing_a_hash_across_the_folds_do_not_match_each_other() {
+        let store = store();
+        // A1680's v2 is A85's native current fingerprint: an A85 event under its current fingerprint is not A1680's legacy event
+        assert_eq!(current(A85), A1680_V2);
+        insert(
+            &store,
+            &Ev {
+                claim_fp: Some(A1680_V2),
+                ..ev(1, "fact", "f85", Some(&fact_value("fact", A85)))
+            },
+        );
+        assert_eq!(redact(&store, &[], &[A1680]), 0);
+        assert!(!event(&store, 1).purged);
+        // and an event of A1680 under that v2 is reached
+        insert(
+            &store,
+            &Ev {
+                claim_fp: Some(A1680_V2),
+                ..ev(2, "fact", "f1680", Some(&fact_value("fact", A1680)))
+            },
+        );
+        assert_eq!(redact(&store, &[], &[A1680]), 1);
+        assert!(purged(&store, 2) && !event(&store, 1).purged);
+    }
+
+    #[test]
+    fn a_legacy_match_stays_inside_the_source_and_leaves_an_en_us_store_to_its_own_fingerprints() {
+        let store = store();
+        insert(
+            &store,
+            &Ev {
+                claim_fp: Some(A85_V2),
+                ..ev(1, "fact", "f85", Some(&fact_value("fact", A85)))
+            },
+        );
+        let other = store
+            .redact_purged_belief_keys(&RedactPurgedKeys {
+                source_id: "missing".into(),
+                claim_fps: Vec::new(),
+                lifetimes: Vec::new(),
+                legacy_claims: vec![A85.into()],
+            })
+            .unwrap();
+        assert_eq!(other, 0);
+        // an en_US store folds as the locale does: its current fingerprint of A85 is the v2 one, so the claim fingerprints reach it
+        let seeded = crate::test_support::store();
+        seeded
+            .configure_seed_fingerprint_context("legacy-match", "en-us-v1")
+            .unwrap();
+        seeded
+            .import_relation("legacy-match", "sources", Vec::new())
+            .unwrap();
+        insert(
+            &seeded,
+            &Ev {
+                claim_fp: Some(A85_V2),
+                ..ev(1, "fact", "f85", Some(&fact_value("fact", A85)))
+            },
+        );
+        assert_eq!(redact(&seeded, &[], &[A85]), 0);
+        assert!(!event(&seeded, 1).purged);
+        assert_eq!(
+            seeded
+                .redact_purged_belief_keys(&RedactPurgedKeys {
+                    source_id: "default".into(),
+                    claim_fps: vec![A85_V2.into()],
+                    lifetimes: Vec::new(),
+                    legacy_claims: vec![A85.into()],
+                })
+                .unwrap(),
+            1
         );
     }
 }
