@@ -1169,6 +1169,9 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
         const matched = Boolean(commandIdempotencyKey && (desc.activeRunId === commandIdempotencyKey || desc.activeIdempotencyKey === commandIdempotencyKey));
         return { outcome: 'native_running', native_session_id: this._nativeSessionId, ...(matched ? { command_confirmed: true } : {}) };
       }
+      if (st !== 'idle') {
+        return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId, detail: st ? 'unknown_status_' + st : 'missing_status' };
+      }
       if (commandIdempotencyKey) {
         const histLimit = 25;
         const hist = await this.sendRequest('chat.history', { sessionKey: this._nativeSessionId, limit: histLimit });

@@ -1098,11 +1098,26 @@ export class RelayV2WorkerDaemon {
     }
   }
 
+  private async resolveOrReattachSession(sessionId: string, expectedEpoch: number | null): Promise<ManagedSession | undefined> {
+    const active = this.sessions.get(sessionId);
+    if (active && active.session.isAlive) return active;
+    const detached = this.detachedSessions.get(sessionId);
+    if (!detached) return active;
+    if (expectedEpoch !== null && detached.leaseEpoch !== expectedEpoch) { this.detachedSessions.delete(sessionId); return undefined; }
+    const r = await reattachDetachedGatewaySession(this.buildRecoveryCtx(), detached);
+    if (!r.ok) return undefined;
+    this.selfFence.trackSession(sessionId, this.now());
+    return r.managed;
+  }
+
   private async execSteerCommand(cmd: PulledWorkerCommand): Promise<void> {
     if (Date.parse(cmd.attempt_expires_at) <= this.now() || !this.selfFence.checkSessionSync(cmd.session_id)) {
       return;
     }
-    const managed = this.sessions.get(cmd.session_id);
+    const managed = await this.resolveOrReattachSession(cmd.session_id, cmd.expected_epoch);
+    if (Date.parse(cmd.attempt_expires_at) <= this.now() || !this.selfFence.checkSessionSync(cmd.session_id)) {
+      return;
+    }
     if (!managed || !managed.session.isAlive) {
       await this.opts.rpc.ack({
         target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,
@@ -1166,7 +1181,10 @@ export class RelayV2WorkerDaemon {
     if (Date.parse(cmd.attempt_expires_at) <= this.now() || !this.selfFence.checkSessionSync(cmd.session_id)) {
       return;
     }
-    const managed = this.sessions.get(cmd.session_id);
+    const managed = await this.resolveOrReattachSession(cmd.session_id, cmd.expected_epoch);
+    if (Date.parse(cmd.attempt_expires_at) <= this.now() || !this.selfFence.checkSessionSync(cmd.session_id)) {
+      return;
+    }
     const nativeRequestId = typeof cmd.payload.native_request_id === 'string' ? cmd.payload.native_request_id : '';
     const decision = (cmd.payload.decision as RelayV2ApprovalDecision) ?? 'deny';
     const optionId = typeof cmd.payload.option_id === 'string' ? cmd.payload.option_id : undefined;

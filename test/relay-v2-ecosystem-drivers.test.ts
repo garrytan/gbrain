@@ -483,6 +483,7 @@ function startMockOpenClawGatewayServer(opts: {
     stop: () => {},
   };
   const sessions = new Map<string, { status: string; activeRunId: string | null; history: Array<Record<string, unknown>> }>();
+  const pendingApprovalsByKey = new Map<string, Record<string, unknown>>();
   let sesCounter = 0;
 
   const fullMessages = new Map<string, string>();
@@ -560,6 +561,11 @@ function startMockOpenClawGatewayServer(opts: {
         }
 
         if (frame.method === 'sessions.subscribe') {
+          const key = String(params.sessionKey ?? '');
+          const pendingApr = pendingApprovalsByKey.get(key);
+          if (pendingApr) {
+            ws.send(JSON.stringify({ type: 'event', event: 'approval.requested', payload: { sessionKey: key, ...pendingApr } }));
+          }
           ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { subscribed: true } }));
           return;
         }
@@ -621,6 +627,16 @@ function startMockOpenClawGatewayServer(opts: {
             ws.close(1011, 'simulated_mid_send_drop');
             return;
           }
+          if (msg === 'HOLD_PENDING_APPROVAL') {
+            const apr = { approvalId: 'apr_reconn_1', actionKind: 'command', title: 'Approve reconnect check', action: { argv: ['git', 'status'], cwd_rel: '.' } };
+            pendingApprovalsByKey.set(key, apr);
+            if (sess) { sess.status = 'running'; sess.activeRunId = idem; }
+            ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { runId: idem, status: 'running' } }));
+            setTimeout(() => {
+              ws.send(JSON.stringify({ type: 'event', event: 'approval.requested', payload: { sessionKey: key, ...apr } }));
+            }, 10);
+            return;
+          }
           if (sess) {
             sess.status = 'running';
             sess.activeRunId = idem;
@@ -673,6 +689,14 @@ function startMockOpenClawGatewayServer(opts: {
         }
 
         if (frame.method === 'approval.resolve') {
+          const aprId = String(params.approvalId ?? '');
+          for (const [k, v] of pendingApprovalsByKey) {
+            if (v.approvalId === aprId) {
+              pendingApprovalsByKey.delete(k);
+              const s = sessions.get(k);
+              if (s) { s.status = 'idle'; s.activeRunId = null; }
+            }
+          }
           ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { resolved: true } }));
           return;
         }
@@ -2362,6 +2386,12 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
       const cmd = store.prepareStatement('SELECT status, error_code FROM relay_v2_commands WHERE command_id = ?').get(hgDropCmdId) as { status: string; error_code: string | null } | null;
       return store.getSession(sid3)?.status === 'idle' && cmd?.status === 'rejected' && cmd.error_code === 'not_applied_after_reconcile';
     }, 6_000);
+    const stop3 = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_stop',
+      args: { session_id: sid3, mode: 'stop_session', idempotency_key: 'idem_rec_hg_stop_1' },
+    });
+    expect(stop3.ok).toBe(true);
+    await waitFor(() => store.getSession(sid3)?.status === 'cancelled', 5_000);
 
     // (d) Handoff-activated OpenClaw session: transportOnly disconnect preserves recovery metadata -> reconcile reattaches & recovers!
     const dstGrant = issueRelayV2Grant(store, {
@@ -2420,6 +2450,108 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
     });
     expect(hoStop.ok).toBe(true);
     await waitFor(() => store.getSession(sid4)?.status === 'cancelled', 5_000);
+
+    // (e) Idle transport drop followed by plain steer AND pending-approval drop followed by session_approve must both reattach cleanly!
+    const s5Res = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_start',
+      args: { harness: 'openclaw', driver_id: OPENCLAW_GATEWAY_DRIVER_ID, target_id: daemon.targetId, workspace_handle: 'my-app', prompt: 'init 5', idempotency_key: 'idem_rec_idle_steer_start' },
+    });
+    expect(s5Res.ok).toBe(true);
+    const sid5 = String(s5Res.data!.session_id);
+    await waitFor(() => store.getSession(sid5)?.status === 'idle', 5_000);
+    clawMock.closeAllSockets();
+    await waitFor(() => daemon.getActiveSessionCount() === 0, 3_000);
+
+    const idleDropSteer = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_steer',
+      args: { session_id: sid5, text: 'after idle drop', mode: 'auto', idempotency_key: 'idem_rec_idle_steer_1' },
+    });
+    expect(idleDropSteer.ok).toBe(true);
+    await waitFor(() => {
+      const evs = store.prepareStatement("SELECT payload_json FROM relay_v2_session_events WHERE session_id = ? AND kind = 'message.complete'").all(sid5) as Array<{ payload_json: string }>;
+      return evs.some((e) => e.payload_json.includes('CLAW_REPLY:after idle drop'));
+    }, 5_000);
+    await waitFor(() => store.getSession(sid5)?.status === 'idle', 5_000);
+
+    // Trigger pending approval, drop socket while pending, then resolve via session_approve -> must reattach & apply!
+    const aprTrigger = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_steer',
+      args: { session_id: sid5, text: 'HOLD_PENDING_APPROVAL', mode: 'auto', idempotency_key: 'idem_rec_apr_trigger' },
+    });
+    expect(aprTrigger.ok).toBe(true);
+    let pendingAprId = '';
+    let pendingAprSha = '';
+    await waitFor(() => {
+      const row = store.prepareStatement("SELECT approval_id, canonical_action_sha256 FROM relay_v2_approvals WHERE session_id = ? AND native_request_id = 'apr_reconn_1'").get(sid5) as { approval_id: string; canonical_action_sha256: string } | null;
+      if (row) { pendingAprId = row.approval_id; pendingAprSha = row.canonical_action_sha256; return true; }
+      return false;
+    }, 5_000);
+    clawMock.closeAllSockets();
+    await waitFor(() => daemon.getActiveSessionCount() === 0, 3_000);
+
+    const aprRes = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_approve',
+      args: { session_id: sid5, approval_id: pendingAprId, decision: 'approve', expected_canonical_sha256: pendingAprSha, idempotency_key: 'idem_rec_apr_resolve' },
+    });
+    expect(aprRes.ok).toBe(true);
+    const aprCmdId = String(aprRes.data!.command_id);
+    await waitFor(() => {
+      const cmd = store.prepareStatement('SELECT status FROM relay_v2_commands WHERE command_id = ?').get(aprCmdId) as { status: string } | null;
+      return cmd?.status === 'applied';
+    }, 5_000);
+
+    // (f) Unrecognized gateway statuses ('queued', 'pending') must return native_unconfirmable without command_confirmed on BOTH OpenCode V2 and OpenClaw!
+    const unkEnc = new TextEncoder();
+    let unkSseCtrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const unkOcSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === '/api/info') return Response.json({ version: '2.1.0' });
+        if (u.pathname === '/api/session' && req.method === 'POST') return Response.json({ id: 'oc_unk_1' });
+        if (u.pathname === '/api/event') {
+          return new Response(new ReadableStream<Uint8Array>({ start(c) { unkSseCtrl = c; c.enqueue(unkEnc.encode(': ok\n\n')); } }), {
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        }
+        if (u.pathname === '/api/session/oc_unk_1/message') return Response.json({ status: 'queued', messages: [] });
+        return new Response('not found', { status: 404 });
+      },
+    });
+    cleanups.push(() => { try { unkSseCtrl?.close(); } catch { /* ignore */ } unkOcSrv.stop(true); });
+    const unkOcSess = await startOpenCodeV2Session({
+      sessionId: 'sess_oc_unk', cwd: repoDir, baseUrl: 'http://127.0.0.1:' + unkOcSrv.port, onEvent: () => {},
+    });
+    cleanups.push(() => unkOcSess.disposeLocalTransport());
+    const ocUnkRec = await unkOcSess.reconcileWithServer('idem_queued_oc_1');
+    expect(ocUnkRec.outcome).toBe('native_unconfirmable');
+    expect(ocUnkRec.command_confirmed).toBeUndefined();
+
+    const unkClawSrv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response('upgrade', { status: 426 }); },
+      websocket: {
+        open(ws) { ws.send(JSON.stringify({ type: 'event', event: 'connect.challenge', payload: { nonce: 'n_unk', ts: Date.now(), protocol: 4, maxProtocol: 4 } })); },
+        message(ws, raw) {
+          const f = JSON.parse(String(raw));
+          if (f.method === 'connect') ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { protocol: 4 } }));
+          else if (f.method === 'sessions.create') ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { sessionKey: 'claw_unk_1' } }));
+          else if (f.method === 'sessions.subscribe') ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { subscribed: true } }));
+          else if (f.method === 'sessions.describe') ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { sessionKey: 'claw_unk_1', status: 'queued' } }));
+          else if (f.method === 'chat.history') ws.send(JSON.stringify({ type: 'res', id: f.id, ok: true, payload: { messages: [] } }));
+        },
+      },
+    });
+    cleanups.push(() => unkClawSrv.stop(true));
+    const unkClawSess = await startOpenClawGatewaySession({
+      sessionId: 'sess_claw_unk', cwd: repoDir, url: loopbackWsUrl(unkClawSrv.port!, '/v4'), onEvent: () => {},
+    });
+    cleanups.push(() => unkClawSess.disposeLocalTransport());
+    const clawUnkRec = await unkClawSess.reconcileWithServer('idem_queued_claw_1');
+    expect(clawUnkRec.outcome).toBe('native_unconfirmable');
+    expect(clawUnkRec.command_confirmed).toBeUndefined();
   });
 });
 

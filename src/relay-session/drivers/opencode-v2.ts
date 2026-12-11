@@ -984,23 +984,30 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
     if (status === 'idle') {
       this._runningTurn = false;
       this._turnStateUncertain = false;
-    } else if (this._turnStateUncertain && !commandIdempotencyKey) {
-      return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId };
-    }
-    if (commandIdempotencyKey) {
-      const found = matchesCmd(commandIdempotencyKey);
-      if (status === null && !found && this._turnStateUncertain) {
-        return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId };
+      if (commandIdempotencyKey) {
+        const found = matchesCmd(commandIdempotencyKey);
+        return {
+          outcome: found ? 'native_idle_applied' : 'native_idle_not_applied',
+          native_session_id: this._nativeSessionId,
+          command_confirmed: true,
+        };
       }
       return {
-        outcome: found ? 'native_idle_applied' : 'native_idle_not_applied',
+        outcome: messages.length > 0 ? 'native_idle_applied' : 'native_idle_not_applied',
+        native_session_id: this._nativeSessionId,
+      };
+    }
+    if (status === null && commandIdempotencyKey && !this._turnStateUncertain && matchesCmd(commandIdempotencyKey)) {
+      return {
+        outcome: 'native_idle_applied',
         native_session_id: this._nativeSessionId,
         command_confirmed: true,
       };
     }
     return {
-      outcome: messages.length > 0 ? 'native_idle_applied' : 'native_idle_not_applied',
+      outcome: 'native_unconfirmable',
       native_session_id: this._nativeSessionId,
+      detail: status ? 'unknown_status_' + status : 'missing_status',
     };
   }
 
