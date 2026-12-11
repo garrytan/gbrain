@@ -43,6 +43,11 @@ const reads: Array<[string, (e: BrainEngine) => Promise<unknown>, unknown]> = [
   ['searchKeyword', e => e.searchKeyword('alpha', { excludePrivate: true }), []],
   ['searchTitles', e => e.searchTitles('alpha', { excludePrivate: true }), []],
   ['listSupersessions', e => e.listSupersessions('default', { excludePrivate: true }), []],
+  // The trust-tier withdrawals (carbon check #6 MUST 4): the same closure and owner-only marks gate them, now
+  // through refuseUnmodelledLineage like every other policy-scoped member.
+  ['readReplacementTarget', e => e.readReplacementTarget({ targetId: 1, sourceId: 'default', excludePrivate: true, ownPage: null, lock: false } as never), null],
+  ['readClaimWithdrawal', e => e.readClaimWithdrawal({ sourceId: 'default', visibility: 'world', fact: 'alpha beta gamma secret', entitySlug: 'notes/derived-note', ownPage: null, excludePrivate: true } as never), { hidden: false, row: null }],
+  ['readMemberPageWithdrawal', e => e.readMemberPageWithdrawal({ sourceId: 'default', visibility: 'world', fact: 'alpha beta gamma secret', entitySlug: 'notes/derived-note', page: null, owner: false, identity: [] as string[], satisfied: [] as string[], excludePrivate: true } as never), null],
 ];
 
 for (const backend of testBackends()) describe(`Part 5 global lineage closure [${backend}]`, () => {
@@ -77,7 +82,8 @@ for (const backend of testBackends()) describe(`Part 5 global lineage closure [$
       for (const [member, run] of reads) {
         if (member === 'readExactSnippetChunks' || member === 'listExactRescanChunks' || member === 'listFactsByEntity' || member === 'getOntology'
           || member === 'readRetirementHop member_access' || member === 'readRetirementHop caller'
-          || member === 'searchKeyword' || member === 'searchTitles' || member === 'listSupersessions') continue;
+          || member === 'searchKeyword' || member === 'searchTitles' || member === 'listSupersessions'
+          || member === 'readReplacementTarget' || member === 'readClaimWithdrawal' || member === 'readMemberPageWithdrawal') continue;
         const value = await run(primary);
         if (member === 'listWantedPages') expect(value).toMatchObject({ total: 1 });
         else expect((value as unknown[]).length).toBeGreaterThan(0);

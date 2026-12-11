@@ -29,6 +29,7 @@
  * by the schema version the context carries. The two forms are the same test, so the comparison reads both as one.
  */
 import { ownerOnlyPageSql } from '../../access/owner-only.ts';
+import { isOwnerIpcSignal, requestSignal } from '../../request-signal.ts';
 import {
   currentCallerAccess,
   ownerReadPolicyFragment,
@@ -270,7 +271,9 @@ const NATIVE_ROOT = Symbol.for('gbrain.rust-engine.nativeRoot');
  * same way the cached flag does.
  */
 export function bindStoreNativeRoot(brain: object, root: object): void {
-  (brain as object & { [NATIVE_ROOT]?: object })[NATIVE_ROOT] = root;
+  // Non-enumerable, like the stamp's WeakSet membership: a transaction brain's root binding is invisible to
+  // spread and clone, and only ownSlot (the descriptor read) ever resolves it.
+  Object.defineProperty(brain, NATIVE_ROOT, { value: root, enumerable: false, configurable: false, writable: false });
 }
 /**
  * An own-property read of one of the handle's hidden slots: `Reflect.getOwnPropertyDescriptor`, never a property
@@ -281,8 +284,9 @@ export function bindStoreNativeRoot(brain: object, root: object): void {
 function ownSlot(handle: object, slot: symbol): unknown {
   return Reflect.getOwnPropertyDescriptor(handle, slot)?.value;
 }
-function nativeRootOf(handle: object): object {
-  return (ownSlot(handle, NATIVE_ROOT) as object | undefined) ?? handle;
+function nativeRootOf(handle: object | null | undefined): object | null {
+  if (!handle || typeof handle !== 'object') return null;
+  return (ownSlot(handle, NATIVE_ROOT) as object | null | undefined) ?? handle;
 }
 /**
  * The shadow runner's comparison-only stamp: a hidden marker on the store handle (the same pattern as NATIVE_ROOT,
@@ -296,12 +300,29 @@ function nativeRootOf(handle: object): object {
  * engine method, caller record, owner-IPC route or remote route can name it, set it, or forward it, and a handle
  * crossing a process boundary is rebuilt from the wire without it.
  */
-const COMPARISON_ONLY = Symbol('gbrain.rust-engine.comparisonOnly');
-export function markComparisonOnlyStore(handle: object): void {
-  (nativeRootOf(handle) as object & { [COMPARISON_ONLY]?: true })[COMPARISON_ONLY] = true;
+/** The shadow runner's comparison-only stamp, in a module-private WeakSet keyed on the store's root handle: no
+ * symbol property exists to spread, clone or enumerate ({ ...stamped }, Object.assign({}, stamped) and
+ * structuredClone all read as unstamped), no public engine method can name or set it, and a handle crossing a
+ * process boundary is rebuilt without it. Only the shadow runner adds to it (markComparisonOnlyEngine's callers). */
+const COMPARISON_ONLY_STORES = new WeakSet<object>();
+export function markComparisonOnlyStore(handle: object | null | undefined): void {
+  const root = nativeRootOf(handle);
+  if (root !== null && typeof root === 'object') COMPARISON_ONLY_STORES.add(root);
 }
-export function comparisonOnlyStore(handle: object): boolean {
-  return ownSlot(nativeRootOf(handle), COMPARISON_ONLY) === true;
+export function comparisonOnlyStore(handle: object | null | undefined): boolean {
+  // An owner-IPC server dispatch never inherits the stamp: a socket client's reads run on the serving brain's own
+  // handle (the shadow child's included), so a marked request signal reads as unstamped, fail closed.
+  if (isOwnerIpcSignal(requestSignal())) return false;
+  if (!handle || typeof handle !== 'object') return false;
+  const root = nativeRootOf(handle);
+  return root !== null && typeof root === 'object' && COMPARISON_ONLY_STORES.has(root);
+}
+/** Stamps the engine a comparison runner reads through (its store handle, after connect): the shadow read child, the
+ * write-compare child, the replay child's Rust arm, and the shadow seed fixtures call this. */
+export function markComparisonOnlyEngine(engine: object): void {
+  const openStoreOf = (engine as { openStore?: (member: string) => { brain?: object } }).openStore;
+  const brain = typeof openStoreOf === 'function' ? openStoreOf.call(engine, 'getPage')?.brain : undefined;
+  markComparisonOnlyStore(brain);
 }
 /**
  * A seed transition (a fingerprint context bound, an import, a hold, a relation replace): the store is a copy from
@@ -385,11 +406,10 @@ export async function retirementHopPolicy(brain: StoreBrain | null | undefined, 
   const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
   if (text === baseline) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, baseline, 'p') };
   const access = currentCallerAccess();
-  // The same seeded-copy refusal the policy tiers make: an access-only caller is restricted and its store is a copy,
-  // so its evaluator fails closed by name instead of judging the copy's empty rulebook. A missing handle fails
-  // closed with the same refusal (it cannot be proven native). The callerless member-access baseline serves the
-  // copy (the shadow child answers from it): readRetirementHop's own gate (cli-entities.ts) closes that path after
-  // the lineage guard, so a marked store still refuses under its own name first.
+  // The same seeded-copy refusal the policy tiers make: an access-only caller whose store is a copy has its
+  // evaluator fail closed by name instead of judging the copy's empty rulebook, and a missing handle fails closed
+  // with the same refusal (it cannot be proven native). A stamped shadow store still refuses here for a restricted
+  // caller record (M4); the callerless member-access hop ignores the stamp by its own gate in cli-entities.ts.
   if (access.restricted !== false && (!brain || (await storeNativeCached(brain)) !== true)) {
     refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
   }
@@ -531,8 +551,7 @@ export async function refuseUnmodelledLineage(
   // access_rules rows — and the copy must never serve what the primary hides, so it fails closed by name. The shadow
   // runner's comparison-only stamp is the one exemption: the shadow child's answers are comparison records, never
   // answers a user sees (the engine swap that would serve from a seeded store is plan-only in this build).
-  if (policy !== undefined && !comparisonOnlyStore(brain) && currentCallerAccess().restricted !== false
-    && (!brain || (await storeNativeCached(brain)) !== true)) {
+  if (policy !== undefined && (!brain || (!comparisonOnlyStore(brain) && (await storeNativeCached(brain)) !== true))) {
     refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
   }
 }

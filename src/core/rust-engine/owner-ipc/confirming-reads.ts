@@ -266,18 +266,14 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readPageStampTimes',
   'readStoredPageTier',
   'readRetirementHop',
-  'findPagesByTitles',
   'probeTargetRows',
   'readFreshContentDatabase',
   'readContentSetupSource',
   'hasGuestSource',
-  'readExactSnippetChunks',
-  'listExactRescanChunks',
   'hasStoredVectors',
   'listEmbeddingStores',
   'readChunkVectorColumn',
   'readEmbeddingIdentity',
-  'resolveFrozenHits',
   'readPageFileOrigin',
   'maxFenceRowNum',
   'readClaimWithdrawal',
@@ -838,25 +834,3 @@ export function membersWaitingFor(write: string): ReadonlySet<string> {
   const named = read.match(MEMBER_TOKEN) ?? [];
   return new Set(named.length === 0 ? [write] : named);
 }
-
-// Receipt reads confirm writes whose owner reply was lost.
-for (const member of ['readPeoplePromotionReceipt', 'listPendingPeoplePromotions']) {
-  (OWNER_IPC_LOCAL_ONLY_READS as Set<string>).add(member);
-}
-Object.assign(OWNER_IPC_CONFIRMING_READS, {
-  insertPeoplePromotionReceipt: 'readPeoplePromotionReceipt',
-  patchPeoplePromotionReceipt: 'readPeoplePromotionReceipt',
-  acquirePeoplePromotionLease: 'readPeoplePromotionReceipt; do not retry a lease before its holder expires',
-  releasePeoplePromotionLease: 'readPeoplePromotionReceipt; a lease release is conditional on its holder',
-});
-
-// These C1a reads remain local-only over owner IPC; adding service does not grant remote authority.
-// (findPagesByTitles, readExactSnippetChunks, listExactRescanChunks and resolveFrozenHits moved to the remote set in
-// Part 6b: they carry a caller's page scope, so a remote caller may send them; probeTargetRows and hasGuestSource
-// stay local-only.)
-for (const member of ['probeTargetRows', 'hasGuestSource']) {
-  (OWNER_IPC_LOCAL_ONLY_READS as Set<string>).add(member);
-}
-Object.assign(OWNER_IPC_CONFIRMING_READS, {
-  bumpPageRetrievals: 'getPage for each affected page; retrieval counts are additive, so do not repeat an uncertain increment',
-});

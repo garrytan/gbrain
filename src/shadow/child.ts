@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { withCallerAccess, withSchemaVersion, type CallerAccess } from '../core/search/private-visibility.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.ts';
-import { markComparisonOnlyStore } from '../core/rust-engine/store-members/private-provenance.ts';
+import { markComparisonOnlyEngine } from '../core/rust-engine/store-members/private-provenance.ts';
 import type { RustAddon } from '../core/rust-engine/addon-loader.ts';
 import { loadRustEngineAddonOffline, type RustEngineAddonLoaderFn } from './addon.ts';
 import { RERUN_DEADLINE_MS } from './checks.ts';
@@ -262,8 +262,7 @@ async function openRustStore(
     // seeded copy of a restricted brain must compare, not error. Only the shadow runner sets the stamp: this child,
     // the write-compare child (write-compare-child.ts) and the shadow seed fixtures (test/helpers). No caller record,
     // owner-IPC route or remote route can name it, set it, or forward it; a test double without a store is skipped.
-    const openStoreOf = (engine as unknown as { openStore?: (member: string) => { brain: object } }).openStore;
-    if (typeof openStoreOf === 'function') markComparisonOnlyStore(openStoreOf.call(engine, 'getPage').brain);
+      markComparisonOnlyEngine(engine);
     if (!guard.same()) { // a reseed replaced the seed while this child opened: what it opened belongs to no seed it knows
       await engine.disconnect().catch(() => {});
       throw Object.assign(new Error('the seed changed while the store opened'), { code: 'seed_changed' });

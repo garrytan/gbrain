@@ -261,6 +261,7 @@ describe('the shadow read child stamps its own engine, so a seeded copy of a res
     await p.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null } as never);
     await p.putPage('notes/plain', { type: 'note', title: 'Plain', compiled_truth: 'plain body', timeline: '', frontmatter: {} } as never);
     await p.putPage('notes/hidden', { type: 'note', title: 'Hidden', compiled_truth: 'hidden body', timeline: '', frontmatter: {} } as never);
+    await p.insertFacts([{ fact: 'hidden body fact', row_num: 1, source: 'test', source_markdown_slug: 'notes/hidden', entity_slug: 'notes/hidden', visibility: 'world' } as never], { source_id: 'default' });
     await p.ensureAccessPolicyState('default');
     await p.applyAccessRuleChanges('default', { remove: [], insert: [{ rule_id: 'r-stamp', prefix: 'notes/hidden', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/hidden'], revision: 1, actor: 'owner' } as never);
     await p.finishAccessRestamp('default');
@@ -292,6 +293,58 @@ describe('the shadow read child stamps its own engine, so a seeded copy of a res
       rig.cleanup();
       await childEngine.disconnect().catch(() => undefined);
     }
+  }, 180_000);
+
+  withAddon('caller records meet the same rules on a stamped copy: the record gates and the access guards refuse', async () => {
+    // The caller-record tier keeps its own gates (M4): a restricted record refuses the fact and ontology families
+    // on a stamped copy (the shadow child answers comparisons, never a caller record), the access guards ignore
+    // the stamp entirely (neon E), and the member-access hop ignores it by its own gate (cli-entities, D11).
+    const { comparisonOnlyStore, markComparisonOnlyEngine } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
+    const outcome = (e: unknown): string => `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`;
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const { storePath } = await seedInto(p, addon, dir, 'pglite');
+    const stamped = openRustEngine({ addon, databasePath: storePath });
+    await stamped.connect({ engine: 'pglite', database_path: storePath } as never);
+    markComparisonOnlyEngine(stamped);
+    try {
+      expect(comparisonOnlyStore((stamped as unknown as { openStore(member: string): { brain: object } }).openStore('getPage').brain)).toBe(true);
+      const record = { identity: ['member:bob-example'], privateReadableSources: [] as string[], hidePrivate: true, restricted: true };
+      const under = async (run: () => Promise<unknown>): Promise<string> => {
+        try { await run(); return 'served'; } catch (e) { return outcome(e); }
+      };
+      const guard = <T>(run: () => Promise<T>): (() => Promise<T>) => () => withCallerAccess(record, run);
+      const facts = await under(guard(() => withEngineScope(stamped, () => stamped.listFactsByEntity('default', 'notes/hidden', { excludePrivate: true } as never))));
+      const ontology = await under(guard(() => withEngineScope(stamped, () => stamped.getOntology('notes/hidden', { excludePrivate: true } as never))));
+      const hidden = await under(guard(() => withEngineScope(stamped, () => stamped.readPageHiddenFromCaller('default', 'notes/hidden', { policy: 'access' }))));
+      const accessRows = await under(guard(() => withEngineScope(stamped, () => stamped.readCallerPageAccess([{ source_id: 'default', slug: 'notes/hidden' }], { policy: 'access' }))));
+      const hop = await under(() => withEngineScope(stamped, () => stamped.readRetirementHop('default', 'notes/hidden', 'member_access')));
+      expect(facts).toBe('engine_capability_missing:folder_rules_unseeded');
+      expect(ontology).toBe('engine_capability_missing:folder_rules_unseeded');
+      expect(hidden).toBe('engine_capability_missing:folder_rules_unseeded');
+      expect(accessRows).toBe('engine_capability_missing:folder_rules_unseeded');
+      expect(hop).toBe('engine_capability_missing:folder_rules_unseeded');
+    } finally { await stamped.disconnect().catch(() => undefined); }
+    // (MUST 2) An unstamped copy refuses the same families even under a restricted:false record: the open form
+    // would judge the copy's empty folder_rule_ids, so the gates are unconditional in the caller's restricted bit.
+    const unstamped = openRustEngine({ addon, databasePath: storePath });
+    await unstamped.connect({ engine: 'pglite', database_path: storePath } as never);
+    try {
+      expect(comparisonOnlyStore((unstamped as unknown as { openStore(member: string): { brain: object } }).openStore('getPage').brain)).toBe(false);
+      const open = { identity: [] as string[], privateReadableSources: [] as string[], hidePrivate: true, restricted: false };
+      const under = async (run: () => Promise<unknown>): Promise<string> => {
+        try { await run(); return 'served'; } catch (e) { return outcome(e); }
+      };
+      const guard = <T>(run: () => Promise<T>): (() => Promise<T>) => () => withCallerAccess(open, run);
+      const page = await under(guard(() => withEngineScope(unstamped, () => unstamped.getPage('notes/hidden', { excludePrivate: true }))));
+      const facts = await under(guard(() => withEngineScope(unstamped, () => unstamped.listFactsByEntity('default', 'notes/hidden', { excludePrivate: true } as never))));
+      const hidden = await under(guard(() => withEngineScope(unstamped, () => unstamped.readPageHiddenFromCaller('default', 'notes/hidden', { policy: 'access' }))));
+      const emptyAccess = await under(guard(() => withEngineScope(unstamped, () => unstamped.readCallerPageAccess([], { policy: 'access' }))));
+      expect(page).toBe('engine_capability_missing:folder_rules_unseeded');
+      expect(facts).toBe('engine_capability_missing:folder_rules_unseeded');
+      expect(hidden).toBe('engine_capability_missing:folder_rules_unseeded');
+      expect(emptyAccess).toBe('engine_capability_missing:folder_rules_unseeded');
+    } finally { await unstamped.disconnect().catch(() => undefined); }
   }, 180_000);
 });
 
@@ -800,26 +853,102 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
       .toBe('engine_capability_missing:folder_rules_unseeded');
   });
 
-  test('the comparison-only stamp marks only the handle the shadow runner stamps, never one a route reaches', async () => {
+  test('the comparison-only stamp never survives spread, clone, a Proxy trap, or a nullish handle', async () => {
     const { bindStoreNativeRoot, comparisonOnlyStore, markComparisonOnlyStore } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
-    // A fresh handle — any engine the CLI, an owner-IPC route or a remote route opens — is never stamped.
+    // A fresh handle — any engine the CLI, an owner-IPC route or a remote route opens — is never stamped, and no
+    // handle forged from a stamped one carries the mark either (the WeakSet is module-private, not a property).
     const unstamped = {} as object;
     expect(comparisonOnlyStore(unstamped)).toBe(false);
-    // Stamping one handle stamps nothing else, and a transaction brain bound to a stamped root sees the stamp
-    // (the same root binding the native flag rides); one bound to an unstamped root does not.
     const stamped = {} as object;
     markComparisonOnlyStore(stamped);
     expect(comparisonOnlyStore(stamped)).toBe(true);
-    expect(comparisonOnlyStore(unstamped)).toBe(false);
+    // Spread and shallow clone never carry the stamp; a prototype chain does not either.
+    expect(comparisonOnlyStore({ ...stamped })).toBe(false);
+    expect(comparisonOnlyStore(Object.assign({}, stamped))).toBe(false);
+    expect(comparisonOnlyStore(Object.create(stamped))).toBe(false);
+    // Proxy traps cannot forge it: a boolean-returning get trap reads false (the WeakSet is keyed on identity),
+    // and a proxy wrapping the stamped handle is a different identity.
+    expect(comparisonOnlyStore(new Proxy({}, { get: () => true }))).toBe(false);
+    expect(comparisonOnlyStore(new Proxy(stamped, {}))).toBe(false);
+    // A nullish handle reads false, never a TypeError.
+    expect(comparisonOnlyStore(null)).toBe(false);
+    expect(comparisonOnlyStore(undefined)).toBe(false);
+    // A transaction brain bound to a stamped root sees the stamp (the root binding the native flag rides); one
+    // bound to an unstamped root does not, and the binding survives no spread.
     const txOfStamped = {} as object;
     bindStoreNativeRoot(txOfStamped, stamped);
     expect(comparisonOnlyStore(txOfStamped)).toBe(true);
+    expect(comparisonOnlyStore({ ...txOfStamped })).toBe(false);
     const txOfUnstamped = {} as object;
     bindStoreNativeRoot(txOfUnstamped, unstamped);
     expect(comparisonOnlyStore(txOfUnstamped)).toBe(false);
-    // The symbol is module-private: no public engine method, caller record, owner-IPC route or remote route can
-    // name it, set it, or forward it, and a handle crossing the socket is rebuilt from the wire without it.
   });
+
+  withAddon('a socket client of a stamped shadow child still refuses by name, and a reopened store reads unstamped', async () => {
+    // The owner-IPC case on the exact engine a live shadow child stamps: the store's owner engine (connected and
+    // stamped the way child.ts stamps it) serves the owner socket — the same server the serve entry point runs, and
+    // the only one a test process can start, since a socket binds only in serve mode — and an external engine
+    // connecting to the same store path joins as a socket client. The dispatch's marked request signal suppresses
+    // the stamp for it, so its callerless excludePrivate read refuses folder_rules_unseeded; a store reopened on
+    // the same path after the socket closes is a fresh handle, unstamped the same way.
+    const { comparisonOnlyStore, markComparisonOnlyEngine } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
+    const { serveOwnerEngine } = await import('../src/core/rust-engine/owner-ipc/server.ts');
+    const { ownerSocketPath } = await import('../src/core/rust-engine/owner-ipc/protocol.ts');
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
+    const outcome = (e: unknown): string => `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`;
+    const d = mkdtempSync(join(tmpdir(), 'gbrain-stamp-owneripc-'));
+    const primary = new PGLiteEngine();
+    await primary.connect({ engine: 'pglite', database_path: join(d, 'primary') } as never);
+    await primary.initSchema();
+    await primary.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null } as never);
+    await primary.putPage('notes/hidden', { type: 'note', title: 'Hidden', compiled_truth: 'TOP SECRET FOLDER BODY', timeline: '', frontmatter: {} } as never);
+    await primary.insertFacts([{ fact: 'TOP SECRET FOLDER FACT', row_num: 1, source: 'test', source_markdown_slug: 'notes/hidden', entity_slug: 'notes/hidden', visibility: 'world' } as never], { source_id: 'default' });
+    await primary.ensureAccessPolicyState('default');
+    await primary.applyAccessRuleChanges('default', { remove: [], insert: [{ rule_id: 'r-hide', prefix: 'notes/hidden', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/hidden'], revision: 1, actor: 'owner' } as never);
+    await primary.finishAccessRestamp('default');
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const { storePath } = await seedInto(primary, addon, d, 'pglite');
+    const owner = openRustEngine({ addon, databasePath: storePath });
+    // A socket binds only when the engine's own election runs in serve mode (processIsServe reads argv), so the
+    // owner connects under a temporary serve flag and restores it: the live child's engine then serves the socket
+    // exactly as it does when the real serve entry point fronts it.
+    const prevArgvLen = process.argv.length;
+    process.argv.push('serve');
+    try {
+      await owner.connect({ engine: 'pglite', database_path: storePath } as never);
+    } finally {
+      process.argv.length = prevArgvLen;
+    }
+    markComparisonOnlyEngine(owner);
+    expect(comparisonOnlyStore((owner as unknown as { openStore(member: string): { brain: object } }).openStore('getPage').brain)).toBe(true);
+    expect(comparisonOnlyStore((owner as unknown as { openStore(member: string): { brain: object } }).openStore('getPage').brain)).toBe(true);
+    let external: RustEngine | null = null;
+    try {
+      external = openRustEngine({ addon, databasePath: storePath });
+      await external.connect({ database_path: storePath } as never);
+      const role = (external as unknown as { ownerRole?: string }).ownerRole;
+      let served: string = 'served';
+      try { await external.getPage('notes/hidden', { excludePrivate: true }); } catch (e) { served = outcome(e); }
+      // The client's forwarded refusal carries the gate's message (the socket transport normalizes the code to
+      // the member's capability refusal, so the gate is proven by its text): no stamped leak reaches a client.
+      expect(role).toBe('client');
+      expect(served).toContain('engine_capability_missing');
+      expect(served).toContain('the store holds no folder rules');
+    } finally {
+      await external?.disconnect().catch(() => undefined);
+      await owner.disconnect().catch(() => undefined);
+      await primary.disconnect().catch(() => undefined);
+    }
+    // A store reopened on the same path is a fresh handle: unstamped, so the same refusal stands without a server.
+    const reopened = openRustEngine({ addon, databasePath: storePath });
+    await reopened.connect({ database_path: storePath } as never);
+    try {
+      expect(comparisonOnlyStore((reopened as unknown as { openStore(member: string): { brain: object } }).openStore('getPage').brain)).toBe(false);
+      let served2: string = 'served';
+      try { await reopened.getPage('notes/hidden', { excludePrivate: true }); } catch (e) { served2 = outcome(e); }
+      expect(served2).toBe('engine_capability_missing:folder_rules_unseeded');
+    } finally { await reopened.disconnect().catch(() => undefined); }
+  }, 120_000);
 
   test('the native flag caches through a Proxy get trap, and a seed transition sticks (own-property slots)', async () => {
     const { storeNativeCached, markStoreSeeded } = await import('../src/core/rust-engine/store-members/private-provenance.ts');

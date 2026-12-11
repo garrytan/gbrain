@@ -8,6 +8,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import type { EngineConfig } from '../core/types.ts';
 import { REPLAY_ERRORS, ReplayError } from '../shadow/replay-errors.ts';
 import { spawnReplayChild } from '../shadow/replay-spawn.ts';
+import { markComparisonOnlyEngine } from '../core/rust-engine/store-members/private-provenance.ts';
 
 export { replayChildSpawn, spawnReplayChild } from '../shadow/replay-spawn.ts';
 
@@ -87,6 +88,9 @@ export async function openReplayArm(arm: 'pglite' | 'rust', spec: import('../sha
     const { openRustEngine } = await import('../core/rust-engine.ts');
     const e = openRustEngine({ addon: load.addon as never, databasePath: spec.arms.rust });
     await e.connect({ engine: 'pglite', database_path: spec.arms.rust } as never);
+    // The replay child is a pure comparison runner (it writes only hashed report rows, never user content): stamp
+    // its Rust arm comparison-only so the seeded-copy gate in private-provenance.ts exempts its replays.
+    markComparisonOnlyEngine(e);
     return e as unknown as BrainEngine;
   }
   const cfg = sqlConfig(arm, spec.arms.pglite);

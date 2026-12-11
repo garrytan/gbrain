@@ -786,16 +786,27 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
       priv: await engine.readPageWorldVisible('default', 'notes/priv'),
       pending: await engine.readPageWorldVisible('default', 'notes/pending/plan'),
     });
+    // The page read under relax (D8a): the caller form's relaxed baseline matches, so a private page answers to
+    // getPage on every arm (the SQL renders privatePagesFilterForCaller, whose callerless privacy conjunct the
+    // relax drops), never a refusal.
+    const pageAnswer = async (): Promise<string | null> => {
+      const row = await engine.getPage('notes/priv', { excludePrivate: true });
+      return row ? String((row as unknown as { slug?: string }).slug ?? 'served') : null;
+    };
     const plain = await answers();
     expect(plain).toEqual({ pub: true, priv: false, pending: false });
     // The operator escape hatch (withEnv restores the prior value, also on a throw).
     const relaxed = await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, answers);
     expect(relaxed).toEqual({ pub: true, priv: false, pending: false });
+    const relaxedPage = await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, pageAnswer);
+    expect(relaxedPage).toBe('notes/priv');
     // The config opt-out.
     await engine.setConfig('search.remote_private_pages', 'visible');
     const configured = await answers();
     expect(configured).toEqual({ pub: true, priv: false, pending: false });
-    return { plain, relaxed, configured };
+    // The config opt-out's relax rides the embedded-engine registry (processPrivacyRelaxed's exposeEngines path),
+    // which a parity arm does not populate, so the env hatch is the probe that pins the page read cross-arm.
+    return { plain, relaxed, configured, relaxedPage };
   });
 
   // Every seed transition flips the handle's cached native flag on its own (M17a-e): each wrapper is tested

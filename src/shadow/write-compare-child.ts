@@ -9,7 +9,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path';
 import type { RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.ts';
-import { markComparisonOnlyStore } from '../core/rust-engine/store-members/private-provenance.ts';
+import { markComparisonOnlyEngine } from '../core/rust-engine/store-members/private-provenance.ts';
 import { configDir } from '../core/config.ts';
 import { safeCode } from './child-checks.ts';
 import { decodeValue, encodeValue } from './codec.ts';
@@ -97,8 +97,9 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       await engine.connect({ database_path: dir });
       // The child's answers are comparison records, never answers a user sees: stamp the handle comparison-only so the
       // seeded-copy gate in private-provenance.ts exempts it. Only the shadow runner sets the stamp; no caller record,
-      // owner-IPC route or remote route can name or forward it.
-      markComparisonOnlyStore((engine as unknown as { openStore(member: string): { brain: object } }).openStore('getPage').brain);
+      // owner-IPC route or remote route can name or forward it. A store with no openStore is a test double (its
+      // readBack never resolves a policy), so the stamp is skipped rather than throwing.
+      markComparisonOnlyEngine(engine);
       const store = await engine.storeFor('seed');
       // The child has no primary connection. Its finished seed record carries the SQL semantics
       // that the primary probe validated before the preimage was captured.

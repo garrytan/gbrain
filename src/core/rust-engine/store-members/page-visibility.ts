@@ -12,9 +12,8 @@ async function callerPolicy(brain: StoreBrain, member: string, part: PagePolicyP
   const readers = { identity:[...access.identity], privateReadableSources:[...access.privateReadableSources] };
   const text = callerAccessAllowedSql('p');
   const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
-  // Callerless, or a caller whose record changes nothing: the baseline policy first, before any seeded-copy gate,
-  // as retirementHopPolicy does — a callerless guard read serves the baseline everywhere, and only a caller whose
-  // record narrows the policy is judged by the store.
+  // The access guards are unconditional in the caller's restricted bit: every unstamped non-native store refuses
+  // before any baseline serve, so neither a callerless read nor a restricted:false record can open a seeded copy.
   const ownerOnly = text.includes(ownerOnlyPageSql('p','fn')) || text.includes(ownerOnlyPageSql('p','mode')) ? 'lineage'
     : text.includes(ownerOnlyPageSql('p','closed')) ? 'closed' : null;
   // The callerless baseline still judges folder rules (the pending coverage and the reader conjuncts), and a seeded
@@ -22,7 +21,9 @@ async function callerPolicy(brain: StoreBrain, member: string, part: PagePolicyP
   // the primary it was cut from, so no fact on a copy can prove its rulebook empty. The guard therefore fails
   // closed by name on every non-native store before any baseline serve — the named over-refusal: a copy of an
   // unrestricted primary would answer its empty rulebook identically, but the copy cannot know that.
-  if (access.restricted !== false && (!brain || (await storeNativeCached(brain)) !== true)) {
+  // The gate is unconditional in the caller's restricted bit: a restricted:false record must not open a seeded copy
+  // (its open form would judge the copy's empty folder_rule_ids), so every unstamped non-native store refuses here.
+  if (!brain || (await storeNativeCached(brain)) !== true) {
     refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
   }
   if (text === baseline) {
