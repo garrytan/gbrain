@@ -551,3 +551,15 @@ export function listRecentReaderNarrowings(raw: EngineRawRead, days: number, lim
         AND p.updated_at > now() - make_interval(days => $1::int)
       ORDER BY p.updated_at DESC, p.id LIMIT $2`, [days, limit]);
 }
+
+/**
+ * How many pages brain-wide name readers (a `readable_by` key, or stored readers) whose stored `page_readers` differ from the
+ * readers their frontmatter names: pages written before member access, which read as nobody until `repair access` derives them.
+ */
+export async function countAccessReaderDrift(raw: EngineRawRead): Promise<number> {
+  const [row] = await raw<{ total: number | string }>(
+    `SELECT count(*)::int AS total FROM pages
+      WHERE (frontmatter->'readable_by' IS NOT NULL OR page_readers IS NOT NULL)
+        AND page_readers IS DISTINCT FROM gbrain_access_readers(frontmatter)`);
+  return Number(row?.total ?? 0);
+}

@@ -31,6 +31,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'countRecentChronicleReservations',
   'readPageTruthLead',
   'countDefaultSourceFiles',
+  'countSharedSourcePaths',
+  'countAccessReaderDrift',
   'countOffGridTakeWeights',
   'countZeroWeightWithTakes',
   'edgeValidityCounts',

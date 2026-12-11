@@ -138,8 +138,10 @@ describe('doctor and command callers read through typed members', () => {
     { methods: ['listCatalogForeignKeys'] },
     async (engine) => {
       const fks = await foreignKeys(engine);
-      expect(fks.length).toBeGreaterThan(0);
-      return fks;
+      // PGLite and Postgres keep slightly different constraint sets (graduation's inventory is per engine); compare two shared parents.
+      const shared = fks.filter(fk => fk.child === 'content_chunks' || fk.child === 'page_versions');
+      expect(shared.map(fk => `${fk.child}.${fk.childColumns.join(',')}>${fk.parent}.${fk.parentColumns.join(',')}`)).toEqual(['content_chunks.page_id>pages.id', 'page_versions.page_id>pages.id']);
+      return shared;
     },
   );
 
@@ -201,11 +203,60 @@ describe('doctor and command callers read through typed members', () => {
       const tracked = await say('tracked-branch', 'docs');
       const chosen = await say('default', 'docs');
       const missing = await say('default', 'nowhere');
-      expect(tracked).toEqual(['trunk']);
+      expect(tracked).toEqual(['Source "docs" tracked_branch: trunk']);
       expect(chosen).toEqual(['Default source set to "docs".']);
       expect(missing).toEqual(['stderr: Source "nowhere" not found.', 'exit 4']);
       expect(await engine.getConfig('sources.default')).toBe('docs');
       return { tracked, chosen, missing };
+    },
+  );
+});
+
+describe('the two members the callers needed', () => {
+  parityTest(
+    'countSharedSourcePaths counts the first source\'s live file-backed pages whose path the other source holds, in one direction, and no deleted or path-less page',
+    { methods: ['countSharedSourcePaths'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'sibling', {}, REPO);
+      const both = ['one', 'two', 'three'];
+      for (const name of both) {
+        await engine.putPage(`notes/${name}`, note(name));
+        await setPageOrigin(engine, backend, `notes/${name}`, { sourceId: 'default', sourcePath: `notes/${name}.md` });
+      }
+      await engine.putPage('notes/default-only', note('default only'));
+      await setPageOrigin(engine, backend, 'notes/default-only', { sourceId: 'default', sourcePath: 'notes/default-only.md' });
+      await engine.putPage('notes/no-path', note('no path'));
+      for (const name of ['one', 'two']) {
+        await engine.putPage(`notes/${name}`, note(`${name} copy`), { sourceId: 'sibling' });
+        await setPageOrigin(engine, backend, `notes/${name}`, { sourceId: 'sibling', sourcePath: `notes/${name}.md` });
+      }
+      await engine.putPage('notes/three-gone', note('three gone'), { sourceId: 'sibling' });
+      await setPageOrigin(engine, backend, 'notes/three-gone', { sourceId: 'sibling', sourcePath: 'notes/three.md' });
+      await engine.softDeletePage('notes/three-gone', { sourceId: 'sibling' });
+      const counts = {
+        defaultToSibling: await engine.countSharedSourcePaths('default', 'sibling'),
+        siblingToDefault: await engine.countSharedSourcePaths('sibling', 'default'),
+        toNowhere: await engine.countSharedSourcePaths('default', 'nowhere'),
+        self: await engine.countSharedSourcePaths('default', 'default'),
+      };
+      expect(counts).toEqual({ defaultToSibling: 2, siblingToDefault: 2, toNowhere: 0, self: 4 });
+      return counts;
+    },
+  );
+
+  parityTest(
+    'countAccessReaderDrift is zero for pages written through the engine, with or without readers, and for a deleted page',
+    { methods: ['countAccessReaderDrift'] },
+    async (engine) => {
+      const before = await engine.countAccessReaderDrift();
+      await engine.putPage('readers/named', note('Named', { frontmatter: { readable_by: ['alice-example'] } }));
+      await engine.putPage('readers/malformed', note('Malformed', { frontmatter: { readable_by: [] } }));
+      await engine.putPage('readers/open', note('Open'));
+      await engine.putPage('readers/gone', note('Gone', { frontmatter: { readable_by: ['bob-example'] } }));
+      await engine.softDeletePage('readers/gone');
+      const after = await engine.countAccessReaderDrift();
+      expect({ before, after }).toEqual({ before: 0, after: 0 });
+      return { before, after };
     },
   );
 });
@@ -215,7 +266,7 @@ describe('doctor and command callers read through typed members', () => {
 test('the Rust arm compares every caller case and refuses only the foreign-key member', async () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/doctor-callers-typed.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 1, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 7, refused: 1, diverged: 0 });
   const rust = arms().find(arm => arm.backend === 'rust')!;
   const refusal = await foreignKeys(rust.engine).then(() => null, (e: unknown) => e as { code?: string; detail?: string });
   expect(refusal).toMatchObject({ code: 'engine_capability_missing' });
