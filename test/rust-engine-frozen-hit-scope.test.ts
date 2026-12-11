@@ -7,6 +7,11 @@ test('resolveFrozenHits derives the safe-chunk fence from excludePrivate', async
     ownerOnlyMarkState() {
       return { closed: false, rowSecurity: false, held: false };
     },
+    // A native store's seed id reads null (no seed wrote to it), so the seeded-copy gate in
+    // private-provenance.ts serves this double instead of refusing it as a copy.
+    storedSeedId() {
+      return Promise.resolve(null);
+    },
     resolveFrozenHits(input: unknown) {
       calls.push(input);
       return [];

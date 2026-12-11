@@ -8,7 +8,7 @@ import { openRustEngine } from '../../src/core/rust-engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { RETRACTION } from '../../src/core/search/retraction-cues.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
-import { seedInto } from '../helpers/shadow-seed-fixture.ts';
+import { markComparisonOnlyEngine, seedInto } from '../helpers/shadow-seed-fixture.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { parityArms } from './harness.ts';
 import { loadRustArmAddon, rustArmRequested } from './rust-arm.ts';
@@ -22,6 +22,32 @@ const reads: Array<[string, (e: BrainEngine) => Promise<unknown>, unknown]> = [
   ['matchSavedFacts', e => e.matchSavedFacts(query), []],
   ['listUnattributedFacts', e => e.listUnattributedFacts({ sourceIds: ['default'], worldOnly: false,
     excludePrivateProvenance: true, limit: 100, offset: 0 }), []],
+  // Part 6b reader-only members newly exposed to a remote caller (carbon check #3 MUST 1): the same closure hides
+  // their derived rows, and each refuses under its own name on a seeded copy of the marked store.
+  ['readExactSnippetChunks', async e => {
+    const page = await e.getPage(slug);
+    const rows = await e.readExactSnippetChunks([{ pageId: Number(page?.id), chunkIndex: 0, snippet: 'alpha beta' }], { excludePrivate: true });
+    return rows; // both arms answer: SQL by the closure, Rust by its own named refusal below
+  }, []],
+  ['listExactRescanChunks', async e => {
+    const page = await e.getPage(slug);
+    return e.listExactRescanChunks([Number(page?.id)], { excludePrivate: true });
+  }, []],
+  ['listFactsByEntity', e => e.listFactsByEntity('default', slug, { excludePrivate: true }), []],
+  ['getOntology', e => e.getOntology(slug, { excludePrivate: true } as never), []],
+  // The retirement hop's own lineage guard (M21): both privacy forms refuse under their own name.
+  ['readRetirementHop member_access', e => e.readRetirementHop('default', slug, 'member_access'), null],
+  ['readRetirementHop caller', e => e.readRetirementHop('default', slug, 'caller'), null],
+  // The keyword and supersession readers (carbon check #4): the same closure hides their derived rows, and each
+  // refuses under its own name on a seeded copy of the marked store.
+  ['searchKeyword', e => e.searchKeyword('alpha', { excludePrivate: true }), []],
+  ['searchTitles', e => e.searchTitles('alpha', { excludePrivate: true }), []],
+  ['listSupersessions', e => e.listSupersessions('default', { excludePrivate: true }), []],
+  // The trust-tier withdrawals (carbon check #6 MUST 4): the same closure and owner-only marks gate them, now
+  // through refuseUnmodelledLineage like every other policy-scoped member.
+  ['readReplacementTarget', e => e.readReplacementTarget({ targetId: 1, sourceId: 'default', excludePrivate: true, ownPage: null, lock: false } as never), null],
+  ['readClaimWithdrawal', e => e.readClaimWithdrawal({ sourceId: 'default', visibility: 'world', fact: 'alpha beta gamma secret', entitySlug: 'notes/derived-note', ownPage: null, excludePrivate: true } as never), { hidden: false, row: null }],
+  ['readMemberPageWithdrawal', e => e.readMemberPageWithdrawal({ sourceId: 'default', visibility: 'world', fact: 'alpha beta gamma secret', entitySlug: 'notes/derived-note', page: null, owner: false, identity: [] as string[], satisfied: [] as string[], excludePrivate: true } as never), null],
 ];
 
 for (const backend of testBackends()) describe(`Part 5 global lineage closure [${backend}]`, () => {
@@ -49,9 +75,15 @@ for (const backend of testBackends()) describe(`Part 5 global lineage closure [$
     await primary.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
       VALUES ('pages', $1, 'pages', '99999', 'default'), ('facts', $2, 'pages', '99999', 'default')`,
       [String(page!.id), String(fact!.id)]);
-    // A positive control proves the populated rows are eligible before the global mark hides them.
+    // A positive control proves the populated rows are eligible before the global mark hides them (the four
+    // original readers: the Part 6b snippet readers carry no sealed chunk in this fixture, so they have nothing
+    // to prove here; their closure behavior is the per-member test below).
     await withEngineScope(primary, async () => {
       for (const [member, run] of reads) {
+        if (member === 'readExactSnippetChunks' || member === 'listExactRescanChunks' || member === 'listFactsByEntity' || member === 'getOntology'
+          || member === 'readRetirementHop member_access' || member === 'readRetirementHop caller'
+          || member === 'searchKeyword' || member === 'searchTitles' || member === 'listSupersessions'
+          || member === 'readReplacementTarget' || member === 'readClaimWithdrawal' || member === 'readMemberPageWithdrawal') continue;
         const value = await run(primary);
         if (member === 'listWantedPages') expect(value).toMatchObject({ total: 1 });
         else expect((value as unknown[]).length).toBeGreaterThan(0);
@@ -64,6 +96,7 @@ for (const backend of testBackends()) describe(`Part 5 global lineage closure [$
       const { storePath } = await seedInto(primary, addon, dir, backend);
       rust = openRustEngine({ addon, databasePath: storePath });
       await rust.connect({ engine: 'pglite', database_path: storePath } as never);
+      markComparisonOnlyEngine(rust);
     }
   }, 180_000);
   afterAll(async () => {
@@ -76,7 +109,8 @@ for (const backend of testBackends()) describe(`Part 5 global lineage closure [$
         const error = await run(rust).then(() => null, (error: unknown) => error);
         expect(error).toMatchObject({ code: 'engine_capability_missing' });
         expect(namedRefusalOf(error)).toBe('owner_only_closed');
-        expect((error as { detail: string }).detail).toContain(`member=${member} (`);
+        // The refusal names the real engine member; the case label only tells the two retirement-hop forms apart.
+        expect((error as { detail: string }).detail).toContain(`member=${member.startsWith('readRetirementHop') ? 'readRetirementHop' : member} (`);
       }
     });
   });

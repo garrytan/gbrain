@@ -70,6 +70,28 @@ impl Brain {
         self.run(env, move |s| s.read_live_credential(&via, &key))
     }
 
+    /// `readLiveMember(via, key)`: `{ id, groups }` of the live member `key` names through `via`, or null.
+    #[napi]
+    pub fn read_live_member<'env>(
+        &self,
+        env: &'env Env,
+        via: String,
+        key: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_live_member(&via, &key))
+    }
+
+    /// `readMayActFor(via, key)`: the stored may_act_for list, the stdio config text, or null.
+    #[napi]
+    pub fn read_may_act_for<'env>(
+        &self,
+        env: &'env Env,
+        via: String,
+        key: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_may_act_for(&via, &key))
+    }
+
     /// `listCredentialMemberBindings(names)`: `[{ name, member_id }]` of the live tokens and clients named.
     #[napi]
     pub fn list_credential_member_bindings<'env>(

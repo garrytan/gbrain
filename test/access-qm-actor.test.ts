@@ -586,3 +586,9 @@ describe('serverInfo.description (GST-359 item 6)', () => {
     expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('308b5e74591efe213875d2721140ccdee0b5dbc0087f7c1d7db3a7ae60b44817');
   });
 });
+
+
+// The attested record's native-store flag tests were removed with the flag
+// itself: native-vs-seeded is a property of the store that executes the read (storeNativeCached in
+// private-provenance.ts), never of the caller record, so there is no record field left to test. The
+// store-side refusal is pinned in test/engine-parity/snapshot-record-privacy.test.ts (the seeded-copy case).

@@ -161,6 +161,26 @@ impl Brain {
         self.run(env, move |s| s.list_active_access_members())
     }
 
+    /// `hasLabelledOnlyMember()`: whether any member carries the labelled-only grant, removed members included.
+    #[napi]
+    pub fn has_labelled_only_member<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.has_labelled_only_member())
+    }
+
+    /// `readAudiencePrincipals(memberIds, groupIds)`: `{ members: [{ id, groups }], groups }`, the
+    /// enabled members among `memberIds` and the existing groups among `groupIds`, ids in byte order.
+    #[napi]
+    pub fn read_audience_principals<'env>(
+        &self,
+        env: &'env Env,
+        member_ids: Vec<String>,
+        group_ids: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_audience_principals(&member_ids, &group_ids)
+        })
+    }
+
     /// `readAccessMemberLink(system, externalId)`: `{ system, external_id, member_id, created_at }` or null.
     #[napi]
     pub fn read_access_member_link<'env>(

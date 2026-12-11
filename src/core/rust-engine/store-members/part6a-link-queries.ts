@@ -1,6 +1,8 @@
 import type { PageReadScope } from '../../types.ts';
 import type { PageTypeProbe } from '../../engine-sql/cli-reads-ops.ts';
 import type { LongPageSizeRow } from '../../search/long-page-sizes.ts';
+import type { StoreBrain } from '../store.ts';
+import type { StorePrivacyPolicy } from './private-provenance.ts';
 import { storeCall, takeOptions, type StoreMember } from './common.ts';
 import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 import { requiresSafeChunks } from '../../search/safe-chunks.ts';
@@ -29,7 +31,7 @@ const INT32_MAX = 2 ** 31 - 1;
 const CALLER_READERS = { callerReaders: true } as const;
 
 /** The wire scope: the source filter and, under `excludePrivate`, the store page policy (null otherwise). */
-const scopeOf = (member: string, o: Record<string, unknown>, excludePrivate = storePagePolicy(member, o.excludePrivate, CALLER_READERS)) => ({
+const scopeOf = (brain: StoreBrain, member: string, o: Record<string, unknown>, excludePrivate?: StorePrivacyPolicy) => ({
   sourceId: o.sourceId, sourceIds: o.sourceIds, excludePrivate: excludePrivate ?? null,
   minTrust: (o.minTrust as string | undefined) || null, suppressFlagged: o.suppressFlagged === true,
 });
@@ -38,10 +40,10 @@ const scopeOf = (member: string, o: Record<string, unknown>, excludePrivate = st
 export const probePageTypes: StoreMember<[sets: readonly (readonly string[])[], scope: PageReadScope], PageTypeProbe> =
   async (brain, sets, scope) => {
     const options = takeOptions('probePageTypes', scope, READ_SCOPE_KEYS, UNREAD_BY_FILTER);
-    const excludePrivate = storePagePolicy('probePageTypes', options.excludePrivate, CALLER_READERS);
+    const excludePrivate = await storePagePolicy(brain, 'probePageTypes', options.excludePrivate, CALLER_READERS);
     await refuseUnmodelledLineage(brain, 'probePageTypes', excludePrivate);
     const out: { present: boolean[]; available: string[] | null } = await storeCall({ member: 'probePageTypes' },
-      () => brain.probePageTypes({ sets: sets.map(set => [...set]), scope: { ...scopeOf('probePageTypes', options, excludePrivate), scoped: true } }));
+      () => brain.probePageTypes({ sets: sets.map(set => [...set]), scope: { ...scopeOf(brain, 'probePageTypes', options, excludePrivate), scoped: true } }));
     return { present: out.present.map(Boolean), available: out.available ?? null };
   };
 
@@ -52,12 +54,12 @@ export const probePageTypes: StoreMember<[sets: readonly (readonly string[])[], 
 export const readLongPageSizes: StoreMember<[ids: readonly number[], scope: PageReadScope, opts: { includeTimeline: boolean }], LongPageSizeRow[]> =
   async (brain, ids, scope, opts) => {
     const options = takeOptions('readLongPageSizes', scope, [...READ_SCOPE_KEYS, 'requireSafeChunks'], ['takesHoldersAllowList']);
-    const excludePrivate = storePagePolicy('readLongPageSizes', options.excludePrivate, CALLER_READERS);
+    const excludePrivate = await storePagePolicy(brain, 'readLongPageSizes', options.excludePrivate, CALLER_READERS);
     await refuseUnmodelledLineage(brain, 'readLongPageSizes', excludePrivate);
     for (const id of ids) if (!Number.isInteger(id) || id < -(2 ** 31) || id > INT32_MAX) throw new TypeError(`readLongPageSizes: page id ${String(id)} is not a 32-bit integer`);
     const rows: LongPageSizeRow[] = await storeCall({ member: 'readLongPageSizes' }, () => brain.readLongPageSizes({
       ids: [...ids], includeTimeline: opts.includeTimeline === true, safeChunks: requiresSafeChunks(options),
-      scope: { ...scopeOf('readLongPageSizes', options, excludePrivate), scoped: true },
+      scope: { ...scopeOf(brain, 'readLongPageSizes', options, excludePrivate), scoped: true },
     }));
     return rows.map(r => ({ id: Number(r.id), chars: Number(r.chars), bytes: Number(r.bytes) }));
   };

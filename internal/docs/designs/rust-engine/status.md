@@ -10,13 +10,13 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**908 of 1212 members (74.9%)** run on the Rust engine: 61 lifecycle members the engine class handles itself and 847 served by the store. 303 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**919 of 1212 members (75.8%)** run on the Rust engine: 61 lifecycle members the engine class handles itself and 858 served by the store. 292 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
 | Capability | Served | Total | Reported |
 |---|---:|---:|---|
-| access_control | 52 | 63 | no |
+| access_control | 63 | 63 | yes |
 | belief_ledger | 18 | 28 | no |
 | chunks | 13 | 19 | no |
 | code_edges | 5 | 8 | no |
@@ -51,7 +51,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | transactions | 7 | 10 | no |
 | vector_search | 2 | 2 | yes |
 
-Capabilities the engine reports (18): `config`, `contradictions`, `dream_verdicts`, `embeddings`, `eval_capture`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `telemetry`, `vector_search`.
+Capabilities the engine reports (19): `access_control`, `config`, `contradictions`, `dream_verdicts`, `embeddings`, `eval_capture`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `telemetry`, `vector_search`.
 
 Capabilities with no member in the table, so never reported: `entity_identities`, `postgres_admin`, `session_state`, `single_owner`.
 

@@ -172,7 +172,9 @@ a Postgres server whose collation is not `C` gives the byte order PGLite and the
   `folderAccessForAll`, `appliedAccessSummary`, `isFolderRestricted` and `listAppliedPolicyRevisions` on every arm, and
   a private folder that refuses a caller its rule does not name (no rule satisfied, the folder's page hidden from
   `findPagesByTitles`). The `restrictFolder` and `seedAccessPolicy` fixtures (`test/engine-parity/harness.ts`) write
-  the state.
+  the state (on the Rust arm through the store's own rule writes, since part 6b).
+- `test/engine-parity/access-identity-direct.test.ts`: `readFolderAccess` on every arm — the rules the readers meet,
+  the pending coverage, and no rule read for an empty readers list.
 - `crates/gbrain-store/src/access_policy.rs` (unit tests): a revision number or operation id refuses a second write,
   a refused rule change leaves no rule, the restamp counts drifted pages, a page written or renamed under a rule is
   stamped in its write, page prefixes cover one page, and invalid coverage is replaced and cleared.
