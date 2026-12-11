@@ -38,6 +38,8 @@ export { RETRACTION };
 const RETRACTION_CUE = new RegExp(String.raw`\b(${RETRACTION})\b`, 'i');
 /** What marks a saved fact as making a correction (Postgres ARE, matched case-insensitively); "corrected" and "correcting" report one made elsewhere. */
 export const CORRECTION_CUE = String.raw`\m(correction|${RETRACTION})\M`;
+/** CORRECTION_CUE for a fact's text after its hidden bullets are cut (it only ever clears the SQL cue). */
+const VISIBLE_CORRECTION_CUE = new RegExp(String.raw`\b(correction|${RETRACTION})\b`, 'i');
 
 const MONTH = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?`;
 const DATES = new RegExp(String.raw`\b\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?|\b\d{1,2}:\d{2}\b|\b\d{1,2}(?:st|nd|rd|th)? ${MONTH}|\b${MONTH} \d{1,2}(?:st|nd|rd|th)?\b`, 'gi');
@@ -150,16 +152,20 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     const { applySlotEnds } = await import('./slot-ends.ts');
     const rawCurrent = await applySlotEnds(ctx.engine, { sourceIds: sources, worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, minTrust: scope.minTrust },
       rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true });
-    const unexcluded = operators?.hasExclusions ? rawCurrent.filter(r => !matchesNegativeFilter(r.fact, operators)) : rawCurrent;
-    // A quoted bullet of a page the caller cannot read drops from a fact before it is matched, collapsed or capped; an
+    // A quoted bullet of a page the caller cannot read drops from a fact before a `-word` exclusion reads it (else the
+    // exclusion answers whether the hidden bullet holds the word), and before it is matched, collapsed or capped; an
     // error withholds every saved fact (SavedFactsWithheld, caught by the response meta), never the unfiltered ones.
-    const current = appliesHiddenCitationPolicy(ctx) ? await withoutHiddenCitationFacts(ctx.engine, unexcluded, sources[0]) : unexcluded;
-    // A fact the cut changed is matched again on its visible text alone: a match through a hidden bullet's words is no match.
-    const before = new Map(unexcluded.map(r => [Number(r.id), r.fact]));
+    const visible = appliesHiddenCitationPolicy(ctx) ? await withoutHiddenCitationFacts(ctx.engine, rawCurrent, sources[0]) : rawCurrent;
+    const current = operators?.hasExclusions ? visible.filter(r => !matchesNegativeFilter(r.fact, operators)) : visible;
+    // A fact the cut changed is matched again on its visible text alone: a match through a hidden bullet's words is no
+    // match, and a correction cue the hidden bullet held is no cue.
+    const before = new Map(rawCurrent.map(r => [Number(r.id), r.fact]));
     const recheck = new Map<number, Set<number>>();
-    for (const r of current) if (before.get(Number(r.id)) !== r.fact) recheck.set(Number(r.id), await matchedTermIndexes(ctx.engine, r.fact, terms, pats));
+    const cut = (r: { id: unknown; fact: string }) => before.get(Number(r.id)) !== r.fact;
+    for (const r of current) if (cut(r)) recheck.set(Number(r.id), await matchedTermIndexes(ctx.engine, r.fact, terms, pats));
     const found = current.map(({ at, matched, need, cue, trust_rank, pool_rank: _p, dimension: _d, ...fact }) => ({ fact: fact as SavedFactMatch & CollapseColumns,
-      at: new Date(at as string).getTime(), words: recheck.get(Number(fact.id)) ?? new Set(matched.map(Number)), need: Number(need), cue, trust: Number(trust_rank), figures: figures(fact.fact) }));
+      at: new Date(at as string).getTime(), words: recheck.get(Number(fact.id)) ?? new Set(matched.map(Number)), need: Number(need),
+      cue: cue && (!cut(fact) || VISIBLE_CORRECTION_CUE.test(fact.fact)), trust: Number(trust_rank), figures: figures(fact.fact) }));
     const admitted = found.filter(r => r.words.size >= r.need);
     const correcting = new Set<number>();
     if (supersede) {

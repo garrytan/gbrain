@@ -54,9 +54,10 @@ async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[
   // GST-3170: a slot value a later one ended at read time is no longer current (slot-ends.ts).
   const rawCurrent = await applySlotEnds(engine, { sourceId, worldOnly: worldOnlyFacts(opts.remote), excludePrivate: opts.remote || opts.excludePrivate, minTrust: opts.minTrust },
     rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true, entities: [{ source_id: sourceId, slugs }] });
-  const unexcluded = opts.operators?.hasExclusions ? rawCurrent.filter(r => !matchesNegativeFilter(r.fact, opts.operators!)) : rawCurrent;
-  // A quoted bullet of a page the caller cannot read drops from a fact before copies collapse and the cap applies.
-  const current = opts.hideHiddenCitations ? await withoutHiddenCitationFacts(engine, unexcluded, sourceId) : unexcluded;
+  // A quoted bullet of a page the caller cannot read drops from a fact before a `-word` exclusion reads it (else the
+  // exclusion answers whether the hidden bullet holds the word), and before copies collapse and the cap applies.
+  const visible = opts.hideHiddenCitations ? await withoutHiddenCitationFacts(engine, rawCurrent, sourceId) : rawCurrent;
+  const current = opts.operators?.hasExclusions ? visible.filter(r => !matchesNegativeFilter(r.fact, opts.operators!)) : visible;
   return (await collapseFactReads(engine, current)).slice(0, limit);
 }
 
