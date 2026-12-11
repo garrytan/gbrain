@@ -263,8 +263,46 @@ export interface DayIndexEntry { slug: string; harness: string; messages: number
 /** Current archive projection format (v2 = GST-6366 boilerplate scrubbing + Session Takeaway). */
 export const ARCHIVE_PROJECTION_VERSION = 2;
 
-export function aclSignature(readableBy: string[] | undefined): string {
-  return createHash('sha256').update(JSON.stringify(readableBy ?? null)).digest('hex');
+export function archiveProjectionKey(scrubberMode: AgentNoiseScrubberMode): string {
+  return 'v' + ARCHIVE_PROJECTION_VERSION + ':' + scrubberMode;
+}
+
+export function closedSessionSignature(
+  days: readonly string[],
+  dayIds: Record<string, string[]> | undefined,
+  today: string,
+  daySigFn: (ids: string[]) => string,
+): string | undefined {
+  if (!dayIds) return undefined;
+  const closed = days.filter(d => d < today).sort();
+  if (closed.length === 0) return undefined;
+  const parts: string[] = [];
+  for (const d of closed) {
+    const ids = dayIds[d];
+    if (!ids) return undefined;
+    parts.push(d + ':' + daySigFn(ids));
+  }
+  return createHash('sha256').update(parts.join('|')).digest('hex');
+}
+
+export function canPrefilterBackfillDay(opts: {
+  reproject?: boolean;
+  projectionKey: string;
+  done: { hash?: string; noise?: true; held?: unknown; complete?: boolean; source?: string; redaction?: string; session_source?: string; projection_key?: string } | undefined;
+  day: string;
+  today: string;
+  sig: string | undefined;
+  sessionSig: string | undefined;
+  hasChangedClosedDay: boolean;
+  redactionVersion: string;
+}): boolean {
+  const { reproject, projectionKey, done, day, today, sig, sessionSig, hasChangedClosedDay, redactionVersion } = opts;
+  if (!done || (!done.hash && !done.noise) || done.held || !done.complete || day >= today || !sig) return false;
+  if (done.source !== sig || done.redaction !== redactionVersion) return false;
+  if (done.session_source !== undefined && sessionSig && done.session_source !== sessionSig) return false;
+  if (done.session_source === undefined && hasChangedClosedDay) return false;
+  if (reproject && done.projection_key !== projectionKey) return false;
+  return true;
 }
 
 /**

@@ -67,8 +67,8 @@ import { transcriptFullId } from './types.ts';
 import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import {
-  ARCHIVE_PROJECTION_VERSION, aclSignature, addDays, assertTimeZone, localDay, maybeKeepPlainArchiveDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
-  type ArchiveChannel, type DayIndexEntry,
+  ARCHIVE_PROJECTION_VERSION, archiveProjectionKey, addDays, assertTimeZone, canPrefilterBackfillDay, closedSessionSignature, localDay, maybeKeepPlainArchiveDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
+  type ArchiveChannel, type ArchiveDayInput, type DayIndexEntry,
 } from './archive-day.ts';
 
 export type { ArchiveChannel } from './archive-day.ts';
@@ -159,10 +159,10 @@ export interface ArchiveLedgerEntry {
   redaction?: string;
   /** True when every turn on this day scrubbed to harness boilerplate (no page written). */
   noise?: true;
-  /** Archive projection version written for this day (enables paginated --reproject backfill). */
-  projection?: number;
-  /** Hash of the effective readable_by ACL written for this day. */
-  acl?: string;
+  /** Archive projection key ('v2:on' | 'v2:off' | 'v2:shadow') written for this day. */
+  projection_key?: string;
+  /** Closed-day session fingerprint across the conversation so cross-day secret echo invalidation survives capped runs. */
+  session_source?: string;
   held?: ArchiveHeld;
   /** A write the coordinator accepted and has not published: its request ids and the content hash it carries. */
   pending?: { requests: string[]; hash: string; complete: boolean };
@@ -421,7 +421,7 @@ async function reconcileAudience(engine: BrainEngine, sourceId: string, privacy:
     const pageFolders = await engine.executeRaw<{ folder: string }>(
       "SELECT DISTINCT regexp_replace(slug, '[^/]+$', '') AS folder FROM pages WHERE source_id = $1 AND slug LIKE 'conversations/%'", [sourceId]);
     const ledger = await readArchiveLedger(engine, sourceId);
-    const folders = [...new Set([...pageFolders.map(r => r.folder), ...ledger.flatMap(e => e.slug ? [folderOf(e.slug)] : []), ...(ledger.length ? ['conversations/days/'] : [])])].sort();
+    const folders = [...new Set([...pageFolders.map(r => r.folder), ...ledger.flatMap(e => e.slug && !e.noise ? [folderOf(e.slug)] : []), ...(ledger.some(e => !e.noise) ? ['conversations/days/'] : [])])].sort();
     const current = await policy.appliedRules(engine, sourceId);
     const capped = current.filter(r => !folders.includes(r.prefix)).length + folders.length > MAX_RULES;
     const rules = (capped ? ['conversations/'] : folders).map(folder => {
@@ -744,30 +744,30 @@ export async function runTranscriptArchive(engine: BrainEngine, opts: ArchiveRun
 
 
 
-function canPrefilterBackfillDay(opts: {
-  reproject?: boolean;
-  done: ArchiveLedgerEntry | undefined;
-  day: string;
-  today: string;
-  sig: string | undefined;
-  redactionVersion: string;
-  hasOtherChangedDay: boolean;
-  privacy: Privacy;
-  sharedGroups: Set<string> | null;
-  harness: TranscriptFormat;
-  conversationKey: string;
-}): boolean {
-  const { reproject, done, day, today, sig, redactionVersion, hasOtherChangedDay, privacy, sharedGroups, harness, conversationKey } = opts;
-  if (!done || (!done.hash && !done.noise) || done.held || !done.complete || day >= today || !sig) return false;
-  if (done.source !== sig || done.redaction !== redactionVersion) return false;
-  if (hasOtherChangedDay) return false;
-  if (reproject && done.projection !== ARCHIVE_PROJECTION_VERSION) return false;
-  if (privacy.shared) {
-    const ownerOnlyAcl = aclSignature([privacy.owner!]);
-    if (done.acl !== ownerOnlyAcl) return false;
-    if (sharedGroups?.has(archiveGroupPrincipal(harness, conversationKey))) return false;
+
+
+async function reconcilePendingBeforeWrite(
+  engine: BrainEngine,
+  before: ArchiveLedgerEntry | undefined,
+  dryRun: boolean,
+  ledger: Map<string, ArchiveLedgerEntry>,
+): Promise<{ before: ArchiveLedgerEntry | undefined; pendingStillActive: boolean }> {
+  if (!before?.pending || before.hash) return { before, pendingStillActive: false };
+  const states = (await engine.executeRaw<{ state: string }>(
+    'SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])',
+    [before.pending.requests],
+  )).map(r => r.state);
+  if (states.length === before.pending.requests.length && states.every(s => s === 'committed')) {
+    const { pending: pendingInfo, ...rest } = before;
+    const promoted: ArchiveLedgerEntry = { ...rest, hash: pendingInfo.hash, complete: pendingInfo.complete };
+    if (!dryRun) {
+      await writeLedger(engine, promoted);
+      ledger.set(promoted.harness + '.' + promoted.conversation_key_hash + '.' + promoted.day, promoted);
+    }
+    return { before: promoted, pendingStillActive: false };
   }
-  return true;
+  const active = states.length === before.pending.requests.length && states.every(s => s === 'committed' || !isTerminalWriteState(s as WriteRequestState));
+  return { before, pendingStillActive: active };
 }
 
 async function handleAllNoiseDay(opts: {
@@ -778,8 +778,9 @@ async function handleAllNoiseDay(opts: {
   complete: boolean;
   ids: string[];
   sourceSig: string;
+  sessionSig: string | undefined;
   redactionVersion: string;
-  aclSig: string;
+  projectionKey: string;
   reproject?: boolean;
   dryRun: boolean;
   before: ArchiveLedgerEntry | undefined;
@@ -787,7 +788,7 @@ async function handleAllNoiseDay(opts: {
   outcome: ArchiveDayOutcome;
   ledger: Map<string, ArchiveLedgerEntry>;
 }): Promise<void> {
-  const { engine, sourceId, harness, hash, complete, ids, sourceSig, redactionVersion, aclSig, reproject, dryRun, before, rendered, outcome, ledger } = opts;
+  const { engine, sourceId, harness, hash, complete, ids, sourceSig, sessionSig, redactionVersion, projectionKey, reproject, dryRun, before, rendered, outcome, ledger } = opts;
   if (before?.hash) {
     outcome.status = 'kept';
     if (before.slug) outcome.slug = before.slug;
@@ -802,12 +803,17 @@ async function handleAllNoiseDay(opts: {
     !before.held &&
     before.source === sourceSig &&
     before.redaction === redactionVersion &&
-    (!reproject || before.projection === ARCHIVE_PROJECTION_VERSION)
+    (!reproject || before.projection_key === projectionKey)
   ) {
     outcome.status = 'unchanged';
-    outcome.slug = before.slug ?? rendered.baseSlug;
+    outcome.slug = rendered.baseSlug;
     outcome.parts = 0;
     outcome.messages = 0;
+    if (!dryRun && sessionSig && before.session_source !== sessionSig) {
+      const updated = { ...before, session_source: sessionSig };
+      await writeLedger(engine, updated);
+      ledger.set(harness + '.' + hash + '.' + outcome.day, updated);
+    }
     return;
   }
   outcome.status = 'skipped_noise';
@@ -822,15 +828,14 @@ async function handleAllNoiseDay(opts: {
       conversation_key_hash: hash,
       day: outcome.day,
       complete,
-      slug: rendered.baseSlug,
       parts: 0,
       messages: 0,
       ids,
       source: sourceSig,
+      ...(sessionSig ? { session_source: sessionSig } : {}),
       redaction: redactionVersion,
       noise: true,
-      projection: ARCHIVE_PROJECTION_VERSION,
-      acl: aclSig,
+      projection_key: projectionKey,
     };
     await writeLedger(engine, entry);
     ledger.set(harness + '.' + hash + '.' + outcome.day, entry);
@@ -909,13 +914,16 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const legacy = await legacyCovered(engine, await configuredSource(engine, opts.sourceId));
   const covered = (harness: string, day: string) => legacy.has(harness + '.' + day) || legacy.has('*.' + day);
 
-  const sharedGroups = privacy.shared && opts.mode === 'backfill' ? new Set((await listGroups(engine)).map(g => g.id)) : null;
-  interface Item { entry: ArchiveScanEntry; hash: string; days: string[] }
+  const scrubberMode: AgentNoiseScrubberMode = opts.scrubberMode ?? (await resolveNoiseScrubberConfig(engine)).mode;
+  const projectionKey = archiveProjectionKey(scrubberMode);
+  interface Item { entry: ArchiveScanEntry; hash: string; days: string[]; sessionSig?: string }
   const items: Item[] = [];
   const allDays = new Set<string>();
   for (const entry of scanned) {
     const hash = transcriptFullId(entry.conversationKey);
-    const hasOtherChangedDay = opts.mode === 'backfill' && entry.days.some(d => {
+    const sessionSig = closedSessionSignature(entry.days, entry.dayIds, today, daySignature);
+    const hasChangedClosedDay = opts.mode === 'backfill' && entry.days.some(d => {
+      if (d >= today) return false;
       const s = entry.dayIds?.[d] ? daySignature(entry.dayIds[d]!) : undefined;
       const prev = ledger.get(entry.harness + '.' + hash + '.' + d);
       return !s || !prev || prev.source !== s;
@@ -930,13 +938,12 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const done = ledger.get(entry.harness + '.' + hash + '.' + day);
       const sig = entry.dayIds?.[day] ? daySignature(entry.dayIds[day]!) : undefined;
       if (opts.mode === 'backfill' && canPrefilterBackfillDay({
-        reproject: opts.reproject, done, day, today, sig, redactionVersion, hasOtherChangedDay,
-        privacy, sharedGroups, harness: entry.harness, conversationKey: entry.conversationKey,
+        reproject: opts.reproject, projectionKey, done, day, today, sig, sessionSig, hasChangedClosedDay, redactionVersion,
       })) { result.unchanged++; continue; }
       live.push(day);
       allDays.add(day);
     }
-    if (live.length) items.push({ entry, hash, days: live });
+    if (live.length) items.push({ entry, hash, days: live, sessionSig });
   }
   // A day held in the ledger for every conversation on it is retried on every backfill run without counting against
   // the cap, and a day that fails during this run hands its slot to the next older day.
@@ -945,7 +952,6 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const ordered = [...allDays].filter(d => !heldDays.has(d)).sort().reverse();
 
   const redact = opts.redact ?? ((s: ParsedSession) => redactSession(s, { patterns }));
-  const scrubberMode: AgentNoiseScrubberMode = opts.scrubberMode ?? (await resolveNoiseScrubberConfig(engine)).mode;
   const pageCeiling = dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
   const ownerStamp = dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, sourceId);
   const quietMs = await resolveArchiveQuietMs(engine, opts.quietMinutes);
@@ -980,7 +986,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   };
 
   let queued = 0;
-  const processRound = async (allowed: Set<string> | null) => { for (const { entry, hash, days } of items) {
+  const processRound = async (allowed: Set<string> | null) => { for (const { entry, hash, days, sessionSig } of items) {
     if (queued && pastDeadline()) break;
     const todo = [...(allowed ? days.filter(d => allowed!.has(d)) : days)].sort().reverse();
     if (todo.length === 0) continue;
@@ -1019,26 +1025,26 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       if (!slice) { Object.assign(outcome, { status: 'error', code: 'archive_day_missing', message: 'the redacted session has no messages on this day' }); continue; }
       const complete = outcome.day < today;
       const ids = [...new Set(slice.indexes.map(i => archiveMessageId(raw[i]!)))];
-      const before = prior(outcome.day);
+      const { before, pendingStillActive } = await reconcilePendingBeforeWrite(engine, prior(outcome.day), dryRun, ledger);
       const sourceSig = daySignature(ids);
-      const aclSig = aclSignature(readableBy);
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
       const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
-      const dayInput = {
+      const dayInput: ArchiveDayInput = {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted, slice, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, ...(patterns.length ? { redactionPatterns: patterns } : {}),
         scrubberMode,
       };
-      const preserveClosedPreProjection = !opts.reproject && complete && before?.complete === true && Boolean(before.hash) && !before.held && before.projection !== ARCHIVE_PROJECTION_VERSION;
+      const preserveClosedPreProjection = !opts.reproject && complete && before?.complete === true && Boolean(before.hash) && !before.held && before.projection_key !== projectionKey;
       let rendered = renderArchiveDay(dayInput);
       let contentHash = rendered.parts.length > 0 ? sha256(rendered.parts.map(p => p.content).join('\u0000')) : '';
       // GST-3216 / GST-6366: keep pre-upgrade hash when only speaker_owner, cron_job, or closed-day PR-1 projection changed.
       ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash, preserveClosedPreProjection));
       if (rendered.allNoise || rendered.parts.length === 0) {
+        if (pendingStillActive) { outcome.status = 'accepted'; continue; }
         await handleAllNoiseDay({
-          engine, sourceId, harness: conv.harness, hash, complete, ids, sourceSig, redactionVersion, aclSig,
-          reproject: opts.reproject, dryRun, before, rendered, outcome, ledger,
+          engine, sourceId, harness: conv.harness, hash, complete, ids, sourceSig, sessionSig,
+          redactionVersion, projectionKey, reproject: opts.reproject, dryRun, before, rendered, outcome, ledger,
         });
         continue;
       }
@@ -1055,21 +1061,17 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         continue;
       }
       if (dryRun) { outcome.status = 'planned'; continue; }
-      if (before?.pending && !before.hash && before.pending.hash === contentHash) {
-        const states = (await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [before.pending.requests])).map(r => r.state);
-        if (states.length === before.pending.requests.length && states.every(s => s === 'committed')) {
-          const { pending, ...rest } = before;
-          await writeLedger(engine, { ...rest, hash: pending.hash, complete: pending.complete });
-          outcome.status = 'unchanged';
-          if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
-          if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
-          continue;
-        }
-        if (states.length === before.pending.requests.length && states.every(s => s === 'committed' || !isTerminalWriteState(s as WriteRequestState))) { outcome.status = 'accepted'; continue; }
-      }
+      if (pendingStillActive && before?.pending?.hash === contentHash) { outcome.status = 'accepted'; continue; }
       if (before?.hash === contentHash && !before.held && await pageExists(engine, sourceId, rendered.baseSlug)) {
         outcome.status = 'unchanged';
-        if (before.redaction !== redactionVersion) await writeLedger(engine, { ...before, redaction: redactionVersion });
+        const usedPreProjection = dayInput.omitTakeaway === true;
+        const nextProj = usedPreProjection ? before.projection_key : projectionKey;
+        const nextSessionSig = sessionSig ?? before.session_source;
+        if (before.redaction !== redactionVersion || before.projection_key !== nextProj || before.session_source !== nextSessionSig) {
+          const updated = { ...before, redaction: redactionVersion, ...(nextProj ? { projection_key: nextProj } : {}), ...(nextSessionSig ? { session_source: nextSessionSig } : {}) };
+          await writeLedger(engine, updated);
+          ledger.set(conv.harness + '.' + hash + '.' + outcome.day, updated);
+        }
         if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
         if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
         continue;
@@ -1084,7 +1086,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         parts: rendered.parts,
         harness: conv.harness,
         ...(redacted.session.meta.raw ? { raw: redacted.session.meta.raw } : {}),
-        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: sourceSig, redaction: redactionVersion, ...(scrubberMode === 'on' ? { projection: ARCHIVE_PROJECTION_VERSION } : {}), acl: aclSig },
+        ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: sourceSig, ...(sessionSig ? { session_source: sessionSig } : {}), redaction: redactionVersion, projection_key: projectionKey },
         hold,
         staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
       });
@@ -1139,7 +1141,7 @@ function buildDayIndexWrites(days: Set<string>, view: Map<string, ArchiveLedgerE
   return [...days].sort().map(day => {
     const dayEntries: DayIndexEntry[] = [];
     for (const e of view.values()) {
-      if (e.day !== day || !e.slug || e.held) continue;
+      if (e.day !== day || !e.slug || e.held || e.noise) continue;
       dayEntries.push({ slug: e.slug, harness: e.harness, messages: e.messages ?? 0 });
     }
     const page = renderDayIndex(day, timezone, dayEntries, owners);

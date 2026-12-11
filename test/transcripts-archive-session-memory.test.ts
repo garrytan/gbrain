@@ -846,6 +846,38 @@ for (const backend of testBackends()) {
       });
       const day1After = (await archivedPages(engine)).find((p) => p.slug.includes('/2026-10-19/'))!;
       expect(day1After.body).not.toContain(ECHO_SECRET);
+
+      // 4. Noise-only day receipt has no slug in ledger and never pollutes the day index when another conversation exists on that date
+      const realSameDay = conversation('claude-code', 'real-same-day', [
+        ['user', '2026-10-12T11:00:00Z', 'Real work on Oct 12'],
+        ['assistant', '2026-10-12T11:01:00Z', 'Done.'],
+      ]);
+      await engine.setConfig(ARCHIVE_BACKFILL_CAP_KEY, '5');
+      await runTranscriptArchive(engine, {
+        mode: 'backfill',
+        from: '2026-10-12',
+        to: '2026-10-12',
+        readers: [staticReader('claude-code', [noiseNewer, realSameDay])],
+        now: new Date('2026-10-20T12:10:00Z'),
+      });
+      const oct12Ledger = (await readArchiveLedger(engine, 'conversations')).filter((e) => e.day === '2026-10-12');
+      const noiseEntry = oct12Ledger.find((e) => e.noise === true);
+      expect(noiseEntry).toBeDefined();
+      expect(noiseEntry?.slug).toBeUndefined();
+      const oct12Index = (await archivedPages(engine)).find((p) => p.slug === 'conversations/days/2026-10-12')!;
+      expect(oct12Index.body).not.toContain('noise-newer');
+
+      // 5. Explicit backfill --reproject after toggling scrubber off writes the previously skipped noise day
+      await engine.setConfig(AGENT_NOISE_SCRUBBER_KEY, 'off');
+      const unScrubReproj = await runTranscriptArchive(engine, {
+        mode: 'backfill',
+        from: '2026-10-12',
+        to: '2026-10-12',
+        reproject: true,
+        readers: [staticReader('claude-code', [noiseNewer])],
+        now: new Date('2026-10-20T12:15:00Z'),
+      });
+      expect(unScrubReproj.written).toBe(1);
     }, 60_000);
   });
 }
