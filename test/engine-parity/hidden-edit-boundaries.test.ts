@@ -190,6 +190,49 @@ parityTest('old_text inside a hidden citation block refuses like an unknown old_
   return { refused: 'edit_no_match' };
 });
 
+const SECTION_SLUG = 'notes/section-plan';
+const SECTION_SECRET = 'zqsectionhiddenbullet';
+const SECTION_HIDDEN = `- **2025-06-02** | ${HIDDEN_SRC} — ${SECTION_SECRET}\n  zqsectionhiddendetail`;
+
+/**
+ * C3-8: a section replace over a section that holds a citation bullet the member cannot see answers like the same
+ * edit on a page without it (no protected_fence_in_section existence oracle), and the hidden block is kept once,
+ * byte-exact, inside the replaced section. A real takes fence in a section still refuses (control).
+ */
+parityTest('a section replace over a hidden citation bullet applies and keeps the block in that section', {
+  methods: ['putPage', 'getPage'],
+}, async engine => {
+  await seed(engine);
+  const truth = (plan: string) => `Intro.\n\n## Plan\n\nOld plan text.\n${plan}\n\n## Other\n\nOther text.`;
+  await engine.putPage(SECTION_SLUG, { type: 'note', title: 'Section plan', compiled_truth: truth(SECTION_HIDDEN), timeline: '',
+    frontmatter: { readable_by: [ALICE] } } as never, { sourceId: SOURCE });
+  await engine.putPage('notes/section-fenced', { type: 'note', title: 'Fenced', compiled_truth: truth('<!--- gbrain:takes:begin -->\n<!--- gbrain:takes:end -->'), timeline: '',
+    frontmatter: { readable_by: [ALICE] } } as never, { sourceId: SOURCE });
+  const auth = await memberAuth(engine);
+  const replace = async (slug: string) => {
+    const read = await call(engine, 'get_page', { slug, include_content: true }, auth);
+    const out = await call(engine, 'edit_page', { slug, source_id: SOURCE, expected_revision: (JSON.parse(read.json) as { revision: string }).revision,
+      section: { heading: 'Plan', mode: 'replace', content: 'New plan text.' } }, auth);
+    return { isError: out.isError, refusal: out.isError ? (/protected_fence_in_section|edit_[a-z_]+/.exec(out.text)?.[0] ?? out.text.slice(0, 200)) : null, leaks: out.text.includes(SECTION_SECRET) };
+  };
+  const answer = await replace(SECTION_SLUG);
+  const stored = ((await engine.getPage(SECTION_SLUG, {})) as Page).compiled_truth ?? '';
+  const view = JSON.parse((await call(engine, 'get_page', { slug: SECTION_SLUG, include_content: true }, auth)).json) as { content: string };
+  const result = {
+    answer,
+    stored: { planKeepsHidden: /## Plan\n[^#]*zqsectionhiddenbullet[^#]*## Other/.test(stored), copies: stored.split(SECTION_HIDDEN).length - 1, oldGone: !stored.includes('Old plan text.'), other: stored.includes('Other text.') },
+    view: { edited: view.content.includes('New plan text.'), secret: view.content.includes(SECTION_SECRET) },
+    fenced: (await replace('notes/section-fenced')).refusal,
+  };
+  expect(result).toEqual({
+    answer: { isError: false, refusal: null, leaks: false },
+    stored: { planKeepsHidden: true, copies: 1, oldGone: true, other: true },
+    view: { edited: true, secret: false },
+    fenced: 'protected_fence_in_section',
+  });
+  return result;
+});
+
 parityTest('within ranges in stored bytes reach visible text across hidden citation blocks', {
   methods: ['putPage', 'getPage', 'getTags'],
 }, async engine => {
