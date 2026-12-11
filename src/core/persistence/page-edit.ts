@@ -1451,6 +1451,11 @@ export async function assertWholeReplaceSeesHidden(engine: BrainEngine, row: Wri
   if (!row.authority.remote) return;
   const hidden = await withCallerAccess(await storedWriterCallerAccess(engine, row.authority), () => hiddenEditSources(engine, row.source_id, page));
   if (hidden.size === 0) return;
-  throw new OperationError('invalid_params', `put_page: ${row.slug} cites pages this caller cannot read, and a whole-page replace would delete those citations. Nothing was written.`,
+  throw wholeReplaceHiddenError(row);
+}
+
+/** The refusal of a whole-page replace over citations its writer cannot read (put_page's string path and a streamed upload's commit). */
+export function wholeReplaceHiddenError(row: Pick<WriteRequest, 'slug'>): OperationError {
+  return new OperationError('invalid_params', `put_page: ${row.slug} cites pages this caller cannot read, and a whole-page replace would delete those citations. Nothing was written.`,
     'Change the page with edit_page, which keeps the citations you cannot read in place.');
 }
