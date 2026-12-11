@@ -431,7 +431,7 @@ async function buildRetrievalResponseMeta(
       ? [r, ...await Promise.all([countPendingProjections(ctx.engine, readinessScope, relevance), countProjectionRebuild(ctx.engine, readinessScope)])] as const
       : [r, null, null] as const)),
     // Facts saved about the entity the query names come first (newest first, one hop through entities they name).
-    timed('entity_facts', opts.entity && ctx.emitResponseMeta ? entitySavedFacts(ctx.engine, opts.entity, { remote: ctx.remote !== false, excludePrivate, minTrust: scope.minTrust, operators: opts.operators, hideHiddenCitations: appliesHiddenCitationPolicy(ctx) }).catch(factsGuard.or<Awaited<ReturnType<typeof entitySavedFacts>>>([])) : []),
+    timed('entity_facts', opts.entity && ctx.emitResponseMeta ? entitySavedFacts(ctx.engine, opts.entity, { remote: appliesHiddenCitationPolicy(ctx), excludePrivate, minTrust: scope.minTrust, operators: opts.operators, hideHiddenCitations: appliesHiddenCitationPolicy(ctx) }).catch(factsGuard.or<Awaited<ReturnType<typeof entitySavedFacts>>>([])) : []),
     timed('saved_facts', matchingSavedFacts(ctx, scope, queryText, aliases.flatMap(a => [a.name, a.alias]), opts.operators).catch(factsGuard.or<SavedFactMatches>({ facts: [], correctedBy: new Map() }))),
     timed('held', stampHeldHits(ctx.engine, results as SearchResult[], scope, relevance, ctx).catch(() => ({ coverage: [], couldAffect: 0 }))),
     // GBRA-133 PR 2a.5: per-source freshness from the notifier's cached coverage record (no git call).
