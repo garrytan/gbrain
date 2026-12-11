@@ -20,7 +20,7 @@
  * integrations-memorable convention: a disabled opt-in is never a warn).
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
@@ -40,8 +40,8 @@ import { classifyBrainAudience } from '../../../core/facts/writeback-audience.ts
 import { readVerbUsage } from '../../../core/verbs/usage-log.ts';
 import { readClientOpUsage } from '../../../core/mcp-usage.ts';
 import { OPENCLAW_COMPACT_EVENT, readHeartbeatTail } from '../../../core/context/hook-heartbeat.ts';
-import { CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_WINDOW_FAILURE_CAP, corpusBacklog, corpusFailureHeld, corpusSpoolDir, listCorpusFailures } from '../../../core/context/corpus-segments.ts';
-import { listCorpusSourceHolds } from '../../../core/context/corpus-source.ts';
+import { CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP, corpusBacklog, corpusFileAwaitsExtraction, corpusFileSessionId, corpusFileStamp, corpusFailureHeld, corpusSpoolDir, isCorpusSourceStamp, listCorpusFailures, parseWbFileName, readCorpusFailure } from '../../../core/context/corpus-segments.ts';
+import { listCorpusSourceHolds, readSessionSource, type SessionSourceRecord } from '../../../core/context/corpus-source.ts';
 import { readHarnessReceiptState } from '../../../core/bootstrap/format.ts';
 import { mutedFirstRunDecisionsNotice } from '../../../core/onboard/mcp-onboarding.ts';
 import {
@@ -128,9 +128,14 @@ async function sessionCorpusDir(engine: BrainEngine, fileCfg: ReturnType<typeof 
  * Only the operator can say where they belong, so the warning names the
  * preview command. Records `details.corpus_source_holds`.
  */
-async function corpusSourceHoldProblem(engine: BrainEngine, fileCfg: ReturnType<typeof loadConfig>, details: Record<string, unknown>): Promise<string | null> {
-  const sources = await engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id LIMIT 2');
-  const holds = listCorpusSourceHolds(await sessionCorpusDir(engine, fileCfg), sources.length === 1, { includeIngested: true });
+async function brainSourceIdSet(engine: BrainEngine): Promise<ReadonlySet<string>> {
+  const rows = await engine.executeRaw<{ id: string }>('SELECT id FROM sources');
+  return new Set(rows.map((r) => r.id));
+}
+
+async function corpusSourceHoldProblem(engine: BrainEngine, fileCfg: ReturnType<typeof loadConfig>, details: Record<string, unknown>, sourceIds: () => Promise<ReadonlySet<string>>): Promise<string | null> {
+  const sources = await sourceIds();
+  const holds = listCorpusSourceHolds(await sessionCorpusDir(engine, fileCfg), sources.size === 1, { includeIngested: true });
   details.corpus_source_holds = { legacy_unstamped: holds.legacy_unstamped, unresolved: holds.unresolved, sessions: holds.sessions.length };
   const held = holds.legacy_unstamped + holds.unresolved;
   if (held === 0) return null;
@@ -160,22 +165,131 @@ async function openclawCompactionProblem(details: Record<string, unknown>): Prom
     + 'compaction-time facts are not being captured. Upgrade gbrain on the OpenClaw host and restart the gateway, then check again: gbrain doctor --json';
 }
 
-async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typeof loadConfig>, details: Record<string, unknown>): Promise<string | null> {
+/**
+ * Pending corpus files whose named source is no longer in `sources`: a sweep
+ * skips them (`corpus_source_missing`), so they are not an extractable backlog.
+ * Uses the single batched `knownSourceIds` set and caches session records per id.
+ */
+function missingSourceFiles(
+  knownSourceIds: ReadonlySet<string> | null,
+  dir: string,
+  location: 'spool' | 'legacy',
+  retentionMs: number,
+  now: number,
+  sessionCache: Map<string, SessionSourceRecord | null>,
+): { names: Set<string>; pastRetention: number; held: number } {
+  const out = { names: new Set<string>(), pastRetention: 0, held: 0 };
+  if (!knownSourceIds) return out;
+  const spoolDir = corpusSpoolDir(dir);
+  const scan = location === 'spool' ? spoolDir : dir;
+  let names: string[];
+  try { names = readdirSync(scan); }
+  catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return out;
+    throw error;
+  }
+  const present = new Set(names);
+  const sessionRecord = (sid: string): SessionSourceRecord | null => {
+    if (!sessionCache.has(sid)) sessionCache.set(sid, readSessionSource(spoolDir, sid));
+    return sessionCache.get(sid) ?? null;
+  };
+  for (const name of names) {
+    if (!name.endsWith('.txt')) continue;
+    const full = join(scan, name);
+    if (present.has(name + '.ingested') && !corpusFileAwaitsExtraction(full, name)) continue;
+    let candidate: string | null = null;
+    if (location === 'spool') {
+      const stamp = corpusFileStamp(name);
+      if (!stamp) continue;
+      candidate = stamp !== CORPUS_UNRESOLVED_STAMP ? stamp : (sessionRecord(corpusFileSessionId(name))?.source_id ?? null);
+    } else {
+      const wbStamp = parseWbFileName(name)?.sourceId;
+      if (wbStamp && isCorpusSourceStamp(wbStamp) && wbStamp !== CORPUS_UNRESOLVED_STAMP) candidate = wbStamp;
+      else candidate = sessionRecord(corpusFileSessionId(name))?.source_id ?? null;
+    }
+    if (!candidate || knownSourceIds.has(candidate)) continue;
+    let mtimeMs: number;
+    try { mtimeMs = statSync(full).mtimeMs; }
+    catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) continue;
+      throw error;
+    }
+    out.names.add(name);
+    if (mtimeMs < now - retentionMs) {
+      out.pastRetention++;
+      if (corpusFailureHeld(readCorpusFailure(full))) out.held++;
+    }
+  }
+  return out;
+}
+
+/** #10105: computes extractable corpus backlog excluding files whose recorded source was removed (counted separately under source_missing). */
+function filteredCorpusBacklog(
+  dir: string,
+  retentionMs: number,
+  now: number,
+  exclude: ReadonlySet<string>,
+): ReturnType<typeof corpusBacklog> {
+  if (!exclude.size) return corpusBacklog(dir, retentionMs, now);
+  const backlog: ReturnType<typeof corpusBacklog> = { pending: 0, oldestPendingMtimeMs: null, pastRetention: 0, held: 0 };
+  let names: string[];
+  try { names = readdirSync(dir); }
+  catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return backlog;
+    throw error;
+  }
+  const present = new Set(names);
+  for (const name of names) {
+    if (!name.endsWith('.txt') || exclude.has(name)) continue;
+    const full = join(dir, name);
+    if (present.has(name + '.ingested') && !corpusFileAwaitsExtraction(full, name)) continue;
+    let mtimeMs: number;
+    try { mtimeMs = statSync(full).mtimeMs; }
+    catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) continue;
+      throw error;
+    }
+    backlog.pending++;
+    if (backlog.oldestPendingMtimeMs === null || mtimeMs < backlog.oldestPendingMtimeMs) backlog.oldestPendingMtimeMs = mtimeMs;
+    if (mtimeMs < now - retentionMs) {
+      backlog.pastRetention++;
+      if (corpusFailureHeld(readCorpusFailure(full))) backlog.held++;
+    }
+  }
+  return backlog;
+}
+
+async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typeof loadConfig>, details: Record<string, unknown>, sourceIds: () => Promise<ReadonlySet<string>>): Promise<string | null> {
   const synth = fileCfg?.dream?.synthesize as Record<string, unknown> | undefined;
   const dir = await sessionCorpusDir(engine, fileCfg);
   const days = typeof synth?.corpus_retention_days === 'number' && synth.corpus_retention_days > 0 ? synth.corpus_retention_days : 30;
   const now = Date.now();
-  const top = corpusBacklog(dir, days * DAY_MS, now);
-  const spool = corpusBacklog(corpusSpoolDir(dir), days * DAY_MS, now);
+  const spoolDir = corpusSpoolDir(dir);
+  let knownSourceIds: ReadonlySet<string> | null = null;
+  try { knownSourceIds = await sourceIds(); } catch { /* silent-read-ok: degraded source lookup preserves on-disk backlog counts */ }
+  const sessionCache = new Map<string, SessionSourceRecord | null>();
+  const topGone = missingSourceFiles(knownSourceIds, dir, 'legacy', days * DAY_MS, now, sessionCache);
+  const spoolGone = missingSourceFiles(knownSourceIds, dir, 'spool', days * DAY_MS, now, sessionCache);
+  const top = filteredCorpusBacklog(dir, days * DAY_MS, now, topGone.names);
+  const spool = filteredCorpusBacklog(spoolDir, days * DAY_MS, now, spoolGone.names);
+  const sourceMissing = topGone.pastRetention + spoolGone.pastRetention;
+  const sourceMissingHeld = topGone.held + spoolGone.held;
   const oldest = [top.oldestPendingMtimeMs, spool.oldestPendingMtimeMs].filter((m): m is number => m !== null);
   const backlog = { pending: top.pending + spool.pending, pastRetention: top.pastRetention + spool.pastRetention, held: top.held + spool.held, oldestPendingMtimeMs: oldest.length ? Math.min(...oldest) : null };
   const oldestDays = backlog.oldestPendingMtimeMs === null ? null : Math.floor((now - backlog.oldestPendingMtimeMs) / DAY_MS);
   const purgeDays = days * CORPUS_UNINGESTED_RETENTION_FACTOR;
-  details.corpus_backlog = { pending: backlog.pending, oldest_pending_days: oldestDays, past_retention: backlog.pastRetention, held: backlog.held, retention_days: days, deleted_after_days: purgeDays };
-  if (backlog.pastRetention === 0) return null;
+  details.corpus_backlog = { pending: backlog.pending, oldest_pending_days: oldestDays, past_retention: backlog.pastRetention, held: backlog.held, source_missing: knownSourceIds ? sourceMissing : null, ...(sourceMissingHeld ? { source_missing_held: sourceMissingHeld } : {}), retention_days: days, deleted_after_days: purgeDays };
+  const goneDisposition = sourceMissingHeld === 0
+    ? `, so they are deleted at ${purgeDays}d`
+    : sourceMissingHeld === sourceMissing
+      ? `; ${sourceMissingHeld} held by a deterministic refusal are retained on disk rather than auto-deleted at ${purgeDays}d`
+      : `, so ${sourceMissing - sourceMissingHeld} are deleted at ${purgeDays}d (${sourceMissingHeld} held by a deterministic refusal are retained on disk)`;
+  const gone = sourceMissing ? `${sourceMissing} captured session file(s) older than the ${days}-day corpus retention name a source that is no longer in this brain (corpus_source_missing): a sweep skips them and nothing re-maps them${goneDisposition}` : '';
+  if (backlog.pastRetention === 0) return gone || null;
   const kept = backlog.held ? ` (${backlog.held} held by a refusal that retrying cannot change are kept until extracted)` : '';
   return `${backlog.pastRetention} of ${backlog.pending} captured session file(s) are older than the ${days}-day corpus retention and were never extracted `
-    + `(oldest ${oldestDays}d); they are deleted at ${purgeDays}d${kept}. Extract them now: gbrain sweep --once --budget-ms 600000`;
+    + `(oldest ${oldestDays}d); they are deleted at ${purgeDays}d${kept}. Extract them now: gbrain sweep --once --budget-ms 600000`
+    + (gone ? `. Separately, ${gone}` : '');
 }
 
 /** #6785: the problem text a stopped corpus window carries; the check's fix keys on it. */
@@ -311,8 +425,10 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
       }
       if (privateRemoteProblem) offProblems.push(privateRemoteProblem);
       const explicitOff = wb.raw_mode === 'off';
+      let cachedSources: Promise<ReadonlySet<string>> | null = null;
+      const sourceIds = () => (cachedSources ??= brainSourceIdSet(engine));
       // Unset (default) off still extracts SessionEnd and compaction files; explicit off retires them.
-      const offHoldProblem = explicitOff ? null : await corpusSourceHoldProblem(engine, fileCfg, details).catch(() => null);
+      const offHoldProblem = explicitOff ? null : await corpusSourceHoldProblem(engine, fileCfg, details, sourceIds).catch(() => null);
       if (offHoldProblem) offProblems.push(offHoldProblem);
       const offCompactProblem = explicitOff ? null : await openclawCompactionProblem(details).catch(() => null);
       if (offCompactProblem) offProblems.push(offCompactProblem);
@@ -333,9 +449,11 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
     }
 
     const problems: string[] = [];
-    const corpusProblem = await corpusBacklogProblem(engine, fileCfg, details).catch(() => null);
+    let cachedSources: Promise<ReadonlySet<string>> | null = null;
+    const sourceIds = () => (cachedSources ??= brainSourceIdSet(engine));
+    const corpusProblem = await corpusBacklogProblem(engine, fileCfg, details, sourceIds).catch(() => null);
     if (corpusProblem) problems.push(corpusProblem);
-    const holdProblem = await corpusSourceHoldProblem(engine, fileCfg, details).catch(() => null);
+    const holdProblem = await corpusSourceHoldProblem(engine, fileCfg, details, sourceIds).catch(() => null);
     if (holdProblem) problems.push(holdProblem);
     const compactProblem = await openclawCompactionProblem(details).catch(() => null);
     if (compactProblem) problems.push(compactProblem);

@@ -119,6 +119,19 @@ export async function lockAccessPolicy(exec: AccessPolicyExec, sourceId: string)
   await exec.executeRaw(LOCK_POLICY_STATE_SQL, [sourceId]);
 }
 
+export const LATEST_SWITCHED_ACCESS_MIGRATION_SQL = `SELECT direction, receipts FROM access_policy_migrations
+  WHERE source_id = $1 AND phase = 'switched' ORDER BY updated_at DESC, created_at DESC LIMIT 1`;
+
+export async function readLatestSwitchedAccessMigration(
+  exec: AccessPolicyExec,
+  sourceId: string,
+): Promise<{ direction: string; receipts: Record<string, unknown> } | null> {
+  const [row] = await exec.executeRaw<{ direction: string; receipts: unknown }>(LATEST_SWITCHED_ACCESS_MIGRATION_SQL, [sourceId]);
+  if (!row) return null;
+  const receipts = typeof row.receipts === 'string' ? JSON.parse(row.receipts) : row.receipts;
+  return { direction: row.direction, receipts: (receipts && typeof receipts === 'object' ? receipts : {}) as Record<string, unknown> };
+}
+
 export interface AccessRevisionInsert {
   source_id: string;
   revision: number;

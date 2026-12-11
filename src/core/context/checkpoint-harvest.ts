@@ -36,7 +36,8 @@ import type { BrainEngine } from '../engine.ts';
 import type { CapabilityReport } from '../capability.ts';
 import { acquireCorpusClaim, CORPUS_CLAIM_SUFFIX, CORPUS_INGESTED_SUFFIX } from '../sweep.ts';
 import { appendCheckpointManifest } from './session-state.ts';
-import { corpusFileSessionId, corpusTextForExtraction, parseSegmentFileName, readSegmentLedger, selfCaptureSidecarJson, HARVEST_RECEIPT_SUFFIX } from './corpus-segments.ts';
+import { corpusFileSessionId, parseSegmentFileName, readSegmentLedger, selfCaptureSidecarJson, HARVEST_RECEIPT_SUFFIX } from './corpus-segments.ts';
+import { extractableCorpusText } from './ambient-recall-strip.ts';
 import { corpusFileStat, readCorpusProgress, runCorpusTurn, runCorpusWindows } from './corpus-windows.ts';
 import { isClaudeCliSelfSessionId } from '../ai/providers/claude-cli-scratch.ts';
 import { writeHeartbeat } from './hook-heartbeat.ts';
@@ -606,7 +607,7 @@ async function runWritebackTurn(job: HarvestJob, full: string, ingestedPath: str
     const noiseCfg = await resolveNoiseScrubberConfig(job.engine);
     if (noiseCfg.modeReadError) return { outcome: 'degraded', reason: 'noise_config_read_error' };
     const scrubberMode = noiseCfg.mode;
-    const wbText = corpusTextForExtraction(job.file, raw, { scrubberMode });
+    const wbText = extractableCorpusText(job.file, raw, { scrubberMode });
     if (wbText.trim().length === 0) {
       await writeFile(
         ingestedPath,
