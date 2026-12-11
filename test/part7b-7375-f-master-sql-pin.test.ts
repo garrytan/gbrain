@@ -1,14 +1,18 @@
 import { expect, test } from 'bun:test';
 import * as scans from '../src/core/engine-sql/part7b-7375-f.ts';
+import { sameStatements } from './helpers/same-statements.ts';
 
 /**
  * Master SQL pins for the group f members (7.5 fence and timeline scans). Each text and bind vector below is copied from
  * the caller at master 509054b0be (`git show 509054b0be:<caller>`), never from the helper:
  *   contact-rows.ts scan, split-facts.ts plan, atom-fence-rows.ts findAtomFenceRows, timeline-order.ts scan,
  *   timeline-comments.ts markupRows and plan, connector-fences.ts candidates and segmentedCandidates.
- * Three differences are deliberate and pinned as such: a master `LIMIT ${BATCH}` literal is a bound `LIMIT $n` (the value is
- * the bound limit), the connector kind list spliced as `IN ('google',...)` binds as `= ANY($2::text[])`, and the segmented
- * connector read also selects the (null) body columns so both branches answer one row shape.
+ * Two differences are deliberate and pinned as such. The connector kind list master spliced as `IN ('google',...)` binds as
+ * `= ANY($2::text[])`: the repository guard check:engine-sql-dynamic (rule 4, no expanded IN list in src/core/engine-sql)
+ * forbids master's form, and the rows are the same. The segmented connector read also selects the (null) body columns so
+ * both branches answer one row shape. The master `LIMIT ${BATCH}` literal stays a literal (`LIMIT 200`); because the guard
+ * (rule 3) forbids literal `$n` in a composed string, the statement is built with sqlFragment, which numbers the repeated
+ * slug list `$3`, `$4`, `$5`, so these two pins compare statements with the binds inlined (same-statements helper).
  */
 type Raw = Parameters<typeof scans.listContactRowPages>[0];
 type Call = { text: string; params: unknown[] };
@@ -18,7 +22,7 @@ function recorder(rows: unknown[][] = []): { raw: Raw; calls: Call[] } {
   return { raw, calls };
 }
 
-test('listContactRowPages keeps contact-rows.ts scan text; its LIMIT 200 is the bound limit', async () => {
+test('listContactRowPages keeps contact-rows.ts scan text with its LIMIT 200 literal', async () => {
   const { raw, calls } = recorder([[{ id: '4', source_id: 'default', slug: 'people/a' }]]);
   const rows = await scans.listContactRowPages(raw, ['default'], { afterId: 3, limit: 200, slugs: ['people/a'] });
   const master = `SELECT id, source_id, slug FROM pages
@@ -26,8 +30,8 @@ test('listContactRowPages keeps contact-rows.ts scan text; its LIMIT 200 is the 
           AND CASE WHEN jsonb_typeof(frontmatter->'contacts')='array' THEN jsonb_array_length(frontmatter->'contacts') ELSE 0 END>1
           AND (cardinality($3::text[])=0 OR slug=ANY($3::text[]))
         ORDER BY id LIMIT 200`;
-  expect(calls[0]!.text.replace('LIMIT $4', 'LIMIT 200')).toBe(master);
-  expect(calls[0]!.params).toEqual([['default'], 3, ['people/a'], 200]);
+  expect(calls[0]!.text).toContain('LIMIT 200');
+  sameStatements(calls, [{ text: master, params: [['default'], 3, ['people/a']] }]);
   expect(rows).toEqual([{ id: 4, source_id: 'default', slug: 'people/a' }]);
 });
 
@@ -102,7 +106,7 @@ test('listMaterializedMarkerPages keeps timeline-comments.ts plan text and binds
          AND (compiled_truth LIKE '%gbrain:materialized%' OR timeline LIKE '%gbrain:materialized%') ORDER BY id`, params: [['default'], 2] }]);
 });
 
-test('listDateBulletPages keeps timeline-order.ts scan text; its LIMIT 200 is the bound limit', async () => {
+test('listDateBulletPages keeps timeline-order.ts scan text with its LIMIT 200 literal', async () => {
   const { raw, calls } = recorder([[]]);
   await scans.listDateBulletPages(raw, ['default'], 4, [], 200);
   const master = `SELECT id, source_id, slug, compiled_truth, timeline FROM pages
@@ -110,11 +114,11 @@ test('listDateBulletPages keeps timeline-order.ts scan text; its LIMIT 200 is th
           AND (timeline LIKE '%- **____-__-__**%' OR compiled_truth LIKE '%- **____-__-__**%')
           AND (cardinality($3::text[])=0 OR slug=ANY($3::text[]))
         ORDER BY id LIMIT 200`;
-  expect(calls[0]!.text.replace('LIMIT $4', 'LIMIT 200')).toBe(master);
-  expect(calls[0]!.params).toEqual([['default'], 4, [], 200]);
+  expect(calls[0]!.text).toContain('LIMIT 200');
+  sameStatements(calls, [{ text: master, params: [['default'], 4, []] }]);
 });
 
-test('listConnectorFencePages keeps connector-fences.ts text apart from the three pinned differences', async () => {
+test('listConnectorFencePages keeps connector-fences.ts text apart from the two pinned differences', async () => {
   const { raw, calls } = recorder([[], []]);
   await scans.listConnectorFencePages(raw, ['default'], ['google', 'github'], false);
   await scans.listConnectorFencePages(raw, ['default'], ['google', 'github'], true);

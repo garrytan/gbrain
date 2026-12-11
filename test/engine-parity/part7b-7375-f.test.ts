@@ -266,3 +266,39 @@ parityTest('listTimelineMarkupRows lists non-event rows with comment markup on l
   expect(typeof all[0]!.id).toBe('number');
   return { all: view(all), past: view(past), wider: wider.map(row => row.slug), page: view(page), inTx: view(inTx) };
 }));
+
+/**
+ * contact-rows.ts and timeline-order.ts read their already-published requests through `listWriteRequestsByRequestIds` (a
+ * master member) where master ran `SELECT request_id::text ... AND state='committed'`. The member returns the stored
+ * request id, so a lookup spelled in upper case must still answer the canonical lower-case id on every arm, and
+ * the callers' `state === 'committed'` filter must keep the same rows master's SQL filter kept. The brace spelling `{uuid}`
+ * is a named difference (Postgres accepts it, the Rust store refuses it as not a UUID); the repairs never send it, their ids are
+ * lower-case hex digests laid out as UUIDs (contact-rows.ts and timeline-order.ts `requestIdOf`), so it is not probed here.
+ */
+parityTest('the published-request lookup of the repairs answers canonical ids for any UUID spelling, as master\'s request_id::text did', {
+  methods: ['insertWriteRequestGroup', 'listWriteRequestsByRequestIds'],
+}, async (engine, backend) => {
+  const one = '80000000-0000-4000-8000-00000000000a', two = '80000000-0000-4000-8000-00000000000b';
+  let incarnation: string;
+  if (backend === 'rust') {
+    const { brain } = (engine as unknown as { openStore(member: string): { brain: { readSourceState(id: string): Promise<{ incarnation: string }>; lockPersistenceCounters(keys: string[]): Promise<void> } } }).openStore('insertWriteRequestGroup');
+    incarnation = (await brain.readSourceState('default')).incarnation;
+    await brain.lockPersistenceCounters(['fixture-published']);
+  } else {
+    incarnation = (await engine.readSourceMembership('default'))!.incarnation;
+    await engine.lockPersistenceCounters(['fixture-published']);
+  }
+  await engine.insertWriteRequestGroup({ principalKind: 'local_cli', principalId: one, operation: 'put', sourceId: 'default', sourceIncarnation: incarnation,
+    worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'fixture' }, admitterVersion: 'fixture', admitterHostId: null,
+    counterKeys: ['fixture-published'], items: [one, two].map((requestId, i) => ({ requestId, pageId: null, slug: `notes/p${i}`, digest: `digest-${i}`,
+      intent: { body: `body-${i}` }, intentBytes: 10 + i, terminalReservation: 10000, clientRequestId: null })) });
+  const idsFor = async (spellings: string[]) => (await strict(backend, 'listWriteRequestsByRequestIds', () => engine.listWriteRequestsByRequestIds(spellings)))
+    .map(row => `${row.request_id}:${row.state}`);
+  const canonical = await idsFor([one, two]);
+  const upper = await idsFor([one.toUpperCase(), two.toUpperCase()]);
+  const missing = await idsFor(['80000000-0000-4000-8000-0000000000ff']);
+  expect(canonical).toEqual([`${one}:queued`, `${two}:queued`]);
+  expect(upper).toEqual(canonical);
+  expect(missing).toEqual([]);
+  return { canonical, upper, missing };
+});

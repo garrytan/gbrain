@@ -120,6 +120,11 @@ parityTest('listLegacyOriginPairs pairs a page recording prefix+origin with the 
   return pairs.map(p => ({ legacy: ids.get(p.legacy_id), legacy_path: p.legacy_path, legacy_slug: p.legacy_slug, origin: p.origin })).sort((x, y) => x.origin.localeCompare(y.origin));
 });
 
+/**
+ * Named difference "byte-order on non-C Postgres": `listSegmentedPageSlugs` keeps master's `ORDER BY slug`, which a
+ * Postgres cluster with an en_US collation sorts by locale (punctuation weighed after letters) while PGLite and the Rust
+ * store sort by byte. The slugs below are chosen so both orders agree; slugs that differ in `-`, `_` or case could not.
+ */
 parityTest('countSegmentedOriginPages and listSegmentedPageSlugs read the live segmented pages', {
   methods: ['countSegmentedOriginPages', 'listSegmentedPageSlugs', 'createSegmentedPageShell', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'putPage', 'softDeletePage'],
 }, async (e, b) => {

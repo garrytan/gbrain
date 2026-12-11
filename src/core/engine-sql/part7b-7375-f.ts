@@ -5,16 +5,22 @@ import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { AtomFenceCandidate, AtomFenceQuery, ContactRowQuery, RepairPageRef, SplitFactsPages, TimelineMarkupQuery, TimelineMarkupRow, TimelineScanPage } from '../engine-members/part7b-7375-f.ts';
 
 const withId = <T extends { id: number }>(rows: T[]): T[] => rows.map(row => ({ ...row, id: Number(row.id) }));
-const limitOf = (limit: number) => Math.max(1, Math.floor(limit));
+/** A page limit as the literal master spliced (`LIMIT 200`); a whole number checked finite, so the splice is constant text. */
+function limitSql(limit: number) {
+  const n = Math.max(1, Math.floor(limit));
+  if (!Number.isFinite(n)) throw new Error('page limit must be a finite number');
+  return trustedSql(`${n}`);
+}
 
 /** repair/contact-rows.ts scan: the live inline pages with two or more contact rows, by id. */
 export async function listContactRowPages(raw: EngineRawRead, sourceIds: readonly string[], q: ContactRowQuery): Promise<RepairPageRef[]> {
-  return withId(await raw<RepairPageRef>(
-    `SELECT id, source_id, slug FROM pages
-        WHERE source_id=ANY($1::text[]) AND deleted_at IS NULL AND body_storage='inline' AND id>$2
+  const slugs = [...q.slugs];
+  const { text, params } = renderFragment(sqlFragment`SELECT id, source_id, slug FROM pages
+        WHERE source_id=ANY(${[...sourceIds]}::text[]) AND deleted_at IS NULL AND body_storage='inline' AND id>${q.afterId}
           AND CASE WHEN jsonb_typeof(frontmatter->'contacts')='array' THEN jsonb_array_length(frontmatter->'contacts') ELSE 0 END>1
-          AND (cardinality($3::text[])=0 OR slug=ANY($3::text[]))
-        ORDER BY id LIMIT $4`, [[...sourceIds], q.afterId, [...q.slugs], limitOf(q.limit)]));
+          AND (cardinality(${slugs}::text[])=0 OR slug=ANY(${slugs}::text[]))
+        ORDER BY id LIMIT ${limitSql(q.limit)}`);
+  return withId(await raw<RepairPageRef>(text, params));
 }
 
 /** repair/split-facts.ts preview: inline pages with a facts fence in both sections, segmented pages whose live manifest has one in both regions. */
@@ -65,12 +71,13 @@ export async function listMaterializedMarkerPages(raw: EngineRawRead, sourceIds:
 
 /** repair/timeline-order.ts scan: live inline pages past `afterId` holding a dated bullet, among `slugs` when not empty, by id. */
 export async function listDateBulletPages(raw: EngineRawRead, sourceIds: readonly string[], afterId: number, slugs: readonly string[], limit: number): Promise<TimelineScanPage[]> {
-  return withId(await raw<TimelineScanPage>(
-    `SELECT id, source_id, slug, compiled_truth, timeline FROM pages
-        WHERE source_id=ANY($1::text[]) AND deleted_at IS NULL AND body_storage='inline' AND id>$2
+  const slugList = [...slugs];
+  const { text, params } = renderFragment(sqlFragment`SELECT id, source_id, slug, compiled_truth, timeline FROM pages
+        WHERE source_id=ANY(${[...sourceIds]}::text[]) AND deleted_at IS NULL AND body_storage='inline' AND id>${afterId}
           AND (timeline LIKE '%- **____-__-__**%' OR compiled_truth LIKE '%- **____-__-__**%')
-          AND (cardinality($3::text[])=0 OR slug=ANY($3::text[]))
-        ORDER BY id LIMIT $4`, [[...sourceIds], afterId, [...slugs], limitOf(limit)]));
+          AND (cardinality(${slugList}::text[])=0 OR slug=ANY(${slugList}::text[]))
+        ORDER BY id LIMIT ${limitSql(limit)}`);
+  return withId(await raw<TimelineScanPage>(text, params));
 }
 
 /** repair/connector-fences.ts candidates and segmentedCandidates: live pages of connector sources (master spliced the kind list; it binds as `= ANY`), by id. */

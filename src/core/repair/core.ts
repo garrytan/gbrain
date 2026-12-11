@@ -288,11 +288,11 @@ const SAMPLE = 10;
 
 /** Default: every active source. `--source` narrows to one active source. */
 export async function resolveRepairScope(engine: BrainEngine, source?: string): Promise<RepairScope> {
-  const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1').catch(() => []);
+  const brainId = await engine.readPersistenceBrainId().catch(() => null);
   const rows = await engine.executeRaw<{ id: string }>(
     `SELECT id FROM sources WHERE archived IS NOT TRUE ${source ? 'AND id=$1' : ''} ORDER BY id`, source ? [source] : []);
   if (source && !rows.length) throw new OperationError('invalid_params', `Source '${source}' does not exist or is archived.`, 'Run `gbrain sources list` and pass an active source id.');
-  return { brain_id: brain?.brain_id ?? 'host', source_ids: rows.map(row => row.id) };
+  return { brain_id: brainId ?? 'host', source_ids: rows.map(row => row.id) };
 }
 
 /** A preview-bound apply keeps its cursor under its approval hash, so a new preview never resumes an older set's cursor. */
