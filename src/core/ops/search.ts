@@ -1214,10 +1214,10 @@ const query: Operation = {
       }
       if (grade.level === 'weak') {
         // The honest next move for a still-weak result. Hint always; auto-run
-        // only when the operator opted in AND the caller is trusted-local
+        // only when the operator opted in AND the caller is trusted-local, not a `--as <member>` preview
         // (spend + privacy: think synthesizes with the configured LLM).
         crag.escalate_to_think = true;
-        if (thinkCfg === 'true' && ctx.remote === false && !ops.hasOperators) {
+        if (thinkCfg === 'true' && ctx.remote === false && !appliesHiddenCitationPolicy(ctx) && !ops.hasOperators) {
           try {
             const { runThink } = await import('../think/index.ts');
             const { embedQueryWithPrefix } = await import('../search/query-prefix.ts');
