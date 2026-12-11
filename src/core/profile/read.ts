@@ -71,10 +71,12 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
   const self = await profileSelf(ctx, { read: true });
   if (!self) return { entity: null, facets: [], constraints: [], relationships: [], preferences: [] };
   // The owner page's own source, where remember saves profile facts; the trusted CLI reads it whatever its home source.
-  const sources = self.source_id ? (ctx.remote === false || readable.includes(self.source_id) ? [self.source_id] : []) : readable;
   const [{ appliesHiddenCitationPolicy, worldOnlyFacts, resolveExcludePrivatePages }, { factEntitySlugs }, { stampRowTrust }] = await Promise.all([
     import('../search/private-visibility.ts'), import('../mentions/siblings.ts'), import('../eligibility/stamp.ts')]);
-  const visibility = worldOnlyFacts(ctx.remote) ? ['world' as const] : undefined;
+  // A local --as <member> preview reads with that member's read policy (remote), never the operator's trusted one.
+  const untrusted = appliesHiddenCitationPolicy(ctx);
+  const sources = self.source_id ? (!untrusted || readable.includes(self.source_id) ? [self.source_id] : []) : readable;
+  const visibility = worldOnlyFacts(untrusted) ? ['world' as const] : undefined;
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
   const hideOwnerPrivate = visibility !== undefined && self.kind === 'owner';
   const homes = new Set([self.slug, ...(self.homes ?? [])]);
@@ -87,7 +89,7 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
   const homeSources = [...new Set([...sources, ...readable])];
   const targets: Array<[string, string]> = [...sources.map((s): [string, string] => [s, self.slug]), ...(self.homes ?? []).flatMap(h => homeSources.map((s): [string, string] => [s, h]))];
   for (const [src, home] of targets) {
-    const slugs = await factEntitySlugs(ctx.engine, src, home, { excludePrivate: ctx.remote !== false }).catch(() => { partial = true; return [home]; });
+    const slugs = await factEntitySlugs(ctx.engine, src, home, { excludePrivate: untrusted }).catch(() => { partial = true; return [home]; });
     for (const slug of slugs) {
       for (let offset = 0; ; offset += PAGE) {
         if (scanned >= PROFILE_SCAN_CAP) { partial = true; break; }
@@ -109,7 +111,7 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
   let unique = [...new Map(rows.map(r => [key(r), r])).values()];
   // A profile fact quoting a citation bullet of a page this reader cannot read loses that bullet (a remote caller and a
   // local --as preview); a failed check withholds every row and marks the profile partial.
-  if (appliesHiddenCitationPolicy(ctx)) {
+  if (untrusted) {
     const visible = await (await import('../search/saved-fact-citations.ts')).visibleSavedFacts(ctx.engine, unique);
     unique = visible.rows;
     if (visible.withheld) partial = true;
@@ -125,8 +127,8 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
   })).sort(order);
   const { buildEntityCard } = await import('../verbs/entity-card.ts');
   const card = sources.length === 0 ? null : await buildEntityCard(ctx.engine, sources[0]!, self.slug, {
-    remote: ctx.remote !== false, readerRemote: ctx.remote !== false, includeReferences: false, surfaceCeiling: ctx.surfaceCeiling, sources, variants: false,
-    omitQuarantined: ctx.remote !== false,
+    remote: untrusted, readerRemote: untrusted, includeReferences: false, surfaceCeiling: ctx.surfaceCeiling, sources, variants: false,
+    omitQuarantined: untrusted,
   }).catch(() => { partial = true; return null; });
   const relationships = (card?.card?.edges ?? []).map(e => ({ type: e.type, direction: e.direction, slug: e.slug, context: e.context ?? null }));
   const faceted = items.filter(i => i.facet !== null);
