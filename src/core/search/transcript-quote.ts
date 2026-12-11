@@ -686,16 +686,10 @@ const CLOSED_FRONTMATTER_ENUMS: ReadonlyMap<string, ReadonlySet<string>> = new M
   ])],
   ['visibility', new Set(['world', 'private', 'owner', 'public', 'shared', 'internal', 'restricted'])],
   ['priority', new Set(['p0', 'p1', 'p2', 'p3', 'urgent', 'high', 'medium', 'normal', 'low'])],
-  ['trust_tier', new Set(['operator_curated', 'user_said', 'agent_written', 'external_untrusted', 'unknown'])],
+  ['trust_tier', new Set(['user_confirmed', 'operator_curated', 'tool_observed', 'agent_written', 'unknown', 'external_untrusted'])],
 ]);
 
-const STRUCTURED_ENTITY_TYPES: ReadonlySet<string> = new Set([
-  'person', 'company', 'organization', 'org', 'team', 'fund', 'account',
-]);
-const ENTITY_HEADER_CONNECTORS: ReadonlySet<string> = new Set([
-  'of', 'the', 'and', 'for', 'at', 'in', 'de', 'da', 'di', 'du', 'la', 'le', 'van', 'von', 'der', 'den', 'el', 'al', '&',
-]);
-const ENTITY_HEADER_CHARS_RE = /^[\p{L}\p{N}][\p{L}\p{N} .,'&()-]{0,59}$/u;
+
 
 /**
  * GST-6435 (GBEV-267): true when a frontmatter string is a non-prose scalar
@@ -718,33 +712,6 @@ export function isUnfencedFrontmatterScalar(value: string, key?: string, slug?: 
 }
 
 /**
- * GST-6435 (GBEV-267): true when a page title is a short, clean structured
- * entity header (person/company proper name) on a non-external_untrusted row.
- * Rejects prose, lowercase sentences, multi-word ALL-CAPS, newlines, markup,
- * delimiters, codewords, note/conversation types, and external_untrusted rows.
- */
-export function isStructuredEntityHeader(type: string | null | undefined, title: string, trustTier?: unknown): boolean {
-  if (typeof type !== 'string' || !STRUCTURED_ENTITY_TYPES.has(type.toLowerCase())) return false;
-  if (storedTrustTier(trustTier) === 'external_untrusted') return false;
-  if (!title || title !== title.trim() || title.length > 60 || !ENTITY_HEADER_CHARS_RE.test(title)) return false;
-  if (/\d{4,}/.test(title)) return false;
-  const words = title.split(/\s+/);
-  if (words.length === 0 || words.length > 5) return false;
-  let allCapsWords = 0;
-  for (let i = 0; i < words.length; i++) {
-    const core = words[i]!.replace(/^[('"]+|[.,)'"]+$/g, '');
-    if (!core) return false;
-    if (i > 0 && ENTITY_HEADER_CONNECTORS.has(core.toLowerCase())) continue;
-    if (!/^\p{Lu}|^\d+[A-Z]?$/u.test(core)) return false;
-    if (core.length > 1 && core === core.toUpperCase() && /\p{Lu}/u.test(core)) {
-      allCapsWords++;
-      if (core.length > 5 || allCapsWords > 1) return false;
-    }
-  }
-  return true;
-}
-
-/**
  * GST-6435 (GBEV-267): one compact top-level untrusted-data envelope block for
  * search/query result arrays carrying quoted rows, avoiding redundant banners
  * while explicitly framing all quoted rows (titles, metadata, and excerpts) as
@@ -763,14 +730,10 @@ export function quotedResultsEnvelope(rows: unknown): string | null {
 /**
  * #8384: a row's title as step 2 delivers it to an untrusted reader: fenced with its quoted text (what capEvidenceToBudget
  * counts), and fenced alone when the row carries no text (an evidence-omitted keyword row) but would be quoted with some.
- * Clean structured entity headers (person/company proper names, not external_untrusted) skip the 117B excerpt banner
- * (GST-6435) while keeping the row marked quoted:"transcript" under the array's top-level envelope.
  */
 export function deliveredQuoteTitle(row: Row, title: string, untrusted: boolean, operatorMeetings?: OperatorMeetingSet): string {
   const label = untrusted && title ? quoteLabel({ ...row, chunk_text: row.chunk_text || title }, true, operatorMeetings) : null;
-  if (label === null) return title;
-  if (isStructuredEntityHeader(row.type, title, row.trust_tier)) return title;
-  return fenceTranscriptText(title, label);
+  return label === null ? title : fenceTranscriptText(title, label);
 }
 
 /**

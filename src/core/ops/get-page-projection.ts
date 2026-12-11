@@ -10,7 +10,7 @@ import { loadPageTrust } from '../eligibility/stamp.ts';
 import { resolveReadEligibility, type ReadEligibility } from '../eligibility/policy.ts';
 import { admitsTrust } from '../trust/tier.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { fenceTranscriptText, isQuotedPageType, isStructuredEntityHeader, isUnfencedFrontmatterScalar, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
+import { fenceTranscriptText, isQuotedPageType, isUnfencedFrontmatterScalar, neutralizeToolCalls, quotesTier } from '../search/transcript-quote.ts';
 import { isOperatorAuthoredMeetingPage } from '../search/operator-meetings.ts';
 
 /**
@@ -112,10 +112,9 @@ function enveloped(text: string, fields: TrustFields | undefined): string {
  * as `slug`'s (frontmatter keys stay); with `quote` false, as stored. The round-trip `content` is fenced whole instead.
  */
 export function quotedPageMeta(
-  page: Pick<Page, 'slug' | 'title' | 'frontmatter'> & { type?: string | null },
+  page: Pick<Page, 'slug' | 'title' | 'frontmatter'>,
   quote: boolean,
   tags: string[] = [],
-  opts?: { trustTier?: unknown },
 ): Pick<Page, 'title' | 'frontmatter'> & { tags: string[] } {
   if (!quote) return { title: page.title, frontmatter: page.frontmatter, tags };
   const fenceStr = (value: string) => (value ? fenceTranscriptText(value, page.slug) : value);
@@ -125,8 +124,7 @@ export function quotedPageMeta(
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fenceFrontmatter(v, k)]));
     return value;
   };
-  const title = isStructuredEntityHeader(page.type, page.title, opts?.trustTier) ? page.title : fenceStr(page.title);
-  return { title, frontmatter: fenceFrontmatter(page.frontmatter ?? {}) as Page['frontmatter'], tags: tags.map(fenceStr) };
+  return { title: fenceStr(page.title), frontmatter: fenceFrontmatter(page.frontmatter ?? {}) as Page['frontmatter'], tags: tags.map(fenceStr) };
 }
 
 export interface GetPageProjectionOpts {
@@ -181,7 +179,7 @@ export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
   const fence = (text: string) => (text ? fenceTranscriptText(text, stored.slug) : text);
   const summarize = o.neutralize === true && (!o.includeContent || o.readingContent === true);
   const plain = summarize ? { ...stored, compiled_truth: stored.compiled_truth && neutralizeToolCalls(stored.compiled_truth), timeline: stored.timeline && neutralizeToolCalls(stored.timeline) } : stored;
-  const { tags: shownTags, ...meta } = quotedPageMeta(stored, o.quote === true, tags, { trustTier: o.trust?.trust_tier });
+  const { tags: shownTags, ...meta } = quotedPageMeta(stored, o.quote === true, tags);
   const page = o.quote ? { ...plain, ...meta, compiled_truth: fence(plain.compiled_truth), timeline: fence(plain.timeline) } : stored;
   const omitted = quarantined?.body_omitted === true;
   const wrap = quarantined?.body_enveloped === true;

@@ -32,7 +32,7 @@
 
 import type { SearchResult } from '../types.ts';
 import { applySnippetCap } from './snippet-cap.ts';
-import { capDeliveredSnippets, type DeliveryMeta } from './evidence-delivery.ts';
+import { capDeliveredSnippets, countEvidenceTokens, type DeliveryMeta } from './evidence-delivery.ts';
 
 export type Evidence =
   | 'alias_hit'
@@ -154,15 +154,71 @@ export function createSafetyFor(evidence: Evidence): CreateSafety {
  *      WEAK_KEYWORD_SNIPPET_CHARS (300) unless the caller explicitly asked for
  *      `snippet_chars`, `return_unit`, or `match: "keyword"`.
  */
-/** True when a row is an un-aliased low-score weak_keyword fallback candidate. */
+/**
+ * True when a row is a low-score OR-relaxed (`keyword_relaxed` and not
+ * `keyword_fill`) un-aliased `weak_keyword` noise candidate. Strict keyword
+ * hits stay untouched so exact-token matches never get truncated or dropped.
+ */
 export function isWeakKeywordLowScore(r: SearchResult, rawScore = r.score): boolean {
-  return r.evidence === 'weak_keyword' && !r.matched_alias && Number.isFinite(rawScore) && rawScore < WEAK_KEYWORD_LOW_SCORE_FLOOR;
+  return (
+    r.evidence === 'weak_keyword' &&
+    r.keyword_relaxed === true &&
+    r.keyword_fill !== true &&
+    !r.matched_alias &&
+    Number.isFinite(rawScore) &&
+    rawScore < WEAK_KEYWORD_LOW_SCORE_FLOOR
+  );
+}
+
+/**
+ * Drop page-1 low-score OR-relaxed `weak_keyword` tail rows past
+ * `WEAK_KEYWORD_RELAXED_MAX_ROWS`, updating `delivery` counts (`blocks`,
+ * `dropped`, `dropped_reasons`, `tokens_delivered`, `budget_used` including
+ * title tokens) when provided. Call before response metadata / feedback
+ * recording so dropped rows never enter feedback or stale delivery counters.
+ */
+export function dropWeakKeywordTailRows<T extends SearchResult>(
+  results: T[],
+  opts: {
+    explicitKeywordMatch?: boolean;
+    offset?: number;
+    rawScores?: ReadonlyArray<number>;
+    delivery?: DeliveryMeta;
+  } = {},
+): T[] {
+  const pageOne = !opts.offset || opts.offset <= 0;
+  if (opts.explicitKeywordMatch || !pageOne || !results.some(r => r.evidence === 'weak_keyword')) return results;
+  let relaxedLowKept = 0;
+  const filtered: T[] = [];
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i]!;
+    const rawScore = opts.rawScores && i < opts.rawScores.length ? opts.rawScores[i]! : r.score;
+    if (isWeakKeywordLowScore(r, rawScore)) {
+      if (relaxedLowKept >= WEAK_KEYWORD_RELAXED_MAX_ROWS) continue;
+      relaxedLowKept++;
+    }
+    filtered.push(r);
+  }
+  if (filtered.length !== results.length && opts.delivery) {
+    const lost = results.length - filtered.length;
+    const tok = opts.delivery.tokenizer;
+    opts.delivery.blocks = filtered.length;
+    opts.delivery.dropped += lost;
+    opts.delivery.dropped_reasons = {
+      ...opts.delivery.dropped_reasons,
+      weak_keyword_tail: (opts.delivery.dropped_reasons.weak_keyword_tail ?? 0) + lost,
+    };
+    opts.delivery.tokens_delivered = filtered.reduce((n, r) => n + (r.delivered?.tokens ?? countEvidenceTokens(r.chunk_text ?? '', tok)), 0);
+    opts.delivery.budget_used = opts.delivery.tokens_delivered + filtered.reduce((n, r) => n + countEvidenceTokens(r.title ?? '', tok), 0);
+  }
+  return filtered;
 }
 
 /**
  * Delivery-aware weak_keyword snippet cap: runs `capDeliveredSnippets` only on
  * rows matching `shouldCap` (preserving `long_page` exemptions, clipping
- * `match_spans`, marking unmapped chunk IDs, and recounting `tokens_delivered`).
+ * `match_spans`, marking unmapped chunk IDs, and recounting `tokens_delivered`
+ * and `budget_used`).
  */
 export function capWeakKeywordDeliveredSnippets<T extends SearchResult>(
   results: T[],
@@ -184,8 +240,10 @@ export function capWeakKeywordDeliveredSnippets<T extends SearchResult>(
   const capped = capDeliveredSnippets(selected, cap, scratch);
   const out = [...results];
   for (let k = 0; k < indices.length; k++) out[indices[k]!] = capped[k]!;
+  const tok = delivery.tokenizer;
   delivery.fallbacks = scratch.fallbacks;
-  delivery.tokens_delivered = out.reduce((n, r) => n + (r.delivered?.tokens ?? 0), 0);
+  delivery.tokens_delivered = out.reduce((n, r) => n + (r.delivered?.tokens ?? countEvidenceTokens(r.chunk_text ?? '', tok)), 0);
+  delivery.budget_used = delivery.tokens_delivered + out.reduce((n, r) => n + countEvidenceTokens(r.title ?? '', tok), 0);
   return out;
 }
 
@@ -201,25 +259,9 @@ export function trimWeakKeywordNoise(
   } = {},
 ): SearchResult[] {
   if (opts.explicitKeywordMatch || !results.some(r => r.evidence === 'weak_keyword')) return results;
-  let relaxedLowKept = 0;
-  const pageOne = !opts.offset || opts.offset <= 0;
-  const keptScores: number[] = [];
-  const filtered: SearchResult[] = [];
-  for (let i = 0; i < results.length; i++) {
-    const r = results[i]!;
-    const rawScore = opts.rawScores && i < opts.rawScores.length ? opts.rawScores[i]! : r.score;
-    if (
-      pageOne &&
-      r.keyword_relaxed === true &&
-      r.keyword_fill !== true &&
-      isWeakKeywordLowScore(r, rawScore)
-    ) {
-      if (relaxedLowKept >= WEAK_KEYWORD_RELAXED_MAX_ROWS) continue;
-      relaxedLowKept++;
-    }
-    filtered.push(r);
-    keptScores.push(rawScore);
-  }
+  const rawByRow = opts.rawScores ? new WeakMap(results.map((r, i) => [r, opts.rawScores![i] ?? r.score])) : null;
+  const filtered = dropWeakKeywordTailRows(results, { explicitKeywordMatch: opts.explicitKeywordMatch, offset: opts.offset, rawScores: opts.rawScores });
+  const keptScores = filtered.map(r => rawByRow?.get(r) ?? r.score);
   if (opts.explicitSnippet || opts.explicitReturnUnit || opts.skipSnippetCap) return filtered;
   let anyCapped = false;
   const out = filtered.map((r, i) => {

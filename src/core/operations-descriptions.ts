@@ -296,6 +296,43 @@ const DYNAMIC_TOOL_DESCRIPTIONS: Readonly<Record<string, (c: CallableToolPredica
     'Only when user states a standing rule (rule, required): saves it and replaces/withdraws fact_id; MCP may await owner approval.' +
     (c('remember') ? ' Fact fix without rule: remember with replaces.' : '') +
     ' Branch on state/next.',
+  get_timeline: c =>
+    'Get timeline entries for a page, optionally filtered by date window.' +
+    (c('edit_page')
+      ? ` To change or remove an entry, edit its bullet in the page's Timeline section with edit_page${c('get_page') ? ' (expected_revision from get_page include_content:true)' : ''}: the row follows the page.`
+      : ''),
+  get_versions: c =>
+    "Page version history, newest snapshot first: metadata only (id, snapshot_at, title, type, tags, frontmatter) for the newest 20 versions by default. Pass include_body: true for each version's compiled_truth and timeline, and a larger limit (at most 100 over MCP) for older versions. Trusted local and admin callers also get written_by and archived_by (who wrote each snapshot and whose write archived it). replaced_because is the reason given for the write that replaced the snapshot (null when none was given)." +
+    (c('revert_version') ? ' revert_version takes the id field.' : ''),
+  get_raw_data: c => {
+    const tail = [
+      c('restore_page') ? 'restore_page brings the rows back' : null,
+      c('get_page') ? 'get_page include_deleted: true verifies the tombstone' : null,
+    ].filter(Boolean);
+    return "Retrieve raw data for a page. Raw data follows the page's soft-delete: a tombstoned (soft-deleted) page returns [] exactly like a missing page" +
+      (tail.length === 2 ? `; ${tail[0]}, and ${tail[1]}.` : tail.length === 1 ? `; ${tail[0]}.` : '.');
+  },
+  policy_check: c =>
+    'Before an outside action for the user (send, spend, delete, sign up, call, publish), ask if their agent policy allows it: allow, ask, deny or none. Ask the user first when requires_approval is true.' +
+    (c('policy_reserve') ? ' To hold a spend, call policy_reserve.' : ''),
+  find_orphans: c =>
+    'Find disconnected pages. Default mode "islanded" (no live inbound AND no outbound link)' +
+    (c('get_health') ? ' matches get_health.orphan_pages' : '') +
+    '; mode "inbound" is the legacy no-inbound-only view. Essential for content enrichment cycles.',
+  extraction_pending: c => {
+    const stubNote = c('extraction_review') ? 'pending; promote or reject them with extraction_review' : 'pending';
+    const factNote = c('remember')
+      ? `unattributed; relink each with remember entity + replaces${c('forget') ? ', never forget first' : ''}`
+      : 'unattributed';
+    return `List what waits for review: unverified auto-extracted entity stubs (${stubNote}), facts saved without an entity (${factNote}), and, when include names it, recently created entity pages whose name is one edit or one acronym letter from another entity (possible_duplicates; flag only, never merged).`;
+  },
+  onboarding_status: c =>
+    "Whether the first-session suggestion is armed on this brain, and why not when it is off: not_new_install, not_personal, window_expired, sessions_exhausted or stopped. On this machine it also names the newest startup session's outcome (delivered, not_due, serve_not_ready, no_ipc, deadline, trimmed and the rest). Reads only" +
+    (c('onboarding_off') ? '; onboarding_off turns it off.' : '.'),
+  propose_jobs: c =>
+    "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, the same question asked in two agents, a task started the same way in three conversations, and context pasted into two. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it; a skill that declares the job (gbrain_jobs) carries its own job line and minutes, which are its estimate and never rank the job. The owner only. Offer one job at a time" +
+    (c('propose_decide') ? "; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered." : '.') +
+    ' An empty result carries empty.fix: what to run or tell the user.',
 };
 
 /**

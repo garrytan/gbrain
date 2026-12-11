@@ -257,7 +257,7 @@ async function loadEdition(tx: BrainEngine, identity: Identity, row: PickRow): P
  * type) its text and metadata are fenced as quoted source material, a third-party edition's tool-call blocks summarized,
  * as get_page quotes the current page.
  */
-async function editionView(ctx: OperationContext, identity: Identity, e: Edition, asOf: string, offset: number | null, maxBytes: number, quote: boolean, trustTier?: string | null): Promise<Record<string, unknown> | 'gone'> {
+async function editionView(ctx: OperationContext, identity: Identity, e: Edition, asOf: string, offset: number | null, maxBytes: number, quote: boolean): Promise<Record<string, unknown> | 'gone'> {
   const neutralize = quote && ctx.thinClient !== true && isQuotedPageType(e.type);
   const omitRows = e.segmented ? undefined : await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId: identity.source_id, slug: identity.slug, compiled_truth: e.compiled_truth, timeline: e.timeline });
   const clean = (s: string) => {
@@ -266,7 +266,7 @@ async function editionView(ctx: OperationContext, identity: Identity, e: Edition
     return neutralize ? neutralizeToolCalls(safe) : safe;
   };
   const fence = (s: string) => quote && s ? fenceTranscriptText(s, identity.slug) : s;
-  const { title, frontmatter, tags } = quotedPageMeta({ slug: identity.slug, type: e.type, title: e.title, frontmatter: e.frontmatter }, quote, e.tags, { trustTier });
+  const { title, frontmatter, tags } = quotedPageMeta({ slug: identity.slug, title: e.title, frontmatter: e.frontmatter }, quote, e.tags);
   const meta = { ...(e.versionId === null ? { revision: e.revision } : { version_id: e.versionId }), title, type: e.type, tags, frontmatter, ...(quote ? { quoted: 'transcript' } : {}) };
   const truth = e.segmented ? '' : clean(e.compiled_truth), timeline = e.segmented ? '' : clean(e.timeline);
   const bytes = Buffer.byteLength(truth, 'utf8') + Buffer.byteLength(timeline, 'utf8');
@@ -357,7 +357,7 @@ export async function getPageAsOf(ctx: OperationContext, p: Record<string, unkno
   // GST-4961: an edition verified as the operator's own meeting notes is quoted by tier alone; replaced_because belongs to the unverified successor (its own type and tier, matching get_versions).
   const own = ctx.remote !== false && loaded.edition.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: identity.id }, loaded.edition, row.tier, { historical: row.version_id !== null, ...(row.version_id !== null ? { writeOrigin: loaded.edition.writeOrigin } : {}) });
   const quotes = (tier: string | null, type: string | null = loaded.edition.type, exempt = own) => ctx.remote !== false && quotesStored(type, tier, exempt);
-  if (!read.pinGone && quarantined?.body_omitted !== true) view = await editionView(ctx, identity, loaded.edition, asOf, pin ? pin.offset : null, ctx.remote === false ? requested : Math.min(requested, MAX_WINDOW_BYTES), quotes(row.tier), row.tier);
+  if (!read.pinGone && quarantined?.body_omitted !== true) view = await editionView(ctx, identity, loaded.edition, asOf, pin ? pin.offset : null, ctx.remote === false ? requested : Math.min(requested, MAX_WINDOW_BYTES), quotes(row.tier));
   if (read.pinGone || view === 'gone') { history = 'incomplete'; uncertain = true; why = 'edition_pruned'; view = null; }
   const reason = (s: string | null, tier: string | null, type: string | null, exempt: boolean) => {
     if (s === null || ctx.remote === false) return s;

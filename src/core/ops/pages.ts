@@ -189,7 +189,14 @@ const get_page: Operation = {
       }
       const softDeletedExists = !includeDeleted && elsewhereSource === undefined
         ? await hasVisibleSoftDeletedPage(ctx, slug, { sourceIdParam, sourceOpts, excludePrivate, minTrust: p.min_trust }) : false;
-      throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam, elsewhereSource, softDeletedExists });
+      throw pageNotFoundError(ctx, slug, {
+        includeDeleted,
+        sourceIdParam,
+        elsewhereSource,
+        softDeletedExists,
+        minTrust: typeof p.min_trust === 'string' ? p.min_trust : undefined,
+        body: typeof p.body === 'string' ? p.body : undefined,
+      });
     }
     const readable = precheckedReadable ?? await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
     if (!readable) throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam });
@@ -321,7 +328,7 @@ const fetch_page: Operation = {
       const pin = authorizedReadPin(ctx, page, snapshot!.bodyGeneration, p.min_trust, missing);
       return fetchWindowResult(ctx, { page, visibleBody: visibleBody as Page, revision: snapshot!.revision, tags, quarantined, trust: readable.trust, extras: {}, pin, ...quoteFlags }, id, identity ? decodeDeepResearchAnchor(id) : null);
     }
-    const meta = quotedPageMeta(page, quoteFlags.quote, tags, { trustTier: readable.trust?.trust_tier });
+    const meta = quotedPageMeta(page, quoteFlags.quote, tags);
     return { id: identity ? id : page.slug, title: meta.title,
       text: projectFetchText(visibleBody as Page, tags, quarantined, readable.trust, quoteFlags.quote, quoteFlags.neutralize),
       // Pages have no public http home; a stable brain-local URI satisfies

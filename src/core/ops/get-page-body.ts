@@ -709,7 +709,7 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   const neutralize = input.neutralize === true && req.view !== 'markdown';
   const wrap = (text: string) => envelopeText(neutralize && text ? neutralizeToolCalls(text) : text, quarantined, trust, input.quote ? page.slug : null);
   const base: Record<string, unknown> = {
-    slug: page.slug, source_id: page.source_id, type: page.type, revision, ...quotedPageMeta({ slug: page.slug, type: page.type, title: page.title, frontmatter: page.frontmatter ?? {} }, input.quote === true, tags, { trustTier: trust?.trust_tier }),
+    slug: page.slug, source_id: page.source_id, type: page.type, revision, ...quotedPageMeta({ slug: page.slug, title: page.title, frontmatter: page.frontmatter ?? {} }, input.quote === true, tags),
     ...(page.deleted_at ? { deleted_at: page.deleted_at } : {}),
     ...(trust ?? {}), ...extras, ...(input.quote ? { quoted: 'transcript' } : {}),
   };
@@ -926,7 +926,7 @@ export async function fetchWindowResult(ctx: OperationContext, input: PartialRea
   const { page, revision, tags, quarantined, trust } = input;
   const { partial, anchorStatus } = await readFetchWindow(ctx, input, anchor);
   const w = partial.window ?? { text: '' };
-  const meta = quotedPageMeta(page, input.quote === true, tags, { trustTier: trust?.trust_tier });
+  const meta = quotedPageMeta(page, input.quote === true, tags);
   return {
     id,
     title: meta.title,

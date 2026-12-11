@@ -127,7 +127,7 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
     const batchVia = [c('entity') ? '`entity` with `names`' : null, c('search') ? 'one keyword `search` for "A" OR "B" OR …' : null].filter(Boolean);
     const batch = `Keep separate parts of a question in separate searches, but batch lists: resolve many names or codes in one call${batchVia.length ? ` (${batchVia.join(' or ')})` : ''}, and issue independent calls together in one turn, not one per turn.`;
     const names = brief ?? 'People and companies appear under several names (abbreviations, codes, nicknames); when a page lists another name, search for that too.';
-    const stopRule = 'When a canonical page directly answers a simple lookup, answer and stop; keep expanding only for multi-hop, conflicting, or partial evidence.';
+    const stopRule = 'When a canonical page answers a simple lookup, answer and stop. Keep expanding only for multi-hop, conflicting, or partial evidence.';
     if (content?.governingRule === 'newest') {
       out.push(`Answering from the brain: a search returns the best-ranked excerpts, not every relevant page, so keep going until the evidence is complete. ${stopRule} ${batch} ${names} For what is true now, prefer the newest governing source: a later correction, handoff or executed change outranks an older record, and drafts, proposals and agent-written notes do not override records.`);
     } else {

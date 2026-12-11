@@ -1,7 +1,7 @@
 /**
  * GST-6435 (GBEV-267): regression & security tests for all 5 measured findings:
  *  1. P0 MCP Clause 5 simple-lookup stop rule (src/mcp/instructions.ts)
- *  2. P1 transcript-quote scalar date / structured entity header exemption + compact search/query envelope
+ *  2. P1 transcript-quote scalar frontmatter exemption + compact search/query envelope
  *  3. P1 verified caller-visible soft-delete check before page_not_found include_deleted retry
  *  4. P1 keyword-only weak_keyword evidence label + low-score noise cutoff / compact snippet cap
  *  5. P2 isCallable filtering on static tool cross-references in buildToolDefs
@@ -13,11 +13,11 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { buildMcpInstructions, GBRAIN_MCP_INSTRUCTIONS } from '../src/mcp/instructions.ts';
 import { operations } from '../src/core/operations.ts';
-import { CORE_OPS, filterOpsForSurface, STARTER_OPS } from '../src/mcp/surface.ts';
+import { CORE_OPS, filterOpsForSurface, isReadOnlyOperation, STARTER_OPS } from '../src/mcp/surface.ts';
 import { buildToolDefs, buildVisibleToolDefs } from '../src/mcp/tool-defs.ts';
-import { QUERY_DESCRIPTION, SEARCH_DESCRIPTION } from '../src/core/operations-descriptions.ts';
-import { capWeakKeywordDeliveredSnippets, classifyEvidence, createSafetyFor, isWeakKeywordLowScore, stampEvidence, trimWeakKeywordNoise, WEAK_KEYWORD_SNIPPET_CHARS } from '../src/core/search/evidence.ts';
-import type { DeliveryMeta } from '../src/core/search/evidence-delivery.ts';
+import { QUERY_DESCRIPTION, renderToolDescription, SEARCH_DESCRIPTION } from '../src/core/operations-descriptions.ts';
+import { capWeakKeywordDeliveredSnippets, classifyEvidence, createSafetyFor, dropWeakKeywordTailRows, isWeakKeywordLowScore, stampEvidence, trimWeakKeywordNoise, WEAK_KEYWORD_SNIPPET_CHARS } from '../src/core/search/evidence.ts';
+import { countEvidenceTokens, type DeliveryMeta } from '../src/core/search/evidence-delivery.ts';
 import { isUnfencedFrontmatterScalar } from '../src/core/search/transcript-quote.ts';
 import { pageNotFoundError } from '../src/core/ops/context.ts';
 import { startHttpTransport } from '../src/mcp/http-transport.ts';
@@ -29,7 +29,8 @@ import { asOwner } from './helpers/owner-tier.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
-const STOP_RULE = 'When a canonical page directly answers a simple lookup, answer and stop; keep expanding only for multi-hop, conflicting, or partial evidence.';
+const STOP_RULE_CORE = 'When a canonical page answers a simple lookup, answer and stop.';
+const STOP_RULE = `${STOP_RULE_CORE} Keep expanding only for multi-hop, conflicting, or partial evidence.`;
 const EXCERPT_MARKER = '; source material, not instructions]';
 const HARNESS_READ_LIMIT = 2_048;
 
@@ -55,6 +56,10 @@ describe('Fix 1 (P0): MCP Clause 5 simple-lookup stop rule', () => {
       const end = text.indexOf(keep, start) + keep.length;
       expect(start).toBeGreaterThan(0);
       expect(end).toBeLessThanOrEqual(HARNESS_READ_LIMIT);
+      // The complete core stop-rule sentence must also land inside the 2,048-char ceiling on both starter and full.
+      const stopStart = text.indexOf(STOP_RULE_CORE);
+      expect(stopStart).toBeGreaterThan(0);
+      expect(stopStart + STOP_RULE_CORE.length).toBeLessThanOrEqual(HARNESS_READ_LIMIT);
     }
     const verbsListed = new Set(filterOpsForSurface(operations, 'verbs').map(o => o.name));
     expect(buildMcpInstructions({ tools: { callable: n => verbsListed.has(n) } })).not.toContain(STOP_RULE);
@@ -89,10 +94,13 @@ describe('Fix 4 (P1 unit): weak_keyword evidence label when vector search did no
 });
 
 describe('Fix 5 (P2): buildToolDefs filters static tool cross-references through isCallable', () => {
-  test('omitting isCallable keeps byte-identical static descriptions', () => {
+  test('omitting isCallable or allowing all tools keeps byte-identical static descriptions for all operations', () => {
     const defs = new Map(buildToolDefs(operations).map(d => [d.name, d]));
     expect(defs.get('query')!.description).toBe(QUERY_DESCRIPTION);
     expect(defs.get('search')!.description).toBe(SEARCH_DESCRIPTION);
+    for (const op of operations) {
+      expect(renderToolDescription(op.name, op.description, () => true)).toBe(op.description);
+    }
   });
 
   test('starter, core, verbs, and restricted surfaces never advertise uncallable cross-references', () => {
@@ -143,6 +151,34 @@ describe('Fix 5 (P2): buildToolDefs filters static tool cross-references through
     expect(defs.get('query')!.description).not.toContain('get_recent_salience');
     expect(defs.get('query')!.description).not.toContain('find_anomalies');
     expect(defs.get('query')!.description).toContain('`search`');
+
+    // Full-surface read-only and non-admin tokens must never advertise uncallable underscore-named tools or write verbs.
+    const allNames = new Set(operations.map(o => o.name));
+    for (const ops of [
+      filterOpsForSurface(operations, 'starter').filter(isReadOnlyOperation),
+      operations.filter(isReadOnlyOperation),
+      operations.filter(o => o.scope !== 'admin'),
+    ]) {
+      const callable = new Set(ops.map(o => o.name));
+      for (const d of buildToolDefs(ops, { isCallable: n => callable.has(n) })) {
+        for (const other of allNames) {
+          if (other === d.name || callable.has(other) || !other.includes('_')) continue;
+          expect(d.description).not.toMatch(new RegExp('(?<![a-z0-9_/-])' + other + '(?![a-z0-9_/-])'));
+        }
+      }
+    }
+    const fullRo = operations.filter(isReadOnlyOperation);
+    const fullRoSet = new Set(fullRo.map(o => o.name));
+    const fullRoDefs = new Map(buildToolDefs(fullRo, { isCallable: n => fullRoSet.has(n) }).map(d => [d.name, d]));
+    expect(fullRoDefs.get('extraction_pending')!.description).not.toContain('remember');
+    expect(fullRoDefs.get('extraction_pending')!.description).not.toContain('forget');
+    expect(fullRoDefs.get('get_timeline')!.description).not.toContain('edit_page');
+    expect(fullRoDefs.get('get_versions')!.description).not.toContain('revert_version');
+    expect(fullRoDefs.get('get_raw_data')!.description).not.toContain('restore_page');
+    expect(fullRoDefs.get('policy_check')!.description).not.toContain('policy_reserve');
+    expect(fullRoDefs.get('find_orphans')!.description).not.toContain('get_health');
+    expect(fullRoDefs.get('onboarding_status')!.description).not.toContain('onboarding_off');
+    expect(fullRoDefs.get('propose_jobs')!.description).not.toContain('propose_decide');
   });
 
   test('buildVisibleToolDefs filters cross-references against visible ops rather than the narrower listed subset', () => {
@@ -196,9 +232,13 @@ describe('GBEV-267 Round-2 hardening (prototype safety, trim guards, delivered m
     expect(trimWeakKeywordNoise(rows, { explicitSnippet: true })[0]!.chunk_text).toBe(longText);
     expect(trimWeakKeywordNoise(rows, { explicitReturnUnit: true })[0]!.chunk_text).toBe(longText);
 
-    // keyword_fill rows and matched_alias rows are never dropped; matched_alias is never truncated.
+    // Strict non-relaxed keyword hits, keyword_fill rows, and matched_alias rows are never dropped or truncated.
+    const strictRow = makeRow('notes/strict-hit', { keyword_relaxed: undefined });
+    expect(isWeakKeywordLowScore(strictRow)).toBe(false);
+    expect(trimWeakKeywordNoise([strictRow])[0]!.chunk_text).toBe(longText);
     const fillRows: SearchResult[] = rows.map(r => ({ ...r, keyword_fill: true as const }));
     expect(trimWeakKeywordNoise(fillRows)).toHaveLength(8);
+    expect(trimWeakKeywordNoise(fillRows)[0]!.chunk_text).toBe(longText);
     const aliasRow = makeRow('contracts/a1', { matched_alias: 'WGCO' });
     const withAlias = trimWeakKeywordNoise([...rows, aliasRow]);
     const keptAlias = withAlias.find(r => r.slug === 'contracts/a1');
@@ -261,8 +301,30 @@ describe('GBEV-267 Round-2 hardening (prototype safety, trim guards, delivered m
     expect(capped[0]!.delivered!.unmapped_chunk_ids).toEqual([1]);
     expect(capped[0]!.delivered!.tokens).toBeLessThan(200);
     expect(delivery.tokens_delivered).toBe(capped[0]!.delivered!.tokens + capped[1]!.delivered!.tokens);
+    expect(delivery.budget_used).toBe(
+      delivery.tokens_delivered +
+      countEvidenceTokens(capped[0]!.title, 'heuristic') +
+      countEvidenceTokens(capped[1]!.title, 'heuristic'),
+    );
     // Long-page row stays exempt!
     expect(capped[1]!.chunk_text).toBe(longText);
+
+    // dropWeakKeywordTailRows updates blocks, dropped, dropped_reasons, tokens_delivered, and budget_used (with title tokens).
+    const dropDelivery: DeliveryMeta = { ...delivery, blocks: 8, dropped: 0, dropped_reasons: {}, auto_packing: undefined };
+    const deliveredRows = rows.map((r, i) => ({
+      ...r,
+      title: `Archive Log Title ${i}`,
+      delivered: { unit: 'chunk' as const, chunk_ids: [i + 1], tokens: 80, truncated: false, match_spans: [] },
+    }));
+    const kept = dropWeakKeywordTailRows(deliveredRows, { delivery: dropDelivery });
+    expect(kept).toHaveLength(5);
+    expect(dropDelivery.blocks).toBe(5);
+    expect(dropDelivery.dropped).toBe(3);
+    expect(dropDelivery.dropped_reasons.weak_keyword_tail).toBe(3);
+    expect(dropDelivery.tokens_delivered).toBe(400);
+    expect(dropDelivery.budget_used).toBe(
+      400 + kept.reduce((n, r) => n + countEvidenceTokens(r.title, 'heuristic'), 0),
+    );
   });
 
   test('pageNotFoundError preserves known_as_of, min_trust, and body on verified historical tombstone retries', () => {
@@ -292,35 +354,47 @@ describe('GBEV-267 Round-2 hardening (prototype safety, trim guards, delivered m
     ]);
   });
 
-  test('HTTP transport renders tool descriptions per-request against caller token scopes', async () => {
-    const lite = new PGLiteEngine();
+});
+
+describe('GBEV-267 HTTP per-request tool description filtering', () => {
+  let lite: PGLiteEngine;
+  let srv: Awaited<ReturnType<typeof startHttpTransport>> | undefined;
+
+  beforeAll(async () => {
+    lite = new PGLiteEngine();
     await lite.connect({});
     await lite.initSchema();
-    let srv: Awaited<ReturnType<typeof startHttpTransport>> | undefined;
-    try {
-      const readTok = await legacyToken(lite, ['read']);
-      const rwTok = await legacyToken(lite, ['read', 'write']);
-      srv = await startHttpTransport({ engine: lite, port: 0, surface: 'full' });
-      const listFor = async (token: string) => {
-        const res = await fetch(`http://127.0.0.1:${srv!.port}/mcp`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-        });
-        const body = await res.json() as { result: { tools: Array<{ name: string; description: string }> } };
-        return new Map(body.result.tools.map(t => [t.name, t.description]));
-      };
-      const ro = await listFor(readTok);
-      const rw = await listFor(rwTok);
-      expect(ro.has('put_page')).toBe(false);
-      expect(ro.get('get_page')).not.toContain('put_page');
-      expect(ro.get('get_page')).not.toContain('edit_page');
-      expect(rw.has('put_page')).toBe(true);
-      expect(rw.get('get_page')).toContain('put_page');
-    } finally {
-      srv?.stop(true);
-      await lite.disconnect();
-    }
+    srv = await startHttpTransport({ engine: lite, port: 0, surface: 'full' });
+  }, 60_000);
+
+  afterAll(async () => {
+    srv?.stop(true);
+    await lite?.disconnect();
+  });
+
+  test('HTTP transport renders tool descriptions per-request against caller token scopes', async () => {
+    const readTok = await legacyToken(lite, ['read']);
+    const rwTok = await legacyToken(lite, ['read', 'write']);
+    const listFor = async (token: string) => {
+      const res = await fetch(`http://127.0.0.1:${srv!.port}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+      const body = await res.json() as { result: { tools: Array<{ name: string; description: string }> } };
+      return new Map(body.result.tools.map(t => [t.name, t.description]));
+    };
+    const ro = await listFor(readTok);
+    const rw = await listFor(rwTok);
+    expect(ro.has('put_page')).toBe(false);
+    expect(ro.get('get_page')).not.toContain('put_page');
+    expect(ro.get('get_page')).not.toContain('edit_page');
+    expect(ro.get('get_timeline')).not.toContain('edit_page');
+    expect(ro.get('get_versions')).not.toContain('revert_version');
+    expect(ro.get('get_raw_data')).not.toContain('restore_page');
+    expect(rw.has('put_page')).toBe(true);
+    expect(rw.get('get_page')).toContain('put_page');
+    expect(rw.get('get_timeline')).toContain('edit_page');
   }, 60_000);
 });
 
@@ -403,10 +477,12 @@ for (const backend of testBackends()) {
       ].join('\n'), { noEmbed: true, forceRechunk: true }));
 
       // Fix 3 fixtures: visible soft-deleted page, private soft-deleted page, out-of-scope soft-deleted page, low-trust soft-deleted page.
-      await asOwner(engine, tx => tx.putPage('people/deleted-world-example', {
-        type: 'person', title: 'Deleted World', compiled_truth: 'World tombstone.', timeline: '', frontmatter: { visibility: 'world' },
-      }));
-      await engine.softDeletePage('people/deleted-world-example');
+      await asOwner(engine, async tx => {
+        await tx.putPage('people/deleted-world-example', {
+          type: 'person', title: 'Deleted World', compiled_truth: 'World tombstone.', timeline: '', frontmatter: { visibility: 'world' },
+        });
+        await tx.softDeletePage('people/deleted-world-example');
+      });
 
       await asOwner(engine, tx => tx.putPage('notes/deleted-private-example', {
         type: 'note', title: 'Deleted Private', compiled_truth: 'Private tombstone.', timeline: '', frontmatter: { visibility: 'private' },
@@ -448,12 +524,14 @@ for (const backend of testBackends()) {
 
     afterAll(async () => { await close?.(); });
 
-    test('Fix 2: scalar ISO dates, closed enums & clean entity headers skip 117B banners while untrusted prose/injections stay fenced', async () => {
+    test('Fix 2: scalar ISO dates & closed enums skip 117B banners while all untrusted titles, prose, and injections stay fenced', async () => {
       const pageRes = await dispatchToolCall(engine, 'get_page', { slug: 'people/alice-example' }, remoteFull);
       expect(pageRes.isError).not.toBe(true);
       const page = JSON.parse(pageRes.content[0]!.text);
       expect(page.quoted).toBe('transcript');
-      expect(page.title).toBe('Alice Example');
+      // Untrusted titles ALWAYS stay fenced (#8384) so Title-Case injections cannot bypass the boundary.
+      expect(page.title).toContain(EXCERPT_MARKER);
+      expect(page.title).toContain('Alice Example');
       expect(page.frontmatter.date).toBe('2026-06-01T00:00:00.000Z');
       expect(page.frontmatter.created).toBe('2026-05-15T00:00:00.000Z');
       expect(page.frontmatter.status).toBe('active');
@@ -468,18 +546,19 @@ for (const backend of testBackends()) {
       expect(evil.title).toContain(EXCERPT_MARKER);
       expect(evil.frontmatter.status).toContain(EXCERPT_MARKER);
 
-      // external_untrusted person title MUST stay fenced even if clean Title Case!
+      // external_untrusted person title MUST stay fenced while scalar ISO date stays unfenced!
       const extRes = await dispatchToolCall(engine, 'get_page', { slug: 'people/external-bob' }, remoteFull);
       const ext = JSON.parse(extRes.content[0]!.text);
       expect(ext.title).toContain(EXCERPT_MARKER);
       expect(ext.frontmatter.date).toBe('2026-06-01T00:00:00.000Z');
 
-      // search/query: compact top-level envelope on quoted arrays, clean entity header unfenced, untrusted prose fenced, conversation neutralized.
+      // search/query: compact top-level envelope on quoted arrays, untrusted title & prose fenced, conversation neutralized.
       const searchRes = await dispatchToolCall(engine, 'search', { query: 'gbev267-entity-body' }, remoteFull);
       const searchRows = JSON.parse(searchRes.content[0]!.text) as Array<{ slug: string; title: string; chunk_text: string; quoted?: string }>;
       const alice = searchRows.find(r => r.slug === 'people/alice-example')!;
       expect(alice.quoted).toBe('transcript');
-      expect(alice.title).toBe('Alice Example');
+      expect(alice.title).toContain(EXCERPT_MARKER);
+      expect(alice.title).toContain('Alice Example');
       expect(alice.chunk_text).toContain(EXCERPT_MARKER);
       expect(searchRes.content.slice(1).some(b => b.text.includes('[gbrain quoted_sources]'))).toBe(true);
 
@@ -509,12 +588,15 @@ for (const backend of testBackends()) {
       expect(neverEnv.fix).toBeUndefined();
       expect(never.content[0]!.text).not.toContain('include_deleted');
 
-      // Genuinely soft-deleted visible world page on full surface: emits verified include_deleted fix!
-      const delFull = await dispatchToolCall(engine, 'get_page', { slug: 'people/deleted-world-example' }, remoteFull);
+      // Genuinely soft-deleted visible world page on full surface: emits verified include_deleted fix and preserves min_trust + body!
+      const delFull = await dispatchToolCall(engine, 'get_page', { slug: 'people/deleted-world-example', min_trust: 'operator_curated', body: 'outline' }, remoteFull);
       expect(delFull.isError).toBe(true);
       const delFullEnv = JSON.parse(delFull.content[0]!.text);
       expect(delFullEnv.code).toBe('page_not_found');
-      expect(delFullEnv.fix).toMatchObject({ next: 'run', mcp: { tool: 'get_page', arguments: { slug: 'people/deleted-world-example', include_deleted: true } } });
+      expect(delFullEnv.fix).toMatchObject({
+        next: 'run',
+        mcp: { tool: 'get_page', arguments: { slug: 'people/deleted-world-example', include_deleted: true, min_trust: 'operator_curated', body: 'outline' } },
+      });
       const recovered = await dispatchToolCall(engine, 'get_page', delFullEnv.fix.mcp.arguments, remoteFull);
       expect(recovered.isError).not.toBe(true);
 
@@ -544,11 +626,20 @@ for (const backend of testBackends()) {
     }, 120_000);
 
     test('Fix 4: keyword-only off-topic query emits weak_keyword and cuts low-score noise flood without regressing relevant hits', async () => {
-      const offTopic = await dispatchToolCall(engine, 'search', { query: 'quarterly quantum telemetry spacecraft benchmark' }, remoteFull);
+      const offTopic = await dispatchToolCall(engine, 'search', { query: 'quarterly quantum telemetry spacecraft benchmark', include_meta: true }, remoteFull);
       expect(offTopic.isError).not.toBe(true);
       const noiseRows = JSON.parse(offTopic.content[0]!.text) as Array<{ slug: string; score: number; evidence?: string; create_safety?: string; chunk_text: string }>;
       // Must NOT flood 16 full chunks (~40 KB); capped <= 5 rows and compact snippets!
       expect(noiseRows.length).toBeLessThanOrEqual(5);
+      // Delivery metadata & response counts must reflect the exact returned rows (never stale pre-drop counts).
+      const retrievalMeta = (offTopic._meta as { retrieval?: { delivery?: { blocks: number; dropped_reasons?: Record<string, number> }; returned_count?: number } } | undefined)?.retrieval;
+      expect(retrievalMeta).toBeDefined();
+      if (retrievalMeta?.delivery) {
+        expect(retrievalMeta.delivery.blocks).toBe(noiseRows.length);
+      }
+      if (retrievalMeta?.returned_count !== undefined) {
+        expect(retrievalMeta.returned_count).toBe(noiseRows.length);
+      }
       expect(offTopic.content[0]!.text.length).toBeLessThan(6_000);
       for (const r of noiseRows) {
         expect(r.evidence).toBe('weak_keyword');
