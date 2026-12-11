@@ -369,7 +369,7 @@ plan row or leftover. An unbacked entity is an entity slug with no `/` and no li
 | `listHeldFenceFactRows` | A page's active fence rows by `row_num` then id, less rows whose `source` starts with `cli:extract-conversation-facts`. |
 | `listWithdrawalSlugs` | Sorted distinct `COALESCE(source_markdown_slug, entity_slug)` of the active rows with the fingerprint and visibility that the subject covers: `*`, the subject's entity, an unbacked-entity row unless the subject is an owned memory page, or a row on that page. |
 | `listDerivedRows` | One hop of the derivation walk (`derivedRowsFrom`): the rows derived from a frontier of `{ table, id }` inputs. It reads the store's `derivation_inputs` reverse index (["Derivation inputs"](#derivation-inputs-generationsderivation_inputsrs)): distinct, in `(derived_table, derived_id)` byte order, at most `limit`; a NUL in a table or id is `invalid_argument`. |
-| `expireFactsByWithdrawal` | The write: stamps `expired_at` now and `valid_until` at the lesser of its value and now on the same rows (by the text's fingerprint) and answers `[{ id }]` in id order. Run it on the engine, outside a transaction. |
+| `expireFactsByWithdrawal` | The write: stamps `expired_at` now and `valid_until` at the lesser of its value and now on the same rows (by the text's fingerprint) and answers `[{ id }]` in id order. The forget withdrawal (`facts/withdrawal.ts`) runs it inside its transaction, after it locks the pages and reads the fact row. |
 
 `SELECT *` rows (`findActiveSingleFact`) carry the stored `trust_tier` and `write_origin`, and null for
 the one column the store has not got: `source_window`. The `write_*` and `last_write_*` columns and
@@ -640,7 +640,7 @@ The six ontology re-key and repair members (`listRekeyLosers` and its four write
 `restoreOntologyFact`) are `facts/ontology_repair.rs`; `restoreOntologyFact` also applies the withdrawal guard. See
 `ontology.md`, "Ontology re-key and repair statements".
 
-## Group 5: the rest of the facts write and recall sites (not yet in Rust)
+## Group 5: the rest of the facts write and recall sites (partly in Rust)
 
 Thirty-seven members that were raw `executeRaw` statements in seventeen callers (`src/core/facts/absorb-log.ts`, `backstop.ts`,
 `embedding-identity.ts`, `slot-tagging.ts`, `subject-infer.ts`, `writeback-settings.ts`, `retire.ts`, `contested-claims.ts`,
@@ -649,16 +649,20 @@ Thirty-seven members that were raw `executeRaw` statements in seventeen callers 
 `src/core/engine-sql/facts-recall.ts` (`readFactsEmbeddingColumn`, `listNearestFacts`, `listSlotRows`, `listPoolUnbackedKeys`,
 `listCallOffCueFacts`, `listPoolEntityPairs`, `listFactRowsByIds`) and thirty are in `facts-trust.ts`. Each runs the
 statement its caller ran, except `listNearestFacts`, which binds the embedding model, dimensions and vector literal twice
-(dimensions once when the column type is declared), so its `$n` numbers differ from the old text. Except `readFactForForget`, `expireFactSuperseded`, `expireFactAtDate` and `readWithdrawalAnchor`
-(served by `facts/forget.rs`, below) the fifteen of `facts/remember_reads.rs` and the six of `facts/recall.rs` (both below), none is implemented on Rust
-yet: each is named `facts` in `rust-engine/members.ts` and refuses by name with `engine_capability_missing` until the store
-serves it.
+(dimensions once when the column type is declared), so its `$n` numbers differ from the old text. A Rust brain serves the members marked (served) in the table below:
+`readFactForForget` (`store-members/facts-cycle.ts`), `expireFactSuperseded` and `expireFactAtDate` (`store-members/facts.ts`;
+`facts/forget.rs` with `readWithdrawalAnchor`, below), `readPendingWriteReceipt` and `lockSourceShared`
+(`store-members/facts-write-path.ts`), `lockAgentWritebackSetting` (`store-members/part7-facts.ts`), `recordDerivationEdges`
+(`store-members/facts-purge.ts`), the remember reads of `store-members/facts-remember.ts` (`facts/remember_reads.rs`, below)
+and the six of `facts/recall.rs` (below). `expireDerivedFacts`, `deactivateDerivedTakes`, `softDeleteDerivedPages`,
+`markNeedsRederive` and `listDerivedRows` are named `pages` in `rust-engine/members/facts.ts` and refuse with
+`engine_capability_missing` (no Rust store member yet). The other members of the table have no adapter on a Rust brain.
 
 | Group | Members | What the store would need |
 | --- | --- | --- |
-| Write gate | `readPendingWriteReceipt`, `lockSourceShared`, `lockAgentWritebackSetting`, `readMemberPageWithdrawal`, `readClaimWithdrawal`, `readFactVisibility`, `readReplacementTarget`, `readPairFactRow`, `readFactActivity`, `readReviewAcceptedMark` | The write-gate receipt, the shared source lock and advisory lock for the writeback setting, member-page withdrawal, the withdrawal a forgotten claim meets, fact visibility and the replacement and pair rows. |
-| Expiry and supersession | `expireSupersededFact`, `restoreSupersededFact`, `expireFactSuperseded`, `expireFactAtDate`, `expireDerivedFacts`, `deactivateDerivedTakes`, `softDeleteDerivedPages`, `markNeedsRederive` | `expired_at`, `superseded_by` and the derived-row columns; each update runs in the caller's transaction. |
-| Provenance and listing | `listOversizedStaleFacts`, `listLivePersonTitles`, `listLiveEntityPages`, `readLiveFactEntityPage`, `listFactsToRetireFromPage`, `listContestedProposalPairs`, `recordDerivationEdges`, `listDerivedRows`, `readFactForForget`, `readWithdrawalAnchor` | Live-page lookups, the oversized-fact scan cap, derivation edges and the proposal tables. |
+| Write gate | `readPendingWriteReceipt` (served), `lockSourceShared` (served), `lockAgentWritebackSetting` (served), `readMemberPageWithdrawal` (served), `readClaimWithdrawal` (served), `readFactVisibility` (served), `readReplacementTarget` (served), `readPairFactRow`, `readFactActivity` (served), `readReviewAcceptedMark` | The write-gate receipt, the shared source lock and advisory lock for the writeback setting, member-page withdrawal, the withdrawal a forgotten claim meets, fact visibility and the replacement and pair rows. |
+| Expiry and supersession | `expireSupersededFact`, `restoreSupersededFact`, `expireFactSuperseded` (served), `expireFactAtDate` (served), `expireDerivedFacts`, `deactivateDerivedTakes`, `softDeleteDerivedPages`, `markNeedsRederive` | `expired_at`, `superseded_by` and the derived-row columns; each update runs in the caller's transaction. |
+| Provenance and listing | `listOversizedStaleFacts`, `listLivePersonTitles`, `listLiveEntityPages`, `readLiveFactEntityPage`, `listFactsToRetireFromPage` (served), `listContestedProposalPairs`, `recordDerivationEdges` (served), `listDerivedRows`, `readFactForForget` (served), `readWithdrawalAnchor` | Live-page lookups, the oversized-fact scan cap, derivation edges and the proposal tables. |
 | FTS index | `readFactsFtsIndexState`, `swapFactsFtsIndex` | The `facts` full-text index language and its swap. |
 | Recall pool | the seven `facts-recall.ts` members | The embedding column, nearest-vector scan, slot rows, unbacked keys, call-off cues, entity pairs and rows by id (all seven are served: `listFactRowsByIds` by `facts/remember_reads.rs`, the other six by `facts/recall.rs`). |
 
@@ -816,7 +820,8 @@ is `families/facts_write_path.rs`.
 | `countSegmentedVersionsOfPage(sourceId, slug)` | The page's versions with `body_storage = 'segmented'`; 0 for a missing page. |
 
 `readPendingWriteReceipt` reads the persistence request store (`readWriteRequest`) and answers only a queued, running
-or recovering request. `lockSourceShared` resolves at once: the store's writer gate already serializes every write.
+or recovering request. `lockSourceShared` takes no lock of its own: it reads the source's membership through the store
+(`readSourceMembership`) only to enter the native transaction view, whose writer gate already serializes every write.
 `readFactsFtsIndexState` and `swapFactsFtsIndex` stay refused: they read and rebuild a Postgres catalog index
 (`pg_index`, `pg_get_indexdef`), which a store brain does not have.
 Parity: `test/engine-parity/facts-rest-sites.test.ts`, `facts-repair-sites.test.ts` and `facts-cycle-sites.test.ts`;
@@ -1236,7 +1241,8 @@ Thirty members, the statements `facts/conversation-publication.ts`, `relink-publ
 | `countConversationPagesToExtract`, `listMergedEntityAliases`, `listEntityHintPages` | The source's live pages by type, the slug alias records, and hint pages with `retired` and `folder_restricted`. |
 | `findSameClaimFenceRow`, `findOntologyTwin`, `readRelinkSource`, `readReextractOutcomeRow` | Fence rows (`row_num`), the twin with the same (dimension, `value_hash`) preferring an active row, the source record, and the newest active terminal outcome row with the live page's content hash. |
 | `listUnbackedConversationRows`, `listUnlinkedConversationRows`, `listClearedRelinkedFacts`, `countEmbeddedFactsAmong` | Derived rows by page slug in byte order then id; the page's expired conversation rows newest first with a `carried` flag for a relinked row whose entity page is live; distinct ids that carry an embedding. |
-| `lockPageById`, `factRelinkAttemptsTableExists` | No store call. A store write runs alone, so there is no row lock to take; the store always keeps the relink attempts records, so the table exists. |
+| `lockPageById` | Refuses an id that is not an integer, then reads the page by id in one store write (`Store::lock_page_by_id`); a missing page changes nothing. A store write runs alone, so there is no row lock to take. |
+| `factRelinkAttemptsTableExists` | No store call. The store always keeps the relink attempts records, so the table exists. |
 
 Two parity cases stop on Rust because their fixtures write through `executeRaw` (a compacted request; a restricted
 folder), not because a member refuses.
@@ -1499,10 +1505,10 @@ Served on Rust: `listClaimConflictPairs`, `countClaimConflictPairs`, `listUnarch
 - `expireFactsOfGonePages` expires, in one write, the facts filed on a gone page (an ontology observation is not
   filed there), the conversation slots filed on it (the row gives up its dimension, value and slot), the facts extracted
   from it and filed on none, and the facts about it that no other page row holds. The first rule that matches a row
-  decides it, and a pair with no partner (the lists differ in length) matches nothing. Callers reach it inside a
-  `transaction`, which the Rust engine does not serve yet, so a purge or a page delete still stops at `transaction`; the
-  parity case calls the member directly.
-- `lockAgentWritebackSetting` takes no lock: the store has one writer. It is reached only inside a `transaction` too.
+  decides it, and a pair with no partner (the lists differ in length) matches nothing. Callers
+  (`facts/gone-page-facts.ts`) reach it inside a `transaction`; the parity case calls the member directly.
+- `lockAgentWritebackSetting` takes no lock: the store has one writer. It refuses an empty or blank key ("the setting
+  key is a non-empty string"). It is reached only inside a `transaction` too.
 - A NUL byte in a text argument is `invalid_argument`. A text comparison is a byte comparison.
 
 ## Fact purge plan, transaction and segment-storage statements (`engine-sql/facts-purge.ts`, Rust engine lane 4 item 4.2)

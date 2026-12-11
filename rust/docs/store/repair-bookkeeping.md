@@ -131,7 +131,7 @@ store keeps:
 | `clearPageChildOrphans(target)` | 0; a typed refusal when chunk orphans exist | the store has no writer for chunk rows whose page is gone |
 | `probeTornPages()` | `{ count: 0, named: [] }` | a page body is one record; no page row can lose its body |
 | `listAccessReaderDrift`, `countAccessReaderDrift` | `[]`, 0 | the store keeps no stored-readers column; `facts/privacy.rs` derives the readers from the frontmatter at every read |
-| `deriveAccessReaders(pageId)` | `false` | as above: nothing to derive |
+| `deriveAccessReaders(pageId)` | `[]` (`rust-engine/store-members/track2-repair.ts`) | as above: nothing to derive |
 | `readOriginIndexState()` | `present` | `pages::assert_origin_unclaimed` enforces one live page per origin (`keys::page_origin`) on every write path |
 | `listOriginTwinCounts(limit)` | `[]` | as above: no two live pages share an origin |
 
