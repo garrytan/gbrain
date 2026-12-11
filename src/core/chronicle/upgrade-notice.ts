@@ -20,11 +20,12 @@ export interface ChronicleProviderView {
 
 async function providerView(engine: BrainEngine): Promise<ChronicleProviderView> {
   try {
-    const { configureGatewayIfUninitialized, getChatModel, isAvailable } = await import('../ai/gateway.ts');
+    const { configureGatewayIfUninitialized, isAvailable } = await import('../ai/gateway.ts');
     const { isModelPriceable, loadPricingOverrides } = await import('../budget/budget-tracker.ts');
+    const { resolveChronicleModel } = await import('./model.ts');
     // post-upgrade opens its engine without cli.ts's connect path, so the gateway may be unconfigured.
     configureGatewayIfUninitialized();
-    const model = getChatModel();
+    const model = await resolveChronicleModel(engine);
     return { model, priced: isModelPriceable(model, 'chat', await loadPricingOverrides(engine)), chatAvailable: isAvailable('chat') };
   } catch {
     return { model: null, priced: false, chatAvailable: false };

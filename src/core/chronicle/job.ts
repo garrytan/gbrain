@@ -4,7 +4,7 @@
  * work and runs the shared executor.
  */
 import type { BrainEngine } from '../engine.ts';
-import { getChatModel, isAvailable } from '../ai/gateway.ts';
+import { isAvailable } from '../ai/gateway.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { resolveExtractAtomsCostGate } from '../cycle/extract-atoms-cost-gate.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
@@ -12,6 +12,7 @@ import { chronicleSettings, chronicleTz } from './config.ts';
 import { claimChronicleRow, executeChronicleRow } from './execute.ts';
 import { rowMaxAttempts } from './campaign.ts';
 import { defaultJudge, type ChronicleJudge } from './extract-events.ts';
+import { resolveChronicleModel } from './model.ts';
 import { readChronicleRow, upsertChronicleRow } from './ledger.ts';
 import { noPricingMessage } from '../budget/no-pricing.ts';
 
@@ -39,11 +40,11 @@ export async function runChronicleJob(engine: BrainEngine, opts: {
   const key = { sourceId, pageId: Number(snapshot.page.id), contentHash };
   const existing = await readChronicleRow(engine, key);
   if (existing?.state === 'extracted') return { slug, status: 'skipped', reason: 'already_extracted' };
-  const judge = opts.judge ?? (isAvailable('chat') ? defaultJudge(engine) : null);
+  const model = await resolveChronicleModel(engine);
+  const judge = opts.judge ?? (isAvailable('chat') ? defaultJudge(engine, model) : null);
   if (!judge) return { slug, status: 'failed', reason: 'judge_llm_unavailable' };
   const settings = await chronicleSettings(engine);
   const pricingOverrides = await loadPricingOverrides(engine);
-  const model = getChatModel();
   const gate = resolveExtractAtomsCostGate(model, null, pricingOverrides, { explicitBudget: settings.explicitBudget });
   if (gate.refusal) return { slug, status: 'failed', reason: `no_pricing: ${noPricingMessage(gate.refusal, { capUsd: settings.jobBudgetUsd })}` };
   const trigger = opts.trigger === 'auto' ? 'auto' : 'backfill';

@@ -16,6 +16,7 @@ import { parseConversation } from '../conversation-parser/parse.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { chroniclePageDate } from './eligibility.ts';
 import { chronicleSettings } from './config.ts';
+import { resolveChronicleModel } from './model.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from './contract.ts';
 import { digest, sha256 } from '../persistence/digest.ts';
 import { buildChronicleEvent, pinDepth, publishChronicleGeneration, type BuiltChronicleEvent } from './publish.ts';
@@ -354,7 +355,7 @@ export async function chronicleJudgeMaxTokens(engine: BrainEngine): Promise<numb
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_JUDGE_MAX_TOKENS;
 }
 
-export function defaultJudge(engine: BrainEngine): ChronicleJudge {
+export function defaultJudge(engine: BrainEngine, modelOverride?: string): ChronicleJudge {
   return async (input) => {
     const { isAvailable, chat } = await import('../ai/gateway.ts');
     // #2608: a missing chat provider used to return a bare `{events: []}` —
@@ -362,6 +363,7 @@ export function defaultJudge(engine: BrainEngine): ChronicleJudge {
     // so keyless daemons reported clean no_events runs forever. Surface it as
     // a distinct failure (mapped to status 'skipped' / judge_llm_unavailable).
     if (!isAvailable('chat')) return { events: [], failure: 'llm_unavailable' };
+    const model = modelOverride ?? await resolveChronicleModel(engine);
     const body = (input.body || '').slice(0, JUDGE_BODY_CHARS);
     // #2606: configurable cap so event-dense pages have headroom.
     const maxTokens = await chronicleJudgeMaxTokens(engine);
@@ -374,6 +376,7 @@ export function defaultJudge(engine: BrainEngine): ChronicleJudge {
     let text: string;
     try {
       const res = await chat({
+        model,
         system: grounded ? `${JUDGE_SYSTEM}\n${observationDateRule()}` : JUDGE_SYSTEM,
         messages: [{
           role: 'user',

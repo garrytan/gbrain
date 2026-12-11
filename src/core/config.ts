@@ -1496,7 +1496,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // #4152: preferred triage-model key (explicit pre-read in loadSynthConfig;
   // wins over models.dream.synthesize_verdict + dream.synthesize.verdict_model).
   'models.dream.triage',
-  'models.drift',
+  'models.drift', 'models.chronicle',
   'models.auto_think',
   'models.standing_questions',
   'models.think', 'models.fence_repair', // models.fence_repair: #6188 Tier 3 fence repair model (fence-repair/llm.ts), tier deep
