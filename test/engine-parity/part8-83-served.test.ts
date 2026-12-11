@@ -13,13 +13,13 @@
  *    as `refused`, which the harness accepts for a served member that declines an option.
  *  - Seam: none. Fixtures come from putPage, sealChunks, insertFact and the typed members.
  */
-import { afterAll, describe, expect } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { createSource, parityArms } from './harness.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
-const { parityTest, selected } = parityArms(testBackends());
+const { parityTest, selected, arms, resetArm } = parityArms(testBackends());
 const reached = new Set<string>();
 
 async function served<T>(backend: string, name: string, call: () => Promise<T>): Promise<T> {
@@ -231,5 +231,31 @@ describe('engine parity: 8.3 members are served', () => {
     };
     expect(out).toMatchObject({ facts: ['alpha fact'], languages: ['typescript'], supported: 1, unsupported: 0, meeting: { slug: 'meetings/2026-01-02-standup' }, mentions: ['carry83/notes/alpha', 'default/notes/alpha'] });
     return out;
+  });
+});
+
+/**
+ * DECISION (listOwnedContentRows on a populated brain): the Rust engine does not serve the owned-content read when a live,
+ * path-bearing source could carry a row. The SQL joins the persistence worktree, host binding, source binding, receipt and
+ * request/effect counts in one statement's snapshot; separate store reads cannot reproduce that snapshot or the SQL NULL
+ * versus JSON null of the recovery counts. It refuses with the typed `engine_capability_missing` refusal naming the member
+ * (it never answers a wrong list), and this case pins that refusal. PGLite and Postgres answer `[]` on the same fixture
+ * (no worktree binding), so the case checks each arm against its own pinned answer, not against the others.
+ */
+describe('engine parity: 8.3 members are served > populated owned content', () => {
+  test('a live path-bearing source makes the Rust engine refuse listOwnedContentRows by name; the SQL engines answer []', async () => {
+    const seen: Record<string, unknown> = {};
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await createSource(arm.engine, arm.backend, 'owned83', {}, '/var/brain/owned83');
+      const outcome = await arm.engine.listOwnedContentRows(null, true).then(
+        (rows) => ({ rows }),
+        (error: { code?: string; message?: string }) => ({ code: error.code, member: /listOwnedContentRows/.test(error.message ?? '') }),
+      );
+      seen[arm.backend] = outcome;
+    }
+    for (const [backend, outcome] of Object.entries(seen)) {
+      expect(outcome, backend).toEqual(backend === 'rust' ? { code: 'engine_capability_missing', member: true } : { rows: [] });
+    }
   });
 });
