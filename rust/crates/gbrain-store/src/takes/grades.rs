@@ -293,6 +293,44 @@ impl Store {
         Ok(count)
     }
 
+    /// `readLatestTakeGrades(takeIds)`: the newest cached verdict of each listed take that has one, by take id, as
+    /// `SELECT DISTINCT ON (take_id) ... WHERE take_id = ANY($1) ORDER BY take_id, graded_at DESC` reads it: no
+    /// take or page join, so a verdict outlives its take. Two rows of one take with one `graded_at` keep the first
+    /// in key order.
+    pub fn read_latest_take_grades(&self, take_ids: &[i64]) -> Result<Vec<Value>> {
+        let read = self.read()?;
+        let mut ids = take_ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut rows = Vec::new();
+        for id in ids {
+            let mut raw = Vec::new();
+            scan_prefix(&*read, &take_prefix(id), false, &mut |_, v| {
+                raw.push(v.to_vec());
+                true
+            })?;
+            let mut newest: Option<GradeRecord> = None;
+            for bytes in raw {
+                let r: GradeRecord = serde_json::from_slice(&bytes)?;
+                if newest.as_ref().is_none_or(|cur| r.graded_at_us > cur.graded_at_us) {
+                    newest = Some(r);
+                }
+            }
+            if let Some(g) = newest {
+                rows.push(json!({
+                    "take_id": g.take_id,
+                    "verdict": g.verdict,
+                    "confidence": real(g.confidence),
+                    "applied": g.applied,
+                    "judge_model_id": g.judge_model_id,
+                    "prompt_version": g.prompt_version,
+                    "graded_at": iso(g.graded_at_us),
+                }));
+            }
+        }
+        Ok(rows)
+    }
+
     /// `listLatestTakeGrades(filter)`: the newest row of each take whose take and page exist and
     /// whose page is not soft-deleted (`DISTINCT ON (take_id) ... ORDER BY graded_at DESC`), then
     /// the filters, newest first (`graded_at DESC, take_id DESC`), at most `limit` rows. Each row
@@ -402,6 +440,24 @@ mod tests {
             graded_at: Some("2026-01-01T00:00:00Z".into()),
             wave_version: None,
         }
+    }
+
+    #[test]
+    fn the_latest_grade_of_each_listed_take_needs_no_take_or_page() {
+        let store = open_store();
+        let mut older = input(7, "a", "partial", 0.5);
+        older.graded_at = Some("2026-01-01T00:00:00Z".into());
+        let mut newer = input(7, "b", "correct", 0.97);
+        newer.graded_at = Some("2026-02-01T00:00:00Z".into());
+        store.insert_take_grade(&older).unwrap();
+        store.insert_take_grade(&newer).unwrap();
+        store.insert_take_grade(&input(9, "a", "incorrect", 0.2)).unwrap();
+        let rows = store.read_latest_take_grades(&[9, 7, 7, 11]).unwrap();
+        let verdicts: Vec<_> = rows.iter().map(|r| (r["take_id"].as_i64().unwrap(), r["verdict"].as_str().unwrap())).collect();
+        assert_eq!(verdicts, vec![(7, "correct"), (9, "incorrect")]);
+        assert_eq!(rows[0]["confidence"], json!(0.97));
+        assert_eq!(rows[0]["graded_at"], json!("2026-02-01T00:00:00.000000Z"));
+        assert!(store.read_latest_take_grades(&[]).unwrap().is_empty());
     }
 
     #[test]

@@ -53,6 +53,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // part7b-7375
   // part7b-74
   // part7b-76
+  // 7.6 write journal: test/engine-parity/part7b-76.test.ts.
+  'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests', 'upsertTakeHorizon', 'deleteTakeHorizon',
   'countPageChunks', 'countPendingProjectionPages', 'probeTargetRows', 'projectionRebuildProgress', 'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readRetirementHop', 'readStoredSlugSpellings', 'readWindowChunk', 'resolveFrozenHits',
   // Real C1 reads: engine-parity/c1-count-bindings.test.ts and c1-privacy-bindings.test.ts.
   'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
