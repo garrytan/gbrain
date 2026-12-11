@@ -49,7 +49,7 @@ import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';
 import { withVectorSettings } from './vector-settings.ts';
 import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 import { RETRACTION } from './retraction-cues.ts';
-import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '../facts/slots.ts';
+import type { SlotRow, UnslottedTransitionRow } from '../facts/slots.ts';
 
 const STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their',
   'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next', 'use', 'uses', 'tell']);
@@ -416,42 +416,7 @@ export async function readSlotRows(
   const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
   const scopedSlots = slots.filter(s => allowedSources.has(s.source_id));
   if (!scopedSlots.length) return [];
-  const { where, params } = poolPredicate(scope, { includeExpired: true });
-  const n = params.length;
-  const includeScoped = opts?.includeScoped === true && scopedSlots.some(s => SCOPED_SLOT_BASES.has(s.dimension));
-  const uniqSources = [...new Set(scopedSlots.map(s => s.source_id))];
-  const uniqSlugs = [...new Set(scopedSlots.map(s => s.entity_slug))];
-  const uniqDims = [...new Set(scopedSlots.map(s => s.dimension))];
-  const matchSql = includeScoped
-    ? `EXISTS (
-         SELECT 1 FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]) AS s(source_id, entity_slug, dimension)
-         WHERE f.source_id = s.source_id AND f.entity_slug = s.entity_slug
-           AND (f.dimension = s.dimension OR (s.dimension = ANY($${n + 6}::text[]) AND f.dimension LIKE s.dimension || ':%'))
-       )`
-    : `f.dimension = ANY($${n + 6}::text[])
-         AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))`;
-  const args = [
-    ...params,
-    scopedSlots.map(s => s.source_id),
-    scopedSlots.map(s => s.entity_slug),
-    scopedSlots.map(s => s.dimension),
-    uniqSources,
-    uniqSlugs,
-    includeScoped ? [...SCOPED_SLOT_BASES] : uniqDims,
-  ];
-  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'>>(
-    `WITH cand AS MATERIALIZED (
-       SELECT f.* FROM facts f
-       WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
-         AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])
-         AND ${matchSql}
-     )
-     SELECT ${COLS} FROM cand f
-     WHERE ${where}
-     ORDER BY f.valid_from, f.id`,
-    args);
-  return rows.map(r => ({ ...r, id: Number(r.id) }));
+  return engine.listSlotRows(scope, scopedSlots, opts);
 }
 
 /**
@@ -461,9 +426,7 @@ export async function readSlotRows(
  * the older value span across it. Excludes assistant statements and non-fact/event kinds.
  */
 /** Default maximum unslotted transition rows read per (source_id, entity_slug) for slot-window derivation. */
-export const MAX_UNSLOTTED_TRANSITION_ROWS = 200;
-/** Broad SQL prefilter matching any transition cue stem in UNSLOTTED_TRANSITION_CUES so unrelated chatter never consumes the per-entity cap. */
-const UNSLOTTED_TRANSITION_SQL_RE = '\\m(moved|relocat|joined|hired|employ|work|switched|left|started|took|stepped|promoted|named|appointed|became|leads?|heads?|runs?|oversees?|uses?|buys?|contracts?|replaced|migrated|reports?|manager|transferred|reassigned|upgraded|downgraded|entered|shifted|transitioned|changed|updated|salary|pay|compensation|wage|stipend|budget|spending|spend|valuation|market|based|living|located|headquartered|lives|resides)';
+export { MAX_UNSLOTTED_TRANSITION_ROWS } from '../engine-sql/facts-recall.ts';
 
 export async function readUnslottedTransitionRows(
   engine: BrainEngine,
@@ -473,46 +436,9 @@ export async function readUnslottedTransitionRows(
 ): Promise<UnslottedTransitionRow[]> {
   if (!entities.length) return [];
   const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
-  const dedup = [...new Map(entities.filter(e => allowedSources.has(e.source_id)).map(e => [`${e.source_id}\u0000${e.entity_slug}`, e])).values()];
-  if (!dedup.length) return [];
-  const { where, params } = poolPredicate(scope, { includeExpired: true });
-  const uniqSources = [...new Set(dedup.map(e => e.source_id))];
-  const uniqSlugs = [...new Set(dedup.map(e => e.entity_slug))];
-  const sqlParams: unknown[] = [...params, dedup.map(e => e.source_id), dedup.map(e => e.entity_slug), uniqSources, uniqSlugs, UNSLOTTED_TRANSITION_SQL_RE];
-  const n = params.length;
-  const cueParam = n + 5;
-  let floorSql = '';
-  if (opts.minValidFrom != null) {
-    const d = opts.minValidFrom instanceof Date ? opts.minValidFrom : new Date(opts.minValidFrom);
-    if (!Number.isNaN(d.getTime())) {
-      sqlParams.push(d.toISOString());
-      floorSql = ` AND f.valid_from > $${sqlParams.length}::timestamptz`;
-    }
-  }
-  const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));
-  sqlParams.push(limit);
-  const rows = await engine.executeRaw<UnslottedTransitionRow>(
-    `WITH cand AS MATERIALIZED (
-       SELECT f.* FROM facts f
-       WHERE f.source_id = ANY($${n + 3}::text[]) AND f.entity_slug = ANY($${n + 4}::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
-         AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])
-         AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
-         AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))
-         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[]))${floorSql}
-         AND f.fact ~* $${cueParam}
-     ), ranked AS (
-       SELECT f.id, f.source_id, f.entity_slug, f.valid_from, f.source_markdown_slug, f.fact, f.attributed_to, f.kind,
-              ROW_NUMBER() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY f.valid_from DESC, f.id DESC) AS _rn
-       FROM cand f
-       WHERE ${where}
-     )
-     SELECT id, source_id, entity_slug, valid_from, source_markdown_slug, fact, attributed_to, kind
-     FROM ranked WHERE _rn <= $${sqlParams.length}
-     ORDER BY valid_from, id`,
-    sqlParams,
-  );
-  return rows.map(r => ({ ...r, id: Number(r.id) }));
+  const scopedEntities = entities.filter(e => allowedSources.has(e.source_id));
+  if (!scopedEntities.length) return [];
+  return engine.readUnslottedTransitionRows({ scope, entities: scopedEntities, minValidFrom: opts.minValidFrom, limit: opts.limit });
 }
 
 /** Maximum cross-entity mention-matched dated facts read per branch in slot-history recovery. */

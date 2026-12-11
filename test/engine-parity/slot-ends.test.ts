@@ -52,11 +52,12 @@ const SEEDS: Record<'A' | 'B' | 'C' | 'D', Seed> = {
 };
 
 async function seed(engine: BrainEngine, which: ReadonlyArray<keyof typeof SEEDS>, override: Partial<Record<keyof typeof SEEDS, Partial<Seed>>> = {}): Promise<void> {
-  for (const key of which) {
+  for (const [rowNum, key] of which.entries()) {
     const s = { ...SEEDS[key], ...override[key] };
     await engine.insertFacts([{
       fact: s.fact, entity_slug: ENTITY, source: SOURCE, kind: 'event', visibility: s.visibility ?? 'world',
       valid_from: new Date(`${s.day}T10:00:00Z`), dimension: s.value ? 'employer' : null, value: s.value, attributed_to: s.attributed_to ?? 'user',
+      row_num: rowNum + 1, source_markdown_slug: `conversations/${s.day}/chat`,
     }], { source_id: 'default' });
   }
 }
@@ -100,7 +101,7 @@ const REMOTE = { worldOnly: true, excludePrivate: true };
 const byFact = (rows: Array<{ fact: string; valid_until: string }>) => [...rows].sort((a, b) => a.fact.localeCompare(b.fact));
 
 // The recall op (src/core/ops/facts.ts) is a real caller of applySlotEnds.
-parityTest('recall shows a slotted fact closed at the next distinct slotted value', { methods: ['insertFacts'] }, async engine => {
+parityTest('recall shows a slotted fact closed at the next distinct slotted value', { methods: ['insertFacts', 'listSlotRows', 'readUnslottedTransitionRows'] }, async engine => {
   await seed(engine, ['A', 'B', 'D']);
   const rows = await recalled(engine, true);
   expect(rows).toEqual([
@@ -111,7 +112,7 @@ parityTest('recall shows a slotted fact closed at the next distinct slotted valu
   return rows;
 });
 
-parityTest('recall closes a slotted stint at an unslotted job change reported by someone else', { methods: ['insertFacts'] }, async engine => {
+parityTest('recall closes a slotted stint at an unslotted job change reported by someone else', { methods: ['insertFacts', 'listSlotRows', 'readUnslottedTransitionRows'] }, async engine => {
   await seed(engine, ['A', 'B', 'C', 'D']);
   const rows = await recalled(engine, true);
   expect(rows).toEqual([
@@ -123,7 +124,7 @@ parityTest('recall closes a slotted stint at an unslotted job change reported by
   return rows;
 });
 
-parityTest('an active-only recall drops the stints a later value or an unslotted change already ended', { methods: ['insertFacts'] }, async engine => {
+parityTest('an active-only recall drops the stints a later value or an unslotted change already ended', { methods: ['insertFacts', 'listSlotRows', 'readUnslottedTransitionRows'] }, async engine => {
   await seed(engine, ['A', 'B', 'C', 'D']);
   const rows = await recalled(engine, false);
   expect(rows).toEqual([{ fact: ORG_D, valid_until: 'open' }, { fact: ORG_C, valid_until: 'open' }]);
@@ -131,7 +132,7 @@ parityTest('an active-only recall drops the stints a later value or an unslotted
 });
 
 // The reader itself, on rows read through the typed fact list, so the Rust engine is held to the same answers.
-parityTest('the slot reader closes a slotted fact at the next distinct slotted value', { methods: ['insertFacts', 'listFactsByEntity'] }, async engine => {
+parityTest('the slot reader closes a slotted fact at the next distinct slotted value', { methods: ['insertFacts', 'listFactsByEntity', 'listSlotRows', 'readUnslottedTransitionRows'] }, async engine => {
   await seed(engine, ['A', 'B', 'D']);
   const rows = await ended(engine, OWNER, false);
   expect(rows).toEqual(byFact([
@@ -140,7 +141,7 @@ parityTest('the slot reader closes a slotted fact at the next distinct slotted v
   return rows;
 });
 
-parityTest('the slot reader closes a slotted stint at an unslotted job change reported by someone else', { methods: ['insertFacts', 'listFactsByEntity'] }, async engine => {
+parityTest('the slot reader closes a slotted stint at an unslotted job change reported by someone else', { methods: ['insertFacts', 'listFactsByEntity', 'listSlotRows', 'readUnslottedTransitionRows'] }, async engine => {
   await seed(engine, ['A', 'B', 'C', 'D']);
   const rows = await ended(engine, OWNER, false);
   expect(rows).toEqual(byFact([
@@ -149,19 +150,29 @@ parityTest('the slot reader closes a slotted stint at an unslotted job change re
   return rows;
 });
 
-parityTest('an active-only slot reader drops the stints that were already ended', { methods: ['insertFacts', 'listFactsByEntity'] }, async engine => {
+parityTest('an active-only slot reader drops the stints that were already ended', { methods: ['insertFacts', 'listFactsByEntity', 'listSlotRows', 'readUnslottedTransitionRows'] }, async engine => {
   await seed(engine, ['A', 'B', 'C', 'D']);
   const rows = await ended(engine, OWNER, true);
   expect(rows).toEqual(byFact([{ fact: ORG_C, valid_until: 'open' }, { fact: ORG_D, valid_until: 'open' }]));
   return rows;
 });
 
-parityTest('a private unslotted change does not close a stint for a remote reader, and still closes it for the owner', { methods: ['insertFacts', 'listFactsByEntity'] }, async engine => {
+parityTest('a private unslotted change still closes a stint for the owner', { methods: ['insertFacts', 'listFactsByEntity', 'listSlotRows', 'readUnslottedTransitionRows'] }, async engine => {
   await seed(engine, ['A', 'B', 'C', 'D'], { C: { visibility: 'private' } });
-  const owner = await ended(engine, OWNER, false);
-  const remote = await ended(engine, REMOTE, false);
-  const closes = (rows: unknown) => (Array.isArray(rows) ? rows.find(r => r.fact === ORG_B)?.valid_until : rows);
-  expect(closes(owner)).toBe('2026-03-30');
-  expect(closes(remote)).toBe('2026-06-15');
-  return { owner, remote };
+  const rows = await ended(engine, OWNER, false);
+  expect(rows).toEqual(byFact([
+    { fact: ORG_A, valid_until: '2025-12-30' }, { fact: ORG_B, valid_until: '2026-03-30' }, { fact: ORG_C, valid_until: 'open' }, { fact: ORG_D, valid_until: 'open' },
+  ]));
+  return rows;
+});
+
+// The Rust store does not answer a world-only pool yet (store-members/pool-pairs.ts poolArgs): there the read stops on the typed
+// refusal, so applySlotEnds raises it and this case ends on it, counted as a refusal and not as a pass.
+parityTest('a private unslotted change does not close a stint for a remote reader', { methods: ['insertFacts', 'listFactsByEntity', 'listSlotRows'] }, async engine => {
+  await seed(engine, ['A', 'B', 'C', 'D'], { C: { visibility: 'private' } });
+  const stored = await engine.listFactsByEntity('default', ENTITY, { activeOnly: false });
+  const out = await applySlotEnds(engine, { sourceId: 'default', ...REMOTE }, stored, { activeOnly: false });
+  const rows = out.map(r => ({ fact: r.fact, valid_until: day(r.valid_until) })).sort((a, b) => a.fact.localeCompare(b.fact));
+  expect(rows.find(r => r.fact === ORG_B)?.valid_until).toBe('2026-06-15');
+  return rows;
 });

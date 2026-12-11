@@ -969,6 +969,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listPurgeEffects': OOS.factsPurgeSites,
   'listPurgeProbeItems': OOS.factsPurgePlan,
   'listSlotRows': OOS.factsRecallSites,
+  'readUnslottedTransitionRows': OOS.factsRecallSites,
   'listSlugAliases': OOS.callerRawSql,
   'listTrustProposals': OOS.trustProposals,
   'listWriteGateHoldRows': OOS.trustWriteGate,

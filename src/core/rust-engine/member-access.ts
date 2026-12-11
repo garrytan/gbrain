@@ -120,6 +120,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readSegmentedRechunkPage',
   'readSegmentedLivePage',
   'listCallOffCueFacts',
+  'listSlotRows',
+  'readUnslottedTransitionRows',
   'listPooledFactRows',
   'listPoolUnbackedKeys',
   'listPoolEntityPairs',
