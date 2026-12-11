@@ -13,12 +13,22 @@
  *   (3.3) an archived source, and a deleted OAuth client's grant, read nothing.
  * MUST 4: a stored write whose audience lost its may_act_for re-resolves to the guest identity and never keeps the
  *   owner's relaxed privacy.
+ *
+ * Carbon round 13, red on 889477f006 and green with its fix:
+ * MUST A: a citation's bare-path candidates inside a link label or URL are not targets, and beside an authored link a
+ *   bare path counts only when it names a live page; a lone bare path keeps the missing-equals-unreadable rule.
+ * MUST B: a stdio writer bound to a member reads the federated floor minus other members' personal sources.
+ * MUST C and D (oracles from the /ship r2d specialist): a writer who cannot read a hidden citation block never
+ *   confirms a guess of its text. C: a guessed continuation in the writer's own prose gives the same later receipt,
+ *   right or wrong. D: a guessed copy of a leading hidden block never stands in for the real block's line start, so
+ *   an edit that would merge the real block into the line before it is refused, right or wrong.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { bindMemberSource } from '../src/core/access/member-sources.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
@@ -35,6 +45,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { testBackends, type TestBackend } from './helpers/test-backends.ts';
 import { createSegmentedPage } from './helpers/segmented-page.ts';
+import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 
 const CITED = 'notes/hidden-citation';
@@ -314,6 +325,99 @@ for (const kind of testBackends()) {
         expect(await writerCannotRead(engine, authority)(OWNER_PRIVATE)).toBe(false);
         await bindCredential(engine, { kind: 'token', id: String((owner.principal as { id: string }).id) }, { member: 'fix-owner', mayActFor: [] });
         expect(await writerCannotRead(engine, authority)(OWNER_PRIVATE)).toBe(true);
+      });
+    }, 180_000);
+
+    test(`r13 MUST A: a link label or URL in a readable citation never adds a spurious hidden target (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const member = await memberAuth('fix-member');
+        const seen: unknown[][] = [];
+        const readable: Array<[string, string]> = [
+          ['markdown link label', '[on/off toggle](notes/public-anchor.md)'],
+          ['URL before a wikilink', 'https://example.com/foo/bar [[notes/public-anchor]]'],
+          ['missing bare path beside an authored link', '[[notes/public-anchor]] see ops/missing-thing'],
+          ['lone bare path to a live page', 'notes/public-anchor'],
+        ];
+        for (const [i, [name, source]] of readable.entries()) {
+          const slug = `notes/spurious-${i}`;
+          const line = await citingPage(slug, source, `SPURIOUS_${i}`);
+          const edit = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: line, new_text: `${line} edited` }], request_id: randomUUID() });
+          seen.push([name, HEX.test(String(await tailSha(member, slug))), HEX.test(String(await appendDigest(member, slug))), edit.isError]);
+        }
+        expect(seen).toEqual(readable.map(([name]) => [name, true, true, false]));
+        // The missing-equals-unreadable rule holds: a lone bare path to no page, and a bare path beside an authored
+        // link that resolves to a hidden page, both read as hidden.
+        const hiddenSeen: unknown[][] = [];
+        for (const [i, source] of ['notes/missing-page', `[[notes/public-anchor]] ${CITED}`].entries()) {
+          const slug = `notes/still-hidden-${i}`;
+          await citingPage(slug, source, `STILL_HIDDEN_${i}`);
+          hiddenSeen.push([source, await tailSha(member, slug), await appendDigest(member, slug)]);
+        }
+        expect(hiddenSeen).toEqual([['notes/missing-page', undefined, null], [`[[notes/public-anchor]] ${CITED}`, undefined, null]]);
+      });
+    }, 180_000);
+
+    test(`r13 MUST B: a stdio writer bound to a member never reads another member's personal source (${kind})`, async () => {
+      await fixture(kind, async () => {
+        await addMember(engine, 'fix-alice');
+        await engine.executeRaw(`UPDATE sources SET config = '{"federated": true}'::jsonb WHERE id = $1`, [OTHER]);
+        await bindMemberSource(engine, 'fix-alice', OTHER);
+        const writer = async (stdioMember: string) => {
+          const local = { id: randomUUID(), credential: randomUUID().repeat(2), lane: 'stdio' as const };
+          await registerLocalWriterValue(engine, local, { sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: null });
+          return writerCannotRead(engine, storedAuthority({ principal: { kind: 'local_stdio', id: local.id } }, { stdioMember }));
+        };
+        expect(await (await writer('fix-member'))('notes/cross-public', OTHER)).toBe(true);
+        // Controls: the source's own member and the owner read it.
+        expect(await (await writer('fix-alice'))('notes/cross-public', OTHER)).toBe(false);
+        expect(await (await writer('fix-owner'))('notes/cross-public', OTHER)).toBe(false);
+      });
+    }, 180_000);
+
+    test(`r13 MUST C: a guessed hidden continuation in the writer's own prose gives the same receipt, right or wrong (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const member = await memberAuth('fix-member');
+        const SECRET = '  SECRET_DETAIL_LINE';
+        const WRONG = '  WRONG_DETAIL_LINE';
+        const seen: unknown[][] = [];
+        // Placed after a prose line (the hunk is anchored), and after three indented lines (the hunk opens mid-block).
+        for (const [shape, before] of [['anchored', ''], ['mid-block', '  own a\n  own b\n  own c\n']] as const) {
+          const diffs: string[] = [];
+          for (const [name, guess] of [['right', SECRET], ['wrong', WRONG]] as const) {
+            const slug = `notes/oracle-receipt-${shape}-${name}`;
+            await engine.putPage(slug, { type: 'note', title: slug, timeline: '', frontmatter: {},
+              compiled_truth: `Intro line\n- **2026-12-10** | [[${CITED}]] — summary\n${SECRET}\n${SPACER}Spacer e\nProse para\nNeighbor\nTail line.` }, { sourceId: 'default' });
+            const placed = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: 'Prose para', new_text: `Prose para\n${before}${guess}` }], request_id: randomUUID() });
+            expect([placed.isError, placed.code ?? null]).toEqual([false, null]);
+            const next = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: 'Neighbor', new_text: 'Neighbor 2' }], request_id: randomUUID() });
+            expect([next.isError, next.code ?? null]).toEqual([false, null]);
+            diffs.push((await receiptDiff(member, String(next.body.request_id))).replaceAll(guess, '  GUESS'));
+          }
+          seen.push([shape, diffs[0] === diffs[1], diffs[0]!.includes('[hidden]')]);
+        }
+        expect(seen).toEqual([['anchored', true, false], ['mid-block', true, true]]);
+      });
+    }, 180_000);
+
+    test(`r13 MUST D: a guessed copy of a leading hidden block never lets an edit merge the real one (${kind})`, async () => {
+      await fixture(kind, async () => {
+        const member = await memberAuth('fix-member');
+        const HIDDEN = `- **2026-12-10** | [[${CITED}]] — summary\n  SECRET_DETAIL_LINE`;
+        const truth = `${HIDDEN}\nVisible line.`;
+        const seen: unknown[][] = [];
+        for (const [name, guess] of [['right', HIDDEN], ['wrong', `- **2026-12-10** | [[${CITED}]] — summary\n  WRONG_DETAIL_LINE`]] as const) {
+          const slug = `notes/oracle-copy-${name}`;
+          await engine.putPage(slug, { type: 'note', title: slug, timeline: '', frontmatter: {}, compiled_truth: truth }, { sourceId: 'default' });
+          const merge = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: '---\n\n', new_text: `---\n\n${guess}\nMERGED ` }], request_id: randomUUID() });
+          const stored = (await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth;
+          seen.push([name, merge.isError, merge.code ?? null, stored === truth]);
+        }
+        // The real block stays its own protected citation either way: the stored body is unchanged.
+        expect(seen).toEqual([['right', true, 'edit_protected_span', true], ['wrong', true, 'edit_protected_span', true]]);
+        // Control: an edit there that keeps the hidden block on its own line is accepted.
+        const slug = 'notes/oracle-copy-right';
+        const kept = await call(member, 'edit_page', { slug, expected_revision: await revisionOf(slug), edits: [{ old_text: '---\n\n', new_text: '---\n\nNote line.\n' }], request_id: randomUUID() });
+        expect([kept.isError, kept.code ?? null]).toEqual([false, null]);
       });
     }, 180_000);
   });
