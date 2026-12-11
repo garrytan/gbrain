@@ -535,7 +535,9 @@ export async function applyFactSourcePages(engine: BrainEngine, query: string, r
     const { candidates, stems } = await collectFactCandidates(engine, query, await poolScope(engine, opts), opts.queryEmbedding,
       { depth: { keyword: 50, cosine: 50, entity: MAX_RESERVE_ROWS }, cosineForAll: true });
     const ops = opts.operators;
-    const keptCands = ops?.hasExclusions ? candidates.filter(c => !matchesNegativeFilter(c.fact, ops)) : candidates;
+    // A citation bullet the caller cannot read drops before scoring, so its words never pick a source page.
+    const visible = opts.hideHiddenCitations ? await withoutHiddenCitationFacts(engine, candidates) : candidates;
+    const keptCands = ops?.hasExclusions ? visible.filter(c => !matchesNegativeFilter(c.fact, ops)) : visible;
     const ranked = scoreFactCandidates(query, keptCands, queryTerms(query), stems).filter(s => admitted(s, 'reserve')).map(s => Number(s.candidate.id));
     if (!ranked.length) return results;
     const sources = await engine.listFactSourcePages(ranked);

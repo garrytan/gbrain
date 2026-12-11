@@ -437,6 +437,7 @@ const recall: Operation = {
     const question = explicitQuestion ?? (queryOps && !entityParam && !sessionParam && !since && p.supersessions !== true
       ? queryOps.cleanQuery.slice(0, QUESTION_MAX_CHARS) : null);
     let ranking: QuestionRecall | null = null;
+    let rankingWithheld = false;
     // Shared per-source opts for the fact-list arms (visibility, grep and the
     // audit exclusion all filter at the ENGINE level, before each source's
     // LIMIT, so a hidden newest row never consumes a slot).
@@ -448,7 +449,14 @@ const recall: Operation = {
     };
 
     if (question !== null && !readsNoSource) {
-      ranking = await rankFactsByQuestion(ctx, { question, params: p, factSources, limit, entity: entityParam, sessionId: sessionParam, since, grep, includeExpired, scope: factScope, fromQuery: explicitQuestion === null, includeUndated: p.include_undated === true, operators: activeFactOps });
+      try {
+        ranking = await rankFactsByQuestion(ctx, { question, params: p, factSources, limit, entity: entityParam, sessionId: sessionParam, since, grep, includeExpired, scope: factScope, fromQuery: explicitQuestion === null, includeUndated: p.include_undated === true, operators: activeFactOps });
+      } catch (error) {
+        // The hidden-citation check of the ranked pool failed: the saved facts are withheld, never ranked unfiltered.
+        if (!(error instanceof Error && error.name === 'SavedFactsWithheld')) throw error;
+        ranking = { rows: [], relevance: new Map(), ambiguousEntity: null };
+        rankingWithheld = true;
+      }
       ({ rows, ambiguousEntity } = ranking); mergedSources = ranking.mergedSources ?? null;
       for (const notice of questionRecallNotices(ranking, ctx.brainId)) ctx.emitNotice?.(notice);
     } else if (p.supersessions === true) {
@@ -513,8 +521,8 @@ const recall: Operation = {
     rows = rows.filter((r) => !(AUDIT_ROW_SOURCES as readonly string[]).includes(r.source));
     // A saved fact quoting a citation bullet of a page this reader cannot read loses that bullet (a remote caller and a
     // local --as preview); a failed check withholds every fact (facts_degraded saved_facts_withheld), never the raw rows.
-    let factsWithheld = false;
-    if (appliesHiddenCitationPolicy(ctx)) ({ rows, withheld: factsWithheld } = await (await import('../search/saved-fact-citations.ts')).visibleSavedFacts(ctx.engine, rows));
+    let factsWithheld = rankingWithheld;
+    if (appliesHiddenCitationPolicy(ctx) && !factsWithheld) ({ rows, withheld: factsWithheld } = await (await import('../search/saved-fact-citations.ts')).visibleSavedFacts(ctx.engine, rows));
     if (p.supersessions !== true && !ranking) rows = await applySlotEnds(ctx.engine, factScope, rows, { activeOnly: !includeExpired, entities: entityParam ? factSources.map(src => ({ source_id: src, slugs: [...new Set(rows.flatMap(r => (r.source_id === src && r.entity_slug ? [r.entity_slug] : [])))] })) : undefined }); // GST-3170: read-time slot ends
 
     // Engines apply grep in SQL (pre-limit). This client-side pass stays only
