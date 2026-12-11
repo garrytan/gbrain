@@ -288,24 +288,36 @@ async function redactHiddenCitationDiff(ctx: OperationContext, row: WriteRequest
   // drift; and a line blanked because its text equals a hidden line would answer a guess the writer placed in its
   // own prose (Ember r5 oracle a). A hidden bullet blanks its block. An indented line before any non-indented line
   // of its hunk continues a block the hunk opened inside, so it blanks whenever the stored body (or a stale
-  // receipt's base) has a hidden line for this caller, whatever its text; the caller's own '+' line never opens it.
+  // receipt's base) has a hidden line for this caller, or the diff itself names a citation hidden from it (a bullet
+  // this edit removed, whose continuation a later hunk quotes: carbon r14 MUST 2), whatever its text; the caller's
+  // own '+' line never opens it.
+  // The old side (' ' and '-' lines) and the new side (' ' and '+' lines) each keep their own block state, so a '+'
+  // line put in place of a hidden bullet never ends the old block: the removed bullet's continuation stays blanked
+  // in its own hunk too (carbon r14 MUST 2). A context line belongs to both sides and blanks when either does.
+  const opens = diffHidden || hiddenLines.size > 0 || (stale && hiddenScan.baseNamesHidden);
+  const fresh = () => [{ skip: '+', hidden: false, anchored: false }, { skip: '-', hidden: false, anchored: false }];
   const out: string[] = [];
-  let inHiddenBlock = false;
-  let anchored = false;
+  let sides = fresh();
   for (const line of diff.split('\n')) {
     const text = content(line);
     if (text === null) { // hunk headers pass through; other markers ('\ No newline at end of file') keep the hunk state
-      if (/^@@ /.test(line)) { inHiddenBlock = false; anchored = false; }
+      if (/^@@ /.test(line)) sides = fresh();
       out.push(line);
       continue;
     }
     const block = citationBlocks(text)[0];
     const indented = continuesCitationBlock(text);
-    if (block?.source) inHiddenBlock = await isHidden(block.source);
-    else if (!indented) inHiddenBlock = false;
-    else if (!anchored && !line.startsWith('+') && (hiddenLines.size > 0 || (stale && hiddenScan.baseNamesHidden))) inHiddenBlock = true;
-    if (!indented) anchored = true;
-    out.push(inHiddenBlock ? `${line.slice(0, 1)}[hidden]` : line);
+    const bulletHidden = block?.source ? await isHidden(block.source) : false;
+    let blank = false;
+    for (const side of sides) {
+      if (line.startsWith(side.skip)) continue;
+      if (block?.source) side.hidden = bulletHidden;
+      else if (!indented) side.hidden = false;
+      else if (!side.anchored && !line.startsWith('+') && opens) side.hidden = true;
+      if (!indented) side.anchored = true;
+      blank ||= side.hidden;
+    }
+    out.push(blank ? `${line.slice(0, 1)}[hidden]` : line);
   }
   return out.join('\n');
 }

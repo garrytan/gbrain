@@ -26,8 +26,9 @@
  * Carbon round 14, red on 3710dabd0f and green with its fix:
  * MUST 1: a source that is only an external URL or link names no page, a nested-bracket label stays a label, and a
  *   live hidden slug inside a label or URL adds no target; a missing markdown target and a bare hidden path still hide.
- * MUST 2: a receipt hunk that opens inside the continuation of a citation its own diff names, hidden from the caller
- *   now, is blanked even while the page still sits at that request's revision; the owner and allowed readers keep it.
+ * MUST 2: the continuation of a citation the receipt's own diff names, hidden from the caller now, is blanked even
+ *   while the page still sits at that request's revision: in a later hunk that opens inside it, and in its own hunk
+ *   after the '+' line that replaced its bullet. The owner and allowed readers keep the whole diff.
  * NOTE 2: a section edit cannot move a hidden block's line start: every hidden piece that opens without a newline
  *   sits at the start of the body or right after a fence marker, so the line-start check there had no input to refuse.
  */
@@ -477,18 +478,19 @@ for (const kind of testBackends()) {
           expect([edit.isError, edit.code ?? null]).toEqual([false, null]);
           return String(edit.body.request_id);
         };
-        const lowerHunk = (diff: string) => ['F', 'G', 'H', 'J'].map(x => diff.includes(`CONT_${x}`));
+        // Hunk 1 (the bullet replaced, then CONT_A to C) and hunk 2 (CONT_F to J, around the CONT_I edit).
+        const quoted = (diff: string) => ['A', 'B', 'C', 'F', 'G', 'H', 'J'].map(x => diff.includes(`CONT_${x}`));
         await grant(['fix-owner', 'fix-member']);
         const requestId = await twoHunks(member, 'notes/r14-two-hunks', 'notes/revocable');
         // While the member may read the cited page, its receipt is master's diff.
         const allowed = await receiptDiff(member, requestId);
-        expect([lowerHunk(allowed), allowed.includes('[hidden]')]).toEqual([[true, true, true, true], false]);
+        expect([quoted(allowed), allowed.includes('[hidden]')]).toEqual([Array(7).fill(true), false]);
         await grant(['fix-owner']);
         const revoked = await receiptDiff(member, requestId);
-        expect([lowerHunk(revoked), revoked.includes('[hidden]')]).toEqual([[false, false, false, false], true]);
+        expect([quoted(revoked), revoked.includes('[hidden]')]).toEqual([Array(7).fill(false), true]);
         // The owner's own receipt of the same shape, citing a page only it reads, is unredacted.
         const ownDiff = await receiptDiff(owner, await twoHunks(owner, 'notes/r14-owner-two-hunks', CITED));
-        expect([lowerHunk(ownDiff), ownDiff.includes('[hidden]')]).toEqual([[true, true, true, true], false]);
+        expect([quoted(ownDiff), ownDiff.includes('[hidden]')]).toEqual([Array(7).fill(true), false]);
       });
     }, 180_000);
   });
