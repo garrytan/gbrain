@@ -63,8 +63,13 @@ the same way; a job queued before the surface was recorded keeps the full surfac
 it finishes. A queued or running job keeps the surface it was submitted under even if the
 operator later narrows the client; cancelling the job or withdrawing the grant stops it. `request_tools {tools}` describes only the parameters the caller's surface
 may pass. Structured fixes never name a parameter the caller's
-surface refuses (`page_not_found` offers a search instead of `include_deleted`);
-plain-text suggestions may still name one.
+surface refuses (`page_not_found` emits an `include_deleted` fix only when a
+caller-visible soft-deleted tombstone exists and the surface allows
+`include_deleted`, omitting the retry fix otherwise);
+plain-text suggestions may still name one. Tool descriptions returned by
+`tools/list` and `request_tools` also filter static cross-references through
+the session's callable tool predicate, so restricted or narrowed surfaces never
+advertise uncallable tools.
 
 **Session widening and opt-in packs.** On the owner's stdio pipe,
 `request_tools {pack}` loads an opt-in pack (`household`, `action-policy`,

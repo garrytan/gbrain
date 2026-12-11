@@ -149,14 +149,17 @@ written up in [`RETRIEVAL_MAXPOOL_INCIDENT.md`](../../internal/docs/incidents/RE
   (`false` turns it back off).
 - **Evidence contract** — every result carries `evidence`
   (`alias_hit | exact_title_match | high_vector_match | keyword_exact |
-  weak_semantic`) and `create_safety` (`exists | probable | unknown`). An agent
+  weak_keyword | weak_semantic`) and `create_safety` (`exists | probable | unknown`). An agent
   deciding "is this page already here, safe to NOT write a duplicate?" keys off
   `create_safety`, not a raw blended score. `high_vector_match` is grounded in
   the result's real query↔chunk cosine (`SearchResult.cosine` at/above
   `search.evidence_cosine_floor`, default 0.80) — never the blended score, so a
-  keyword+boost pile-up can't read as semantic support; keyless runs have no
-  cosine and degrade to honest keyword-based labels. `gbrain search --explain`
-  prints each result's raw cosine next to its blended score.
+  keyword+boost pile-up can't read as semantic support; runs where vector
+  search did not execute emit `weak_keyword` instead of `weak_semantic` for
+  low-confidence fallback rows (and on page 1 cap low-score OR-relaxed
+  `weak_keyword` tail rows at 5 with 300-character snippets unless
+  `match: "keyword"`, `snippet_chars`, or `return_unit` is specified).
+  `gbrain search --explain` prints each result's raw cosine next to its blended score.
 
 **Extraction quarantine lane:** pages carrying the unverified
 auto-extracted markers (frontmatter `provenance: auto-extracted` +
