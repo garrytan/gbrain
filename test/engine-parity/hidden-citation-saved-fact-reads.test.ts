@@ -51,8 +51,19 @@ async function setup(engine: BrainEngine): Promise<Caller> {
     sourceId: 'default', allowedSources: ['default'], scopes: ['read'], readsUnscoped: false, createdAt: Math.floor(Date.now() / 1000) + 60 } as Caller;
 }
 
-type Out = { content: Array<{ text: string }>; _meta?: Record<string, unknown> };
-const everything = (out: Out) => `${out.content.map(c => c.text).join('\n')}\n${JSON.stringify(out._meta ?? {})}`;
+type Out = { content: Array<{ text: string }>; _meta?: Record<string, unknown>; isError?: boolean };
+/**
+ * The whole answer as text. A Rust brain refuses the profile read (it runs raw SQL) with the wire code `unavailable` and
+ * reason `raw_sql`; that refusal is turned back into the typed one so the harness counts the case as stopped there.
+ */
+function everything(out: Out): string {
+  const text = out.content.map(c => c.text).join('\n');
+  if (out.isError) {
+    const body = (() => { try { return JSON.parse(text) as { code?: string; reason?: string; message?: string }; } catch { return {}; } })();
+    if (body.reason === 'raw_sql') throw Object.assign(new Error(String(body.message)), { code: 'engine_capability_missing', reason: 'raw_sql' });
+  }
+  return `${text}\n${JSON.stringify(out._meta ?? {})}`;
+}
 
 async function call(engine: BrainEngine, tool: string, params: Record<string, unknown>, auth?: Caller): Promise<string> {
   return everything(await dispatchToolCall(engine, tool, params, auth
@@ -98,7 +109,8 @@ for (const [label, tool, params, methods] of CASES) {
 }
 
 parityTest('context_pack profile: a profile fact quoting a hidden citation bullet reaches neither a remote member nor a --as preview, and a preview reads the member profile', {
-  methods: ['putPage', 'insertFact', 'listFactsByEntity'],
+  // The profile read runs raw SQL, which a Rust brain refuses (typed raw_sql refusal there).
+  methods: ['putPage', 'insertFact', 'listFactsByEntity'], requires: 'raw_sql',
 }, async engine => {
   const bob = await setup(engine);
   const seen = await surfaces(engine, 'context_pack', { profile: true }, bob);
