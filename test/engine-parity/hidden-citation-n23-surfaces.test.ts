@@ -6,6 +6,8 @@
  * Rows ported from the gbrain-evals check c12s2_summary_surfaces_n23: the member (bob-example) cannot read the cited
  * meeting (readable_by alice-example only); a public bullet's word is the control that the surface still answers.
  * The trusted local caller still reads the bullet.
+ * V3 and the --as rows: the operator's local preview `--as <member>` (src/cli/as-preview.ts, run here in process the
+ * way src/cli/main.ts runs it) must show exactly what that member sees, for get_page, search and query too.
  */
 import { afterEach, expect } from 'bun:test';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
@@ -20,6 +22,7 @@ import { parityArms } from './harness.ts';
 import { FIXTURE_OWNER } from './bound-key.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { N23, n23Seed } from '../helpers/hidden-citation-n23.ts';
+import { openAsPreview } from '../../src/cli/as-preview.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -72,4 +75,56 @@ parityTest('V2: context_pack with a counterparty gives a remote member a brief n
   const local = view(await call(engine, 'context_pack', { counterparty: N23.BRIEF_PAGE, include_private: true }));
   expect({ remote, local }).toEqual({ remote: { secret: false, open: false, added: true, date: false }, local: { secret: true, open: false, added: true, date: true } });
   return { remote, local };
+});
+
+/** The operator's local `--as <member>` preview of one read op, composed as src/cli/main.ts composes it. */
+async function asCall(engine: BrainEngine, tool: string, params: Record<string, unknown>): Promise<string> {
+  const preview = await openAsPreview(engine, N23.MEMBER, tool, true);
+  const out = await preview.run(() => dispatchToolCall(engine, tool, { ...params }, preview.context({ remote: false, sourceId: 'default' }) as never));
+  return out.content.map(c => c.text).join('\n');
+}
+
+parityTest('V3: get_page under a local --as preview drops the hidden citation bullet the member does not get', {
+  methods: ['putPage', 'getPage'],
+}, async engine => {
+  const bob = await setup(engine);
+  const as = view(await asCall(engine, 'get_page', { slug: N23.POINTER_PAGE }));
+  const remote = view(await call(engine, 'get_page', { slug: N23.POINTER_PAGE }, bob));
+  const local = view(await call(engine, 'get_page', { slug: N23.POINTER_PAGE }));
+  const member = { secret: false, open: true, added: false, date: false };
+  expect({ as, remote, local }).toEqual({ as: member, remote: member, local: { secret: true, open: true, added: false, date: true } });
+  return { as, remote, local };
+});
+
+parityTest('V1/V2 under a local --as preview: the pointer synopsis and the brief narrative quote no hidden citation bullet', {
+  methods: ['putPage', 'createVersion', 'readBriefEditPage', 'readBriefPageVersions'],
+}, async engine => {
+  await setup(engine);
+  const pointer = view(await asCall(engine, 'volunteer_context', { window: N23.POINTER_WINDOW }));
+  const brief = view(await asCall(engine, 'context_pack', { counterparty: N23.BRIEF_PAGE }));
+  expect({ pointer, brief }).toEqual({ pointer: { secret: false, open: true, added: false, date: false }, brief: { secret: false, open: false, added: true, date: false } });
+  return { pointer, brief };
+});
+
+parityTest('search and query under a local --as preview give no hidden citation bullet, as the member gets none', {
+  methods: ['putPage', 'searchKeyword'],
+}, async engine => {
+  const bob = await setup(engine);
+  const out: Record<string, ReturnType<typeof view>> = {};
+  for (const tool of ['search', 'query'] as const) {
+    for (const q of ['Nina Example', N23.SECRET]) {
+      const params = { query: q, limit: 10 };
+      out[`${tool}:${q}:as`] = view(await asCall(engine, tool, params));
+      out[`${tool}:${q}:remote`] = view(await call(engine, tool, params, bob));
+    }
+  }
+  const local = view(await call(engine, 'search', { query: 'Nina Example', limit: 10 }));
+  for (const tool of ['search', 'query']) for (const q of ['Nina Example', N23.SECRET]) {
+    expect({ [`${tool}:${q}`]: { secret: out[`${tool}:${q}:as`]!.secret, date: out[`${tool}:${q}:as`]!.date } })
+      .toEqual({ [`${tool}:${q}`]: { secret: out[`${tool}:${q}:remote`]!.secret, date: out[`${tool}:${q}:remote`]!.date } });
+    expect(out[`${tool}:${q}:remote`]).toMatchObject({ secret: false, date: false });
+  }
+  // The control: the trusted operator read still finds the bullet, so the rows above prove the filter, not an empty search.
+  expect(local).toMatchObject({ secret: true, date: true });
+  return { ...out, local };
 });
