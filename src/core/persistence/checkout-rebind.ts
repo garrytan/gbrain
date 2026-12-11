@@ -1,7 +1,7 @@
 import type { SyncOpts } from '../../commands/sync.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readCheckoutRebindState, type CheckoutRebindDbState } from '../engine-sql/checkout-rebind.ts';
-import { hardenedGitAsync } from '../hardened-git.ts';
+import { hardenedGitAsync, hardenedGitStream } from '../hardened-git.ts';
 import { serr } from '../console-prefix.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -10,7 +10,7 @@ import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { acquireNativeLock } from './native-lock.ts';
 import { assertPhysicalRoot } from './physical-root-record.ts';
-import { applyLocalCheckoutRebind, inspectLivePhysicalRootForRebind, matchesExpectedCheckoutFile } from './physical-root-recovery.ts';
+import { applyLocalCheckoutRebind, hasLegacyDurabilityHookSafe, inspectLivePhysicalRootForRebind, matchesExpectedCheckoutFile } from './physical-root-recovery.ts';
 import type { SyncAuthority } from './sync-authority.ts';
 import type { ManagedSyncContext } from './sync-discovery.ts';
 
@@ -213,14 +213,67 @@ async function readPinnedHead(root: string, timeoutMs: number, signal?: AbortSig
   return COMMIT_SHA_RE.test(sha) ? sha : null;
 }
 
-async function isCommitAncestorOf(root: string, sha: string, targetHead: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
-  const result = await hardenedGitAsync(root, ['merge-base', '--is-ancestor', sha, targetHead], {
-    timeoutMs: Math.min(timeoutMs, 10_000),
+type CommitAncestryVerdict =
+  | { ok: true }
+  | { ok: false; kind: 'missing'; commit?: string }
+  | { ok: false; kind: 'timeout' };
+
+async function verifyAllCommitsAncestorsOf(
+  root: string,
+  commits: readonly string[],
+  targetHead: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<CommitAncestryVerdict> {
+  if (commits.length === 0) return { ok: true };
+  if (signal?.aborted || timeoutMs <= 0) return { ok: false, kind: 'timeout' };
+  const chunks: Buffer[] = [];
+  let bytesSeen = 0;
+  try {
+    const stdin = [`^${targetHead}`, ...commits].join('\n') + '\n';
+    const result = await hardenedGitStream(root, ['rev-list', '--max-count=1', '--stdin'], {
+      stdin,
+      timeoutMs,
+      maxBytes: 4096,
+      signal,
+      onChunk: (chunk) => {
+        if (bytesSeen < 256) {
+          chunks.push(Buffer.from(chunk.subarray(0, 256 - bytesSeen)));
+          bytesSeen += chunk.length;
+        }
+      },
+    });
+    if (!result.ok) {
+      if (result.reason === 'timeout' || result.reason === 'stalled' || result.reason === 'signal') {
+        return { ok: false, kind: 'timeout' };
+      }
+      return { ok: false, kind: 'missing' };
+    }
+    if (result.bytes === 0) return { ok: true };
+    const first = Buffer.concat(chunks).toString('utf8').trim().split(/\s+/)[0];
+    return { ok: false, kind: 'missing', commit: COMMIT_SHA_RE.test(first ?? '') ? first : undefined };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') return { ok: false, kind: 'timeout' };
+    return { ok: false, kind: 'missing' };
+  }
+}
+
+async function probeLegacyDurabilityBounded(root: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted || timeoutMs <= 0) return true;
+  const commonDir = await hardenedGitAsync(root, ['rev-parse', '--git-common-dir'], {
+    timeoutMs: Math.min(timeoutMs, 5_000),
     maxBytes: 4096,
     stderr: true,
     signal,
   });
-  return result.ok;
+  if (!commonDir.ok) {
+    const stderr = (commonDir.reason === 'exit' ? commonDir.stderr : '') ?? '';
+    if (commonDir.reason === 'exit' && /not a git repository/i.test(stderr)) return false;
+    return true;
+  }
+  const dir = commonDir.stdout.toString('utf8').trim();
+  if (!dir) return true;
+  return hasLegacyDurabilityHookSafe(root, dir);
 }
 
 /**
@@ -311,11 +364,15 @@ export async function maybeRebindLocalCheckout(
       return { rebound: false };
     }
 
+    const deadlineAt = Date.now() + VERIFY_BUDGET_MS;
+    const remainingMs = () => deadlineAt - Date.now();
     const firstState = await engine.transaction(tx => readCheckoutRebindState(tx, worktreeId, hostId));
     let durableGit = true;
     if (!explicit) {
       try {
-        durableGit = firstState.hostBinding ? (await gitDurabilityPolicy(firstState.hostBinding, root)).durable : true;
+        durableGit = firstState.hostBinding
+          ? (await gitDurabilityPolicy(firstState.hostBinding, root, candidate => probeLegacyDurabilityBounded(candidate, remainingMs(), input.opts.signal))).durable
+          : true;
       } catch (error) {
         serr(`[sync] skipping automatic checkout rebind: could not read git durability policy (${error instanceof Error ? error.message : String(error)})`);
         durableGit = true;
@@ -334,8 +391,6 @@ export async function maybeRebindLocalCheckout(
       return { rebound: false };
     }
 
-    const deadlineAt = Date.now() + VERIFY_BUDGET_MS;
-    const remainingMs = () => deadlineAt - Date.now();
     const firstCommits = collectRequiredCommits(firstState);
     if (!firstCommits.ok) return { rebound: false };
     const requiredCommits = firstCommits.commits;
@@ -353,9 +408,9 @@ export async function maybeRebindLocalCheckout(
         if (explicit) throw refusal;
         return { rebound: false };
       }
-      for (const sha of requiredCommits) {
-        const left = remainingMs();
-        if (input.opts.signal?.aborted || left <= 0) {
+      const ancestry = await verifyAllCommitsAncestorsOf(root, requiredCommits, pinnedHead, remainingMs(), input.opts.signal);
+      if (!ancestry.ok) {
+        if (ancestry.kind === 'timeout') {
           const refusal = opError(
             'recovery_required',
             'Checkout identity rebind verification timed out or was cancelled before all commits were checked.',
@@ -365,18 +420,17 @@ export async function maybeRebindLocalCheckout(
           if (explicit) throw refusal;
           return { rebound: false };
         }
-        if (!(await isCommitAncestorOf(root, sha, pinnedHead, left, input.opts.signal))) {
-          const refusal = opError(
-            'recovery_required',
-            `Refusing to rebind checkout identity because commit ${sha.slice(0, 12)} is not an ancestor of live HEAD (${pinnedHead.slice(0, 12)}).`,
-            'Restore the checkout that includes all previously synced and authored commits, or inspect gbrain sources writer status --json before retrying.',
-            { detail: 'checkout_missing_authored_commits' },
-          );
-          if (explicit) throw refusal;
-          return { rebound: false };
-        }
-        verifiedCommits.add(sha);
+        const subject = ancestry.commit ? `commit ${ancestry.commit.slice(0, 12)}` : 'a previously synced or authored commit';
+        const refusal = opError(
+          'recovery_required',
+          `Refusing to rebind checkout identity because ${subject} is not an ancestor of live HEAD (${pinnedHead.slice(0, 12)}).`,
+          'Restore the checkout that includes all previously synced and authored commits, or inspect gbrain sources writer status --json before retrying.',
+          { detail: 'checkout_missing_authored_commits' },
+        );
+        if (explicit) throw refusal;
+        return { rebound: false };
       }
+      for (const sha of requiredCommits) verifiedCommits.add(sha);
     }
 
     const verifiedFiles = new Map<string, string | null>();
@@ -409,12 +463,17 @@ export async function maybeRebindLocalCheckout(
     // cannot enqueue against the old binding in the window before re-stamping finishes.
     const committed = await engine.transaction(async (tx) => {
       const secondState = await readCheckoutRebindState(tx, worktreeId, hostId);
+      const secondDurableGit = explicit
+        ? true
+        : (secondState.hostBinding?.git_durability === 'enabled'
+            || secondState.hostBinding?.git_durability !== firstState.hostBinding?.git_durability
+            || durableGit);
       const secondCheck = validateRebindDbState(secondState, {
         brainId: input.brainId,
         hostId,
         root,
         coordinationPath,
-        durableGit,
+        durableGit: secondDurableGit,
         explicit,
       });
       if (!secondCheck.ok) {

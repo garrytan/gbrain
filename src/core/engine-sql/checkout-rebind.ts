@@ -43,7 +43,7 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
     [worktreeId],
   );
   const [hostBinding] = await tx.executeRaw<{ local_path: string; coordination_path: string; git_durability: 'enabled' | 'disabled' | null }>(
-    'SELECT local_path, coordination_path, git_durability FROM persistence_host_bindings WHERE worktree_id=$1::uuid AND host_id=$2::uuid',
+    'SELECT local_path, coordination_path, git_durability FROM persistence_host_bindings WHERE worktree_id=$1::uuid AND host_id=$2::uuid FOR UPDATE',
     [worktreeId, hostId],
   );
   const [refreshRow] = await tx.executeRaw<{ active: boolean }>(
@@ -120,7 +120,8 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
         WHERE COALESCE(e.worktree_id, r.worktree_id)=$1::uuid AND e.kind='git' AND e.state='committed'
           AND COALESCE((e.data->>'source_scan')::boolean,false)=false
           AND NOT (COALESCE(e.outcome->>'commit','') ~ '^[0-9a-f]{40,64}$')
-          AND ((e.data ? 'targets') OR (e.outcome->>'reason'='durability_not_enabled' AND e.data->>'relative_path' IS NULL))
+          AND NOT (r.operation<>'fast_import_head' AND COALESCE(r.outcome->'persistence'->>'git_commit','') ~ '^[0-9a-f]{40,64}$')
+          AND ((e.data ? 'targets') OR e.data->>'relative_path' IS NULL)
       )
       OR EXISTS (
         SELECT 1 FROM persistence_effects e
@@ -178,7 +179,8 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
        SELECT DISTINCT ON (e.data->>'relative_path')
          e.data->>'relative_path' AS relative_path,
          e.data->>'expected_hash' AS expected_hash,
-         e.outcome->>'reason' AS reason,
+         e.outcome->>'commit' AS commit_sha,
+         CASE WHEN r.operation<>'fast_import_head' THEN r.outcome->'persistence'->>'git_commit' ELSE NULL END AS req_commit_sha,
          e.state,
          r.slug,
          r.source_id
@@ -191,7 +193,9 @@ export async function readCheckoutRebindState(tx: RawSql, worktreeId: string, ho
          AND NOT (e.data ? 'targets')
        ORDER BY e.data->>'relative_path', e.id DESC
      ) latest
-     WHERE latest.state='committed' AND latest.reason='durability_not_enabled'`,
+     WHERE latest.state='committed'
+       AND NOT (COALESCE(latest.commit_sha,'') ~ '^[0-9a-f]{40,64}$')
+       AND NOT (COALESCE(latest.req_commit_sha,'') ~ '^[0-9a-f]{40,64}$')`,
     [worktreeId],
   );
   return {

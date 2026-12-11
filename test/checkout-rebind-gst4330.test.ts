@@ -17,7 +17,7 @@
  *      shared writable worktrees, and `--dry-run` all fail closed without mutating markers.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,6 +33,10 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { parseSyncFlags } from '../src/commands/sync/args.ts';
 import { assertHardenedGitArgs, hardenedGitAsync } from '../src/core/hardened-git.ts';
+import { maybeRebindLocalCheckout } from '../src/core/persistence/checkout-rebind.ts';
+import { hasLegacyDurabilityHookSafe } from '../src/core/persistence/physical-root-recovery.ts';
+import { managedSyncAuthority } from '../src/core/persistence/sync-authority.ts';
+import { resolveManagedSyncContext } from '../src/core/persistence/sync-discovery.ts';
 import { SYNC_FLAGS } from '../src/core/sync-flags.ts';
 import { NON_PLAIN_SYNC_FLAGS } from '../src/core/persistence/soak-counters.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -94,14 +98,14 @@ function recreateCheckoutDirectory(
   return { beforeIno, afterIno, head };
 }
 
-test('CLI flag registration for --rebind-checkout stays local-only and hardened git restricts merge-base to --is-ancestor', () => {
+test('CLI flag registration for --rebind-checkout stays local-only and hardened git restricts rev-list to --max-count=1 --stdin', () => {
   expect(SYNC_FLAGS['--rebind-checkout']).toEqual({ arity: 'boolean', field: 'rebindCheckout', type: 'boolean', serve: 'refuse', owner: 'refuse' });
   expect(NON_PLAIN_SYNC_FLAGS).toContain('--rebind-checkout');
   expect(parseSyncFlags(['--rebind-checkout']).rebindCheckout).toBe(true);
   expect(parseSyncFlags(['--no-pull']).rebindCheckout).toBe(false);
-  expect(() => assertHardenedGitArgs(['merge-base', '--is-ancestor', 'HEAD', 'HEAD'])).not.toThrow();
-  expect(() => assertHardenedGitArgs(['merge-base', 'HEAD', 'HEAD'])).toThrow(/hardened git refuses/);
-  expect(() => assertHardenedGitArgs(['merge-base', '--is-ancestor', '--all', 'HEAD', 'HEAD'])).toThrow(/hardened git refuses/);
+  expect(() => assertHardenedGitArgs(['rev-list', '--max-count=1', '--stdin'])).not.toThrow();
+  expect(() => assertHardenedGitArgs(['rev-list', '--stdin'])).toThrow(/hardened git refuses/);
+  expect(() => assertHardenedGitArgs(['rev-list', '--max-count=1', '--stdin', '--objects'])).toThrow(/hardened git refuses/);
 });
 
 for (const kind of testBackends()) describe(`safe local checkout identity rebind (GST-4330, ${kind})`, () => {
@@ -164,7 +168,7 @@ for (const kind of testBackends()) describe(`safe local checkout identity rebind
     });
   }
 
-  test('code-strategy source auto-rebinds on local CLI sync when stamp is dropped and reservation survives (nitro-t10)', async () => {
+  test('code-strategy source auto-rebinds on local CLI sync when stamp is dropped and reservation survives (rebuilt-container)', async () => {
     await withManagedSource({ files: { 'test/assets.test.ts': 'export const ok = 1;\n' }, config: { strategy: 'code' } }, async (f) => {
       const first = await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, strategy: 'code' });
       expect(['first_sync', 'synced']).toContain(first.status);
@@ -602,7 +606,7 @@ for (const kind of testBackends()) describe(`safe local checkout identity rebind
       ac.abort();
       const aborted = await hardenedGitAsync(f.root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { timeoutMs: 5_000, maxBytes: 4096, signal: ac.signal });
       expect(aborted).toEqual({ ok: false, reason: 'timeout' });
-      const missing = await hardenedGitAsync(f.root, ['merge-base', '--is-ancestor', '0'.repeat(40), 'HEAD'], { timeoutMs: 5_000, maxBytes: 4096, stderr: true });
+      const missing = await hardenedGitAsync(f.root, ['rev-parse', '--verify', '--quiet', `${'0'.repeat(40)}^{commit}`], { timeoutMs: 5_000, maxBytes: 4096, stderr: true });
       expect(missing.ok).toBe(false);
       if (!missing.ok) expect(missing.reason).toBe('exit');
     });
@@ -626,23 +630,97 @@ for (const kind of testBackends()) describe(`safe local checkout identity rebind
       recreateCheckoutDirectory(f.root, { keepStamp: false });
       writeFileSync(join(f.root, 'notes/race.md'), expectedBody);
 
-      const origTx = engine.transaction.bind(engine);
+      const origTx = engine.transaction;
+      const hadOwnTx = Object.prototype.hasOwnProperty.call(engine, 'transaction');
       let rebindTxCalls = 0;
-      (engine as { transaction: typeof engine.transaction }).transaction = (async (fn: any) => {
-        rebindTxCalls += 1;
-        // On the second transaction (Phase C FOR UPDATE re-check), mutate the verified file on disk.
-        if (rebindTxCalls === 2) writeFileSync(join(f.root, 'notes/race.md'), '# Race\n\nmutated mid-rebind\n');
-        return origTx(fn);
+      (engine as { transaction: typeof engine.transaction }).transaction = (async function (this: BrainEngine, fn: any, opts?: any) {
+        if (this === engine) {
+          rebindTxCalls += 1;
+          // On the second outermost transaction (Phase C FOR UPDATE re-check), mutate the verified file on disk.
+          if (rebindTxCalls === 2) writeFileSync(join(f.root, 'notes/race.md'), '# Race\n\nmutated mid-rebind\n');
+        }
+        return origTx.call(this, fn, opts);
       }) as typeof engine.transaction;
       try {
         await expect(
           performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, rebindCheckout: true }),
         ).rejects.toMatchObject({ code: 'recovery_required', detail: 'rebind_state_changed' });
       } finally {
-        (engine as { transaction: typeof engine.transaction }).transaction = origTx;
+        if (hadOwnTx) (engine as { transaction: typeof engine.transaction }).transaction = origTx;
+        else delete (engine as Partial<BrainEngine>).transaction;
       }
       expect(readPhysicalRootReservation(f.root)!.initialInode).toBe(beforeIno);
       expect(existsSync(join(f.root, PHYSICAL_ROOT_MARKER))).toBe(false);
+    });
+  }, 60_000);
+
+  test('covers push-retry commit-less effects, request-level git-first v2 targets, and non-blocking FIFO hook probes', async () => {
+    // 1. Push-retry git effect ({ git: "unchanged", push: "committed" }) without a commit SHA still enforces disk-hash parity.
+    await withManagedSource({ files: { 'notes/retry.md': '# Retry\n\nv1\n' }, config: { strategy: 'markdown' } }, async (f) => {
+      await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true });
+      const expectedBody = '# Retry\n\nv2 push-retried\n';
+      const reqId = randomUUID();
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests(id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,worktree_id,digest,authority,state,intent_bytes,terminal_reservation,outcome)
+         VALUES($1::uuid,'local_cli',$2,$3::uuid,'put_page',$4,$5::uuid,'notes/retry',$6::uuid,'d','{}'::jsonb,'committed',1,1,'{"persistence":{"file_written":true}}'::jsonb)`,
+        [reqId, randomUUID(), randomUUID(), f.sourceId, f.incarnation, f.worktreeId],
+      );
+      await engine.executeRaw(
+        `INSERT INTO persistence_effects(request_id,kind,data,state,source_id,source_incarnation,worktree_id,outcome)
+         VALUES($1::uuid,'git',$2::text::jsonb,'committed',$3,$4::uuid,$5::uuid,'{"git":"unchanged","push":"committed"}'::jsonb)`,
+        [reqId, JSON.stringify({ relative_path: 'notes/retry.md', expected_hash: sha256(expectedBody) }), f.sourceId, f.incarnation, f.worktreeId],
+      );
+      recreateCheckoutDirectory(f.root, { keepStamp: false });
+      await expect(
+        performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, rebindCheckout: true }),
+      ).rejects.toMatchObject({ code: 'recovery_required', detail: 'checkout_missing_uncommitted_writes' });
+      writeFileSync(join(f.root, 'notes/retry.md'), expectedBody);
+      const ok = await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, rebindCheckout: true });
+      expect(['first_sync', 'synced', 'up_to_date']).toContain(ok.status);
+    });
+
+    // 2. Git-first multi-page (targets) push-only effect whose request already recorded outcome.persistence.git_commit rebinds cleanly when commit is in HEAD.
+    await withManagedSource({ files: { 'notes/multi.md': '# Multi\n\nv1\n' }, config: { strategy: 'markdown' } }, async (f) => {
+      await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true });
+      const { head: headAfter } = recreateCheckoutDirectory(f.root, {
+        keepStamp: false,
+        addCommit: { files: { 'notes/multi.md': '# Multi\n\nv2\n' }, message: 'git-first multi-page' },
+      });
+      const reqId = randomUUID();
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests(id,principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,worktree_id,digest,authority,state,intent_bytes,terminal_reservation,outcome)
+         VALUES($1::uuid,'local_cli',$2,$3::uuid,'put_page',$4,$5::uuid,'notes/multi',$6::uuid,'d','{}'::jsonb,'committed',1,1,$7::text::jsonb)`,
+        [reqId, randomUUID(), randomUUID(), f.sourceId, f.incarnation, f.worktreeId, JSON.stringify({ persistence: { file_written: true, git_commit: headAfter } })],
+      );
+      await engine.executeRaw(
+        `INSERT INTO persistence_effects(request_id,kind,data,state,source_id,source_incarnation,worktree_id,outcome)
+         VALUES($1::uuid,'git',$2::text::jsonb,'committed',$3,$4::uuid,$5::uuid,'{"git":"unchanged","push":"committed"}'::jsonb)`,
+        [reqId, JSON.stringify({ v: 2, targets: [{ relative_path: 'notes/multi.md' }] }), f.sourceId, f.incarnation, f.worktreeId],
+      );
+      const res = await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, rebindCheckout: true });
+      expect(['first_sync', 'synced']).toContain(res.status);
+    });
+
+    // 3. A non-regular FIFO at .git/hooks/post-commit when git_durability is NULL fails closed immediately without blocking auto-rebind.
+    await withManagedSource({ files: { 'src/a.ts': 'export const a = 1;\n' }, config: { strategy: 'code' } }, async (f) => {
+      await performManagedSync(engine, { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, strategy: 'code' });
+      await engine.executeRaw('UPDATE persistence_host_bindings SET git_durability=NULL WHERE worktree_id=$1::uuid', [f.worktreeId]);
+      recreateCheckoutDirectory(f.root, { keepStamp: false });
+      const hookPath = join(f.root, '.git', 'hooks', 'post-commit');
+      rmSync(hookPath, { force: true });
+      const mkfifo = spawnSync('mkfifo', [hookPath], { encoding: 'utf8' });
+      if (mkfifo.status === 0) {
+        const start = Date.now();
+        expect(hasLegacyDurabilityHookSafe(f.root, '.git')).toBe(true);
+        const [brainRow] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id::text AS brain_id FROM persistence_brain WHERE singleton=1');
+        const opts = { sourceId: f.sourceId, noPull: true, noEmbed: true, noExtract: true, strategy: 'code' as const };
+        const context = (await resolveManagedSyncContext(engine, opts))!;
+        const authority = await managedSyncAuthority(engine, context.sourceId, context.incarnation, context.root, brainRow.brain_id);
+        const result = await maybeRebindLocalCheckout(engine, { context, authority, opts, brainId: brainRow.brain_id });
+        expect(result).toEqual({ rebound: false });
+        expect(Date.now() - start).toBeLessThan(5_000);
+        expect(existsSync(join(f.root, PHYSICAL_ROOT_MARKER))).toBe(false);
+      }
     });
   }, 60_000);
 });

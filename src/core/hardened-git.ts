@@ -173,7 +173,7 @@ const ALLOWED_OPTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['check-ignore', new Set(['-z', '--stdin'])],
   ['diff-index', new Set(['--cached', '--quiet'])],
   ['diff-tree', new Set(['-r', '-z', '--no-renames'])],
-  ['merge-base', new Set(['--is-ancestor'])],
+  ['rev-list', new Set(['--max-count=1', '--stdin'])],
   ['config', new Set(['--no-includes', '--bool', '--get'])],
   ['log', new Set(LOG_SHAPES.flat())],
 ]);
@@ -183,7 +183,7 @@ const REQUIRED_OPTIONS: ReadonlyMap<string, readonly string[]> = new Map([
   ['hash-object', ['--no-filters']],
   ['diff-index', ['--cached']],
   ['diff-tree', ['-r', '-z', '--no-renames']],
-  ['merge-base', ['--is-ancestor']],
+  ['rev-list', ['--max-count=1', '--stdin']],
   ['config', ['--no-includes', '--bool', '--get']],
 ]);
 

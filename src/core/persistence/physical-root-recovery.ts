@@ -122,8 +122,7 @@ export function inspectLivePhysicalRootForRebind(root: string, identity: Identit
  * integrity checks succeed. Re-checks exact (dev, ino, birthtimeNs) before writing
  * and updates the outside-root reservation via CAS before atomically adopting the stamp.
  */
-export function applyLocalCheckoutRebind(snapshot: LivePhysicalRootRebindSnapshot): void {
-  const { root, live, before, target } = snapshot;
+function assertLiveRootMatchesSnapshot(root: string, live: LivePhysicalRootRebindSnapshot['live']): void {
   let real: string;
   let linkStat: ReturnType<typeof lstatSync>;
   let current: ReturnType<typeof statSync>;
@@ -141,6 +140,28 @@ export function applyLocalCheckoutRebind(snapshot: LivePhysicalRootRebindSnapsho
     || current.birthtimeNs.toString() !== live.birth) {
     throw physicalRootError('The checkout directory changed during local checkout identity rebind; inspect the directory and retry.');
   }
+}
+
+function rollbackReservation(root: string, before: PhysicalRootReservation | null, target: PhysicalRootReservation): void {
+  const currentRes = readPhysicalRootReservation(root);
+  if (!currentRes || digest(currentRes) !== digest(target)) return;
+  if (before) {
+    replacePhysicalRootReservation(root, target, before);
+    return;
+  }
+  const reservationPath = physicalRootReservationPath(root);
+  try {
+    unlinkSync(reservationPath);
+    flushDirectory(dirname(reservationPath));
+  } catch (cleanupError) {
+    const code = (cleanupError as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'ENOENT') throw cleanupError;
+  }
+}
+
+export function applyLocalCheckoutRebind(snapshot: LivePhysicalRootRebindSnapshot): void {
+  const { root, live, before, target } = snapshot;
+  assertLiveRootMatchesSnapshot(root, live);
   if (before.reservation) {
     replacePhysicalRootReservation(root, before.reservation, target);
   } else {
@@ -158,23 +179,76 @@ export function applyLocalCheckoutRebind(snapshot: LivePhysicalRootRebindSnapsho
       if (describeForeignPhysicalRoot(root, target.brainId)) throw foreignPhysicalRootError();
       assertNoPhysicalRootOverlap(root);
     } catch (error) {
-      const reservationPath = physicalRootReservationPath(root);
-      const currentRes = readPhysicalRootReservation(root);
-      if (currentRes && digest(currentRes) === digest(target)) {
-        try {
-          unlinkSync(reservationPath);
-          flushDirectory(dirname(reservationPath));
-        } catch (cleanupError) {
-          const code = (cleanupError as NodeJS.ErrnoException | undefined)?.code;
-          if (code !== 'ENOENT') throw cleanupError;
-        }
-      }
+      rollbackReservation(root, null, target);
       throw error;
     }
   }
   if (digest(readPhysicalRootReservation(root)) !== digest(target)) throw physicalRootError('The rebound ownership reservation contains unexpected bytes.');
-  adoptTransferredRootStamp(root, target);
+  try {
+    assertLiveRootMatchesSnapshot(root, live);
+    adoptTransferredRootStamp(root, target);
+    const stamped = readPhysicalRootStamp(root);
+    assertLiveRootMatchesSnapshot(root, live);
+    if (!stamped || stamped.token !== target.token || stamped.device !== live.device || stamped.inode !== live.inode || stamped.birth !== live.birth) {
+      throw physicalRootError('The checkout directory changed while stamping local checkout identity; inspect the directory and retry.');
+    }
+  } catch (error) {
+    rollbackReservation(root, before.reservation, target);
+    throw error;
+  }
   assertPhysicalRoot(root, { worktreeId: target.worktreeId, coordinationPath: target.coordinationPath });
+}
+
+const LEGACY_DURABILITY_HOOK_BANNER = '# gbrain brain-durability post-commit hook (v0.42.44+)';
+const MAX_HOOK_PROBE_BYTES = 64 * 1024;
+
+function readBoundedRegularUtf8(filePath: string): { status: 'missing' } | { status: 'ok'; text: string } | { status: 'unreadable' } {
+  let fd: number;
+  try {
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+    fd = openSync(filePath, flags);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { status: 'missing' };
+    return { status: 'unreadable' };
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_HOOK_PROBE_BYTES) return { status: 'unreadable' };
+    const chunks: Buffer[] = [];
+    const buf = Buffer.allocUnsafe(Math.min(Math.max(stat.size, 1), 8192));
+    let total = 0;
+    for (;;) {
+      const bytes = readSync(fd, buf, 0, buf.length, null);
+      if (bytes === 0) break;
+      total += bytes;
+      if (total > MAX_HOOK_PROBE_BYTES) return { status: 'unreadable' };
+      chunks.push(Buffer.from(buf.subarray(0, bytes)));
+    }
+    return { status: 'ok', text: Buffer.concat(chunks).toString('utf8') };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code === 'ENOENT' ? { status: 'missing' } : { status: 'unreadable' };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Bounded, O_NOFOLLOW | O_NONBLOCK probe for a legacy durability post-commit hook
+ * inside `gitCommonDir`. Fails closed (`true`) when the repo configures a custom
+ * `hooksPath` or `worktreeConfig`, when config or hook is a symlink/FIFO/oversized/
+ * unreadable, or when the hook carries the durability banner.
+ */
+export function hasLegacyDurabilityHookSafe(root: string, gitCommonDir: string): boolean {
+  const commonDir = isAbsolute(gitCommonDir) ? gitCommonDir : join(root, gitCommonDir);
+  const configRead = readBoundedRegularUtf8(join(commonDir, 'config'));
+  if (configRead.status === 'unreadable') return true;
+  if (configRead.status === 'ok' && /^\s*(?:hooksPath|worktreeConfig)\s*=/im.test(configRead.text)) return true;
+  const hookRead = readBoundedRegularUtf8(join(commonDir, 'hooks', 'post-commit'));
+  if (hookRead.status === 'missing') return false;
+  if (hookRead.status === 'unreadable') return true;
+  return hookRead.text.includes(LEGACY_DURABILITY_HOOK_BANNER);
 }
 
 const MAX_REBIND_FILE_VERIFY_BYTES = 64 * 1024 * 1024;
