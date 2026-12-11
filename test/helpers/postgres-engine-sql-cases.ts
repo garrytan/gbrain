@@ -223,6 +223,17 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-7375
   // part7b-74
   // part7b-76
+  'deleteTakeHorizon': 'out-of-scope:takes (member=deleteTakeHorizon; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
+  'listHorizonScanRows': 'out-of-scope:takes (member=listHorizonScanRows; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
+  'listTakeHorizons': 'out-of-scope:takes (member=listTakeHorizons; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
+  'readTakeClaim': 'out-of-scope:takes (member=readTakeClaim; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
+  'upsertTakeHorizon': 'out-of-scope:takes (member=upsertTakeHorizon; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
+  'readForecastPredictions': 'out-of-scope:takes (member=readForecastPredictions; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
+  'readPredictionLedgerEvents': 'out-of-scope:takes (member=readPredictionLedgerEvents; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
+  'readLatestTakeGrades': 'out-of-scope:takes (member=readLatestTakeGrades; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
+  'readDreamDeferralReceipt': 'out-of-scope:takes (member=readDreamDeferralReceipt; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
+  'listLaterPersistenceRequests': 'out-of-scope:takes (member=listLaterPersistenceRequests; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
+  'listCommittedOutputRequests': 'out-of-scope:takes (member=listCommittedOutputRequests; SQL=src/core/engine-sql/part7b-76.ts; parity=test/engine-parity/part7b-76.test.ts; exact master SQL/binds pinned by test/part7b-76-master-sql-pin.test.ts)',
   'advanceEffectRow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
   'lockNoopEmbeddingWindow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
   'maxFenceRowNum': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',

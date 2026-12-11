@@ -17,6 +17,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // part7b-7375
   // part7b-74
   // part7b-76
+  'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades',
+  'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests',
   'readDreamJobStatus',
   'lockDreamMapConfigRow',
   'hasWakeTermsAcceptance',
@@ -315,6 +317,8 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   // part7b-7375
   // part7b-74
   // part7b-76
+  upsertTakeHorizon: 'listTakeHorizons for that take',
+  deleteTakeHorizon: 'listTakeHorizons for that take',
   readWriteWatermarkRow: 'readWriteWatermarkRow for that source',
   readLedgerSource: 'readLedgerSource for that source',
   readSharedSkillCatalogIdentity: 'readPersistenceBrainId and readSharedSkillServingEpoch; the secret creation is idempotent, so retry only after those reads answer',
