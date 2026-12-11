@@ -2,7 +2,7 @@
  * Unit & integration tests for D1 OpenClaw context folding + unfold(id) (GST-5100).
  */
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
@@ -1587,5 +1587,94 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
     expect(refusedPlan.action).toBe('delegate');
     expect(existsSync(join(unmarkedDir, 'pending-fold.json'))).toBe(false);
     expect(existsSync(join(unmarkedDir, '.gbrain-fold-session'))).toBe(false);
+  });
+
+  it('ignores and cleans up a stale persisted pending-fold.json without mutating the prefix', () => {
+    const dir = join(tmpHome, 'stale-pending-fold');
+    const workerA = new ContextFoldStore({ storeDir: dir });
+    const cfg = resolveContextFoldingConfig({ enabled: true, keepRecentSteps: 1, minChars: 100, targetRatio: 0.3, storeDir: dir });
+
+    const msgs: FoldableMessage[] = [
+      { role: 'user', content: 'Stale pending session' },
+      ...makeToolTurn('sp_1', 'read', bigOutput('stale-1', 45)),
+      ...makeToolTurn('sp_recent', 'read', 'recent step'),
+    ];
+    const obsA = assembleMessagesWithFolding({ store: workerA, config: cfg, sessionId: 'sess-stale-pending', messages: msgs, tokenBudget: 450 });
+    const plan = planCompactWithFolding({
+      store: workerA,
+      config: cfg,
+      sessionId: 'sess-stale-pending',
+      currentTokenCount: estimateMessageTokens(obsA),
+      tokenBudget: 900,
+    });
+    expect(plan.action).toBe('fold');
+
+    const sessDir = join(dir, canonicalSessionDirKey('sess-stale-pending'));
+    const pendingPath = join(sessDir, 'pending-fold.json');
+    const raw = JSON.parse(readFileSync(pendingPath, 'utf8')) as Record<string, unknown>;
+    expect(typeof raw.createdAt).toBe('number');
+
+    // Age pending-fold.json past TTL (10 minutes old) to simulate a crashed worker from an earlier run.
+    writeFileSync(pendingPath, JSON.stringify({ ...raw, createdAt: Date.now() - 10 * 60_000 }));
+
+    const workerB = new ContextFoldStore({ storeDir: dir });
+    expect(workerB.hasPendingFold('sess-stale-pending', undefined)).toBe(false);
+
+    const outB = assembleMessagesWithFolding({ store: workerB, config: cfg, sessionId: 'sess-stale-pending', messages: msgs, tokenBudget: 450 });
+    expect((outB.find((m) => m.toolCallId === 'sp_1')!.content as Array<{ text: string }>)[0]!.text).not.toContain('[folded ');
+    expect(existsSync(pendingPath)).toBe(false);
+    expect(readdirSync(sessDir).filter((f) => /^f\d+\.txt$/.test(f))).toEqual([]);
+  });
+
+  it('persists fellShort across workers so compact() delegates fold_fell_short instead of looping', () => {
+    const dir = join(tmpHome, 'cross-worker-fell-short');
+    const workerA = new ContextFoldStore({ storeDir: dir });
+    const cfg = resolveContextFoldingConfig({ enabled: true, keepRecentSteps: 1, minChars: 100, targetRatio: 0.3, storeDir: dir });
+
+    const msgsA: FoldableMessage[] = [
+      { role: 'user', content: 'Worker A sees foldable output' },
+      ...makeToolTurn('fs_1', 'read', bigOutput('fell-short-1', 45)),
+      ...makeToolTurn('fs_recent', 'read', 'recent step'),
+    ];
+    const obsA = assembleMessagesWithFolding({ store: workerA, config: cfg, sessionId: 'sess-fell-short-xw', messages: msgsA, tokenBudget: 450 });
+    const planA = planCompactWithFolding({
+      store: workerA,
+      config: cfg,
+      sessionId: 'sess-fell-short-xw',
+      currentTokenCount: estimateMessageTokens(obsA),
+      tokenBudget: 900,
+    });
+    expect(planA.action).toBe('fold');
+
+    // Worker B consumes the staged pending fold on a transcript whose un-foldable user prose alone
+    // exceeds room, so folding falls short and records fell-short.json on disk.
+    const workerB = new ContextFoldStore({ storeDir: dir });
+    const msgsB: FoldableMessage[] = [
+      { role: 'user', content: 'U'.repeat(6000) },
+      ...makeToolTurn('fs_1', 'read', bigOutput('fell-short-1', 45)),
+      ...makeToolTurn('fs_recent', 'read', 'recent step'),
+    ];
+    assembleMessagesWithFolding({ store: workerB, config: cfg, sessionId: 'sess-fell-short-xw', messages: msgsB, tokenBudget: 450 });
+
+    const sessDir = join(dir, canonicalSessionDirKey('sess-fell-short-xw'));
+    const fellShortPath = join(sessDir, 'fell-short.json');
+    expect(existsSync(fellShortPath)).toBe(true);
+    expect(statSync(fellShortPath).mode & 0o777).toBe(0o600);
+
+    // Retry compact() routed back to Worker A (with stale in-memory lastObserved & fellShort=false)
+    // must observe disk fell-short.json, clear it, and delegate fold_fell_short instead of re-staging.
+    const retryA = planCompactWithFolding({
+      store: workerA,
+      config: cfg,
+      sessionId: 'sess-fell-short-xw',
+      currentTokenCount: estimateMessageTokens(obsA),
+      tokenBudget: 900,
+    });
+    expect(retryA).toEqual({ action: 'delegate', reason: 'fold_fell_short' });
+    expect(existsSync(fellShortPath)).toBe(false);
+    expect(existsSync(join(sessDir, 'pending-fold.json'))).toBe(false);
+
+    // Worker B must not retain a phantom in-memory fellShort once Worker A cleared the disk marker.
+    expect(workerB.didLastFoldFallShort('sess-fell-short-xw', undefined)).toBe(false);
   });
 });

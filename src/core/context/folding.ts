@@ -16,12 +16,14 @@
  */
 import { randomBytes } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import { configPath, isEnvDisabled, type GBrainConfig } from '../config.ts';
 import { ensureGbrainHome, resolveGbrainHome } from '../gbrain-home.ts';
 import { estimateMessageTokens } from './openclaw-core.ts';
 import {
   canonicalSessionDirKey,
+  clampInt,
+  clampNumber,
   contentKey,
   countLogicalLines,
   estimateSingleMessageTokens,
@@ -30,22 +32,30 @@ import {
   FOLD_INDEX_VERSION as INDEX_VERSION,
   formatFoldDigest,
   isToolResultMessage,
+  parseFellShortMarker,
   parsePendingFold,
   replaceMessageWithDigest,
+  safeAbsoluteDir,
   sanitizeToolName,
   scanTrustedFoldDigestMax,
   shortHash,
   toolResultCallKey,
+  type ContextFoldingOptions,
   type FoldableMessage,
   type PendingFoldBudget,
+  type PersistedFellShortMarker,
   type PersistedPendingFold,
+  type PluginFoldingConfigInput,
 } from './folding-format.ts';
 export {
   canonicalSessionDirKey,
   extractRecentToolCallIds,
+  foldingOptionsFromPluginConfig,
   formatFoldDigest,
+  type ContextFoldingOptions,
   type FoldableMessage,
   type PendingFoldBudget,
+  type PluginFoldingConfigInput,
 } from './folding-format.ts';
 
 export const DEFAULT_FOLD_TARGET_RATIO = 0.5;
@@ -61,14 +71,11 @@ export const FOLD_ID_RE = /^f([1-9]\d{0,7})$/;
 const MAX_FOLD_ID = 99_999_999;
 const SESSION_MARKER_FILE = '.gbrain-fold-session';
 const PENDING_FOLD_FILE = 'pending-fold.json';
+const FELL_SHORT_FILE = 'fell-short.json';
 const SESSION_LOCK_DIR = '.lock';
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_TOTAL_MS = 200;
 const DISK_TOUCH_INTERVAL_MS = 60_000;
-export interface ContextFoldingOptions {
-  enabled?: boolean; targetRatio?: number; keepRecentSteps?: number; minChars?: number; unfoldCap?: number;
-  maxEntriesPerSession?: number; maxBytesPerSession?: number; maxSessions?: number; sessionTtlMs?: number; storeDir?: string;
-}
 export interface ResolvedContextFoldingConfig {
   enabled: boolean; targetRatio: number; keepRecentSteps: number; minChars: number; unfoldCap: number;
   maxEntriesPerSession: number; maxBytesPerSession: number; maxSessions: number; sessionTtlMs: number;
@@ -96,53 +103,17 @@ export interface UnfoldToolDefinition {
   parameters: { type: 'object'; properties: { id: { type: 'string'; description: string } }; required: ['id']; additionalProperties: false };
   execute(toolCallId: string, params: { id?: unknown } | undefined): Promise<UnfoldToolResult>;
 }
-export interface PluginFoldingConfigInput {
-  contextFolding?: boolean; contextFoldingTargetRatio?: number; contextFoldingKeepSteps?: number;
-  contextFoldingMinChars?: number; contextFoldingUnfoldCap?: number; contextFoldingDir?: string;
-}
 interface EvictedDigestRecord { callKey: string; bodyHash: string; digest: string; }
 interface PersistedSessionIndex { version: number; next: number; entries: FoldedEntryMeta[]; evictedDigests?: EvictedDigestRecord[]; }
 interface ObservedFoldables { foldableCount: number; foldableSavingsTokens: number; assembledTokens: number; unfoldUnavailable: boolean; maxRoom?: number; }
 interface SessionFoldState {
   dirKey: string; next: number; entries: FoldedEntryMeta[];
   byId: Map<string, FoldedEntryMeta>; byContentKey: Map<string, FoldedEntryMeta>; evictedDigests: Map<string, EvictedDigestRecord>;
-  totalBytes: number; fellShort: boolean; loadedFromDisk: boolean; indexStatSig: string | null;
+  totalBytes: number; fellShort: boolean; fellShortPersisted: boolean; loadedFromDisk: boolean; indexStatSig: string | null;
   lastTouchedAt: number; lastDiskTouchAt: number; lastObserved: ObservedFoldables | null;
 }
 interface KeyAliasEntry { dirKey: string; generation: number; }
 interface FrozenToolBinding { kind: 'fixed' | 'key'; dirKey: string | null; sessionKeyDir: string | null; lockedDirKey: string | null; generation: number; }
-
-function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, value));
-}
-
-function clampInt(value: unknown, min: number, max: number, fallback: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, Math.floor(value)));
-}
-
-function safeAbsoluteDir(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed && isAbsolute(trimmed) ? trimmed : undefined;
-}
-
-export function foldingOptionsFromPluginConfig(
-  pluginConfig: PluginFoldingConfigInput | undefined,
-): ContextFoldingOptions | undefined {
-  if (!pluginConfig || typeof pluginConfig !== 'object') return undefined;
-  const out: ContextFoldingOptions = {};
-  let hasAny = false;
-  if (typeof pluginConfig.contextFolding === 'boolean') { out.enabled = pluginConfig.contextFolding; hasAny = true; }
-  if (typeof pluginConfig.contextFoldingTargetRatio === 'number') { out.targetRatio = pluginConfig.contextFoldingTargetRatio; hasAny = true; }
-  if (typeof pluginConfig.contextFoldingKeepSteps === 'number') { out.keepRecentSteps = pluginConfig.contextFoldingKeepSteps; hasAny = true; }
-  if (typeof pluginConfig.contextFoldingMinChars === 'number') { out.minChars = pluginConfig.contextFoldingMinChars; hasAny = true; }
-  if (typeof pluginConfig.contextFoldingUnfoldCap === 'number') { out.unfoldCap = pluginConfig.contextFoldingUnfoldCap; hasAny = true; }
-  const dir = safeAbsoluteDir(pluginConfig.contextFoldingDir);
-  if (dir) { out.storeDir = dir; hasAny = true; }
-  return hasAny ? out : undefined;
-}
 
 type FileConfigRead =
   | { status: 'absent' }
@@ -559,6 +530,7 @@ export class ContextFoldStore {
       evictedDigests: new Map(),
       totalBytes: 0,
       fellShort: false,
+      fellShortPersisted: false,
       loadedFromDisk: false,
       indexStatSig: null,
       lastTouchedAt: Date.now(),
@@ -770,6 +742,7 @@ export class ContextFoldStore {
       ...(typeof budget.maxRoom === 'number' && Number.isFinite(budget.maxRoom) && budget.maxRoom >= 0
         ? { maxRoom: budget.maxRoom }
         : {}),
+      createdAt: Date.now(),
     };
     const sessionDir = this.sessionPath(dirKey);
     try {
@@ -828,22 +801,95 @@ export class ContextFoldStore {
     });
   }
 
+  private syncFellShortLocked(sessionDir: string, fellShort: boolean): boolean {
+    const fellShortPath = join(sessionDir, FELL_SHORT_FILE);
+    try {
+      if (fellShort) {
+        const marker: PersistedFellShortMarker = { version: INDEX_VERSION, createdAt: Date.now() };
+        atomicWriteOwnerFile(fellShortPath, JSON.stringify(marker));
+        const nowSec = Date.now() / 1000;
+        try { utimesSync(join(sessionDir, SESSION_MARKER_FILE), nowSec, nowSec); } catch { /* best-effort */ }
+        return true;
+      }
+      if (isRegularFileSafe(fellShortPath)) unlinkSync(fellShortPath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private setFellShort(state: SessionFoldState, fellShort: boolean): void {
+    state.fellShort = fellShort;
+    state.fellShortPersisted = false;
+    const sessionDir = this.sessionPath(state.dirKey);
+    if (fellShort) {
+      try {
+        this.ensureStoreRootAndPrune(state.dirKey);
+        claimOwnedSessionDir(sessionDir);
+      } catch {
+        return;
+      }
+    } else if (!isOwnedSessionDir(sessionDir) || !isRegularFileSafe(join(sessionDir, FELL_SHORT_FILE))) {
+      return;
+    }
+    const persisted = withSessionLock(sessionDir, () => {
+      if (!isOwnedSessionDir(sessionDir)) return false;
+      return this.syncFellShortLocked(sessionDir, fellShort);
+    });
+    if (fellShort && persisted === true) state.fellShortPersisted = true;
+  }
+
   didLastFoldFallShort(sessionId: SessionIdArg, sessionKey: SessionIdArg): boolean {
     const dirKey = this.resolveDirKey(sessionId, sessionKey, { recordAlias: true });
-    return Boolean(dirKey && this.sessions.get(dirKey)?.fellShort === true);
+    if (!dirKey) return false;
+    const state = this.sessions.get(dirKey);
+    if (state?.fellShort === true && !state.fellShortPersisted) return true;
+    const sessionDir = this.sessionPath(dirKey);
+    const fellShortPath = join(sessionDir, FELL_SHORT_FILE);
+    if (!isOwnedSessionDir(sessionDir) || !isRegularFileSafe(fellShortPath)) {
+      if (state?.fellShortPersisted) {
+        state.fellShort = false;
+        state.fellShortPersisted = false;
+      }
+      return false;
+    }
+    try {
+      const valid = parseFellShortMarker(JSON.parse(readFileSync(fellShortPath, 'utf8')));
+      if (!valid && state?.fellShortPersisted) {
+        state.fellShort = false;
+        state.fellShortPersisted = false;
+      }
+      return valid;
+    } catch { // silent-read-ok: corrupt or concurrently removed fell-short marker degrades cleanly
+      if (state?.fellShortPersisted) {
+        state.fellShort = false;
+        state.fellShortPersisted = false;
+      }
+      return false;
+    }
   }
 
   clearFellShort(sessionId: SessionIdArg, sessionKey: SessionIdArg): void {
     const dirKey = this.resolveDirKey(sessionId, sessionKey, { recordAlias: true });
     if (!dirKey) return;
     const state = this.sessions.get(dirKey);
-    if (state) state.fellShort = false;
+    if (state) {
+      state.fellShort = false;
+      state.fellShortPersisted = false;
+    }
     const sessionDir = this.sessionPath(dirKey);
     const pendingPath = join(sessionDir, PENDING_FOLD_FILE);
-    if (!isOwnedSessionDir(sessionDir) || !isRegularFileSafe(pendingPath)) return;
+    const fellShortPath = join(sessionDir, FELL_SHORT_FILE);
+    if (!isOwnedSessionDir(sessionDir)) return;
+    if (!isRegularFileSafe(pendingPath) && !isRegularFileSafe(fellShortPath)) return;
     withSessionLock(sessionDir, () => {
-      if (!isOwnedSessionDir(sessionDir) || !isRegularFileSafe(pendingPath)) return;
-      try { unlinkSync(pendingPath); } catch { /* best-effort */ }
+      if (!isOwnedSessionDir(sessionDir)) return;
+      if (isRegularFileSafe(pendingPath)) {
+        try { unlinkSync(pendingPath); } catch { /* best-effort */ }
+      }
+      if (isRegularFileSafe(fellShortPath)) {
+        try { unlinkSync(fellShortPath); } catch { /* best-effort */ }
+      }
     });
   }
 
@@ -1001,7 +1047,7 @@ export class ContextFoldStore {
     const hasCandidate = messages.some((m, i) => this.eligibleCandidate(m, i, state, config, keepIds, protectedFromIndex) !== null);
     if (!hasCandidate) {
       const r = failResult(appliedBefore, state.entries.length);
-      if (opts.fromCompact) state.fellShort = r.fellShort;
+      if (opts.fromCompact) this.setFellShort(state, r.fellShort);
       return r;
     }
 
@@ -1010,7 +1056,10 @@ export class ContextFoldStore {
       claimOwnedSessionDir(sessionDir);
     } catch {
       const r = failResult(appliedBefore, state.entries.length);
-      if (opts.fromCompact) state.fellShort = r.fellShort;
+      if (opts.fromCompact) {
+        state.fellShort = r.fellShort;
+        state.fellShortPersisted = false;
+      }
       return r;
     }
 
@@ -1102,7 +1151,10 @@ export class ContextFoldStore {
           state.byContentKey = new Map(prevEntries.map((e) => [contentKey(e.callKey, e.bodyHash), e]));
           state.evictedDigests = prevEvicted;
           const r = failResult(appliedUnderLock, state.entries.length);
-          if (opts.fromCompact) state.fellShort = r.fellShort;
+          if (opts.fromCompact) {
+            state.fellShort = r.fellShort;
+            state.fellShortPersisted = r.fellShort && this.syncFellShortLocked(sessionDir, true);
+          }
           return r;
         }
         // Only delete evicted payload files after index.json has atomically committed.
@@ -1114,13 +1166,17 @@ export class ContextFoldStore {
       const out = this.applyFolds(sessionId, sessionKey, messages);
       const tokensAfter = estimateMessageTokens(out);
       const fellShort = foldedNow === 0 || tokensAfter > room;
-      if (opts.fromCompact) state.fellShort = fellShort;
+      if (opts.fromCompact) {
+        state.fellShort = fellShort;
+        state.fellShortPersisted = fellShort && this.syncFellShortLocked(sessionDir, true);
+        if (!fellShort) this.syncFellShortLocked(sessionDir, false);
+      }
       return { messages: out, foldedNow, foldedTotal: state.entries.length, tokensBefore, tokensAfter, room, need, fellShort };
     });
 
     if (locked) return locked;
     const r = failResult(appliedBefore, state.entries.length);
-    if (opts.fromCompact) state.fellShort = r.fellShort;
+    if (opts.fromCompact) this.setFellShort(state, r.fellShort);
     return r;
   }
 

@@ -6,8 +6,11 @@
  * plugins under Node/jiti.
  */
 import { createHash } from 'node:crypto';
+import { isAbsolute } from 'node:path';
 
 export const FOLD_INDEX_VERSION = 1;
+export const PENDING_FOLD_TTL_MS = 5 * 60_000;
+const CLOCK_SKEW_TOLERANCE_MS = 60_000;
 const MAX_SCAN_BUMP = 100_000;
 const TRUSTED_DIGEST_RE = /^\[folded f([1-9]\d{0,5}): output of [^\n]+\. Call unfold with id "f\1" to read it in full\.\]$/;
 const PREVIEW_LINE_CHARS = 160;
@@ -36,6 +39,54 @@ export interface PersistedPendingFold {
   currentTokenCount: number;
   tokenBudget: number;
   maxRoom?: number;
+  createdAt: number;
+}
+
+export interface PersistedFellShortMarker {
+  version: number;
+  createdAt: number;
+}
+
+export interface ContextFoldingOptions {
+  enabled?: boolean; targetRatio?: number; keepRecentSteps?: number; minChars?: number; unfoldCap?: number;
+  maxEntriesPerSession?: number; maxBytesPerSession?: number; maxSessions?: number; sessionTtlMs?: number; storeDir?: string;
+}
+
+export interface PluginFoldingConfigInput {
+  contextFolding?: boolean; contextFoldingTargetRatio?: number; contextFoldingKeepSteps?: number;
+  contextFoldingMinChars?: number; contextFoldingUnfoldCap?: number; contextFoldingDir?: string;
+}
+
+export function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+export function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+export function safeAbsoluteDir(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed && isAbsolute(trimmed) ? trimmed : undefined;
+}
+
+export function foldingOptionsFromPluginConfig(
+  pluginConfig: PluginFoldingConfigInput | undefined,
+): ContextFoldingOptions | undefined {
+  if (!pluginConfig || typeof pluginConfig !== 'object') return undefined;
+  const out: ContextFoldingOptions = {};
+  let hasAny = false;
+  if (typeof pluginConfig.contextFolding === 'boolean') { out.enabled = pluginConfig.contextFolding; hasAny = true; }
+  if (typeof pluginConfig.contextFoldingTargetRatio === 'number') { out.targetRatio = pluginConfig.contextFoldingTargetRatio; hasAny = true; }
+  if (typeof pluginConfig.contextFoldingKeepSteps === 'number') { out.keepRecentSteps = pluginConfig.contextFoldingKeepSteps; hasAny = true; }
+  if (typeof pluginConfig.contextFoldingMinChars === 'number') { out.minChars = pluginConfig.contextFoldingMinChars; hasAny = true; }
+  if (typeof pluginConfig.contextFoldingUnfoldCap === 'number') { out.unfoldCap = pluginConfig.contextFoldingUnfoldCap; hasAny = true; }
+  const dir = safeAbsoluteDir(pluginConfig.contextFoldingDir);
+  if (dir) { out.storeDir = dir; hasAny = true; }
+  return hasAny ? out : undefined;
 }
 
 export function shortHash(value: string, len = 12): string {
@@ -224,10 +275,16 @@ export function scanTrustedFoldDigestMax(messages: ReadonlyArray<FoldableMessage
   return maxId;
 }
 
-export function parsePendingFold(raw: unknown): PendingFoldBudget | null {
+function isFreshTimestamp(value: unknown, nowMs: number, ttlMs: number): boolean {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return false;
+  return nowMs - value <= ttlMs && value <= nowMs + CLOCK_SKEW_TOLERANCE_MS;
+}
+
+export function parsePendingFold(raw: unknown, nowMs = Date.now(), ttlMs = PENDING_FOLD_TTL_MS): PendingFoldBudget | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Partial<PersistedPendingFold>;
   if (obj.version !== FOLD_INDEX_VERSION) return null;
+  if (!isFreshTimestamp(obj.createdAt, nowMs, ttlMs)) return null;
   if (typeof obj.currentTokenCount !== 'number' || !Number.isFinite(obj.currentTokenCount) || obj.currentTokenCount < 0) return null;
   if (typeof obj.tokenBudget !== 'number' || !Number.isFinite(obj.tokenBudget) || obj.tokenBudget <= 0) return null;
   const budget: PendingFoldBudget = {
@@ -239,4 +296,10 @@ export function parsePendingFold(raw: unknown): PendingFoldBudget | null {
     budget.maxRoom = obj.maxRoom;
   }
   return budget;
+}
+
+export function parseFellShortMarker(raw: unknown, nowMs = Date.now(), ttlMs = PENDING_FOLD_TTL_MS): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Partial<PersistedFellShortMarker>;
+  return obj.version === FOLD_INDEX_VERSION && isFreshTimestamp(obj.createdAt, nowMs, ttlMs);
 }
