@@ -374,7 +374,8 @@ export async function storedWriterCallerAccess(engine: BrainEngine, authority: W
     ? { kind: authority.principal.kind, id: authority.principal.id } : undefined;
   // The connection's trust floor, read live so a floor raised after the write was queued still holds (an OAuth client's
   // row; a legacy token has no typed read of it, so its queued write's citation check applies the brain-wide floor only).
-  const minTrust = principal?.kind === 'oauth_client' ? storedMinTrust((await engine.readOauthClient(principal.id).catch(() => null))?.min_trust) : undefined;
+  // A failed read throws: dropping the floor instead would let the check pass a citation the floor hides.
+  const minTrust = principal?.kind === 'oauth_client' ? storedMinTrust((await engine.readOauthClient(principal.id))?.min_trust) : undefined;
   return remoteCallerAccess(engine, principal ? { token: '', clientId: principal.id, principal, scopes: [], ...(minTrust ? { minTrust } : {}) } : undefined, [],
     authority.principal.kind === 'local_stdio' ? 'stdio' : 'http', authority.actingFor as AudiencePrincipal[] | undefined,
     authority.stdioMember);

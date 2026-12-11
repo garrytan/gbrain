@@ -27,7 +27,7 @@ export async function citationSourceHidden(engine: CitationSourceEngine, sourceI
   if (await isPageHiddenByRederive(engine, page)) return true;
   const { floor } = await resolveReadEligibility({ engine, auth: { minTrust: currentCallerAccess().minTrust } });
   if (!floor) return false;
-  const trust = (await loadPageTrust(engine as BrainEngine, [{ page_id: page.id, slug: '' }]).catch(() => null))?.byId.get(page.id)
+  const trust = (await loadPageTrust(engine as BrainEngine, [{ page_id: page.id, slug: '' }])).byId.get(page.id)
     ?? { trust_tier: 'unknown' as const };
   return !admitsTrust(trust.trust_tier, floor);
 }
