@@ -29,6 +29,8 @@ import { stripFactsFence } from '../facts-fence.ts';
 import { redactFindings } from '../secret-scan.ts';
 import { typeAliasPairs, type PackTypes } from './policy.ts';
 import { filterSourceBlocks } from '../timeline-source-blocks.ts';
+import { findTimelineSourceDelimiter } from '../link-extraction.ts';
+import { TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from '../timeline-citations.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { trustFields, type TrustFields } from '../eligibility/labels.ts';
@@ -101,10 +103,31 @@ function preview(body: string | null, keep: ('private' | 'world')[]): string {
   return text.length > PREVIEW_CHARS ? text.slice(0, PREVIEW_CHARS) : text;
 }
 
+/** The characters of a referrer's body the details read keeps (`left(compiled_truth, 4000)` on every engine). */
+const REFERRER_BODY_CHARS = 4000;
+/** A line that starts like a dated bullet header: an optional dash, then a bold or CJK date (possibly itself cut short). */
+const BULLET_HEADER_START_RE = /^\s*(?:-\s*)?(?:\*\*)?\d{4}(?:-|年|$)/;
+
+/**
+ * A body read that reaches the cap may end inside a dated bullet's header, before the ` — ` that follows its cited slug.
+ * That header names no complete source, so the citation filter cannot tell whether it is hidden, and a preview that strips
+ * a fence before it would start with it. Drops that last line (fail closed) unless it is a whole header.
+ */
+function withoutCutBulletHeader(body: string): string {
+  if (body.length < REFERRER_BODY_CHARS) return body;
+  const start = body.lastIndexOf('\n') + 1;
+  const last = body.slice(start);
+  if (!BULLET_HEADER_START_RE.test(last)) return body;
+  const en = TIMELINE_LINE_RE.exec(last);
+  const cn = en ? null : TIMELINE_LINE_RE_CN.exec(last);
+  const [separator, rest] = en ? [en[2]!, en[3]!] : cn ? [cn[4]!, cn[5]!] : ['|', ''];
+  return !separator.includes('|') || findTimelineSourceDelimiter(rest) >= 0 ? body : body.slice(0, start);
+}
+
 /** A referrer's body as the reader may see it: an untrusted reader's drops the citation blocks it cannot read. */
 async function readerBody(engine: BrainEngine, sourceId: string, body: string | null, remote: boolean): Promise<string | null> {
   if (!body || !remote) return body;
-  return filterSourceBlocks(engine, sourceId, body, slug => remoteTargetHidden(engine, true, sourceId, slug));
+  return filterSourceBlocks(engine, sourceId, withoutCutBulletHeader(body), slug => remoteTargetHidden(engine, true, sourceId, slug));
 }
 
 async function hydrate(engine: BrainEngine, rows: RawRow[], scope: Pick<ReferrerScope, 'keepVisibility' | 'remote'>): Promise<ReferenceRow[]> {

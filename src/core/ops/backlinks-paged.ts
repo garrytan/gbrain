@@ -21,6 +21,7 @@ import { mentionCoverageNotice, readMentionCoverage, type MentionCoverage } from
 import { readEntityReferencesConfig, readRowPageStatus } from '../entity-references-config.ts';
 import { visiblePageTypes } from './stats-by.ts';
 import { readPolicyOf } from '../search/read-policy-sql.ts';
+import { appliesHiddenCitationPolicy } from '../search/private-visibility.ts';
 
 export interface BacklinkPage {
   rows: ReferenceRow[];
@@ -66,7 +67,7 @@ async function referrerScope(ctx: OperationContext, slug: string, policy: PageRe
   if (!sourceId) return null;
   const pack = await loadSourcePack(ctx.engine, sourceId);
   return { sources, scope: { slug, sourceId, referrerSources: sources, excludePrivate, pack, keepVisibility: excludePrivate ? ['world'] : ['private', 'world'],
-    remote: ctx.remote !== false } };
+    remote: appliesHiddenCitationPolicy(ctx) } };
 }
 
 /** How many of the caller's most common page types a refusal names next to the referrer and pack types. */
