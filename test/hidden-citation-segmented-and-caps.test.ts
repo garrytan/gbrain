@@ -16,6 +16,9 @@
  *    through a String.prototype.split counter restored in `finally`).
  *  - 512-source cap: one remote edit checks at most 512 distinct citation
  *    sources and refuses beyond the cap (proxy-counted engine reads).
+ *  - 512-link bound: the bound counts every link a citation line names, inline
+ *    and segmented, so one line of 513 links is refused like 513 lines (the
+ *    stored owner speaking for itself stays exempt).
  *  - Append tail window: the inline append tail does not resolve citations
  *    outside the final 4096 bytes.
  */
@@ -312,6 +315,51 @@ for (const kind of testBackends()) {
           expect(aliases).toBe(0);
         }
       }
+    });
+  }, 240_000);
+
+  test(`the 512 bound counts every link a citation names, inline and segmented, one line or many (${kind})`, async () => {
+    await fixture(kind, async () => {
+      // /ship r3 (EMBER-11321-ship3 A1): one citation line can name many pages, so the bound counts links, not lines.
+      const ownerToken = await mintLegacyToken(engine, { name: 'capped-owner-self', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: ownerToken.id }, { member: 'capped-owner' });
+      const owner = { ...authority, principal: { kind: 'legacy_token', id: ownerToken.id } } as WriteAuthority;
+      const lines = (links: number, perLine: number) => Array.from({ length: Math.ceil(links / perLine) }, (_, line) =>
+        `- **2025-06-18** | ${Array.from({ length: Math.min(perLine, links - line * perLine) }, (_, i) => `[[c/${line * perLine + i}]]`).join(' ')} — summary`).join('\n');
+      const { splicePage } = await import('../src/core/page-body/splice.ts');
+      const { assertSegmentedCitationsReadable } = await import('../src/core/persistence/page-edit.ts');
+      const cases: Array<[string, number, number, WriteAuthority, boolean]> = [
+        ['one line of 513', 513, 513, authority, true], ['513 over 171 lines', 513, 3, authority, true],
+        ['one line of 512', 512, 512, authority, false], ['512 over 128 lines', 512, 4, authority, false],
+        ['owner, one line of 513', 513, 513, owner, false], ['owner, 513 over 171 lines', 513, 3, owner, false],
+      ];
+      // Readable cited pages: a missing one reads as unreadable, which would refuse the segmented edit before the bound.
+      for (let i = 0; i < 513; i++) await engine.putPage(`c/${i}`, { type: 'note', title: `c ${i}`, compiled_truth: 'Public.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+      let n = 0;
+      const got: unknown[] = [], want: unknown[] = [];
+      for (const [name, links, perLine, writer, refused] of cases) for (const path of ['inline', 'segmented'] as const) {
+        const body = `Cap probe intro\n${lines(links, perLine)}\n`;
+        let aliases = 0;
+        const target = new Proxy(engine, { get(db, key) {
+          if (key === 'resolveSlugWithAlias') return async (...args: unknown[]) => { aliases++; return (db.resolveSlugWithAlias as (...a: unknown[]) => Promise<string>).apply(db, args); };
+          const value = Reflect.get(db, key, db); return typeof value === 'function' ? value.bind(db) : value;
+        } });
+        let refusal: string | null = null;
+        try {
+          if (path === 'inline') await hiddenCitationSources(target, writer, body, 'notes/parent-cap');
+          else {
+            const slug = `notes/cap-segmented-${n++}`;
+            await createSegmentedPage(engine, { slug, truth: body });
+            const page = await splicePage(engine, (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.id!);
+            await assertSegmentedCitationsReadable(target, writer, page!, slug);
+          }
+        } catch (error) { refusal = (error as { code?: string }).code ?? String(error); }
+        console.log('CITATION_LINK_CAP_SAMPLE', JSON.stringify({ name, path, aliases, refusal: refusal ?? 'none' }));
+        // Refused cases spend at most 512 alias lookups before the refusal; a passing case resolves each link once.
+        got.push({ name, path, refusal: refusal ?? 'none', lookupsWithinBound: aliases <= (refused ? 512 : links) });
+        want.push({ name, path, refusal: refused ? 'edit_citation_limit' : 'none', lookupsWithinBound: true });
+      }
+      expect(got).toEqual(want);
     });
   }, 240_000);
 
