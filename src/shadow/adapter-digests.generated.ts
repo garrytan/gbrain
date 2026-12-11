@@ -83,7 +83,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/chunk-queries.ts", "9d67ceb0ccfd43b4fa905e738e14d27670911c91b1a1519051f0576eb248d20a"],
 
-  ["store-members/chunks.ts", "230511bf031685535515a72f771ccc7b4fd141da71f66d326044f579a303b142"],
+  ["store-members/chunks.ts", "02fec2e6248aeaab53e237ee9c06f0ff15a22e98feb24654de8ad9d4f77f2f35"],
 
   ["store-members/cli-entities.ts", "30bd142ee87e90958f53f626b0dec16052429bfa1fb7887b7bce5d6ad6ad49e5"],
 

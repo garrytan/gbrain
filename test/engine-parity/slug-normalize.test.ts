@@ -616,6 +616,49 @@ describe('engine parity: slug normal form', () => {
     return result;
   });
 
+  parityTest('a rejected revision check on upsertChunks or sealChunks by a capital spelling reports the revision at the key validateSlug chose, beside a lowercase legacy twin', { methods: ['upsertChunks', 'sealChunks'] }, async (engine, backend) => {
+    // Three rows whose slugs all normalize to one name: the capital decomposed spelling the scope names, a lowercase
+    // decomposed legacy row, and the composed normal form. validateSlug picks the scope's exact row, else the normal form;
+    // a read that lowercases without composing would pick the legacy row.
+    const stored = 'Notes/Cafe\u0301-Chunk-Rev';
+    const legacy = 'notes/cafe\u0301-chunk-rev';
+    const normal = 'notes/caf\u00e9-chunk-rev';
+    const rev: Record<string, string> = { [stored]: randomUUID(), [legacy]: randomUUID(), [normal]: randomUUID() };
+    if (backend === 'rust') {
+      const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
+      const now = new Date().toISOString();
+      await seedPages(store.brain, 'seed-chunk-rev', [[stored, '90111'], [legacy, '90112'], [normal, '90113']].map(([slug, id]) => ({ id, source_id: 'default', slug,
+        type: 'note', title: 'Rev', compiled_truth: 'Rev.', timeline: '', frontmatter: '{}', knowledge_revision: rev[slug!], created_at: now, updated_at: now })));
+    } else {
+      for (const slug of [normal, stored, legacy]) {
+        await engine.putPage('notes/chunk-rev-seed', { type: 'note', title: 'Rev', compiled_truth: 'Rev.', timeline: '' });
+        await engine.executeRaw('UPDATE pages SET slug = $1, knowledge_revision = $2 WHERE slug = $3', [slug, rev[slug], 'notes/chunk-rev-seed']);
+      }
+    }
+    const chunk = [{ chunk_index: 0, chunk_source: 'compiled_truth' as const, chunk_text: 'Stale.' }];
+    const reported = async (member: 'upsertChunks' | 'sealChunks', scoped: boolean) => {
+      try {
+        await engine.transaction(tx => {
+          const write = () => tx[member](stored, chunk, { expectedRevision: randomUUID() });
+          return scoped ? withStoredSlug(stored, write) : write();
+        });
+        return 'ok';
+      } catch (error) {
+        const current = (error as { currentRevision?: unknown }).currentRevision;
+        return current === rev[stored] ? 'stored row' : current === rev[normal] ? 'normal-form row' : current === rev[legacy] ? 'legacy row' : `other: ${String(current)}`;
+      }
+    };
+    const result = {
+      upsertChunks: { scoped: await reported('upsertChunks', true), unscoped: await reported('upsertChunks', false) },
+      sealChunks: { scoped: await reported('sealChunks', true), unscoped: await reported('sealChunks', false) },
+    };
+    expect(result).toEqual({
+      upsertChunks: { scoped: 'stored row', unscoped: 'normal-form row' },
+      sealChunks: { scoped: 'stored row', unscoped: 'normal-form row' },
+    });
+    return result;
+  });
+
   parityTest('a page key locked under the stored-slug scope is not a scope for a later put: an unscoped put in that transaction writes the normal form', { methods: ['lockPageKeys', 'putPage', 'listPages'] }, async (engine, backend) => {
     const stored = 'Notes/Cap-Locked';
     const lower = 'notes/cap-locked';
