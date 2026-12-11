@@ -169,13 +169,17 @@ for (const [name, url] of backends) {
       const reviewed = inventorySkillpack(f.root)!;
       writeFileSync(join(f.root, 'skills/alpha/SKILL.md'), skillMd('Unreviewed edit.'));
       const before = await headRow(f);
-      const raw = f.engine.executeRaw.bind(f.engine);
-      (f.engine as { executeRaw: unknown }).executeRaw = async (sql: string, ...rest: unknown[]) => {
+      const raw = f.engine.executeRaw;
+      (f.engine as { executeRaw: unknown }).executeRaw = async function (this: BrainEngine, sql: string, ...rest: unknown[]) {
         if (sql.startsWith('SELECT * FROM persistence_requests WHERE principal_kind')) writeFileSync(join(f.root, 'skills/alpha/SKILL.md'), skillMd('Reviewed edit.'));
-        return (raw as (...args: unknown[]) => Promise<unknown>)(sql, ...rest);
+        return (raw as (this: BrainEngine, ...args: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
       };
-      const outcome = await adoptSharedSkillpack(f.local, 'default', { expected_hashes: reviewed.hashes }).then(() => 'adopted', (error: { code?: string }) => error.code);
-      (f.engine as { executeRaw: unknown }).executeRaw = raw;
+      let outcome: string | undefined;
+      try {
+        outcome = await adoptSharedSkillpack(f.local, 'default', { expected_hashes: reviewed.hashes }).then(() => 'adopted', (error: { code?: string }) => error.code);
+      } finally {
+        delete (f.engine as { executeRaw?: unknown }).executeRaw;
+      }
       expect({ outcome, head: await headRow(f) }).toEqual({ outcome: 'local_conflict', head: before });
     }, url), 60_000);
 
