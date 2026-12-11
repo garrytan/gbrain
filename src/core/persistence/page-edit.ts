@@ -600,6 +600,7 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
   if (defect) throw targetFenceRefusal(defect, page.slug, page.source_id);
   const maxGrowthBytes = limits?.maxGrowthBytes ?? EDIT_PAGE_MAX_GROWTH_BYTES;
   let segments = pageSegments(page, tags, remote, omitRows, hiddenSources);
+  const initial = segments;
   const before = join(segments, 'view');
   // `within` is in stored-body bytes of the page as read: canonical positions map back through the edits applied so far.
   const head = serializePageToMarkdown({ ...page, compiled_truth: '', timeline: '' }, tags).slice(0, -1).length;
@@ -709,45 +710,35 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
     }
     segments = nextSegments;
   });
-  return { content: assertHiddenBlocksIntact(page, join(segments, 'canonical'), hiddenSources), before, after: join(segments, 'view') };
+  return { content: assertHiddenBlocksIntact(segments, initial), before, after: join(segments, 'view') };
 }
 
 /**
  * A hidden citation block's bytes are protected, but an edit of the text just before it can destroy the line start
- * its bullet needs (merge it into the previous line, declassifying it). After the edits apply, every hidden block must
- * still open its own line and parse as the same citation; otherwise the edit is refused.
+ * its bullet needs (merge it into the previous line, declassifying it). After the edits apply, every hidden block that
+ * does not carry its own leading newline must still sit at the start of the content or right after a newline; else
+ * the edit is refused. The check reads the blocks where they sit, never copies of their text, so a copy the caller
+ * inserts (a right or a wrong guess of a hidden block) cannot change the answer (carbon r13 MUST D).
  */
-function assertHiddenBlocksIntact(page: Page, content: string, hiddenSources?: ReadonlySet<string>): string {
-  if (!hiddenSources?.size) return content;
-  const body = `${page.compiled_truth ?? ''}\n${page.timeline ?? ''}`;
-  for (const block of citationBlocks(body)) {
-    if (!hiddenSources.has(block.source)) continue;
-    // Every copy of an identical block must survive: the first occurrence alone can satisfy the check while a second
-    // copy (the timeline's, say) was merged into the line before it.
-    const openings = countBlockCopies(body, block);
-    let intact = 0;
-    for (let at = content.indexOf(block.text); at >= 0; at = content.indexOf(block.text, at + block.text.length)) {
-      if (at > 0 && content[at - 1] !== '\n') continue;
-      if (citationBlocks(block.text.split('\n')[0]!)[0]?.source !== block.source) continue;
-      intact++;
-    }
-    if (intact < openings) {
-      throw editError('edit_protected_span', 'An edit would merge a protected citation into the line before it, which would expose it.',
-        'Edit the text without joining the line that follows it, or write the page whole with put_page.');
-    }
-  }
-  return content;
+function assertHiddenBlocksIntact(segments: readonly Segment[], before: readonly Segment[]): string {
+  const merged = (list: readonly Segment[]) => {
+    const out = new Set<number>();
+    let last = '';
+    list.forEach((segment, index) => {
+      if (segment.hiddenSource && segment.canonical && !segment.canonical.startsWith('\n') && last && !last.endsWith('\n')) out.add(index);
+      if (segment.canonical) last = segment.canonical;
+    });
+    return out;
+  };
+  // A block the stored page already ran onto the line before it (a fence end, say) is not this edit's doing.
+  const already = merged(before);
+  for (const index of merged(segments)) if (!already.has(index)) throw mergedHiddenBlockError();
+  return join(segments as Segment[], 'canonical');
 }
 
-/** How many copies of `block` the body holds: every line-started occurrence that still parses as the same citation. */
-function countBlockCopies(body: string, block: { source: string; text: string }): number {
-  let copies = 0;
-  for (let at = body.indexOf(block.text); at >= 0; at = body.indexOf(block.text, at + block.text.length)) {
-    if (at > 0 && body[at - 1] !== '\n') continue;
-    if (citationBlocks(block.text.split('\n')[0]!)[0]?.source !== block.source) continue;
-    copies++;
-  }
-  return copies;
+function mergedHiddenBlockError(): OperationError {
+  return editError('edit_protected_span', 'An edit would merge a protected citation into the line before it, which would expose it.',
+    'Edit the text without joining the line that follows it, or write the page whole with put_page.');
 }
 
 /** The hidden citation bytes as the section scan must see them: every byte inside a hidden range becomes a space, in
@@ -954,8 +945,12 @@ export function applyPageSectionEdit(
     : scan;
   const rep = resolveSectionReplacement(page.slug, visibleScan, section, protectedRanges, maxGrowthBytes, hiddenRanges);  const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
   const newTruth = newTruthBuf.toString('utf8');
+  // A hidden block with no leading newline keeps its line start where the replacement moved it (the block's own
+  // bytes never change: a section holding one is refused above).
+  const shift = rep.bytes.length - (rep.end - rep.start);
+  if (hiddenRanges.some(g => g.start > 0 && truthBuf[g.start] !== 0x0a && truthBuf[g.start - 1] === 0x0a && newTruthBuf[(g.start >= rep.end ? g.start + shift : g.start) - 1] !== 0x0a)) throw mergedHiddenBlockError();
   const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows, hiddenSources);
-  return { content: assertHiddenBlocksIntact(page, join(afterSegments, 'canonical'), hiddenSources), before, after: join(afterSegments, 'view') };
+  return { content: join(afterSegments, 'canonical'), before, after: join(afterSegments, 'view') };
 }
 
 const encodedBytes = (text: string) => Buffer.byteLength(JSON.stringify(text));
