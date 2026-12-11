@@ -1,0 +1,205 @@
+/**
+ * #11404 (R151 Community Wave #8, GST-6237): `gbrain pages purge-deleted --yes`
+ * must purge an already-absent tombstone whose recorded filename exceeds 255
+ * UTF-8 bytes (valid on macOS APFS) instead of failing with `file_name_too_long`,
+ * while keeping confinement checks strict and fail-closed for any path that
+ * escapes the worktree, traverses a symlink, or still exists on disk.
+ *
+ * 1. Protects: `purgeDeletedPagesCoordinated` (managed-brain tombstone purge)
+ *    and `nativeFileTarget` / `resolveNativeFileTargetForDelete` /
+ *    `resolveDeleteFileTarget` confinement invariants.
+ * 2. Fails when: purging an absent >255-byte tombstone fails `invalid_params` /
+ *    `file_name_too_long`, or when confinement permits symlinks, escapes, or
+ *    still-existing overlong files.
+ * 3. Real seams: managed PGLite (and Postgres when DATABASE_URL is set) with a
+ *    real claimed worktree and real filesystem symlinks.
+ */
+import { describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { OperationError } from '../src/core/ops/contract.ts';
+import {
+  nativeFileTarget,
+  resolveDeleteFileTarget,
+  resolveNativeFileTargetForDelete,
+} from '../src/core/persistence/native-file-target.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+
+const OVERLONG_FILE = '漢'.repeat(90) + '.md'; // 93 chars, 273 UTF-8 bytes (> 255)
+const OVERLONG_REL = `notes/${OVERLONG_FILE}`;
+
+function expectOpError(fn: () => unknown): OperationError {
+  try { fn(); } catch (err) {
+    expect(err).toBeInstanceOf(OperationError);
+    return err as OperationError;
+  }
+  throw new Error('Expected OperationError to be thrown');
+}
+
+describe('#11404: resolveNativeFileTargetForDelete confinement & overlong handling', () => {
+  test('returns absentOverlong for absent >255-byte filename or directory segment while nativeFileTarget stays strict', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-11404-unit-'));
+    try {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      const target = join(root, OVERLONG_REL);
+
+      // Default nativeFileTarget stays strict (B-12).
+      const strictErr = expectOpError(() => nativeFileTarget(root, target));
+      expect({ code: strictErr.code, detail: strictErr.detail }).toEqual({
+        code: 'invalid_params',
+        detail: 'file_name_too_long',
+      });
+
+      // Delete resolution confirms the target is confined and absent on disk.
+      expect(resolveNativeFileTargetForDelete(root, target)).toEqual({ path: null, absentOverlong: true });
+
+      // Overlong absent ancestor directory also resolves absent cleanly.
+      const overlongDirTarget = join(root, '漢'.repeat(90), 'page.md');
+      expect(resolveNativeFileTargetForDelete(root, overlongDirTarget)).toEqual({ path: null, absentOverlong: true });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('fails closed with file_name_too_long when an overlong file still exists on disk (e.g. undeleted APFS file)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-11404-exists-'));
+    try {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      const existingName = 'existing-overlong-file.md';
+      const target = join(root, 'notes', existingName);
+      writeFileSync(target, '# still on disk\n');
+
+      // Simulate APFS allowing a filename longer than maxNameBytes to exist on disk.
+      const err = expectOpError(() => resolveNativeFileTargetForDelete(root, target, undefined, { maxNameBytes: 8 }));
+      expect({ code: err.code, detail: err.detail }).toEqual({
+        code: 'invalid_params',
+        detail: 'file_name_too_long',
+      });
+
+      // Once deleted from disk, the same overlong target resolves as absentOverlong.
+      rmSync(target);
+      expect(resolveNativeFileTargetForDelete(root, target, undefined, { maxNameBytes: 8 })).toEqual({
+        path: null,
+        absentOverlong: true,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('fails closed on path traversal, symlinked ancestors/leaves, non-directory ancestors, and subroot escapes', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-11404-confine-'));
+    const outside = mkdtempSync(join(tmpdir(), 'gbrain-11404-outside-'));
+    try {
+      // 1. Lexical traversal outside root
+      const escapeErr = expectOpError(() => resolveNativeFileTargetForDelete(root, join(root, '..', 'escape', OVERLONG_FILE)));
+      expect(escapeErr.code).toBe('source_changed');
+
+      // 2. Symlinked ancestor directory
+      symlinkSync(outside, join(root, 'linked'));
+      const symDirErr = expectOpError(() => resolveNativeFileTargetForDelete(root, join(root, 'linked', OVERLONG_FILE)));
+      expect(symDirErr.code).toBe('source_changed');
+
+      // 3. Non-directory ancestor (regular file where a directory is expected)
+      writeFileSync(join(root, 'not-a-dir'), 'hello');
+      const fileAncErr = expectOpError(() => resolveNativeFileTargetForDelete(root, join(root, 'not-a-dir', OVERLONG_FILE)));
+      expect(fileAncErr.code).toBe('storage_error');
+
+      // 4. Symlinked leaf file (overlong via maxNameBytes)
+      mkdirSync(join(root, 'real'), { recursive: true });
+      writeFileSync(join(outside, 'secret.md'), 'secret');
+      symlinkSync(join(outside, 'secret.md'), join(root, 'real', 'symlink-leaf.md'));
+      const symLeafErr = expectOpError(() =>
+        resolveNativeFileTargetForDelete(root, join(root, 'real', 'symlink-leaf.md'), undefined, { maxNameBytes: 8 }),
+      );
+      expect(symLeafErr.code).toBe('source_changed');
+
+      // 5. Target inside bindingRoot but outside sourceRoot sub-directory
+      mkdirSync(join(root, 'sub'), { recursive: true });
+      mkdirSync(join(root, 'other'), { recursive: true });
+      const subRootErr = expectOpError(() =>
+        resolveDeleteFileTarget(root, join(root, 'sub'), join(root, 'other', OVERLONG_FILE)),
+      );
+      expect(subRootErr.code).toBe('source_changed');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+for (const backend of testBackends()) describe(`[${backend}] #11404: purge-deleted with absent >255-byte APFS tombstone`, () => {
+  const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+
+  test('purges an already-absent tombstone whose recorded source_path exceeds 255 UTF-8 bytes', async () => {
+    const slug = 'notes/cjk-tombstone-11404';
+    await managedBrain(async ({ engine }) => {
+      const res = await purgeDeletedPagesCoordinated(engine, 72, { allowBulkPurge: true });
+      expect(res.blocked).toEqual([]);
+      expect(res.count).toBe(1);
+      expect(res.slugs).toEqual([slug]);
+
+      const remaining = await engine.executeRaw(
+        `SELECT slug FROM pages WHERE source_id = 'default' AND slug = $1`,
+        [slug],
+      );
+      expect(remaining).toEqual([]);
+    }, {
+      databaseUrl,
+      setup: async ({ engine, root }) => {
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        await engine.putPage(slug, {
+          type: 'note',
+          title: 'CJK Tombstone',
+          compiled_truth: 'Imported on APFS and later deleted.',
+          timeline: '',
+          source_path: OVERLONG_REL,
+        }, { sourceId: 'default' });
+        await engine.executeRaw(
+          `UPDATE pages SET deleted_at = now() - interval '96 hours', source_path = $1 WHERE source_id = 'default' AND slug = $2`,
+          [OVERLONG_REL, slug],
+        );
+      },
+    });
+  }, 120_000);
+
+  test('keeps confinement fail-closed when an ancestor directory is a symlink escaping the worktree', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'gbrain-11404-outside-'));
+    const slug = 'notes/symlink-escape-11404';
+    try {
+      await managedBrain(async ({ engine }) => {
+        const res = await purgeDeletedPagesCoordinated(engine, 72, { allowBulkPurge: true });
+        expect(res.count).toBe(0);
+        expect(res.blocked).toHaveLength(1);
+        expect(res.blocked[0]?.code).toBe('source_changed');
+
+        const remaining = await engine.executeRaw(
+          `SELECT slug FROM pages WHERE source_id = 'default' AND slug = $1`,
+          [slug],
+        );
+        expect(remaining).toHaveLength(1);
+      }, {
+        databaseUrl,
+        setup: async ({ engine, root }) => {
+          symlinkSync(outside, join(root, 'notes'));
+          await engine.putPage(slug, {
+            type: 'note',
+            title: 'Symlink Escape',
+            compiled_truth: 'Should never pass confinement.',
+            timeline: '',
+            source_path: OVERLONG_REL,
+          }, { sourceId: 'default' });
+          await engine.executeRaw(
+            `UPDATE pages SET deleted_at = now() - interval '96 hours', source_path = $1 WHERE source_id = 'default' AND slug = $2`,
+            [OVERLONG_REL, slug],
+          );
+        },
+      });
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  }, 120_000);
+});
