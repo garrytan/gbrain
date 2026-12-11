@@ -1166,7 +1166,8 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
       if (st === 'not_found') { this._turnStateUncertain = false; this._ambiguousSendInFlight = false; this._runningTurn = false; return { outcome: 'native_not_found', native_session_id: this._nativeSessionId }; }
       if (st === 'running' || desc.activeRunId) {
         this._ambiguousSendInFlight = false; this._turnStateUncertain = false; this._runningTurn = true;
-        return { outcome: 'native_running', native_session_id: this._nativeSessionId };
+        const matched = Boolean(commandIdempotencyKey && (desc.activeRunId === commandIdempotencyKey || desc.activeIdempotencyKey === commandIdempotencyKey));
+        return { outcome: 'native_running', native_session_id: this._nativeSessionId, ...(matched ? { command_confirmed: true } : {}) };
       }
       if (commandIdempotencyKey) {
         const histLimit = 25;
@@ -1179,7 +1180,11 @@ export class OpenClawGatewaySession implements RelayV2ManagedSession {
         });
         const windowIncomplete = hist.hasMore === true || hist.has_more === true || msgs.length >= histLimit;
         this._ambiguousSendInFlight = false; this._turnStateUncertain = false; this._runningTurn = false;
-        return { outcome: found ? 'native_idle_applied' : windowIncomplete ? 'native_unconfirmable' : 'native_idle_not_applied', native_session_id: this._nativeSessionId };
+        return {
+          outcome: found ? 'native_idle_applied' : windowIncomplete ? 'native_unconfirmable' : 'native_idle_not_applied',
+          native_session_id: this._nativeSessionId,
+          ...(found || !windowIncomplete ? { command_confirmed: true } : {}),
+        };
       }
       this._ambiguousSendInFlight = false; this._turnStateUncertain = false; this._runningTurn = false;
       return { outcome: 'native_idle_applied', native_session_id: this._nativeSessionId };
@@ -1295,7 +1300,10 @@ function sendBootRequest(
         clearTimeout(timer);
         if (frame.ok !== true) {
           const errObj = frame.error && typeof frame.error === 'object' ? (frame.error as Record<string, unknown>) : {};
-          reject(new Error('OpenClaw Gateway ' + method + ' error: ' + String(errObj.message ?? errObj.code ?? 'failed')));
+          const errMsg = String(errObj.message ?? errObj.code ?? 'failed');
+          const err = new Error('OpenClaw Gateway ' + method + ' error: ' + errMsg) as Error & { code?: string };
+          if (errObj.code === 'not_found' || errObj.code === 'session_not_found' || /not[_\s-]?found/i.test(errMsg)) err.code = 'native_not_found';
+          reject(err);
           return;
         }
         const payload = frame.payload && typeof frame.payload === 'object' && !Array.isArray(frame.payload)
@@ -1352,6 +1360,11 @@ export async function startOpenClawGatewaySession(opts: OpenClawGatewayStartOpti
       }
       nativeSessionId = opts.nativeSessionIdToLoad;
       const st = typeof desc.status === 'string' ? desc.status : '';
+      if (st === 'not_found') {
+        const err = new Error('OpenClaw Gateway session not found: ' + opts.nativeSessionIdToLoad) as Error & { code?: string };
+        err.code = 'native_not_found';
+        throw err;
+      }
       if (st === 'running' || Boolean(desc.activeRunId)) {
         initialRunningTurn = true;
         initialActiveTurnId = typeof desc.activeRunId === 'string' ? desc.activeRunId : null;

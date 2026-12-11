@@ -23,11 +23,12 @@ import { NetGuardV2Error } from '../src/relay-session/net-guard-v2.ts';
 import { RelayV2PubSub, executeRelayV2Tool } from '../src/relay-session/operations.ts';
 import { openRelayV2Store, type RelayV2Store } from '../src/relay-session/store.ts';
 import {
+  RelayV2WorkerDaemon,
+  RelayV2WorkerRpcClient,
   addWorkerRepo,
   createLocalUdsWorkerDaemon,
   loadWorkerConfig,
   saveWorkerConfig,
-  type RelayV2WorkerDaemon,
 } from '../src/relay-session/worker-client.ts';
 import { createServer as createNetServer } from 'node:net';
 import {
@@ -354,6 +355,10 @@ function startMockHermesGatewayServer(opts: { expectedToken?: string } = {}): Mo
           const prompt = String(params.text ?? '');
           const reqId = String(params.request_id ?? 't1');
           const mode = String(params.mode ?? 'auto');
+          if (prompt === 'DROP_UNAPPLIED_SEND') {
+            ws.close(1011, 'simulated_unapplied_drop');
+            return;
+          }
           if (sess) sess.appliedReqs.add(reqId);
           if (mode === 'queue') {
             ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { turn_id: reqId, status: 'queued', accepted: true } }));
@@ -451,6 +456,7 @@ interface MockOpenClawServerHandle {
   port: number;
   verifiedSignatures: number;
   rpcCalls: Array<{ method: string; params: Record<string, unknown> }>;
+  closeAllSockets: () => void;
   stop: () => void;
 }
 
@@ -462,7 +468,20 @@ function startMockOpenClawGatewayServer(opts: {
 } = {}): MockOpenClawServerHandle {
   const proto = opts.protocolVersion ?? 4;
   const rpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const handle: MockOpenClawServerHandle = { url: '', port: 0, verifiedSignatures: 0, rpcCalls, stop: () => {} };
+  const activeSockets = new Set<{ close: (code?: number, reason?: string) => void }>();
+  const handle: MockOpenClawServerHandle = {
+    url: '',
+    port: 0,
+    verifiedSignatures: 0,
+    rpcCalls,
+    closeAllSockets: () => {
+      for (const s of [...activeSockets]) {
+        try { s.close(1011, 'simulated_transport_drop'); } catch { /* ignore */ }
+      }
+      activeSockets.clear();
+    },
+    stop: () => {},
+  };
   const sessions = new Map<string, { status: string; activeRunId: string | null; history: Array<Record<string, unknown>> }>();
   let sesCounter = 0;
 
@@ -481,6 +500,7 @@ function startMockOpenClawGatewayServer(opts: {
     },
     websocket: {
       open(ws) {
+        activeSockets.add(ws);
         // Immediately push connect.challenge on open (exercises trailing-bytes-after-101 framing too!)
         ws.send(JSON.stringify({
           type: 'event',
@@ -656,6 +676,9 @@ function startMockOpenClawGatewayServer(opts: {
           ws.send(JSON.stringify({ type: 'res', id: frame.id, ok: true, payload: { resolved: true } }));
           return;
         }
+      },
+      close(ws) {
+        activeSockets.delete(ws);
       },
     },
   });
@@ -2214,6 +2237,189 @@ describe('Agent Relay v2 PR 6a — Ecosystem Drivers (OpenCode V2, Hermes GW, Op
     expect(seenCreateIdem as string | null).toBe('start:idem_p3_rec_1');
     expect(reconcileCalls).toBeGreaterThanOrEqual(1);
     expect(store.getSession(sid)?.native_session_id).toBe('oc_p3_1');
+    const reconciledStartCmd = store
+      .prepareStatement("SELECT status FROM relay_v2_commands WHERE session_id = ? AND kind = 'start'")
+      .get(sid) as { status: string } | null;
+    expect(reconciledStartCmd?.status).toBe('applied');
+  });
+
+  test('Daemon transportOnly gateway recovery: OpenClaw disconnect->reconcile->steer->stop, idle disconnect->stop, Hermes not_applied->rejected, and handoff_activate recovery', async () => {
+    const tmpDir = makeTmpDir('gbrain-gw-recovery-');
+    const repoDir = join(tmpDir, 'repo');
+    mkdirSync(repoDir, { recursive: true });
+    const cfgPath = join(tmpDir, 'worker-v2.config.json');
+    addWorkerRepo('my-app', repoDir, { configPath: cfgPath });
+
+    const clawMock = startMockOpenClawGatewayServer({ protocolVersion: 4, expectedToken: 'claw-rec-tok' });
+    const hermesMock = startMockHermesGatewayServer({ expectedToken: 'hermes-rec-tok' });
+    const store = openRelayV2Store({ dbPath: join(tmpDir, 'relay-v2.sqlite') });
+    const pubsub = new RelayV2PubSub();
+    const core = startRelayV2Server({
+      store, hostname: '127.0.0.1', port: 0, pubsub,
+      enableWorkerUds: true,
+      workerUdsSocketPath: join(tmpDir, 'w.sock'),
+      workerUdsSecretPath: join(tmpDir, 'w.secret'),
+    });
+    cleanups.push(async () => { await core.stop(); store.close(); });
+
+    const daemon = createLocalUdsWorkerDaemon({
+      env: { PATH: '' },
+      socketPath: core.workerUds!.socketPath,
+      secretPath: core.workerUdsGrant!.secretPath,
+      configPath: cfgPath,
+      targetId: core.workerUdsGrant!.targetId,
+      allowedDrivers: [OPENCLAW_GATEWAY_DRIVER_ID, HERMES_GATEWAY_DRIVER_ID],
+      ecosystemDrivers: {
+        openclaw_gateway: { url: clawMock.url, token: 'claw-rec-tok' },
+        hermes_gateway: { url: hermesMock.url, token: 'hermes-rec-tok' },
+      },
+      pullWaitMs: 150,
+    });
+    cleanups.push(() => daemon.stop());
+    await daemon.start();
+
+    const adminGrant = issueRelayV2Grant(store, {
+      principal_id: 'alice-example', label: 'admin', role: 'admin', scopes: ['admin:*'], allowed_targets: ['*'], allowed_harnesses: ['*'],
+    }).grant;
+
+    // (a) OpenClaw: mid-chat.send disconnect -> daemon preserves metadata -> reconcile reattaches & settles steer to 'applied' -> follow-up steer & stop succeed!
+    const s1Res = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_start',
+      args: { harness: 'openclaw', driver_id: OPENCLAW_GATEWAY_DRIVER_ID, target_id: daemon.targetId, workspace_handle: 'my-app', prompt: 'init 1', idempotency_key: 'idem_rec_oc_start_1' },
+    });
+    expect(s1Res.ok).toBe(true);
+    const sid1 = String(s1Res.data!.session_id);
+    await waitFor(() => store.getSession(sid1)?.status === 'idle', 5_000);
+
+    const dropSteer = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_steer',
+      args: { session_id: sid1, text: 'DROP_MID_SEND', mode: 'auto', idempotency_key: 'idem_rec_oc_drop_1' },
+    });
+    expect(dropSteer.ok).toBe(true);
+    const dropCmdId = String(dropSteer.data!.command_id);
+
+    // Wait for Core reconcile to settle BOTH the session back to idle AND the original steer command to applied!
+    await waitFor(() => {
+      const cmd = store.prepareStatement('SELECT status FROM relay_v2_commands WHERE command_id = ?').get(dropCmdId) as { status: string } | null;
+      return store.getSession(sid1)?.status === 'idle' && cmd?.status === 'applied';
+    }, 6_000);
+    expect(clawMock.rpcCalls.some((c) => c.method === 'chat.history')).toBe(true);
+
+    // Recovered daemon handle must support subsequent steer AND stop cleanly!
+    const followSteer = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_steer',
+      args: { session_id: sid1, text: 'after recovery', mode: 'auto', idempotency_key: 'idem_rec_oc_after_1' },
+    });
+    expect(followSteer.ok).toBe(true);
+    await waitFor(() => {
+      const evs = store.prepareStatement("SELECT payload_json FROM relay_v2_session_events WHERE session_id = ? AND kind = 'message.complete'").all(sid1) as Array<{ payload_json: string }>;
+      return evs.some((e) => e.payload_json.includes('CLAW_REPLY:after recovery'));
+    }, 5_000);
+    await waitFor(() => store.getSession(sid1)?.status === 'idle', 5_000);
+
+    const stop1 = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_stop',
+      args: { session_id: sid1, mode: 'stop_session', idempotency_key: 'idem_rec_oc_stop_1' },
+    });
+    expect(stop1.ok).toBe(true);
+    await waitFor(() => store.getSession(sid1)?.status === 'cancelled', 5_000);
+
+    // (b) OpenClaw: idle transport drop -> direct session_stop reattaches & confirms stop instead of process_handle_lost!
+    const s2Res = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_start',
+      args: { harness: 'openclaw', driver_id: OPENCLAW_GATEWAY_DRIVER_ID, target_id: daemon.targetId, workspace_handle: 'my-app', prompt: 'init 2', idempotency_key: 'idem_rec_oc_start_2' },
+    });
+    expect(s2Res.ok).toBe(true);
+    const sid2 = String(s2Res.data!.session_id);
+    await waitFor(() => store.getSession(sid2)?.status === 'idle', 5_000);
+    clawMock.closeAllSockets();
+    await waitFor(() => daemon.getActiveSessionCount() === 0, 3_000);
+
+    const stop2 = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_stop',
+      args: { session_id: sid2, mode: 'stop_session', idempotency_key: 'idem_rec_oc_stop_2' },
+    });
+    expect(stop2.ok).toBe(true);
+    await waitFor(() => store.getSession(sid2)?.status === 'cancelled', 5_000);
+
+    // (c) Hermes: mid-prompt unapplied disconnect -> reconcile reattaches -> native_idle_not_applied settles steer command to 'rejected' (not_applied_after_reconcile)!
+    const s3Res = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_start',
+      args: { harness: 'hermes', driver_id: HERMES_GATEWAY_DRIVER_ID, target_id: daemon.targetId, workspace_handle: 'my-app', prompt: 'init 3', idempotency_key: 'idem_rec_hg_start_1' },
+    });
+    expect(s3Res.ok).toBe(true);
+    const sid3 = String(s3Res.data!.session_id);
+    await waitFor(() => store.getSession(sid3)?.status === 'idle', 5_000);
+
+    const hgDrop = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_steer',
+      args: { session_id: sid3, text: 'DROP_UNAPPLIED_SEND', mode: 'auto', idempotency_key: 'idem_rec_hg_drop_1' },
+    });
+    expect(hgDrop.ok).toBe(true);
+    const hgDropCmdId = String(hgDrop.data!.command_id);
+
+    await waitFor(() => {
+      const cmd = store.prepareStatement('SELECT status, error_code FROM relay_v2_commands WHERE command_id = ?').get(hgDropCmdId) as { status: string; error_code: string | null } | null;
+      return store.getSession(sid3)?.status === 'idle' && cmd?.status === 'rejected' && cmd.error_code === 'not_applied_after_reconcile';
+    }, 6_000);
+
+    // (d) Handoff-activated OpenClaw session: transportOnly disconnect preserves recovery metadata -> reconcile reattaches & recovers!
+    const dstGrant = issueRelayV2Grant(store, {
+      principal_id: 'worker-dst', label: 'worker-dst', role: 'worker',
+      bound_target_id: 'worker-dst', max_isolation_level: 'same_uid_advisory', worker_trust_tier: 'owner_only',
+      scopes: ['worker:exec'],
+      allowed_targets: ['worker-dst'], allowed_harnesses: ['*'],
+    });
+    const cfgDst = join(tmpDir, 'worker-dst.config.json');
+    addWorkerRepo('my-app', repoDir, { configPath: cfgDst });
+    const dstDaemon = new RelayV2WorkerDaemon({
+      targetId: 'worker-dst',
+      env: { PATH: '' },
+      rpc: new RelayV2WorkerRpcClient({ mode: 'http', baseUrl: 'http://127.0.0.1:' + core.port, bearerToken: dstGrant.token }),
+      configPath: cfgDst,
+      allowedDrivers: [OPENCLAW_GATEWAY_DRIVER_ID],
+      ecosystemDrivers: { openclaw_gateway: { url: clawMock.url, token: 'claw-rec-tok' } },
+      pullWaitMs: 150,
+    });
+    cleanups.push(() => dstDaemon.stop());
+    await dstDaemon.start();
+
+    const s4Res = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_start',
+      args: { harness: 'openclaw', driver_id: OPENCLAW_GATEWAY_DRIVER_ID, target_id: daemon.targetId, workspace_handle: 'my-app', prompt: 'init 4', idempotency_key: 'idem_rec_ho_start_1' },
+    });
+    expect(s4Res.ok).toBe(true);
+    const sid4 = String(s4Res.data!.session_id);
+    await waitFor(() => store.getSession(sid4)?.status === 'idle', 5_000);
+
+    const hoRes = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_handoff',
+      args: { session_id: sid4, destination_target_id: 'worker-dst', strategy: 'transcript_only', expected_epoch: 1, idempotency_key: 'idem_rec_ho_1' },
+    });
+    expect(hoRes.ok).toBe(true);
+    await waitFor(() => {
+      const s = store.getSession(sid4);
+      return s?.lease_epoch === 2 && s.lease_owner_target_id === 'worker-dst' && s.status === 'idle';
+    }, 6_000);
+
+    const hoDropSteer = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_steer',
+      args: { session_id: sid4, text: 'DROP_MID_SEND', mode: 'auto', idempotency_key: 'idem_rec_ho_drop_1' },
+    });
+    expect(hoDropSteer.ok).toBe(true);
+    const hoDropCmdId = String(hoDropSteer.data!.command_id);
+
+    await waitFor(() => {
+      const cmd = store.prepareStatement('SELECT status FROM relay_v2_commands WHERE command_id = ?').get(hoDropCmdId) as { status: string } | null;
+      return store.getSession(sid4)?.status === 'idle' && cmd?.status === 'applied';
+    }, 6_000);
+
+    const hoStop = await executeRelayV2Tool({
+      store, grant: adminGrant, pubsub, toolName: 'session_stop',
+      args: { session_id: sid4, mode: 'stop_session', idempotency_key: 'idem_rec_ho_stop_1' },
+    });
+    expect(hoStop.ok).toBe(true);
+    await waitFor(() => store.getSession(sid4)?.status === 'cancelled', 5_000);
   });
 });
 

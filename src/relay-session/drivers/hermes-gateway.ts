@@ -1050,10 +1050,17 @@ export class HermesGatewaySession implements RelayV2ManagedSession {
       const res = await this.sendRpc('session.status', { session_id: this._nativeSessionId, ...(commandIdempotencyKey ? { request_id: commandIdempotencyKey } : {}) });
       const st = typeof res.status === 'string' ? res.status : '';
       if (st === 'not_found') { this._turnStateUncertain = false; this._ambiguousDisconnect = false; this._runningTurn = false; return { outcome: 'native_not_found', native_session_id: this._nativeSessionId }; }
-      if (st === 'running') { this._turnStateUncertain = false; this._ambiguousDisconnect = false; this._runningTurn = true; return { outcome: 'native_running', native_session_id: this._nativeSessionId }; }
+      if (st === 'running') {
+        this._turnStateUncertain = false; this._ambiguousDisconnect = false; this._runningTurn = true;
+        const matched = Boolean(commandIdempotencyKey && (res.request_applied === true || res.active_request_id === commandIdempotencyKey));
+        return { outcome: 'native_running', native_session_id: this._nativeSessionId, ...(matched ? { command_confirmed: true } : {}) };
+      }
       if (st === 'idle') {
         this._turnStateUncertain = false; this._ambiguousDisconnect = false; this._runningTurn = false;
-        if (commandIdempotencyKey) return { outcome: res.request_applied === true ? 'native_idle_applied' : 'native_idle_not_applied', native_session_id: this._nativeSessionId };
+        if (commandIdempotencyKey) {
+          if (typeof res.request_applied === 'boolean') return { outcome: res.request_applied ? 'native_idle_applied' : 'native_idle_not_applied', native_session_id: this._nativeSessionId, command_confirmed: true };
+          return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId, detail: 'missing_request_applied' };
+        }
         return { outcome: 'native_idle_applied', native_session_id: this._nativeSessionId };
       }
       return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId };
@@ -1171,7 +1178,10 @@ function sendHandshakeRpc(
         clearTimeout(timer);
         if (msg.error && typeof msg.error === 'object') {
           const errObj = msg.error as Record<string, unknown>;
-          reject(new Error('Hermes Gateway ' + method + ' error: ' + String(errObj.message ?? errObj.code ?? 'unknown')));
+          const errMsg = String(errObj.message ?? errObj.code ?? 'unknown');
+          const err = new Error('Hermes Gateway ' + method + ' error: ' + errMsg) as Error & { code?: string };
+          if (errObj.code === 'not_found' || errObj.code === 'session_not_found' || errObj.code === -32004 || /not[_\s-]?found/i.test(errMsg)) err.code = 'native_not_found';
+          reject(err);
           return;
         }
         const res = msg.result && typeof msg.result === 'object' && !Array.isArray(msg.result)

@@ -90,6 +90,7 @@ export interface RelayV2SessionReconcileReport {
   pid: number | null;
   active_turn_id: string | null;
   last_stop_reason: string | null;
+  confirmed_command_id?: string;
 }
 
 export interface RelayV2ApprovalResolveInput {
@@ -130,8 +131,9 @@ export interface RelayV2ManagedSession {
   interruptTurn(timeoutMs?: number): Promise<boolean>;
   resolveApprovalDetailed(input: RelayV2ApprovalResolveInput): RelayV2ApprovalResolveOutcome | Promise<RelayV2ApprovalResolveOutcome>;
   reconcile(): RelayV2SessionReconcileReport;
-  reconcileWithServer?(commandIdempotencyKey?: string | null): Promise<{ outcome: RelayV2SessionReconcileReport['outcome']; native_session_id?: string | null; detail?: string }>;
+  reconcileWithServer?(commandIdempotencyKey?: string | null): Promise<{ outcome: RelayV2SessionReconcileReport['outcome']; native_session_id?: string | null; command_confirmed?: boolean; detail?: string }>;
   stopGraceful(graceMs?: number): Promise<{ stopped: boolean; exitCode: number | null; signal: NodeJS.Signals | null }>;
+  disposeLocalTransport?(): void;
   killImmediateSync(reason?: string): void;
 }
 

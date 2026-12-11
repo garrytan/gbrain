@@ -972,8 +972,14 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
         ? obj.messages
         : [];
     const status = typeof obj?.status === 'string' ? obj.status : null;
+    const matchesCmd = (key: string): boolean => messages.some((m) => {
+      if (!m || typeof m !== 'object') return false;
+      const rec = m as Record<string, unknown>;
+      return rec.idempotency_key === key || rec.turn_id === key;
+    });
     if (status === 'running' || status === 'in_progress' || (status === null && this._runningTurn)) {
-      return { outcome: 'native_running', native_session_id: this._nativeSessionId };
+      const matched = Boolean(commandIdempotencyKey && matchesCmd(commandIdempotencyKey));
+      return { outcome: 'native_running', native_session_id: this._nativeSessionId, ...(matched ? { command_confirmed: true } : {}) };
     }
     if (status === 'idle') {
       this._runningTurn = false;
@@ -982,17 +988,14 @@ export class OpenCodeV2Session implements RelayV2ManagedSession {
       return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId };
     }
     if (commandIdempotencyKey) {
-      const found = messages.some((m) => {
-        if (!m || typeof m !== 'object') return false;
-        const rec = m as Record<string, unknown>;
-        return rec.idempotency_key === commandIdempotencyKey || rec.turn_id === commandIdempotencyKey;
-      });
+      const found = matchesCmd(commandIdempotencyKey);
       if (status === null && !found && this._turnStateUncertain) {
         return { outcome: 'native_unconfirmable', native_session_id: this._nativeSessionId };
       }
       return {
         outcome: found ? 'native_idle_applied' : 'native_idle_not_applied',
         native_session_id: this._nativeSessionId,
+        command_confirmed: true,
       };
     }
     return {
@@ -1119,7 +1122,9 @@ export async function startOpenCodeV2Session(opts: OpenCodeV2StartOptions): Prom
       maxResponseBytes: 512 * 1024,
     });
     if (checkRes.statusCode < 200 || checkRes.statusCode >= 300) {
-      throw new Error('OpenCode V2 session resume failed with HTTP ' + checkRes.statusCode);
+      const err = new Error('OpenCode V2 session resume failed with HTTP ' + checkRes.statusCode) as Error & { code?: string };
+      if (checkRes.statusCode === 404) err.code = 'native_not_found';
+      throw err;
     }
     const resumeObj = parseJsonObject(checkRes.body);
     const resumeStatus = typeof resumeObj?.status === 'string' ? resumeObj.status : null;

@@ -39,6 +39,12 @@ import {
   resolveDefaultRelayV2SecretPath,
 } from './paths.ts';
 import {
+  execWorkerReconcile,
+  handleManagedSessionExit,
+  reattachDetachedGatewaySession,
+  type DetachedSessionMeta,
+} from './worker-recovery.ts';
+import {
   execWorkerHandoffAbort,
   execWorkerHandoffActivate,
   execWorkerHandoffExport,
@@ -580,6 +586,7 @@ export class RelayV2WorkerDaemon {
   private readonly registry: RelayV2DriverRegistry;
   private readonly now: () => number;
   private readonly sessions = new Map<string, ManagedSession>();
+  private readonly detachedSessions = new Map<string, DetachedSessionMeta>();
   private readonly startingSessions = new Map<string, number>();
   private readonly locallyTerminatedSessions = new Map<string, number>();
   private readonly activeHandoffExports = new Map<string, { leaseEpoch: number; handoffId: string }>();
@@ -626,6 +633,7 @@ export class RelayV2WorkerDaemon {
           if (managed.session.pid !== null) this.recordLocallyTerminated(sessionId, managed.leaseEpoch);
           this.sessions.delete(sessionId);
         }
+        this.detachedSessions.delete(sessionId);
         this.opts.onLog?.(`[worker] self-fenced session ${sessionId}: ${reason}`);
       },
     });
@@ -818,6 +826,7 @@ export class RelayV2WorkerDaemon {
       stopPromises.push(managed.session.stopGraceful(1_000));
     }
     this.sessions.clear();
+    this.detachedSessions.clear();
     await Promise.allSettled(stopPromises);
     if (this.pullLoopPromise) {
       await Promise.race([this.pullLoopPromise, new Promise<void>((r) => setTimeout(r, 1_000))]);
@@ -918,7 +927,7 @@ export class RelayV2WorkerDaemon {
       targetId: this.targetId, workerIncarnationId: this.workerIncarnationId, isolationLevel: this.opts.isolationLevel ?? 'same_uid_advisory',
       allowLoopbackHttpGitRemote: this.opts.allowLoopbackHttpGitRemote === true, env: this.opts.env, rpc: this.opts.rpc, registry: this.registry,
       selfFence: this.selfFence, stopping: this.stopping, now: this.now, probedDrivers: () => this.probedDrivers,
-      sessions: this.sessions, locallyTerminatedSessions: this.locallyTerminatedSessions, activeHandoffExports: this.activeHandoffExports,
+      sessions: this.sessions, detachedSessions: this.detachedSessions, locallyTerminatedSessions: this.locallyTerminatedSessions, activeHandoffExports: this.activeHandoffExports,
       activeFenceCHandoffs: this.activeFenceCHandoffs, stagedHandoffs: this.stagedHandoffs, activatedHandoffs: this.activatedHandoffs,
       resolveWorkspaceEntry: (h) => this.resolveWorkspaceEntry(h), ackCmd: (c, x) => this.ackCmd(c, x),
       recordLocallyTerminated: (s, e) => this.recordLocallyTerminated(s, e), enqueuePendingEvent: (m, ev) => this.enqueuePendingEvent(m, ev),
@@ -999,17 +1008,13 @@ export class RelayV2WorkerDaemon {
             void this.flushSessionEvents(managedRef.current);
           },
           onApprovalRequest: (req) => { void this.forwardApprovalRequest(cmd.session_id, cmd.expected_epoch, req); },
-          onExit: (info) => {
-            if (!info.transportOnly) this.recordLocallyTerminated(cmd.session_id, cmd.expected_epoch);
-            if (info.fenced) {
-              if (managedRef.current) managedRef.current.pendingEvents.length = 0;
-              this.sessions.delete(cmd.session_id);
-              return;
-            }
-            this.selfFence.untrackSession(cmd.session_id);
-            if (managedRef.current) void this.flushSessionEvents(managedRef.current);
-            this.sessions.delete(cmd.session_id);
-          },
+          onExit: (info) => handleManagedSessionExit({
+            sessionId: cmd.session_id, leaseEpoch: cmd.expected_epoch, harnessId, driverId: selectedDriverId, cwd,
+            workspaceHandle: cmd.session.workspace_handle ?? 'default', approvalPolicy: cmd.session.approval_policy,
+            extraAllowedEnvKeys, mcpPassthrough, managedRef, fallbackNativeSessionId: () => startedSession?.nativeSessionId ?? null,
+            sessions: this.sessions, detachedSessions: this.detachedSessions, selfFence: this.selfFence,
+            recordLocallyTerminated: (s, e) => this.recordLocallyTerminated(s, e), flushSessionEvents: (m) => this.flushSessionEvents(m),
+          }, info),
         },
         this.probedDrivers,
       );
@@ -1026,6 +1031,7 @@ export class RelayV2WorkerDaemon {
         pendingEvents: earlyEvents, flushPromise: null,
       };
       managedRef.current = managed;
+      this.detachedSessions.delete(cmd.session_id);
       this.sessions.set(cmd.session_id, managed);
 
       let initialPromptSubmitted = false;
@@ -1054,6 +1060,7 @@ export class RelayV2WorkerDaemon {
         session.killImmediateSync(`start_ack_rejected_${ackRes.status}`);
         this.selfFence.untrackSession(cmd.session_id);
         this.sessions.delete(cmd.session_id);
+        this.detachedSessions.delete(cmd.session_id);
         return;
       }
 
@@ -1191,92 +1198,50 @@ export class RelayV2WorkerDaemon {
     });
   }
 
-  private async execStopCommand(cmd: PulledWorkerCommand): Promise<void> {
-    const managed = this.sessions.get(cmd.session_id);
-    const mode = cmd.payload.mode === 'interrupt_turn' ? 'interrupt_turn' : 'stop_session';
+  private buildRecoveryCtx() {
+    return {
+      targetId: this.targetId, workerIncarnationId: this.workerIncarnationId, registry: this.registry, probedDrivers: this.probedDrivers,
+      selfFence: this.selfFence, stopping: this.stopping, now: this.now, liveProbe: this.opts.liveProbe,
+      sessions: this.sessions, detachedSessions: this.detachedSessions, locallyTerminatedSessions: this.locallyTerminatedSessions,
+      activeHandoffExports: this.activeHandoffExports, activatedHandoffs: this.activatedHandoffs,
+      ackCmd: (c: PulledWorkerCommand, x: Record<string, unknown>) => this.ackCmd(c, x),
+      recordLocallyTerminated: (s: string, e: number) => this.recordLocallyTerminated(s, e),
+      enqueuePendingEvent: (m: ManagedSession, ev: RelayV2DriverEmittedEvent) => this.enqueuePendingEvent(m, ev),
+      flushSessionEvents: (m: ManagedSession) => this.flushSessionEvents(m),
+      forwardApprovalRequest: (s: string, e: number, r: RelayV2DriverApprovalEvent) => this.forwardApprovalRequest(s, e, r),
+    };
+  }
 
+  private async execStopCommand(cmd: PulledWorkerCommand): Promise<void> {
+    let managed = this.sessions.get(cmd.session_id);
+    const expectedEpoch = cmd.expected_epoch ?? cmd.session.lease_epoch;
+    if (!managed) {
+      const detached = this.detachedSessions.get(cmd.session_id);
+      if (detached && cmd.expected_epoch !== null && detached.leaseEpoch !== expectedEpoch) this.detachedSessions.delete(cmd.session_id);
+      else if (detached) { const r = await reattachDetachedGatewaySession(this.buildRecoveryCtx(), detached); if (r.ok) managed = r.managed; }
+    }
+    const mode = cmd.payload.mode === 'interrupt_turn' ? 'interrupt_turn' : 'stop_session';
     if (mode === 'interrupt_turn') {
-      const epochMatches = managed !== undefined && (cmd.expected_epoch === null || managed.leaseEpoch === cmd.expected_epoch);
-      const ok = epochMatches ? await managed.session.interruptTurn() : false;
-      await this.opts.rpc.ack({
-        target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,
-        session_id: cmd.session_id, lease_epoch: cmd.expected_epoch,
-        command_id: cmd.command_id, attempt_token: cmd.attempt_token,
-        outcome: ok ? 'applied' : 'rejected', ...(ok ? {} : { error_code: 'interrupt_failed' }),
-      });
+      const ok = managed && (cmd.expected_epoch === null || managed.leaseEpoch === cmd.expected_epoch) ? await managed.session.interruptTurn() : false;
+      await this.ackCmd(cmd, { outcome: ok ? 'applied' : 'rejected', ...(ok ? {} : { error_code: 'interrupt_failed' }) });
       return;
     }
-
-    const expectedEpoch = cmd.expected_epoch ?? cmd.session.lease_epoch;
     if (managed) {
       const stopRes = await managed.session.stopGraceful(1_500);
-      if (stopRes.stopped) {
-        this.selfFence.untrackSession(cmd.session_id);
-        this.recordLocallyTerminated(cmd.session_id, managed.leaseEpoch);
-        this.sessions.delete(cmd.session_id);
-      } else {
-        await this.opts.rpc.ack({
-          target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,
-          session_id: cmd.session_id, lease_epoch: cmd.expected_epoch,
-          command_id: cmd.command_id, attempt_token: cmd.attempt_token,
-          outcome: 'outcome_unknown', stop_confirmed: false, error_code: 'stop_exit_unobserved',
-        });
-        return;
-      }
-    } else if (
-      this.locallyTerminatedSessions.get(cmd.session_id) !== expectedEpoch &&
-      cmd.session.status !== 'starting' &&
-      cmd.session.native_session_id
-    ) {
-      await this.opts.rpc.ack({
-        target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,
-        session_id: cmd.session_id, lease_epoch: cmd.expected_epoch,
-        command_id: cmd.command_id, attempt_token: cmd.attempt_token,
-        outcome: 'outcome_unknown', stop_confirmed: false, error_code: 'process_handle_lost',
-      });
+      if (!stopRes.stopped) { await this.ackCmd(cmd, { outcome: 'outcome_unknown', stop_confirmed: false, error_code: 'stop_exit_unobserved' }); return; }
+      this.selfFence.untrackSession(cmd.session_id);
+      this.recordLocallyTerminated(cmd.session_id, managed.leaseEpoch);
+      if (this.sessions.get(cmd.session_id) === managed) this.sessions.delete(cmd.session_id);
+      this.detachedSessions.delete(cmd.session_id);
+    } else if (this.locallyTerminatedSessions.get(cmd.session_id) !== expectedEpoch && cmd.session.status !== 'starting' && cmd.session.native_session_id) {
+      await this.ackCmd(cmd, { outcome: 'outcome_unknown', stop_confirmed: false, error_code: 'process_handle_lost' });
       return;
     }
-    await this.opts.rpc.ack({
-      target_id: this.targetId,
-      worker_incarnation_id: this.workerIncarnationId,
-      session_id: cmd.session_id,
-      lease_epoch: cmd.expected_epoch,
-      command_id: cmd.command_id,
-      attempt_token: cmd.attempt_token,
-      outcome: 'applied',
-      stop_confirmed: true,
-      native_receipt: { stopped: true },
-    });
+    await this.ackCmd(cmd, { outcome: 'applied', stop_confirmed: true, native_receipt: { stopped: true } });
   }
 
   private async execReconcileCommand(cmd: PulledWorkerCommand): Promise<void> {
-    const rawManaged = this.sessions.get(cmd.session_id);
-    const expectedEpoch = cmd.expected_epoch ?? cmd.session.lease_epoch;
-    if (rawManaged && rawManaged.leaseEpoch !== expectedEpoch) {
-      this.selfFence.markFenced(cmd.session_id, `reconcile_epoch_mismatch_${rawManaged.leaseEpoch}_vs_${expectedEpoch}`);
-    }
-    const managed = rawManaged && rawManaged.leaseEpoch === expectedEpoch ? rawManaged : undefined;
-    const actRec = this.activatedHandoffs.get(cmd.session_id);
-    const driverInfo = this.probedDrivers.find((d) => d.driver_id === cmd.session.driver_id) ?? this.probedDrivers.find((d) => d.harness_id === cmd.session.harness_id);
-    const locallyGone = this.locallyTerminatedSessions.get(cmd.session_id) === expectedEpoch;
-    const cmdIdemKey = typeof cmd.payload.command_idempotency_key === 'string' ? cmd.payload.command_idempotency_key : null;
-    const baseReport = managed
-      ? (typeof managed.session.reconcileWithServer === 'function'
-          ? await managed.session.reconcileWithServer(cmdIdemKey).then((r) => ({ ...managed.session.reconcile(), outcome: r.outcome, native_session_id: r.native_session_id ?? managed.session.nativeSessionId }))
-          : managed.session.reconcile())
-      : { outcome: (!locallyGone && cmd.session.native_session_id && (!this.opts.liveProbe || driverInfo?.supports_session_load) ? 'native_unconfirmable' : 'native_not_found') as 'native_unconfirmable' | 'native_not_found', native_session_id: cmd.session.native_session_id, pid: null, active_turn_id: null, last_stop_reason: null };
-    const report = managed && actRec && actRec.leaseEpoch === expectedEpoch ? { ...baseReport, activation_confirmed: true, activation_receipt_id: actRec.activationReceiptId } : baseReport;
-
-    const ackRes = await this.opts.rpc.ack({
-      target_id: this.targetId, worker_incarnation_id: this.workerIncarnationId,
-      session_id: cmd.session_id, lease_epoch: cmd.expected_epoch,
-      command_id: cmd.command_id, attempt_token: cmd.attempt_token,
-      outcome: 'applied', reconcile_result: report, native_receipt: report,
-    });
-    const ackSessStatus = (ackRes.data as { session_status?: string } | null)?.session_status;
-    if (ackRes.ok && managed && ackSessStatus !== 'reconciling' && (report.outcome === 'native_running' || report.outcome === 'native_idle_applied' || report.outcome === 'native_idle_not_applied')) {
-      this.selfFence.trackSession(cmd.session_id, this.now());
-    }
+    await execWorkerReconcile(this.buildRecoveryCtx(), cmd);
   }
 
   private async execResumeCommand(cmd: PulledWorkerCommand): Promise<void> {
