@@ -773,7 +773,12 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
   // fragment it renders is its own callerless baseline, so a relaxed caller form must not turn the read into a
   // refusal. A public page answers true, a private page false (the relax widens only remote caller reads, never the
   // world read), and a live pending prefix false on every arm.
-  parityTest('the world read answers under both privacy relax settings, and the live pending prefix narrows it, on every arm', { methods: ['insertAccessMember', 'putPage', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'readPageWorldVisible'] }, async (engine) => {
+  parityTest('the world read answers under both privacy relax settings, and the live pending prefix narrows it, on every arm', { methods: ['insertAccessMember', 'putPage', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'readPageWorldVisible', 'getPage'] }, async (engine) => {
+    // Earlier cases in this file capture caller records, which joins their engines to private-visibility's
+    // process-global expose/strict sets; the case resets the cache so its own setConfig call is the only
+    // relaxation in force (the helper exists for exactly this isolation).
+    const { __resetPrivateVisibilityCacheForTests } = await import('../../src/core/search/private-visibility.ts');
+    __resetPrivateVisibilityCacheForTests();
     await engine.insertAccessMember({ id: 'alice-example', displayName: null, email: null, kind: 'person', groups: [], bindTokenId: null });
     await engine.putPage('notes/pub', page('Pub'));
     await engine.putPage('notes/priv', { type: 'note', title: 'Priv', compiled_truth: 'priv body', timeline: '', frontmatter: { visibility: 'private' } });
@@ -800,13 +805,18 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     expect(relaxed).toEqual({ pub: true, priv: false, pending: false });
     const relaxedPage = await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, pageAnswer);
     expect(relaxedPage).toBe('notes/priv');
-    // The config opt-out.
+    // The config opt-out. In production a remote request start calls remotePrivacyRelaxed(engine) once, which
+    // reads the config key and joins the engine to the process registry (exposeEngines) that processPrivacyRelaxed
+    // then reads — the parity case does the same call, so the callerless rendering relaxes exactly as production
+    // does, and the caller-form getPage answers on every arm (the registry gap earlier was only the missing call).
     await engine.setConfig('search.remote_private_pages', 'visible');
+    const { remotePrivacyRelaxed } = await import('../../src/core/search/private-visibility.ts');
+    expect(await remotePrivacyRelaxed(engine)).toBe(true);
     const configured = await answers();
     expect(configured).toEqual({ pub: true, priv: false, pending: false });
-    // The config opt-out's relax rides the embedded-engine registry (processPrivacyRelaxed's exposeEngines path),
-    // which a parity arm does not populate, so the env hatch is the probe that pins the page read cross-arm.
-    return { plain, relaxed, configured, relaxedPage };
+    const configuredPage = await pageAnswer();
+    expect(configuredPage).toBe('notes/priv');
+    return { plain, relaxed, configured, relaxedPage, configuredPage };
   });
 
   // Every seed transition flips the handle's cached native flag on its own (M17a-e): each wrapper is tested
@@ -862,6 +872,42 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     expect(result.before).toBe('served');
     expect(result.after).toBe('engine_capability_missing:folder_rules_unseeded');
   }, 60_000);
+  // must2-1 item 1: inside a transaction of a SEEDED copy, a restricted:false caller refuses folder_rules_unseeded
+  // by the seed signal (transactions.ts refuses storedSeedId inside a transaction, so the check must read the
+  // outer store's cached flag through the root binding, never throw and never fail open); inside a transaction
+  // of a NATIVE store the same caller keeps reading.
+  test('a restricted:false caller inside a transaction of a seeded copy refuses by the seed signal, and reads on a native one', async () => {
+    const arm = arms().find((a) => a.backend === 'rust');
+    const pgArm = arms().find((a) => a.backend === 'pglite');
+    if (!arm || !pgArm) return; // the Rust arm is off: this case reads the store directly
+    const outcome = async (run: () => Promise<unknown>): Promise<string> => {
+      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      try { await run(); return 'served'; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
+    };
+    const open = { identity: [] as string[], privateReadableSources: [] as string[], hidePrivate: true, restricted: false };
+    const read = (engine: unknown) => withEngineScope(engine as BrainEngine, () => withCallerAccess(open, () => (engine as BrainEngine).getPage('notes/tx-plan', { excludePrivate: true })));
+    // A transaction of a native store: the caller reads.
+    await resetArm(arm);
+    await arm.engine.putPage('notes/tx-plan', page('Tx Plan'));
+    const nativeEngine = arm.engine as unknown as { transaction<T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> };
+    const nativeInside = await nativeEngine.transaction(async (tx) => outcome(() => read(tx)));
+    expect(nativeInside).toBe('served');
+    // A transaction of a seeded copy: the same caller refuses by name (the flag rides the root binding).
+    const addon = await loadRustArmAddon();
+    const dir = mkdtempSync(join(tmpdir(), 'p6b-seeded-tx-'));
+    const seeded = openRustEngine({ addon, databasePath: dir });
+    await seeded.connect({ engine: 'pglite', database_path: dir } as never);
+    await seeded.initSchema();
+    const seededStore = (seeded as unknown as { openStore(member: string): { brain: { configureSeedFingerprintContext(id: string, context: string): Promise<unknown>; importRelation(id: string, rel: string, rows: unknown[]): Promise<unknown> } } }).openStore('importRelation').brain;
+    await seededStore.configureSeedFingerprintContext('seed-tx-open', 'native-v1');
+    await seededStore.importRelation('seed-tx-open', 'pages', []);
+    await seeded.putPage('notes/tx-plan', page('Tx Plan'));
+    const seededEngine = seeded as unknown as { transaction<T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> };
+    const seededInside = await seededEngine.transaction(async (tx) => outcome(() => read(tx)));
+    expect(seededInside).toBe('engine_capability_missing:folder_rules_unseeded');
+    await seeded.disconnect();
+    rmSync(dir, { recursive: true, force: true });
+  }, 120_000);
 
   // The parity cases this file runs must compare on the Rust arm exactly as they do today: a case that starts
   // refusing instead of comparing (or the reverse) changes these counts, and the change is the regression, not a

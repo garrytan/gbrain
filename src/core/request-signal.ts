@@ -22,23 +22,7 @@ export function requestSignal(): AbortSignal | undefined {
   return store.getStore();
 }
 
-/**
- * The owner-IPC server's dispatch marks the signal it runs a forwarded call under. A socket client's reads run on
- * the serving brain's own store handle — including the shadow child's comparison-stamped store — so the seeded-copy
- * gate treats any request under a marked signal as unstamped (fail closed for every socket client, while the
- * shadow runner's own in-process replays, which carry no request signal, keep the stamp). No new
- * AsyncLocalStorage: the mark rides the signal the dispatch already passes through withRequestSignal.
- */
-const OWNER_IPC_SIGNAL = Symbol('gbrain.rust-engine.ownerIpcSignal');
-export function markOwnerIpcSignal(signal: AbortSignal): void {
-  if ((signal as unknown as { [OWNER_IPC_SIGNAL]?: true })[OWNER_IPC_SIGNAL] === true) return;
-  try {
-    Object.defineProperty(signal, OWNER_IPC_SIGNAL, { value: true, enumerable: false, configurable: false, writable: false });
-  } catch { /* a frozen signal: the mark is absent, and comparisonOnlyStore then stays false for it */ }
-}
-export function isOwnerIpcSignal(signal: AbortSignal | undefined): boolean {
-  return signal !== undefined && (signal as unknown as { [OWNER_IPC_SIGNAL]?: true })[OWNER_IPC_SIGNAL] === true;
-}
+
 
 /** `exec` whose every statement first refuses an aborted request, as `executeRaw` does for each statement of a multi-statement read. */
 export function abortGuarded<T extends object>(exec: T): T {

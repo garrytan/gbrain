@@ -44,7 +44,8 @@
 import net, { type Server, type Socket } from 'node:net';
 import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
 import type { BrainEngine } from '../../engine.ts';
-import { markOwnerIpcSignal, withRequestSignal } from '../../request-signal.ts';
+import { withRequestSignal } from '../../request-signal.ts';
+import { markOwnerIpcSignal } from '../store-members/private-provenance.ts';
 import { withReadDeadline } from '../../read-deadline.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe } from '../../context/ipc-path.ts';

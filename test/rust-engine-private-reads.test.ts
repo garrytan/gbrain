@@ -844,6 +844,22 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
       expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false, privateReadableSources: ['default'] }, () => members[member]!(brain.brain, ...args)))).toBe('served');
     });
   }
+  // must2-1 item 4: a seeded double with a restricted:false caller record refuses folder_rules_unseeded for every
+  // CALLS member — the callerReaders gates skip the unrestricted record, so this proves refuseUnmodelledLineage
+  // runs after the policy resolution on every member path (the private-provenance.ts callerReaders terms are
+  // redundant, never load-bearing).
+  for (const [member, args] of CALLS) {
+    test(`${member}: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal`, async () => {
+      const brain = recording();
+      expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false }, () => members[member]!(brain.brain, ...args))))
+        .toBe('engine_capability_missing:folder_rules_unseeded');
+    });
+  }
+  test('readRetirementHop member_access: a restricted:false record on a seeded copy still refuses (the hop tier follows the same rule)', async () => {
+    const brain = recording();
+    expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false }, () => members['readRetirementHop']!(brain.brain, 'default', 'notes/open', 'member_access'))))
+      .toBe('engine_capability_missing:folder_rules_unseeded');
+  });
   test('a missing brain handle fails closed under a restricted record, by name (folder_rules_unseeded)', async () => {
     // The nullish guard the policy tiers carry (!brain): a handle that is not there cannot be proven native, so
     // the guarded reads refuse by name instead of dereferencing it.
@@ -892,6 +908,19 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
     const txOfUnstamped = {} as object;
     bindStoreNativeRoot(txOfUnstamped, unstamped);
     expect(comparisonOnlyStore(txOfUnstamped)).toBe(false);
+    // A frozen or sealed dispatch signal is marked all the same (the WeakSet holds no property on the signal, so
+    // Object.freeze cannot refuse it), and a read under it never takes the comparison-only exemption (capy
+    // 01M9JVX3): the mark failing is not a path — a marked signal reads unstamped even on a stamped store.
+    const { markOwnerIpcSignal } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
+    const { withRequestSignal } = await import('../src/core/request-signal.ts');
+    const frozen = Object.freeze(new AbortController().signal) as never as AbortSignal;
+    markOwnerIpcSignal(frozen);
+    expect(withRequestSignal(frozen, () => comparisonOnlyStore(stamped))).toBe(false);
+    const sealed = Object.seal(new AbortController().signal) as never as AbortSignal;
+    markOwnerIpcSignal(sealed);
+    expect(withRequestSignal(sealed, () => comparisonOnlyStore(stamped))).toBe(false);
+    // Outside a request (no signal), the stamped store keeps its exemption: only dispatch signals suppress it.
+    expect(comparisonOnlyStore(stamped)).toBe(true);
   });
 
 describe('the owner socket a stamped shadow child serves', () => {

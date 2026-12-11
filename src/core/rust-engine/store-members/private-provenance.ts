@@ -29,7 +29,7 @@
  * by the schema version the context carries. The two forms are the same test, so the comparison reads both as one.
  */
 import { ownerOnlyPageSql } from '../../access/owner-only.ts';
-import { isOwnerIpcSignal, requestSignal } from '../../request-signal.ts';
+import { requestSignal } from '../../request-signal.ts';
 import {
   currentCallerAccess,
   ownerReadPolicyFragment,
@@ -305,6 +305,17 @@ function nativeRootOf(handle: object | null | undefined): object | null {
  * structuredClone all read as unstamped), no public engine method can name or set it, and a handle crossing a
  * process boundary is rebuilt without it. Only the shadow runner adds to it (markComparisonOnlyEngine's callers). */
 const COMPARISON_ONLY_STORES = new WeakSet<object>();
+/** The owner-IPC dispatch's request signals, in the same module-private WeakSet pattern: a socket client's read
+ * runs on the serving brain's own handle (the shadow child's included), so comparisonOnlyStore treats any request
+ * under a marked signal as unstamped, fail closed. A WeakSet add cannot fail on a frozen or sealed signal (it
+ * holds no property on the signal), so every dispatch is marked. */
+const OWNER_IPC_SIGNALS = new WeakSet<AbortSignal>();
+export function markOwnerIpcSignal(signal: AbortSignal): void {
+  OWNER_IPC_SIGNALS.add(signal);
+}
+export function isOwnerIpcSignal(signal: AbortSignal | undefined): boolean {
+  return signal !== undefined && OWNER_IPC_SIGNALS.has(signal);
+}
 export function markComparisonOnlyStore(handle: object | null | undefined): void {
   const root = nativeRootOf(handle);
   if (root !== null && typeof root === 'object') COMPARISON_ONLY_STORES.add(root);
