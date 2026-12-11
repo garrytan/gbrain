@@ -149,11 +149,11 @@ export async function runGather(
   // Large pages: a page row's text is a bounded, withdrawal-overlaid prefix
   // (raw for the trusted local CLI, the sanitized projection otherwise), never the whole body.
   // A segmented page's lead source is its stored truth_lead (its body fields throw).
-  // carbon 2: an untrusted reader's lead is cut of every citation block it cannot follow before it is projected.
+  // An untrusted reader's lead is cut of every citation block it cannot follow before it is projected.
   const visibleLeads = async (rows: Page[]): Promise<string[]> =>
     Promise.all((await overlaidBoundedRows(engine, await Promise.all(rows.map(async p => ({ slug: p.slug, source_id: p.source_id ?? 'default', compiled_truth: await pageLeadSource(engine, p) ?? '' })))))
       .map(async r => opts.remote === false ? r.compiled_truth ?? '' : boundedProjectedPrefix(await readableThinkLead(engine, opts.remote, r.source_id, r.compiled_truth ?? ''))));
-  // carbon 2: hybrid hits drop or shed hidden citation text (search's own filter); an error drops the stream, never reveals.
+  // Hybrid hits drop or shed hidden citation text (search's own filter); an error drops the stream, never reveals.
   const citeCall: Record<string, unknown> = { query: opts.question };
   const readable = (rows: SearchResult[]) => readableThinkHits(engine, opts.remote, citeCall, rows, { sourceId: opts.sourceId, sourceIds: opts.sourceIds });
 
@@ -299,7 +299,7 @@ export async function runGather(
     // something that isn't there.
     warnings.push('ANCHOR_PAGE_NOT_FOUND');
   }
-  // carbon 2: a lead that cannot be read as the reader may see it is left out (fail closed), never shown whole.
+  // A lead that cannot be read as the reader may see it is left out (fail closed), never shown whole.
   const anchorLead = anchorPage && !pages.some(p => p.slug === anchorPage.slug)
     ? await visibleLeads([anchorPage]).then(l => l[0]!, (e: unknown) => {
       warnings.push('GATHER_ANCHOR_HYDRATE_FAILED');

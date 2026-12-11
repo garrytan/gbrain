@@ -206,7 +206,7 @@ export function withCountMeta(meta: Record<string, unknown>, extra: { meta: Reco
 }
 
 /**
- * C3-6 (a), ruling A: a remote caller on a brain with members or readers lists gets no keyword count, since the count
+ * A remote caller on a brain with members or readers lists gets no keyword count, since the count
  * runs before the hidden-citation filter. It depends on the caller and the brain only, never on the query or its rows.
  * An operator's `--as <member>` preview is such a caller too (it shows what that member sees); the trusted local one is not.
  */
@@ -239,7 +239,7 @@ export function keywordCountMeta(count: KeywordCount, shownThrough: number, enti
 }
 
 /**
- * C3-6 (a): the rows `visible` keeps, read past the ones it drops until limit + 1 remain or the matches end, so
+ * The rows `visible` keeps, read past the ones it drops until limit + 1 remain or the matches end, so
  * `truncated`, `shown_to` and `next` count only rows the caller may see; an offset skips visible rows. Stops after
  * KEYWORD_COUNT_CAP rows read.
  */

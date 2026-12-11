@@ -6,7 +6,7 @@
  * or segment boundary (a line open at the end of a segment is carried through a first chunk that holds no newline, so a
  * bullet cut over three pieces is rebuilt whole), so a bullet header split between two chunks is still seen. Any hidden
  * block, or any doubt, drops every hit of the page: a segment that holds a facts fence is never judged from its chunks,
- * and one whose last chunk ends more than the trimmed byte short of its projected bytes lost a chunk (carbon 11).
+ * and one whose last chunk ends more than the trimmed byte short of its projected bytes lost a chunk.
  * Residual: a chunk lost from a segment with no projection (a fenced chunk keeps no span) cannot be seen here.
  */
 import type { BrainEngine } from '../engine.ts';

@@ -81,9 +81,9 @@ const get_chunks: Operation = {
     const kept = owners ? (await dropHeldFenceRows(ctx.engine, page.chunks.map(c => ({ ...c, slug: owners.get(c.page_id)?.slug ?? '', source_id: owners.get(c.page_id)?.source_id }))))
       .map(({ source_id: _source, slug: _slug, ...chunk }) => chunk) : page.chunks;
     const stamped = (await stampPageTrust(ctx.engine, kept.map(c => ({ ...c, slug: p.slug as string })), floor)).map(({ slug: _slug, ...chunk }) => chunk);
-    // MUST (carbon 5 / neon NOTE 6): a remote reader's chunks answer through the same hidden-source filter as the
+    // A remote reader's chunks answer through the same hidden-source filter as the
     // page body, so a public parent's citation of a page this caller cannot read never reaches it chunked either.
-    // C3-5: a chunk cut inside a hidden citation block (no bullet line for the text filter to see) never reaches it.
+    // A chunk cut inside a hidden citation block (no bullet line for the text filter to see) never reaches it.
     const visible = ctx.remote === false ? stamped : await Promise.all((await withoutHiddenCitationChunks(ctx, stamped)).map(async c => {
       if (typeof c.chunk_text !== 'string' || !c.chunk_text) return c;
       return { ...c, chunk_text: await withoutHiddenSourceBullets(ctx, String(refs.get(Number(c.page_id))?.source_id ?? 'default'), c.chunk_text) };

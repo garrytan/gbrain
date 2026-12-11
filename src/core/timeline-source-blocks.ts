@@ -47,7 +47,7 @@ export async function filterSourceBlocks(engine: BrainEngine, sourceId: string, 
   return (await hiddenBlocks(engine, sourceId, body, hidden)).filter(block => !block.hidden).map(block => block.text).join('\n');
 }
 
-/** C3-5: the UTF-8 byte ranges of `body` that hold a citation block `hidden` hides (offsets relative to `body`). */
+/** The UTF-8 byte ranges of `body` that hold a citation block `hidden` hides (offsets relative to `body`). */
 export async function hiddenBlockRanges(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string) => Promise<boolean>): Promise<Array<{ start: number; end: number }>> {
   if (!body.includes('|')) return [];
   const ranges: Array<{ start: number; end: number }> = [];
@@ -60,7 +60,7 @@ export async function hiddenBlockRanges(engine: BrainEngine, sourceId: string, b
   return ranges;
 }
 
-/** C3-4: the line numbers of `body` that a citation block `hidden` hides. */
+/** The line numbers of `body` that a citation block `hidden` hides. */
 export async function hiddenBlockLines(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string) => Promise<boolean>): Promise<Set<number>> {
   const lines = new Set<number>();
   if (!body.includes('|')) return lines;

@@ -204,7 +204,7 @@ export interface ResolvePointersOpts {
   /** #5575 DX-10: receives the page keys (`source_id:slug`) of deliverable pointers activation control withheld. */
   onWithheld?: (keys: string[]) => void;
   /**
-   * C3-4: drops the citation bullets whose cited page the reader cannot read from a pointer's synopsis body. The
+   * Drops the citation bullets whose cited page the reader cannot read from a pointer's synopsis body. The
    * caller supplies it (the volunteer_context op) so this module stays out of the visibility graph the slim plugin bundles.
    */
   withoutHiddenBullets?: (sourceId: string, body: string) => Promise<string>;
@@ -547,7 +547,7 @@ export async function resolveEntitiesToPointers(
     }
     const display = displayForRow(row, displayByNorm);
     const bounded = (await overlaidBoundedRows(engine, [row]))[0]!;
-    // C3-4: a world-only pointer's synopsis is never a citation bullet whose cited page the reader cannot read.
+    // A world-only pointer's synopsis is never a citation bullet whose cited page the reader cannot read.
     const hide = privacy === 'none' ? undefined : opts.withoutHiddenBullets;
     const synopsis = safeSynopsis(hide && bounded.compiled_truth ? { ...bounded, compiled_truth: await hide(source_id, bounded.compiled_truth) } : bounded);
     pointers.push({ display, slug, source_id, synopsis, arm, confidence: ARM_CONFIDENCE[arm], matchedNorm, ...trust.get(pageKey({ source_id, slug })) });

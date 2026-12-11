@@ -381,7 +381,7 @@ export async function tailDigest(engine: BrainEngine, body: SegmentedBody, remot
     [body.pageId, tail.map(r => r.occurrenceId), body.generation]);
     if (Number(guarded?.n ?? 1) > 0) return {};
     // D8: a tail near a hidden citation block is a hash oracle on hidden text, so it stays withheld too. The region is
-    // scanned whole (N3-7): a block a forced cut splits, or one whose detail run reaches the tail, starts before it.
+    // scanned whole: a block a forced cut splits, or one whose detail run reaches the tail, starts before it.
     if (hiddenIn) for (const text of await segmentedRegionTexts(engine, body, region)) if (await hiddenIn(text)) return {};
   }
   const texts = await engine.readSegmentTexts(body.sourceId, tail.map(r => r.sha256));

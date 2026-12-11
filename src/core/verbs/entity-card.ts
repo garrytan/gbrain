@@ -688,7 +688,7 @@ async function assembleCard(
     ...[...outCandidates].sort((a, b) => rank(a) - rank(b)),
     ...[...inCandidates].sort((a, b) => rank(a) - rank(b)),
   ].slice(0, EDGE_CAP);
-  // C3-4: a remote reader's summary is never a citation bullet whose cited page it cannot read.
+  // A remote reader's summary is never a citation bullet whose cited page it cannot read.
   const summaryRow = readerRemote ? { ...row, compiled_truth: row.compiled_truth && await withoutHiddenSourceBullets({ engine }, sourceId, row.compiled_truth) } : row;
   const summary = safeSynopsis(summaryRow, { keepVisibility: remote ? ['world'] : ['private', 'world'] });
   const relationshipNote = await loadRelationshipNotes(engine, [{ slug: pageSlug, source_id: sourceId, summary }], { excludePrivate })

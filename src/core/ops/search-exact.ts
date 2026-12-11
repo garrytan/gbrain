@@ -27,14 +27,14 @@ const TYPE_NAME = /^[A-Za-z0-9_.:/-]+$/;
  * whose snippets all read as stored, one per matching chunk, keeps them. Any other page is scanned again over every
  * visible chunk with its held lines taken out, so a public hit after a held one is still found and a held hit is
  * neither shown nor counted; a page left without a hit goes, since its presence alone would confirm the phrase.
- * C3-4: every remote caller's held lines also include a citation block hidden from it (hiddenCitationLines); a
+ * Every remote caller's held lines also include a citation block hidden from it (hiddenCitationLines); a
  * caller whose fact reads are not world-only is rescanned only on pages whose source holds a page hidden from it.
  */
 async function withoutHeldSnippets<M extends ExactMatch>(ctx: OperationContext, matches: M[], find: (text: string) => [number, number] | null, excludePrivate: boolean, world: boolean): Promise<M[]> {
   const engine = ctx.engine;
   const keys = matches.flatMap(m => m.snippets.map(s => ({ m, s })));
   if (!keys.length) return matches;
-  // C3-4: the sources that hold a page hidden from a remote caller; only their pages can hold a hidden citation.
+  // The sources that hold a page hidden from a remote caller; only their pages can hold a hidden citation.
   const hides = new Set<string>();
   if (ctx.remote !== false) for (const id of new Set(matches.map(m => m.source_id))) if (await remoteSourceHidesAnyOnce(ctx, engine, id)) hides.add(id);
   if (!world && hides.size === 0) return matches;
@@ -82,8 +82,8 @@ async function withoutHeldSnippets<M extends ExactMatch>(ctx: OperationContext, 
 type CitationRow = CitationChunk & { source_id: string; chunk_text: string };
 
 /**
- * C3-4: per chunk, the lines a citation block hidden from the remote caller holds, in the sources `hides` names. A
- * chunk the C3-5 resolver drops (the continuation of such a block, or any chunk of a segmented page that holds one)
+ * Per chunk, the lines a citation block hidden from the remote caller holds, in the sources `hides` names. A
+ * chunk the hidden-citation chunk resolver drops (the continuation of such a block, or any chunk of a segmented page that holds one)
  * is held whole.
  */
 async function hiddenCitationLines(ctx: OperationContext, hides: ReadonlySet<string>, rows: CitationRow[]): Promise<Array<Set<number>>> {
@@ -177,7 +177,7 @@ const search_exact: Operation = {
       const o = folded.indexOf(needle);
       return o === -1 ? null : [at[o]!, at[o + needle.length - 1]! + 1];
     };
-    // neon MUST 4: the reader's filter runs inside the scan, so the limit counts only the matches this reader keeps and a
+    // The reader's filter runs inside the scan, so the limit counts only the matches this reader keeps and a
     // match it may not see never marks the scan incomplete (a hidden-only phrase answers exactly like an absent one).
     const world = worldOnlyFacts(ctx.remote);
     const keep = world ? (ms: ExactMatch[]) => pattern ? withoutHeldSnippets(ctx, ms, find, excludePrivate, true) : Promise.resolve([])

@@ -1,5 +1,5 @@
 /**
- * The owner's check of a served frame's stored-slug claim (EMBER-mu-r9-item1-A, EMBER-mu-1c N1 + CARBON-1).
+ * The owner's check of a served frame's stored-slug claim.
  *
  * The SQL engines' validateSlug keeps the stored-slug scope's spelling, so only the write members that run it read the
  * scope. The claim covers exactly those members (a closed list), each read from its exact parameter slots. Every other

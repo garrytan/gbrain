@@ -1,5 +1,5 @@
 /**
- * carbon 2: think and synthesize are remote-callable, and the gather's page text goes into the model prompt and the
+ * Think and synthesize are remote-callable, and the gather's page text goes into the model prompt and the
  * extractive digest. A citation bullet whose cited page the reader cannot read (and its indented detail lines, and the
  * chunks cut from inside such a block) must reach neither. These helpers are the one place the think pipeline applies
  * the same filters search does: only a strictly trusted local caller (remote === false) keeps the text unchanged.

@@ -62,7 +62,7 @@ export async function withoutHiddenSourceBullets(ctx: Pick<OperationContext, 'en
 }
 
 /**
- * D3 (carbon NEW-3): a segmented page's remote window, grep and fetch reads cannot splice around a hidden citation
+ * D3: a segmented page's remote window, grep and fetch reads cannot splice around a hidden citation
  * block without leaking its bytes, so they refuse instead, with a named reason, whenever one exists for this caller.
  */
 export async function assertNoHiddenSourceBlocks(ctx: Pick<OperationContext, 'engine' | 'remote' | 'applyRemoteReadPolicy'>, sourceId: string,

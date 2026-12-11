@@ -218,7 +218,7 @@ type CitedHidden = (slug: string) => Promise<boolean>;
 /**
  * The tail of a segmented region: its last rows' raw text, guarded when one of those rows holds a protected or facts
  * region, or (D8, given `hidden`) the region holds a citation block of a page that reader cannot read. That check reads
- * the whole region, like an inline region's and like the remote tail digest (N3-7): a hidden block that starts in an
+ * the whole region, like an inline region's and like the remote tail digest: a hidden block that starts in an
  * earlier segment can run on into the last 4 KiB, so the last rows alone cannot say the tail is clear. A missing
  * segment text throws.
  */

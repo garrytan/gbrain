@@ -478,7 +478,7 @@ async function editItem(engine: BrainEngine, cp: BriefCounterparty, clock: Brief
     engine.readBriefTimelineEntry(pg.id, since, read),
     pg.compiled_truth === null ? Promise.resolve([]) : engine.readBriefPageVersions(pg.id, since, EDIT_MAX_PAGE_BYTES, EDIT_MAX_VERSIONS),
   ]);
-  // C3-4: a world-only brief never adds a citation bullet whose cited page the reader cannot read.
+  // A world-only brief never adds a citation bullet whose cited page the reader cannot read.
   const visible = (text: string) => opts.includePrivate ? text : filterSourceBlocks(engine, cp.source_id, text, (slug) => remoteTargetHidden(engine, true, cp.source_id, slug));
   const current = pg.compiled_truth === null ? [] : narrativeLines(await visible(pg.compiled_truth), pg.timeline === null ? null : await visible(pg.timeline));
   const still = new Set(current);
@@ -486,7 +486,7 @@ async function editItem(engine: BrainEngine, cp: BriefCounterparty, clock: Brief
   let newer = current;
   for (const v of versions) {
     if (v.compiled_truth === null || v.is_deleted) break;
-    // neon NOTE 8: an older revision is judged as this reader sees it too, so a hidden block's detail line that reads
+    // An older revision is judged as this reader sees it too, so a hidden block's detail line that reads
     // like a visible line in the current page never cancels that line out of `added`.
     const older = narrativeLines(await visible(v.compiled_truth), v.timeline === null ? null : await visible(v.timeline));
     const pool = new Map<string, number>();

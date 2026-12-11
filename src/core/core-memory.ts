@@ -244,7 +244,7 @@ export interface ListCorePagesOpts {
   eligibility?: ReadEligibility;
   /**
    * GST-2957: the reader's OperationContext.remote; a reader whose fact reads are world-only (worldOnlyFacts) gets no held rows.
-   * Carbon 4: a remote reader's pages also lose each citation bullet whose cited page it cannot read. Unset is a local
+   * A remote reader's pages also lose each citation bullet whose cited page it cannot read. Unset is a local
    * hook or accounting read (no caller): the delivery verb passes `ctx.remote !== false`.
    */
   remote?: boolean;

@@ -120,7 +120,7 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'readOwnerOnlySourceConfig', 'readPageTrustRows', 'readRowTrustRows', 'readSourceIncarnationArchived', 'readSourceMembership', 'readSourceRow',
   'readStoredSlugSpellings', 'readWriteRequestsByRequestIds', 'readWriteVisibilityProbe', 'readWriterSlugFence',
   'sharedSkillPackTablePresent', 'wordLexemes',
-  // N3-4: a remote search re-checks a keyword hit on its visible text by the engine's full-text match (search/evidence.ts).
+  // A remote search re-checks a keyword hit on its visible text by the engine's full-text match (search/evidence.ts).
   'matchTextsToWebsearch',
   // Lane 2b member refusals (cli-reads-ops, caller-typed-reads, mention-coverage): the typed reads not already listed above.
   // cli-reads-ops: a remote whois by phone number lists its candidates under the caller's excludePrivate.

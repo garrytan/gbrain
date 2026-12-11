@@ -116,7 +116,7 @@ const volunteer_context: Operation = {
       // #5575: token floor + min_trust + activation control (CEO-20, DX-10).
       eligibility: await proactiveEligibility(ctx, 'volunteer', { minTrust: p.min_trust }),
       onWithheld: keys => { for (const k of keys) withheldKeys.add(k); },
-      // C3-4: a world-only pointer synopsis drops the citation bullets whose cited page this caller cannot read.
+      // A world-only pointer synopsis drops the citation bullets whose cited page this caller cannot read.
       withoutHiddenBullets: (sourceId, body) => withoutHiddenSourceBullets(ctx, sourceId, body),
     });
     const withheld = withheldKeys.size;
@@ -201,7 +201,7 @@ const find_experts: Operation = {
       explain: p.explain === true,
       types: types as never,
       ...scope,
-      // carbon 6: a remote reader's ranking counts only hits it may read (a hit made of a hidden citation bullet is no match).
+      // A remote reader's ranking counts only hits it may read (a hit made of a hidden citation bullet is no match).
       ...(ctx.remote === false ? {} : { readableHits: (rows: SearchResult[]) => withoutHiddenCitationHits(ctx, { query: topic }, rows) }),
       onMeta: m => { degraded = m.degraded ?? []; },
     });

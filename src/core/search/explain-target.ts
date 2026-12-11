@@ -68,7 +68,7 @@ export class TargetTrace {
 }
 
 /**
- * Carbon 8b: the trace a remote reader may read once the hidden-citation filter cut rows from the call. The arms and stages
+ * The trace a remote reader may read once the hidden-citation filter cut rows from the call. The arms and stages
  * were observed before that filter, so a page a hidden bullet matched would show a rank (or a stage that lost it) where an
  * absent word shows none. A target among the rows the reader gets keeps which stages held it without their ranks; any
  * other target reads as held by no arm and no stage, as for a word nothing matched.

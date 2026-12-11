@@ -738,7 +738,7 @@ export function applyPageSectionEdit(
   let bytePos = 0;
   for (const seg of truthSegs) {
     const len = Buffer.byteLength(seg.canonical, 'utf8');
-    // C3-8: a hidden citation block is not a fence the caller can see; it is kept, not a refusal (existence oracle).
+    // A hidden citation block is not a fence the caller can see; it is kept, not a refusal (existence oracle).
     // The block's leading separator newline is not the block: a section body starts right after its heading line's
     // newline, so a block on the body's first line starts one byte into its piece.
     if (seg.hiddenSource) hiddenRanges.push({ start: bytePos + (seg.canonical.startsWith('\n') ? 1 : 0), end: bytePos + len, text: seg.canonical.replace(/^\n/, '') });

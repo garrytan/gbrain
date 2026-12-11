@@ -1,5 +1,5 @@
 /**
- * C3-5: one resolver for every surface that hands an untrusted reader a stored chunk (get_chunks, get_page
+ * One resolver for every surface that hands an untrusted reader a stored chunk (get_chunks, get_page
  * around_chunk_id, search/query/assemble_evidence/recall hits). The text filter (filterSourceBlocks) strips a hidden
  * citation block only when the chunk holds its bullet line; a chunk the chunker cut inside a block (its continuation)
  * holds no bullet line, so the filter cannot see it. The resolver locates each chunk in its page's projected document
@@ -61,7 +61,7 @@ export async function withoutHiddenCitationChunks<T extends CitationChunk>(ctx: 
     want.set(id, set);
   }
   if (want.size > 0) {
-    // carbon 10: the page is read under the caller's own read policy; a scope that cannot be resolved reads nothing.
+    // The page is read under the caller's own read policy; a scope that cannot be resolved reads nothing.
     const scope = await readerScope(ctx);
     if (!scope) return rows.filter(r => r.result_type === 'fact');
     const requests: ChunkWindowRequest[] = [];
@@ -129,7 +129,7 @@ function keep(view: PageView | undefined, row: CitationChunk): boolean | { text:
   // A hidden block that starts inside the chunk is stripped by the text filter (the chunk holds its bullet line);
   // one that starts before the chunk and runs into it is a continuation the filter cannot see.
   if (at.ranges.some(r => view.hidden.some(h => h.start < r.start && h.end > r.start))) return false;
-  // carbon 9: a slice that ends inside a hidden block holds its header cut short of the ' — ' delimiter (a lead cut at
+  // A slice that ends inside a hidden block holds its header cut short of the ' — ' delimiter (a lead cut at
   // 200 or 240 characters, a block cut to fit), which the text filter cannot see either. Keep only what lies before it.
   const cuts = at.ranges.map(r => view.hidden.find(h => h.start >= r.start && h.start < r.end && r.end < h.end)?.start);
   if (cuts.every(c => c === undefined)) return true;

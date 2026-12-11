@@ -230,7 +230,7 @@ async function editionView(ctx: OperationContext, identity: Identity, e: Edition
       body = await openSegmentedBody(ctx.engine, { pageId: identity.id, ...(e.generation !== undefined ? { generation: e.generation } : {}),
         ...(e.versionId === null ? { pin: { revision: e.revision } } : {}), hideHeld: worldOnlyFacts(ctx.remote) });
     } catch { return 'gone'; }
-    // D11/D3 (N3-7): this edition's own generation refuses a remote window read while it holds a hidden citation block.
+    // D11/D3: this edition's own generation refuses a remote window read while it holds a hidden citation block.
     await assertSegmentedBodyPermitted(ctx, body);
     try {
       const seg = await segmentedReadDocument(ctx.engine, body);

@@ -514,7 +514,7 @@ async function buildRetrievalResponseMeta(
   if (planNotice) ctx.emitNotice?.(planNotice);
   return {
     returned_count: results.length,
-    retrieved_count: await keywordCountWithheld(ctx) ? results.length : m?.retrieved_count ?? results.length, // C3-6 (a)
+    retrieved_count: await keywordCountWithheld(ctx) ? results.length : m?.retrieved_count ?? results.length,
     ...(m ? {
       vector_enabled: m.vector_enabled,
       expansion_applied: m.expansion_applied,
@@ -672,7 +672,7 @@ async function finishExplainTarget(
   if (!prep) return undefined;
   let diag = prep.early;
   if (prep.trace) {
-    const results = await withoutHiddenCitationHits(ctx, p, rows); // carbon 8b: a remote (or `--as`) reader's trace cuts to the rows it may see
+    const results = await withoutHiddenCitationHits(ctx, p, rows); // A remote (or `--as`) reader's trace cuts to the rows it may see
     const cut = appliesHiddenCitationPolicy(ctx) && (hiddenCitationCut(p) || await targetHeldByHiddenText(ctx, p, prep.trace, results));
     const traced = diagnoseTrace(cut ? hiddenCutTrace(prep.trace, results) : prep.trace, results, { tool, arguments: explainRetryArgs(p) }, degraded);
     // A probe finding (no chunks / no vectors / stale projection / unsealed) explains an unretrieved page better than
@@ -822,9 +822,9 @@ const search: Operation = {
       const compiledAlias = names && !paging.cursor ? compileAliasOrWebsearchQuery(names, ops) : null;
       if (paging.match === 'keyword' && compiledAlias?.exclusionsOmitted) refuseCjkKeywordExclusions(ctx, p, ops, true);
       const pageParams = compiledAlias ? { ...p, query: compiledAlias.query } : (!paging.cursor ? { ...p, query: ops.compiledWebsearchQuery } : p);
-      // neon NOTE 7: a hit an alias matched is rechecked against every name, not only the one typed (a later page too).
+      // A hit an alias matched is rechecked against every name, not only the one typed (a later page too).
       const citeParams = names ? { ...p, query: (compiledAlias ?? compileAliasOrWebsearchQuery(names, ops)).query } : p;
-      const withheld = await setup(() => keywordCountWithheld(ctx)), visible = withheld ? (rows: SearchResult[]) => { markKeywordHits(rows); return withoutHiddenCitationHits(ctx, citeParams, rows); } : undefined; // C3-6 (a)
+      const withheld = await setup(() => keywordCountWithheld(ctx)), visible = withheld ? (rows: SearchResult[]) => { markKeywordHits(rows); return withoutHiddenCitationHits(ctx, citeParams, rows); } : undefined;
       const page = paging.match === 'keyword' ? await timings.stage('lexical', () => readKeywordPage(ctx.engine, pageParams, keywordOpts, paging, Math.min(limit, searchLimitCap()), names, visible)) : null;
       if (page && names) {
         if (!paging.cursor) page.meta.match_names = names;
@@ -875,7 +875,7 @@ const search: Operation = {
       ...searchOpts, anyWordFill: true, onMeta: (m) => { capturedMeta = withheldHybridMeta(m, kwWithheld); }, explain: p.explain === true, explainTarget: explainPrep?.trace,
     }).finally(searchDone.resolve);
     const opStages = async (hits: SearchResult[], first: boolean) => {
-      const capped = capVectorOnlyPages(await withoutHiddenCitationHits(ctx, p, hits), pageCap); // carbon 8c: aliases, fan-out and the page cap read the rows a reader may see
+      const capped = capVectorOnlyPages(await withoutHiddenCitationHits(ctx, p, hits), pageCap); // Aliases, fan-out and the page cap read the rows a reader may see
       const primary = capped.rows;
       const declarations = new DeclarationMemo();
       const fanned = offset === 0
@@ -906,7 +906,7 @@ const search: Operation = {
 function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryText: string, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators }: { pageCap: Parameters<typeof capVectorOnlyPages>[1];
   timings: SearchTimings; querySourceScope: SourceScope; excludePrivate: boolean; types?: string[]; where?: ReturnType<typeof whereOpParam>; plan: EvidencePlan | null; queryEmbedding: Float32Array | null; resolving: ReturnType<typeof startEntityResolution>; operators: ParsedQueryOperators }) {
   return async (hits: SearchResult[], first: boolean) => {
-    const { rows: primaryRows, meta: pageCapMeta } = capVectorOnlyPages(await withoutHiddenCitationHits(ctx, p, hits), pageCap); // carbon 8c
+    const { rows: primaryRows, meta: pageCapMeta } = capVectorOnlyPages(await withoutHiddenCitationHits(ctx, p, hits), pageCap);
     const declarations = new DeclarationMemo();
     const fanned = await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primaryRows, queryText, { ...querySourceScope, excludePrivate },
       { excludePrivate, requireSafeChunks: ctx.remote !== false, ...(types ? { types } : {}), ...querySourceScope }, () => declarations.scan(primaryRows, queryText), resolving));
@@ -1064,7 +1064,7 @@ const query: Operation = {
       }))).map(r => ({ ...r }));
       stampDeepResearchIds(results);
       return timings.stage('response', async () => {
-        const labeled = await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, results), querySourceScope.minTrust, undefined, worldOnlyFacts(ctx.remote)); // C3-6
+        const labeled = await stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, results), querySourceScope.minTrust, undefined, worldOnlyFacts(ctx.remote));
         imageMeta.retrieved_count = labeled.length; const operatorMeetings = await loadOperatorMeetings(ctx.engine, labeled); // GST-4961
         return searchOutput(ctx, p, labeled, { ...await buildRetrievalResponseMeta(ctx, querySourceScope, queryText ?? '', labeled, imageMeta, { types, operatorMeetings }), ...(plan && (plan.unit !== 'auto' || plan.explicitUnit) ? { delivery: unsupportedDelivery(plan, 'image_query_unsupported') } : {}) }, snippetCap, timings, undefined, operatorMeetings);
       });

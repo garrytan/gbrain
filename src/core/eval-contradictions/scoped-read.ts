@@ -13,7 +13,7 @@
  * its axis never describes text the caller cannot see. Text, source identity,
  * trust labels and the resolution command all come from the live rows.
  *
- * A remote reader's side is also cut by the hidden-citation rule (carbon 6): a chunk that holds a citation bullet of a
+ * A remote reader's side is also cut by the hidden-citation rule: a chunk that holds a citation bullet of a
  * page the reader cannot read, or a chunk cut from inside such a block, is not a visible side, and the finding drops
  * whole (its axis may describe the hidden text). Only a strictly trusted local caller (remote === false) skips it.
  */

@@ -316,7 +316,7 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
       '}',
     ].join('\n'),
 
-    // core-memory.ts strips hidden citation bullets only for a remote caller (carbon 4); the plugin's direct-engine core
+    // core-memory.ts strips hidden citation bullets only for a remote caller; the plugin's direct-engine core
     // read is never remote, so a call here is a bug and fails closed.
     'remote-hidden-bullets-stub': [
       'export async function withoutHiddenSourceBullets() { throw new Error("remote core memory is not served by the standalone plugin"); }',

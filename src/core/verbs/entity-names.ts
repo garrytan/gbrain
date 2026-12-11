@@ -111,7 +111,7 @@ async function lookupOne(engine: BrainEngine, sourceId: string, name: string, sc
       .catch((err: unknown) => { rethrowCapabilityRefusal(err); return []; });
     for (const s of await overlaidBoundedRows(engine, sib)) bodies.set(s.slug, s.compiled_truth);
   }
-  // Carbon 1: a remote reader's lead is never a citation bullet whose cited page it cannot read (the card's summary does the same).
+  // A remote reader's lead is never a citation bullet whose cited page it cannot read (the card's summary does the same).
   if (opts.remote) for (const [slug, body] of bodies) if (body) bodies.set(slug, await withoutHiddenSourceBullets({ engine }, sourceId, body));
   return {
     name, found: true, source_id: sourceId, slug: row.slug, title: row.title ?? row.slug, type: row.type ?? null, aka, lead: pageLead(bodies.get(row.slug) ?? null),

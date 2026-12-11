@@ -155,20 +155,20 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
 }
 
 /**
- * neon MUST 6: per call (keyed by its params object), every row withoutHiddenCitationHits already let through, by
+ * Per call (keyed by its params object), every row withoutHiddenCitationHits already let through, by
  * page, chunk and the exact text it let through. A later pass over the same call's rows (search's evidence output
  * filters its hits and its rows) keeps such a row as it is: its text may be the visible text left after a hidden
  * bullet was cut out, which no longer locates in the stored page, so a second filter would drop a public hit.
  */
 const passedHits = new WeakMap<object, Set<string>>();
-/** Carbon 8b: the calls (by params) whose hidden-citation filter dropped a row or rewrote its text. */
+/** The calls (by params) whose hidden-citation filter dropped a row or rewrote its text. */
 const cutCalls = new WeakSet<object>();
 export const hiddenCitationCut = (p: object): boolean => cutCalls.has(p);
 const hitKey = (row: SearchResult) => `${row.page_id}\0${row.chunk_index}\0${row.chunk_source}\0${typeof row.chunk_text === 'string' ? row.chunk_text : ''}`;
 
 export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown>, rows: SearchResult[]): Promise<SearchResult[]> {
   if (rows.length === 0) return rows;
-  // Vega n23: a trusted local read keeps every row, but an operator's `--as <member>` preview (its caller access applies
+  // A trusted local read keeps every row, but an operator's `--as <member>` preview (its caller access applies
   // the remote read policy) shows what that member sees.
   if (ctx.remote === false && !ctx.applyRemoteReadPolicy && !(await import('./private-visibility.ts')).currentCallerAccess().applyRemoteReadPolicy) return rows;
   const passed = passedHits.get(p) ?? new Set<string>();
@@ -198,7 +198,7 @@ async function filterHiddenCitationHits(ctx: OperationContext, p: Record<string,
   const query = collapseWebsearchDashRuns(parseQueryOperatorsSafe(raw).compiledWebsearchQuery).trim();
   const kept: Array<SearchResult | null> = [];
   const recheck: Array<{ at: number; text: string }> = [];
-  // C3-5: a hit cut inside a hidden citation block (no bullet line for the text filter below) never surfaces.
+  // A hit cut inside a hidden citation block (no bullet line for the text filter below) never surfaces.
   const input = new Set(rows);
   for (const row of await withoutHiddenCitationChunks(ctx, rows, p)) {
     const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
@@ -211,7 +211,7 @@ async function filterHiddenCitationHits(ctx: OperationContext, p: Record<string,
     if (visible === text && !cut) { kept.push(row); continue; }
     // A chunk that held only hidden citation text never surfaces; a vector/hybrid hit keeps its visible text.
     if (!visible.trim()) continue;
-    // N3-4: a keyword-only hit stays only when its query still matches the visible text and title by the engine's own
+    // A keyword-only hit stays only when its query still matches the visible text and title by the engine's own
     // full-text match (CJK: the engine's substring terms), so a query for hidden words answers like one for absent words.
     if (query && row.keyword_hit === true) recheck.push({ at: kept.length, text: `${visible}\n${row.title ?? ''}` });
     kept.push({ ...row, chunk_text: visible });

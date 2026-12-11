@@ -439,7 +439,7 @@ function envelopeText(text: string, quarantined: QuarantinedView | null, trust: 
 async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocument, chunkId: number, contextLines: number, maxBytes: number, revision: string):
   Promise<{ window: WindowSlice | null; chunkText: string; anchor: 'stored_span' | 'located' | 'chunk_only'; span?: { byte_start: number; byte_end: number } }> {
   const row = await ctx.engine.readWindowChunk(chunkId, Number(page.id));
-  // C3-5: a chunk cut inside a citation block this caller cannot see answers like a chunk that is not on the page.
+  // A chunk cut inside a citation block this caller cannot see answers like a chunk that is not on the page.
   const checked = !row || (doc.segments && !doc.segments.body.rows.some(r => r.occurrenceId === Number(row.occurrence_id))) ? []
     : await withoutHiddenCitationChunks(ctx, [{ page_id: Number(page.id), chunk_source: row.chunk_source, chunk_text: row.chunk_text,
       projected_byte_start: row.projected_byte_start == null ? null : Number(row.projected_byte_start), projected_byte_end: row.projected_byte_end == null ? null : Number(row.projected_byte_end) }]);
@@ -730,7 +730,7 @@ export async function assertSegmentedReadsPermitted(ctx: OperationContext, page:
   await assertSegmentedBodyPermitted(ctx, await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...pin, revision } }));
 }
 
-/** The same check on a body already opened (an edition's own generation), each region scanned whole (N3-7). */
+/** The same check on a body already opened (an edition's own generation), each region scanned whole. */
 export async function assertSegmentedBodyPermitted(ctx: OperationContext, body: SegmentedBody): Promise<void> {
   if (appliesHiddenCitationPolicy(ctx) && await remoteSourceHidesAnyOnce(ctx, ctx.engine, body.sourceId)) await assertNoHiddenSourceBlocks(ctx, body.sourceId, await segmentedRegionTexts(ctx.engine, body), 'This page');
 }
@@ -754,7 +754,7 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   if (isSegmentedPage(page)) {
     // D3: a segmented body's citation blocks can cross segment boundaries, so a remote window, grep or fetch read
     // refuses (named reason) while any hidden one exists, instead of splicing raw segment bytes around it.
-    if (mode !== 'none') await assertSegmentedReadsPermitted(ctx, page, input.pin, revision); // none: tailDigest withholds (N3-7)
+    if (mode !== 'none') await assertSegmentedReadsPermitted(ctx, page, input.pin, revision); // none: tailDigest withholds
     ({ doc, size } = await segmentedWindows(ctx, input, req, mode));
   }
   else {
