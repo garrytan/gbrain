@@ -102,38 +102,55 @@ export function imessageHelper(opts: IMessageHelperOpts): IMessageHelper {
   }
   return {
     async threads(activeSince, signal) {
-      const params: Record<string, string> = {
-        limit: String(IMESSAGE_THREADS_LIMIT),
-        include_last_message: 'false',
-        ...(activeSince ? { active_since: activeSince } : {}),
-      };
-      const body = await get('/v1/imessage/threads', params, signal);
-      if (!Array.isArray(body.data)) throw new IMessageShapeDriftError('threads.data');
-      const meta = body.meta;
-      const echoed = meta && typeof meta === 'object' && 'active_since' in meta ? meta.active_since : undefined;
-      const echoedMs = typeof echoed === 'string' ? Date.parse(echoed) : NaN;
       const requestedMs = activeSince ? Date.parse(activeSince) : NaN;
-      const complete = Number.isFinite(echoedMs) && Number.isFinite(requestedMs) && echoedMs <= requestedMs;
-      const threads = body.data.map((raw: Record<string, unknown>) => {
-        const threadId = str(raw?.thread_id);
-        if (!threadId) throw new IMessageShapeDriftError('threads.data[].thread_id');
-        const lastMessageAt = raw.last_message_at ?? null;
-        if (lastMessageAt !== null && !(typeof lastMessageAt === 'string' && Number.isFinite(Date.parse(lastMessageAt)))) {
-          throw new IMessageShapeDriftError('threads.data[].last_message_at');
+      const byId = new Map<string, IMessageThread>();
+      let complete = false;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const offset = page * IMESSAGE_THREADS_LIMIT;
+        const params: Record<string, string> = {
+          limit: String(IMESSAGE_THREADS_LIMIT),
+          include_last_message: 'false',
+          ...(activeSince ? { active_since: activeSince } : {}),
+          ...(offset > 0 ? { offset: String(offset) } : {}),
+        };
+        const body = await get('/v1/imessage/threads', params, signal);
+        if (!Array.isArray(body.data)) throw new IMessageShapeDriftError('threads.data');
+        const meta = body.meta && typeof body.meta === 'object' ? body.meta as Record<string, unknown> : {};
+        const echoed = meta.active_since;
+        const echoedMs = typeof echoed === 'string' ? Date.parse(echoed) : NaN;
+        const pageComplete = Number.isFinite(echoedMs) && Number.isFinite(requestedMs) && echoedMs <= requestedMs;
+        for (const raw of body.data as Record<string, unknown>[]) {
+          const threadId = str(raw?.thread_id);
+          if (!threadId) throw new IMessageShapeDriftError('threads.data[].thread_id');
+          const lastMessageAt = raw.last_message_at ?? null;
+          if (lastMessageAt !== null && !(typeof lastMessageAt === 'string' && Number.isFinite(Date.parse(lastMessageAt)))) {
+            throw new IMessageShapeDriftError('threads.data[].last_message_at');
+          }
+          const floor = raw.first_active_rowid;
+          const firstActiveRowid = pageComplete && typeof floor === 'number' && Number.isSafeInteger(floor) && floor > 0 ? floor : undefined;
+          const entry: IMessageThread = { threadId, displayName: str(raw.display_name), participants: Array.isArray(raw.participants) ? raw.participants.filter((p): p is string => typeof p === 'string') : [],
+            isGroup: raw.is_group === true, lastMessageAt, firstActiveRowid };
+          const existing = byId.get(threadId);
+          if (!existing) byId.set(threadId, entry);
+          else if (entry.firstActiveRowid !== undefined && (existing.firstActiveRowid === undefined || entry.firstActiveRowid < existing.firstActiveRowid)) {
+            byId.set(threadId, { ...existing, firstActiveRowid: entry.firstActiveRowid });
+          }
         }
-        const floor = raw.first_active_rowid;
-        const firstActiveRowid = complete && typeof floor === 'number' && Number.isSafeInteger(floor) && floor > 0 ? floor : undefined;
-        return { threadId, displayName: str(raw.display_name), participants: Array.isArray(raw.participants) ? raw.participants.filter((p): p is string => typeof p === 'string') : [],
-          isGroup: raw.is_group === true, lastMessageAt, firstActiveRowid };
-      });
-      return { threads, complete };
+        if (!pageComplete) return { threads: [...byId.values()], complete: false };
+        if (meta.has_more !== true) { complete = true; break; }
+      }
+      return { threads: [...byId.values()], complete };
     },
     async messages(threadId, sinceIso, signal, afterRowid) {
       const out: IMessageMessage[] = [];
       let cursor: string | null = null;
+      const sinceMs = Date.parse(sinceIso);
+      // Reader.messageSQL applies strict `m.date > since_iso`; step back 1ms so messages exactly at sinceIso are included
+      // while the post-filter below still enforces `timestamp >= sinceIso`.
+      const initialSinceIso = Number.isFinite(sinceMs) ? new Date(sinceMs - 1).toISOString() : sinceIso;
       for (let page = 0; page < MAX_PAGES; page++) {
         const body = await get('/v1/imessage/thread', { thread_id: threadId, limit: String(MESSAGES_PAGE),
-          ...(cursor ? { since_rowid: cursor } : { since_iso: sinceIso, ...(afterRowid === undefined ? {} : { since_rowid: String(afterRowid) }) }) }, signal);
+          ...(cursor ? { since_rowid: cursor } : { since_iso: initialSinceIso, ...(afterRowid === undefined ? {} : { since_rowid: String(afterRowid) }) }) }, signal);
         const data = body.data as Record<string, unknown> | undefined;
         if (!data || !Array.isArray(data.messages)) throw new IMessageShapeDriftError('thread.data.messages');
         for (const raw of data.messages as Record<string, unknown>[]) out.push(parseMessage(raw));

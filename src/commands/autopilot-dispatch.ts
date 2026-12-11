@@ -789,10 +789,11 @@ export async function submitAutoDrains(
       // #10674: a clean window stop (completed, stopped='window', 0 failures)
       // with backlog still above threshold reopens the same UTC day under
       // `<dayKey>:<n>`, still bounded by the daily cap above.
+      const candidateKeys = Array.from({ length: maxJobsToday + 1 }, (_, i) => (i === 0 ? dayKey : `${dayKey}:${i}`));
       const prior = await engine.executeRaw<{ idempotency_key: string; status: string; stopped: string | null; failures: string | null }>(
         `SELECT idempotency_key, status, result->>'stopped' AS stopped, result->>'failure_count' AS failures FROM minion_jobs
-          WHERE idempotency_key = $1 OR left(idempotency_key, length($1::text) + 1) = $1::text || ':' ORDER BY id DESC LIMIT 1`,
-        [dayKey],
+          WHERE idempotency_key = ANY($1::text[]) ORDER BY id DESC LIMIT 1`,
+        [candidateKeys],
       );
       if (prior.length > 0) {
         const last = prior[0]!;

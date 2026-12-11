@@ -34,8 +34,8 @@ function gmailFetcher(sentAt: number) {
     if (u.pathname.endsWith('/users/me/profile')) return json({ emailAddress: config.g_account, historyId: '5000' });
     if (u.pathname.endsWith('/users/me/messages')) {
       const q = u.searchParams.get('q') ?? '';
-      const after = Number(/after:(d+)/.exec(q)?.[1] ?? 0) * 1000;
-      const before = Number(/before:(d+)/.exec(q)?.[1] ?? Infinity) * 1000;
+      const after = Number(/after:(\d+)/.exec(q)?.[1] ?? 0) * 1000;
+      const before = Number(/before:(\d+)/.exec(q)?.[1] ?? Infinity) * 1000;
       const messages = sentAt >= after && sentAt < before ? [{ id: '18ff00000000b911', threadId: tid }] : [];
       return json({ messages });
     }
@@ -127,3 +127,38 @@ for (const { refuse, grace } of [
     }
   }), 180_000);
 }
+
+test('#9011: pending Gmail write that commits before staged checkpoint publish derives its loop before cursor advances', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const f = await boundSource(engine, config);
+    const cfg = parseGoogleSourceConfig(config, f.dir);
+    const sentAt = Date.now() - 48 * 3_600_000;
+    const fetcher = gmailFetcher(sentAt);
+    const loopRows = () => engine.executeRaw<{ id: number; status: string }>(
+      "SELECT id, status FROM open_loops WHERE source_id=$1 ORDER BY id",
+      [f.id],
+    );
+    let released = false;
+    installFaultHook(async (point, detail) => {
+      if (point !== 'consumer:preparing' || released) return;
+      const [row] = await engine.executeRaw<{ kind: string }>(
+        "SELECT intent->>'kind' AS kind FROM persistence_requests WHERE id=$1::uuid",
+        [detail.writeId],
+      );
+      if (row?.kind !== 'connector_v2_import') return;
+      released = true;
+      // Delay past ITEM_WAIT_MS so importMarkdown returns pending=true,
+      // then commit before saveGoogleState/publishStaged finishes.
+      await new Promise((r) => setTimeout(r, 2_500));
+    });
+    try {
+      const result = await runGoogleSync(engine, f.id, cfg, options, fetcher);
+      expect(result.status).not.toBe('partial');
+      expect((await loopRows()).length).toBe(1);
+    } finally {
+      await settleConnectorWrites(engine, f.id).catch(() => {});
+      await disposePersistenceConsumer(engine);
+      installFaultHook(undefined);
+    }
+  }
+}), 180_000);

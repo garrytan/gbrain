@@ -22,16 +22,16 @@ const COMPANION_WINDOW = 8 * 1024;
 const STREAM_CARRY_MAX = 64 * 1024;
 
 const LINK_START_RE = /https?:\/\//gi;
-const SIGNED_PARAM_RE = /(?:[?&;]|%26|%3F)(?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Key-Pair-Id|Authorization)(?:=|%3D)/i;
-const SIGNATURE_RE = /(?:[?&;]|%26|%3F)Signature(?:=|%3D)/i;
-const EXPIRES_RE = /(?:[?&;]|%26|%3F)Expires(?:=|%3D)/i;
-const SIG_RE = /(?:[?&;]|%26|%3F)sig(?:=|%3D)/i;
-const SV_RE = /(?:[?&;]|%26|%3F)sv(?:=|%3D)/i;
-const TOKEN_RE = /(?:[?&;]|%26|%3F)token(?:=|%3D)/i;
+const SIGNED_PARAM_RE = /(?:[?&;]|%26(?:(?:amp|%2338|%23x26)(?:%3B|;))?|%3F)(?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Key-Pair-Id|Authorization)(?:=|%3D)/i;
+const SIGNATURE_RE = /(?:[?&;]|%26(?:(?:amp|%2338|%23x26)(?:%3B|;))?|%3F)Signature(?:=|%3D)/i;
+const EXPIRES_RE = /(?:[?&;]|%26(?:(?:amp|%2338|%23x26)(?:%3B|;))?|%3F)Expires(?:=|%3D)/i;
+const SIG_RE = /(?:[?&;]|%26(?:(?:amp|%2338|%23x26)(?:%3B|;))?|%3F)sig(?:=|%3D)/i;
+const SV_RE = /(?:[?&;]|%26(?:(?:amp|%2338|%23x26)(?:%3B|;))?|%3F)sv(?:=|%3D)/i;
+const TOKEN_RE = /(?:[?&;]|%26(?:(?:amp|%2338|%23x26)(?:%3B|;))?|%3F)token(?:=|%3D)/i;
 const SIGN_PATH_RE = /\/storage\/v1\/(?:object\/(?:upload\/)?|render\/image\/)sign\/|%2Fstorage%2Fv1%2F(?:object%2F(?:upload%2F)?|render%2Fimage%2F)sign%2F/i;
-const NESTED_RE = /%(?:26|3F)(?:X-Amz-|X-Goog-|AWSAccessKeyId|GoogleAccessId|Signature|sig|token|Authorization)|%2F(?:object|render)%2F/i;
-const AMZ_RE = /(?:[?&;]|%26|%3F)(?:X-Amz-|AWSAccessKeyId(?:=|%3D))/i;
-const GOOG_RE = /(?:[?&;]|%26|%3F)(?:X-Goog-|GoogleAccessId(?:=|%3D))/i;
+const NESTED_RE = /(?:%26(?:(?:amp|%2338|%23x26)(?:%3B|;))?|%3F)(?:X-Amz-|X-Goog-|AWSAccessKeyId|GoogleAccessId|Signature|sig|token|Authorization)|%2F(?:object|render)%2F/i;
+const AMZ_RE = /(?:[?&;]|%26(?:(?:amp|%2338|%23x26)(?:%3B|;))?|%3F)(?:X-Amz-|AWSAccessKeyId(?:=|%3D))/i;
+const GOOG_RE = /(?:[?&;]|%26(?:(?:amp|%2338|%23x26)(?:%3B|;))?|%3F)(?:X-Goog-|GoogleAccessId(?:=|%3D))/i;
 const SUPABASE_SIGNED_PATH = /\/(?:object\/(?:upload\/)?|render\/image\/)sign\/([^/?#]+)\/([^?#]+)/i;
 /**
  * Layer 2: a line break; a Supabase sign path (after `/storage/v1` or at the start of a relative path, with literal,
@@ -39,7 +39,7 @@ const SUPABASE_SIGNED_PATH = /\/(?:object\/(?:upload\/)?|render\/image\/)sign\/(
  * parameter (`Expires`, `Policy` or `Key-Pair-Id` for `Signature`, `sv` for `sig`); or a credential parameter, each with
  * its `=`.
  */
-const CREDENTIAL_RE = /(\n)|((?:\/storage\/v1|%2Fstorage%2Fv1|(?<![\w.~%-]))(?:\/(?:object\/(?:upload\/)?|render\/image\/)sign\/|%2F(?:object%2F(?:upload%2F)?|render%2Fimage%2F)sign%2F)|(?:\\\/storage\\\/v1|(?<![\w.~%-]))\\\/(?:object\\\/(?:upload\\\/)?|render\\\/image\\\/)sign\\\/)|(?:[?&;]|%26|%3F|\\u0026)(?:(Expires|Policy|Key-Pair-Id|sv)|(X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Authorization|Signature|sig|token))(?:=|%3D)/gi;
+const CREDENTIAL_RE = /(\n)|((?:\/storage\/v1|%2Fstorage%2Fv1|(?<![\w.~%-]))(?:\/(?:object\/(?:upload\/)?|render\/image\/)sign\/|%2F(?:object%2F(?:upload%2F)?|render%2Fimage%2F)sign%2F)|(?:\\\/storage\\\/v1|(?<![\w.~%-]))\\\/(?:object\\\/(?:upload\\\/)?|render\\\/image\\\/)sign\\\/)|(?:[?&;]|%26(?:(?:amp|%2338|%23x26)(?:%3B|;))?|%3F|\\u0026)(?:(Expires|Policy|Key-Pair-Id|sv)|(X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Authorization|Signature|sig|token))(?:=|%3D)/gi;
 /** A credential value: URL-safe characters, percent escapes and Markdown backslash escapes (`aws4\_request`). */
 const VALUE_RAW_RE = /(?:[A-Za-z0-9._~+/=%-]|\\[!-/:-@[\]^_`{-~])*/y;
 /** After an encoded separator-equals (`%3D`), an encoded `%26` or `%3F` starts the next parameter rather than continuing the value. */

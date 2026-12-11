@@ -192,23 +192,39 @@ async function flushPendingLoopDerivations(deps: GoogleSyncDeps, state: GoogleSo
   const managed = deps.managed;
   const queue = deps.pendingLoopDerivations;
   if (!managed || !queue?.length) return;
+  const prevLoopState = deps.loopState;
+  deps.loopState = state;
   const remaining: typeof queue = [];
-  for (const item of queue) {
-    const outcome = managed.writeOutcome(item.writeId);
-    if (outcome === 'pending') { remaining.push(item); continue; }
-    if (outcome === 'purged') { delete state.loop_grace_holds?.[item.thread.threadId]; continue; }
-    if (outcome === 'failed') continue;
-    await deriveThreadLoops(deps, item.thread, item.slug, item.tier, item.newestMs, item.summary);
+  try {
+    for (const item of queue) {
+      const outcome = managed.writeOutcome(item.writeId);
+      if (outcome === 'pending') { remaining.push(item); continue; }
+      if (outcome === 'purged') { delete state.loop_grace_holds?.[item.thread.threadId]; continue; }
+      if (outcome === 'failed') continue;
+      await deriveThreadLoops(deps, item.thread, item.slug, item.tier, item.newestMs, item.summary);
+    }
+    queue.length = 0;
+    queue.push(...remaining);
+  } finally {
+    deps.loopState = prevLoopState;
   }
-  queue.length = 0;
-  queue.push(...remaining);
 }
 
-async function saveGoogleState(deps: GoogleSyncDeps, state: GoogleSourceState): Promise<void> {
+function bindPendingLoopFlush(deps: GoogleSyncDeps): void {
+  deps.managed?.onBeforeStagePublish(async (stageState) => {
+    const target = stageState as GoogleSourceState;
+    await flushPendingLoopDerivations(deps, target);
+    if (deps.loopState && deps.loopState !== target && target.loop_grace_holds) {
+      deps.loopState.loop_grace_holds = { ...target.loop_grace_holds };
+    }
+  });
+}
+
+async function saveGoogleState(deps: GoogleSyncDeps, state: GoogleSourceState, fresh = false, newestContentAt?: string): Promise<void> {
   if (deps.managed) {
     await deps.managed.drainPending();
     await flushPendingLoopDerivations(deps, state);
-    await deps.managed.saveState(state);
+    await deps.managed.saveState(state, fresh, newestContentAt);
   } else {
     writeGoogleState(deps.cfg.dir, state);
   }
@@ -299,7 +315,9 @@ async function processThread(
     summary.attachmentInspection[state] = (summary.attachmentInspection[state] ?? 0) + 1;
   }
   if (importOut.pendingWriteId) {
-    // #9011: defer open-loop, grace-hold, and extraction derivation until this page publication commits.
+    // #9011: mark processed so same-run grace settlement never acts on a stale revision or re-fetches,
+    // while deferring open-loop, grace-hold, and extraction derivation until publication commits.
+    deps.processedThreads.add(thread.threadId);
     deps.pendingLoopDerivations?.push({ writeId: importOut.pendingWriteId, thread, slug, tier, newestMs, summary });
     return thread;
   }
@@ -1132,6 +1150,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
   const privateSenders = cfg.privateSendersFile ? loadPrivateSenders(cfg.privateSendersFile) : null;
   const deps: GoogleSyncDeps = { engine, sourceId, cfg, opts, entry, myAddresses: await ownerAddressSet(engine, entry, cfg.services.includes('gmail'), log), log, tick, exclusion: NO_EXCLUSION, extractCandidates: [], managed, processedThreads: new Set(),
     privateSenders, redactCredentials: await gmailRedactionOn(engine), pendingLoopDerivations: [] };
+  bindPendingLoopFlush(deps);
 
   const summary: GoogleSyncSummary = {
     status: 'synced',
@@ -1258,7 +1277,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
         gmailSweepOk = await sweepGmail({ deps, gmail, state, activePack, summary, countedSlugs, holds, walked: new Set() }, async () => {
           // #5581: current mail is complete but the backfill is not: bank freshness now, while the managed lease can still write.
           if (managed && summary.status !== 'partial' && !summary.limitStopped && !opts.signal?.aborted) {
-            await managed.saveState(state, true, new Date(state.gmail_newest_ms ?? Date.now()).toISOString());
+            await saveGoogleState(deps, state, true, new Date(state.gmail_newest_ms ?? Date.now()).toISOString());
           }
         });
         reached.add('gmail');
@@ -1314,7 +1333,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
     if (managed && !opts.signal?.aborted) await forgetRefusedPurgedThreads(deps, managed, state);
     state.item_holds = holds.finish();
     if (managed) {
-      if (summary.status !== 'partial' && gmailSweepOk) await managed.saveState(state, true, new Date(state.gmail_newest_ms ?? Date.now()).toISOString());
+      if (summary.status !== 'partial' && gmailSweepOk) await saveGoogleState(deps, state, true, new Date(state.gmail_newest_ms ?? Date.now()).toISOString());
       // A partial run keeps the cursor its mid-run checkpoints committed and publishes changed holds plus the loop recovery state (#5867/#5868).
       else if (!opts.signal?.aborted) await managed.publishHolds(emptyState() as unknown as Record<string, unknown>, state.item_holds, loopRecoveryState(state));
     } else writeGoogleState(cfg.dir, state);

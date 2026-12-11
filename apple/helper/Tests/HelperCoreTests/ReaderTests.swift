@@ -106,11 +106,19 @@ import Testing
         fixture.exec("UPDATE chat_message_join SET message_date = \(minutes(20)) WHERE message_id = 4")
         fixture.message(5, chat: 5, text: "old", date: minutes(1))
         fixture.message(6, chat: 5, text: "Loved", date: minutes(9), association: 2000)
-        let result = try reader(fixture).listThreads(limit: 1, includeLastMessage: true, activeSince: AppleTime.date(fromRaw: minutes(4)))
+        let bound = AppleTime.date(fromRaw: minutes(4))
+        let result = try reader(fixture).listThreads(limit: 30, includeLastMessage: true, activeSince: bound)
         #expect(result.data.map(\.threadId) == ["lag", "secs", "bound"])
         #expect(result.data.map(\.lastMessageAt) == ["2026-01-01T00:10:00.000Z", "2026-01-01T00:07:00.000Z", "2026-01-01T00:04:00.000Z"])
         #expect(result.data.allSatisfy { $0.lastMessage == nil })
         #expect(result.meta.activeSince == "2026-01-01T00:04:00.000Z")
+        #expect(result.meta.hasMore == false)
+        let page1 = try reader(fixture).listThreads(limit: 2, includeLastMessage: false, activeSince: bound, offset: 0)
+        #expect(page1.data.map(\.threadId) == ["lag", "secs"])
+        #expect(page1.meta.hasMore == true)
+        let page2 = try reader(fixture).listThreads(limit: 2, includeLastMessage: false, activeSince: bound, offset: 2)
+        #expect(page2.data.map(\.threadId) == ["bound"])
+        #expect(page2.meta.hasMore == false)
     }
 
     @Test func activeSinceDoesNotRenormalizeLegacySecondsNearTheReferenceEpoch() throws {

@@ -300,9 +300,10 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     const window = chatWindow(ch, cfg, runStart);
     const from = Date.parse(window.from);
     const to = Date.parse(window.to);
-    // A chat whose newest message is older than the window is not read: its days in the window have no messages. A chat
-    // the helper lists with no newest-message time is read, so its days are never deleted on a guess.
-    const recent = !!thread && (thread.lastMessageAt === null || Date.parse(thread.lastMessageAt) >= from);
+    // When the helper confirmed active_since (computing lastMessageAt from message.date), a chat whose newest message is
+    // older than the window is not read. On a legacy helper that ignored active_since, never treat a previewless join-table
+    // lastMessageAt as proof of absence.
+    const recent = !!thread && (!complete || thread.lastMessageAt === null || Date.parse(thread.lastMessageAt) >= from);
     const retries = dueDays.get(chatKey);
     const byDay = new Map<string, IMessageMessage[]>();
     for (const m of recent ? await readMessages(thread!, window.from) : []) {
@@ -322,12 +323,12 @@ async function runIMessageSyncInner(engine: BrainEngine, sourceId: string, cfg: 
     for (const day of Object.keys(ch.days)) {
       const start = slackDayStartMs(day, cfg.timezone);
       if (byDay.has(day) || retries?.has(day) || start < from || start >= to) continue;
-      deleteDay(chatKey, day, !!thread);
+      deleteDay(chatKey, day, !!thread || complete);
     }
     for (const day of retries ?? []) {
       const key = `${chatKey}/${day}`;
       if (byDay.has(day) || !holds.shouldAttempt(key)) continue;
-      await handle(key, () => thread ? rebuildDay(thread, chatKey, day) : deleteDayIfPresent(chatKey, day, false),
+      await handle(key, () => thread ? rebuildDay(thread, chatKey, day) : deleteDayIfPresent(chatKey, day, complete),
         slugifyPath(imessagePagePath(chatKey, day)));
     }
     horizons.set(chatKey, closeCoverageWindow(ch, cfg.lookbackDays));

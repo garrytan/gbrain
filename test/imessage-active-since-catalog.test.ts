@@ -79,9 +79,10 @@ describe('imessage threads wire contract and active_since catalog (#10780)', () 
     const { id, cfg } = await imessageSource({ i_history_days: 1 });
     const res = await run(id, cfg, fake);
     expect(res.added).toBe(total);
-    expect(fake.listQueries!.length).toBe(1);
+    expect(fake.listQueries!.length).toBe(2);
     expect(fake.listQueries![0]!.get('include_last_message')).toBe('false');
     expect(fake.listQueries![0]!.get('active_since')).toBe('2026-06-14T00:00:00.000Z');
+    expect(fake.listQueries![1]!.get('offset')).toBe(String(IMESSAGE_THREADS_LIMIT));
     // Every detail read passes since_rowid = first_active_rowid - 1 so SQLite seeks past history.
     expect(fake.detailQueries!.length).toBe(total);
     expect(fake.detailQueries!.every(q => Number(q.get('since_rowid')) >= 4999)).toBe(true);
@@ -110,4 +111,43 @@ describe('imessage threads wire contract and active_since catalog (#10780)', () 
     const second = await run(id, cfg, fake, { now: NOW + 60_000 });
     expect(second.deleted).toBe(0);
   }, 60_000);
+
+  test('includes a sole message at exact midnight window.from (strict since_iso > compatibility)', async () => {
+    const midnight = Date.parse('2026-06-14T00:00:00.000Z');
+    const fake: FakeHelper = {
+      token: HELPER_TEST_TOKEN,
+      calls: [],
+      chats: [{
+        threadId: '+15555570001',
+        displayName: 'Midnight',
+        participants: ['+15555570001'],
+        messages: [{ rowid: 77, at: midnight, text: 'Exact boundary message' }],
+      }],
+    };
+    const { id, cfg } = await imessageSource({ i_history_days: 1 });
+    const first = await run(id, cfg, fake);
+    expect(first.added).toBe(1);
+    const second = await run(id, cfg, fake, { now: NOW + 60_000 });
+    expect(second.deleted).toBe(0);
+  });
+
+  test('legacy helper with lagging previewless last_message_at still reads listed chat and keeps valid day', async () => {
+    const fake: FakeHelper = {
+      token: HELPER_TEST_TOKEN,
+      calls: [],
+      legacy: true,
+      threadRow: (row) => ({ ...row, last_message_at: '2026-06-01T00:00:00.000Z' }),
+      chats: [{
+        threadId: '+15555570002',
+        displayName: 'Lagging Join Date',
+        participants: ['+15555570002'],
+        messages: [{ rowid: 88, at: at(0, 9), text: 'Recent message despite old join date' }],
+      }],
+    };
+    const { id, cfg } = await imessageSource({ i_history_days: 1 });
+    const first = await run(id, cfg, fake);
+    expect(first.added).toBe(1);
+    const second = await run(id, cfg, fake, { now: NOW + 60_000 });
+    expect(second.deleted).toBe(0);
+  });
 });

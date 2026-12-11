@@ -61,6 +61,16 @@ describe('parseServePort and listenOrRefuse boundary', () => {
     let caught: unknown;
     try { parse!(['--http', '--port', value]); } catch (e) { caught = e; }
     expectInvalidParams(caught, refusal(value));
+    let eqCaught: unknown;
+    try { parse!(['--http', `--port=${value}`]); } catch (e) { eqCaught = e; }
+    expectInvalidParams(eqCaught, refusal(value));
+  });
+
+  test('parseServePort accepts --port=4000 and refuses empty --port=', () => {
+    expect(listen.parseServePort(['--http', '--port=4000'])).toBe(4000);
+    let caught: unknown;
+    try { listen.parseServePort(['--http', '--port=']); } catch (e) { caught = e; }
+    expectInvalidParams(caught, MISSING);
   });
 
   test('listenOrRefuse at port 65535 never suggests invalid port 65536', async () => {

@@ -59,10 +59,11 @@ public final class IMessageSource: SourceModule {
         try db.validateSchema()
         let reader = Reader(db: db)
         if path == "/v1/imessage/threads" {
-            let limit = try Self.intParam(query, "limit", 1...200) ?? 30
-            let includeLast = try Self.boolParam(query, "include_last_message", default: true)
             let activeSince = try Self.dateParam(query, "active_since")
-            let result = try reader.listThreads(limit: Int(limit), includeLastMessage: includeLast, activeSince: activeSince)
+            let limit = try Self.intParam(query, "limit", 1...200) ?? (activeSince != nil ? 200 : 30)
+            let offset = try Self.intParam(query, "offset", 0...Int64(Int.max)) ?? 0
+            let includeLast = try Self.boolParam(query, "include_last_message", default: true)
+            let result = try reader.listThreads(limit: Int(limit), includeLastMessage: includeLast, activeSince: activeSince, offset: Int(offset))
             return (response: .json(200, result), rows: result.data.count)
         }
         let selector = try Self.selector(query)

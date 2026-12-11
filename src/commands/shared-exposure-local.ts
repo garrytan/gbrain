@@ -40,7 +40,7 @@ export function botHarnessForWorkspace(workspace: string | null | undefined, hom
 export function exposureServesVia(launcher: string | null | undefined = resolveGbrainBin()): ExposureServes {
   if (!launcher || (!launcher.startsWith('/') && !isAbsolute(launcher))) return null;
   try {
-    const read = readServesStatus(launcher);
+    const read = readServesStatus(launcher, { timeoutMs: 5_000 });
     return 'status' in read ? read.status.serves : null;
   } catch { // silent-read-ok: unreadable serves probe keeps shared-token notice active
     return null;

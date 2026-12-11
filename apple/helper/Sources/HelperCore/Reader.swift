@@ -46,6 +46,7 @@ public struct ListMeta: Encodable {
     public let count: Int
     public let undecodable: Int
     public let activeSince: String?
+    public let hasMore: Bool?
 }
 
 public struct Envelope<Data: Encodable, Meta: Encodable>: Encodable {
@@ -87,13 +88,21 @@ public final class Reader {
         self.db = db
     }
 
-    /// With `activeSince`, every thread with a non-reaction message at or after it, by message time, without previews or a limit.
-    public func listThreads(limit: Int, includeLastMessage: Bool, activeSince: Date? = nil) throws -> Envelope<[ThreadSummary], ListMeta> {
+    /// With `activeSince`, pages through threads with a non-reaction message at or after it, by message time, without previews.
+    public func listThreads(limit: Int, includeLastMessage: Bool, activeSince: Date? = nil, offset: Int = 0) throws -> Envelope<[ThreadSummary], ListMeta> {
         var rows: [(String, Int64, Int64?)] = []
         let raw = activeSince.map(AppleTime.raw(from:))
-        let binds: [SQLValue] = raw.map { dateRangeBinds($0) + [.int($0)] } ?? [.int(Int64(limit))]
+        let binds: [SQLValue] = raw.map { dateRangeBinds($0) + [.int($0), .int(Int64(limit + 1)), .int(Int64(offset))] } ?? [.int(Int64(limit))]
         try db.query(raw == nil ? listSQL() : activeSQL(), binds) { row in
             if let identifier = row.text(0) { rows.append((identifier, row.int(1), raw == nil ? nil : row.int(2))) }
+        }
+        let hasMore: Bool?
+        if raw != nil {
+            let more = rows.count > limit
+            if more { rows.removeLast(rows.count - limit) }
+            hasMore = more
+        } else {
+            hasMore = nil
         }
         var threads: [ThreadSummary] = []
         var undecodable = 0
@@ -111,7 +120,7 @@ public final class Reader {
             threads.append(summary(identifier: identifier, chats: chats, participants: participants, last: last,
                                    lastMessageAt: lastMessageAt, firstActiveRowid: firstActiveRowid))
         }
-        return Envelope(data: threads, meta: ListMeta(count: threads.count, undecodable: undecodable, activeSince: activeSince.map(AppleTime.iso)))
+        return Envelope(data: threads, meta: ListMeta(count: threads.count, undecodable: undecodable, activeSince: activeSince.map(AppleTime.iso), hasMore: hasMore))
     }
 
     public func getThread(_ selector: ThreadSelector, sinceRowid: Int64?, since: Date?, limit: Int, includeReactions: Bool) throws -> Envelope<ThreadPage, PageMeta>? {
@@ -323,7 +332,8 @@ public final class Reader {
         )
         SELECT names.ident, MAX(recent.last) AS last, MIN(recent.first_rowid)
         FROM recent JOIN chat c ON c.ROWID = recent.chat_id JOIN names ON names.key = lower(\(ident))
-        GROUP BY names.key ORDER BY last DESC
+        GROUP BY names.key ORDER BY last DESC, names.key ASC
+        LIMIT ? OFFSET ?
         """
     }
 

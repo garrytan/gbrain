@@ -66,6 +66,6 @@ describe('autopilot auto-drain wiring', () => {
     // is the dedup; a pre-check on it avoids counting idempotency-hit re-submits.
     const drainBlock = DISPATCH_SRC.slice(DISPATCH_SRC.indexOf("'extract-atoms-drain'"));
     expect(drainBlock.slice(0, 900)).not.toContain('maxWaiting');
-    expect(SRC).toContain("WHERE idempotency_key = $1 OR left(idempotency_key, length($1::text) + 1) = $1::text || ':' ORDER BY id DESC LIMIT 1");
+    expect(SRC).toContain("WHERE idempotency_key = ANY($1::text[]) ORDER BY id DESC LIMIT 1");
   });
 });

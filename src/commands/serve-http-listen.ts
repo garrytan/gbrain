@@ -23,8 +23,13 @@ export interface AdoptableServer { server: Server; adopt(handler: HttpRequestHan
  */
 export function parseServePort(args: readonly string[]): number {
   let first: number | undefined;
-  for (let i = args.indexOf('--port'); i >= 0; i = args.indexOf('--port', i + 1)) {
-    const parsed = intFlagValue(args[i + 1], '--port', { min: 1, max: 65535, example: 3131 });
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    let raw: string | undefined;
+    if (arg === '--port') raw = args[++i];
+    else if (arg.startsWith('--port=')) raw = arg.slice('--port='.length);
+    else continue;
+    const parsed = intFlagValue(raw, '--port', { min: 1, max: 65535, example: 3131 });
     if (first === undefined) first = parsed;
   }
   return first ?? 3131;

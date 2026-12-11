@@ -56,4 +56,19 @@ describe('signed-storage-links encoded separator preservation (#11158)', () => {
     for await (const s of replaceSignedStorageLinksStream(chunks(full.slice(0, slashAt + 2), full.slice(slashAt + 2)))) out.push(s);
     expect(out.join('')).toBe('o%3FX-Amz-Signature%3DREDACTED%26X-Amz-Security-Token%3DREDACTED%26versionId%3Dolder');
   });
+
+  test('redacts HTML-escaped then percent-encoded credentials (%26amp%3B) in whole-string and streaming modes', async () => {
+    for (const sep of ['%26amp%3B', '%26amp%3b', '%26%2338%3B', '%26%23x26%3B']) {
+      const text = `o%3FX-Amz-Signature%3Dfirst${sep}X-Amz-Security-Token%3DsecretToken${sep}versionId%3Dolder`;
+      const want = `o%3FX-Amz-Signature%3DREDACTED${sep}X-Amz-Security-Token%3DREDACTED${sep}versionId%3Dolder`;
+      expect(replaceSignedStorageLinks(text)).toBe(want);
+
+      const pad = 'a'.repeat(300_000);
+      const streamed = `o%3FX-Amz-Signature%3D${pad}${sep}X-Amz-Security-Token%3DsecretToken${sep}versionId%3Dolder`;
+      const sepAt = streamed.indexOf(sep);
+      const out: string[] = [];
+      for await (const s of replaceSignedStorageLinksStream(chunks(streamed.slice(0, sepAt + 2), streamed.slice(sepAt + 2)))) out.push(s);
+      expect(out.join('')).toBe(want);
+    }
+  });
 });
