@@ -1,0 +1,117 @@
+/**
+ * Carbon 8 (round 14): search and query answered a hidden citation bullet's words three ways. A single-word search for a
+ * word only a hidden bullet holds left `keyword_zero` out of its degraded stages while an absent word got it (one
+ * pre-filter keyword hit); explain_target traced the pre-filter arms and answered `target_returned` rank 1 for the hidden
+ * word; the alias fan-out read aliases out of a hidden bullet into `_meta.retrieval.fanout`. A remote member on a brain
+ * with members or readers lists must read the same reply for a hidden word as for an absent word, and never an alias a
+ * hidden bullet declares. The trusted local caller keeps its bytes.
+ */
+import { afterEach, expect } from 'bun:test';
+import type { AuthInfo } from '../../src/core/ops/contract.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { importFromContent } from '../../src/core/import-file.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
+import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
+import { parityArms } from './harness.ts';
+import { FIXTURE_OWNER } from './bound-key.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const ALICE = 'alice-example';
+const PAGE = 'notes/rowan-oracle-ledger';
+const ACCOUNT = 'crm/rowan-oracle-account';
+const HIDDEN = 'meetings/rowan-oracle-private';
+const SECRET = 'zqrowanoraclesecret';
+const ABSENT = 'zqrowanoraclenowhere';
+const HIDDEN_CODE = 'ZQHIDDENCODE';
+const PUBLIC_CODE = 'ZQPUBLICCODE';
+const readers = `readable_by: [${ALICE}, ${FIXTURE_OWNER}]\n`;
+const page = (title: string, body: string) => `---\ntitle: ${title}\ntype: note\n${readers}---\n\n${body}\n`;
+
+type Caller = AuthInfo & { principal: { kind: 'legacy_token'; id: string } };
+
+afterEach(() => resetGateway());
+
+async function member(engine: BrainEngine): Promise<Caller> {
+  await addMember(engine, ALICE);
+  const minted = await mintLegacyToken(engine, { name: 'rowan-oracle-token', scopes: ['read'], sourceGrant: ['default'], takesHolders: ['world'] });
+  await bindCredential(engine, { kind: 'token', id: minted.id }, { member: ALICE });
+  return { token: '', clientId: 'rowan-oracle-token', principal: { kind: 'legacy_token', id: minted.id }, member: { id: ALICE, groups: [] },
+    sourceId: 'default', allowedSources: ['default'], scopes: ['read'], readsUnscoped: false, createdAt: Math.floor(Date.now() / 1000) + 60 } as Caller;
+}
+
+/** The cited private page; PAGE (one hidden bullet); ACCOUNT (a public alias declaration and a hidden bullet declaring another). */
+async function seed(engine: BrainEngine): Promise<Caller> {
+  configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
+  await engine.putPage(HIDDEN, { type: 'meeting', title: 'Rowan oracle private', compiled_truth: 'Private.', timeline: '',
+    frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } } as never);
+  await importFromContent(engine, PAGE, page('Rowan oracle ledger', `Zqrowanoraclepublic notes on the ledger.\n\n- **2025-06-18** | ${HIDDEN} — ${SECRET} remark`), { noEmbed: true } as never);
+  await importFromContent(engine, ACCOUNT, page('CRM record: Rowan Oracle Account',
+    `Account record for Rowan Oracle Account, also known as ${PUBLIC_CODE}.\n\n- **2025-06-18** | ${HIDDEN} — also known as ${HIDDEN_CODE}`), { noEmbed: true } as never);
+  return member(engine);
+}
+
+async function reply(engine: BrainEngine, tool: string, params: Record<string, unknown>, auth?: Caller): Promise<{ text: string; meta: { retrieval?: Record<string, unknown> } | null }> {
+  const out = await dispatchToolCall(engine, tool, { ...params, include_meta: true }, auth
+    ? { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] }
+    : { remote: false, sourceId: 'default' });
+  const meta = JSON.parse(JSON.stringify((out as { _meta?: unknown })._meta ?? null)) as { retrieval?: Record<string, unknown> } | null;
+  if (meta?.retrieval) delete meta.retrieval.timings; // wall-clock time differs between any two calls
+  return { text: out.content.map(c => c.text).join('\n'), meta };
+}
+
+/** The whole reply: its text blocks and its `_meta` (degraded stages, fanout, explain_target, the grade). */
+const call = async (engine: BrainEngine, tool: string, params: Record<string, unknown>, auth?: Caller): Promise<string> => {
+  const r = await reply(engine, tool, params, auth);
+  return `${r.text}\n${JSON.stringify(r.meta)}`;
+};
+
+/** What a reader learns about the degraded recall: the notices, the stages and the budget and count blocks beside them. */
+const degradedView = async (engine: BrainEngine, tool: string, params: Record<string, unknown>, auth?: Caller): Promise<string> => {
+  const { text, meta } = await reply(engine, tool, params, auth);
+  const { degraded, token_budget, retrieved_count } = meta?.retrieval ?? {};
+  return `${text}\n${JSON.stringify({ degraded, token_budget, retrieved_count })}`;
+};
+
+/** A reply with the caller's own query and word named by <w>, so a hidden word's reply compares to an absent word's. */
+const bare = (text: string, query: string, word: string) => text.split(query).join('<q>').split(word).join('<w>');
+
+/** The remote member's replies for the hidden word and the absent word, one entry per call that differs. */
+async function oracleDiffs(engine: BrainEngine, alice: Caller, calls: Array<[string, string, (w: string) => Record<string, unknown>]>, view: typeof call): Promise<{ differs: string[]; replies: Record<string, string> }> {
+  const differs: string[] = [];
+  const replies: Record<string, string> = {};
+  for (const [name, tool, params] of calls) {
+    const hidden = bare(await view(engine, tool, params(SECRET), alice), SECRET, SECRET);
+    const absent = bare(await view(engine, tool, params(ABSENT), alice), ABSENT, ABSENT);
+    replies[name] = hidden;
+    if (hidden !== absent) differs.push(`${name}\n--- hidden\n${hidden}\n--- absent\n${absent}`);
+    expect(hidden.includes(SECRET)).toBe(false);
+  }
+  return { differs, replies };
+}
+
+parityTest('a single-word search or query for a hidden word degrades a remote member as an absent word does (keyword_zero)', {
+  methods: ['putPage', 'matchTextsToWebsearch'],
+}, async engine => {
+  const alice = await seed(engine);
+  const { differs, replies } = await oracleDiffs(engine, alice, [['search', 'search', w => ({ query: w })], ['query', 'query', w => ({ query: w })]], degradedView);
+  expect(differs).toEqual([]);
+  return replies;
+});
+
+parityTest('the trusted local caller keeps keyword_zero for an absent word only, a hidden word is a hit', {
+  methods: ['putPage'],
+}, async engine => {
+  await seed(engine);
+  const out: Record<string, boolean> = {};
+  for (const tool of ['search', 'query']) {
+    out[`${tool} hidden`] = (await call(engine, tool, { query: SECRET })).includes('keyword_zero');
+    out[`${tool} absent`] = (await call(engine, tool, { query: ABSENT })).includes('keyword_zero');
+  }
+  expect(out).toEqual({ 'search hidden': false, 'search absent': true, 'query hidden': false, 'query absent': true });
+  return out;
+});
