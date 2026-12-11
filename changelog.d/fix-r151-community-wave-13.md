@@ -1,0 +1,12 @@
+**Ten community-reported fixes across fact withdrawal, purge preflight, review relink quoting, atom extraction fairness, DB link extraction resilience, Postgres lock timeouts, segmented page fencing and relinking, relink veto reporting, and mention pass link masking and prefilter efficiency.**
+
+### Fixed
+- Keep `forget` and `forget_fact` consistent when expiring live copies of a claim that already has an active withdrawal ledger row by bumping the withdrawal version, setting `expired` accurately, and annotating `facts.context` only for the rows expired by that transaction.
+- Interleave newest and oldest pending pages inside `extract_atoms` discovery queries so high-churn workspaces drain older backlogs without loading `compiled_truth` or starving older pending pages.
+- Retry transient connection and DNS drops in derived link batch writes before replaying per-page, and persist cross-rerun progress for `gbrain extract all --source db` so interrupted walks resume cleanly while still re-extracting edited pages.
+- Guard Postgres derived-link writes with a bounded `lock_timeout` restored on completion (without running `pg_settings` queries on PGLite or Rust) and report contended pages as `skipped_lock_busy` instead of aborting the batch.
+- Run `scanPurgeTrailers` during `gbrain forget --purge --dry-run` and surface a non-retryable `reason_purge_scan_failed` error pointing to `gbrain sources status` and `gbrain sources set-path` when a source checkout path is missing or non-directory.
+- Preserve raw stored claim text and `--visibility` in local owner review-list relink commands while keeping quoted text for untrusted callers and MCP suggestions.
+- Materialize segmented entity pages up to the 24 MiB whole-body ceiling during `gbrain facts relink` and `extract_facts` fencing across managed, database-only, and unmanaged file-backed brains while classifying oversized pages as `page_too_large` or `page_body_segmented`.
+- Report `vetoed_by` tokens on skipped relink examples and a top-level `vetoed_tokens` summary, expand built-in role and domain non-name acronyms, and accept extra operator non-name tokens via `GBRAIN_FACTS_NON_NAME_TOKENS`.
+- Mask wikilink targets, markdown link destinations, and balanced-parenthesis bare URLs before mention matching (bumping `MENTION_EXTRACTOR_VERSION` to 8), batch upfront `mention_gazetteer_entries` reads, share one cross-source prefilter scan across changed sources, omit giant `source_id = ANY(...)` arrays on all-sources scans, and return only matched or sentinel rows per batch.

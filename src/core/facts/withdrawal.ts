@@ -99,7 +99,7 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
 
 export async function recordFactWithdrawal(
   engine: BrainEngine, id: number, sourceId: string, worldOnly = false,
-  opts: { requestId?: string; publicationId?: string; semanticReview?: boolean; excludePrivate?: boolean; beliefReport?: { appended: number }; commitMeta?: { subject?: string; visibility?: string }; memberPage?: string;
+  opts: { requestId?: string; publicationId?: string; semanticReview?: boolean; excludePrivate?: boolean; beliefReport?: { appended: number }; commitMeta?: { subject?: string; visibility?: string; expiredIds?: number[] }; memberPage?: string;
     /**
      * GBRA-190 G4: the withdrawal is the database half of a coordinated publication (forget-prepare.ts) whose page
      * files the coordinator already published and committed, under page keys and a belief batch the publication holds.
@@ -109,12 +109,13 @@ export async function recordFactWithdrawal(
     publication?: { withdrawnAt: string; expectedSlugs: readonly string[] } } = {},
 ): Promise<WithdrawalCommit> {
   const admit = withdrawalAdmitSql(opts.excludePrivate);
+  let expiredCount = 0;
   return engine.transaction(async tx => {
     // A managed caller takes this EXCLUSIVE source lock before authority,
     // counters and request rows. Repeating an already-held lock is safe.
     if (!opts.publication) await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [sourceId]);
     const plan = await planFactWithdrawal(tx, id, sourceId, worldOnly, opts.excludePrivate, opts.memberPage);
-    if (!plan) return { withdrawn: false, pages: [] };
+    if (!plan) { if (opts.commitMeta) opts.commitMeta.expiredIds = []; return { withdrawn: false, pages: [] }; }
     const { affected, slugs } = plan;
     if (opts.publication) {
       if (JSON.stringify(slugs) !== JSON.stringify([...opts.publication.expectedSlugs].sort())) {
@@ -125,7 +126,7 @@ export async function recordFactWithdrawal(
     const rows = await tx.executeRaw<{ visibility: string; fact: string; subject: string }>(
       `SELECT visibility,fact,${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id=$1 AND source_id=$2
         ${admit} FOR UPDATE`, [id, sourceId, worldOnly, opts.memberPage ?? null]);
-    if (!rows.length) return { withdrawn: false, pages: [] };
+    if (!rows.length) { if (opts.commitMeta) opts.commitMeta.expiredIds = []; return { withdrawn: false, pages: [] }; }
     const row = rows[0];
     const ledger = affected.length ? await readLedgerSource(tx, sourceId) : null;
     // W1 (docs/designs/BELIEF_LEDGER.md section 10): the pre-withdrawal body stays readable at its revision.
@@ -146,9 +147,14 @@ export async function recordFactWithdrawal(
       const inserted = await tx.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
         VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING fact_hash`, [sourceId,row.visibility,row.fact,row.subject,opts.publication?.withdrawnAt ?? null]);
       const expired = await tx.expireFactsByWithdrawal(sourceId, row.visibility, row.fact, row.subject);
-      noteBelief({ kind: 'withdrawn', factIds: expired.map(r => Number(r.id)) });
-      await dropWithdrawnLabels(tx, sourceId, expired.map(r => Number(r.id)));
-      if (!inserted.length) return { withdrawn: false, pages: [] };
+      const expiredIds = expired.map(r => Number(r.id));
+      expiredCount = expiredIds.length;
+      noteBelief({ kind: 'withdrawn', factIds: expiredIds });
+      await dropWithdrawnLabels(tx, sourceId, expiredIds);
+      if (!inserted.length) {
+        if (opts.commitMeta) opts.commitMeta.expiredIds = expiredIds;
+        return { withdrawn: false, pages: [] };
+      }
       // Overnight semantic review (decide review lane): queued with the ledger row so a late commit is never skipped.
       // Not queued when the caller opted out (`semantic_review: false`, also used by review-accepted withdrawals).
       if (opts.semanticReview !== false && reviewWithdrawOn(await tx.getConfig(REVIEW_WITHDRAW_KEY))) {
@@ -182,11 +188,12 @@ export async function recordFactWithdrawal(
       if (opts.commitMeta) {
         opts.commitMeta.subject = row.subject;
         opts.commitMeta.visibility = row.visibility;
+        opts.commitMeta.expiredIds = expiredIds;
       }
       return { withdrawn: true, pages: committed };
     });
   }).then((res) => {
-    if (res.withdrawn) bumpWithdrawalVersion();
+    if (res.withdrawn || expiredCount > 0) bumpWithdrawalVersion();
     return res;
   });
 }

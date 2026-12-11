@@ -29,6 +29,8 @@ export interface WantedLinksReplacement {
    * origin and one the read already saw does not. Required when rows has a name.
    */
   readAt?: string;
+  /** Pre-filtered and pre-locked rows from resolveWantedRowsBatch inside the same transaction. */
+  resolvedRows?: readonly WantedLinkInput[];
 }
 
 /** The database clock as a UTC ISO string with microseconds, independent of the session's DateStyle. */
@@ -47,15 +49,55 @@ export async function wantedReadAt(engine: Pick<BrainEngine, 'executeRaw'>): Pro
  * sources are read `FOR SHARE`, so one cannot disappear between this check
  * and the page-guard lock; the origin's own source needs no read.
  */
+async function registeredForeignSources(
+  tx: Pick<BrainEngine, 'executeRaw'>,
+  foreign: readonly string[],
+): Promise<ReadonlySet<string>> {
+  if (!foreign.length) return new Set();
+  return new Set((await tx.executeRaw<{ id: string }>(
+    'SELECT id FROM sources WHERE id = ANY($1::text[]) ORDER BY id FOR SHARE', [foreign])).map(row => row.id));
+}
+
 export async function possibleWantedRows<T extends Pick<WantedLinkInput, 'ref_kind' | 'target_source_id' | 'target_ref'>>(
   tx: Pick<BrainEngine, 'executeRaw'>, originSourceId: string, rows: readonly T[],
 ): Promise<T[]> {
   const shaped = rows.filter(row => row.ref_kind !== 'slug' || pageSlugShaped(row.target_ref));
   const foreign = [...new Set(shaped.map(row => row.target_source_id).filter(id => id !== originSourceId))];
   if (!foreign.length) return shaped;
-  const registered = new Set((await tx.executeRaw<{ id: string }>(
-    'SELECT id FROM sources WHERE id = ANY($1::text[]) ORDER BY id FOR SHARE', [foreign])).map(row => row.id));
+  const registered = await registeredForeignSources(tx, foreign);
   return shaped.filter(row => row.target_source_id === originSourceId || registered.has(row.target_source_id));
+}
+
+/**
+ * Filter wanted rows for one or many origins with a single deduplicated, sorted
+ * `sources ... FOR SHARE` query so callers can bound both source and page-guard
+ * locking in canonical order inside one lock_timeout window.
+ */
+export async function resolveWantedRowsBatch(
+  tx: Pick<BrainEngine, 'executeRaw'>,
+  items: ReadonlyArray<{ originSourceId: string; wanted?: WantedLinksReplacement }>,
+): Promise<Array<WantedLinkInput[] | undefined>> {
+  const shapedByItem = items.map(({ wanted }) => {
+    if (!wanted?.producers.length) return undefined;
+    return wanted.rows.filter(
+      row => wanted.producers.includes(row.producer) && (row.ref_kind !== 'slug' || pageSlugShaped(row.target_ref)),
+    );
+  });
+  const foreignSet = new Set<string>();
+  shapedByItem.forEach((shaped, i) => {
+    if (!shaped) return;
+    const originSourceId = items[i]!.originSourceId;
+    for (const row of shaped) {
+      if (row.target_source_id !== originSourceId) foreignSet.add(row.target_source_id);
+    }
+  });
+  const foreign = [...foreignSet].sort();
+  const registered = await registeredForeignSources(tx, foreign);
+  return shapedByItem.map((shaped, i) => {
+    if (!shaped) return undefined;
+    const originSourceId = items[i]!.originSourceId;
+    return shaped.filter(row => row.target_source_id === originSourceId || registered.has(row.target_source_id));
+  });
 }
 
 function pageSlugShaped(target: string): boolean {
@@ -82,12 +124,17 @@ export async function replaceWantedLinks(
   if (!replacement.readAt && replacement.rows.some(row => row.ref_kind === 'name')) {
     throw new Error('replaceWantedLinks: name rows need the readAt taken before the extraction read');
   }
-  const rows = (await possibleWantedRows(tx, origin.sourceId,
-    replacement.rows.filter(row => replacement.producers.includes(row.producer))))
+  const preResolved = replacement.resolvedRows !== undefined;
+  const rows = (preResolved
+    ? replacement.resolvedRows!
+    : await possibleWantedRows(tx, origin.sourceId,
+      replacement.rows.filter(row => replacement.producers.includes(row.producer))))
     .map(row => ({ ...row, context: sanitizeForJsonb(row.context) }));
-  const slugTargets = rows.filter(row => row.ref_kind === 'slug')
-    .map(row => ({ sourceId: row.target_source_id, slug: row.target_ref }));
-  if (slugTargets.length) await tx.lockPageKeys(slugTargets);
+  if (!preResolved) {
+    const slugTargets = rows.filter(row => row.ref_kind === 'slug')
+      .map(row => ({ sourceId: row.target_source_id, slug: row.target_ref }));
+    if (slugTargets.length) await tx.lockPageKeys(slugTargets);
+  }
   await executeRawJsonb(tx, `DELETE FROM wanted_links w
       WHERE w.origin_page_id = $1
         AND w.producer IN (SELECT jsonb_array_elements_text(($2::jsonb)->'producers'))
