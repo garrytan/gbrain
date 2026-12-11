@@ -115,17 +115,22 @@ runtime compactor, set any of:
 - `"context_folding": false` in `~/.gbrain/config.json`
 - `GBRAIN_CONTEXT_FOLDING=0` in the OpenClaw gateway environment
 
-### Prompt-cache frozen prefix and ephemeral dynamic tail (opt-in)
+### Prompt-cache frozen prefix and ephemeral dynamic tail (default)
 
-By default (`legacy` mode), `gbrain-context-engine` places Live Context, Core
-Memory, Retrieval Reflex pointers, and compaction notices together in
-`systemPromptAddition`, which can change the system prefix across turns. To
-keep `systemPromptAddition` byte-frozen across turns and maximize provider
-prompt-cache hits, opt in to `tail_ephemeral` mode via any of:
+By default (`tail_ephemeral` mode), `gbrain-context-engine` keeps
+`systemPromptAddition` byte-frozen across turns to maximize provider
+prompt-cache hits whenever `before_model_request` is granted, and falls back
+directly to `legacy` when `allowModelRequest` is unavailable or if
+`before_model_request` degrades at runtime so private context is never written
+into stored user transcripts without explicit opt-in (setting
+`promptCacheMode: "tail_ephemeral"` explicitly keeps `before_prompt_build`
+Layout B fallback). To
+opt back into `legacy` mode (placing all context together in
+`systemPromptAddition`), set any of:
 
-- `plugins.entries.gbrain-context-engine.config.promptCacheMode: "tail_ephemeral"` in `openclaw.json`
-- `gbrain config set context.prompt_cache_mode tail_ephemeral` (file plane, `~/.gbrain/config.json`)
-- `GBRAIN_PROMPT_CACHE_MODE=tail_ephemeral` in the gateway environment (highest precedence; `legacy` reverts immediately)
+- `plugins.entries.gbrain-context-engine.config.promptCacheMode: "legacy"` in `openclaw.json`
+- `gbrain config set context.prompt_cache_mode legacy` (file plane, `~/.gbrain/config.json`)
+- `GBRAIN_PROMPT_CACHE_MODE=legacy` in the gateway environment (highest precedence)
 
 In `tail_ephemeral` mode, settled Core Memory and settled compaction
 checkpoints stay byte-frozen in `systemPromptAddition`, while per-turn Live
@@ -167,12 +172,14 @@ ride ephemerally in a `<gbrain_turn_context>` tail:
   definitions, supporting Google Gemini (`generateContent` and Interactions
   API), Anthropic Messages (strictly after `cache_control`, `tool_result`, and
   media blocks), and OpenAI (Responses API and Chat Completions).
-- **Layout B (`before_prompt_build`, fallback):** when `allowModelRequest` is
-  not granted (or an unrecognized wire shape appears) and
-  `allowConversationAccess` is enabled, the plugin falls back automatically to
+- **Layout B (`before_prompt_build`, explicit-mode fallback):** when
+  `tail_ephemeral` is explicitly configured and `allowModelRequest` is not
+  granted (or an unrecognized wire shape appears) with
+  `allowConversationAccess` enabled, the plugin falls back automatically to
   `before_prompt_build` `{ appendContext }` while gating
   `before_model_request` off so the two hooks never double-inject on the same
-  turn.
+  turn. Under the implicit default, `before_prompt_build` is not registered and
+  fallback goes directly to `legacy`.
 - **Legacy fallback:** on older hosts without either hook, or if neither hook
   fires for a turn, the session degrades automatically to Layout B or `legacy`
   starting from the next turn.
