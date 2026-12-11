@@ -29,6 +29,7 @@
  *   applies them (trust/page-handlers.ts).
  */
 import type { BrainEngine } from '../engine.ts';
+import { opError } from '../ops/contract.ts';
 import { queuePageProjection } from '../page-state/projections.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { frontmatterTrustCaps, requestChannelTrust, stampTrustMarker } from './channel.ts';
@@ -84,6 +85,27 @@ export function pageGateTrust(row: Pick<WriteRequest, 'operation' | 'intent'>, t
 export async function storedPageTier(engine: BrainEngine, sourceId: string, slug: string): Promise<TrustTier | null> {
   const stored = await engine.readStoredPageTier(sourceId, slug);
   return stored === null ? null : storedTrustTier(stored);
+}
+
+/**
+ * #10859: opt-in write guard (`refuse_lowering: true`) on put_page, edit_page, append_page and put_pages.
+ * Checked inside the publication transaction under the page lock (and early during preparation) so a concurrent
+ * confirm that does not bump knowledge_revision still refuses before any version, file or trust proposal is written.
+ */
+export function assertNotLoweringTrust(
+  row: Pick<WriteRequest, 'operation' | 'slug' | 'source_id' | 'intent'>,
+  trust: WriteTrust | undefined,
+  stored: TrustTier | null,
+): void {
+  if (row.intent?.refuse_lowering !== true || isFenceEditWrite(row) || stored === null) return;
+  const writerTier: TrustTier = trust?.tier ?? 'unknown';
+  if (compareTrust(writerTier, stored) >= 0) return;
+  throw opError(
+    'trust_lowering_refused',
+    `Refused ${row.operation} on ${row.slug}: refuse_lowering is set and this write (${writerTier}) would lower the page's trust tier from ${stored}. Nothing was written.`,
+    `Leave ${row.slug} untouched, or ask the user before overwriting a ${stored} page without refuse_lowering.`,
+    { detail: `stored_tier=${stored}, writer_tier=${writerTier}` },
+  );
 }
 
 /**

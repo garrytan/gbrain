@@ -174,6 +174,7 @@ Options:
   --region R             auto (default: the last non-empty region), truth, timeline
   --separator S          auto (default: one newline when the tail lacks one), none
   --source ID            Multi-source brains: append to a page in this source
+  --refuse-lowering      Refuse if this append would lower the page trust tier
   --json                 Print the receipt as JSON
   --help, -h             Show this help
 
@@ -189,7 +190,7 @@ Examples:
 
 interface AppendArgs {
   slug?: string; file?: string; request_id?: string; expected_revision?: string; expected_tail_sha256?: string;
-  region?: string; separator?: string; source?: string; json: boolean; help: boolean;
+  region?: string; separator?: string; source?: string; refuse_lowering?: boolean; json: boolean; help: boolean;
 }
 
 const APPEND_FLAGS: Record<string, keyof AppendArgs> = {
@@ -205,6 +206,7 @@ export function parseAppendArgs(args: string[]): AppendArgs {
     if (arg === '--') { if (args[i + 1] !== undefined && out.slug === undefined) out.slug = args[++i]; continue; }
     if (arg === '--help' || arg === '-h') { out.help = true; continue; }
     if (arg === '--json') { out.json = true; continue; }
+    if (arg === '--refuse-lowering') { out.refuse_lowering = true; continue; }
     const m = /^(--[a-z-]+)(?:=(.*))?$/s.exec(arg);
     if (m && APPEND_FLAGS[m[1]!]) {
       const key = APPEND_FLAGS[m[1]!]!;
@@ -225,7 +227,7 @@ export function parseAppendArgs(args: string[]): AppendArgs {
 /** @internal The whole-file read `gbrain append --file` does for a file within one call's part cap; a test seam proves larger files are never read whole. */
 export const appendFileIo = { readFileSync: (path: string): Buffer => readFileSync(path) };
 
-const UPLOAD_ONLY_FLAGS = { expected_tail_sha256: '--expect-tail', region: '--region', separator: '--separator' } as const;
+const UPLOAD_ONLY_FLAGS = { expected_tail_sha256: '--expect-tail', region: '--region', separator: '--separator', refuse_lowering: '--refuse-lowering' } as const;
 
 /** Refuses the flags an upload session cannot carry (it appends at the end with region and separator auto, unchecked). */
 function refuseUploadFlags(parsed: AppendArgs, cap: number, size: string): void {
@@ -306,6 +308,7 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
         ...(parsed.expected_tail_sha256 ? { expected_tail_sha256: parsed.expected_tail_sha256 } : {}),
         ...(parsed.region ? { region: parsed.region } : {}),
         ...(parsed.separator ? { separator: parsed.separator } : {}),
+        ...(parsed.refuse_lowering ? { refuse_lowering: true } : {}),
       };
       const frame = toolCallFrameBytes('append_page', params);
       const body = stringUploadBody(input.text);
@@ -346,7 +349,7 @@ function takeFileArg(args: string[]): { path: string | undefined; rest: string[]
 }
 
 /** Flags whose put_page semantics need the whole page as one request (or, for dry_run, write nothing). */
-const ONE_REQUEST_ONLY = ['allow_empty', 'allow_shrink', 'drop_timeline', 'dry_run'] as const;
+const ONE_REQUEST_ONLY = ['allow_empty', 'allow_shrink', 'drop_timeline', 'refuse_lowering', 'dry_run'] as const;
 
 /**
  * `gbrain put <slug> --file PATH` (main.ts runs it before parsing put's args).

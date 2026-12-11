@@ -96,6 +96,12 @@ export const CONTENT_ORIGIN_PARAM: ParamDef = {
   fullSurfaceOnly: true,
 };
 /** Page mutation params plus `content_origin`, for verbs whose caller supplies the content (put_page, put_pages, capture, edit_page, remember). */
+/** #10859: opt-in guard refusing writes that would lower the stored page's trust tier. Full surface only so starter keeps its schema budget. */
+export const REFUSE_LOWERING_PARAM: ParamDef = {
+  type: 'boolean',
+  description: "Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written.",
+  fullSurfaceOnly: true,
+};
 export const AGENT_CONTENT_PARAMS: Record<string, ParamDef> = { ...PAGE_MUTATION_PARAMS, content_origin: CONTENT_ORIGIN_PARAM };
 
 /** Additive response schema shared by frozen memory-verb success and error envelopes. */

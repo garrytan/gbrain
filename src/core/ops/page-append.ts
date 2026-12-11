@@ -5,7 +5,7 @@
 import type { Operation } from './contract.ts';
 import { enforceClientSlugFence, enforceSubagentSlugFence, validatePageSlug } from './context.ts';
 import { pageMutationSource } from '../persistence/page-mutations.ts';
-import { PAGE_MUTATION_PARAMS, WRITE_WAIT_PARAM } from '../persistence/params.ts';
+import { PAGE_MUTATION_PARAMS, REFUSE_LOWERING_PARAM, WRITE_WAIT_PARAM } from '../persistence/params.ts';
 import { admitPageAppend, APPEND_TEXT_MAX_BYTES, type AppendRegion, type AppendSeparator } from '../persistence/page-append.ts';
 import { copyWriteAdvisoryMarkers } from '../persistence/page-advisories.ts';
 import { rethrowNamingRevisionSource } from './put-page-revision-source.ts';
@@ -26,6 +26,7 @@ const append_page: Operation = {
     separator: { type: 'string', enum: ['auto', 'none'], description: 'auto (default): one newline first when the tail lacks one.' },
     source_id: PAGE_MUTATION_PARAMS.source_id,
     wait_ms: WRITE_WAIT_PARAM,
+    refuse_lowering: REFUSE_LOWERING_PARAM,
   },
   mutating: true,
   scope: 'write',
@@ -46,7 +47,8 @@ const append_page: Operation = {
       ...(p.expected_tail_sha256 !== undefined ? { expected_tail_sha256: p.expected_tail_sha256 as string } : {}),
       ...(p.region !== undefined ? { region: p.region as AppendRegion } : {}),
       ...(p.separator !== undefined ? { separator: p.separator as AppendSeparator } : {}),
-      ...(p.wait_ms !== undefined ? { wait_ms: p.wait_ms } : {}) }, { includeDanglingLinks: true }).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error));
+      ...(p.wait_ms !== undefined ? { wait_ms: p.wait_ms } : {}),
+      ...(p.refuse_lowering !== undefined ? { refuse_lowering: p.refuse_lowering as boolean } : {}) }, { includeDanglingLinks: true }).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error));
     const outcome = (response.outcome ?? {}) as Record<string, unknown>;
     return copyWriteAdvisoryMarkers(ctx, response, { slug: outcome.slug ?? p.slug, revision: response.revision, body_bytes: outcome.body_bytes, appended_bytes: outcome.appended_bytes,
       chunks_new: outcome.chunks_new, ...(outcome.size_state !== undefined ? { size_state: outcome.size_state } : {}),
