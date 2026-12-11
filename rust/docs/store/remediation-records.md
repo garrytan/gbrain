@@ -22,4 +22,6 @@ characters, as `NULL + n` adds nothing to `SUM`.
 (`src/core/rust-engine/store-members/track2-repair.ts`, stored by `rust/crates/gbrain-store/src/facts/part7_repair33.rs`).
 The row and its id sequence are written in one store transaction, so an aborted write leaves neither. A `job_id` that
 names no job is refused as the foreign key refuses it, NUL bytes in a text field and a non-finite metric are refused,
-and deleting a job sets `job_id` to null on its impact rows only (`ON DELETE SET NULL`), through a job-id index.
+and deleting a job sets `job_id` to null on its impact rows only (`ON DELETE SET NULL`). The delete removes the job's
+`0x14` job-id index keys through that index, but it finds the impact rows by a full scan of the `0x12` impact log,
+because a store written before the index has rows with no index entry. The scan stays until a `0x14` backfill lands.
