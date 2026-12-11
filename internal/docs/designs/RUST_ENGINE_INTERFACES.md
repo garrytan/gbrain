@@ -1088,8 +1088,10 @@ Facts and their supersession chains.
     receipts from the write journal's committed requests. Pinned by `test/engine-parity/facts-repair.test.ts`.
     The four repair previews that list facts (`gbrain repair consolidate-ties`, `facts-rehome`, `ontology-facts` and `duplicate-facts`)
     read through `listClosedConsolidationTies`, `listPagelessEntityFacts`, `listOntologyFactCandidates` and `listDuplicateFactRows`
-    (`facts/repair_previews.rs`); the apply of each still writes through raw SQL. Pinned by
-    `test/engine-parity/repair-facts-previews.test.ts`.
+    (`facts/repair_previews.rs`). The applies of `facts-rehome`, `ontology-facts` and `duplicate-facts` write through typed
+    members (`rehomeEntityFacts`, `restoreOntologyFact`, `supersedeDuplicateFacts`, `linkStruckDuplicateFacts`), but their
+    candidate reads, source reads and rechecks still use raw SQL, so those commands still refuse on a Rust brain. The
+    `consolidate-ties` apply still writes through raw SQL. Pinned by `test/engine-parity/repair-facts-previews.test.ts`.
     The previews of `fact-claim-dates` (`listFactsOnValidDay`), `url-clone-fences` (`readLivePageByPath`) and `purged-page-facts`
     (`listPurgedPageFactCandidates`) are typed the same way, and the `captured-facts` preview was already served. Their applies
     are typed too (`engine-sql/repair-applies.ts`, `rust/docs/store/repair-applies.md`), so they run on a Rust brain; a
