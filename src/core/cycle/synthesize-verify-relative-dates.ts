@@ -18,7 +18,7 @@ const FRONTMATTER_DATE_RE = /^[ \t]*date:[ \t]*["']?(\d{4}-\d{2}-\d{2})(?:$|[\s"
 const WEEKDAY_RE = /(?:\b(last|previous|prior|past|next|coming|upcoming|this|by|until|before|due)\s+)?\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday)s?\b/g;
 const PAST_MODS = new Set(['last', 'previous', 'prior', 'past']);
 const FUTURE_MODS = new Set(['next', 'coming', 'upcoming']);
-const DEADLINE_MODS = new Set(['by', 'until', 'before', 'due', 'this']);
+const DEADLINE_MODS = new Set(['by', 'until', 'before', 'due']);
 
 const CLAUSE_BREAK_RE = /[.!?;\n]|\b(?:and|but|so|while|whereas|then|that|because)\b/g;
 const PROSPECTIVE_RE = /\b(?:will|shall|due|upcoming|next|going to|plans? to|planning to|scheduled|slated|set for|expected|need(?:s)? to|have to|must|let'?s|should|can we|would like to)\b|'ll\b/;
@@ -112,6 +112,8 @@ export function resolvedRelativeDates(text: string, anchorMs: number): string[] 
       offsets.add(ahead);
     } else if (DEADLINE_MODS.has(mod)) {
       offsets.add(targetDow === dow ? 0 : ahead);
+    } else if (mod === 'this' && targetDow === dow) {
+      offsets.add(0);
     } else {
       const start = m.index ?? 0;
       const { before, after } = clausePartsAround(lower, start, start + m[0].length);

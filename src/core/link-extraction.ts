@@ -1794,6 +1794,23 @@ export function makeResolver(
     return idx;
   }
 
+  const resolveLive = async (slug: string, page?: { source_id?: string; frontmatter?: Record<string, unknown> | null } | null): Promise<string | null> => {
+    if (page && !isRetiredPageFrontmatter(page.frontmatter)) return slug;
+    if (typeof engine.readRetirementHop !== 'function') return page ? null : slug;
+    return (await followRetirement(engine, opts.sourceId ?? page?.source_id ?? 'default', slug))?.slug ?? null;
+  };
+  const liveBasenameMatches = async (name: string): Promise<string[]> => {
+    if (!basenameMatches.has(name)) {
+      const live = new Set<string>();
+      for (const slug of queryBasenameIndex(await ensureBasenameIndex(), name)) {
+        const pg = typeof engine.getPage === 'function' ? await engine.getPage(slug, opts.sourceId ? { sourceId: opts.sourceId } : undefined) : null; // gbrain-allow-unscoped-getpage: read-only retirement check on basename matches
+        const target = await resolveLive(slug, pg); if (target) live.add(target);
+      }
+      basenameMatches.set(name, [...live]);
+    }
+    return [...basenameMatches.get(name)!];
+  };
+
   return {
     async resolveAttendance(name: string, dirHint?: string | string[]): Promise<string | null> {
       const sourceId = opts.sourceId ?? 'default';
@@ -1831,13 +1848,7 @@ export function makeResolver(
       attendanceCache.set(cacheKey, resolved);
       return resolved;
     },
-    async resolveBasenameMatches(name: string): Promise<string[]> {
-      // Issue #972 (codex [P2] DRY): shared query so resolver + FS + doctor
-      // return the same matches in the same stable order. Memoized per
-      // resolver: a shared opts.basenameIndex may grow while a page extracts.
-      if (!basenameMatches.has(name)) basenameMatches.set(name, queryBasenameIndex(await ensureBasenameIndex(), name));
-      return [...basenameMatches.get(name)!];
-    },
+    resolveBasenameMatches: liveBasenameMatches,
     resolveQualified(targetSourceId: string, targetSlug: string): Promise<string | null> {
       return resolveQualifiedSlug(engine, cache, exactSlugCandidates, targetSourceId, targetSlug);
     },
@@ -1852,11 +1863,6 @@ export function makeResolver(
       if (cache.has(cacheKey)) return cache.get(cacheKey)!;
 
       const hints = Array.isArray(dirHint) ? dirHint : (dirHint ? [dirHint] : []);
-      const resolveLive = async (slug: string, page?: { source_id?: string; frontmatter?: Record<string, unknown> | null } | null): Promise<string | null> => {
-        if (page && !isRetiredPageFrontmatter(page.frontmatter)) return slug;
-        if (typeof engine.readRetirementHop !== 'function') return page ? null : slug;
-        return (await followRetirement(engine, opts.sourceId ?? page?.source_id ?? 'default', slug))?.slug ?? null;
-      };
 
       // Step 1: a path-shaped value names its page exactly. Try each exact
       // candidate (the value itself when slug-shaped, then the slug sync
@@ -1903,13 +1909,8 @@ export function makeResolver(
       // resolveEntitySlug (#5769). Without it the live keyword step let a
       // transcript that repeats the term take over a correct frontmatter edge.
       if (resolveOpts?.globalBasename) {
-        const matches = queryBasenameIndex(await ensureBasenameIndex(), trimmed)
-          .filter(s => s !== resolveOpts.selfSlug);
-        if (matches.length === 1) {
-          const bp = typeof engine.getPage === 'function' ? await engine.getPage(matches[0], opts.sourceId ? { sourceId: opts.sourceId } : undefined) : null; // gbrain-allow-unscoped-getpage: read-only retirement check on a basename candidate
-          const live = await resolveLive(matches[0], bp);
-          if (live) { cache.set(cacheKey, live); return live; }
-        }
+        const matches = (await liveBasenameMatches(trimmed)).filter(s => s !== resolveOpts.selfSlug);
+        if (matches.length === 1) { cache.set(cacheKey, matches[0]); return matches[0]; }
       }
 
       // Step 3: pg_trgm fuzzy title match — both modes. Tries each hint in

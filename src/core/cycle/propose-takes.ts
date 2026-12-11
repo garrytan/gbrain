@@ -1020,7 +1020,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
         [sourceId, page.slug, cacheKeys, promptVersion],
       );
       if (cached.length > 0) {
-        await supersedeStalePendingProposals(engine, sourceId, page.slug, cacheKeys);
+        await supersedeStalePendingProposals(engine, sourceId, page.slug, cacheKeys, promptVersion);
         result.cache_hits += 1; continue;
       }
       result.cache_misses += 1;

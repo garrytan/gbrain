@@ -92,6 +92,22 @@ describe('link resolver retirement (#11205)', () => {
     expect(await r.resolve('Retired Keyword')).toBe('teams/x-abc123');
     expect(await r.resolve('Deadend Keyword')).toBeNull();
   });
+
+  test('global-basename fallback in extractFrontmatterLinks canonicalizes retired pages and drops dead-ends', async () => {
+    const r = makeResolver(engine, { mode: 'batch', sourceId: 'default' });
+    expect(await r.resolveBasenameMatches!('x')).toEqual(['teams/x-abc123']);
+    expect(await r.resolveBasenameMatches!('z')).toEqual([]);
+
+    const fmRes = await extractFrontmatterLinks(
+      'notes/summary',
+      'note',
+      { related: ['[[x]]', '[[z]]'] },
+      r,
+      true,
+    );
+    expect(fmRes.candidates.map(c => c.targetSlug)).toEqual(['teams/x-abc123']);
+    expect(fmRes.unresolved.map(u => u.name)).toEqual(['[[z]]']);
+  });
 });
 
 describe('extractFrontmatterLinks with multi-rule pack verbs (#10773)', () => {

@@ -130,4 +130,28 @@ describe('speaker attribution for resolved relative dates', () => {
     expect(ok.failures.decision_misattributed).toBe(0);
     expect(ok.quarantined).toEqual([]);
   });
+
+  test('supersededClaims catches a later user turn negating the same relative weekday', () => {
+    const retracted = groundSource(
+      'conversations/2026-03-09-chat.txt',
+      'User: "We should ship the budget review on Friday"\nAssistant: Noted.\nUser: Actually scratch Friday, not Friday.\n',
+    );
+    const res = verifyBody('"We should ship the budget review on Friday" targets 2026-03-13.', [retracted], { supersession: true });
+    expect(res.failures.superseded_in_source).toBe(1);
+    expect(res.quarantined).toHaveLength(1);
+  });
+
+  test('"this <weekday>" follows clause tense instead of unconditionally projecting forward', () => {
+    // 2026-03-12 is a Thursday.
+    const pastThis = groundSource('conversations/2026-03-12-sync.txt', 'Alex: we met this Monday to review the roadmap.');
+    expect(unsupportedNumericClaims('Met 2026-03-09.', [pastThis])).toEqual([]);
+    expect(unsupportedNumericClaims('Met 2026-03-16.', [pastThis])).toEqual(['2026-03-16']);
+
+    const futureThis = groundSource('conversations/2026-03-12-sync.txt', 'Alex: the demo is this Friday.');
+    expect(unsupportedNumericClaims('Demo 2026-03-13.', [futureThis])).toEqual([]);
+    expect(unsupportedNumericClaims('Demo 2026-03-06.', [futureThis])).toEqual(['2026-03-06']);
+
+    const sameDayThis = groundSource('conversations/2026-03-12-sync.txt', 'Alex: we shipped this Thursday.');
+    expect(unsupportedNumericClaims('Shipped 2026-03-12.', [sameDayThis])).toEqual([]);
+  });
 });

@@ -429,6 +429,7 @@ export interface GroundedSource extends GroundedTranscript {
   numbersBySpeaker: Map<string, Set<string>>;
   nameNorm: string;
   speakers: Array<{ key: string; label: string; re: RegExp }>;
+  anchorDate?: number | null;
 }
 
 export interface TranscriptForVerify {
@@ -631,8 +632,7 @@ export function groundSource(path: string, content: string, opts: { tolerant?: b
     turns,
     numbers: withRelativeDateKeys(numericFacts(`${content}\n${name}`), content, anchor),
     numbersBySpeaker: statedBySpeaker(content, turns, t => withRelativeDateKeys(numericFacts(t), t, anchor)),
-    nameNorm: normForGrounding(name),
-    speakers: speakerMentionPatterns(turns),
+    nameNorm: normForGrounding(name), speakers: speakerMentionPatterns(turns), anchorDate: anchor,
     ...(opts.tolerant ? { tolerant: true } : {}),
   };
 }
@@ -966,7 +966,7 @@ function supersededClaims(text: string, grounded: Array<{ source: GroundedSource
       const turnText = source.content.slice(turn.labelEnd, source.turns[i + 1]?.labelStart ?? source.content.length);
       for (const sentence of turnText.split(SENTENCE_SPLIT_RE)) {
         if (!NEGATION_RE.test(sentence)) continue;
-        const stated = numericFacts(sentence);
+        const stated = withRelativeDateKeys(numericFacts(sentence), sentence, source.anchorDate ?? null);
         for (const { raw, keys } of claims) {
           if (keys.some(k => stated.has(k)) && !out.some(o => o.startsWith(`${raw} `))) out.push(`${raw} was later taken back by the user: ${clip(sentence.trim(), 120)}`);
         }

@@ -128,13 +128,13 @@ describe('#11181 supersede stale pending proposals', () => {
     expect(await byStatus(SLUG, 'pending')).toEqual([claimV2]);
     expect(await byStatus(SLUG, 'superseded')).toEqual([claimV1]);
 
-    // Revert back to Body version 1 (cache hit for v1 hash): v2 pending claim must be superseded.
+    // Revert back to Body version 1 (cache hit for v1 hash): v2 pending claim is superseded and v1's auto-superseded claim is restored.
     await put(SLUG, 'Body version 1.');
     const r = await runPhaseProposeTakes(ctx(), {
       extractor: async () => { throw new Error('should not call extractor on cache hit'); },
     });
     expect((r.details as Record<string, unknown>).cache_hits).toBe(1);
-    expect(await byStatus(SLUG, 'pending')).toEqual([]);
-    expect(await byStatus(SLUG, 'superseded')).toEqual([claimV1, claimV2]);
+    expect(await byStatus(SLUG, 'pending')).toEqual([claimV1]);
+    expect(await byStatus(SLUG, 'superseded')).toEqual([claimV2]);
   });
 });
