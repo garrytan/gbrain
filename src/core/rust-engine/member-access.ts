@@ -23,6 +23,11 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   'readDoctorSources',
   'readChronicleBackfillBatch',
@@ -344,6 +349,11 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   'pruneHoldingPageVersions', 'insertFactWithdrawal', 'insertWriteRequest',
   'backfillSearchVectors',

@@ -16,6 +16,11 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   'readDreamJobStatus',
   'lockDreamMapConfigRow',
@@ -314,6 +319,11 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   readWriteWatermarkRow: 'readWriteWatermarkRow for that source',
   readLedgerSource: 'readLedgerSource for that source',
@@ -769,6 +779,11 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
   'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts',
   'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders',

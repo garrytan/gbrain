@@ -8,5 +8,10 @@ export const PART7B_MEMBERS = {
   // part7b-72
   // part7b-7375
   // part7b-74
+  // part7b-74-a1
+  // part7b-74-a2
+  // part7b-74-b
+  // part7b-74-c1
+  // part7b-74-c2
   // part7b-76
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;
