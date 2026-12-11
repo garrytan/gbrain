@@ -167,9 +167,51 @@ export function loadPrivateSenders(path: string): PrivateSenders {
 
 // ── Sync runner ──────────────────────────────────────────────────────────────
 
+async function deriveThreadLoops(
+  deps: GoogleSyncDeps,
+  thread: GmailThreadData,
+  slug: string,
+  tier: IngestTier,
+  newestMs: number,
+  summary: GoogleSyncSummary,
+): Promise<void> {
+  deps.processedThreads.add(thread.threadId);
+  const verdict = await applyLoopDetection(deps, thread, slug);
+  if (verdict && deps.loopState) recordGraceVerdict(deps.loopState, thread, verdict, slug, myAddressSet(deps.entry), deps.log, deps.exclusion);
+  if (verdict && deps.loopState) recordWithheldVerdict(deps.loopState, verdict);
+  if (verdict?.withheld) summary.loopsWithheld[verdict.withheld.reason] = (summary.loopsWithheld[verdict.withheld.reason] ?? 0) + 1;
+  const windowMs = LOOPS_EXTRACT_WINDOW_DAYS * 86_400_000;
+  if (tier === 'full' && newestMs > 0 && Date.now() - newestMs <= windowMs) {
+    const elig = loopExtractionEligibility(thread, myAddressSet(deps.entry), deps.exclusion);
+    summary.extractEligibility[elig.reason] = (summary.extractEligibility[elig.reason] ?? 0) + 1;
+    if (elig.eligible) deps.extractCandidates.push({ slug, threadId: thread.threadId, newestMs });
+  }
+}
+
+async function flushPendingLoopDerivations(deps: GoogleSyncDeps, state: GoogleSourceState): Promise<void> {
+  const managed = deps.managed;
+  const queue = deps.pendingLoopDerivations;
+  if (!managed || !queue?.length) return;
+  const remaining: typeof queue = [];
+  for (const item of queue) {
+    const outcome = managed.writeOutcome(item.writeId);
+    if (outcome === 'pending') { remaining.push(item); continue; }
+    if (outcome === 'purged') { delete state.loop_grace_holds?.[item.thread.threadId]; continue; }
+    if (outcome === 'failed') continue;
+    await deriveThreadLoops(deps, item.thread, item.slug, item.tier, item.newestMs, item.summary);
+  }
+  queue.length = 0;
+  queue.push(...remaining);
+}
+
 async function saveGoogleState(deps: GoogleSyncDeps, state: GoogleSourceState): Promise<void> {
-  if (deps.managed) await deps.managed.saveState(state);
-  else writeGoogleState(deps.cfg.dir, state);
+  if (deps.managed) {
+    await deps.managed.drainPending();
+    await flushPendingLoopDerivations(deps, state);
+    await deps.managed.saveState(state);
+  } else {
+    writeGoogleState(deps.cfg.dir, state);
+  }
 }
 
 /** #5867/#5868 state a partial managed run still publishes (E20): never the Gmail cursor. */
@@ -188,6 +230,7 @@ function loopRecoveryState(state: GoogleSourceState): Record<string, unknown> {
  */
 async function forgetRefusedPurgedThreads(deps: GoogleSyncDeps, managed: ManagedConnectorSync, state: GoogleSourceState): Promise<void> {
   await managed.drainPending();
+  await flushPendingLoopDerivations(deps, state);
   const slugs = managed.refusedPurgedSlugs(true);
   if (!slugs.length) return;
   const refused = new Set(managed.refusedPurgedSlugs());
@@ -241,8 +284,9 @@ async function processThread(
     if (tier === 'none') return thread;
     markdown = applyTierFrontmatter(markdown, tier);
   }
+  const importOut: { pendingWriteId?: string } = {};
   const slug = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
-    { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) });
+    { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, undefined, importOut);
   seen.slug = slug;
   // #8644/#8938: a purged thread is neither detected nor extracted, and its grace hold is dropped, so its text does not
   // come back through open loops.
@@ -254,26 +298,12 @@ async function processThread(
     const state = message.attachmentInspection?.state ?? 'not_inspected';
     summary.attachmentInspection[state] = (summary.attachmentInspection[state] ?? 0) + 1;
   }
-  deps.processedThreads.add(thread.threadId);
-  const verdict = await applyLoopDetection(deps, thread, slug);
-  if (verdict && deps.loopState) recordGraceVerdict(deps.loopState, thread, verdict, slug, myAddressSet(deps.entry), deps.log, deps.exclusion);
-  if (verdict && deps.loopState) recordWithheldVerdict(deps.loopState, verdict);
-  if (verdict?.withheld) summary.loopsWithheld[verdict.withheld.reason] = (summary.loopsWithheld[verdict.withheld.reason] ?? 0) + 1;
-  // LLM extraction candidates: trickle + the bounded recent window only —
-  // the deep historical backfill is never extracted (spend honesty, F9).
-  // Record and private pages are never read by a model, so they are never extraction candidates.
-  const windowMs = LOOPS_EXTRACT_WINDOW_DAYS * 86_400_000;
-  if (tier === 'full' && newestMs > 0 && Date.now() - newestMs <= windowMs) {
-    // Structural eligibility, not "everything recent": bulk mail the owner
-    // never joined would otherwise both pay for model calls AND crowd real
-    // threads out of the sweep.
-    const verdict = loopExtractionEligibility(thread, myAddressSet(deps.entry), deps.exclusion);
-    summary.extractEligibility[verdict.reason] =
-      (summary.extractEligibility[verdict.reason] ?? 0) + 1;
-    if (verdict.eligible) {
-      deps.extractCandidates.push({ slug, threadId: thread.threadId, newestMs });
-    }
+  if (importOut.pendingWriteId) {
+    // #9011: defer open-loop, grace-hold, and extraction derivation until this page publication commits.
+    deps.pendingLoopDerivations?.push({ writeId: importOut.pendingWriteId, thread, slug, tier, newestMs, summary });
+    return thread;
   }
+  await deriveThreadLoops(deps, thread, slug, tier, newestMs, summary);
   return thread;
 }
 
@@ -1101,7 +1131,7 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
   // A configured private-senders list that cannot be read stops the run here, before any page is written.
   const privateSenders = cfg.privateSendersFile ? loadPrivateSenders(cfg.privateSendersFile) : null;
   const deps: GoogleSyncDeps = { engine, sourceId, cfg, opts, entry, myAddresses: await ownerAddressSet(engine, entry, cfg.services.includes('gmail'), log), log, tick, exclusion: NO_EXCLUSION, extractCandidates: [], managed, processedThreads: new Set(),
-    privateSenders, redactCredentials: await gmailRedactionOn(engine) };
+    privateSenders, redactCredentials: await gmailRedactionOn(engine), pendingLoopDerivations: [] };
 
   const summary: GoogleSyncSummary = {
     status: 'synced',

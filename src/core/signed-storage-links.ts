@@ -41,11 +41,14 @@ const SUPABASE_SIGNED_PATH = /\/(?:object\/(?:upload\/)?|render\/image\/)sign\/(
  */
 const CREDENTIAL_RE = /(\n)|((?:\/storage\/v1|%2Fstorage%2Fv1|(?<![\w.~%-]))(?:\/(?:object\/(?:upload\/)?|render\/image\/)sign\/|%2F(?:object%2F(?:upload%2F)?|render%2Fimage%2F)sign%2F)|(?:\\\/storage\\\/v1|(?<![\w.~%-]))\\\/(?:object\\\/(?:upload\\\/)?|render\\\/image\\\/)sign\\\/)|(?:[?&;]|%26|%3F|\\u0026)(?:(Expires|Policy|Key-Pair-Id|sv)|(X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Authorization|Signature|sig|token))(?:=|%3D)/gi;
 /** A credential value: URL-safe characters, percent escapes and Markdown backslash escapes (`aws4\_request`). */
-const VALUE_RE = /(?:[A-Za-z0-9._~+/=%-]|\\[!-/:-@[\]^_`{-~])*/y;
+const VALUE_RAW_RE = /(?:[A-Za-z0-9._~+/=%-]|\\[!-/:-@[\]^_`{-~])*/y;
+/** After an encoded separator-equals (`%3D`), an encoded `%26` or `%3F` starts the next parameter rather than continuing the value. */
+const VALUE_ENCODED_RE = /(?:(?!%26|%3f)[A-Za-z0-9._~+/=%-]|\\[!-/:-@[\]^_`{-~])*/iy;
+const valueRe = (encoded: boolean) => encoded ? VALUE_ENCODED_RE : VALUE_RAW_RE;
 const PINS = ['versionId', 'generation', 'snapshot', 'versionid'];
 
 export interface StableRefCount { replaced: number }
-interface Edit { start: number; end: number; text: string }
+interface Edit { start: number; end: number; text: string; encoded?: boolean }
 
 const isSpace = (c: number) => c === 32 || (c >= 9 && c <= 13) || c === 0x85 || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a)
   || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
@@ -158,9 +161,11 @@ function valueEdits(text: string, skip: Edit[], seen?: Seen): Edit[] {
   let done = 0;
   events.forEach((e, i) => {
     if (e.kind !== CREDENTIAL || !near[i] || e.at < done) return;
-    VALUE_RE.lastIndex = e.end;
-    const end = e.end + VALUE_RE.exec(text)![0].length;
-    if (end > e.end && text.slice(e.end, end) !== REDACTED) edits.push({ start: e.end, end, text: REDACTED });
+    const encoded = text.slice(e.end - 3, e.end).toLowerCase() === '%3d';
+    const re = valueRe(encoded);
+    re.lastIndex = e.end;
+    const end = e.end + re.exec(text)![0].length;
+    if (end > e.end && text.slice(e.end, end) !== REDACTED) edits.push({ start: e.end, end, text: REDACTED, encoded });
     done = Math.max(done, end);
   });
   return edits;
@@ -237,13 +242,18 @@ export async function* replaceSignedStorageLinksStream(pieces: AsyncIterable<Uin
   let context = '';
   let carry = '';
   let seen: Seen = [false, false, false, false];
-  let dropping = false;
+  let dropping: boolean | 'encoded' = false;
+  let held = '';
   for await (const piece of pieces) {
     let incoming = typeof piece === 'string' ? decoder.decode() + piece : decoder.decode(piece, { stream: true });
     if (dropping) {
-      VALUE_RE.lastIndex = 0;
-      const n = VALUE_RE.exec(incoming)![0].length;
-      dropping = n === incoming.length;
+      incoming = held + incoming;
+      held = '';
+      const re = valueRe(dropping === 'encoded');
+      re.lastIndex = 0;
+      const n = re.exec(incoming)![0].length;
+      if (n !== incoming.length) dropping = false;
+      else if (dropping === 'encoded') held = /%[23]?$/.exec(incoming)?.[0] ?? '';
       incoming = incoming.slice(n);
     }
     carry += incoming;
@@ -270,7 +280,8 @@ export async function* replaceSignedStorageLinksStream(pieces: AsyncIterable<Uin
       if (split) {
         out = applyEdits(text, found.edits, from, split.start, count) + split.text;
         if (count) count.replaced++;
-        dropping = split.end === text.length;
+        dropping = split.end === text.length && (split.encoded ? 'encoded' : true);
+        held = dropping === 'encoded' ? /%[23]?$/.exec(text)?.[0] ?? '' : '';
         cut = split.end;
       }
     }

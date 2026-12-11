@@ -140,11 +140,6 @@ function callReads(engine: BrainEngine): BrainEngine {
  * rest of the run goes on. Every other failed receipt still fails the run or joins the retry set.
  */
 const purgedRefusal = (row: WriteRequest) => row.state === 'failed' && row.error_code === 'purged_content';
-/**
- * Accepted-pending writes stop the sweep: the run ends partial with its pending
- * set recorded. A `write_pending` error, so direct session callers and
- * `rethrowConnectorWriteError` treat it like any accepted, unfinished write.
- */
 interface StoredCheckpoint { fingerprint: string; completed_keys: unknown[]; at: number | string }
 type GoogleCursorEntry = { generation?: number; state?: { gmail_backfill_done?: boolean; gmail_newest_ms?: number | null } | null };
 
@@ -491,6 +486,8 @@ export class ManagedConnectorSync {
   private inflight: { row: WriteRequest; next: unknown[]; entry: ConnectorPendingEntry; fresh?: boolean } | null = null;
   /** Page receipts of this run that ended without committing; a staged save that lists one never publishes. */
   private failedIds = new Set<string>();
+  private committedIds = new Set<string>();
+  private purgedIds = new Set<string>();
   private stopped = false;
   private blockedByCheckpoint = false;
   private pendingCheckpoint: ConnectorPendingEntry | null = null;
@@ -771,11 +768,11 @@ export class ManagedConnectorSync {
     return snapshot?.page ?? null;
   }
   /** `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. */
-  async importMarkdown(sourcePath: string, content: string): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true }> {
+  async importMarkdown(sourcePath: string, content: string): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; pending?: true; writeId?: string }> {
     const slug = slugifyPath(sourcePath);
     const done = await this.submit('connector_v2_import', slug, sourcePath, { content });
     if (!done.row) return { slug, chunks: 0, status: 'skipped', created: false, ...(done.purged ? { purged: true as const } : {}) };
-    if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created };
+    if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created, pending: true, writeId: done.row.id };
     return { slug, chunks: Number(done.row.outcome?.chunks ?? 0), status: done.row.outcome?.noop ? 'skipped' : 'imported', created: done.row.outcome?.status === 'created' };
   }
   async delete(slug: string, sourcePath: string | null): Promise<boolean> {
@@ -887,14 +884,11 @@ export class ManagedConnectorSync {
     const found = new Map(rows.map(row => [row.id, row]));
     for (const [id, pending] of this.pendingRows) {
       const row = found.get(id);
-      if (!row || row.state === 'committed') { if (row?.state === 'committed' && row.outcome?.noop !== true && pending.counted !== 'deleted') recordF6SyncCommitted(row.slug, { pageId: row.page_id ?? null, revision: typeof row.outcome?.revision === 'string' && row.outcome.revision ? row.outcome.revision : null }); this.pendingRows.delete(id); continue; }
+      if (!row || row.state === 'committed') { if (row?.state === 'committed') { this.committedIds.add(id); if (row.outcome?.noop !== true && pending.counted !== 'deleted') recordF6SyncCommitted(row.slug, { pageId: row.page_id ?? null, revision: typeof row.outcome?.revision === 'string' && row.outcome.revision ? row.outcome.revision : null }); } this.pendingRows.delete(id); continue; }
       if (isTerminal(row)) {
         this.pendingRows.delete(id);
         if (!purgedRefusal(row)) { this.failedPending.push(pending.entry); this.failedIds.add(id); }
-        else {
-          if (pending.counted) this.counts[pending.counted]--;
-          this.skipPurged(pending.entry.itemRef, row);
-        }
+        else { this.purgedIds.add(id); if (pending.counted) this.counts[pending.counted]--; this.skipPurged(pending.entry.itemRef, row); }
         continue;
       }
       pending.row = row;
@@ -910,6 +904,8 @@ export class ManagedConnectorSync {
     }
   }
   pendingSlugs(): Set<string> { return new Set([...[...this.pendingRows.values()].map(p => p.entry.itemRef), ...this.failedPending.map(f => f.itemRef)]); }
+  /** #9011: settlement state of a pending page write admitted by this run. */
+  writeOutcome(writeId: string): 'pending' | 'committed' | 'purged' | 'failed' { return this.committedIds.has(writeId) ? 'committed' : this.purgedIds.has(writeId) ? 'purged' : this.failedIds.has(writeId) ? 'failed' : 'pending'; }
   /**
    * One page never has two writes in flight from one sweep: a later write
    * would be prepared against the revision the earlier one replaces. Waits

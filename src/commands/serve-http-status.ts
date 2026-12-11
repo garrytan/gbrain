@@ -38,7 +38,7 @@ import {
   markStatusModeEngine, statusFix, statusHeadline, statusInstructionLine, statusModeErrorResult, statusToolResult, type StatusModeState,
 } from '../mcp/status-mode.ts';
 import { VERSION } from '../version.ts';
-import { listenOrRefuse, type AdoptableServer, type HttpRequestHandler } from './serve-http-listen.ts';
+import { listenOrRefuse, parseServePort, type AdoptableServer, type HttpRequestHandler } from './serve-http-listen.ts';
 import { logStatusTransition, statusReasonForError } from './serve-status.ts';
 
 export const HTTP_STATUS_TICK_MS = HTTP_STATUS_RETRY_AFTER_S * 1000;
@@ -115,7 +115,7 @@ export async function runHttpStatusServe(
   const log = deps.log ?? ((msg: string) => console.error(msg));
   const exit = deps.exit ?? ((code: number) => process.exit(code));
   const tickMs = deps.tickMs ?? HTTP_STATUS_TICK_MS;
-  const port = parseInt(argValue(args, '--port') ?? '', 10) || 3131;
+  const port = parseServePort(args);
   const bind = argValue(args, '--bind') ?? '127.0.0.1';
   const nonce = randomBytes(16).toString('hex');
   const enteredAt = Date.now();

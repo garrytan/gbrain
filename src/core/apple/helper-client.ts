@@ -64,9 +64,15 @@ export interface IMessageHelperOpts {
 }
 
 export interface IMessageHelper {
-  threads(signal?: AbortSignal): Promise<IMessageThread[]>;
-  /** Every message of one chat at or after `sinceIso`, oldest first. */
-  messages(threadId: string, sinceIso: string, signal?: AbortSignal): Promise<IMessageMessage[]>;
+  /**
+   * The chats active at or after `activeSince` (when given). `complete`: the helper honoured the bound
+   * (echoed `meta.active_since`), so the list holds every such chat by true message time without a cap;
+   * an older helper ignores `active_since` and returns its capped recent list (with `include_last_message=false`
+   * so it still skips per-chat preview queries).
+   */
+  threads(activeSince?: string, signal?: AbortSignal): Promise<{ threads: IMessageThread[]; complete: boolean }>;
+  /** Every message of one chat at or after `sinceIso` and above optional `afterRowid`, oldest first. */
+  messages(threadId: string, sinceIso: string, signal?: AbortSignal, afterRowid?: number): Promise<IMessageMessage[]>;
 }
 
 export function imessageHelper(opts: IMessageHelperOpts): IMessageHelper {
@@ -95,26 +101,39 @@ export function imessageHelper(opts: IMessageHelperOpts): IMessageHelper {
     throw new ConnectorHttpError(`imessage: the helper answered ${res.status}${code ? ` (${code})` : ''} for ${path}`, res.status);
   }
   return {
-    async threads(signal) {
-      const body = await get('/v1/imessage/threads', { limit: String(IMESSAGE_THREADS_LIMIT) }, signal);
+    async threads(activeSince, signal) {
+      const params: Record<string, string> = {
+        limit: String(IMESSAGE_THREADS_LIMIT),
+        include_last_message: 'false',
+        ...(activeSince ? { active_since: activeSince } : {}),
+      };
+      const body = await get('/v1/imessage/threads', params, signal);
       if (!Array.isArray(body.data)) throw new IMessageShapeDriftError('threads.data');
-      return body.data.map((raw: Record<string, unknown>) => {
+      const meta = body.meta;
+      const echoed = meta && typeof meta === 'object' && 'active_since' in meta ? meta.active_since : undefined;
+      const echoedMs = typeof echoed === 'string' ? Date.parse(echoed) : NaN;
+      const requestedMs = activeSince ? Date.parse(activeSince) : NaN;
+      const complete = Number.isFinite(echoedMs) && Number.isFinite(requestedMs) && echoedMs <= requestedMs;
+      const threads = body.data.map((raw: Record<string, unknown>) => {
         const threadId = str(raw?.thread_id);
         if (!threadId) throw new IMessageShapeDriftError('threads.data[].thread_id');
         const lastMessageAt = raw.last_message_at ?? null;
         if (lastMessageAt !== null && !(typeof lastMessageAt === 'string' && Number.isFinite(Date.parse(lastMessageAt)))) {
           throw new IMessageShapeDriftError('threads.data[].last_message_at');
         }
+        const floor = raw.first_active_rowid;
+        const firstActiveRowid = complete && typeof floor === 'number' && Number.isSafeInteger(floor) && floor > 0 ? floor : undefined;
         return { threadId, displayName: str(raw.display_name), participants: Array.isArray(raw.participants) ? raw.participants.filter((p): p is string => typeof p === 'string') : [],
-          isGroup: raw.is_group === true, lastMessageAt };
+          isGroup: raw.is_group === true, lastMessageAt, firstActiveRowid };
       });
+      return { threads, complete };
     },
-    async messages(threadId, sinceIso, signal) {
+    async messages(threadId, sinceIso, signal, afterRowid) {
       const out: IMessageMessage[] = [];
       let cursor: string | null = null;
       for (let page = 0; page < MAX_PAGES; page++) {
         const body = await get('/v1/imessage/thread', { thread_id: threadId, limit: String(MESSAGES_PAGE),
-          ...(cursor ? { since_rowid: cursor } : { since_iso: sinceIso }) }, signal);
+          ...(cursor ? { since_rowid: cursor } : { since_iso: sinceIso, ...(afterRowid === undefined ? {} : { since_rowid: String(afterRowid) }) }) }, signal);
         const data = body.data as Record<string, unknown> | undefined;
         if (!data || !Array.isArray(data.messages)) throw new IMessageShapeDriftError('thread.data.messages');
         for (const raw of data.messages as Record<string, unknown>[]) out.push(parseMessage(raw));

@@ -1,0 +1,113 @@
+/**
+ * #10780: iMessage first sync must skip unused last-message previews (include_last_message=false) and list every active
+ * chat by message time (active_since + first_active_rowid cursor seek) while degrading cleanly on older helpers.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { ConnectorFetch } from '../src/core/connectors/client.ts';
+import { IMESSAGE_THREADS_LIMIT, imessageHelper } from '../src/core/apple/helper-client.ts';
+import { runIMessageSync } from '../src/core/imessage/imessage-source.ts';
+import { parseIMessageSourceConfig } from '../src/core/imessage/source-config.ts';
+import { connectTemplateBrain } from './helpers/brain-template.ts';
+import { options } from './helpers/connector-fixture.ts';
+import { HELPER_TEST_TOKEN, helperFetch, type FakeHelper } from './helpers/imessage-helper-fixture.ts';
+
+const DAY = 86_400_000;
+const NOW = Date.parse('2026-06-15T12:00:00Z');
+const at = (daysAgo: number, hour: number) => Date.parse(new Date(NOW - daysAgo * DAY).toISOString().slice(0, 10) + `T${String(hour).padStart(2, '0')}:00:00Z`);
+
+let home: string;
+let engine: BrainEngine;
+let seq = 0;
+
+beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), 'gbrain-imessage-active-'));
+  engine = await connectTemplateBrain(join(home, 'database'));
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+}, 120_000);
+
+afterAll(async () => {
+  await engine.disconnect();
+  rmSync(home, { recursive: true, force: true });
+});
+
+async function imessageSource(extra: Record<string, unknown> = {}) {
+  const id = `imessage-active-${++seq}`;
+  const config = { kind: 'imessage', federated: false, ...extra };
+  await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,NULL,$2::text::jsonb)', [id, JSON.stringify(config)]);
+  return { id, cfg: parseIMessageSourceConfig(config) };
+}
+
+const helper = (fake: FakeHelper) => imessageHelper({ sourceId: 'test', port: 47001, token: HELPER_TEST_TOKEN, fetchImpl: helperFetch(fake) });
+const run = (id: string, cfg: ReturnType<typeof parseIMessageSourceConfig>, fake: FakeHelper, extra: { now?: number; full?: boolean } = {}) =>
+  runIMessageSync(engine, id, cfg, { ...options, ...(extra.full ? { full: true } : {}) }, { helper: helper(fake), now: () => extra.now ?? NOW });
+
+describe('imessage threads wire contract and active_since catalog (#10780)', () => {
+  test('helper client requests include_last_message=false and active_since', async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify({ data: [], meta: { count: 0, undecodable: 0, active_since: '2026-06-14T00:00:00.000Z' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as unknown as ConnectorFetch;
+    const client = imessageHelper({ sourceId: 'test', port: 47001, token: 'tok', fetchImpl });
+    const res = await (client.threads as (activeSince?: string) => Promise<unknown>)('2026-06-14T00:00:00.000Z');
+    expect(urls).toHaveLength(1);
+    const params = new URL(urls[0]!).searchParams;
+    expect(params.get('include_last_message')).toBe('false');
+    expect(params.get('active_since')).toBe('2026-06-14T00:00:00.000Z');
+    expect(res).toEqual({ threads: [], complete: true });
+  });
+
+  test('syncs more than 200 active chats via active_since and seeks detail reads with first_active_rowid', async () => {
+    const total = IMESSAGE_THREADS_LIMIT + 5;
+    const chats = Array.from({ length: total }, (_, i) => ({
+      threadId: `+1555555${String(1000 + i).padStart(4, '0')}`,
+      displayName: `Contact ${i}`,
+      participants: [`+1555555${String(1000 + i).padStart(4, '0')}`],
+      messages: [
+        { rowid: 100 + i * 10, at: at(60, 9), text: `Old message ${i}` },
+        { rowid: 5000 + i * 10, at: at(0, 8), text: `Recent message ${i}` },
+      ],
+    }));
+    const fake: FakeHelper = { token: HELPER_TEST_TOKEN, chats, calls: [], listQueries: [], detailQueries: [] };
+    const { id, cfg } = await imessageSource({ i_history_days: 1 });
+    const res = await run(id, cfg, fake);
+    expect(res.added).toBe(total);
+    expect(fake.listQueries!.length).toBe(1);
+    expect(fake.listQueries![0]!.get('include_last_message')).toBe('false');
+    expect(fake.listQueries![0]!.get('active_since')).toBe('2026-06-14T00:00:00.000Z');
+    // Every detail read passes since_rowid = first_active_rowid - 1 so SQLite seeks past history.
+    expect(fake.detailQueries!.length).toBe(total);
+    expect(fake.detailQueries!.every(q => Number(q.get('since_rowid')) >= 4999)).toBe(true);
+  }, 60_000);
+
+  test('legacy helper without active_since still skips previews and keeps capped-list deletion guard', async () => {
+    const total = IMESSAGE_THREADS_LIMIT + 2;
+    const chats = Array.from({ length: total }, (_, i) => ({
+      threadId: `+1555556${String(1000 + i).padStart(4, '0')}`,
+      displayName: `Legacy ${i}`,
+      participants: [`+1555556${String(1000 + i).padStart(4, '0')}`],
+      messages: [{ rowid: 200 + i, at: at(0, 9) - i * 1000, text: `Hello ${i}` }],
+    }));
+    const fake: FakeHelper = { token: HELPER_TEST_TOKEN, chats, calls: [], legacy: true, listQueries: [], detailQueries: [] };
+    const { id, cfg } = await imessageSource({ i_history_days: 1 });
+    const first = await run(id, cfg, fake);
+    expect(first.added).toBe(IMESSAGE_THREADS_LIMIT);
+    expect(fake.listQueries![0]!.get('include_last_message')).toBe('false');
+    // Push the newest chat out of the top 200 by adding a newer chat; on a capped legacy list, unlisted chats are NOT deleted.
+    chats.unshift({
+      threadId: '+15555569999',
+      displayName: 'Newest',
+      participants: ['+15555569999'],
+      messages: [{ rowid: 9999, at: at(0, 11), text: 'Brand new' }],
+    });
+    const second = await run(id, cfg, fake, { now: NOW + 60_000 });
+    expect(second.deleted).toBe(0);
+  }, 60_000);
+});
