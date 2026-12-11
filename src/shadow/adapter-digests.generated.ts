@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "ea2f75a0920e61bb8a1e3e67df4086afa0de79dfa29e32dd216025bb4cda2df5"],
 
-  ["members.ts", "d1ad65370d9fd5cddb34fa7c8b2e884b97bd8e2255f65174446dec0ec220829f"],
+  ["members.ts", "a40516644bffca536806e778568d91defb35c0615c4127d5334175b256849b3b"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -24,6 +24,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["members/ledgers.ts", "cf7998d17e63f13b6b713790fea0243fdcf05c2aa7b1d02e10681dd45f294d6f"],
 
   ["members/pages.ts", "98b81a68e60c0f51db02336b357af2052646297edea667e112dff8c639864072"],
+
+  ["members/part7b.ts", "9da8a42c0c26a85d72f02a2a63f24ce95ed4910198a3d071e635680065b53afb"],
 
   ["members/persistence.ts", "47dbaace36144e9b39dc0e712d261573ba035531df209781b169bab0268d8d07"],
 
@@ -179,7 +181,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "eece86f6a955632980c2eb32f5ad074c2f2bb698101134ce9a320c80d4734c59"],
 
-  ["store-members/index.ts", "7530bd4f2dc1dc11f3917bfcfe4ffe4940de05e3c8194b07e19a95b5709e3933"],
+  ["store-members/index.ts", "5faa9371c4120312417bfdd38553c0501471ccffdf6af1895767b55dd499be7c"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
@@ -262,6 +264,18 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/part6a-link-queries.ts", "f92efab0d42ed3911a3331225609b3d6edd18e3f1ceda24f950f89e0f973571a"],
 
   ["store-members/part7-facts.ts", "ff64c2da6cac6fa5db85af0ea6daa4ccb5f97e3b44e9436cda947297cd551f68"],
+
+  ["store-members/part7b-71a.ts", "c71f74d7eba382535de57ba6b609a320711d9943272c5a72b6105e5ce5f61c7a"],
+
+  ["store-members/part7b-71b.ts", "d1a618f0f7ab5e4d849e6e058c9bca291aadc2d7d117ebcbf7dd8321fcbb5dd1"],
+
+  ["store-members/part7b-72.ts", "f270958e5f38f820e85df495c51025c5f87ffa859ff4d99503efa6d25ec2c8be"],
+
+  ["store-members/part7b-7375.ts", "c4a36c1e4597dcf5fd19464bf99901bccf30b55fd11e338e05724915a67ae9c2"],
+
+  ["store-members/part7b-74.ts", "46909a2d6047c50bc63d000627b1200fab8e1d078b0f12f9d3a9bf33a4ce25b4"],
+
+  ["store-members/part7b-76.ts", "60e2db7cde7ecdc0af2cc364089dcb49bdda9c7a9a83d3a8cb78db618da2e5ee"],
 
   ["store-members/people-promotions.ts", "0c4af8e2ae1778678426448068377b259edb929d28fc9411239226fd1d2ffff9"],
 
