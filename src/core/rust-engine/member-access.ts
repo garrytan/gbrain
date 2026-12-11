@@ -19,6 +19,11 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readDoctorSources',
+  'readChronicleBackfillBatch',
+  'readChronicleRow',
+  'hasPendingAutoChronicleRow',
+  'countRecentChronicleReservations',
+  'readPageTruthLead',
   'countDefaultSourceFiles',
   'countOffGridTakeWeights',
   'countZeroWeightWithTakes',
@@ -238,6 +243,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listFenceHoldRows',
   'readFactPreimages', 'listFactIdsBySourcePrefix',
   'readRemirrorEffects',
+  'listPageGitEffectsForStrip',
   'readTopologyChangeDigest',
   'readBeliefTombstones',
   'readLatestVersionId', 'listPurgeVersionBodies',
@@ -302,12 +308,28 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'sampleDefaultHashTwinSlugs', 'sampleImportedDirSlugs', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector',
   'searchTitles', 'searchVector', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths',
   'traversePathsDetailed',
+  // Own-33 served reads. The two embedding helpers are support reads for installFactEmbeddings.
+  'factsOrAliasesMayMatch', 'readStaleFactEmbeddingCensus', 'listStaleFactEmbeddingBatch',
+  'maxConversationRowNum', 'scanUnfencedFactRows',
+  // Exact-21 (7.1b) served reads: the held-move planners' page and due reads.
+  'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
+  // First-day fact bindings: the reads a remember, a retire, a forget and the write gate use.
+  'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies',
+  'readPendingWriteReceipt', 'listFactsToRetireFromPage',
+  'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget',
+  'readFactForForget', 'readWriteRequest', 'countPageVersionRows', 'readSourceMembership',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'pruneHoldingPageVersions', 'insertFactWithdrawal', 'insertWriteRequest',
   'backfillSearchVectors',
   'ensureFactsKeywordIndex',
+  'upsertChronicleRow',
+  'reserveChronicleJudgeSlot',
+  'pruneChronicleReservations',
+  'insertConfigIfAbsent',
+  'chronicleStore',
   'lockAllSourceRows',
   'replaceSearchVectorTriggerFunction',
   'renameSource',
@@ -495,6 +517,20 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'transitionDecideReviewProposal', 'unsetConfig', 'updatePageContextualRetrievalState', 'updateSlug',
   'updateSourceConfig', 'updateTake', 'updateTakeEmbeddings', 'upsertChunks', 'upsertDecideState',
   'upsertEventProjection', 'upsertFile', 'upsertOpenLoop', 'upsertSegmentDerivations', 'writeContradictionsRun',
+  // Own-33 served writes and locks. Conservatively admit lockPageById as a writer gate member.
+  'replayPagePurges', 'restoreArchivedSource', 'writeReasonPurgeTombstones', 'expireCapturedFacts',
+  'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts', 'replaceOpCheckpointAtVersion',
+  'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders', 'rewriteTimelineRow',
+  'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact', 'expireFactInPlace',
+  'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById',
+  'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact',
+  'setFactSupersededBy', 'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence',
+  'clearFenceHoldRows', 'moveKeptFactRows', 'setRowTrustTier',
+  'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
+  'expireFactsOfGonePages', 'lockSourceShared', 'lockAgentWritebackSetting',
+  'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
+  'supersedeDuplicateFacts', 'linkStruckDuplicateFacts', 'restoreExtractorFact', 'moveFactClaimDates',
+  'detachFenceRowFacts', 'setTakeSupersededBy',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

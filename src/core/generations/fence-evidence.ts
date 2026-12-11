@@ -78,11 +78,5 @@ export async function factsFenceHeld(db: BrainEngine, input: { sourceId: string;
  * page and every claimed number, so the fence row takes its position and the kept row stays active with its id.
  */
 export async function moveKeptRows(tx: BrainEngine, sourceId: string, slug: string, ids: readonly number[], claimed: readonly number[]): Promise<void> {
-  if (!ids.length || !claimed.length) return;
-  await tx.executeRaw(`UPDATE facts f SET row_num = m.next FROM (
-      SELECT k.id, b.top + row_number() OVER (ORDER BY k.row_num, k.id) AS next FROM facts k,
-        (SELECT GREATEST(COALESCE((SELECT max(row_num) FROM facts WHERE source_id = $1 AND source_markdown_slug = $2), 0),
-          COALESCE((SELECT max(c) FROM unnest($4::integer[]) AS c), 0)) AS top) b
-       WHERE k.source_id = $1 AND k.id = ANY($3::bigint[]) AND k.row_num = ANY($4::integer[])) m
-    WHERE f.id = m.id`, [sourceId, slug, [...ids], [...claimed]]);
+  await tx.moveKeptFactRows(sourceId, slug, ids, claimed);
 }

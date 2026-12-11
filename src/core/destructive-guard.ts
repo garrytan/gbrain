@@ -393,18 +393,7 @@ export async function restoreSource(
   await assertUnmanagedCanonicalWriter(engine, 'sources restore');
   // GST-1113: a scope source is never federated, so restore leaves it unfederated.
   const federate = refederate && !(await (await import('./access/attest-sources.ts')).markedScopeSources(engine, [sourceId])).size;
-  const federatedPatch = federate ? '{"federated": true}' : '{"federated": false}';
-  const rows = await engine.executeRaw<{ id: string }>(
-    `UPDATE sources
-     SET archived = false,
-         archived_at = NULL,
-         archive_expires_at = NULL,
-         config = ${SOURCE_CONFIG_OBJECT_SQL} || $1::text::jsonb
-     WHERE id = $2 AND archived = true
-     RETURNING id`,
-    [federatedPatch, sourceId],
-  );
-  return rows.length > 0;
+  return engine.restoreArchivedSource(sourceId, federate);
 }
 
 /**

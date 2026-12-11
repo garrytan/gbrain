@@ -11,9 +11,29 @@
  */
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { opError } from '../core/ops/contract.ts';
+import { intFlagValue } from '../cli/flag-values.ts';
 
 export type HttpRequestHandler = (req: IncomingMessage, res: ServerResponse) => void;
 export interface AdoptableServer { server: Server; adopt(handler: HttpRequestHandler): void }
+
+/**
+ * `--port` for `serve --http` and its status-only server: absent means 3131.
+ * The CLI refuses out-of-range values pre-connect via `src/cli/help/serve.ts`;
+ * this enforces the same `invalid_params` contract for direct callers.
+ */
+export function parseServePort(args: readonly string[]): number {
+  let first: number | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    let raw: string | undefined;
+    if (arg === '--port') raw = args[++i];
+    else if (arg.startsWith('--port=')) raw = arg.slice('--port='.length);
+    else continue;
+    const parsed = intFlagValue(raw, '--port', { min: 1, max: 65535, example: 3131 });
+    if (first === undefined) first = parsed;
+  }
+  return first ?? 3131;
+}
 
 export async function listenOrRefuse(app: HttpRequestHandler & { listen(port: number, host: string): Server }, port: number, bind: string, adopt?: AdoptableServer): Promise<Server> {
   if (adopt) { adopt.adopt(app); return adopt.server; }
@@ -25,12 +45,14 @@ export async function listenOrRefuse(app: HttpRequestHandler & { listen(port: nu
   });
   if (!failure) return server;
   try { server.close(); } catch { /* never listened */ }
+  const nextPort = port < 65535;
   throw opError('serve_port_in_use', `gbrain serve --http could not listen on ${bind}:${port}: ${failure.message}`,
     'Nothing was started and the brain is free again. Stop the process holding the port, or pass another --port (and point the harnesses at that URL).', {
       why: 'Another process (often an earlier gbrain serve --http) already listens on that address.',
       fix: {
-        argv: ['gbrain', 'serve', '--http', '--bind', bind, '--port', String(port + 1)], consent: ['persistent_install'], actor: 'user', requires_exclusive: true,
-        why: 'Starts the shared server on the next port; every harness must then use that URL.',
+        argv: ['gbrain', 'serve', '--http', '--bind', bind, '--port', nextPort ? String(port + 1) : '<port>'], consent: ['persistent_install'], actor: 'user', requires_exclusive: true,
+        ...(nextPort ? {} : { inputs: [{ name: 'port', how: 'A free port from 1 to 65535.' }] }),
+        why: `Starts the shared server on ${nextPort ? 'the next' : 'a free'} port; every harness must then use that URL.`,
       },
     });
 }

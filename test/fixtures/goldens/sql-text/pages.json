@@ -954,6 +954,42 @@
             "textSha256": "1b90b681150e71caa4cfb6d747e184850af7eccb6b98574ebb2e1220f3e65b47"
           },
           {
+            "lane": "tx",
+            "params": [
+              "array<>",
+              "array<>"
+            ],
+            "sql": "UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug) WHERE f.source_id = g.source_id AND f.source_markdown_slug = g.slug AND f.expired_at IS NULL AND f.dimension IS NULL",
+            "textSha256": "f66d4defce3a0d72129cf11b4d3c10252fef581f121f76db224ddabdfe608708"
+          },
+          {
+            "lane": "tx",
+            "params": [
+              "array<>",
+              "array<>"
+            ],
+            "sql": "UPDATE facts f SET expired_at = now(), row_num = NULL, dimension = NULL, value = NULL, value_hash = NULL, dim_status = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug) WHERE f.source_id = g.source_id AND f.source_markdown_slug = g.slug AND f.expired_at IS NULL AND f.dimension IS NOT NULL AND f.row_num IS NOT NULL AND COALESCE(source, '') LIKE 'cli:extract-conversation-facts%'",
+            "textSha256": "a54a035dd54da303ca0219fe1f962a6f9ac97fbd67df8eb96e181a081c274c35"
+          },
+          {
+            "lane": "tx",
+            "params": [
+              "array<>",
+              "array<>"
+            ],
+            "sql": "UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug) WHERE f.source_id = g.source_id AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(g.slug) AND split_part(f.context, ' — ', 1) = g.slug)",
+            "textSha256": "3c6424904075e7fa459e5e738b9daeb38b04e334b540fc1b47d4933e9e9f7ba6"
+          },
+          {
+            "lane": "tx",
+            "params": [
+              "array<>",
+              "array<>"
+            ],
+            "sql": "UPDATE facts f SET expired_at = now(), row_num = NULL FROM unnest($1::text[], $2::text[]) AS g(source_id, slug) WHERE f.source_id = g.source_id AND f.entity_slug = g.slug AND f.expired_at IS NULL AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> g.slug)",
+            "textSha256": "67031f0cadf3a1637f87c96568132773833419d6e5300ee062d5576622197525"
+          },
+          {
             "event": "commit",
             "lane": "tx"
           }

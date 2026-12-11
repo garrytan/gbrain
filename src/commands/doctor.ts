@@ -15,6 +15,7 @@ export { checkProjectionReadiness } from './doctor/checks/projection-readiness.t
 // original name so existing importers (tests, scripts/live-brain-first-check.ts,
 // the run_doctor op's dynamic import of doctorReportRemote) keep working
 // unchanged.
+import { boundedOkAsUnknown } from './doctor/bounded-unknown.ts';
 import { explicitlyRequestedChecks, printDoctorCheckLines } from './doctor/render-human.ts';
 import { multiSourceDriftAdvice, multiSourceDriftGitRootSkipNote } from './doctor/schema-pack-checks.ts';
 import { bootstrapDoctorChecks } from './doctor/bootstrap-checks.ts';
@@ -296,7 +297,7 @@ export function computeDoctorReport(
   checks: Check[],
   extras?: { engine?: EngineKind; db_url_source?: DbUrlSource | null; render?: RenderContext; run?: DoctorRunSummary; alertRan?: ReadonlySet<string>; priority?: DoctorPriority },
 ): DoctorReport {
-  const tagged = finalizeCheckFixes(checks, extras?.render).map((c) =>
+  const tagged = finalizeCheckFixes(checks.map(boundedOkAsUnknown), extras?.render).map((c) =>
     c.category ? c : { ...c, category: categorizeCheck(c.name) },
   ).map((c) => (c.priority ? c : { ...c, priority: reportedPriority(c) }));
   const capped_by = tagged.some((c) => c.name === 'embeddings' && c.readiness_state === 'disabled_by_choice') ? ['embeddings_disabled'] : [];

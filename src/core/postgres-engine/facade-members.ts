@@ -52,6 +52,9 @@ import * as idleProbeImpl from '../engine-sql/persistence-idle-probe.ts';
 import type { ExactScanOpts } from '../search/exact-scan.ts';
 import * as gitHoldsImpl from '../engine-sql/git-holds.ts';
 import * as memoryMutationReads from '../engine-sql/memory-mutation-reads.ts';
+import * as chronicleLedger from '../engine-sql/chronicle-ledger.ts';
+import * as chronicleExecutorImpl from '../engine-sql/chronicle-executor.ts';
+import * as chronicleReadsImpl from '../engine-sql/chronicle-reads.ts';
 import * as listReadsImpl from '../engine-sql/list-reads.ts';
 import * as embeddingCatalogImpl from '../engine-sql/embedding-catalog.ts';
 import * as contentSetupImpl from '../engine-sql/content-setup.ts';
@@ -146,11 +149,14 @@ import * as factsPurgePlanImpl from '../engine-sql/facts-purge-plan.ts';
 import * as projectionRebuildImpl from '../engine-sql/projection-rebuild.ts';
 import * as factsRecallImpl from '../engine-sql/facts-recall.ts';
 import * as factsTrustImpl from '../engine-sql/facts-trust.ts';
+import * as versionPrune from '../engine-sql/version-prune.ts';
 import * as writerVersionsImpl from '../engine-sql/writer-versions.ts';
 import * as connectGateImpl from '../engine-sql/connect-gate.ts';
 import type { AccessMemberLookup, AccessMemberRow, AudiencePrincipalRows, MayActForVia, MemberBindingVia } from '../engine-sql/access-control.ts';
 import * as oauthClients from '../engine-sql/oauth-clients.ts';
 import * as takesReads from '../engine-sql/takes-reads.ts';
+import * as trustTierReads from '../engine-sql/trust-tier-reads.ts';
+import * as trustScan from '../engine-sql/trust-scan.ts';
 import * as segmentedPurgeWrites from '../engine-sql/segmented-purge-writes.ts';
 import * as linkReadsImpl from '../engine-sql/link-reads.ts';
 import * as chunkReadsImpl from '../engine-sql/chunk-reads.ts';
@@ -310,6 +316,19 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     recordDerivationPurgeRow(row: purgeReceiptImpl.DerivationPurgeRecord) { return purgeReceiptImpl.recordDerivationPurgeRow(this, row); }
     nextLivePageAfter(afterPageId: number) { return cliReadsOpsImpl.nextLivePageAfter(this.executeRaw.bind(this), afterPageId); }
     readFactActivity(id: number, sourceId: string) { return factsTrustImpl.readFactActivity(this.executeRaw.bind(this), id, sourceId); }
+    readClaimWithdrawal(q: factsTrustImpl.ClaimWithdrawalQuery) { return factsTrustImpl.readClaimWithdrawal(this.executeRaw.bind(this), q); }
+    listLexicalContestCandidates(opts: { sourceId: string; entitySlug: string; kind: string; visibility: string; pageSlug?: string; writer: import('../trust/tier.ts').TrustTier }) { return factsTrustImpl.listLexicalContestCandidates(this.executeRaw.bind(this), opts); }
+    listRestatedPrivateCopies(opts: { sourceId: string; claim: string; entity: string | null; writer: import('../trust/tier.ts').TrustTier }) { return factsTrustImpl.listRestatedPrivateCopies(this.executeRaw.bind(this), opts); }
+    readPendingWriteReceipt(principalKind: string, principalId: string, requestId: string) { return factsTrustImpl.readPendingWriteReceipt(this.executeRaw.bind(this), principalKind, principalId, requestId); }
+    lockSourceShared(sourceId: string) { return factsTrustImpl.lockSourceShared(this.executeRaw.bind(this), sourceId); }
+    listFactsToRetireFromPage(sourceId: string, session: string, slug: string, pattern: string) { return factsTrustImpl.listFactsToRetireFromPage(this.executeRaw.bind(this), sourceId, session, slug, pattern); }
+    readMemberPageWithdrawal(q: factsTrustImpl.MemberPageWithdrawalQuery) { return factsTrustImpl.readMemberPageWithdrawal(this.executeRaw.bind(this), q); }
+    readFactVisibility(id: number, sourceId: string) { return factsTrustImpl.readFactVisibility(this.executeRaw.bind(this), id, sourceId); }
+    readReplacementTarget(q: factsTrustImpl.ReplacementTargetQuery) { return factsTrustImpl.readReplacementTarget(this.executeRaw.bind(this), q); }
+    readFactForForget(id: number) { return factsTrustImpl.readFactForForget(this.executeRaw.bind(this), id); }
+    // The delete and its history marks commit together, on the engine itself too (a savepoint inside a transaction).
+    pruneHoldingPageVersions(pageId: number) { return this.transaction(tx => versionPrune.pruneHoldingPageVersions(tx, pageId)); }
+    countPageVersionRows(pageId: number) { return versionPrune.countPageVersionRows(this, pageId); }
     readCurrentWriteTrust() { return transactionSettingsImpl.readCurrentWriteTrust(unscopedExecutor(this.engineSql, 'transaction settings: write trust read ran through the transaction executeRaw')); }
     listLiveSlugSourceIds(slug: string) { return listReadsImpl.listLiveSlugSourceIds(this.executeRaw.bind(this), slug); }
     readChunkVectorColumn(column: string) { return embeddingCatalogImpl.readChunkVectorColumn(this.executeRaw.bind(this), column); }
@@ -741,6 +760,33 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readOpCheckpointRecord(op: string, fingerprint: string, opts?: { freshWithinDays?: number }) { return writeMiscImpl.readOpCheckpointRecord(this.writeMiscReads, op, fingerprint, opts); }
   readPeoplePromotionReceipt(q: peoplePromotions.PeoplePromotionQuery) { return this.engineRead(exec => peoplePromotions.readPeoplePromotionReceipt((sql, params) => exec.executeRaw(sql, params), q)); }
   listPendingPeoplePromotions(sourceIds?: readonly string[]) { return this.engineRead(exec => peoplePromotions.listPendingPeoplePromotions((sql, params) => exec.executeRaw(sql, params), sourceIds)); }
+  readChronicleBackfillBatch(q: chronicleReadsImpl.ChronicleBackfillBatchQuery) { return chronicleReadsImpl.readChronicleBackfillBatch(this, q); }
+  async setTakeSupersededBy(pageId: number, rowNum: number, supersededBy: number | null) { return takesReads.setTakeSupersededBy(this, pageId, rowNum, supersededBy); }
+  chronicleStore() { return chronicleExecutorImpl.chronicleStore(this); }
+  async upsertChronicleRow(w: chronicleLedger.ChronicleRowUpsert) { return chronicleLedger.upsertChronicleRow(this, w); }
+  async readChronicleRow(key: chronicleLedger.ChronicleRowKey) { return chronicleLedger.readChronicleRow(this, key); }
+  async hasPendingAutoChronicleRow(sourceId: string, pageId: number, extractorVersion: number) { return chronicleLedger.hasPendingAutoChronicleRow(this, sourceId, pageId, extractorVersion); }
+  async countRecentChronicleReservations() { return chronicleLedger.countRecentChronicleReservations(this); }
+  async reserveChronicleJudgeSlot(limit: number, key: chronicleLedger.ChronicleJudgeKey) { return chronicleLedger.reserveChronicleJudgeSlot(this, limit, key); }
+  async pruneChronicleReservations() { return chronicleLedger.pruneChronicleReservations(this); }
+  async insertConfigIfAbsent(key: string, value: string) { return chronicleLedger.insertConfigIfAbsent(this, key, value); }
+  async readPageTruthLead(pageId: number) { return chronicleLedger.readPageTruthLead(this, pageId); }
+  async listTrustScanRows(spec: trustTierReads.TrustScanRowSpec) { return trustTierReads.listTrustScanRows(this, spec); }
+  async countUnscannedTrustRows(spec: trustTierReads.UnscannedTrustSpec) { return trustTierReads.countUnscannedTrustRows(this, spec); }
+  async readTrustScanCursor() { return trustScan.readTrustScanCursor(this); }
+  async writeTrustScanCursor(completedKeys: readonly unknown[]) { return trustScan.writeTrustScanCursor(this, completedKeys); }
+  async listClaimPendingSourceIds() { return trustScan.listClaimPendingSourceIds(this); }
+  async readTrustScanCeilings() { return trustScan.readTrustScanCeilings(this); }
+  async readBeliefHistoryRows(spec: trustTierReads.BeliefHistoryRowQuery) { return trustTierReads.readBeliefHistoryRows(this, spec); }
+  async listVisibleBeliefLifetimes(lifetimes: readonly string[]) { return trustTierReads.listVisibleBeliefLifetimes(this, lifetimes); }
+  async listVersionTrustTiers(ids: readonly number[]) { return trustTierReads.listVersionTrustTiers(this, ids); }
+  async listVersionReasonWriters(ids: readonly number[]) { return trustTierReads.listVersionReasonWriters(this, ids); }
+  async listPageRefsByIds(ids: readonly number[]) { return trustTierReads.listPageRefsByIds(this, ids); }
+  async listPageTrustTiersByKey(refs: readonly trustTierReads.PageKeyRef[]) { return trustTierReads.listPageTrustTiersByKey(this, refs); }
+  async lockLivePagesByKey(refs: readonly trustTierReads.PageKeyRef[]) { return trustTierReads.lockLivePagesByKey(this, refs); }
+  async readLivePageIdBySlug(slug: string, sourceId: string) { return takesReads.readLivePageIdBySlug(this, slug, sourceId); }
+  async findTakeId(pageId: number, rowNum: number) { return takesReads.findTakeId(this, pageId, rowNum); }
+
 }
 
 export interface PostgresFacadeMembers extends BrainEngine {}

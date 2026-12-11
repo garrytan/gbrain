@@ -781,11 +781,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
       // vectors and provenance (the reconcile would retire a row whose text
       // differs from its fence row).
       for (const a of fence.assignments) {
-        await tx.executeRaw(
-          `UPDATE facts SET row_num = $1, source_markdown_slug = $2, fact = $5
-            WHERE id = $3 AND source_id = $4 AND row_num IS NULL`,
-          [a.row_num, entitySlug, a.id, sourceId, a.fact],
-        );
+        await tx.adoptFactIntoFence(sourceId, a.id, a.row_num, entitySlug, a.fact);
       }
       if (readFenceBlocks({ compiled_truth: tmpBody }, 'facts').state === 'parsed') {
         await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId, ownerKey: fenceOwnerKey(entitySlug) });

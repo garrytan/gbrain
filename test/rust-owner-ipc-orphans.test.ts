@@ -209,3 +209,78 @@ describe('which members an orphan holds back', () => {
     expect([...membersWaitingFor('lockPageKeys')]).toEqual([]);
   });
 });
+
+describe('operator-inspection writes still hold back the read that sees their rows', () => {
+  // Value: protects=a receipt, lease or no-op settle write that keeps running after its caller stopped waiting is not
+  // overtaken by the read that shows its row, as on master; fails_when=moving these writes to the operator-inspection
+  // set drops their hold, so readPeoplePromotionReceipt / readNoopEmbeddingCandidates answers "not there" while the
+  // write can still commit; why_new=p6 outside-voice finding 7; seam=none (a stub owner whose write ignores its abort);
+  // no_claim=what the operator-inspection advice says (rust-owner-ipc-confirming-reads.test.ts checks it)
+  const pairs = [
+    ['insertPeoplePromotionReceipt', 'readPeoplePromotionReceipt'],
+    ['patchPeoplePromotionReceipt', 'readPeoplePromotionReceipt'],
+    ['acquirePeoplePromotionLease', 'readPeoplePromotionReceipt'],
+    ['releasePeoplePromotionLease', 'readPeoplePromotionReceipt'],
+    ['settleNoopEmbeddingRows', 'readNoopEmbeddingCandidates'],
+  ] as const;
+  for (const [write, read] of pairs) {
+    test(`a ${read} on another connection waits for an orphaned ${write} and sees its row`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'gbrain-owner-orphans-'));
+      const rows: string[] = [];
+      let open!: () => void;
+      const gate = new Promise<void>(resolve => { open = resolve; });
+      const owner = {
+        kind: 'pglite', capabilities: new Set<string>(),
+        [write]: async () => { await gate; rows.push(write); return true; },
+        [read]: async () => [...rows],
+      } as unknown as BrainEngine;
+      const server = await serveOwnerEngine(owner, join(dir, 'owner.sock'), { permits: 4 });
+      if (!server) throw new Error('no socket');
+      cleanups.push(async () => { open(); await server.close(); rmSync(dir, { recursive: true, force: true }); });
+      const writer = await clientOf(server.socketPath) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const reader = await clientOf(server.socketPath) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const lost = await withReadDeadline(Date.now() + 80, () => writer[write]!({})).then(() => null, e => e as OperationError);
+      expect(lost).toMatchObject({ code: 'owner_unavailable', reason: 'outcome_unknown', retryable: false });
+      let answered = false;
+      const seen = reader[read]!({}).then(value => { answered = true; return value; });
+      await Bun.sleep(150);
+      expect(answered).toBe(false);
+      open();
+      expect(await seen).toEqual([write]);
+      expect(rows).toEqual([write]);
+    });
+  }
+
+  test('membersWaitingFor names the read each of these writes held on master', () => {
+    for (const [write, read] of pairs) expect([...membersWaitingFor(write)]).toEqual([read]);
+    expect([...membersWaitingFor('lockNoopEmbeddingWindow')]).toEqual([]);
+  });
+
+  // Value: protects=a read held behind one of these writes that times out never calls its next answer final, since that
+  // read cannot confirm the write; fails_when=the timeout says "its answer is final then" while the write's own lost
+  // advice says only an operator can decide (p7/outside-voice#3); why_new=the operator advice for these writes is new;
+  // seam=none; no_claim=what an operator finds in the store
+  test('a held read that times out behind one of these writes gives the operator advice, the same on every engine kind', async () => {
+    const seen = new Set<string>();
+    for (const kind of ['pglite', 'postgres', 'rust'] as const) {
+      for (const [write, read] of pairs) {
+        const dir = mkdtempSync(join(tmpdir(), 'gbrain-owner-held-advice-'));
+        let open!: () => void;
+        const gate = new Promise<void>(resolve => { open = resolve; });
+        const owner = { kind, capabilities: new Set<string>(), [write]: async () => { await gate; return true; }, [read]: async () => [] } as unknown as BrainEngine;
+        const server = await serveOwnerEngine(owner, join(dir, 'owner.sock'), { permits: 4 });
+        if (!server) throw new Error('no socket');
+        cleanups.push(async () => { open(); await server.close(); rmSync(dir, { recursive: true, force: true }); });
+        const writer = await clientOf(server.socketPath) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+        const reader = await clientOf(server.socketPath) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+        await withReadDeadline(Date.now() + 80, () => writer[write]!({})).catch(() => undefined);
+        const held = await withReadDeadline(Date.now() + 120, () => reader[read]!({})).then(() => null, e => e as OperationError);
+        expect(held).toMatchObject({ code: 'owner_unavailable', reason: 'earlier_call_running', retryable: false });
+        expect(held!.suggestion).toBe(`Do not rerun ${write}, and do not take ${read}'s answer as final for it: no public confirming-read member verifies every affected row and the lost response for that call. Wait until the earlier owner call has ended before an operator inspects the durable store state to decide what to do next. If it never ends, check the owner process log.`);
+        seen.add(`${write}|${held!.message.replace(/within \d+ ms/, "within N ms")}|${held!.suggestion}|${held!.why}`);
+        open();
+      }
+    }
+    expect(seen.size).toBe(pairs.length);
+  });
+});

@@ -187,6 +187,7 @@ test/engine-parity/chain-anchors-direct.test.ts
 test/engine-parity/chat-census-direct.test.ts
 test/engine-parity/checkpoint-records-direct.test.ts
 test/engine-parity/checkpoint-validation-direct.test.ts
+test/engine-parity/chronicle-backfill.test.ts
 test/engine-parity/chunk-page-segmented.test.ts
 test/engine-parity/chunk-safe-fence.test.ts
 test/engine-parity/chunk-vector-overflow.test.ts
@@ -237,6 +238,7 @@ test/engine-parity/fence-projection-reads-direct.test.ts
 test/engine-parity/fence-retire-direct.test.ts
 test/engine-parity/fence-trust-reads-direct.test.ts
 test/engine-parity/field-usage.test.ts
+test/engine-parity/first-day-fact-bindings.test.ts
 test/engine-parity/generation-reads-direct.test.ts
 test/engine-parity/git-durability-store-direct.test.ts
 test/engine-parity/git-hold-retry-direct.test.ts
@@ -315,6 +317,12 @@ test/engine-parity/part6-links-proof.test.ts
 test/engine-parity/part6-sources-proof.test.ts
 test/engine-parity/part6-takes-proof.test.ts
 test/engine-parity/part6-telemetry-proof.test.ts
+test/engine-parity/part7-exact21.test.ts
+test/engine-parity/part7-facts21.test.ts
+test/engine-parity/part7-repair33-checkpoint.test.ts
+test/engine-parity/part7-repair33-replay.test.ts
+test/engine-parity/part7-repair33.test.ts
+test/engine-parity/part7-seeded-embedding-withdrawal.test.ts
 test/engine-parity/people-promotion-receipts.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
 test/engine-parity/persistence-watermark-dates-direct.test.ts
@@ -958,6 +966,7 @@ test/published-works-gates.test.ts
 test/purge-age-coordinated.test.ts
 test/purge-context-facts-8859.test.ts
 test/purge-cross-source-rederive-10924.test.ts
+test/purge-deleted-overlong-filename-11404.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts
@@ -1000,6 +1009,7 @@ test/refresh-retry-hint-gst1582.test.ts
 test/refresh-write-barrier.test.ts
 test/remediation-manual-only.test.ts
 test/remember-batch-entity-7432.test.ts
+test/remember-cross-entity-duplicate-11411.test.ts
 test/remember-holding-trust-marker-10286.test.ts
 test/remember-pageless-entity-gst2446.test.ts
 test/remember-restated-private-2875.test.ts

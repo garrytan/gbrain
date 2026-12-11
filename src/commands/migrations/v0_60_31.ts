@@ -22,7 +22,7 @@
  */
 import type { Migration, OrchestratorOpts, OrchestratorPhaseResult, OrchestratorResult } from './types.ts';
 import type { BrainEngine } from '../../core/engine.ts';
-import { loadConfig, toEngineConfig } from '../../core/config.ts';
+import { isThinClient, loadConfig, toEngineConfig } from '../../core/config.ts';
 import { createEngine } from '../../core/engine-factory.ts';
 import { buildGatewayConfig } from '../../core/ai/build-gateway-config.ts';
 import { credentialProjectionPending, resealCredentialProjections } from '../../core/page-state/credential-reseal.ts';
@@ -64,6 +64,7 @@ async function orchestrator(opts: OrchestratorOpts): Promise<OrchestratorResult>
   if (!engine) {
     const config = loadConfig();
     if (!config) return { version: '0.60.31', status: 'complete', phases: [{ name: 'credential_projection', status: 'skipped', detail: 'no_brain_configured' }] };
+    if (isThinClient(config)) return { version: '0.60.31', status: 'complete', phases: [{ name: 'credential_projection', status: 'skipped', detail: 'thin_client' }] };
     // Schema migration v189 marks the pages this phase re-chunks; PGLite skips the runner's schema pre-flight.
     if (!opts.dryRun) await runMigrateOnlyCore();
     const { configureGateway } = await import('../../core/ai/gateway.ts');

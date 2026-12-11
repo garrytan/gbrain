@@ -25,7 +25,8 @@ import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import type { ParseOpts } from '../markdown.ts';
-import type { GoogleSourceConfig, GoogleSourceState } from './types.ts';
+import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
+import type { IngestTier } from './ingest-tiers.ts';
 import type { LoopsExclusionPolicy } from './loops-exclusion.ts';
 
 /** The "my addresses" identity set: account + Gmail sendAs aliases. */
@@ -124,6 +125,8 @@ export interface GoogleSyncDeps {
   privateSenders?: PrivateSenders | null;
   /** #9389: rewrite each fetched Gmail body through gmail-redact.ts before anything reads it (`google.gmail.redact_credentials`). */
   redactCredentials?: boolean;
+  /** #9011: Gmail threads whose page publication is still pending; loops/grace holds derive only after their write commits. */
+  pendingLoopDerivations?: Array<{ writeId: string; thread: GmailThreadData; slug: string; tier: IngestTier; newestMs: number; summary: GoogleSyncSummary }>;
 }
 
 export type ActivePack = ParseOpts['activePack'];
@@ -183,6 +186,7 @@ export async function importRendered(
   countedSlugs: Set<string>,
   identity: Record<string, string | readonly string[]> = {},
   legacyPurgeCheckMarkdown?: string,
+  out?: { pendingWriteId?: string },
 ): Promise<string | null> {
   markdown = connectorRender(markdown, { path: relPath, account: deps.cfg.account, ...identity });
   const slug = slugifyPath(relPath);
@@ -204,6 +208,7 @@ export async function importRendered(
   if (deps.managed) {
     const result = await deps.managed.importMarkdown(relPath, markdown);
     if (result.purged) return null;
+    if (result.pending && result.writeId && out) out.pendingWriteId = result.writeId;
     if (result.status === 'imported') {
       summary.pagesAffected.push(result.slug);
       summary.chunksCreated += result.chunks;

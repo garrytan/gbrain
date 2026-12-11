@@ -390,4 +390,42 @@ describe('Rust engine writer gate', () => {
     expect(await brain.engine.getPage('sibling/parent')).not.toBeNull();
     expect(await brain.engine.getPage('sibling/child')).toBeNull();
   }, 30_000);
+  withAddon('a chronicle store call made on the engine from inside its own transaction rejects transaction_reentry', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    const store = await brain.engine.chronicleStore();
+    const outer = brain.engine.transaction(async () => { await store.supersedeStaleRows(); });
+    outer.catch(() => undefined);
+    expect(await within(outer, 5_000)).toBe('rejected:internal_error');
+    expect(await outer.then(() => null, (e: { reason?: string }) => e.reason)).toBe('transaction_reentry');
+    // The writer is free again, and the store still serves calls outside the transaction.
+    expect(await within(store.supersedeStaleRows(), 5_000)).toBe('resolved');
+  }, 30_000);
+
+  withAddon('a chronicle store write made on a transaction while its nested transaction is open survives that rollback', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    await brain.engine.putPage('chronicle/page', NOTE);
+    const pageId = Number((await brain.engine.getPage('chronicle/page'))!.id);
+    const queue = { sourceId: 'default', pageId, contentHash: 'hash', extractorVersion: 1, slug: 'chronicle/page', campaignId: 'campaign',
+      attemptCapUsd: 1, maxAttempts: 3, pricingPolicy: 'strict', maxUsd: 5, defaultMaxAttempts: 3 };
+    let parentWrite: Promise<unknown> | null = null;
+    const outer = brain.engine.transaction(async (tx) => {
+      const store = await tx.chronicleStore();
+      try {
+        await tx.transaction(async (child) => {
+          await child.putPage('chronicle/child', NOTE);
+          parentWrite = store.queueCampaignRow(queue);
+          parentWrite.catch(() => undefined);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          throw new Error('child fails');
+        });
+      } catch { /* the nested transaction's own write is meant to be gone, the parent's kept */ }
+      await parentWrite;
+    });
+    expect(await within(outer, 10_000)).toBe('resolved');
+    expect(await brain.engine.getPage('chronicle/child')).toBeNull();
+    // The parent's queued row is there: one attempt adds to it.
+    expect(await (await brain.engine.chronicleStore()).addAttempt(['default', pageId, 'hash', 1])).toEqual([{ attempts: 1 }]);
+  }, 30_000);
 });
