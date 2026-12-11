@@ -3724,4 +3724,30 @@ process.exit(0);
     expect(d).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_plugin_outdated', openclaw: { loader_version: OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION } } });
     expect(d.message).toContain('skill-activated.json');
   });
+
+  test('pinned and briefed skills are passed as preloaded so primaries requiring them in composes stay runnable', async () => {
+    const b = box();
+    const skillsDir = join(b.state, 'workspace', 'skills');
+    mkdirSync(join(skillsDir, 'deploy-composed'), { recursive: true });
+    writeFileSync(
+      join(skillsDir, 'deploy-composed', 'SKILL.md'),
+      '---\nname: deploy-composed\ndescription: Use when you orchestrate the composed rollout\ncomposes:\n  - skill: deploy-service\n    mode: required\n  - skill: email-triage\n    mode: required\n---\nSteps.\n',
+    );
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    expect((await runCli(['skills', 'pin', 'add', 'deploy-service', '--catalog', 'openclaw-main', '--json'], { env: b.env })).exitCode).toBe(0);
+    expect((await runCli(['skills', 'pin', 'add', 'email-triage', '--catalog', 'openclaw-main', '--brief', '--line', 'Start of a session', '--json'], { env: b.env })).exitCode).toBe(0);
+    const out = drive(b, [
+      ['turn', { text: 'orchestrate the composed rollout', ctx: { ...OWNER, sessionId: 'sess-compose' } }],
+    ]);
+    const ctxText = String(out[0]?.appendContext ?? '');
+    const relevantBlock = ctxText.slice(ctxText.indexOf('<relevant_skills>'));
+    expect(relevantBlock).toContain('deploy-composed');
+    expect(relevantBlock).not.toContain('from exclude');
+    expect(relevantBlock).not.toContain('Do not run');
+    expect(relevantBlock).not.toContain('deploy-service');
+    expect(relevantBlock).not.toContain('email-triage');
+    expect(ctxText).toContain('<session_brief>');
+    expect(ctxText).toContain('email-triage');
+    expect(String(out[0]?.appendSystemContext ?? '')).toContain('deploy-service');
+  });
 });
