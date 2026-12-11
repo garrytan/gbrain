@@ -17,7 +17,7 @@ export interface NumericFlagRule {
   example: number;
 }
 
-function requirement(kind: 'integer' | 'number', r: NumericFlagRule): string {
+export function requirement(kind: 'integer' | 'number', r: { min?: number; max?: number }): string {
   if (r.min !== undefined && r.max !== undefined) return `${kind === 'integer' ? 'an integer' : 'a number'} from ${r.min} to ${r.max}`;
   if (r.min === 1 && kind === 'integer') return 'a positive integer';
   if (r.min === 0) return `a non-negative ${kind}`;
@@ -34,12 +34,16 @@ export function flagValueError(flag: string, raw: string | undefined, accepts: s
 }
 
 /** Digits only (a leading sign when negatives are allowed), a safe integer, within [min, max]. */
-export function intFlagValue(raw: string | undefined, flag: string, rule: NumericFlagRule): number {
-  const text = raw?.trim() ?? '';
-  const signed = rule.min === undefined || rule.min < 0;
+export function intInRange(raw: string, r: { min?: number; max?: number }): boolean {
+  const text = raw.trim();
+  const signed = r.min === undefined || r.min < 0;
   const n = Number(text);
-  if ((signed ? /^[+-]?\d+$/ : /^\+?\d+$/).test(text) && Number.isSafeInteger(n)
-    && n >= (rule.min ?? -Infinity) && n <= (rule.max ?? Infinity)) return n;
+  return (signed ? /^[+-]?\d+$/ : /^\+?\d+$/).test(text) && Number.isSafeInteger(n)
+    && n >= (r.min ?? -Infinity) && n <= (r.max ?? Infinity);
+}
+
+export function intFlagValue(raw: string | undefined, flag: string, rule: NumericFlagRule): number {
+  if (raw !== undefined && intInRange(raw, rule)) return Number(raw.trim());
   throw flagValueError(flag, raw, requirement('integer', rule), rule.example);
 }
 

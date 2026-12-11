@@ -59,19 +59,18 @@ public final class IMessageSource: SourceModule {
         try db.validateSchema()
         let reader = Reader(db: db)
         if path == "/v1/imessage/threads" {
-            let limit = try Self.intParam(query, "limit", 1...200) ?? 30
+            let activeSince = try Self.dateParam(query, "active_since")
+            let limit = try Self.intParam(query, "limit", 1...200) ?? (activeSince != nil ? 200 : 30)
+            let afterKey = query["after_key"]
+            if let afterKey, afterKey.isEmpty { throw Problem.badParam("after_key must not be empty") }
             let includeLast = try Self.boolParam(query, "include_last_message", default: true)
-            let result = try reader.listThreads(limit: Int(limit), includeLastMessage: includeLast)
+            let result = try reader.listThreads(limit: Int(limit), includeLastMessage: includeLast, activeSince: activeSince, afterKey: afterKey)
             return (response: .json(200, result), rows: result.data.count)
         }
         let selector = try Self.selector(query)
         let limit = try Self.intParam(query, "limit", 1...500) ?? 50
         let sinceRowid = try Self.intParam(query, "since_rowid", 0...Int64.max)
-        var since: Date?
-        if let raw = query["since_iso"] {
-            guard let parsed = AppleTime.parseISO(raw) else { throw Problem.badParam("since_iso must be an ISO-8601 time such as 2026-01-01T00:00:00Z") }
-            since = parsed
-        }
+        let since = try Self.dateParam(query, "since_iso")
         let includeReactions = try Self.boolParam(query, "include_reactions", default: false)
         guard let result = try reader.getThread(selector, sinceRowid: sinceRowid, since: since, limit: Int(limit), includeReactions: includeReactions) else {
             throw Problem.notFound
@@ -81,6 +80,12 @@ public final class IMessageSource: SourceModule {
 
     public func problem(for error: Error) -> Problem {
         Problem.from(error, dbPath: dbPath)
+    }
+
+    static func dateParam(_ query: [String: String], _ name: String) throws -> Date? {
+        guard let raw = query[name] else { return nil }
+        guard let parsed = AppleTime.parseISO(raw) else { throw Problem.badParam("\(name) must be an ISO-8601 time such as 2026-01-01T00:00:00Z") }
+        return parsed
     }
 
     static func selector(_ query: [String: String]) throws -> ThreadSelector {

@@ -37,7 +37,7 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { cliRenderContext, docsUrl, renderCliError, renderNotice, shellQuote as shellQuoteArgv, type Action, type Notice } from '../core/agent-output.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { BOT_HARNESSES, renderedExposure, sharedTokenNotice, writeExposureNotice, type ExposureServes } from '../core/grants/shared-exposure.ts';
-import { claudeCodeChannelPlugins } from './shared-exposure-local.ts';
+import { claudeCodeChannelPlugins, exposureServesVia } from './shared-exposure-local.ts';
 import { setupFirstRunNotices } from './init-first-run.ts';
 import { detectHarnessBinary, harnessFinishLines, harnessUnchangedLine, rewriteMissingHarnessNotices, type HarnessBinaryCheck } from './setup-harness-binary.ts';
 import { wakeshiftPublished } from '../core/wakeshift/config.ts';
@@ -1186,17 +1186,6 @@ const resolverChanged = (r: ResolverSetupResult | null): boolean => !!r && (!!r.
 function describeInstructions(o: BrainFirstOutcome, dryRun: boolean): string {
   const how = o.decision.value === 'accepted' ? 'opt out with --no-instructions' : 'opt back in with --instructions';
   return [`${describeBrainFirstOutcome(o, dryRun)} [${o.decision.source}; ${how}]`, ...ownerCardLine(o, dryRun)].join('\n');
-}
-
-/** Whom the brain behind this launcher serves, for the shared-token warning; null when it cannot be read (the warning stays on). */
-function exposureServesVia(launcher: string | null | undefined): ExposureServes {
-  if (!launcher || !launcher.startsWith('/')) return null;
-  try {
-    const read = readServesStatus(launcher);
-    return 'status' in read ? read.status.serves : null;
-  } catch {
-    return null;
-  }
 }
 
 /** --serves several on the instructions alone: the brain must serve several people and its stdio server be bound. */

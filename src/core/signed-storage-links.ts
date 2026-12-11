@@ -22,16 +22,19 @@ const COMPANION_WINDOW = 8 * 1024;
 const STREAM_CARRY_MAX = 64 * 1024;
 
 const LINK_START_RE = /https?:\/\//gi;
-const SIGNED_PARAM_RE = /(?:[?&;]|%26|%3F)(?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Key-Pair-Id|Authorization)(?:=|%3D)/i;
-const SIGNATURE_RE = /(?:[?&;]|%26|%3F)Signature(?:=|%3D)/i;
-const EXPIRES_RE = /(?:[?&;]|%26|%3F)Expires(?:=|%3D)/i;
-const SIG_RE = /(?:[?&;]|%26|%3F)sig(?:=|%3D)/i;
-const SV_RE = /(?:[?&;]|%26|%3F)sv(?:=|%3D)/i;
-const TOKEN_RE = /(?:[?&;]|%26|%3F)token(?:=|%3D)/i;
+/** Percent-encoded `&` (optionally carrying an HTML entity `&amp;`, `&#0*38;`, `&#x0*26;` in encoded or literal form) or `?`. */
+const ENC_SEP = '%26(?:(?:amp|(?:%23|#)(?:0*38|x0*26))(?:%3B|;))?|%3F';
+const QUERY_SEP = `(?:[?&;]|${ENC_SEP})`;
+const SIGNED_PARAM_RE = new RegExp(`${QUERY_SEP}(?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Key-Pair-Id|Authorization)(?:=|%3D)`, 'i');
+const SIGNATURE_RE = new RegExp(`${QUERY_SEP}Signature(?:=|%3D)`, 'i');
+const EXPIRES_RE = new RegExp(`${QUERY_SEP}Expires(?:=|%3D)`, 'i');
+const SIG_RE = new RegExp(`${QUERY_SEP}sig(?:=|%3D)`, 'i');
+const SV_RE = new RegExp(`${QUERY_SEP}sv(?:=|%3D)`, 'i');
+const TOKEN_RE = new RegExp(`${QUERY_SEP}token(?:=|%3D)`, 'i');
 const SIGN_PATH_RE = /\/storage\/v1\/(?:object\/(?:upload\/)?|render\/image\/)sign\/|%2Fstorage%2Fv1%2F(?:object%2F(?:upload%2F)?|render%2Fimage%2F)sign%2F/i;
-const NESTED_RE = /%(?:26|3F)(?:X-Amz-|X-Goog-|AWSAccessKeyId|GoogleAccessId|Signature|sig|token|Authorization)|%2F(?:object|render)%2F/i;
-const AMZ_RE = /(?:[?&;]|%26|%3F)(?:X-Amz-|AWSAccessKeyId(?:=|%3D))/i;
-const GOOG_RE = /(?:[?&;]|%26|%3F)(?:X-Goog-|GoogleAccessId(?:=|%3D))/i;
+const NESTED_RE = new RegExp(`(?:${ENC_SEP})(?:X-Amz-|X-Goog-|AWSAccessKeyId|GoogleAccessId|Signature|sig|token|Authorization)|%2F(?:object|render)%2F`, 'i');
+const AMZ_RE = new RegExp(`${QUERY_SEP}(?:X-Amz-|AWSAccessKeyId(?:=|%3D))`, 'i');
+const GOOG_RE = new RegExp(`${QUERY_SEP}(?:X-Goog-|GoogleAccessId(?:=|%3D))`, 'i');
 const SUPABASE_SIGNED_PATH = /\/(?:object\/(?:upload\/)?|render\/image\/)sign\/([^/?#]+)\/([^?#]+)/i;
 /**
  * Layer 2: a line break; a Supabase sign path (after `/storage/v1` or at the start of a relative path, with literal,
@@ -39,13 +42,19 @@ const SUPABASE_SIGNED_PATH = /\/(?:object\/(?:upload\/)?|render\/image\/)sign\/(
  * parameter (`Expires`, `Policy` or `Key-Pair-Id` for `Signature`, `sv` for `sig`); or a credential parameter, each with
  * its `=`.
  */
-const CREDENTIAL_RE = /(\n)|((?:\/storage\/v1|%2Fstorage%2Fv1|(?<![\w.~%-]))(?:\/(?:object\/(?:upload\/)?|render\/image\/)sign\/|%2F(?:object%2F(?:upload%2F)?|render%2Fimage%2F)sign%2F)|(?:\\\/storage\\\/v1|(?<![\w.~%-]))\\\/(?:object\\\/(?:upload\\\/)?|render\\\/image\\\/)sign\\\/)|(?:[?&;]|%26|%3F|\\u0026)(?:(Expires|Policy|Key-Pair-Id|sv)|(X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Authorization|Signature|sig|token))(?:=|%3D)/gi;
+const CREDENTIAL_RE = new RegExp(
+  `(\\n)|((?:\\/storage\\/v1|%2Fstorage%2Fv1|(?<![\\w.~%-]))(?:\\/(?:object\\/(?:upload\\/)?|render\\/image\\/)sign\\/|%2F(?:object%2F(?:upload%2F)?|render%2Fimage%2F)sign%2F)|(?:\\\\\\/storage\\\\\\/v1|(?<![\\w.~%-]))\\\\\\/(?:object\\\\\\/(?:upload\\\\\\/)?|render\\\\\\/image\\\\\\/)sign\\\\\\/)|(?:[?&;]|${ENC_SEP}|\\\\u0026)(?:(Expires|Policy|Key-Pair-Id|sv)|(X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Authorization|Signature|sig|token))(?:=|%3D)`,
+  'gi',
+);
 /** A credential value: URL-safe characters, percent escapes and Markdown backslash escapes (`aws4\_request`). */
-const VALUE_RE = /(?:[A-Za-z0-9._~+/=%-]|\\[!-/:-@[\]^_`{-~])*/y;
+const VALUE_RAW_RE = /(?:[A-Za-z0-9._~+/=%-]|\\[!-/:-@[\]^_`{-~])*/y;
+/** After an encoded separator-equals (`%3D`), any encoded separator (`ENC_SEP`) starts the next parameter rather than continuing the value. */
+const VALUE_ENCODED_RE = new RegExp(`(?:(?!${ENC_SEP})[A-Za-z0-9._~+/=%-]|\\\\[!-/:-@[\\]^_\`{-~])*`, 'iy');
+const valueRe = (encoded: boolean) => encoded ? VALUE_ENCODED_RE : VALUE_RAW_RE;
 const PINS = ['versionId', 'generation', 'snapshot', 'versionid'];
 
 export interface StableRefCount { replaced: number }
-interface Edit { start: number; end: number; text: string }
+interface Edit { start: number; end: number; text: string; encoded?: boolean }
 
 const isSpace = (c: number) => c === 32 || (c >= 9 && c <= 13) || c === 0x85 || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a)
   || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
@@ -63,7 +72,7 @@ function signed(link: string): boolean {
 
 /** The stable reference for one signed link, or null when it is not signed or its path itself carries a signed link. */
 export function stableStorageRef(link: string): string | null {
-  const plain = link.replace(/&(?:amp|#38|#x26);/gi, '&');
+  const plain = link.replace(/&(?:amp|#(?:0*38|x0*26));/gi, '&');
   if (!signed(plain)) return null;
   const bare = plain.replace(/[?#][\s\S]*$/, '');
   if (NESTED_RE.test(bare)) return null;
@@ -158,9 +167,11 @@ function valueEdits(text: string, skip: Edit[], seen?: Seen): Edit[] {
   let done = 0;
   events.forEach((e, i) => {
     if (e.kind !== CREDENTIAL || !near[i] || e.at < done) return;
-    VALUE_RE.lastIndex = e.end;
-    const end = e.end + VALUE_RE.exec(text)![0].length;
-    if (end > e.end && text.slice(e.end, end) !== REDACTED) edits.push({ start: e.end, end, text: REDACTED });
+    const encoded = text.slice(e.end - 3, e.end).toLowerCase() === '%3d';
+    const re = valueRe(encoded);
+    re.lastIndex = e.end;
+    const end = e.end + re.exec(text)![0].length;
+    if (end > e.end && text.slice(e.end, end) !== REDACTED) edits.push({ start: e.end, end, text: REDACTED, encoded });
     done = Math.max(done, end);
   });
   return edits;
@@ -237,13 +248,18 @@ export async function* replaceSignedStorageLinksStream(pieces: AsyncIterable<Uin
   let context = '';
   let carry = '';
   let seen: Seen = [false, false, false, false];
-  let dropping = false;
+  let dropping: boolean | 'encoded' = false;
+  let held = '';
   for await (const piece of pieces) {
     let incoming = typeof piece === 'string' ? decoder.decode() + piece : decoder.decode(piece, { stream: true });
     if (dropping) {
-      VALUE_RE.lastIndex = 0;
-      const n = VALUE_RE.exec(incoming)![0].length;
-      dropping = n === incoming.length;
+      incoming = held + incoming;
+      held = '';
+      const re = valueRe(dropping === 'encoded');
+      re.lastIndex = 0;
+      const n = re.exec(incoming)![0].length;
+      if (n !== incoming.length) dropping = false;
+      else if (dropping === 'encoded') held = /%[23]?$/.exec(incoming)?.[0] ?? '';
       incoming = incoming.slice(n);
     }
     carry += incoming;
@@ -270,7 +286,8 @@ export async function* replaceSignedStorageLinksStream(pieces: AsyncIterable<Uin
       if (split) {
         out = applyEdits(text, found.edits, from, split.start, count) + split.text;
         if (count) count.replaced++;
-        dropping = split.end === text.length;
+        dropping = split.end === text.length && (split.encoded ? 'encoded' : true);
+        held = dropping === 'encoded' ? /%[23]?$/.exec(text)?.[0] ?? '' : '';
         cut = split.end;
       }
     }

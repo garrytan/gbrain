@@ -144,13 +144,26 @@ function discoveredOrStaticOpenAITier(tier: ModelTier): string {
   return typeof discovered === 'string' ? discovered : openaiStaticTierFallback()[tier];
 }
 
+function deepseekTier(tier: ModelTier): string {
+  switch (tier) {
+    case 'deep':
+      return 'deepseek:deepseek-v4-pro';
+    case 'utility':
+    case 'reasoning':
+    case 'subagent':
+    default:
+      return 'deepseek:deepseek-flash';
+  }
+}
+
 export const PROVIDER_TIER_DEFAULTS: ReadonlyArray<{
-  provider: 'anthropic' | 'openai';
+  provider: 'anthropic' | 'openai' | 'deepseek';
   envKey: string;
   tiers: (tier: ModelTier) => string;
 }> = [
   { provider: 'anthropic', envKey: 'ANTHROPIC_API_KEY', tiers: (tier) => TIER_DEFAULTS[tier] },
   { provider: 'openai', envKey: 'OPENAI_API_KEY', tiers: discoveredOrStaticOpenAITier },
+  { provider: 'deepseek', envKey: 'DEEPSEEK_API_KEY', tiers: deepseekTier },
 ];
 
 /** loadConfig, throw-safe (the hasAnthropicKey pattern): unreadable config = env-only. */
@@ -203,18 +216,19 @@ export function resolveTierDefaultDetailed(
   env?: Record<string, string | undefined>,
 ): { model: string; fromFilePin: boolean } {
   const { fileCfg, merged } = mergedKeyEnv(env);
+  // Check primary keyed defaults (anthropic, openai) first so keyed routing stays unchanged (#3813).
   for (const entry of PROVIDER_TIER_DEFAULTS) {
+    if (entry.provider === 'deepseek') continue;
     if (merged[entry.envKey]) return { model: entry.tiers(tier), fromFilePin: false };
   }
-  // #3813: no anthropic/openai key. PROVIDER_TIER_DEFAULTS knows only those
-  // two, so a single-provider install (deepseek, openrouter, together, ...)
-  // used to land on the Anthropic floor and every bare-default caller
-  // (extract_atoms, facts classify, page-summary, ...) called a provider with
-  // no key. A servable pin for this tier beats the floor. Sits BELOW the key
-  // walk so keyed installs route byte-for-byte as before.
+  // #3813: when no anthropic/openai key is present, honor a servable file-plane
+  // pin before falling back to secondary provider defaults (e.g. deepseek) or the Anthropic floor.
   const rawPin = fileCfg?.[PIN_KEY_BY_TIER[tier]]?.trim();
   const pin = rawPin ? (DEFAULT_ALIASES[rawPin] ?? rawPin) : undefined;
   if (pin && providerKeyReady(pin, merged)) return { model: pin, fromFilePin: true };
+  for (const entry of PROVIDER_TIER_DEFAULTS) {
+    if (merged[entry.envKey]) return { model: entry.tiers(tier), fromFilePin: false };
+  }
   return { model: TIER_DEFAULTS[tier], fromFilePin: false };
 }
 
