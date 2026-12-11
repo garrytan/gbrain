@@ -19,8 +19,11 @@ export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_
  * entity arm for a fact on a name with no page. It leaves out subjectReachesUnbacked's NOT keyed test: a withdrawal
  * the keyed arms reach is caught by the keyed anti-join first. The sublink is uncorrelated, so the planner reads the
  * ledger once into a hash and probes it per fact, but only while that hash fits in hash memory (work_mem x
- * hash_mem_multiplier). When it does not fit, Postgres re-runs the ledger scan for each gated fact
- * (01M9H9FFFRYG931C4BBM26KDEE). The gate in front keeps facts on a page-qualified or backed name from probing it at all.
+ * hash_mem_multiplier). When it does not fit, Postgres re-runs the ledger scan for each gated fact. At the default
+ * work_mem (4MB), 60k ledger rows take 2.6 s scoped and 6.0 s whole-brain (1.9 s on master), and 120k rows reach the
+ * fail-closed timeout (over 60 s; nothing is sent and nothing is lost). The tracked follow-up is a
+ * fact_withdrawals (source_id, visibility, fact_hash) index built with CREATE INDEX CONCURRENTLY.
+ * The gate in front keeps facts on a page-qualified or backed name from probing it at all.
  * A scoped caller names its source (sourceIdExpr) or its nullable source parameter (sourceParam), so the hash, or each
  * rescan, holds only that source's withdrawals.
  */
