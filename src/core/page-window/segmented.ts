@@ -34,7 +34,7 @@ import type { Page } from '../types.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { withoutBody } from '../page-body/page-shape.ts';
 import { ledgerApplies } from '../page-body/segment-ledger.ts';
-import { openSegmentedBody, projectedLayout, projectedOutline, projectedUnits, readBodyRange, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
+import { openSegmentedBody, projectedLayout, projectedOutline, projectedUnits, readBodyRange, segmentedRegionTexts, trustedSegments, type SegmentedBody } from '../page-body/read-range.ts';
 import { remoteReadStrips } from '../remote-body.ts';
 import { TIMELINE_SEPARATOR, spanHoldsChunk } from './document.ts';
 import { DATE, sliceWindow, slabWindow, windowAround, windowForBytes, windowFrom, type DocumentSlab, type OutlineEntry, type PageOutline, type WindowSlice } from './window.ts';
@@ -380,11 +380,9 @@ export async function tailDigest(engine: BrainEngine, body: SegmentedBody, remot
       AND staging_id IS NULL AND gen_from<=$3 AND (gen_to IS NULL OR gen_to>$3) AND (protected_regions <> '[]'::jsonb OR facts_slots <> '[]'::jsonb)`,
     [body.pageId, tail.map(r => r.occurrenceId), body.generation]);
     if (Number(guarded?.n ?? 1) > 0) return {};
-    // D8: a tail whose segments hold a hidden citation block is a hash oracle on hidden text, so it stays withheld too.
-    if (hiddenIn) {
-      const texts = await engine.readSegmentTexts(body.sourceId, tail.map(r => r.sha256));
-      for (const text of texts.values()) if (await hiddenIn(Buffer.from(text).toString('utf8'))) return {};
-    }
+    // D8: a tail near a hidden citation block is a hash oracle on hidden text, so it stays withheld too. The region is
+    // scanned whole (N3-7): a block a forced cut splits, or one whose detail run reaches the tail, starts before it.
+    if (hiddenIn) for (const text of await segmentedRegionTexts(engine, body, region)) if (await hiddenIn(text)) return {};
   }
   const texts = await engine.readSegmentTexts(body.sourceId, tail.map(r => r.sha256));
   const raw = Buffer.concat(tail.map(r => texts.get(Buffer.from(r.sha256).toString('hex')) ?? new Uint8Array()));

@@ -224,6 +224,19 @@ export async function openSegmentedBody(engine: BrainEngine, opts: { pageId: num
   };
 }
 
+/** Each region's stored text (or one region's), its rows joined in order: a line a forced cut splits parses whole. */
+export async function segmentedRegionTexts(engine: Pick<BrainEngine, 'readSegmentTexts'>, body: SegmentedBody, only?: BodyRegion): Promise<string[]> {
+  const rows = body.rows.filter(r => !only || r.region === only);
+  const texts = await engine.readSegmentTexts(body.sourceId, rows.map(r => r.sha256));
+  const regions = new Map<BodyRegion, Uint8Array[]>();
+  for (const r of rows) {
+    const parts = regions.get(r.region) ?? [];
+    parts.push(texts.get(Buffer.from(r.sha256).toString('hex')) ?? new Uint8Array());
+    regions.set(r.region, parts);
+  }
+  return [...regions.values()].map(parts => Buffer.concat(parts).toString('utf8'));
+}
+
 /** After a pinned read, before its text is returned: the page is still at the pin and still admits the caller. */
 export async function confirmBodyPin(engine: BrainEngine, body: SegmentedBody): Promise<void> {
   if (!body.pin) return;

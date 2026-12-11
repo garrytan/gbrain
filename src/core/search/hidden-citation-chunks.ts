@@ -12,7 +12,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import type { ChunkWindowOpts, ChunkWindowPage, ChunkWindowRequest } from './chunk-windows.ts';
 import { chunkDocumentSpan, readPageDocument, spanHoldsChunk, TIMELINE_SEPARATOR, type PageDocument } from '../page-window/document.ts';
-import { openSegmentedBody } from '../page-body/read-range.ts';
+import { openSegmentedBody, segmentedRegionTexts } from '../page-body/read-range.ts';
 import { hiddenBlockRanges, hiddenSourceSlugs } from '../timeline-source-blocks.ts';
 import { unquoteAnyTranscriptText } from './transcript-quote.ts';
 
@@ -70,8 +70,7 @@ async function pageView(ctx: OperationContext, page: ChunkWindowPage): Promise<P
   const hidden = (slug: string) => remoteTargetHidden(ctx.engine, true, page.source_id, slug);
   if (page.segmented) {
     const body = await openSegmentedBody(ctx.engine, { pageId: page.page_id });
-    const texts = await ctx.engine.readSegmentTexts(page.source_id, body.rows.map(r => r.sha256));
-    const slugs = await hiddenSourceSlugs(ctx.engine, page.source_id, [...texts.values()].map(t => Buffer.from(t).toString('utf8')), hidden);
+    const slugs = await hiddenSourceSlugs(ctx.engine, page.source_id, await segmentedRegionTexts(ctx.engine, body), hidden);
     return slugs.size > 0 ? { drop: true } : { drop: false, doc: { bytes: Buffer.alloc(0), timelineByte: -1 }, text: '', hidden: [], spans: new Map() };
   }
   const doc = await readPageDocument(ctx.engine, page);

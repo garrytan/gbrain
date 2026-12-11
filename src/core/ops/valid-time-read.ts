@@ -15,7 +15,7 @@ import { opError } from './contract.ts';
 import { hostFix, opTransport, readFix } from './op-fix.ts';
 import { renderAction, type Action } from '../agent-output.ts';
 import { assertExplicitSourceLive, federatedSearchScope, pageNotFoundError, parseSourceIdParam, readHolders, validatePageSlug } from './context.ts';
-import { assertSegmentedReadsPermitted, inlineBodyBytes } from './get-page-body.ts';
+import { assertSegmentedBodyPermitted, inlineBodyBytes } from './get-page-body.ts';
 import { withoutHiddenSourceBullets } from './timeline-quote.ts';
 import { pageTrustForRead, readQuarantined } from './get-page-projection.ts';
 import { admitsTrust, type TrustTier } from '../trust/tier.ts';
@@ -30,7 +30,7 @@ import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { pageDocument } from '../page-window/document.ts';
 import { DEFAULT_WINDOW_BYTES, MAX_WINDOW_BYTES, decodeCursor, encodeCursor, totalLines, windowFrom, type WindowSlice } from '../page-window/window.ts';
-import { openSegmentedBody } from '../page-body/read-range.ts';
+import { openSegmentedBody, type SegmentedBody } from '../page-body/read-range.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { segmentedReadDocument } from '../page-window/segmented.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
@@ -225,10 +225,14 @@ async function editionView(ctx: OperationContext, identity: Identity, e: Edition
   if (!e.segmented && offset === null && (ctx.remote === false || bytes <= await inlineBodyBytes(ctx))) return { ...meta, compiled_truth: fence(truth), timeline: fence(timeline) };
   let total: number, slice: WindowSlice, lines: number | undefined;
   if (e.segmented) {
+    let body: SegmentedBody;
     try {
-      // D11/D3: a segmented edition's remote window read refuses while a hidden citation block exists in its body.
-      await assertSegmentedReadsPermitted(ctx, { id: identity.id, source_id: identity.source_id } as never, undefined, (meta as { revision: string }).revision);
-      const body = await openSegmentedBody(ctx.engine, { pageId: identity.id, ...(e.generation !== undefined ? { generation: e.generation } : {}), hideHeld: worldOnlyFacts(ctx.remote) });
+      body = await openSegmentedBody(ctx.engine, { pageId: identity.id, ...(e.generation !== undefined ? { generation: e.generation } : {}),
+        ...(e.versionId === null ? { pin: { revision: e.revision } } : {}), hideHeld: worldOnlyFacts(ctx.remote) });
+    } catch { return 'gone'; }
+    // D11/D3 (N3-7): this edition's own generation refuses a remote window read while it holds a hidden citation block.
+    await assertSegmentedBodyPermitted(ctx, body);
+    try {
       const seg = await segmentedReadDocument(ctx.engine, body);
       total = seg.total;
       slice = await seg.from(offset ?? 0, maxBytes);

@@ -57,7 +57,7 @@ import {
 import {
   markdownDigest, markdownHead, readViewLines, segmentedBodyStrips, segmentedMarkdownDocument, segmentedOutline, segmentedReadDocument, tailDigest, type SegmentedDocument,
 } from '../page-window/segmented.ts';
-import { confirmBodyPin, hiddenBefore, openSegmentedBody, projectedLayout, type BodyPin } from '../page-body/read-range.ts';
+import { confirmBodyPin, hiddenBefore, openSegmentedBody, projectedLayout, segmentedRegionTexts, type BodyPin, type SegmentedBody } from '../page-body/read-range.ts';
 import { OUTLINE_MAX_HEADINGS, type FactsSlot, type OutlineHeading } from '../page-body/segmenter.ts';
 import { inlineRegions, inlineTailDigest } from '../page-body/tail-digest.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
@@ -723,9 +723,12 @@ async function containsHiddenSourceBlock(ctx: OperationContext, sourceId: string
  * (named reason) while any hidden one exists for this caller, instead of splicing raw segment bytes around it. */
 export async function assertSegmentedReadsPermitted(ctx: OperationContext, page: Page, pin: PartialReadInput['pin'], revision: string): Promise<void> {
   if (ctx.remote === false) return;
-  const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...pin, revision } });
-  const texts = await ctx.engine.readSegmentTexts(page.source_id, body.rows.map(r => r.sha256));
-  await assertNoHiddenSourceBlocks(ctx, page.source_id, [...texts.values()].map(t => Buffer.from(t).toString('utf8')), 'This page');
+  await assertSegmentedBodyPermitted(ctx, await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...pin, revision } }));
+}
+
+/** The same check on a body already opened (an edition's own generation), each region scanned whole (N3-7). */
+export async function assertSegmentedBodyPermitted(ctx: OperationContext, body: SegmentedBody): Promise<void> {
+  if (ctx.remote !== false) await assertNoHiddenSourceBlocks(ctx, body.sourceId, await segmentedRegionTexts(ctx.engine, body), 'This page');
 }
 
 export async function readPartialBody(ctx: OperationContext, input: PartialReadInput, req: BodyRequest): Promise<Record<string, unknown>> {
@@ -747,7 +750,7 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   if (isSegmentedPage(page)) {
     // D3: a segmented body's citation blocks can cross segment boundaries, so a remote window, grep or fetch read
     // refuses (named reason) while any hidden one exists, instead of splicing raw segment bytes around it.
-    await assertSegmentedReadsPermitted(ctx, page, input.pin, revision);
+    if (mode !== 'none') await assertSegmentedReadsPermitted(ctx, page, input.pin, revision); // none: tailDigest withholds (N3-7)
     ({ doc, size } = await segmentedWindows(ctx, input, req, mode));
   }
   else {
