@@ -53,6 +53,9 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   // Part 6b: the member rows the labelled-only caller test reads (access/labelled-only.ts), one bounded by-id read
   // per wanted member id, never the whole-table aggregate the raw statement once was.
   readAccessMembers: (e) => e.readAccessMembers({ id: 'alice-example' }),
+  // Part 7b group c2: the repair busy set a drift classification reads (persistence/repair-busy.ts): its rows and the sync manifest.
+  readRepairBusyRows: (e) => e.readRepairBusyRows('default', 'inc', { ignoreNonSyncQueued: true }),
+  readOpCheckpointRecord: (e) => e.readOpCheckpointRecord('managed-sync-manifest', 'run-1'),
 };
 
 test('labelledOnlyFor reads only the wanted member ids, one bounded by-id statement each', async () => {

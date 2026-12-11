@@ -56,6 +56,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // part7b-74-b
   // part7b-74-c1
   // part7b-74-c2
+  part7b_74_c2: ['readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds'],
   // part7b-76
   c1a_page_delivery: ['readWindowChunk', 'countPageChunks', 'readStoredSlugSpellings', 'readRetirementHop', 'probeTargetRows', 'resolveFrozenHits'],
   c1a_readiness: ['countPendingProjectionPages', 'projectionRebuildProgress', 'readProjectionReadinessGeneration', 'readProjectionReadiness'],

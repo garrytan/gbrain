@@ -13,12 +13,13 @@
 use crate::Store;
 use crate::cli_reads::pg_text::fm_text;
 use crate::error::Result;
+use crate::journal::RequestRecord;
 use crate::kv::KvRead;
 use crate::page_body::{in_generation, manifest_rows, read_body_state, tiling};
 use crate::pages::{PageRecord, all_pages};
 use crate::persistence::{all_requests, list_op_checkpoint_records_in};
 use crate::sources::{all_sources, read_source};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,6 +77,15 @@ pub struct RepairBusyCursor {
     pub index: Option<String>,
 }
 
+/// The options of `readRepairBusyRows`: requests to leave out, and whether a queued request counts
+/// only when it is a job submit, a managed sync or a rename (`ignoreNonSyncQueued`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RepairBusyOptions {
+    pub exclude_ids: Vec<String>,
+    pub ignore_non_sync_queued: bool,
+}
+
 /// The rows a repair's busy set is built from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RepairBusyRows {
@@ -86,6 +96,22 @@ pub struct RepairBusyRows {
 
 /// The request states that keep a request open (`state IN (...)` of the busy read).
 const OPEN_STATES: [&str; 4] = ["queued", "deferred", "running", "recovering"];
+
+/// A queued request the sync-only busy read keeps: a job submit, a managed sync or a rename.
+fn sync_queued(r: &RequestRecord) -> bool {
+    // `LIKE 'managed_sync_%'`: each `_` matches any one character.
+    let like = |kind: &str| {
+        let mut chars = kind.chars();
+        "managed_sync_"
+            .chars()
+            .all(|p| chars.next().is_some_and(|c| p == '_' || p == c))
+    };
+    r.operation == "submit_job"
+        || text_of(&r.intent, "kind").is_some_and(|kind| like(&kind))
+        // jsonb `?`: a top-level key, or a string element of an array.
+        || r.intent.get("renameFrom").is_some()
+        || r.intent.as_array().is_some_and(|a| a.iter().any(|v| v == "renameFrom"))
+}
 
 fn live(page: &PageRecord) -> bool {
     page.deleted_at_us.is_none()
@@ -294,8 +320,10 @@ impl Store {
         Ok(out.into_iter().map(|(_, _, hold)| hold).collect())
     }
 
-    /// `readRepairBusyRows(sourceId, incarnation)`: the open requests of the source (queued,
-    /// deferred, running or recovering, or carrying a recovery) by sequence; the unfinished
+    /// `readRepairBusyRows(sourceId, incarnation, opts)`: the open requests of the source (queued,
+    /// deferred, running or recovering, or carrying a recovery) except `opts.exclude_ids`, by
+    /// sequence (with `ignore_non_sync_queued`, a queued one only when its operation is
+    /// `submit_job`, its intent kind starts `managed_sync_` or its intent has a `renameFrom` key); the unfinished
     /// `managed-sync` cursors of the source at `incarnation`; and, when a cursor is open, the paths
     /// of its `sync-hold` records at `incarnation`. Cursors and holds sort by fingerprint in byte
     /// order, the key order of the scan.
@@ -303,14 +331,23 @@ impl Store {
         &self,
         source_id: &str,
         incarnation: &str,
+        opts: &RepairBusyOptions,
     ) -> Result<RepairBusyRows> {
         let read = self.read()?;
         let mut requests: Vec<_> = all_requests(&*read)?
             .into_iter()
             .filter(|r| {
                 r.source_id == source_id
-                    && (OPEN_STATES.contains(&r.state.as_str())
-                        || r.extra.get("recovery").is_some_and(|v| !v.is_null()))
+                    && !opts
+                        .exclude_ids
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&r.id))
+                    && (r.extra.get("recovery").is_some_and(|v| !v.is_null())
+                        || if opts.ignore_non_sync_queued && r.state == "queued" {
+                            sync_queued(r)
+                        } else {
+                            OPEN_STATES.contains(&r.state.as_str())
+                        })
             })
             .collect();
         requests.sort_by_key(|r| r.sequence);

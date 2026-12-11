@@ -227,6 +227,9 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-74-b
   // part7b-74-c1
   // part7b-74-c2
+  'readRepairBusyRows': 'out-of-scope:part7b-74-c2 (typed read of the repair busy set; exact master SQL pinned by test/part7b-74-c2-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-c2.test.ts)',
+  'readReindexSpendInputs': 'out-of-scope:part7b-74-c2 (typed read of the reindex spend estimate; exact master SQL pinned by test/part7b-74-c2-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-c2.test.ts)',
+  'listFactRowsByIds': 'out-of-scope:part7b-74-c2 (typed read of whole fact rows by id; SQL pinned by test/part7b-74-c2-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-c2.test.ts)',
   // part7b-76
   'advanceEffectRow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
   'lockNoopEmbeddingWindow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',

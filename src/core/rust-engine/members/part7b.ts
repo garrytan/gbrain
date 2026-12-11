@@ -13,5 +13,8 @@ export const PART7B_MEMBERS = {
   // part7b-74-b
   // part7b-74-c1
   // part7b-74-c2
+  readRepairBusyRows: 'implemented',
+  readReindexSpendInputs: 'implemented',
+  listFactRowsByIds: 'implemented',
   // part7b-76
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

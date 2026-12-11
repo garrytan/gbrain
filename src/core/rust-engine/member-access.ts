@@ -28,6 +28,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74-b
   // part7b-74-c1
   // part7b-74-c2
+  'readRepairBusyRows', 'readReindexSpendInputs', 'listFactRowsByIds',
   // part7b-76
   'readDoctorSources',
   'readChronicleBackfillBatch',
