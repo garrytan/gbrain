@@ -54,7 +54,8 @@ import { collectWantedLinks, isWantedPagesEnabled, wantedReadAt } from '../core/
 import { readLineGrammarSettings, statedRelationTypes } from '../core/line-grammar.ts';
 import { effectiveLinkExtractorWatermark, linkExtractorWatermarkFor } from '../core/link-extraction-watermark.ts';
 import { concurrentWriteSkipLine, replaceDerivedLinksBatchOrReplay, replaceDerivedLinksDeferringConflicts, settingsChangedSkipLine, unknownSourceSkipLine, type DerivedLinkBatchItem, type UnknownSourceSkip } from '../core/derived-links.ts';
-import { clearExtractDbLinksCheckpoint, compareWalkRef, extractDbLinksScope, filterResumedWalkRefs, loadExtractDbLinksCheckpoint, saveExtractDbLinksCheckpoint, seedPendingRetry } from '../core/extract-db-progress.ts';
+import { derivedLinkLockTimeoutOpt } from '../core/derived-link-lock.ts';
+import { appendCommittedBuckets, clearExtractDbLinksCheckpoint, extractDbLinksScope, filterResumedWalkRefs, loadExtractDbLinksCheckpoint, saveExtractDbLinksCheckpoint, seedPendingRetry } from '../core/extract-db-progress.ts';
 import { pageSnapshotKey } from '../core/page-snapshot-batch.ts';
 import { PageRevisionConflictError, type PageSnapshot } from '../core/page-state/types.ts';
 import { LostWrites, extractionWrite, timelineSnapshotRefs } from '../core/extract-watermark.ts';
@@ -144,20 +145,15 @@ export { STALE_TIME_BUDGET_MS };
 /** S4 (P2.18): one page's completion of a DB extract phase, at the revision that phase read. */
 export const extractCompletionKey = (sourceId: string, slug: string, revision: string) => `${sourceId}\0${slug}\0${revision}`;
 
-/** S4 (P2.18) / #10477: stamp pages both DB phases completed at the same revision (or resumed links unchanged since cutoff). */
-async function stampCompletedIntersection(engine: BrainEngine, links: Set<string>, timeline: Set<string>, resumedLinks?: Map<string, string>): Promise<void> {
-  const both = [...timeline].flatMap(key => {
-    const [s, slug, rev] = key.split('\0');
-    if (links.has(key)) return [[s!, slug!, rev!, null as string | null] as const];
-    const cutoff = resumedLinks?.get(`${s}\0${slug}`);
-    return cutoff ? [[s!, slug!, rev!, cutoff] as const] : [];
-  });
+/** S4 (P2.18): stamp only pages both DB phases completed at the same revision (and still live there). */
+async function stampCompletedIntersection(engine: BrainEngine, links: Set<string>, timeline: Set<string>): Promise<void> {
+  const both = [...timeline].filter(key => links.has(key)).map(key => key.split('\0') as [string, string, string]);
   for (let i = 0; i < both.length; i += BATCH_SIZE) {
     const chunk = both.slice(i, i + BATCH_SIZE);
     const live = await engine.executeRaw<{ slug: string; source_id: string }>(`SELECT p.slug,p.source_id FROM pages p
-      JOIN unnest($1::text[],$2::text[],$3::text[],$4::timestamptz[]) AS t(source_id,slug,revision,cutoff) ON p.source_id=t.source_id AND p.slug=t.slug
-      WHERE p.knowledge_revision::text=t.revision AND p.deleted_at IS NULL AND (t.cutoff IS NULL OR p.updated_at<=t.cutoff)`,
-      [chunk.map(k => k[0]), chunk.map(k => k[1]), chunk.map(k => k[2]), chunk.map(k => k[3])]);
+      JOIN unnest($1::text[],$2::text[],$3::text[]) AS t(source_id,slug,revision) ON p.source_id=t.source_id AND p.slug=t.slug
+      WHERE p.knowledge_revision::text=t.revision AND p.deleted_at IS NULL`,
+      [chunk.map(k => k[0]), chunk.map(k => k[1]), chunk.map(k => k[2])]);
     await stampExtracted(engine, live);
   }
 }
@@ -911,10 +907,10 @@ Status:
  */
 async function extractFromDB(engine: BrainEngine, result: ExtractResult, subcommand: string, o: { dryRun: boolean; jsonMode: boolean; typeFilter?: string;
   since?: string; includeFrontmatter: boolean; sourceIdFilter?: string; inferDates: boolean }): Promise<void> {
-  const completed = subcommand === 'all' && !o.dryRun ? { links: new Set<string>(), timeline: new Set<string>(), resumedLinks: new Map<string, string>() } : null;
+  const completed = subcommand === 'all' && !o.dryRun ? { links: new Set<string>(), timeline: new Set<string>() } : null;
   try {
     if (subcommand === 'links' || subcommand === 'all') {
-      const r = await extractLinksFromDB(engine, o.dryRun, o.jsonMode, o.typeFilter, o.since, { includeFrontmatter: o.includeFrontmatter, sourceIdFilter: o.sourceIdFilter, completed: completed?.links, resumedLinks: completed?.resumedLinks });
+      const r = await extractLinksFromDB(engine, o.dryRun, o.jsonMode, o.typeFilter, o.since, { includeFrontmatter: o.includeFrontmatter, sourceIdFilter: o.sourceIdFilter, completed: completed?.links });
       result.links_created = r.created;
       result.pages_processed = r.pages;
       // #2589: "counted, never silent" reaches the --json summary too — additive fields, only present on the DB links path.
@@ -931,7 +927,7 @@ async function extractFromDB(engine: BrainEngine, result: ExtractResult, subcomm
     }
     if (completed) await clearExtractDbLinksCheckpoint(engine);
   } finally {
-    if (completed) await stampCompletedIntersection(engine, completed.links, completed.timeline, completed.resumedLinks);
+    if (completed) await stampCompletedIntersection(engine, completed.links, completed.timeline);
   }
 }
 
@@ -1887,7 +1883,7 @@ async function extractLinksFromDB(
   jsonMode: boolean,
   typeFilter: PageType | undefined,
   since: string | undefined,
-  opts?: { includeFrontmatter?: boolean; sourceIdFilter?: string; completed?: Set<string>; resumedLinks?: Map<string, string> },
+  opts?: { includeFrontmatter?: boolean; sourceIdFilter?: string; completed?: Set<string> },
 ): Promise<{ created: number; pages: number; unresolved: UnresolvedFrontmatterRef[]; skippedMissingTarget: number; skippedCrossSource: number; skippedAttendanceIncomplete: number; skippedConcurrentWrite?: number; skippedLockBusy?: number; unknownSource: UnknownSourceSkip[] }> {
   const includeFrontmatter = opts?.includeFrontmatter ?? false;
   const sourceIdFilter = opts?.sourceIdFilter;
@@ -1963,12 +1959,14 @@ async function extractLinksFromDB(
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
   const grammar = await readLineGrammarSettings(engine), lineGrammar = { enabled: grammar.enabled, allowUndeclaredTypes: grammar.allowUndeclaredTypes };
-  const progressScope = !dryRun && opts?.resumedLinks ? extractDbLinksScope({ sourceIdFilter, typeFilter, since, includeFrontmatter, globalBasename, crossSource, linkDefaultSourceId, generation: grammar.generation }) : null;
+  let wantedPages = !dryRun && await isWantedPagesEnabled(engine);
+  const progressScope = !dryRun && opts?.completed ? extractDbLinksScope({ sourceIdFilter, typeFilter, since, includeFrontmatter, globalBasename, crossSource, linkDefaultSourceId, generation: grammar.generation, federatedSourceIds, publishedWorksSourceIds, wantedPages, packs, targetMetadata }) : null;
   const checkpoint = progressScope ? await loadExtractDbLinksCheckpoint(engine, progressScope) : null;
-  const activeRefs = filterResumedWalkRefs(walkRefs, checkpoint, opts?.resumedLinks);
-  const checkpointReadAt = checkpoint?.readAt ?? readAt;
+  const walkCandidates = typeFilter ? walkRefs.filter(r => targetMetadata.get(`${r.source_id}\0${r.slug}`)?.type === typeFilter) : walkRefs;
+  const resumed = filterResumedWalkRefs(walkCandidates, checkpoint, r => targetMetadata.get(`${r.source_id}\0${r.slug}`)?.knowledge_revision, opts?.completed);
+  const activeRefs = resumed.pending;
   const pendingRetry = seedPendingRetry(checkpoint);
-  let checkpointCursor = checkpoint?.cursor ?? null;
+  let checkpointBuckets = resumed.buckets;
   let skippedSettingsChanged = 0, skippedConcurrentWrite = 0, skippedLockBusy = 0;
   const unknownSource: UnknownSourceSkip[] = [];
   progress.start('extract.links_db', activeRefs.length);
@@ -1981,20 +1979,22 @@ async function extractLinksFromDB(
     const results = await replaceDerivedLinksBatchOrReplay(engine, writes.map(write => write.item), item => {
       if (jsonMode) process.stderr.write(JSON.stringify({ event: 'batch_error', size: item.links.length, code: 'graph_write_failed' }) + '\n');
     });
+    const batchCommitted: Array<{ source_id: string; slug: string; revision: string }> = [];
     writes.forEach(({ slug, source_id, item }, i) => {
       const written = results[i], key = `${source_id}\0${slug}`;
       if (written === 'settings_changed') { skippedSettingsChanged++; pendingRetry.set(key, { source_id, slug }); }
       else if (written === 'concurrent_write') { skippedConcurrentWrite++; pendingRetry.set(key, { source_id, slug }); }
       else if (written === 'lock_busy') { skippedLockBusy++; pendingRetry.set(key, { source_id, slug }); }
       else if ('unknownSource' in written) { unknownSource.push({ slug, source_id, missing_source: written.unknownSource }); pendingRetry.set(key, { source_id, slug }); }
-      else { pendingRetry.delete(key); created += written.created; processed++; if (!dryRun) opts?.completed?.add(extractCompletionKey(source_id, slug, item.origin.expectedRevision)); }
-      if (!checkpointCursor || compareWalkRef({ source_id, slug }, checkpointCursor) > 0) checkpointCursor = { source_id, slug };
+      else { pendingRetry.delete(key); created += written.created; processed++; if (item.origin.expectedRevision) batchCommitted.push({ source_id, slug, revision: item.origin.expectedRevision }); if (!dryRun) opts?.completed?.add(extractCompletionKey(source_id, slug, item.origin.expectedRevision)); }
       progress.tick(1);
     });
-    if (progressScope && checkpointCursor) await saveExtractDbLinksCheckpoint(engine, { scope: progressScope, readAt: checkpointReadAt, cursor: checkpointCursor, retry: [...pendingRetry.values()] });
+    if (progressScope) {
+      checkpointBuckets = appendCommittedBuckets(checkpointBuckets, batchCommitted);
+      await saveExtractDbLinksCheckpoint(engine, { scope: progressScope, savedAt: new Date().toISOString(), buckets: checkpointBuckets, retry: [...pendingRetry.values()] });
+    }
   }
   let snapshotBatch = { start: 0, covered: 0, snapshots: new Map<string, PageSnapshot>() };
-  let wantedPages = false;
 
   for (const [index, { slug, source_id }] of activeRefs.entries()) {
     if (index >= snapshotBatch.start + snapshotBatch.covered) {
@@ -2077,7 +2077,7 @@ async function extractLinksFromDB(
           crossSourceAllowed: federatedSourceIds.has(source_id) || crossSource, resolve: c => resolveCandidateSources(c, slug, source_id,
             allSlugs, slugToSources, federatedSourceIds.has(source_id), { crossSource, defaultSourceId: linkDefaultSourceId }) }) : [];
         pendingWrites.push({ slug, source_id, item: { origin: { slug, sourceId: source_id, expectedRevision: snapshot.revision,
-          sourceIncarnation: snapshot.sourceIncarnation }, links: batch, opts: { includeFrontmatter, lineGrammar: grammar, lockTimeoutMs: DB_LINK_LOCK_TIMEOUT_MS,
+          sourceIncarnation: snapshot.sourceIncarnation }, links: batch, opts: { includeFrontmatter, lineGrammar: grammar, ...derivedLinkLockTimeoutOpt(engine.kind, DB_LINK_LOCK_TIMEOUT_MS),
           ...(extracted.temporalBody ? { temporalBody: extracted.temporalBody } : {}),
           wanted: { producers: includeFrontmatter ? ['body', 'frontmatter'] : ['body'], rows: wanted, readAt },
           expectedEndpoints: capturedLinkEndpoints(batch, targetMetadata, { slug, sourceId: source_id }) } } });
@@ -2311,7 +2311,7 @@ export async function extractStaleFromDB(
           frontmatterUnresolved: includeFrontmatter ? extracted.unresolved : [], originSourceId: page.source_id,
           crossSourceAllowed: federatedSourceIds.has(page.source_id) || crossSource, resolve: c => resolveCandidateSources(c, page.slug,
             page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId }) }) : [];
-        const linkOpts = { includeFrontmatter, lineGrammar: grammar, lockTimeoutMs: DB_LINK_LOCK_TIMEOUT_MS, expectedEndpoints: capturedLinkEndpoints(linkRows, targetMetadata, origin),
+        const linkOpts = { includeFrontmatter, lineGrammar: grammar, ...derivedLinkLockTimeoutOpt(engine.kind, DB_LINK_LOCK_TIMEOUT_MS), expectedEndpoints: capturedLinkEndpoints(linkRows, targetMetadata, origin),
           wanted: { producers: includeFrontmatter ? ['body', 'frontmatter'] as const : ['body'] as const, rows: wanted, readAt },
           ...(extracted.temporalBody ? { temporalBody: extracted.temporalBody } : {}) };
         const written = await replaceDerivedLinksDeferringConflicts(engine, origin, linkRows, linkOpts);

@@ -348,7 +348,8 @@ export async function submitRelinkGroup(engine: BrainEngine, config: GBrainConfi
     const message = error.message;
     if (error.code === 'page_body_segmented') {
       const current = await engine.readPageSnapshot(slug, { sourceId });
-      if (!current || segmentedOverCeiling(current.page) || current.page.body_storage === 'segmented') {
+      if (!current) return { ok: false, reason: 'no_page', message };
+      if (segmentedOverCeiling(current.page) || /exceeds|ceiling|too large|size limit|24 MiB/i.test(message)) {
         return { ok: false, reason: 'page_too_large', message };
       }
       return { ok: false, reason: 'revision_conflict', message };

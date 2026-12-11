@@ -710,6 +710,10 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
     if (segmented) {
       segSnapshot = await engine.readPageSnapshot(entitySlug, { sourceId });
       if (!segSnapshot) { outcome.skipped_no_page += group.length; return; }
+      if (!bodyUnread(segSnapshot.page)) {
+        outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before'));
+        return;
+      }
       if (segmentedOverCeiling(segSnapshot.page)) throw pageBodyOverCeilingError(segSnapshot.page, 'extract_facts');
       if (await segmentedBodyMatchesFile(engine, segSnapshot.page, filePath) !== 'fresh') {
         outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'before'));
@@ -843,20 +847,20 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
       renameSync(tmpPath, filePath);
       return true;
     }).catch(async error => {
+      rmSync(tmpPath, { force: true });
+      await (staged ? abortSegmentedStaging(engine, staged.prepared) : Promise.resolve()).catch(() => undefined);
       rethrowCapabilityRefusal(error);
       if (error instanceof FileChangedDuringFence || (error instanceof OperationError && error.code === 'revision_changed')) return false;
-      rmSync(tmpPath, { force: true });
-      if (staged) await abortSegmentedStaging(engine, staged.prepared);
       throw error;
     });
     if (!written) {
       rmSync(tmpPath, { force: true });
-      if (staged) await abortSegmentedStaging(engine, staged.prepared);
+      if (staged) await abortSegmentedStaging(engine, staged.prepared).catch(() => undefined);
       outcome.failed_pages.push(fileDatabaseDriftToken(entitySlug, sourceId, 'during'));
       return;
     }
-    if (staged) await staged.afterCommit(engine);
     if (durable) await commitFactFenceFile(writeRoot, filePath, entitySlug, sourceId, prewrite);
+    if (staged) await staged.afterCommit(engine).catch(() => undefined);
     outcome.fenced += fence.assignments.length;
     outcome.pages_touched += 1;
     outcome.fenced_slugs.push(entitySlug);

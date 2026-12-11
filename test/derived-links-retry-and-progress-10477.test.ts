@@ -9,7 +9,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { replaceDerivedLinksBatchOrReplay, type DerivedLinkBatchItem } from '../src/core/derived-links.ts';
 import { PageRevisionConflictError } from '../src/core/page-state/types.ts';
 import { runExtract } from '../src/commands/extract.ts';
-import { compareWalkRef, filterResumedWalkRefs, seedPendingRetry, type ExtractDbLinksCheckpoint } from '../src/core/extract-db-progress.ts';
+import { appendCommittedBuckets, compareWalkRef, extractDbLinksScope, filterResumedWalkRefs, loadExtractDbLinksCheckpoint, MAX_CHECKPOINT_AGE_MS, saveExtractDbLinksCheckpoint, seedPendingRetry, type ExtractDbLinksCheckpoint } from '../src/core/extract-db-progress.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 function item(slug: string): DerivedLinkBatchItem {
@@ -143,8 +143,10 @@ describe('extract all --source db cross-rerun links progress (#10477)', () => {
     }
     expect(exitedCode as number | null).toBe(1);
 
-    // Edit one page from batch 1 between Run 1 and Run 2 so we prove edited pages are NOT skipped.
-    await engine.executeRaw("UPDATE pages SET compiled_truth = 'Updated [[companies/acme]]', updated_at = now() + interval '5 seconds', knowledge_revision = gen_random_uuid() WHERE slug = 'notes/p-001'");
+    // Edit one page from batch 1 between Run 1 and Run 2 with an OLDER updated_at (simulating a concurrent
+    // tx started before Run 1 that committed after Run 1 read it) so we prove revision-bucket verification
+    // catches it without relying on updated_at > readAt.
+    await engine.executeRaw("UPDATE pages SET compiled_truth = 'Updated [[companies/acme]]', updated_at = now() - interval '10 seconds', knowledge_revision = gen_random_uuid() WHERE slug = 'notes/p-001'");
 
     // Run 2: track which slugs actually get passed to replaceDerivedLinksBatch.
     const run2Slugs: string[] = [];
@@ -191,31 +193,54 @@ describe('extract all --source db cross-rerun links progress (#10477)', () => {
     expect(run3Slugs.length).toBe(106);
   }, 120_000);
 
-  test('filterResumedWalkRefs uses deterministic JS code-unit order independent of DB collation and preserves seeded retry entries', () => {
-    const t = new Date('2026-12-01T00:00:00Z');
+  test('filterResumedWalkRefs uses deterministic JS code-unit order, verifies revision digests, and rejects stale/scope-mismatched checkpoints', async () => {
     // Simulate glibc en_US.UTF-8 collation order ('notes/a' < 'notes/ab' < 'notes/a-z' < 'notes/B'), which disagrees with JS UTF-16 order.
     const dbOrder = [
-      { source_id: 'default', slug: 'notes/a', updated_at: t },
-      { source_id: 'default', slug: 'notes/ab', updated_at: t },
-      { source_id: 'default', slug: 'notes/a-z', updated_at: t },
-      { source_id: 'default', slug: 'notes/B', updated_at: t },
+      { source_id: 'default', slug: 'notes/a' },
+      { source_id: 'default', slug: 'notes/ab' },
+      { source_id: 'default', slug: 'notes/a-z' },
+      { source_id: 'default', slug: 'notes/B' },
     ];
-    const firstPassOrder = filterResumedWalkRefs(dbOrder, null);
-    expect(firstPassOrder.map(r => r.slug)).toEqual(['notes/B', 'notes/a', 'notes/a-z', 'notes/ab']);
-    expect(compareWalkRef(firstPassOrder[0]!, firstPassOrder[1]!)).toBeLessThan(0);
+    const revs = new Map<string, string>([
+      ['default\0notes/a', 'rev-a'],
+      ['default\0notes/ab', 'rev-ab'],
+      ['default\0notes/a-z', 'rev-az'],
+      ['default\0notes/B', 'rev-B'],
+    ]);
+    const revOf = (r: { source_id: string; slug: string }) => revs.get(`${r.source_id}\0${r.slug}`);
+    const firstPass = filterResumedWalkRefs(dbOrder, null, revOf);
+    expect(firstPass.pending.map(r => r.slug)).toEqual(['notes/B', 'notes/a', 'notes/a-z', 'notes/ab']);
+    expect(compareWalkRef(firstPass.pending[0]!, firstPass.pending[1]!)).toBeLessThan(0);
 
-    // Interrupt after flushing index 1 ('notes/a') with 'notes/B' deferred to retry.
+    // Interrupt after flushing 'notes/a' with 'notes/B' deferred to retry.
+    const buckets = appendCommittedBuckets([], [{ source_id: 'default', slug: 'notes/a', revision: 'rev-a' }]);
     const cp: ExtractDbLinksCheckpoint = {
       scope: 's',
-      readAt: '2026-12-01T00:00:01Z',
-      cursor: { source_id: 'default', slug: 'notes/a' },
+      savedAt: '2026-12-01T00:00:01.000Z',
+      buckets,
       retry: [{ source_id: 'default', slug: 'notes/B' }],
     };
-    const resumed = new Map<string, string>();
-    const pending = filterResumedWalkRefs(dbOrder, cp, resumed);
-    expect(pending.map(r => r.slug)).toEqual(['notes/B', 'notes/a-z', 'notes/ab']);
-    expect([...resumed.keys()]).toEqual(['default\0notes/a']);
+    const completed = new Set<string>();
+    const resumed = filterResumedWalkRefs(dbOrder, cp, revOf, completed);
+    expect(resumed.pending.map(r => r.slug)).toEqual(['notes/B', 'notes/a-z', 'notes/ab']);
+    expect([...completed]).toEqual(['default\0notes/a\0rev-a']);
     const seeded = seedPendingRetry(cp);
     expect(seeded.has('default\0notes/B')).toBe(true);
+
+    // If 'notes/a' changes revision (even without updated_at bumping), the bucket digest mismatches and re-queues it.
+    revs.set('default\0notes/a', 'rev-a-v2');
+    const afterBump = filterResumedWalkRefs(dbOrder, cp, revOf, new Set<string>());
+    expect(afterBump.pending.map(r => r.slug)).toEqual(['notes/B', 'notes/a', 'notes/a-z', 'notes/ab']);
+    expect(afterBump.buckets).toEqual([]);
+
+    // Scope changes when federation or wantedPages toggles; checkpoints past 24h TTL are discarded.
+    const s1 = extractDbLinksScope({ includeFrontmatter: false, globalBasename: false, crossSource: false, linkDefaultSourceId: 'default', generation: null, federatedSourceIds: new Set(['a']), wantedPages: false });
+    const s2 = extractDbLinksScope({ includeFrontmatter: false, globalBasename: false, crossSource: false, linkDefaultSourceId: 'default', generation: null, federatedSourceIds: new Set(['a', 'b']), wantedPages: false });
+    const s3 = extractDbLinksScope({ includeFrontmatter: false, globalBasename: false, crossSource: false, linkDefaultSourceId: 'default', generation: null, federatedSourceIds: new Set(['a']), wantedPages: true });
+    expect(s1).not.toBe(s2);
+    expect(s1).not.toBe(s3);
+    await saveExtractDbLinksCheckpoint(engine, { scope: s1, savedAt: '2026-12-01T00:00:00.000Z', buckets, retry: [] });
+    expect(await loadExtractDbLinksCheckpoint(engine, s1, Date.parse('2026-12-01T01:00:00.000Z'))).not.toBeNull();
+    expect(await loadExtractDbLinksCheckpoint(engine, s1, Date.parse('2026-12-01T00:00:00.000Z') + MAX_CHECKPOINT_AGE_MS + 1)).toBeNull();
   });
 });

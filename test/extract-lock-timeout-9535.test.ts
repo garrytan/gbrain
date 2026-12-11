@@ -113,6 +113,39 @@ describe('lockDerivedLinkPages engine gating (#9535)', () => {
     expect(lockedKeys).not.toContainEqual({ sourceId: 'default', slug: 'people/../escape' });
     expect(lockedKeys).not.toContainEqual({ sourceId: 'unregistered-source', slug: 'notes/ghost' });
   });
+
+  test('replaceDerivedLinks bounds foreign sources FOR SHARE inside lock_timeout and maps 55P03 to DerivedLinkLockBusyError', async () => {
+    const sqlOrder: string[] = [];
+    const fakeTx = {
+      kind: 'postgres',
+      executeRaw: async (sql: string, params?: unknown[]) => {
+        sqlOrder.push(sql.includes('set_config') ? `set_config:${String(params?.[0])}` : sql.includes('FOR SHARE') ? 'sources_for_share' : sql.includes('pg_settings') ? 'pg_settings' : 'other');
+        if (sql.includes('pg_settings')) return [{ value: '0', ms: '0' }];
+        if (sql.includes('FROM sources')) throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+        return [];
+      },
+      lockPageKeys: async () => { sqlOrder.push('lockPageKeys'); },
+    };
+    const fakeEngine = {
+      transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(fakeTx),
+      executeRaw: async () => [],
+      markBeliefCommits: async () => {},
+    } as unknown as BrainEngine;
+    await expect(replaceDerivedLinks(
+      fakeEngine,
+      { slug: 'notes/origin', sourceId: 'default', expectedRevision: 'r1', sourceIncarnation: 'i1' },
+      [],
+      {
+        semanticsPrimed: true,
+        lockTimeoutMs: 1000,
+        wanted: {
+          producers: ['body'],
+          rows: [{ producer: 'body', ref_kind: 'slug', target_source_id: 'foreign-src', target_ref: 'notes/ext', link_type: 'references', context: '' }],
+        },
+      },
+    )).rejects.toBeInstanceOf(DerivedLinkLockBusyError);
+    expect(sqlOrder).toEqual(['pg_settings', 'set_config:1000ms', 'sources_for_share']);
+  });
 });
 
 for (const backend of testBackends()) describe(`extract lock_timeout integration (${backend}, #9535)`, () => {
@@ -132,9 +165,26 @@ for (const backend of testBackends()) describe(`extract lock_timeout integration
     await engine.putPage('notes/free', { type: 'note', title: 'Free', compiled_truth: 'See [[companies/target]].', timeline: '', frontmatter: {} });
 
     if (backend !== 'postgres') {
-      const res = await extractStaleFromDB(engine, { dryRun: false, jsonMode: false, quiet: true, catchUp: true, mentions: false });
+      // Also prove a non-postgres (e.g. rust) engine never receives lockTimeoutMs on replaceDerivedLinks.
+      const seenLockTimeouts: Array<number | undefined> = [];
+      const origReplace = engine.replaceDerivedLinks.bind(engine);
+      const rustLike = new Proxy(engine, {
+        get(target, prop, receiver) {
+          if (prop === 'kind') return 'rust';
+          if (prop === 'replaceDerivedLinks') {
+            return async (origin: Parameters<BrainEngine['replaceDerivedLinks']>[0], links: Parameters<BrainEngine['replaceDerivedLinks']>[1], opts?: Parameters<BrainEngine['replaceDerivedLinks']>[2]) => {
+              seenLockTimeouts.push(opts?.lockTimeoutMs);
+              return origReplace(origin, links, opts);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      }) as unknown as BrainEngine;
+      const res = await extractStaleFromDB(rustLike, { dryRun: false, jsonMode: false, quiet: true, catchUp: true, mentions: false });
       expect(res.pagesProcessed).toBeGreaterThanOrEqual(2);
       expect(res.skippedLockBusy ?? 0).toBe(0);
+      expect(seenLockTimeouts.length).toBeGreaterThanOrEqual(2);
+      expect(seenLockTimeouts.every(v => v === undefined)).toBe(true);
       return;
     }
 

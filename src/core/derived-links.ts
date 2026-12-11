@@ -8,13 +8,13 @@ import { beliefCoveredSources, unmanagedBeliefPoint } from './belief/projection-
 import { executeRawJsonb } from './sql-query.ts';
 import { pageSnapshotKey } from './page-snapshot-batch.ts';
 import { sanitizeForJsonb } from './batch-rows.ts';
-import { possibleWantedRows, replaceWantedLinks, type WantedLinksReplacement } from './wanted-links-store.ts';
+import { replaceWantedLinks, resolveWantedRowsBatch, type WantedLinkInput, type WantedLinksReplacement } from './wanted-links-store.ts';
 import { applyTemporalEvidence, relationshipKeysForOrigin, type TemporalBody } from './link-temporal-apply.ts';
 import { primeRelationSemantics } from './link-semantics-pack.ts';
 import { effectiveRangesEnabled, LINK_EXTRACTION_GENERATION_KEY, type LineGrammarSettings } from './line-grammar.ts';
 import { isAttendanceOriginPage } from './attendance-extraction.ts';
 import { isRetiredPageFrontmatter } from './entities/resolve.ts';
-import { DerivedLinkLockBusyError, lockDerivedLinkPages } from './derived-link-lock.ts';
+import { DerivedLinkLockBusyError, withDerivedLinkLockTimeout } from './derived-link-lock.ts';
 
 export interface DerivedLinkOrigin {
   slug: string;
@@ -169,22 +169,17 @@ function derivedLinkRows(origin: DerivedLinkOrigin, links: LinkBatchInput[], opt
   return { producers, rows: [...unique.values()] };
 }
 
-const wantedSlugTargets = async (
-  tx: Pick<BrainEngine, 'executeRaw'>,
-  originSourceId: string,
-  wanted?: WantedLinksReplacement,
-): Promise<Array<{ sourceId: string; slug: string }>> => {
-  if (!wanted?.producers.length) return [];
-  const slugRows = wanted.rows.filter(w => w.ref_kind === 'slug' && wanted.producers.includes(w.producer));
-  if (!slugRows.length) return [];
-  return (await possibleWantedRows(tx, originSourceId, slugRows)).map(w => ({ sourceId: w.target_source_id, slug: w.target_ref }));
-};
+const wantedSlugKeys = (resolved: readonly WantedLinkInput[] | undefined) =>
+  (resolved ?? []).filter(w => w.ref_kind === 'slug').map(w => ({ sourceId: w.target_source_id, slug: w.target_ref }));
 
-const derivedLinkLockKeys = (origin: DerivedLinkOrigin, rows: LinkBatchInput[], wantedSlugs: ReadonlyArray<{ sourceId: string; slug: string }> = []) => [
+const derivedLinkLockKeys = (origin: DerivedLinkOrigin, rows: LinkBatchInput[], resolvedWanted?: readonly WantedLinkInput[]) => [
   { sourceId: origin.sourceId, slug: origin.slug },
   ...rows.flatMap(row => [{ sourceId: row.from_source_id!, slug: row.from_slug }, { sourceId: row.to_source_id!, slug: row.to_slug }]),
-  ...wantedSlugs,
+  ...wantedSlugKeys(resolvedWanted),
 ];
+
+const withResolvedWanted = (opts: DerivedLinkReplacementOptions, resolvedRows: readonly WantedLinkInput[] | undefined): DerivedLinkReplacementOptions =>
+  opts.wanted && resolvedRows !== undefined ? { ...opts, wanted: { ...opts.wanted, resolvedRows } } : opts;
 
 /** FOR SHARE: a concurrent setting change (which updates this row) waits for this publication, or this one sees it. */
 const lockedExtractionGeneration = async (tx: BrainEngine) => (await tx.executeRaw<{ value: string }>(
@@ -199,20 +194,25 @@ export async function replaceDerivedLinks(
   const { producers, rows } = derivedLinkRows(origin, links, opts);
   const beliefs = unmanagedBeliefPoint(origin.sourceId, [origin.slug], 'derived_links');
   const result = await engine.transaction(async tx => {
-    const wantedSlugs = await wantedSlugTargets(tx, origin.sourceId, opts.wanted);
-    const keys = derivedLinkLockKeys(origin, rows, wantedSlugs);
+    let resolvedWanted: WantedLinkInput[] | undefined;
     if (opts.lockTimeoutMs === undefined) {
+      [resolvedWanted] = await resolveWantedRowsBatch(tx, [{ originSourceId: origin.sourceId, wanted: opts.wanted }]);
+      const keys = derivedLinkLockKeys(origin, rows, resolvedWanted);
       await pipelined(tx, [
         async () => { if (!opts.semanticsPrimed) await primeRelationSemantics(tx); },
         () => tx.lockPageKeys(keys),
       ]);
     } else {
       if (!opts.semanticsPrimed) await primeRelationSemantics(tx);
-      await lockDerivedLinkPages(tx, keys, opts.lockTimeoutMs);
+      resolvedWanted = await withDerivedLinkLockTimeout(tx, opts.lockTimeoutMs, async () => {
+        const [resolved] = await resolveWantedRowsBatch(tx, [{ originSourceId: origin.sourceId, wanted: opts.wanted }]);
+        await tx.lockPageKeys(derivedLinkLockKeys(origin, rows, resolved));
+        return resolved;
+      });
     }
     if (opts.lineGrammar && await lockedExtractionGeneration(tx) !== opts.lineGrammar.generation) throw new DerivedLinkSettingsChangedError();
     const snapshot = origin.snapshot !== undefined ? origin.snapshot : await tx.readPageSnapshot(origin.slug, { sourceId: origin.sourceId });
-    return beliefs.run(tx, () => publishDerivedLinks(tx, origin, producers, rows, opts, snapshot));
+    return beliefs.run(tx, () => publishDerivedLinks(tx, origin, producers, rows, withResolvedWanted(opts, resolvedWanted), snapshot));
   });
   await beliefs.commit(engine);
   return result;
@@ -238,19 +238,23 @@ export async function replaceDerivedLinksBatch(
   const beliefs = prepared.map(item => unmanagedBeliefPoint(item.origin.sourceId, [item.origin.slug], 'derived_links'));
   const results = await engine.transaction(async tx => {
     const bounds = prepared.flatMap(item => item.opts.lockTimeoutMs === undefined ? [] : [item.opts.lockTimeoutMs]);
-    const keys: Array<{ sourceId: string; slug: string }> = [];
-    for (const item of prepared) {
-      const wantedSlugs = await wantedSlugTargets(tx, item.origin.sourceId, item.opts.wanted);
-      keys.push(...derivedLinkLockKeys(item.origin, item.rows, wantedSlugs));
-    }
+    const wantedItems = prepared.map(item => ({ originSourceId: item.origin.sourceId, wanted: item.opts.wanted }));
+    let resolvedBatch: Array<WantedLinkInput[] | undefined>;
     if (!bounds.length) {
+      resolvedBatch = await resolveWantedRowsBatch(tx, wantedItems);
+      const keys = prepared.flatMap((item, i) => derivedLinkLockKeys(item.origin, item.rows, resolvedBatch[i]));
       await pipelined(tx, [
         async () => { if (prepared.some(item => !item.opts.semanticsPrimed)) await primeRelationSemantics(tx); },
         () => tx.lockPageKeys(keys),
       ]);
     } else {
       if (prepared.some(item => !item.opts.semanticsPrimed)) await primeRelationSemantics(tx);
-      await lockDerivedLinkPages(tx, keys, Math.min(...bounds));
+      resolvedBatch = await withDerivedLinkLockTimeout(tx, Math.min(...bounds), async () => {
+        const resolved = await resolveWantedRowsBatch(tx, wantedItems);
+        const keys = prepared.flatMap((item, i) => derivedLinkLockKeys(item.origin, item.rows, resolved[i]));
+        await tx.lockPageKeys(keys);
+        return resolved;
+      });
     }
     if (prepared.some(item => item.opts.lineGrammar)) {
       const generation = await lockedExtractionGeneration(tx);
@@ -262,7 +266,8 @@ export async function replaceDerivedLinksBatch(
     const results: Array<{ created: number; removed: number }> = [];
     for (const [i, { origin, producers, rows, opts }] of prepared.entries()) {
       const snapshot = origin.snapshot !== undefined ? origin.snapshot : snapshots.get(pageSnapshotKey(origin.sourceId, origin.slug)) ?? null;
-      const publish = () => publishDerivedLinks(tx, origin, producers, rows, opts, snapshot);
+      const itemOpts = withResolvedWanted(opts, resolvedBatch[i]);
+      const publish = () => publishDerivedLinks(tx, origin, producers, rows, itemOpts, snapshot);
       results.push(await (covered.has(origin.sourceId) ? beliefs[i]!.run(tx, publish) : publish()));
     }
     return results;
