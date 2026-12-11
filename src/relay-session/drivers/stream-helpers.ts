@@ -48,7 +48,7 @@ export interface RelayV2DriverApprovalEvent {
 export interface RelayV2DriverDescriptor {
   driver_id: string;
   harness_id: string;
-  protocol: 'acp-stdio' | 'claude-cli' | 'codex-app-server';
+  protocol: 'acp-stdio' | 'claude-cli' | 'codex-app-server' | 'opencode-v2' | 'hermes-gateway-v1' | 'openclaw-gateway-v4';
   acp_protocol_version?: '1' | '2';
   protocol_version?: string;
   schema_hash?: string;
