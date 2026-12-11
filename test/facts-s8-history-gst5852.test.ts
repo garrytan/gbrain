@@ -157,6 +157,8 @@ describe('GST-5852 Fix 1 & Fix 2: chronological range endpoints, un-dated histor
       'Run the migration scripts one by one.',
       'Check the HTTP headers in order.',
       'Walk me through what to install on Linux.',
+      'Why did the build fail step by step?',
+      'Move the config files in order.',
     ];
     expect(negativeControls.length).toBeGreaterThanOrEqual(39);
     for (const q of negativeControls) {
@@ -166,6 +168,16 @@ describe('GST-5852 Fix 1 & Fix 2: chronological range endpoints, un-dated histor
     }
     // Procedural how-to veto keeps hasHistoryCue false even when a domain noun appears
     expect(hasHistoryCue('Explain step by step how to configure roles in Postgres.', AS_OF)).toBe(false);
+    // Past-auxiliary 'did X <verb>' questions keep history=true with step by step / one by one / in order
+    for (const q of [
+      'Where did she work, in order?',
+      'Where did Bob live in order?',
+      'Who did Acme Example hire, one by one?',
+      'Which teams did he join, in order?',
+      'What did she study, step by step?',
+    ]) {
+      expect(hasHistoryCue(q, AS_OF)).toBe(true);
+    }
   });
 });
 
@@ -486,6 +498,29 @@ for (const backend of testBackends()) {
         { depth: { keyword: 10, cosine: 10, entity: 20 }, filters: { since: new Date('2025-01-01T00:00:00Z') } },
       );
       expect(filteredPool.candidates.some(c => c.entity && c.entity_slug === 'ana-example' && c.source_id === sourceId)).toBe(true);
+
+      // History mode resolves ended-only unbacked keys (valid_until in past) while ignoring forgotten/expired-without-successor keys
+      await insertFact('Zed Example moved to Oslo.', 'zed-example', '2020-01-01', { validUntil: '2021-01-01' });
+      const expiredZedLabsId = await insertFact('Zed Example Labs moved to Bern.', 'zed-example-labs', '2020-02-01');
+      await engine.executeRaw('UPDATE facts SET expired_at = now() WHERE id = $1', [expiredZedLabsId]);
+      const histZed = await collectFactCandidates(
+        engine,
+        'Where has Zed Example Labs or Zed Example lived over time?',
+        scopeLocal(),
+        null,
+        { depth: { keyword: 10, cosine: 10, entity: 20 }, history: true },
+      );
+      expect(histZed.candidates.some(c => c.entity && c.entity_slug === 'zed-example')).toBe(true);
+      expect(histZed.candidates.some(c => c.entity_slug === 'zed-example-labs')).toBe(false);
+      // Current-value mode (history:false) does not resolve ended-only unbacked keys
+      const curZed = await collectFactCandidates(
+        engine,
+        'Where does Zed Example live?',
+        scopeLocal(),
+        null,
+        { depth: { keyword: 10, cosine: 10, entity: 20 } },
+      );
+      expect(curZed.candidates.some(c => c.entity && c.entity_slug === 'zed-example')).toBe(false);
 
       // Unbacked entity also admitted by matchQueryFacts when verb differs
       const matched = await matchQueryFacts(engine, 'Summarize Ana Example status.', { sourceIds: [sourceId], remote: false });

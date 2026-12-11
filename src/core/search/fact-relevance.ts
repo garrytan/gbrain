@@ -332,8 +332,7 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     if (named === undefined) {
       const sourceIds = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
       const page = await namedEntity(engine, question, { sourceIds, excludePrivate: scope.excludePrivate });
-      const unbackedFilters = opts.history ? { ...opts.filters, includeExpired: true } : opts.filters;
-      const unbacked = page ? null : await matchUnbackedKey(engine, question, scope, unbackedFilters);
+      const unbacked = page ? null : await matchUnbackedKey(engine, question, scope, opts.filters, opts.history);
       named = page
         ? { source_id: page.source_id, slug: page.slug }
         : unbacked
@@ -714,12 +713,16 @@ export async function readEntityDatedFacts(
  * GBRA-574 F (D1): the distinct (source_id, entity_slug) pairs among `keys` that hold an active fact in the pool under
  * its read policy and have no live page at that slug (an unbacked name key), at most `limit`, by source then slug.
  */
-export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope, keys: readonly string[], limit: number, filters?: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {
+export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope, keys: readonly string[], limit: number, filters?: FactPoolFilters, history?: boolean): Promise<Array<{ source_id: string; entity_slug: string }>> {
   if (!keys.length) return [];
-  const { where, params } = poolPredicate(scope, filters);
+  const includeEnded = history === true && !filters?.includeExpired;
+  const { where, params } = poolPredicate(scope, includeEnded ? { ...filters, includeExpired: true } : filters);
+  const endedClause = includeEnded
+    ? ` AND ((f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())) OR (${ENDED_FACT_SQL}))`
+    : '';
   const n = params.length;
   return engine.executeRaw<{ source_id: string; entity_slug: string }>(
-    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where} AND f.entity_slug = ANY($${n + 1}::text[])
+    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where}${endedClause} AND f.entity_slug = ANY($${n + 1}::text[])
        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
      ORDER BY f.source_id, f.entity_slug LIMIT $${n + 2}`, [...params, [...keys], limit]);
 }
@@ -741,8 +744,8 @@ function keyCandidates(query: string): string[] {
 }
 
 /** D1 + GST-5852: the one unbacked name key the question names in the authorized pool, or null for none or several. */
-export async function matchUnbackedKey(engine: BrainEngine, query: string, scope: FactPoolScope, filters?: FactPoolFilters): Promise<{ source_id: string; entity_slug: string } | null> {
-  const matches = await poolUnbackedKeys(engine, scope, keyCandidates(query), MAX_KEY_MATCHES, filters);
+export async function matchUnbackedKey(engine: BrainEngine, query: string, scope: FactPoolScope, filters?: FactPoolFilters, history?: boolean): Promise<{ source_id: string; entity_slug: string } | null> {
+  const matches = await poolUnbackedKeys(engine, scope, keyCandidates(query), MAX_KEY_MATCHES, filters, history);
   const inside = (short: string, long: string) => short.length < long.length && ('-' + long + '-').includes('-' + short + '-');
   const outer = matches.filter(m => !matches.some(o => inside(m.entity_slug, o.entity_slug)));
   return outer.length === 1 ? outer[0]! : null;

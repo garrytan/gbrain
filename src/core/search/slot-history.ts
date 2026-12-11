@@ -1207,7 +1207,7 @@ export async function readSlotHistory(
 
   const sourceIds = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
   const page = await namedEntity(engine, query, { ...readScope, sourceId: undefined, sourceIds });
-  const named = page ? { source_id: page.source_id, entity_slug: page.slug } : await matchUnbackedKey(engine, query, scope);
+  const named = page ? { source_id: page.source_id, entity_slug: page.slug } : await matchUnbackedKey(engine, query, scope, undefined, true);
   if (!named) return null;
 
   const { attrQuery, dimQuery, entityIsSupplySubject } = stripEntityName(query, named.entity_slug, page?.title ?? null, page?.type ?? null);
