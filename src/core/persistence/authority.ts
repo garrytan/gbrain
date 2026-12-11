@@ -15,7 +15,6 @@ import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { ownerSpeaksForItself, sameAttestedActor } from '../access/member-facts.ts';
 import { perCallWriteSource, storedPerCallWriteSource } from '../access/attest-sources.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
-import { requireOauthClientColumns } from '../engine-sql/oauth-clients.ts';
 
 function deny(message: string): never { throw new OperationError('permission_denied', message, 'Inspect the current writer registration and source/operation grants.'); }
 function strings(value: unknown): value is string[] { return Array.isArray(value) && value.every(v => typeof v === 'string'); }
@@ -115,19 +114,29 @@ async function assertSnapshotMemberLive(ctx: OperationContext): Promise<void> {
   const principal = ctx.auth?.principal;
   if (ctx.auth?.member === undefined || (principal?.kind !== 'legacy_token' && principal?.kind !== 'oauth_client')) return;
   const claimed = ctx.auth.member?.id ?? null;
-  if (await storedBindingMember(ctx.engine, principal) !== claimed) deny('The caller snapshot names a member this credential is no longer bound to.');
+  if (await storedBindingMember(ctx.engine, principal.kind, principal.id) !== claimed) deny('The caller snapshot names a member this credential is no longer bound to.');
+}
+
+/**
+ * Credential reads inside a publication name their columns: a prepared SELECT * cached before a migration added a
+ * credential column fails 0A000 (GST-2314), and a named column a brain lacks fails 42703.
+ */
+const CREDENTIAL_READ_SQL = {
+  legacy_token: 'SELECT member_id FROM access_tokens WHERE id=$1',
+  oauth_client: 'SELECT member_id FROM oauth_clients WHERE client_id=$1',
+  oauth_client_holders: 'SELECT deleted_at,takes_holders FROM oauth_clients WHERE client_id=$1',
+} as const;
+
+/** The first row `CREDENTIAL_READ_SQL[read]` returns for credential `id`, or undefined for no such credential. */
+async function credentialRead(engine: AuthorityEngine, read: keyof typeof CREDENTIAL_READ_SQL, id: string): Promise<Record<string, unknown> | undefined> {
+  const [row] = await engine.executeRaw<Record<string, unknown>>(CREDENTIAL_READ_SQL[read], [id]);
+  return row;
 }
 
 /** The member the credential's stored binding names (access_tokens.member_id, oauth_clients.member_id), or null when unbound. */
-async function storedBindingMember(engine: AuthorityEngine, principal: WriteAuthority['principal']): Promise<string | null> {
-  const row = principal.kind === 'legacy_token' ? await accessTokenRow(engine, principal.id) : await engine.readOauthClient(principal.id);
+async function storedBindingMember(engine: AuthorityEngine, kind: 'legacy_token' | 'oauth_client', id: string): Promise<string | null> {
+  const row = await credentialRead(engine, kind, id);
   return typeof row?.member_id === 'string' ? row.member_id : null;
-}
-
-/** A legacy token's whole row, revoked or not, or undefined when no row has this id. */
-async function accessTokenRow(engine: AuthorityEngine, id: string): Promise<Record<string, unknown> | undefined> {
-  const [row] = await engine.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens WHERE id=$1', [id]);
-  return row;
 }
 
 /**
@@ -143,8 +152,9 @@ async function accessTokenRow(engine: AuthorityEngine, id: string): Promise<Reco
  * once its credential binds to a member.
  */
 async function assertStoredMemberLive(engine: AuthorityEngine, a: WriteAuthority): Promise<void> {
-  if (a.admissionMember === undefined || (a.principal.kind !== 'legacy_token' && a.principal.kind !== 'oauth_client')) return;
-  const binding = await storedBindingMember(engine, a.principal);
+  const kind = a.principal.kind;
+  if (a.admissionMember === undefined || (kind !== 'legacy_token' && kind !== 'oauth_client')) return;
+  const binding = await storedBindingMember(engine, kind, a.principal.id);
   if (binding !== a.admissionMember) deny('The stored request names a member this credential is no longer bound to.');
 }
 
@@ -291,8 +301,10 @@ export async function authorizeStoredRequest(engine: AuthorityEngine, row: Write
       }
     },
     () => authorizeWrite(engine, row.authority, row.operation, row.slug, lock),
-    () => assertStoredMemberLive(engine, row.authority),
   ]);
+  // After authorizeWrite holds the credential row FOR SHARE: a rebind still open when publication started commits
+  // first, so this read sees it. Sent beside that lock, the read could see the old member and publish under the new.
+  await assertStoredMemberLive(engine, row.authority);
   if (skillWrite(row.operation)) {
     const affected = (row.authority as WriteAuthority & { skillSlugsUsed?: unknown }).skillSlugsUsed;
     if (affected !== undefined) {
@@ -386,13 +398,13 @@ export async function authorizeTakeHolder(engine: AuthorityEngine, authority: Wr
   if (!(authority.takesHolders ?? ['world']).includes(holder)) deny('The take holder exceeds the original grant.');
   let current = ['world'];
   if (authority.principal.kind === 'legacy_token') {
-    const row = await accessTokenRow(engine, authority.principal.id);
+    // Named columns, not SELECT *: a plan cached before a migration added a token column fails 0A000 (GST-2314).
+    const row = await engine.readAccessTokenWriteGrant(authority.principal.id);
     if (!row || row.revoked_at != null) deny('The owning token is revoked.');
     current = grantFromTokenRow(row).takesHolders ?? ['world'];
   } else if (authority.principal.kind === 'oauth_client') {
-    const found = await engine.readOauthClient(authority.principal.id);
-    const row = found && found.deleted_at == null ? requireOauthClientColumns(found, ['takes_holders']) : undefined;
-    if (!row) deny('The owning OAuth client is revoked.');
+    const row = await credentialRead(engine, 'oauth_client_holders', authority.principal.id);
+    if (!row || row.deleted_at != null) deny('The owning OAuth client is revoked.');
     current = row.takes_holders == null ? ['world'] : strings(row.takes_holders) ? row.takes_holders : [];
   }
   if (!current.includes(holder)) deny('The current holder grant excludes this write.');

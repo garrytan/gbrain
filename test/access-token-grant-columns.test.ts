@@ -22,8 +22,9 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
-import { authorizeWrite } from '../src/core/persistence/authority.ts';
-import type { WriteAuthority } from '../src/core/persistence/model.ts';
+import { authorizeStoredRequest, authorizeTakeHolder, authorizeWrite } from '../src/core/persistence/authority.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import type { WriteAuthority, WriteRequest } from '../src/core/persistence/model.ts';
 import { memberAuthority } from '../src/core/shared-skills/membership-authority.ts';
 import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -64,6 +65,33 @@ for (const kind of testBackends()) {
       const authorize = () => onEveryConnection(tx => authorizeWrite(tx, authority, 'put_page', 'notes/publication-read', true));
       await authorize();
       await addColumn();
+      await authorize();
+    }, 240_000);
+
+    test('the stored-request member binding and take-holder reads succeed on every connection after a column is added', async () => {
+      await addMember(engine, 'alice-binding-example');
+      const minted = await mintLegacyToken(engine, { name: 'binding-publisher', scopes: ['read', 'write'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'alice-binding-example' });
+      const CLIENT = 'binding-client-' + kind;
+      await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_secret_hash, client_name, redirect_uris, grant_types, scope, token_endpoint_auth_method,
+        client_id_issued_at, source_id) VALUES ($1, 'x', $1, '{}', '{client_credentials}', 'read write', 'client_secret_post', 0, 'default')`, [CLIENT]);
+      await bindCredential(engine, { kind: 'client', id: CLIENT }, { member: 'alice-binding-example' });
+      const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
+      const stored = (principal: WriteAuthority['principal']) => ({ request_id: randomUUID(), source_id: 'default', source_incarnation: source.incarnation,
+        operation: 'put_page', slug: 'notes/binding-read', outcome: null,
+        authority: { version: 1, principal, remote: true, sourceId: 'default', sourceIncarnation: source.incarnation, scopes: ['read', 'write'],
+          operations: null, slugPrefixes: null, takesHolders: ['world'], admissionMember: 'alice-binding-example' } satisfies WriteAuthority,
+      }) as unknown as WriteRequest;
+      const rows = [stored({ kind: 'legacy_token', id: minted.id }), stored({ kind: 'oauth_client', id: CLIENT })];
+      const authorize = () => onEveryConnection(async tx => {
+        for (const r of rows) {
+          await authorizeStoredRequest(tx, r, true, { pageVisibility: false });
+          await authorizeTakeHolder(tx, r.authority, 'world');
+        }
+      });
+      await authorize();
+      await addColumn();
+      await engine.executeRaw('ALTER TABLE oauth_clients ADD COLUMN probe_added_' + (column++) + ' TEXT');
       await authorize();
     }, 240_000);
 

@@ -78,7 +78,20 @@ for (const kind of testBackends()) {
       expect(receipt.isError).toBe(false);
       const receiptId = String(receipt.body.request_id);
       expect(receiptId.length).toBeGreaterThan(10);
+      // A receipt the same credential made while it was honestly bound to Alice, on a page anyone may edit.
+      await engine.putPage('notes/stale-rebind-open', {
+        type: 'note', title: 'Open page', compiled_truth: 'Open body.', timeline: '', frontmatter: {},
+      }, { sourceId: 'default' });
+      const own = await call(engine, stale, 'add_tag', { slug: 'notes/stale-rebind-open', tag: 'alice-receipt' });
+      expect(own.isError).toBe(false);
+      const ownId = String(own.body.request_id);
       await bindCredential(engine, { kind: 'token', id: minted.id }, { member: BOB });
+
+      // After the rebind, the stale snapshot cannot read its own pre-rebind receipt, and the listing omits it.
+      const readOwn = await call(engine, stale, 'get_write_request', { request_id: ownId });
+      const listed = await call(engine, stale, 'list_write_requests', {});
+      expect({ request: [readOwn.isError, readOwn.body.code], listsOwn: listed.text.includes(ownId) })
+        .toEqual({ request: [true, 'not_found'], listsOwn: false });
 
       const readRequest = await call(engine, stale, 'get_write_request', { request_id: receiptId });
       const listRequests = await call(engine, stale, 'list_write_requests', {});

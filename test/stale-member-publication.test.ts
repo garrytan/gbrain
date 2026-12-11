@@ -201,3 +201,49 @@ for (const kind of testBackends()) {
       .toEqual({ state: 'failed', errorCode: 'permission_denied', queuedContentLanded: false });
   }), 180_000);
 }
+
+// A rebind that is still uncommitted when publication starts. Publication must judge the binding only after it
+// holds the credential row lock, so the rebind commits first and the stale request refuses; a binding read taken
+// before the lock sees the old member and lets the write publish under the new one. Postgres only: PGLite runs
+// one connection, so it cannot hold a rebind open beside a publication.
+for (const kind of testBackends().filter(k => k === 'postgres')) {
+  test(`a rebind uncommitted when locked publication starts must still refuse the queued request (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-race-example';
+    const BOB = 'bob-race-example';
+    const TARGET = 'notes/a4-race-target';
+    await addMember(engine, ALICE);
+    await addMember(engine, BOB);
+    const auth = await memberAuth(ALICE);
+    await engine.putPage(TARGET, {
+      type: 'note', title: 'A4 race target', timeline: '',
+      compiled_truth: 'A substantive shared body both members may read. '.repeat(3),
+      frontmatter: { readable_by: [ALICE, BOB] },
+    }, { sourceId: 'default' });
+    const revision = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.revision;
+    const content = `---\ntype: note\ntitle: A4 race target\nreadable_by: [${ALICE}, ${BOB}]\n---\n\nA substantive shared body both members may read, replaced by this queued write.`;
+    const { row, prepared } = await admitPending('put_page', TARGET, { content, expected_revision: revision }, auth);
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let holding!: () => void;
+    const held = new Promise<void>(resolve => { holding = resolve; });
+    const rebind = engine.transaction(async tx => {
+      await tx.executeRaw('UPDATE access_tokens SET member_id = $2 WHERE id = $1', [auth.principal.id, BOB]);
+      holding();
+      await released;
+    });
+    await held;
+    const publication = publishMutation(engine, row, prepared);
+    const deadline = Date.now() + 30_000;
+    while ((await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"))[0]!.n === 0) {
+      if (Date.now() > deadline) throw new Error('publication never waited on the open rebind');
+      await Bun.sleep(50);
+    }
+    release();
+    await rebind;
+    const published = await publication;
+    const landed = (await engine.readPageSnapshot(TARGET, { sourceId: 'default' }))!.page.compiled_truth;
+    const failedRow = (await getWriteRequestById(engine, row.id))!;
+    expect({ state: published.state, errorCode: failedRow.error_code, queuedContentLanded: landed.includes('replaced by this queued write') })
+      .toEqual({ state: 'failed', errorCode: 'permission_denied', queuedContentLanded: false });
+  }), 180_000);
+}
