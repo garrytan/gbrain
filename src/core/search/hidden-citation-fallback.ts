@@ -118,10 +118,17 @@ function scanRow(spans: readonly Spanned[], seed: string, out: string[]): string
   return tail;
 }
 
+/**
+ * The start of a dated bullet in any form the source filter accepts (TIMELINE_LINE_RE and TIMELINE_LINE_RE_CN): an
+ * optional dash, then a bold ISO date or a CJK date (bold or not). No whitespace is required before it: the gap byte of a
+ * join may be the newline, so the rebuilt line holds the previous line's text right up to the bullet.
+ */
+const BULLET_START_RE = /(?:-\s*)?(?:\*\*\d{4}-\d{2}-\d{2}\*\*|(?:\*\*)?\d{4}年\d{1,2}月\d{1,2}日?(?:\*\*)?)/g;
+
 /** A rebuilt line and each of its tails that starts at a bullet marker: the gap byte of a join may be the newline before it. */
 function bulletStarts(line: string): string[] {
   const out = [line];
-  for (let i = line.indexOf('- **', 1); i > 0; i = line.indexOf('- **', i + 1)) out.push(line.slice(i));
+  for (const m of line.matchAll(BULLET_START_RE)) if (m.index > 0) out.push(line.slice(m.index));
   return out;
 }
 
