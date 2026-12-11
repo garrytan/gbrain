@@ -7,6 +7,7 @@ import { initialRegionScan, newLineSplit, protectedRegionScan, type LinePosition
 import { citationSourceHidden, type CitationSourceEngine } from './persistence/citation-source.ts';
 import { PROTECTED_PAIRS } from './remote-body.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
+import { fenceAfter, fenceMarker } from './citation-fence.ts';
 
 export type CitationContinuation = 'continue' | 'hold' | 'end';
 
@@ -173,12 +174,10 @@ export class CitationScan {
   }
 }
 
-/** The code fence open after `line`, by stripCodeBlocks' fence rule (markdown-code.ts). */
+/** The code fence open after `line`, by stripCodeBlocks' fence rule (markdown-code.ts; citation-fence.ts, shared with the segmenter). */
 function nextFence(fence: string | undefined, line: string): string | undefined {
-  const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-  if (!marker) return fence;
-  if (!fence) return marker[1]![0] === '~' || !marker[2]!.includes('`') ? marker[1] : undefined;
-  return marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim() ? undefined : fence;
+  const next = fenceAfter(fence ? { c: fence[0] as '`' | '~', n: fence.length } : null, fenceMarker(line));
+  return next ? next.c.repeat(next.n) : undefined;
 }
 
 /** Every unit of one stored body, under the page-wide protected-region grammar sourceBlocks reads. */

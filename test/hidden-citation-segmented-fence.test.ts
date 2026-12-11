@@ -24,6 +24,10 @@ const HIDDEN = 'notes/fencecite-private-source';
 const SECRET = 'canary-fencecite-after-fence';
 const FENCED = 'notes/fencecite-fenced-seg';
 const CONTROL = 'notes/fencecite-plain-seg';
+const NBSP_FENCED = 'notes/fencecite-nbsp-seg';
+const BOM_FENCED = 'notes/fencecite-bom-seg';
+const NBSP_SECRET = 'canary-fencecite-after-nbsp-closer';
+const BOM_SECRET = 'canary-fencecite-after-bom-closer';
 const getPage = operations.find(o => o.name === 'get_page')!;
 
 // The segment metadata must name every source the inline-page scan (CitationScan) names, for any mix of fences and prose.
@@ -44,6 +48,104 @@ test('segment citation metadata covers what the page-wide citation scan finds, o
   expect(missing).toEqual([]);
 });
 
+// A closing fence followed by whitespace the page-wide scan trims (a non-breaking space, a BOM) closes it there, though the
+// CommonMark walk the region scan carries still reads code: the segment record must follow the scan.
+test('segment citation metadata covers the page-wide scan when a closing fence line ends in other whitespace', () => {
+  const closers = ['``` ', '``` ', '```\u0085', '```﻿', '~~~ ', '~~~ ', '```\t', '```  ', '```` ', '~~~﻿', ' ``` ', '``` '];
+  const pool = ['```', '~~~', '````', '```js', '~~~ x', ' ```', '', '', 'prose', 'code line', ...closers, ...closers,
+    'P [Source: notes/a, 2026-01-01]', 'Q [Source: notes/b, 2026-01-02]', '> quote [Source: notes/c, 2026-01-03]', '- 2026-01-01: bullet [Source: notes/d, 2026-01-04]'];
+  let seed = 987654321;
+  const next = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const missing: string[] = [];
+  let judged = 0;
+  for (let i = 0; i < 1500; i++) {
+    const text = Array.from({ length: 4 + Math.floor(next() * 10) }, () => pool[Math.floor(next() * pool.length)]!).join('\n') + '\n';
+    const segments = segmentString(text, initialEntryState({ region: 'truth' }), { byteStart: 0, lineStart: 0, fenceTrust: 'trusted', end: 'eof' });
+    if (segments.some(segment => segment.cite === null)) continue;
+    judged++;
+    const named = new Set(segments.flatMap(segment => segment.cite!));
+    const lost = [...unitSources(scanCitations(text).units)].filter(source => !named.has(source));
+    if (lost.length) missing.push(`${JSON.stringify(text)} lost ${lost.join(',')}`);
+  }
+  expect(judged).toBeGreaterThan(1000);
+  expect(missing).toEqual([]);
+});
+
+test('segment citation metadata covers the page-wide scan across LF and CRLF line endings and whitespace closers', () => {
+  const closers = ['``` ', '``` ', '```﻿', '~~~ ', '```\t'];
+  const pool = ['```', '~~~', '', 'prose', 'code line', ...closers, 'P [Source: notes/a, 2026-01-01]', 'Q [Source: notes/b, 2026-01-02]'];
+  const terms = ['\n', '\n', '\r\n'];
+  let seed = 424242;
+  const next = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const missing: string[] = [];
+  for (let i = 0; i < 1500; i++) {
+    const count = 4 + Math.floor(next() * 10);
+    let text = '';
+    for (let j = 0; j < count; j++) text += pool[Math.floor(next() * pool.length)]! + terms[Math.floor(next() * terms.length)]!;
+    const segments = segmentString(text, initialEntryState({ region: 'truth' }), { byteStart: 0, lineStart: 0, fenceTrust: 'trusted', end: 'eof' });
+    if (segments.some(segment => segment.cite === null)) continue;
+    const named = new Set(segments.flatMap(segment => segment.cite!));
+    const lost = [...unitSources(scanCitations(text).units)].filter(source => !named.has(source));
+    if (lost.length) missing.push(`${JSON.stringify(text)} lost ${lost.join(',')}`);
+  }
+  expect(missing).toEqual([]);
+});
+
+// The scan's fence state crosses segment cuts too: forced cuts at a long line, and a long line that may itself be a fence line.
+test('segment citation metadata covers the page-wide scan across forced cuts and long lines', () => {
+  const long = 'x'.repeat(1024 * 1024 + 10);
+  const pool = ['```', '``` ', '~~~ ', '', 'prose', 'P [Source: notes/a, 2026-01-01]', 'Q [Source: notes/b, 2026-01-02]', '```' + long, long, '~~~' + long + '`'];
+  let seed = 31337;
+  const next = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const missing: string[] = [];
+  for (let i = 0; i < 120; i++) {
+    const text = Array.from({ length: 4 + Math.floor(next() * 7) }, () => pool[Math.floor(next() * pool.length)]!).join('\n') + '\n';
+    const segments = segmentString(text, initialEntryState({ region: 'truth' }), { byteStart: 0, lineStart: 0, fenceTrust: 'trusted', end: 'eof' });
+    // A segment with no record is unjudgeable and falls back to the stream scan; every other segment must name each source
+    // the scan finds in a unit that lies wholly inside it.
+    for (const unit of scanCitations(text).units) {
+      const home = segments.find(segment => segment.lineStart <= unit.start && unit.end <= segment.lineStart + segment.lineCount);
+      if (!home || home.cite === null) continue;
+      const lost = unit.sources.filter(source => !home.cite!.includes(source));
+      if (lost.length) missing.push(`${JSON.stringify(text.replaceAll(long, '<long>'))} lost ${lost.join(',')} at line ${unit.start}`);
+    }
+  }
+  expect(missing).toEqual([]);
+});
+
+// The scan's fence state crosses segment cuts: a cut can fall where the scan holds a fence open and the CommonMark walk does not.
+test('segment citation metadata covers the page-wide scan across segment cuts', () => {
+  const filler = 'Filler paragraph of ordinary prose.\n\n'.repeat(11_000).slice(0, -2);
+  const pool = ['```', '```\u00a0', '```\ufeff', '~~~ ', '', 'prose', 'P [Source: notes/a, 2026-01-01]', 'Q [Source: notes/b, 2026-01-02]', filler, filler];
+  let seed = 2718281;
+  const next = (): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const missing: string[] = [];
+  let laterJudged = 0;
+  const resumedDiffers: string[] = [];
+  for (let i = 0; i < 100; i++) {
+    const text = Array.from({ length: 5 + Math.floor(next() * 8) }, () => pool[Math.floor(next() * pool.length)]!).join('\n') + '\n';
+    const segments = segmentString(text, initialEntryState({ region: 'truth' }), { byteStart: 0, lineStart: 0, fenceTrust: 'trusted', end: 'eof' });
+    // Resuming at a stored segment (an append reads its entry state) must record what the whole run did.
+    const stored = Buffer.from(text);
+    segments.forEach((segment, at) => {
+      if (at === 0) return;
+      const again = segmentString(stored.subarray(segment.byteStart).toString(), JSON.parse(JSON.stringify(segment.entryState)),
+        { byteStart: segment.byteStart, lineStart: segment.lineStart, fenceTrust: 'trusted', end: 'eof' });
+      if (JSON.stringify(again.map(x => x.cite)) !== JSON.stringify(segments.slice(at).map(x => x.cite))) resumedDiffers.push(`${JSON.stringify(text.replaceAll(filler, '<filler>'))} from segment ${at}`);
+    });
+    for (const unit of scanCitations(text).units) {
+      const home = segments.find(segment => segment.lineStart <= unit.start && unit.end <= segment.lineStart + segment.lineCount);
+      if (!home || home.cite === null) continue;
+      if (home.lineStart > 0) laterJudged++;
+      const lost = unit.sources.filter(source => !home.cite!.includes(source));
+      if (lost.length) missing.push(`${JSON.stringify(text.replaceAll(filler, '<filler>'))} lost ${lost.join(',')} at line ${unit.start}`);
+    }
+  }
+  expect(resumedDiffers).toEqual([]);
+  expect(laterJudged).toBeGreaterThan(20); // units after a cut were really judged, so the carried fence state is exercised
+  expect(missing).toEqual([]);
+});
+
 for (const kind of testBackends()) {
   let engine: BrainEngine;
   let close: () => Promise<void>;
@@ -60,6 +162,10 @@ for (const kind of testBackends()) {
     // Control: same citation without the fence before it.
     const plain = ['Intro text.', '', `Prose ${SECRET} was reported. [Source: ${HIDDEN}, 2026-01-01]`, '', 'public tail', '', prose].join('\n');
     await importSegmented(engine, CONTROL, pageContent(plain));
+    // A closing fence line ending in a non-breaking space (or a BOM) closes the fence for the page-wide citation scan, and no blank line is inside it.
+    const closedBy = (closer: string, secret: string): string => ['Intro text.', '', '```', 'code line', closer, `Prose ${secret} was reported. [Source: ${HIDDEN}, 2026-01-01]`, '', 'public tail', '', prose].join('\n');
+    await importSegmented(engine, NBSP_FENCED, pageContent(closedBy('``` ', NBSP_SECRET)));
+    await importSegmented(engine, BOM_FENCED, pageContent(closedBy('```﻿', BOM_SECRET)));
   }, 300_000);
 
   afterAll(async () => { await close?.(); });
@@ -90,6 +196,25 @@ for (const kind of testBackends()) {
   test(`a remote partial read of the segmented page never delivers the citation after the fence (${kind})`, async () => {
     const out = await read(FENCED);
     expect(out.text.includes(SECRET)).toBe(false);
+    expect(out.code).toBe('body_hidden_citation');
+  });
+
+  test(`the first segment names the citation after a fence closed by a non-breaking space (${kind})`, async () => {
+    const cites = await manifestCites(NBSP_FENCED);
+    expect(cites.length).toBeGreaterThan(1);
+    expect(cites[0] === null ? [HIDDEN] : cites[0]).toContain(HIDDEN);
+  });
+
+  test(`a remote partial read never delivers the citation after a fence closed by a non-breaking space (${kind})`, async () => {
+    const out = await read(NBSP_FENCED);
+    expect(out.text.includes(NBSP_SECRET)).toBe(false);
+    expect(out.code).toBe('body_hidden_citation');
+  });
+
+  test(`a remote partial read never delivers the citation after a fence closed by a byte order mark (${kind})`, async () => {
+    expect((await manifestCites(BOM_FENCED))[0]).toEqual([HIDDEN]);
+    const out = await read(BOM_FENCED);
+    expect(out.text.includes(BOM_SECRET)).toBe(false);
     expect(out.code).toBe('body_hidden_citation');
   });
 }

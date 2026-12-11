@@ -45,6 +45,7 @@ import { stepCodeFence } from '../fence-scan.ts';
 import { SEGMENT_MAX_BYTES, SEGMENT_MIN_BYTES, SEGMENT_RANK4_BYTES, SEGMENT_TARGET_BYTES } from './limits.ts';
 import type { BodyRegion, JsonObject, SegmentCutKind } from './types.ts';
 import { cloneEntryState, type EntryState } from './entry-state.ts';
+import { stepCiteFence } from './cite-fence.ts';
 import {
   feedPemScan, findTokens, forcePemCut, initialPemScan, markPemCut, pemExposedFrom, newLineSplit, pemBodyLike, pemResolvedTo, PEM_CONTEXT_CHARS,
   PROTECTED_MARKERS, scanRegionLine, scanRegionPiece, splitLines, takePemCut, utf8Len,
@@ -323,10 +324,10 @@ export class Segmenter {
     for (;;) {
       const fit = fitChars(text, SEGMENT_MAX_BYTES - this.cur.bytes);
       if (fit.chars === text.length && this.cur.bytes + fit.bytes + (e.term ?? '').length <= SEGMENT_MAX_BYTES) {
-        this.piece(text, byteStart, e.first && byteStart === e.byteStart, e.term);
+        this.piece(text, byteStart, e.first && byteStart === e.byteStart, e.term, e.at);
         return;
       }
-      if (fit.chars > 0) this.piece(text.slice(0, fit.chars), byteStart, e.first && byteStart === e.byteStart, null);
+      if (fit.chars > 0) this.piece(text.slice(0, fit.chars), byteStart, e.first && byteStart === e.byteStart, null, e.at);
       byteStart += fit.bytes;
       text = text.slice(fit.chars);
       segmenterWork.chars += text.length;
@@ -363,10 +364,9 @@ export class Segmenter {
     const outT: ScanOut = { regions: [], covers: [], coverTerm: false };
     const outU: ScanOut = { regions: [], covers: [], coverTerm: false };
     const wasOpen = st.untrusted.open !== null;
-    const wasFenced = st.trusted.walk.fence !== null;
     scanRegionLine(st.trusted, true, text, byteStart, term, outT);
     scanRegionLine(st.untrusted, false, text, byteStart, term, outU);
-    this.collectCitations(text, byteStart, wasOpen, st.untrusted.open !== null, outU, wasFenced || st.trusted.walk.fence !== null);
+    this.collectCitations(text, byteStart, wasOpen, st.untrusted.open !== null, outU, stepCiteFence(st, text, term, st.at));
     const whole = text + term;
     segmenterWork.chars += whole.length;
     const markers = whole.includes('gbrain:materialized') ? materializedMarkerSpans(whole) : [];
@@ -390,11 +390,12 @@ export class Segmenter {
     this.append(whole, term.includes('\n') ? 1 : 0);
   }
 
-  private piece(text: string, byteStart: number, first: boolean, term: string | null): void {
+  private piece(text: string, byteStart: number, first: boolean, term: string | null, at: SplitEvent['at']): void {
     const st = this.st;
     const outT: ScanOut = { regions: [], covers: [], coverTerm: false };
     const outU: ScanOut = { regions: [], covers: [], coverTerm: false };
     this.cur.cite = null; // a piece of a long line: a citation's shape may sit past the cut, so this segment is unjudgeable
+    stepCiteFence(st, text, term, first ? at : 'mid');
     this.resetGroup();
     this.groupOverflow = true;
     scanRegionPiece(st.trusted, true, text, byteStart, first, term, outT);
@@ -427,14 +428,15 @@ export class Segmenter {
    * and not inside a region this line closed. Dated bullets name their source
    * per line; inline `[Source: …]` citations are read per paragraph group, so a
    * citation wrapped over several lines (or a wrapped `>` quote) is found whole.
-   * Fenced code, its fence lines included, ends a group and never joins one (the page-wide fence walk the region scan
-   * carries, as CitationScan does): a group is parsed alone, so a code block holding a blank line would split, its
+   * Fenced code, its fence lines included, ends a group and never joins one (under CitationScan's own fence rule, cite-fence.ts,
+   * carried in the entry state): a group is parsed alone, so a code block holding a blank line would split, its
    * closing fence read as an opener and the prose after it as code, missing that prose's citation.
    * Over-collecting only widens the fail-closed net; missing a slug would leak,
    * so any doubt (a long line's pieces, a group past GROUP_CAP that names a
    * source, a cut inside a group that names one) marks the segment unjudgeable.
    */
-  private collectCitations(text: string, byteStart: number, wasOpen: boolean, openNow: boolean, out: ScanOut, fenced: boolean): void {
+  private collectCitations(text: string, byteStart: number, wasOpen: boolean, openNow: boolean, out: ScanOut, fenced: boolean | null): void {
+    if (fenced === null) { this.cur.cite = null; this.resetGroup(); return; } // a long line that may be a fence line was not judged
     if (wasOpen || openNow || out.regions.some(region => region.start <= byteStart && region.end > byteStart)) { this.flushGroup(); return; }
     const kind = citationLineKind(text);
     if (kind !== 'plain') this.flushGroup();
