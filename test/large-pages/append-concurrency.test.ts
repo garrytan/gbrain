@@ -33,6 +33,7 @@ const CAPPED = 'notes/append-capped';
 const TIMED = 'notes/append-timed';
 const TIMED_TWIN = 'notes/append-timed-twin';
 const FILED_TIMED = 'notes/append-filed-timed';
+const CITED = 'meetings/append-cited-private';
 const fm = (title: string) => `---\ntitle: ${title}\ntype: note\n---\n\n`;
 
 for (const kind of testBackends()) {
@@ -117,6 +118,22 @@ for (const kind of testBackends()) {
           (SELECT count(*)::int FROM content_chunks WHERE page_id=$1 AND embedded_at IS NULL) AS unembedded,
           (SELECT text_projection_revision = knowledge_revision FROM pages WHERE id=$1) AS sealed`, [page.id]);
       expect(state).toEqual({ unembedded: 0, sealed: true });
+    }, 600_000);
+    test('a segmented tail that cites a page the remote caller cannot read stays guarded on append (N3-6 b)', async () => {
+      expect(await brain.call('put_page', { slug: CITED, content: '---\ntitle: Cited\ntype: note\nvisibility: private\n---\n\nPrivate source.\n', request_id: randomUUID() })).toMatchObject({ isError: false });
+      expect(await append(LOG, `- **2025-06-18** | ${CITED} — zqsegmentedhiddentail`)).toMatchObject({ isError: false });
+      expect((await brain.body(LOG)).storage).toBe('segmented');
+      const tail = (await none(LOG)).size.tail_sha256;
+      expect(tail).toMatch(/^[0-9a-f]{64}$/);
+      expect(JSON.stringify(await none(LOG, true))).not.toContain(tail);
+      const guess = await append(LOG, 'remote guess', { expected_tail_sha256: '0'.repeat(64) }, true);
+      expect(guess.body.error).toBe('tail_changed');
+      expect(JSON.parse(guess.body.detail).current_tail_sha256).toBeNull();
+      expect(JSON.stringify(guess.body)).not.toContain(tail);
+      const replay = await append(LOG, 'remote replay of the digest', { expected_tail_sha256: tail }, true);
+      expect(replay.body.error).toBe('tail_changed');
+      expect((await brain.body(LOG)).truth.includes('remote replay of the digest')).toBe(false);
+      expect(await append(LOG, 'local append on the same tail', { expected_tail_sha256: tail })).toMatchObject({ isError: false });
     }, 600_000);
   });
 

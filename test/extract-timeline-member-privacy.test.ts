@@ -12,7 +12,9 @@ import { operations } from '../src/core/operations.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { openRustBrain, closeRustBrain } from './engine-parity/rust-arm.ts';
 import { memberKey, rawCall } from './engine-parity/member-hidden-fixture.ts';
-import { FIXTURE_OWNER } from './engine-parity/bound-key.ts';
+import { FIXTURE_MEMBER, FIXTURE_OWNER, bindKey } from './engine-parity/bound-key.ts';
+import { callTool } from './helpers/live-mcp-servers.ts';
+import { hashToken } from '../src/core/utils.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
 import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
 import { assembleBrief } from '../src/core/context/proactive-brief.ts';
@@ -606,6 +608,9 @@ for (const arm of arms) test(`${arm}: around_chunk and keyword search stay clean
  */
 const D8_PARENT = 'notes/d8-tail-parent';
 const D8_SECRET = 'zqd8hiddentailsecret';
+const D8_OWNER_KEY = 'tok-d8-owner';
+/** A tail digest under either key, in plain JSON, `key: value` or a JSON string nested in JSON (escaped quotes). */
+const D8_DIGEST = /(current|expected)_tail_sha256\W{0,8}[0-9a-f]{64}/;
 for (const arm of arms) test(`${arm}: a hidden-citation tail withholds its digest and refuses appends`, async () => {
   if (servedArmStop(arm)) return;
   const { engine, close } = await open(arm);
@@ -616,17 +621,44 @@ for (const arm of arms) test(`${arm}: a hidden-citation tail withholds its diges
       frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } });
     const bullet = `- **2025-06-18** | ${HIDDEN} — ${D8_SECRET}`;
     live = await startServeHttp(engine, { surface: 'full' });
-    const created = await rawCall(live.base, 'put_page', { slug: D8_PARENT, content: `---\ntitle: D8 tail\n---\nPublic lead.\n${bullet}` });
+    // The owner reads the parent too (a member's page is readable by that member only unless it names more readers), so
+    // the owner's positive control below reads the same tail.
+    const created = await rawCall(live.base, 'put_page', { slug: D8_PARENT,
+      content: `---\ntitle: D8 tail\nreadable_by: [member:${FIXTURE_MEMBER}, member:${FIXTURE_OWNER}]\n---\nPublic lead.\n${bullet}` });
     expect(created.ok).toBe(true);
     const none = await rawCall(live.base, 'get_page', { slug: D8_PARENT, body: 'none' });
     expect(none.ok).toBe(true);
     expect(none.text).not.toContain('tail_sha256');
     const guess = await rawCall(live.base, 'append_page', { slug: D8_PARENT, text: 'Appended.', expected_tail_sha256: '0'.repeat(64), request_id: randomUUID() });
     expect(guess.ok).toBe(false);
-    expect(guess.text).not.toMatch(/current_tail_sha256"?:?\s*"?[0-9a-f]{64}/);
+    expect(guess.code).toBe('tail_changed');
+    expect(JSON.parse(String(guess.body.detail)).current_tail_sha256).toBeNull();
+    expect(guess.text).not.toMatch(D8_DIGEST);
     const appended = await engine.getPage(D8_PARENT);
     expect(appended?.compiled_truth).not.toContain('Appended.');
     expect(appended?.compiled_truth).toContain(D8_SECRET);
+    // Positive control: the owner reads the cited page, so its tail is not guarded for the owner. Its get_page gives the
+    // digest, its stale guess is refused with that digest (the scan above matches it), and an append against it lands.
+    await engine.insertAccessToken({ name: D8_OWNER_KEY, token_hash: hashToken(D8_OWNER_KEY), scopes: ['read', 'write'], permissions: {},
+      source_grant: 'default', source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
+    await bindKey(engine, { token: D8_OWNER_KEY }, 'owner');
+    const owner = async (tool: string, args: Record<string, unknown>) => {
+      const result = await callTool(live!.base, D8_OWNER_KEY, tool, { ...args, _meta: { hot_memory: 'off' } });
+      const text = result.content[0]?.text ?? '';
+      return { ok: result.isError !== true, text, body: JSON.parse(text) };
+    };
+    const ownerNone = await owner('get_page', { slug: D8_PARENT, body: 'none' });
+    expect(ownerNone.ok).toBe(true);
+    const tail = String(ownerNone.body.size?.tail_sha256);
+    expect(tail).toMatch(/^[0-9a-f]{64}$/);
+    const ownerGuess = await owner('append_page', { slug: D8_PARENT, text: 'Owner guess.', expected_tail_sha256: '0'.repeat(64), request_id: randomUUID() });
+    expect(ownerGuess.ok).toBe(false);
+    expect(JSON.parse(String(ownerGuess.body.detail)).current_tail_sha256).toBe(tail);
+    expect(ownerGuess.text).toMatch(D8_DIGEST);
+    const ownerAppend = await owner('append_page', { slug: D8_PARENT, text: 'Owner appended.', expected_tail_sha256: tail, request_id: randomUUID() });
+    expect(ownerAppend.text).not.toContain('tail_changed');
+    expect(ownerAppend.ok).toBe(true);
+    expect((await engine.getPage(D8_PARENT))?.compiled_truth).toEndWith(`${D8_SECRET}\nOwner appended.`);
   } finally { await live?.close(); await close(); }
 }, 180_000);
 
