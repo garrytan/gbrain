@@ -120,7 +120,7 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
       console.log('Upgrading via bun...');
       const bunGlobalRoot = resolveBunGlobalRoot();
       const pinned = await replacePinnedInstall(bunGlobalRoot, opts.targetVersion ?? null, { oldVersion, upgradeEnv, checkBunFloor, recovery, phase: 'pinned-reinstall' });
-      if (pinned) { if (pinned === 'refused' || pinned === 'current') return; upgraded = pinned === 'installed'; break; }
+      if (pinned) { if (pinned === 'current') writeSwapReceipt({ outcome: 'not_installed', from: oldVersion, installed: oldVersion }); if (pinned === 'refused' || pinned === 'current') return; upgraded = pinned === 'installed'; break; }
       if (checkBunFloor && refuseForBunFloor(await readPackageTarget(globalGbrainSpec(bunGlobalRoot)), opts.targetVersion)) return;
       try {
         execFileSync('bun', ['update', BUN_BACKEND, 'gbrain'], { cwd: bunGlobalRoot, env: upgradeEnv, stdio: 'inherit', timeout: 120_000 });

@@ -1,7 +1,8 @@
 /**
  * #8790 / #10138: `gbrain upgrade --channel alpha` must escape an upstream
- * `#stable` or `#latest-stable` Bun global pin by reinstalling the newest
- * published tag rather than running `bun update` (which stays pinned on `#stable`).
+ * `#stable` Bun global pin by reinstalling the newest published tag rather
+ * than running `bun update` (which stays pinned on `#stable`), while leaving
+ * `#latest-stable` (the moving alpha tag) on the standard `bun update` path (#6828).
  * Also verifies `readInstallTargetFloor('bun', 'alpha')` reads the alpha target's
  * package.json rather than `#stable`'s when pinned to `#stable`.
  */
@@ -69,6 +70,7 @@ exit 1
     ...process.env,
     HOME: home,
     GBRAIN_HOME: home,
+    GBRAIN_SWAP_RECEIPT: join(home, 'swap-receipt.json'),
     PATH: `${bin}:${process.env.PATH}`,
   };
   delete env.BUN_INSTALL;
@@ -80,7 +82,7 @@ exit 1
   return { home, exitCode, stdout, stderr, bunLog };
 }
 
-describe('#8790: gbrain upgrade --channel alpha escapes #stable / #latest-stable pins', () => {
+describe('#8790: gbrain upgrade --channel alpha escapes #stable pins without intercepting #latest-stable', () => {
   test('replaces github:garrytan/gbrain#stable with the newest published alpha tag', async () => {
     const r = await runAlphaFromPin({
       spec: 'github:garrytan/gbrain#stable',
@@ -97,15 +99,31 @@ describe('#8790: gbrain upgrade --channel alpha escapes #stable / #latest-stable
     }
   }, 60_000);
 
-  test('replaces github:garrytan/gbrain#latest-stable when already on newest tag without running bun update', async () => {
+  test('does not reinstall github:garrytan/gbrain#stable when already on newest tag and records not_installed swap receipt', async () => {
     const r = await runAlphaFromPin({
-      spec: 'github:garrytan/gbrain#latest-stable',
+      spec: 'github:garrytan/gbrain#stable',
       tagsOutput: `aaa\trefs/tags/v${VERSION}`,
     });
     try {
       expect(r.exitCode).toBe(0);
       expect(r.bunLog).toBe('');
       expect(r.stdout).toContain('No newer published release');
+      const receipt = JSON.parse(readFileSync(join(r.home, 'swap-receipt.json'), 'utf8')) as { outcome: string; from: string; installed: string };
+      expect(receipt).toMatchObject({ outcome: 'not_installed', from: VERSION, installed: VERSION });
+    } finally {
+      rmSync(r.home, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('keeps github:garrytan/gbrain#latest-stable (moving alpha tag) on the standard bun update path', async () => {
+    const r = await runAlphaFromPin({
+      spec: 'github:garrytan/gbrain#latest-stable',
+      tagsOutput: `aaa\trefs/tags/v${VERSION}`,
+    });
+    try {
+      expect(r.exitCode).toBe(0);
+      expect(r.bunLog).toContain('update --backend=copyfile gbrain');
+      expect(r.bunLog).not.toContain('remove -g gbrain');
     } finally {
       rmSync(r.home, { recursive: true, force: true });
     }

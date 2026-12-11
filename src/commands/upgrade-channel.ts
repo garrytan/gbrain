@@ -93,17 +93,15 @@ export async function runUpgradeDryRun(args: readonly string[], json: boolean): 
   return true;
 }
 
-const UPSTREAM_CHANNEL_PACKAGE_URLS = new Set([
-  'https://raw.githubusercontent.com/garrytan/gbrain/stable/package.json',
-  'https://raw.githubusercontent.com/garrytan/gbrain/latest-stable/package.json',
-]);
+// Only `#stable` pins the release-gated stable branch; `#latest-stable` is already the moving alpha tag (#6828).
+const UPSTREAM_STABLE_CHANNEL_PACKAGE_URL = 'https://raw.githubusercontent.com/garrytan/gbrain/stable/package.json';
 
-/** #8790: returns the trimmed spec when it pins the upstream #stable or #latest-stable channel ref. */
+/** #8790: returns the trimmed spec when it pins the upstream #stable channel ref. */
 export function upstreamChannelPin(spec: string | null): string | null {
   const trimmed = spec?.trim();
   if (!trimmed) return null;
   const packageUrl = rawPackageUrlForSpec(trimmed);
-  return packageUrl && UPSTREAM_CHANNEL_PACKAGE_URLS.has(packageUrl) ? trimmed : null;
+  return packageUrl === UPSTREAM_STABLE_CHANNEL_PACKAGE_URL ? trimmed : null;
 }
 
 export type AlphaChannelPinDecision =
@@ -111,7 +109,7 @@ export type AlphaChannelPinDecision =
   | { kind: 'current' }
   | { kind: 'refused' };
 
-/** #8790: plan how `gbrain upgrade --channel alpha` escapes an upstream #stable/#latest-stable pin. */
+/** #8790: plan how `gbrain upgrade --channel alpha` escapes an upstream #stable pin. */
 export function resolveAlphaChannelPin(
   channelPin: string,
   requested: string | null,
