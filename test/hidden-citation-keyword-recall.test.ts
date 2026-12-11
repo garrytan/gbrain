@@ -10,10 +10,15 @@ import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
+import { publishCitedSegmentedPage } from './helpers/page-body-fixtures.ts';
 
 const OWNER = 'owner-example', READER = 'reader-example', UNLISTED = 'unlisted-example';
 const HIDDEN = 'notes/keyword-private', PARENT = 'people/keyword-parent', OTHER = 'people/other-public';
 const HIDDEN_WORD = 'canaryhiddenkeyword', PUBLIC_WORD = 'canarypublickeyword', ABSENT_WORD = 'canaryabsentkeyword';
+// Segmented pages: a parent whose manifest marks its hidden citation, one written with no citation marks (judged from
+// the segment stream), and a page that cites only a readable page, under its own word.
+const SEG_PARENT = 'people/keyword-seg-parent', SEG_UNMARKED = 'people/keyword-seg-unmarked', SEG_CLEAN = 'notes/keyword-seg-clean';
+const SEG_WORD = 'canarysegmentedkeyword';
 type Auth = { token: string; principal: { kind: 'legacy_token'; id: string }; member: { id: string; groups: string[] }; scopes: string[]; sourceId: string; allowedSources: string[] };
 async function search(engine: BrainEngine, auth: Auth, query: string, match: 'keyword' | 'recall' = 'keyword') {
   const out = await dispatchToolCall(engine, match === 'recall' ? 'recall' : 'search', { query, ...(match === 'keyword' ? { match } : {}), limit: 10 }, { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] } as never);
@@ -39,6 +44,10 @@ for (const kind of testBackends()) {
     // A second readable page that shares the public word, so an exclusion and a relaxed retry have a neighbour to rank against.
     await engine.putPage(OTHER, { type: 'person', title: 'Other', compiled_truth: `${PUBLIC_WORD} other thing`, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await installFixtureChunks(engine, OTHER, [{ chunk_index: 0, chunk_text: `${PUBLIC_WORD} other thing`, chunk_source: 'compiled_truth', token_count: 5 }]);
+    const segParent = [`# Seg parent\n${PUBLIC_WORD} seg\n`, `- **2026-12-01** | ${HIDDEN} — ${HIDDEN_WORD}\n`];
+    await publishCitedSegmentedPage(engine, SEG_PARENT, [{ text: segParent[0]!, cite: [] }, { text: segParent[1]!, cite: [HIDDEN] }]);
+    await publishCitedSegmentedPage(engine, SEG_UNMARKED, segParent.map(text => ({ text })));
+    await publishCitedSegmentedPage(engine, SEG_CLEAN, [{ text: `# Seg clean\n${SEG_WORD} clean segment\n`, cite: [] }, { text: `- **2026-12-02** | ${OTHER} — public\n`, cite: [OTHER] }]);
   }, 180_000);
   afterAll(async () => { await close(); });
   // One call, one word: a word only hidden text holds must read as a word nothing holds, in every tool that decides on keyword rows
@@ -87,6 +96,17 @@ for (const kind of testBackends()) {
       } finally { await engine.setConfig('search.mcp_keyword_only', 'false'); }
     }, 180_000);
   }
+  // A segmented page that cites only readable pages keeps its hit, bytes unchanged; the segmented parents of a hidden
+  // citation fail closed, so the hidden word finds neither (the hidden/absent cases above hold with them seeded).
+  test(`a segmented page citing only readable pages keeps its keyword hit (${kind})`, async () => {
+    const out = await search(engine, unlisted, SEG_WORD);
+    expect(out.error).toBe(false);
+    expect(out.text).toContain(SEG_CLEAN);
+    expect(out.text).toContain(`${SEG_WORD} clean segment`);
+    const hidden = await search(engine, unlisted, HIDDEN_WORD);
+    expect(hidden.error).toBe(false);
+    expect([hidden.text.includes(SEG_PARENT), hidden.text.includes(SEG_UNMARKED), hidden.text.includes(HIDDEN_WORD)]).toEqual([false, false, false]);
+  }, 180_000);
   for (const mode of ['keyword', 'recall hidden', 'recall public', 'oracle', 'short oracle']) test(`${mode} ignores hidden citation terms (${kind})`, async () => {
     if (mode === 'oracle' || mode === 'short oracle') {
       const prefix = mode === 'oracle' ? PUBLIC_WORD : 'xy';

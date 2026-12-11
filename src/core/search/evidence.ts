@@ -4,6 +4,8 @@ import type { SearchOpts } from '../types.ts';
 import { countEvidenceTokens } from './evidence-delivery.ts';
 import { filterSourceBlocks } from '../timeline-source-blocks.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import type { ManifestRow } from '../page-body/types.ts';
 /**
  * T4 — evidence + create_safety contract (retrieval-maxpool incident).
  *
@@ -159,7 +161,7 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
   if (!ids.length) return rows;
   const refs = new Map((await ctx.engine.listPageRefsByIds(ids)).map(r => [Number(r.id), r] as const));
   const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('../ops/timeline-quote.ts');
-  type PageState = { canon: string[]; hasHidden: boolean } | { clean: true };
+  type PageState = { canon: string[]; hasHidden: boolean } | { clean: true } | { closed: true };
   const states = new Map<number, PageState>();
   for (const id of ids) {
     const ref = refs.get(id);
@@ -184,9 +186,10 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     if (row.fact_row && Number(row.page_id) === 0) { out.push(row); continue; }
     const id = Number(row.page_id);
     const state = states.get(id);
-    // A page whose row the caller cannot even resolve fails closed: a keyword row cannot be witnessed and drops; any
-    // other row stays without its text or the delivery metadata that described it.
-    if (state === undefined) { if (!keyword) out.push(invalidateDeliveredMeta(row, '')); continue; }
+    // A page whose row the caller cannot even resolve fails closed, and so does a segmented page with a hidden citation
+    // (no partial read of it is cut, so none of its chunks can witness a match): a keyword row drops; any other row
+    // stays without its text or the delivery metadata that described it.
+    if (state === undefined || 'closed' in state) { if (!keyword) out.push(invalidateDeliveredMeta(row, '')); continue; }
     const sourceId = refs.get(id)?.source_id ?? 'default';
     const text = typeof row.chunk_text === 'string' ? row.chunk_text : '';
     // Nothing hidden for this caller (a segmented page it can cut safely, or a page whose every citation it can read): bytes unchanged.
@@ -215,32 +218,49 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
 
 /**
  * A segmented page's state for this caller. The manifest's derived citation sources decide first (those of the body a
- * window read confirmed, when one did in this scope), so a page that cites nothing hidden costs no segment read. A page
- * the manifest cannot judge is scanned as a bounded stream, never held whole. A page with a hidden citation is not cut:
- * its rows fail closed with no text, as every other partial read of such a page is refused. A failed read leaves the
- * page unresolved: its rows fail closed too.
+ * window read confirmed, when one did in this scope, else the live generation's manifest rows, read through the typed
+ * `readManifest` every engine serves), so a page that cites nothing hidden costs no segment read. A page the manifest
+ * cannot judge is scanned as a bounded stream, never held whole. A page with a hidden citation is not cut: its rows
+ * fail closed (`closed`), as every other partial read of such a page is refused. A failed read leaves the page
+ * unresolved: its rows fail closed too. An engine that cannot serve a read (engine_capability_missing) refuses the
+ * whole request instead, so a remote read never silently loses a page's hits.
  */
 async function segmentedPageState(ctx: OperationContext, id: number, sourceId: string,
-  docHidden: typeof import('../ops/timeline-quote.ts').segmentedDocHidden): Promise<{ canon: string[]; hasHidden: boolean } | { clean: true } | undefined> {
+  docHidden: typeof import('../ops/timeline-quote.ts').segmentedDocHidden): Promise<{ closed: true } | { clean: true } | undefined> {
   const { remoteHiddenSource } = await import('../timeline-source-blocks.ts');
   const { confirmedSegmentCites } = await import('./segmented-evidence.ts');
   const anyHidden = async (slugs: string[]) => {
     for (const slug of slugs) if (await remoteHiddenSource(ctx.engine, sourceId, slug)) return true;
     return false;
   };
-  const hidden = { canon: [], hasHidden: true };
+  const closed = { closed: true } as const;
   try {
     const confirmed = confirmedSegmentCites(id);
     if (confirmed && !(await anyHidden(confirmed))) return { clean: true };
-    const { openSegmentedBody, derivedCitationSources } = await import('../page-body/read-range.ts');
+    const derived = manifestCitationSources(await ctx.engine.readManifest(id));
+    if (derived) return (await anyHidden(derived)) ? closed : { clean: true };
+    const { openSegmentedBody } = await import('../page-body/read-range.ts');
     const body = await openSegmentedBody(ctx.engine, { pageId: id });
-    const derived = derivedCitationSources(body);
-    if (derived) return (await anyHidden(derived)) ? hidden : { clean: true };
     const seg = await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine, body);
-    return (await docHidden(ctx, sourceId, seg)) ? hidden : { clean: true };
-  } catch {
+    return (await docHidden(ctx, sourceId, seg)) ? closed : { clean: true };
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
     return undefined;
   }
+}
+
+/**
+ * read-range.ts `derivedCitationSources` over typed manifest rows: every row must carry the segmenter's citation mark
+ * (entry_state.cite, page-body/ingest.ts manifestEntryState); an unmarked or unjudgeable row, or no rows, gives null.
+ */
+function manifestCitationSources(rows: readonly ManifestRow[]): string[] | null {
+  const out = new Set<string>();
+  for (const row of rows) {
+    const cite = (row.entryState as Record<string, unknown> | null)?.cite;
+    if (!Array.isArray(cite)) return null;
+    for (const slug of cite) if (typeof slug === 'string' && slug) out.add(slug);
+  }
+  return rows.length ? [...out] : null;
 }
 
 /** `fenceTranscriptText`'s complete wrapper, retaining its exact header and delimiter bytes. */

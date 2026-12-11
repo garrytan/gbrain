@@ -29,6 +29,8 @@ import { visibleKeywordFor } from '../../src/core/search/visible-keyword.ts';
 import { parityArms, resetArm, type ParityArm, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
+import { publishCitedSegmentedPage as seedSegmented } from '../helpers/page-body-fixtures.ts';
+import { isEngineCapabilityRefusal } from '../../src/core/engine-capability-refusal.ts';
 
 const { arms } = parityArms(testBackends());
 
@@ -43,6 +45,23 @@ async function seed(engine: BrainEngine): Promise<void> {
   await seedPage(engine, { slug: 'notes/other', input: { type: 'note', title: 'Other', compiled_truth: 'quokka other thing', timeline: '' }, chunks: [chunk(0, 'quokka other thing')] });
   await seedPage(engine, { slug: 'code/helper', input: { type: 'note', title: 'Helper', compiled_truth: CODE_TEXT, timeline: '' },
     chunks: [chunk(0, CODE_TEXT, { doc_comment: 'the quokka helper', symbol_name_qualified: 'helpers.quokkaZebra' })] });
+}
+
+/**
+ * Segmented pages under their own words, so the inline cases above keep their answers. notes/seg-clean cites only a
+ * readable page; people/seg-parent cites the private page (its hidden word is wombatsecret); notes/seg-unmarked was
+ * written with no citation marks, so judging it needs the segment stream.
+ */
+async function seedSegmentedPages(engine: BrainEngine): Promise<void> {
+  await seedSegmented(engine, 'notes/seg-clean', [
+    { text: '# Seg clean\nwombat segmented clean text\n', cite: [] },
+    { text: '- **2026-12-02** | notes/other — wombat public citation\n', cite: ['notes/other'] },
+  ]);
+  await seedSegmented(engine, 'people/seg-parent', [
+    { text: '# Seg parent\nwombat public segment\n', cite: [] },
+    { text: '- **2026-12-01** | notes/hidden — wombatsecret\n', cite: ['notes/hidden'] },
+  ]);
+  await seedSegmented(engine, 'notes/seg-unmarked', [{ text: '# Seg unmarked\nnumbat unmarked segment\n' }, { text: 'numbat second segment\n' }]);
 }
 
 function remoteCtx(engine: BrainEngine, backend: ParityBackend): OperationContext {
@@ -102,6 +121,52 @@ describe('engine parity: remote keyword reads with the visible-keyword hook', ()
     expect(parent!.text).not.toContain('zebra');
     expect(value.strict.map(r => r.slug).sort()).toEqual(['code/helper', 'notes/other', 'people/parent']);
     for (const other of rest) expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
+  }, 120_000);
+});
+
+describe('engine parity: remote keyword reads of segmented pages', () => {
+  test('searchKeyword keeps a segmented page the caller may read: every arm equals PGLite', async () => {
+    const answers = await onEveryArm(async (engine, backend) => {
+      await seedSegmentedPages(engine);
+      const opts = await remoteOpts(engine, backend);
+      return {
+        strict: rows(await engine.searchKeyword('wombat', opts)),
+        anyWord: rows(await engine.searchKeyword('wombat wombatsecret', { ...opts, orFallback: true })),
+        hiddenOnly: rows(await engine.searchKeyword('wombatsecret', opts)),
+      };
+    });
+    const [first, ...rest] = answers;
+    expect(first!.backend).toBe('pglite');
+    const value = first!.value;
+    // The page that cites only a readable page keeps its row, bytes unchanged. The page that cites the private page
+    // fails closed: no partial read of it is cut, so no keyword row of it is witnessed, and a word only its hidden line
+    // holds finds nothing at all.
+    expect(value.strict.map(r => [r.slug, r.text])).toEqual([['notes/seg-clean', '# Seg clean\nwombat segmented clean text\n']]);
+    expect(value.anyWord.map(r => r.slug)).toEqual(['notes/seg-clean']);
+    expect(value.hiddenOnly).toEqual([]);
+    for (const other of rest) expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
+  }, 120_000);
+
+  test('a segmented page only its segment stream can judge: SQL arms keep it, an engine that cannot read the stream refuses loud', async () => {
+    const answers = await onEveryArm(async (engine, backend) => {
+      await seedSegmentedPages(engine);
+      const opts = await remoteOpts(engine, backend);
+      try {
+        return { rows: rows(await engine.searchKeyword('numbat', opts)) };
+      } catch (error) {
+        if (backend === 'rust' && isEngineCapabilityRefusal(error)) return { refused: true };
+        throw error;
+      }
+    });
+    const [first, ...rest] = answers;
+    expect(first!.backend).toBe('pglite');
+    expect((first!.value as { rows: Array<{ slug: string; text: string }> }).rows.map(r => [r.slug, r.text]))
+      .toEqual([['notes/seg-unmarked', '# Seg unmarked\nnumbat unmarked segment\n']]);
+    // Never a silent omission: the Rust store does not serve the segment stream read yet, so it refuses the read.
+    for (const other of rest) {
+      const expected = other.backend === 'rust' ? { refused: true } : first!.value;
+      expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: expected });
+    }
   }, 120_000);
 });
 
