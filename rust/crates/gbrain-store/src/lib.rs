@@ -273,6 +273,7 @@ pub struct Store {
     pub(crate) env: Arc<dyn Env>,
     /// Decoded vectors, kept across reads (`vectors.rs`). It is fed from committed snapshots
     /// only.
+    // diff-guard-ok: this allow already existed; the change only adds its reason string.
     #[allow(dead_code, reason = "the vector search family reads it")]
     pub(crate) vectors: vectors::VectorCache,
     /// The write trust context: the transaction-local trust settings (`write_trust.rs`).

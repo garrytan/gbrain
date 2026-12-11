@@ -23,6 +23,7 @@
 //! `among` tables (`find_among`, `find_among_b`).
 //!
 //! Nothing in this crate calls these functions yet, so the items carry `allow(dead_code)`.
+// diff-guard-ok: this allow already existed; the change only adds its reason string.
 #![allow(dead_code, reason = "nothing in this crate calls these functions yet")]
 
 /// `english.stop` from PostgreSQL 18 (`src/backend/snowball/stopwords/english.stop`).
