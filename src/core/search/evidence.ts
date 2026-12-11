@@ -161,6 +161,9 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
  * bullet was cut out, which no longer locates in the stored page, so a second filter would drop a public hit.
  */
 const passedHits = new WeakMap<object, Set<string>>();
+/** Carbon 8b: the calls (by params) whose hidden-citation filter dropped a row or rewrote its text. */
+const cutCalls = new WeakSet<object>();
+export const hiddenCitationCut = (p: object): boolean => cutCalls.has(p);
 const hitKey = (row: SearchResult) => `${row.page_id}\0${row.chunk_index}\0${row.chunk_source}\0${typeof row.chunk_text === 'string' ? row.chunk_text : ''}`;
 
 export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown>, rows: SearchResult[]): Promise<SearchResult[]> {
@@ -171,9 +174,10 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
   if (!fresh.length) return rows;
   const filtered = await filterHiddenCitationHits(ctx, p, fresh);
   for (const r of filtered) passed.add(hitKey(r));
+  const isFresh = new Set(fresh);
+  if (filtered.length !== fresh.length || filtered.some(r => !isFresh.has(r))) cutCalls.add(p);
   if (fresh.length === rows.length) return filtered;
   // The filter keeps order and only drops a row or replaces its text: walk both lists, an already-passed row as it is.
-  const isFresh = new Set(fresh);
   let j = 0;
   return rows.flatMap(r => {
     if (!isFresh.has(r)) return [r];

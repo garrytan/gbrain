@@ -67,6 +67,19 @@ export class TargetTrace {
   }
 }
 
+/**
+ * Carbon 8b: the trace a remote reader may read once the hidden-citation filter cut rows from the call. The arms and stages
+ * were observed before that filter, so a page a hidden bullet matched would show a rank (or a stage that lost it) where an
+ * absent word shows none. A target among the rows the reader gets keeps which stages held it without their ranks; any
+ * other target reads as held by no arm and no stage, as for a word nothing matched.
+ */
+export function hiddenCutTrace(trace: TargetTrace, returned: readonly SearchResult[]): TargetTrace {
+  const seen = returned.some(r => trace.matches(r));
+  const out = new TargetTrace(trace.target);
+  for (const o of trace.observations) out.observations.push({ stage: o.stage, present: seen && o.present });
+  return out;
+}
+
 /** The ordered post-arm stages a target can be lost at, with the code each loss maps to. */
 const LOSS_STAGES: ReadonlyArray<{ stage: string; code: string; why: string }> = [
   { stage: 'fused', code: 'target_dropped_relaxed_keyword', why: 'Only the relaxed (OR-of-terms) keyword match found the page, and relaxed rows do not vote while the semantic arm is healthy.' },
