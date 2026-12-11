@@ -19,6 +19,7 @@ import {
 } from './errors.ts';
 import { resolveDefaultRelayV2DbPath } from './paths.ts';
 import { relayV2Sanitize, type RelayV2SanitizeOpts } from './sanitize.ts';
+import { collectWebhookSecretNeedles, enqueueWebhookDeliveriesForEventInTx, scrubWebhookDeliveriesForSeqInTx } from './webhooks.ts';
 import { openHardenedRelayV2Db } from './store-open.ts';
 import {
   emptyRollingSnapshot,
@@ -183,6 +184,7 @@ export class RelayV2Store {
   private readonly defaultSanitizeOpts: RelayV2SanitizeOpts;
   private readonly sessionSanitizeOpts = new Map<string, RelayV2SanitizeOpts>();
   private readonly stmtCache = new Map<string, ReturnType<Database['prepare']>>();
+  private txDepth = 0;
 
   constructor(db: Database, dbPath: string, defaultSanitizeOpts: RelayV2SanitizeOpts = {}) {
     this.db = db;
@@ -209,6 +211,33 @@ export class RelayV2Store {
     return stmt;
   }
 
+  /** Expose cached prepared statement lookup for sibling store-ops modules so all statements finalize on close(). */
+  prepareStatement(sql: string): ReturnType<Database['prepare']> {
+    return this.prepareCached(sql);
+  }
+
+  /** Execute an atomic write transaction inside BEGIN IMMEDIATE / COMMIT / ROLLBACK. */
+  runInImmediateTx<T>(fn: () => T): T {
+    return this.inImmediateTx(fn);
+  }
+
+  /** Execute a consistent read transaction inside BEGIN DEFERRED / COMMIT / ROLLBACK. */
+  runInReadTx<T>(fn: () => T): T {
+    return this.inReadTx(fn);
+  }
+
+  /** Return effective sanitizer options configured for a session (including target repo roots & webhook secret needles). */
+  getSanitizeOptsForSession(sessionId?: string): RelayV2SanitizeOpts {
+    const base = sessionId ? (this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts) : this.defaultSanitizeOpts;
+    const whNeedles = collectWebhookSecretNeedles(this);
+    const mergedExtra = whNeedles.length > 0 ? [...(base.extraNeedles ?? []), ...whNeedles] : base.extraNeedles;
+    if (!sessionId) return mergedExtra ? { ...base, extraNeedles: mergedExtra } : base;
+    const row = this.prepareCached('SELECT t.allowed_workspace_roots_json FROM relay_v2_sessions s JOIN relay_v2_targets t ON t.target_id = s.lease_owner_target_id WHERE s.session_id = ?').get(sessionId) as { allowed_workspace_roots_json?: string } | null;
+    let roots: string[] = [];
+    try { const p = row?.allowed_workspace_roots_json ? JSON.parse(row.allowed_workspace_roots_json) : null; if (Array.isArray(p)) roots = p.filter((r): r is string => typeof r === 'string' && r.length > 0); } catch { /* silent-read-ok */ }
+    return { ...base, ...(mergedExtra ? { extraNeedles: mergedExtra } : {}), ...(roots.length > 0 ? { allowedWorkspaceRoots: [...(base.allowedWorkspaceRoots ?? []), ...roots] } : {}) };
+  }
+
   close(): void {
     for (const stmt of this.stmtCache.values()) {
       try {
@@ -221,17 +250,23 @@ export class RelayV2Store {
   }
 
   private inImmediateTx<T>(fn: () => T): T {
-    this.db.run('BEGIN IMMEDIATE');
+    const nested = this.txDepth > 0;
+    const sp = nested ? `relay_v2_sp_${this.txDepth}` : '';
+    this.db.run(nested ? `SAVEPOINT ${sp}` : 'BEGIN IMMEDIATE');
+    this.txDepth += 1;
     try {
       const res = fn();
-      this.db.run('COMMIT');
+      this.db.run(nested ? `RELEASE SAVEPOINT ${sp}` : 'COMMIT');
       return res;
     } catch (err) {
       try {
-        this.db.run('ROLLBACK');
-      } catch { // silent-read-ok: best-effort ROLLBACK cleanup before rethrowing original transaction error
+        if (nested) { this.db.run(`ROLLBACK TO SAVEPOINT ${sp}`); this.db.run(`RELEASE SAVEPOINT ${sp}`); }
+        else this.db.run('ROLLBACK');
+      } catch { // silent-read-ok: best-effort transaction rollback before rethrowing
       }
       throw err;
+    } finally {
+      this.txDepth = Math.max(0, this.txDepth - 1);
     }
   }
 
@@ -425,6 +460,13 @@ export class RelayV2Store {
           .run(grantId);
         offlinedTargets = targetRes.changes;
 
+        const toStop = this.prepareCached(
+          `SELECT session_id, lease_owner_target_id, lease_epoch
+           FROM relay_v2_sessions
+           WHERE lease_owner_target_id IN (SELECT target_id FROM relay_v2_targets WHERE grant_id = ?)
+             AND status NOT IN ('completed', 'failed', 'cancelled', 'stopping')`,
+        ).all(grantId) as Array<{ session_id: string; lease_owner_target_id: string; lease_epoch: number }>;
+
         const sessRes = this.prepareCached(
             `UPDATE relay_v2_sessions
              SET status = 'stopping', stop_requested_at = COALESCE(stop_requested_at, ?),
@@ -434,6 +476,30 @@ export class RelayV2Store {
           )
           .run(nowIso, stopDeadlineIso, nowIso, grantId);
         stoppedSessions += sessRes.changes;
+
+        const cmdExpiresIso = new Date(now.getTime() + 300_000).toISOString();
+        const insertStopCmd = this.prepareCached(
+          `INSERT OR IGNORE INTO relay_v2_commands
+           (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, 'stop', ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+        );
+        for (const s of toStop) {
+          const idem = 'revoke:' + grantId + ':' + s.session_id;
+          insertStopCmd.run(
+            'cmd_' + randomUUID().replace(/-/g, ''),
+            s.session_id,
+            existing.principal_id,
+            grantId,
+            s.lease_owner_target_id,
+            idem,
+            sha256Hex(idem),
+            s.lease_epoch,
+            JSON.stringify({ mode: 'stop_session', reason: 'worker_grant_revoked' }),
+            nowIso,
+            nowIso,
+            cmdExpiresIso,
+          );
+        }
 
         this.prepareCached(
             `UPDATE relay_v2_approvals
@@ -446,6 +512,13 @@ export class RelayV2Store {
           )
           .run(nowIso, grantId);
       } else if (opts.stopSessions) {
+        const toStop = this.prepareCached(
+          `SELECT session_id, lease_owner_target_id, lease_epoch
+           FROM relay_v2_sessions
+           WHERE grant_id = ?
+             AND status NOT IN ('completed', 'failed', 'cancelled', 'stopping')`,
+        ).all(grantId) as Array<{ session_id: string; lease_owner_target_id: string; lease_epoch: number }>;
+
         const sessRes = this.prepareCached(
             `UPDATE relay_v2_sessions
              SET status = 'stopping', stop_requested_at = COALESCE(stop_requested_at, ?),
@@ -456,10 +529,34 @@ export class RelayV2Store {
           .run(nowIso, stopDeadlineIso, nowIso, grantId);
         stoppedSessions += sessRes.changes;
 
+        const cmdExpiresIso = new Date(now.getTime() + 300_000).toISOString();
+        const insertStopCmd = this.prepareCached(
+          `INSERT OR IGNORE INTO relay_v2_commands
+           (command_id, session_id, principal_id, grant_id, target_id, kind, idempotency_key, request_hash, expected_epoch, payload_json, status, created_at, updated_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, 'stop', ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+        );
+        for (const s of toStop) {
+          const idem = 'revoke:' + grantId + ':' + s.session_id;
+          insertStopCmd.run(
+            'cmd_' + randomUUID().replace(/-/g, ''),
+            s.session_id,
+            existing.principal_id,
+            grantId,
+            s.lease_owner_target_id,
+            idem,
+            sha256Hex(idem),
+            s.lease_epoch,
+            JSON.stringify({ mode: 'stop_session', reason: 'grant_revoked' }),
+            nowIso,
+            nowIso,
+            cmdExpiresIso,
+          );
+        }
+
         this.prepareCached(
             `UPDATE relay_v2_approvals
-             SET status = 'cancelled', resolved_at = ?
-             WHERE status = 'pending'
+             SET status = 'cancelled', delivery_status = 'invalidated', resolved_at = ?
+             WHERE (status = 'pending' OR delivery_status = 'queued')
                AND session_id IN (SELECT session_id FROM relay_v2_sessions WHERE grant_id = ?)`,
           )
           .run(nowIso, grantId);
@@ -985,8 +1082,9 @@ export class RelayV2Store {
     const dedupeExpiresAt = new Date(nowMs + dedupeTtlMs).toISOString();
     const maxRetainedEvents = opts.maxRetainedEvents ?? RELAY_V2_DEFAULT_MAX_RETAINED_EVENTS;
     const maxRetainedBytes = opts.maxRetainedBytes ?? RELAY_V2_DEFAULT_MAX_RETAINED_BYTES;
-    const sanitizeOpts: RelayV2SanitizeOpts =
-      opts.sanitizeOpts ?? this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    const baseSan = opts.sanitizeOpts ?? this.sessionSanitizeOpts.get(sessionId) ?? this.defaultSanitizeOpts;
+    const whNeedles = collectWebhookSecretNeedles(this);
+    const sanitizeOpts: RelayV2SanitizeOpts = whNeedles.length > 0 ? { ...baseSan, extraNeedles: [...(baseSan.extraNeedles ?? []), ...whNeedles] } : baseSan;
 
     const result = this.inImmediateTx(() => {
       const sess = this.prepareCached(
@@ -1040,9 +1138,7 @@ export class RelayV2Store {
           Boolean(findDedupe.get(sessionId, eventId) || findRetainedEvent.get(sessionId, eventId)),
       });
 
-      for (const seq of seqsToRedactInDb) {
-        redactPriorEvent.run(sessionId, seq);
-      }
+      for (const seq of seqsToRedactInDb) { redactPriorEvent.run(sessionId, seq); scrubWebhookDeliveriesForSeqInTx(this, sessionId, seq, nowIso); }
 
       let lastSeq = sess.last_seq;
       let latestPlanJson: string | null = null;
@@ -1089,6 +1185,7 @@ export class RelayV2Store {
           bytes,
         );
         insertDedupe.run(sessionId, ev.event_id, seq, payloadSha, dedupeExpiresAt);
+        enqueueWebhookDeliveriesForEventInTx(this, { sessionId, eventSeq: seq, eventId: ev.event_id, eventKind: ev.kind, eventTs: ev.ts, leaseEpoch, redacted: isRedacted, payloadJson: storedPayload, nowMs });
         if (ev.kind === 'plan.update' && !isRedacted && sanitizedObj !== null) {
           latestPlanJson = JSON.stringify(sanitizedObj.plan ?? sanitizedObj);
         }
@@ -1156,12 +1253,18 @@ export class RelayV2Store {
   }
 
   private inReadTx<T>(fn: () => T): T {
+    if (this.txDepth > 0) {
+      return fn();
+    }
     this.db.run('BEGIN DEFERRED');
+    this.txDepth = 1;
     try {
       const res = fn();
+      this.txDepth = 0;
       this.db.run('COMMIT');
       return res;
     } catch (err) {
+      this.txDepth = 0;
       try {
         this.db.run('ROLLBACK');
       } catch { // silent-read-ok: best-effort ROLLBACK cleanup before rethrowing read error

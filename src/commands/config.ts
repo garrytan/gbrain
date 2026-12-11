@@ -448,7 +448,7 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
   }
   if (key.startsWith('persistence.')) await (await import('./config/preparation-keys.ts')).refuseInvalidPreparationValue(engine, key, value);
   if (key.startsWith('facts.')) await (await import('./config/facts-values.ts')).refuseInvalidFactsConfigValue(key, value);
-  await engine.setConfig(key, value);
+  await engine.setConfig(key, value); const capCache = await import('../cli/capacity-shared-cache.ts'); if (capCache.isCapacityConfigKey(key)) capCache.invalidateSharedCapacityCache(engine);
   if (key === 'search.contextual_retrieval') console.log((await import('./config/contextual-mode-hint.ts')).contextualModeHint());
   if (key === 'auto_chronicle') await acknowledgeAutoChronicle(engine, value);
   if (key === 'cycle.synthesize_people.enabled' && value === 'true') console.log(await (await import('../core/people/synthesize.ts')).recordPeopleLabelConsent(engine));
@@ -696,7 +696,7 @@ export async function tryRunConfigThinClient(args: string[]): Promise<boolean> {
     return true;
   }
   if (action === 'get' && rest.length === 0) {
-    const { loadConfigFileOnly } = await import('../core/config.ts');
+    const { configPath, loadConfigFileOnly } = await import('../core/config.ts');
     const branch = loadConfigFileOnly()?.self_upgrade as Record<string, unknown> | undefined;
     const val = branch?.[key.slice(SELF_UPGRADE_KEY_PREFIX.length)];
     if (val === undefined || val === null) {
@@ -704,7 +704,7 @@ export async function tryRunConfigThinClient(args: string[]): Promise<boolean> {
       process.exit(1);
     }
     console.log(typeof val === 'string' ? val : JSON.stringify(val));
-    console.error('[config] source: file plane (~/.gbrain/config.json)');
+    console.error(`[config] source: file plane (${configPath()})`);
     return true;
   }
   return false;
@@ -823,7 +823,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       fileSwept.push(...await (await import('./config/noise-scrubber.ts')).sweepNoiseScrubberFileMirror(prefix, hostBrainSelected, engine, keys));
       if (keys.length === 0 && fileSwept.length === 0) { console.log(`No keys match prefix "${prefix}".`); return; }
       const deleted = preNoiseCount + await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, keys.filter(k => k !== 'facts.agent_noise_scrubber' && k !== 'facts.extract_cron_jobs'));
-      console.log(`Unset ${deleted} key(s) matching "${prefix}":`);
+      if (deleted > 0) { const cap = await import('../cli/capacity-shared-cache.ts'); if (keys.some(k => cap.isCapacityConfigKey(k))) cap.invalidateSharedCapacityCache(engine); } console.log(`Unset ${deleted} key(s) matching "${prefix}":`);
       for (const k of keys) { console.log(`  - ${k}`); const note = (await import('./config/unset-default.ts')).defaultOnUnsetNote(k); if (note) console.log(note); }
       for (const k of fileSwept) {
         if (!keys.includes(k)) console.log(`  - ${k} (file mirror)`);
@@ -941,7 +941,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     }
     const n = await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, [key], { single: true });
     if (n > 0) {
-      console.log(`Unset ${key}${(await import('./config/unset-default.ts')).defaultOnUnsetNote(key)}`);
+      const cap = await import('../cli/capacity-shared-cache.ts'); if (cap.isCapacityConfigKey(key)) cap.invalidateSharedCapacityCache(engine); console.log(`Unset ${key}${(await import('./config/unset-default.ts')).defaultOnUnsetNote(key)}`);
       if (key === 'facts.default_visibility') await restampVisibilityPosture(null);
     } else {
       console.error(`Config key not found: ${key}`);

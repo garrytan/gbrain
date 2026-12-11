@@ -152,7 +152,8 @@ const PERPLEXITY_REMOTE_NOTE = [
 const HELP = `gbrain connect — wire a coding agent to a remote gbrain over MCP
 
 Usage:
-  gbrain connect <mcp-url> --harness <id> --credentials-file <private-file> --install
+  gbrain connect <mcp-url> --harness <id> --credentials-file <private-file> --install [--headers-helper]
+  gbrain connect headers-helper [--harness <codex|claude-code> [--name <name>] | --credentials-file <file>] [--refresh]
   gbrain connect <mcp-url> [--token <bearer>] [flags]
 
 The private-handoff path separates host provisioning from installation here.
@@ -179,6 +180,9 @@ Flags:
   --client-id <id>     With --oauth: use an existing OAuth client id
   --client-secret <s>  With --oauth: use an existing OAuth client secret
   --scopes "<s>"       With --oauth --register: client scopes (default: "${DEFAULT_SCOPES}")
+  --headers-helper     With --harness codex|claude-code --credentials-file --install:
+                       write Codex http_headers_helper or Claude Code headersHelper
+                       instead of an inline bearer token (stores credentials mode 0600)
   --install            Run the agent's MCP-add command, then smoke-test the token
                        (claude-code + codex + opencode; opencode installs via a direct
                        config write — no binary needed, token stays out of the file).
@@ -729,9 +733,16 @@ function resolveOAuthCreds(f: ParsedFlags, url: string, deps: ConnectDeps): OAut
 }
 
 export async function runConnect(args: string[], deps: ConnectDeps = defaultDeps): Promise<void> {
+  if (args[0] === 'headers-helper') {
+    const { runHeadersHelper } = await import('./headers-helper.ts');
+    return runHeadersHelper(args.slice(1));
+  }
   if (args.includes('--harness') || args.includes('--credentials-file')) {
     const { runHarnessConnect } = await import('./harness-connect.ts');
     return runHarnessConnect(args);
+  }
+  if (args.includes('--headers-helper')) {
+    fail('--headers-helper is supported on the managed harness path: gbrain connect <mcp-url> --harness codex|claude-code --credentials-file <private-file> --install --headers-helper (note: --agent codex already keeps bearer tokens out of config.toml via GBRAIN_REMOTE_TOKEN).');
   }
   const f = parseArgs(args);
   if (f.help) {

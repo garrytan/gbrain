@@ -113,6 +113,16 @@ export const COMMAND_VALUES: Readonly<Record<string, readonly string[]>> = {
     '--allowed-tailnet-tag', '--bind-target', '--bind-session', '--isolation', '--trust-tier',
     '--scopes', '--allowed-targets', '--allowed-harnesses', '--max-concurrent-sessions',
     '--max-lanes', '--taint', '--out-token-file', '--out-key-file', '--grant-id',
+    '--surface', '--v2-db-path', '--core', '--token-file', '--session-id', '--target', '--driver',
+    '--prompt', '--text', '--title', '--lane', '--repo-handle', '--branch', '--rel-subdir',
+    '--approval-policy', '--mcp-passthrough-profile', '--idempotency-key', '--wait-ms', '--mode',
+    '--expected-epoch', '--approval-id', '--expected-sha256', '--note', '--after-seq', '--from',
+    '--limit', '--kinds', '--view', '--status', '--cursor', '--to', '--destination-harness',
+    '--destination-driver', '--strategy', '--artifact-ref', '--part', '--reason', '--ttl-seconds',
+    '--core-url', '--key-file', '--secret-file', '--target-id', '--config', '--description',
+    '--worker-socket', '--worker-secret-path', '--audience', '--codex-schema-hash',
+    '--webhook-allow-cidr', '--tailnet-whois-socket', '--out-secret-file', '--allow-cidr',
+    '--events', '--url', '--webhook-id', '--delivery-id', '--push-remote', '--path',
   ],
 };
 

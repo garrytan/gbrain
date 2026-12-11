@@ -253,49 +253,91 @@ today = now.strftime("%Y%m%d")
 cutoff = (now - datetime.timedelta(days=90)).strftime("%Y%m%d")
 kept, recurring_kept, recurring_skipped, cancelled_skipped, sample, records = 0, 0, 0, 0, [], []
 in_ev, buf = False, []
-masters, master_by_uid, overrides, override_dates_by_uid, range_cutoffs_by_uid = [], {}, {}, {}, {}
-def expand_dates(d0, rr, exdates):
-    if not rr: return ([d0] if cutoff <= d0 <= today and d0 not in exdates else []), False
-    parts = dict(kv.split("=", 1) for kv in rr.strip().split(";") if "=" in kv)
-    fr, iv = parts.get("FREQ", ""), int(parts.get("INTERVAL", "1"))
-    if fr not in ("DAILY", "WEEKLY") or any(k.startswith("BY") for k in parts) or ("UNTIL" in parts and "T" in parts["UNTIL"]): return [], True
-    end = min(today, parts["UNTIL"][:8]) if "UNTIL" in parts else today
-    step = 1 if fr == "DAILY" else 7
-    if d0 > end: return [], False
-    cur = datetime.datetime.strptime(d0, "%Y%m%d")
-    lim = int(parts["COUNT"]) if "COUNT" in parts else 10000
-    out, n = [], 0
-    while n < lim:
-        s = cur.strftime("%Y%m%d")
-        if s > end: break
-        if s >= cutoff and s not in exdates: out.append(s)
-        cur += datetime.timedelta(days=step * iv); n += 1
-    return out, False
+masters, master_by_uid, overrides, override_tokens_by_uid, override_complex_by_uid, range_cutoffs_by_uid = [], {}, {}, {}, {}, {}
+def parse_dt_tokens(lines_pv):
+    tokens, tz_sigs, complex_flag = [], set(), False
+    for params, val in lines_pv:
+        if re.search(r"(?:^|;)VALUE=PERIOD(?:$|;)", params, re.I) or "/" in val:
+            complex_flag = True; continue
+        tz_m = re.search(r"(?:^|;)TZID=([^;]+)", params, re.I)
+        tz = tz_m.group(1).strip() if tz_m else ""
+        items = [x.strip() for x in val.split(",") if x.strip()]
+        if not items: complex_flag = True; continue
+        for item in items:
+            m = re.fullmatch(r"(\d{8})(?:T(\d{6})(Z)?)?", item)
+            if not m: complex_flag = True; continue
+            d, t, z = m.group(1), m.group(2) or "", m.group(3) or ""
+            tz_sig = "Z" if z else (f"TZ:{tz}" if tz else ("LOCAL" if t else ""))
+            if tz_sig: tz_sigs.add(tz_sig)
+            tokens.append((d, t, tz_sig))
+    return tokens, tz_sigs, complex_flag
+def expand_dates(d0, dt_time, dt_tz, rr, ex_tokens, ov_tokens, rdate_tokens=(), rdate_complex=False):
+    if rdate_complex: return [], True
+    ex_date_only = {d for d, t, _ in ex_tokens if not t} | {d for d, t, _ in ov_tokens if not t}
+    ex_exact = {(d, t) for d, t, _ in ex_tokens if t} | {(d, t) for d, t, _ in ov_tokens if t}
+    def is_excluded(d, t):
+        if d in ex_date_only: return True
+        if t: return (d, t) in ex_exact
+        return any(ed == d for ed, _ in ex_exact)
+    occ = set()
+    if not rr:
+        if cutoff <= d0 <= today and not is_excluded(d0, dt_time): occ.add((d0, dt_time))
+    else:
+        parts = dict(kv.split("=", 1) for kv in rr.strip().split(";") if "=" in kv)
+        fr, iv = parts.get("FREQ", ""), int(parts.get("INTERVAL", "1"))
+        if fr not in ("DAILY", "WEEKLY") or any(k.startswith("BY") for k in parts) or ("UNTIL" in parts and "T" in parts["UNTIL"]): return [], True
+        end = min(today, parts["UNTIL"][:8]) if "UNTIL" in parts else today
+        step = 1 if fr == "DAILY" else 7
+        if d0 <= end:
+            cur = datetime.datetime.strptime(d0, "%Y%m%d")
+            lim = int(parts["COUNT"]) if "COUNT" in parts else 10000
+            n = 0
+            while n < lim:
+                s = cur.strftime("%Y%m%d")
+                if s > end: break
+                if s >= cutoff and not is_excluded(s, dt_time): occ.add((s, dt_time))
+                cur += datetime.timedelta(days=step * iv); n += 1
+    for rd, rt, _ in rdate_tokens:
+        if cutoff <= rd <= today and not is_excluded(rd, rt): occ.add((rd, rt))
+    return sorted(occ), False
 def parse_event(lines):
     blk = re.sub(r"\r?\n[ \t]", "", "\n".join(lines))
     uid = (re.search(r"^UID[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
     status = (re.search(r"^STATUS[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip().upper()
-    dt = re.search(r"^DTSTART[^:]*:(\d{8})", blk, re.M)
+    dt_m = re.search(r"^DTSTART([^:]*):(\d{8})(?:T(\d{6})(Z)?)?", blk, re.M)
+    dt_tz_m = (re.search(r"(?:^|;)TZID=([^;]+)", dt_m.group(1), re.I) if dt_m else None)
+    dt_date = dt_m.group(2) if dt_m else None
+    dt_time = (dt_m.group(3) or "") if dt_m else ""
+    dt_tz = "Z" if (dt_m and dt_m.group(4)) else (f"TZ:{dt_tz_m.group(1).strip()}" if dt_tz_m else ("LOCAL" if dt_time else ""))
     rec_m = re.search(r"^RECURRENCE-ID([^:]*):(\d{8}[^\r\n]*)", blk, re.M)
+    rec_params = rec_m.group(1) if rec_m else ""
     rec_val = rec_m.group(2).strip() if rec_m else None
-    rec_date = rec_val[:8] if rec_val else None
-    rec_tz = (re.search(r"(?:^|;)TZID=([^;]+)", rec_m.group(1), re.I) if rec_m else None)
+    rec_tokens, _, rec_tok_complex = parse_dt_tokens([(rec_params, rec_val)]) if rec_val else ([], set(), False)
+    rec_tok = rec_tokens[0] if rec_tokens else None
+    rec_date = rec_tok[0] if rec_tok else (rec_val[:8] if rec_val else None)
+    rec_tz = (re.search(r"(?:^|;)TZID=([^;]+)", rec_params, re.I) if rec_m else None)
     rec_id = f"{rec_tz.group(1)}:{rec_val}" if (rec_val and rec_tz) else rec_val
-    rec_future = bool(rec_m and re.search(r"(?:^|;)RANGE=THISANDFUTURE(?:$|;)", rec_m.group(1), re.I))
-    if not dt and status != "CANCELLED": return
+    rec_future = bool(rec_m and re.search(r"(?:^|;)RANGE=THISANDFUTURE(?:$|;)", rec_params, re.I))
+    if not dt_date and status != "CANCELLED": return
     seq_m = re.search(r"^SEQUENCE[^:]*:(\d+)", blk, re.M)
     rrule = re.search(r"^RRULE:(.*)$", blk, re.M)
-    exd = {d for m in re.findall(r"^EXDATE[^:]*:(.*)$", blk, re.M) for d in re.findall(r"\d{8}", m)}
+    rdate_lines = re.findall(r"^RDATE([^:]*):(.*)$", blk, re.M)
+    rdate_tokens, rdate_tzs, rdate_complex = parse_dt_tokens(rdate_lines)
+    ex_lines = re.findall(r"^EXDATE([^:]*):(.*)$", blk, re.M)
+    ex_tokens, ex_tzs, ex_complex = parse_dt_tokens(ex_lines)
     title = (re.search(r"^SUMMARY[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
     attendees = re.findall(r"^ATTENDEE[^\n]*?:mailto:([^\s;\r\n]+)", blk, re.I | re.M)
     ev = {
-        "uid": uid, "status": status, "rec_date": rec_date, "rec_id": rec_id, "rec_future": rec_future,
-        "seq": int(seq_m.group(1)) if seq_m else 0, "dt": dt.group(1) if dt else None,
-        "rrule": rrule.group(1) if rrule else None, "exd": exd, "title": title, "attendees": attendees,
+        "uid": uid, "status": status, "rec_date": rec_date, "rec_tok": rec_tok, "rec_tok_complex": rec_tok_complex,
+        "rec_id": rec_id, "rec_future": rec_future,
+        "seq": int(seq_m.group(1)) if seq_m else 0, "dt": dt_date, "dt_time": dt_time, "dt_tz": dt_tz,
+        "rrule": rrule.group(1) if rrule else None, "rdates": rdate_tokens, "rdate_complex": rdate_complex,
+        "ex_tokens": ex_tokens, "ex_complex": ex_complex,
+        "tz_sigs": ({dt_tz} if dt_tz else set()) | rdate_tzs | ex_tzs,
+        "title": title, "attendees": attendees,
     }
     if uid and ev["rec_id"]:
         key = (uid, ev["rec_id"])
-        override_dates_by_uid.setdefault(uid, set()).add(ev["rec_date"])
         if key not in overrides or ev["seq"] >= overrides[key]["seq"]:
             overrides[key] = ev
     elif uid:
@@ -309,29 +351,42 @@ with open(src, encoding="utf-8", errors="replace") as f:
         if s == "BEGIN:VEVENT": in_ev, buf = True, []
         elif s == "END:VEVENT" and in_ev: parse_event(buf); in_ev, buf = False, []
         elif in_ev: buf.append(s)
-# Compute THISANDFUTURE cutoffs ONLY from winning (highest-SEQUENCE) overrides
+# Compute override tokens and THISANDFUTURE cutoffs ONLY from winning (highest-SEQUENCE) overrides
 for ov in overrides.values():
+    if ov["rec_tok_complex"] or not ov["rec_tok"]:
+        override_complex_by_uid[ov["uid"]] = True
+    else:
+        override_tokens_by_uid.setdefault(ov["uid"], []).append(ov["rec_tok"])
     if ov["rec_future"]:
+        cand = (ov["rec_tok"][0], ov["rec_tok"][1]) if ov["rec_tok"] else (ov["rec_date"], "")
         prev_cut = range_cutoffs_by_uid.get(ov["uid"])
-        if prev_cut is None or ov["rec_date"] < prev_cut:
-            range_cutoffs_by_uid[ov["uid"]] = ov["rec_date"]
+        if prev_cut is None or cand < prev_cut:
+            range_cutoffs_by_uid[ov["uid"]] = cand
 cancelled_uids = set()
 for ev in list(master_by_uid.values()) + masters:
     if ev["status"] == "CANCELLED":
         cancelled_skipped += 1
         if ev["uid"]: cancelled_uids.add(ev["uid"])
         continue
-    exd = ev["exd"] | override_dates_by_uid.get(ev["uid"], set())
-    dates, skipped = expand_dates(ev["dt"], ev["rrule"], exd)
+    ov_tokens = override_tokens_by_uid.get(ev["uid"], [])
+    is_rec = bool(ev["rrule"] or ev["rdates"] or ev["rdate_complex"])
+    ov_tzs = {tz for _, _, tz in ov_tokens if tz}
+    series_tzs = ev["tz_sigs"] | ov_tzs
+    series_complex = ev["rdate_complex"] or (is_rec and (ev["ex_complex"] or override_complex_by_uid.get(ev["uid"], False) or len(series_tzs) > 1))
+    occs, skipped = expand_dates(ev["dt"], ev["dt_time"], ev["dt_tz"], ev["rrule"], ev["ex_tokens"], ov_tokens, ev["rdates"], series_complex)
     if skipped: recurring_skipped += 1; continue
     rcut = range_cutoffs_by_uid.get(ev["uid"])
     if rcut:
-        dates = [d for d in dates if d < rcut]
-    if not dates: continue
-    if ev["rrule"]: recurring_kept += len(dates)
-    for d in dates:
-        kept += 1; records.append({"date": d, "uid": ev["uid"], "title": ev["title"], "recurring": bool(ev["rrule"]), "attendees": ev["attendees"]})
-        if len(sample) < 5: sample.append({"date": d, "recurring": bool(ev["rrule"]), "attendee_count": len(ev["attendees"])})
+        rcut_d, rcut_t = rcut
+        occs = [(d, t) for d, t in occs if (d < rcut_d if not rcut_t else (d, t) < (rcut_d, rcut_t))]
+    if not occs: continue
+    if is_rec: recurring_kept += len(occs)
+    for d, t in occs:
+        kept += 1
+        rec = {"date": d, "uid": ev["uid"], "title": ev["title"], "recurring": is_rec, "attendees": ev["attendees"]}
+        if t: rec["time"] = t
+        records.append(rec)
+        if len(sample) < 5: sample.append({"date": d, "recurring": is_rec, "attendee_count": len(ev["attendees"])})
 for ov in overrides.values():
     if ov["status"] == "CANCELLED" or ov["uid"] in cancelled_uids:
         cancelled_skipped += 1; continue
@@ -339,7 +394,9 @@ for ov in overrides.values():
         recurring_skipped += 1
     if ov["dt"] and cutoff <= ov["dt"] <= today:
         kept += 1; recurring_kept += 1
-        records.append({"date": ov["dt"], "uid": ov["uid"], "title": ov["title"], "recurring": True, "attendees": ov["attendees"]})
+        rec = {"date": ov["dt"], "uid": ov["uid"], "title": ov["title"], "recurring": True, "attendees": ov["attendees"]}
+        if ov["dt_time"]: rec["time"] = ov["dt_time"]
+        records.append(rec)
         if len(sample) < 5: sample.append({"date": ov["dt"], "recurring": True, "attendee_count": len(ov["attendees"])})
 if emit:
     fd = os.open(emit, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -578,6 +635,14 @@ After approval: scrub `$EMIT_P6`, stage under `$STAGE_ROOT/phase6/media/x/<handl
 1. Run `gbrain stats`, `gbrain doctor --json`, `gbrain query "<imported topic>" --limit 5`, and `gbrain whois -- "<contact email>" --json`.
 2. Path 1 Google connector: confirm `gbrain google status` (never promise live sync for offline archives).
 3. Report only skills installed on this host.
+
+## Remote / Thin-Client Mode
+
+- **Bind discovery and writes to one connection:** check transport once via `<root>/bin/gbrain whoami --json` (or MCP `whoami`), and keep every subsequent read/write on that **same** MCP connection or verified absolute `<root>/bin/gbrain` launcher — never mix MCP `whoami` with ambient `gbrain` on `PATH`. When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite, never touch `~/.gbrain`, and never infer host CLI authority from `transport === "stdio"` alone.
+- **Dual destination-audience gate (BOTH required):** `read_shared` describes only what this credential reads, and `whoami.shared` counts active non-owner member access holders rather than declared `brain.audience` or unbound tokens/OAuth clients without a `member_id` (a fresh team brain or one with unbound integration tokens can report `shared: false`, while a brain configured with `brain.audience=personal` can still have active non-owner members with `whoami.shared === true`). Because `gbrain config get brain.audience` is host-only, **keep remote personal imports closed unless BOTH hold**: (1) `whoami.shared === false` on the bound connection (stop on `shared === true` or absent/unknown `shared`), **and** (2) the user or host operator independently confirms effective destination readers (including unbound tokens/OAuth clients) and a declared personal audience.
+- **Permission check (OAuth & legacy):** require effective write permission (`"write"` or `"admin"` in `scopes`) and `write_source !== null`, honoring `direct_write.prefixes` when present. Check `put_page`, `append_page`, `add_timeline_entry`, `whois`, `list_pages`, and `get_write_request` in `available_operations`; when `whoami` omits `available_operations` or `direct_write` (such as `transport === "legacy"` or older hosts), consult `gbrain://capabilities` / MCP `capabilities` (or fall back to effective `scopes` and `write_source`) rather than treating absent metadata as denied.
+- **Host-only & pre-connect commands:** `gbrain import`, `gbrain sync`, `gbrain extract`, and `gbrain config get`/`set` are host-only (`requires_local_engine`, `fix.actor: "host_admin"`). `gbrain google setup`/`status` (local credential vault) and `gbrain init` (`thin_client_config_present`, and `--force` would overwrite thin-client config) must also never be run on a thin client (`gbrain stats` requires `admin` scope, not default `memory-writer`). Surface the host-admin commands cleanly and stop rather than retrying locally.
+- **Degraded remote offline-export lane (only after independent personal-audience confirmation):** a managed thin-client launcher sets `GBRAIN_HOME=<root>` only inside its child process, not in the caller shell. Stage and scrub user-supplied local offline exports in `0700` `<root>/.gbrain/cold-start-staging/` (state under `<root>/.gbrain/`, resolved from the verified installation root rather than ambient `$HOME`), show the masked preview, and file pages through the bound MCP connection or `<root>/bin/gbrain` (`put_page` / `append_page` / `add_timeline_entry`, polling `get_write_request` / `write-request` on exit `10`), skipping host-only `gbrain sync` and `gbrain import`.
 
 ## Anti-Patterns
 

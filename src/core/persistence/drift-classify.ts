@@ -7,16 +7,19 @@
 import { createHash } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { opError } from '../ops/contract.ts';
+import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { pendingImportRefusal } from './pending-import.ts';
 import { writeSwitchOn } from './switches.ts';
 import { waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import { publicationGroupKey } from './journal.ts';
+import type { WriteRequest } from './model.ts';
+import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
-import { parseMarkdown, type ParseOpts } from '../markdown.ts';
+import { parseMarkdown, resolveSourceLocalFilePath, type ParseOpts } from '../markdown.ts';
+import { scannerSlugRootMode } from '../write-through.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { insideGitCheckout } from '../hardened-git.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -27,10 +30,10 @@ import { isSyncable, matchesAnyGlob, readMetafilePagesMode, resolveSlugForPath }
 import { levelMetafilePages } from '../sync-metafile-pages.ts';
 import { resolveSlugRootMode } from '../sync-anchor.ts';
 import { isReservedSkillBundlePath } from '../skill-reserved-paths.ts';
-import { isWindowsColonTarget } from './native-file-target.ts';
+import { isWindowsColonTarget, nativeFileTarget } from './native-file-target.ts';
 import { syncExcludePatterns } from './sync-discovery.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
-import type { WorktreeBinding } from './ownership.ts';
+import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { gitBlobOid, sha256 } from './digest.ts';
 import type { GitHeadPin } from './effect-model.ts';
 import { findOldestUnresolvedGitEffectPin } from './effect-journal.ts';
@@ -38,20 +41,48 @@ import {
   blobBytes, catFileBatchCheck, checkAttrs, committedBlob, gitBytes, headCommit, headCommitStatus, isAncestor, lsFilesEol, lsTreeEntry,
   pathFirstParentCommits, readCoreFileMode, type GitTreeEntryInfo,
 } from './pending-import.ts';
-import { readSyncImportProvenance } from './sync-holds.ts';
+import { readGitHold, readSyncImportProvenance } from './sync-holds.ts';
 import { gbrainWroteHeldBytes } from './unimported-file.ts';
 import { filterOwnedRefusal, nullBytesRefusal } from './sync-entry-fault.ts';
 import { assertSyncPageOrigin } from './sync-origin.ts';
 import { loadRepairBusySet, repairBusy } from './repair-busy.ts';
 import { strictPageClass } from './git-declared.ts';
 import { conflictOrOperation, staleEditorSave } from './local-edit-adoption.ts';
-import { fileMatchesSnapshot, protectedLocalEdit, publishesDatabaseOnly } from './page-prepare.ts';
+import { fileMatchesSnapshot, frontmatterDriftWrite, protectedLocalEdit, publishesDatabaseOnly } from './page-prepare.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { clearDirtyHorizon, readUncommittedMaxAgeMs } from './dirty-horizon.ts';
 
 export const FAST_IMPORT_EXCLUDED_OPERATIONS: ReadonlySet<string> = new Set([
   'capture', 'delete_page', 'restore_page', 'revert_version', 'purge_deleted_pages', 'put_pages',
 ]);
+
+export const FAST_IMPORT_ELIGIBLE_SUBMIT_JOB_KINDS: ReadonlySet<string> = new Set([
+  'managed_maintenance_page',
+  'managed_maintenance_adopt_fact_fence',
+  'managed_maintenance_fence_facts',
+  'managed_maintenance_conversation_facts',
+  'managed_maintenance_think_take',
+]);
+
+/**
+ * Group keys that Layer 1 drift classification/recovery excludes (`sync:*`, `import:*`, `generation:*`).
+ * Independent single-page batches (`batch:*` from submitPageMutations / put_pages and `maintenance:*` from
+ * publishMaintenancePages) settle member-by-member in group-publish.ts (`ordered === false`), so they classify
+ * and recover individually like ungrouped writes.
+ */
+export function isExcludedPublicationGroup(key: string | null | undefined): boolean {
+  return key != null && !key.startsWith('batch:') && !key.startsWith('maintenance:');
+}
+
+export function canFastImportOperation(operation: string, intentKind?: string | null, expectedRevisionSet?: boolean): boolean {
+  if (FAST_IMPORT_EXCLUDED_OPERATIONS.has(operation)) return false;
+  if (operation === 'put_page') return expectedRevisionSet === true;
+  if (operation === 'submit_job') {
+    if (!intentKind || !FAST_IMPORT_ELIGIBLE_SUBMIT_JOB_KINDS.has(intentKind)) return false;
+    return intentKind !== 'managed_maintenance_page' || expectedRevisionSet === true;
+  }
+  return true;
+}
 
 export interface BoundedFileRead {
   ok: true;
@@ -602,6 +633,7 @@ export interface ClassifyDriftInput {
   path: string;
   slug: string;
   operation: string;
+  intentKind?: string | null;
   snapshot: PageSnapshot;
   expectedRevisionSet?: boolean;
   multiPageTargets?: boolean;
@@ -619,7 +651,7 @@ export interface ClassifyDriftInput {
  */
 export async function classifyFileDrift(engine: BrainEngine, input: ClassifyDriftInput): Promise<DriftClassification> {
   // Step 1: Scope / multi-page / repo-less / !raw_sql exclusions.
-  if (input.multiPageTargets === true || input.publicationGroupKey) return { kind: 'excluded', reason: 'multi_page_or_batch' };
+  if (input.multiPageTargets === true || isExcludedPublicationGroup(input.publicationGroupKey)) return { kind: 'excluded', reason: 'multi_page_or_batch' };
   if (!input.worktreeId || !input.binding.local_path || !insideGitCheckout(input.binding.local_path)) return { kind: 'excluded', reason: 'not_git_checkout' };
   if (input.binding.canonical_git !== true && !(await gitDurabilityPolicy(input.binding, input.binding.local_path)).durable) return { kind: 'excluded', reason: 'not_git_durable' };
   if (lacksRawSql(engine)) return { kind: 'excluded', reason: 'lacks_raw_sql' };
@@ -690,8 +722,7 @@ export async function classifyFileDrift(engine: BrainEngine, input: ClassifyDrif
         }, recordedBefore);
       }
       const canFastImport = input.fastImportEnabled
-        && !FAST_IMPORT_EXCLUDED_OPERATIONS.has(input.operation)
-        && (input.operation !== 'put_page' || input.expectedRevisionSet === true)
+        && canFastImportOperation(input.operation, input.intentKind, input.expectedRevisionSet)
         && storedStrictCls === null
         && incomingStrictCls === null
         && proof.status === 'proven'
@@ -730,6 +761,10 @@ export async function classifyFileDrift(engine: BrainEngine, input: ClassifyDrif
     }
   }
 
+  // Explicit non-hard-safety true_divergence reasons for known committed/CRLF states instead of unclassified_fallback.
+  if (inspected.kind === 'clean_committed') return { kind: 'true_divergence', reason: 'db_diverged_from_committed_head' };
+  if (inspected.kind === 'conversion_or_crlf') return { kind: 'true_divergence', reason: 'conversion_or_crlf' };
+
   // Step 6: Class 2 (uncommitted_local_edit) vs Class 3 (true_divergence).
   if (inspected.kind === 'dirty_unstaged' || inspected.kind === 'dirty_staged_equal') {
     const maxAgeMs = await readUncommittedMaxAgeMs(engine);
@@ -760,14 +795,48 @@ export async function classifyFileDrift(engine: BrainEngine, input: ClassifyDrif
   return { kind: 'true_divergence', reason: 'unclassified_fallback' };
 }
 
+function emitShadowDriftVerdict(sourceId: string, slug: string, operation: string, verdict: DriftClassification): void {
+  const reason = 'reason' in verdict ? verdict.reason : verdict.kind;
+  process.stderr.write(`[persistence] phase=drift_shadow source=${sourceId} slug=${slug} op=${operation} kind=${verdict.kind} reason=${reason}\n`);
+}
+
+async function readDriftSwitches(engine: BrainEngine): Promise<[boolean, boolean, boolean]> {
+  const readSw = (name: 'fast_import_ahead' | 'uncommitted_precheck' | 'drift_classifier_shadow') =>
+    // silent-read-ok: switch fallback defaults off
+    writeSwitchOn(engine, name).catch(err => { rethrowCapabilityRefusal(err); return false; });
+  return Promise.all([readSw('fast_import_ahead'), readSw('uncommitted_precheck'), readSw('drift_classifier_shadow')]);
+}
+
 /**
  * Observe-only shadow telemetry for `persistence.drift_classifier_shadow`. Never alters any response or throws.
  */
 export async function observeShadowDriftClassification(engine: BrainEngine, input: ClassifyDriftInput): Promise<void> {
   try {
     const verdict = await classifyFileDrift(engine, input);
-    const reason = 'reason' in verdict ? verdict.reason : verdict.kind;
-    process.stderr.write(`[persistence] phase=drift_shadow source=${input.sourceId} slug=${input.slug} op=${input.operation} kind=${verdict.kind} reason=${reason}\n`);
+    emitShadowDriftVerdict(input.sourceId, input.slug, input.operation, verdict);
+  // silent-read-ok: shadow telemetry must never affect writes or surface errors
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+  }
+}
+
+/**
+ * Observe-only shadow telemetry for non-classified real-write `source_changed` refusals (sync hold, missing file,
+ * unrecorded source path, occupied path). Skips read-only probes (no `row.operation`) and never throws.
+ */
+export async function observeShadowDriftReason(
+  engine: BrainEngine,
+  input: {
+    row: { source_id: string; worktree_id?: string | null; slug: string; operation?: string };
+    reason: string;
+    kind?: 'true_divergence' | 'excluded';
+  },
+): Promise<void> {
+  const { row } = input;
+  if (!row.worktree_id || !row.operation) return;
+  try {
+    if (!await writeSwitchOn(engine, 'drift_classifier_shadow')) return;
+    process.stderr.write(`[persistence] phase=drift_shadow source=${row.source_id} slug=${row.slug} op=${row.operation} kind=${input.kind ?? 'true_divergence'} reason=${input.reason}\n`);
   // silent-read-ok: shadow telemetry must never affect writes or surface errors
   } catch (err) {
     rethrowCapabilityRefusal(err);
@@ -796,15 +865,8 @@ export async function resolveClassifiedFileDrift(
   },
 ): Promise<{ splice: string } | null> {
   const { row } = input;
-  if (!row.worktree_id) return null;
-  const readSw = (name: 'fast_import_ahead' | 'uncommitted_precheck' | 'drift_classifier_shadow') =>
-    // silent-read-ok: switch fallback defaults off
-    writeSwitchOn(engine, name).catch(err => { rethrowCapabilityRefusal(err); return false; });
-  const [fastImportOn, uncommittedWaitOn, shadowOn] = await Promise.all([
-    readSw('fast_import_ahead'),
-    readSw('uncommitted_precheck'),
-    readSw('drift_classifier_shadow'),
-  ]);
+  if (!row.worktree_id || !row.operation) return null;
+  const [fastImportOn, uncommittedWaitOn, shadowOn] = await readDriftSwitches(engine);
   if (!fastImportOn && !uncommittedWaitOn && !shadowOn) return null;
   const incarnation = row.source_incarnation
     ?? (await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', [row.source_id]))[0]?.incarnation
@@ -817,11 +879,13 @@ export async function resolveClassifiedFileDrift(
   };
   const classifyInput: ClassifyDriftInput = {
     sourceId: row.source_id, sourceIncarnation: incarnation, worktreeId: row.worktree_id, binding: input.binding,
-    root: input.root, path: input.path, slug: row.slug, operation: row.operation ?? 'put_page', snapshot: input.snapshot,
+    root: input.root, path: input.path, slug: row.slug, operation: row.operation,
+    intentKind: typeof row.intent?.kind === 'string' ? row.intent.kind : null,
+    snapshot: input.snapshot,
     expectedRevisionSet: typeof row.intent?.expected_revision === 'string',
     multiPageTargets: input.multiPageTargets,
-    publicationGroupKey: row.operation && row.intent ? publicationGroupKey({ operation: row.operation, intent: row.intent }) : null,
-    fastImportEnabled: fastImportOn,
+    publicationGroupKey: row.intent ? publicationGroupKey({ operation: row.operation, intent: row.intent }) : null,
+    fastImportEnabled: fastImportOn || shadowOn,
     excludeRequestIds: typeof row.id === 'string' ? [row.id] : undefined,
     activePack: input.activePack,
     frontmatterSpliceCandidate: spliceCandidate,
@@ -829,7 +893,11 @@ export async function resolveClassifiedFileDrift(
   };
   if (fastImportOn || uncommittedWaitOn) {
     const verdict = await waitingOnWhile(input.clock, 'git', () => classifyFileDrift(engine, classifyInput));
+    if (shadowOn) emitShadowDriftVerdict(classifyInput.sourceId, classifyInput.slug, classifyInput.operation, verdict);
     if (verdict.kind === 'sync_lag_file_ahead') {
+      if (!fastImportOn) {
+        throw pendingImportRefusal(row, input.remote, verdict.importFrom, { root: input.root, path: input.path });
+      }
       const syncLagFileAhead = {
         root: input.root, path: input.path, relPath: relative(input.root, input.path).split(sep).join('/'),
         sourcePath: input.snapshot.page.source_path!, headCommit: verdict.headCommit, headBlob: verdict.headBlob,
@@ -863,6 +931,153 @@ export async function resolveClassifiedFileDrift(
     await waitingOnWhile(input.clock, 'git', () => observeShadowDriftClassification(engine, classifyInput));
   }
   return null;
+}
+
+/**
+ * GST-6170: shared Layer 1 drift check for maintenance pre-admission (`prepared-maintenance.ts`).
+ * Observes `op=submit_job` shadow telemetry when `drift_classifier_shadow` is ON, and allows admission
+ * only when active Layer 1 switches can recover the classified drift; true divergence keeps #6643 B1 refusal.
+ */
+export async function checkMaintenanceDriftAdmission(
+  engine: BrainEngine,
+  input: {
+    sourceId: string;
+    sourceIncarnation: string;
+    binding: WorktreeBinding;
+    slug: string;
+    intent: Record<string, unknown>;
+    snapshot: PageSnapshot;
+    livePath: string | null;
+  },
+): Promise<'allow' | 'refuse'> {
+  if (!input.binding.local_path || !input.livePath || lacksRawSql(engine)) return 'refuse';
+  const [fastImportOn, uncommittedWaitOn, shadowOn] = await readDriftSwitches(engine);
+  if (!fastImportOn && !uncommittedWaitOn && !shadowOn) return 'refuse';
+  const root = join(input.binding.local_path, input.binding.relative_path);
+  const path = join(root, input.livePath);
+  const relPath = relative(root, path).split(sep).join('/');
+  const intentKind = typeof input.intent.kind === 'string' ? input.intent.kind : null;
+  const content = typeof input.intent.content === 'string' ? input.intent.content : null;
+  try {
+    if (input.sourceIncarnation && await readGitHold(engine, input.sourceId, input.sourceIncarnation, relPath)) {
+      if (shadowOn) emitShadowDriftVerdict(input.sourceId, input.slug, 'submit_job', { kind: 'true_divergence', reason: 'sync_held' });
+      return 'refuse';
+    }
+    // silent-read-ok: missing schema pack falls back to untyped markdown match
+    const pack = await loadActivePackForEngine(engine, { remote: false, sourceId: input.sourceId }).catch(err => { rethrowCapabilityRefusal(err); return null; });
+    const verdict = await classifyFileDrift(engine, {
+      sourceId: input.sourceId,
+      sourceIncarnation: input.sourceIncarnation,
+      worktreeId: input.binding.worktree_id,
+      binding: input.binding,
+      root,
+      path,
+      slug: input.slug,
+      operation: 'submit_job',
+      intentKind,
+      snapshot: input.snapshot,
+      expectedRevisionSet: typeof input.intent.expected_revision === 'string',
+      publicationGroupKey: publicationGroupKey({ operation: 'submit_job', intent: input.intent }),
+      fastImportEnabled: fastImportOn || shadowOn,
+      activePack: pack?.manifest,
+      frontmatterSpliceCandidate: content !== null
+        ? async () => {
+          const read = await readBoundedRegularFile(root, path);
+          return read.ok && await frontmatterDriftWrite(engine, input.slug, read.text, input.snapshot, content, pack?.manifest) !== null;
+        }
+        : undefined,
+    });
+    const allow = (fastImportOn || uncommittedWaitOn)
+      && ((verdict.kind === 'sync_lag_file_ahead' && fastImportOn)
+        || verdict.kind === 'frontmatter_only_drift'
+        || (verdict.kind === 'uncommitted_local_edit' && uncommittedWaitOn));
+    if (!allow && shadowOn) emitShadowDriftVerdict(input.sourceId, input.slug, 'submit_job', verdict);
+    return allow ? 'allow' : 'refuse';
+  // silent-read-ok: maintenance drift classification fails closed to #6643 pre-admission refusal
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return 'refuse';
+  }
+}
+
+/**
+ * GST-6170: routes post-prepare `localEditRefusal` failures in `coordinator.ts:finishUnpublishedFailure`
+ * through the single shared `resolveClassifiedFileDrift` classifier (outside the worktree lock).
+ */
+export async function classifyPostPrepareDrift(
+  engine: BrainEngine,
+  row: WriteRequest,
+  error: unknown,
+  clock?: ClaimPhaseClock,
+): Promise<{ error: unknown } | { reprepare: true } | null> {
+  const target = (error as { postPrepareDrift?: { root: string; path: string; pageId?: number | null; expectedRevision?: string | null } } | null)?.postPrepareDrift;
+  if (!target || !row.worktree_id || !row.operation || (row.target_kind ?? 'page') !== 'page'
+    || isExcludedPublicationGroup(publicationGroupKey(row)) || lacksRawSql(engine)) {
+    return null;
+  }
+  const [fastImportOn, uncommittedWaitOn, shadowOn] = await readDriftSwitches(engine);
+  if (!fastImportOn && !uncommittedWaitOn && !shadowOn) return null;
+  let binding: WorktreeBinding | null;
+  let snapshot: PageSnapshot | null;
+  let pack: Awaited<ReturnType<typeof loadActivePackForEngine>> | null = null;
+  let read: BoundedFileResult;
+  try {
+    binding = await getWorktreeBinding(engine, row.source_id);
+    snapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+    if (!binding || !binding.local_path || binding.worktree_id !== row.worktree_id || !snapshot || snapshot.page.deleted_at || !snapshot.page.source_path) {
+      if (shadowOn) {
+        await observeShadowDriftReason(engine, {
+          row,
+          reason: !snapshot || snapshot.page.deleted_at ? 'unrecorded_deleted_or_segmented' : 'unrecorded_source_path',
+        });
+      }
+      return null;
+    }
+    // Verify the post-prepare target matches the primary page's identity, revision, and canonical file path.
+    if ((target.pageId != null && snapshot.page.id !== target.pageId)
+      || (target.expectedRevision !== undefined && snapshot.revision !== target.expectedRevision)) {
+      return null;
+    }
+    const mode = await scannerSlugRootMode(engine, row.source_id, target.root);
+    const candidate = resolveSourceLocalFilePath(target.root, snapshot.page.source_path, row.slug, mode);
+    const canonicalPath = candidate ? nativeFileTarget(binding.local_path, candidate) : null;
+    if (!canonicalPath || canonicalPath !== target.path || !isWriteTargetContained(target.path, target.root)) return null;
+    // Preserve sync holds just like prepareFileTarget: never classify a held path into fast_import_head or adoptLocalEdit.
+    const relPath = relative(target.root, target.path).split(sep).join('/');
+    if (row.source_incarnation && await readGitHold(engine, row.source_id, row.source_incarnation, relPath)) {
+      if (shadowOn) await observeShadowDriftReason(engine, { row, reason: 'sync_held' });
+      return null;
+    }
+    // silent-read-ok: missing schema pack falls back to untyped markdown match
+    pack = await loadActivePackForEngine(engine, { remote: row.authority.remote, sourceId: row.source_id }).catch(err => { rethrowCapabilityRefusal(err); return null; });
+    read = await readBoundedRegularFile(target.root, target.path, PAGE_MAX_BYTES, clock?.signal);
+    if (read.ok && await fileMatchesSnapshot(engine, row.slug, read.text, snapshot, snapshot.page.source_path, pack?.manifest)) {
+      return null;
+    }
+  // silent-read-ok: transient pre-classification read errors fall back to settling the original source_changed refusal
+  } catch (readErr) {
+    rethrowCapabilityRefusal(readErr);
+    return null;
+  }
+  try {
+    const classified = await resolveClassifiedFileDrift(engine, {
+      row,
+      binding,
+      root: target.root,
+      path: target.path,
+      snapshot,
+      remote: row.authority.remote,
+      activePack: pack?.manifest,
+      clock,
+      computeSplice: () => read.ok ? frontmatterDriftWrite(engine, row.slug, read.text, snapshot, null, pack?.manifest) : Promise.resolve(null),
+      driftRefusal: () => error as Error,
+    });
+    if (classified && !row.intent?.post_prepare_reprepared) return { reprepare: true };
+    return null;
+  } catch (classifiedError) {
+    rethrowCapabilityRefusal(classifiedError);
+    return classifiedError instanceof OperationError ? { error: classifiedError } : null;
+  }
 }
 
 /**

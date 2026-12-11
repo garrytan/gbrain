@@ -306,7 +306,7 @@ Read a page by slug (supports optional fuzzy matching). Slug aliases left by ren
 | `outline_from` | number | starter (callable) | Outline next_from_index. |
 | `section` | string | starter | Only the section under this heading (case-insensitive, first match), with `heading_path`, `line_start`, `line_end`, `edit_target` (stored byte range + revision when safe for this caller), and `duplicate_headings_count` when more than one matching heading exists. Advertised on core, starter, and full. |
 | `grep` | string | starter (callable) | Only the paragraphs containing this text (case-insensitive substring, not a regex; an inner `a\|b` also matches either side, listed in `grep.alternatives`), with line numbers and `total_matches`. Accepted on the starter surface; advertised on full. |
-| `context` | number | starter (callable) | Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5). |
+| `context` | number | starter (callable) | Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, max 5). |
 | `include_deleted` | boolean | full only | Surface soft-deleted pages with deleted_at populated (default: false). Used by restore workflows. Full surface only: a starter caller that passes it is refused (`param_not_on_surface`). |
 | `include_timeline_entries` | boolean | full only | Also return `timeline_entries`, the page's timeline rows (the same rows and filtering as get_timeline for this caller). Default false to keep the payload small. |
 | `grammar_diagnostics` | boolean | starter (callable) | Also return every line-grammar finding for the page. |

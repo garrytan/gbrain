@@ -116,6 +116,7 @@ export const minimax: Recipe = {
   // user cap refuses them until `gbrain pricing set` registers one (X1 guard).
   unpriced_models: [
     'embo-01',
+    'MiniMax-M4',
     'MiniMax-M3',
     'MiniMax-M2.7',
     'MiniMax-M2.7-highspeed',
@@ -148,6 +149,7 @@ export const minimax: Recipe = {
       // OpenAI-compatible — no wire rewrite needed (minimaxCompatFetch
       // passes non-embedding requests through untouched).
       models: [
+        'MiniMax-M4',
         'MiniMax-M3',
         'MiniMax-M2.7',
         'MiniMax-M2.7-highspeed',

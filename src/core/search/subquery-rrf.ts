@@ -82,6 +82,8 @@ export interface SubqueryFusionInput {
   keywordFusionList: SearchResult[];
   titleFusionList: SearchResult[];
   relationalList: SearchResult[];
+  /** Optional deterministic calendar-date rescue list (GST-6064). */
+  temporalList?: SearchResult[];
   /** Per-sub-query lexical arms (after relaxed-keyword suppression). */
   subqueryKeywordArms?: readonly SubqueryLexicalArm[];
   includeRelational: boolean;
@@ -164,6 +166,7 @@ function buildSubqueryBuckets(input: SubqueryFusionInput): {
     keywordFusionList,
     titleFusionList,
     relationalList,
+    temporalList,
     subqueryKeywordArms,
     includeRelational,
     ks,
@@ -253,6 +256,9 @@ function buildSubqueryBuckets(input: SubqueryFusionInput): {
 
   if (includeRelational && relationalList.length > 0) {
     globalLists.push({ list: relationalList, k: ks.baseRrfK, arm: 'relational' });
+  }
+  if (temporalList && temporalList.length > 0) {
+    globalLists.push({ list: temporalList, k: ks.baseRrfK, arm: 'temporal_date' });
   }
 
   const orderedBuckets = Array.from(buckets.values()).sort((a, b) => a.order - b.order);

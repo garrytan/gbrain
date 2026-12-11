@@ -26,6 +26,7 @@ export interface RelayV2SanitizeOpts {
   allowedWorkspaceRoots?: readonly string[];
   gbrainHome?: string;
   homeDir?: string;
+  detectOnly?: boolean;
 }
 
 const BLOCKED = Object.freeze({ ok: false as const, reason: 'secret_blocked' as const });
@@ -43,8 +44,9 @@ const FILE_POINTER_ENV_RE = /(?:^|_)(?:PATH|FILE|DIR|BIN)$/i;
 const URL_ENV_NAME_RE = /(?:^|_)(?:URL|DSN|URI|ENDPOINT)$/i;
 const SECRET_PATH_URL_ENV_RE = /(?:^|_)(?:WEBHOOK|SECRET|TOKEN|PRIVATE)(?:$|_)/i;
 
-/** Relay v1 + v2 tokens (including short/partial 16+ hex tokens). */
+/** Relay v1 + v2 tokens (including short/partial 16+ hex tokens) and Standard Webhooks secrets. */
 const RELAY_TOKEN_RE = /gbrain_(?:rl|rs)_[0-9a-f]{16,}/i;
+const WEBHOOK_SECRET_RE = /whsec_[A-Za-z0-9+/=_-]{20,}/;
 
 /** Maximum span matched by LONG_JWT_CANDIDATE_RE (4096 + 1 + 16384 + 1 + 4096 = 24,578 bytes). */
 export const RELAY_V2_MAX_JWT_SPAN_BYTES = 4096 + 1 + 16384 + 1 + 4096;
@@ -369,18 +371,21 @@ function sanitizeLeafString(
   forbiddenDirs: readonly string[],
   workspaceRoots: readonly string[],
   normHome: string | undefined,
+  detectOnly = false,
 ): string | null {
   if (text.length === 0) return '';
   for (const needle of needles) {
     if (text.includes(needle)) return null;
   }
   if (RELAY_TOKEN_RE.test(text)) return null;
+  if (WEBHOOK_SECRET_RE.test(text)) return null;
   if (containsLongJwt(text)) return null;
   if (text.includes('://') && text.includes('@') && URL_USERINFO_CRED_RE.test(text)) return null;
   if (text.includes('=') && URL_QUERY_SECRET_RE.test(text)) return null;
   if (hasForbiddenPath(text, forbiddenDirs, normHome)) return null;
   if (scanText(text, { highEntropy: true, labeledCredentials: true, transcriptRules: true }).length > 0) return null;
 
+  if (detectOnly) return text;
   const rewritten = rewriteAllowedWorkspacePrefixes(text, workspaceRoots);
   if (rewritten !== text) {
     if (hasForbiddenPath(rewritten, forbiddenDirs, normHome)) return null;
@@ -413,7 +418,7 @@ export function relayV2Sanitize<T>(value: T, opts: RelayV2SanitizeOpts = {}): Re
       : undefined;
 
     if (typeof value === 'string') {
-      const cleaned = sanitizeLeafString(value, needles, forbiddenDirs, workspaceRoots, normHome);
+      const cleaned = sanitizeLeafString(value, needles, forbiddenDirs, workspaceRoots, normHome, opts.detectOnly === true);
       return cleaned === null ? BLOCKED : { ok: true, value: cleaned as T };
     }
     if (value === null || typeof value === 'number' || typeof value === 'boolean' || value === undefined) {
@@ -440,7 +445,7 @@ export function relayV2Sanitize<T>(value: T, opts: RelayV2SanitizeOpts = {}): Re
           if (++visited > MAX_WALK_NODES) return BLOCKED;
           const item = frame.src[i];
           if (typeof item === 'string') {
-            const cleaned = sanitizeLeafString(item, needles, forbiddenDirs, workspaceRoots, normHome);
+            const cleaned = sanitizeLeafString(item, needles, forbiddenDirs, workspaceRoots, normHome, opts.detectOnly === true);
             if (cleaned === null) return BLOCKED;
             dstArr[i] = cleaned;
           } else if (item === null || typeof item === 'number' || typeof item === 'boolean' || item === undefined) {
@@ -467,7 +472,7 @@ export function relayV2Sanitize<T>(value: T, opts: RelayV2SanitizeOpts = {}): Re
         };
         for (const [k, child] of Object.entries(frame.src as Record<string, unknown>)) {
           if (++visited > MAX_WALK_NODES) return BLOCKED;
-          const cleanedKey = sanitizeLeafString(k, needles, forbiddenDirs, workspaceRoots, normHome);
+          const cleanedKey = sanitizeLeafString(k, needles, forbiddenDirs, workspaceRoots, normHome, opts.detectOnly === true);
           if (cleanedKey === null) return BLOCKED;
           if (typeof child === 'string') {
             // Preserve structured key:value context so labeled-credential detection
@@ -481,7 +486,7 @@ export function relayV2Sanitize<T>(value: T, opts: RelayV2SanitizeOpts = {}): Re
             ) {
               return BLOCKED;
             }
-            const cleanedVal = sanitizeLeafString(child, needles, forbiddenDirs, workspaceRoots, normHome);
+            const cleanedVal = sanitizeLeafString(child, needles, forbiddenDirs, workspaceRoots, normHome, opts.detectOnly === true);
             if (cleanedVal === null) return BLOCKED;
             if (!setOwn(cleanedKey, cleanedVal)) return BLOCKED;
           } else if (child === null || typeof child === 'number' || typeof child === 'boolean' || child === undefined) {

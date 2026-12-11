@@ -57,8 +57,8 @@ import { strictPageClass } from './git-declared.ts';
 import { writeSwitchOn } from './switches.ts';
 import { conflictOrOperation } from './local-edit-adoption.ts';
 import {
-  FAST_IMPORT_EXCLUDED_OPERATIONS, hasUnexportedDbMutation, inspectGitPathAsync, isManagedSyncPathEligible,
-  readBoundedRegularFile,
+  FAST_IMPORT_EXCLUDED_OPERATIONS, canFastImportOperation, hasUnexportedDbMutation, inspectGitPathAsync,
+  isExcludedPublicationGroup, isManagedSyncPathEligible, readBoundedRegularFile,
 } from './drift-classify.ts';
 import { clearDirtyHorizon } from './dirty-horizon.ts';
 import type { PreparedMutation } from './coordinator.ts';
@@ -395,8 +395,9 @@ export async function tryFastImportHead(
   const signal = (error as { syncLagFileAhead?: FastImportHeadSignal } | null)?.syncLagFileAhead;
   if (!signal || !(error instanceof OperationError) || error.code !== 'source_changed'
     || (row.target_kind ?? 'page') !== 'page' || !row.worktree_id
-    || row.operation === FAST_IMPORT_OPERATION || FAST_IMPORT_EXCLUDED_OPERATIONS.has(row.operation)
-    || row.intent?.fast_imported_head || publicationGroupKey(row) !== null
+    || row.operation === FAST_IMPORT_OPERATION
+    || !canFastImportOperation(row.operation, typeof row.intent?.kind === 'string' ? row.intent.kind : null, typeof row.intent?.expected_revision === 'string')
+    || row.intent?.fast_imported_head || isExcludedPublicationGroup(publicationGroupKey(row))
     || lacksRawSql(engine)
     // silent-read-ok: switch fallback defaults off
     || !await writeSwitchOn(engine, 'fast_import_ahead').catch(err => { rethrowCapabilityRefusal(err); return false; })) {

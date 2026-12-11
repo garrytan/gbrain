@@ -6,6 +6,8 @@ import { logRerankFailure, type RerankFailureReason } from '../rerank-audit.ts';
 import { estimateTokens } from '../chunkers/token-estimate.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { warnOncePerProcess } from '../utils.ts';
+import { formatChunkHeader } from './chunk-header.ts';
+import { parseQueryCalendarDate } from './temporal-date-boost.ts';
 
 /** #4648: the two audited success-shaped pass-through causes. */
 export type RerankPassThroughReason = 'empty_result_set' | 'malformed_shape';
@@ -144,7 +146,14 @@ export async function applyReranker(
   // small physical batch never 500s on an oversized code/hex-heavy chunk.
   // Token-aware, not just char-capped, because hex-dense pages tokenize at
   // ~1 char/token. See capRerankDoc for what this costs hosted providers.
-  const documents = head.map(r => capRerankDoc(r.chunk_text || r.title || ''));
+  const includeTemporalHeader = parseQueryCalendarDate(query) !== null;
+  const documents = head.map(r => {
+    const body = r.chunk_text || r.title || '';
+    if (!includeTemporalHeader) return capRerankDoc(body);
+    const header = formatChunkHeader(r);
+    if (!header || body.startsWith(header) || body.startsWith('[observed ')) return capRerankDoc(body);
+    return capRerankDoc(`${header}\n${body}`);
+  });
 
   let reranked: RerankResult[];
   let rerankMeta: RerankMeta | undefined;

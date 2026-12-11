@@ -143,6 +143,9 @@ const JSON_ROWS: Record<string, JsonRow> = {
   'relay canary': { ok: ['relay', 'canary', '--no-record', '--json'], fail: ['relay', 'canary', '--port', 'bogus', '--json'], okOnEmpty: true },
   'relay token': { ok: ['relay', 'token', 'list', '--json'], fail: ['relay', 'token', 'mint', '--json'], okOnEmpty: true },
   'relay grant': { ok: ['relay', 'grant', 'list', '--json'], fail: ['relay', 'grant', 'create', '--json'], okOnEmpty: true },
+  'relay session': { ok: ['relay', 'session', 'list', '--json'], fail: ['relay', 'session', 'start', '--json'], okOnEmpty: true, okE2E: 'test/relay-v2-mcp-sse.test.ts' },
+  'relay worker': { ok: ['relay', 'worker', 'probe', '--json'], fail: ['relay', 'worker', 'repo', 'add', '--json'], okOnEmpty: true },
+  'relay webhook': { ok: ['relay', 'webhook', 'list', '--json'], fail: ['relay', 'webhook', 'create', '--json'], okOnEmpty: true },
   'relay sync-decision': {
     ok: ['relay', 'sync-decision', '--queue-id', 'bobochang:00000000000000000000000000000000', '--decision', 'yes', '--direct', '--json'],
     fail: ['relay', 'sync-decision', '--json'],

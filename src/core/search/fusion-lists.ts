@@ -152,6 +152,8 @@ export interface ComposeFusionListsInput {
   keywordFusionList: SearchResult[];
   titleFusionList: SearchResult[];
   relationalList: SearchResult[];
+  /** Optional deterministic calendar-date rescue list (GST-6064). */
+  temporalList?: SearchResult[];
   /** False on image-modality queries (the relational arm is text-only). */
   includeRelational: boolean;
   /**
@@ -174,7 +176,7 @@ const isExpansionRole = (role: VectorArmRole): boolean => role === 'variant' || 
  * keyword, title, relational — the same order the pre-role mapping used.
  */
 export function composeFusionLists(input: ComposeFusionListsInput): FusionListEntry[] {
-  const { arms, keywordFusionList, titleFusionList, relationalList, includeRelational, ks, knobs } = input;
+  const { arms, keywordFusionList, titleFusionList, relationalList, temporalList, includeRelational, ks, knobs } = input;
 
   const hasImageArm = arms.some((a) => a.role === 'image');
   const hasTextArm = arms.some((a) => a.role !== 'image');
@@ -222,6 +224,9 @@ export function composeFusionLists(input: ComposeFusionListsInput): FusionListEn
   }
   if (includeRelational && relationalList.length > 0) {
     out.push({ list: relationalList, k: ks.baseRrfK, arm: 'relational' });
+  }
+  if (temporalList && temporalList.length > 0) {
+    out.push({ list: temporalList, k: ks.baseRrfK, arm: 'temporal_date' });
   }
   return out;
 }

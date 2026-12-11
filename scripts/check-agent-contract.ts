@@ -71,6 +71,9 @@ export const INTERACTIVE_IO_ALLOW: Readonly<Record<string, Readonly<Record<strin
   'src/commands/hook.ts': {
     'process.stdin.on': 'harness hook payload: bounded, fail-open stream read with its own hard timeout (a hook never blocks the agent)',
   },
+  'src/commands/relay-v2-worker.ts': {
+    'process.stdin.on': 'Claude Code PreToolUse/Elicitation hook-bridge payload: bounded, fail-closed stream read under the hook deadline',
+  },
   'src/shadow/child.ts': {
     createInterface: 'stdin IS the data: the shadow supervisor pipes mirrored reads to its child line by line until EOF',
   },
@@ -293,7 +296,9 @@ const READ_ONLY_SUBCOMMANDS = new Set(['config get', 'sources list', 'sources st
   // #7179: per-page search state; reads page, chunk, budget and hold rows plus Git objects, writes nothing.
   'pages status',
   // G1/G7a: the git-gap census reads pages and Git objects in read-only transactions and writes nothing.
-  'sources git-gap']);
+  'sources git-gap',
+  // Agent Relay v2 read-only session inspection commands (GST-6032).
+  'relay session status', 'relay session list', 'relay session tail']);
 
 function tsFiles(dir: string): string[] {
   if (!existsSync(dir)) return [];

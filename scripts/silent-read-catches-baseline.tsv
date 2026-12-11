@@ -195,7 +195,6 @@ src/commands/doctor/checks/google-calendar.ts#googleCalendarReadableCheck	capabi
 src/commands/doctor/checks/grant-new-ops.ts#checkGrantNewOps	capability_refusal_swallowed	1
 src/commands/doctor/checks/grant-new-ops.ts#checkGrantNewOps	catch_empty	1
 src/commands/doctor/checks/graph-embedding.ts#checkBrainstormHealth	capability_refusal_swallowed	2
-src/commands/doctor/checks/graph-embedding.ts#checkBrainstormHealth	catch_empty	2
 src/commands/doctor/checks/graph-embedding.ts#checkEmbeddingWidthConsistency	catch_empty	1
 src/commands/doctor/checks/graph-embedding.ts#checkFactsEmbeddingWidthConsistency	catch_empty	1
 src/commands/doctor/checks/graph-embedding.ts#checkGraphSignalsCoverage	capability_refusal_swallowed	1
@@ -912,7 +911,6 @@ src/core/cycle/attribution-checks.ts#attributionChecksEnabled	catch_empty	1
 src/core/cycle/base-phase.ts#BaseCyclePhase.resolveBudgetUsd	promise_catch_empty	1	landed on master (#10033) after this guard was written; known debt, fix by a typed degraded marker
 src/core/cycle/bookkeeping-gc.ts#runPhaseBookkeepingGc	catch_empty	1
 src/core/cycle/budget-meter.ts#loadAllowUnpriced	promise_catch_empty	1
-src/core/cycle/concept-publication.ts#prepareManagedConcept	catch_empty	1
 src/core/cycle/connector-atoms.ts#connectorAtomPagesEnabled	promise_catch_empty	1
 src/core/cycle/decide-datasets.ts#registerWritePathDatasets<anon@2>	catch_empty	1
 src/core/cycle/decide-slot.ts#resolveCycleDecideSlot	promise_catch_empty	1
@@ -1582,7 +1580,6 @@ src/core/persistence/sync-status.ts#workingHashOf	catch_empty	1
 src/core/persistence/sync-stop-class.ts#fileUnchangedSinceFreeze	catch_empty	1
 src/core/persistence/sync-tail.ts#runSyncTail	capability_refusal_swallowed	2
 src/core/persistence/sync-tail.ts#runSyncTail	promise_catch_empty	1
-src/core/persistence/sync-tree-reuse.ts#readTreeLevelReusing	promise_catch_empty	1
 src/core/persistence/sync-waivers.ts#unchangedSyncImport	catch_empty	1
 src/core/persistence/sync-waivers.ts#waiveNoopRun	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/sync-waivers.ts#waivePrescreenedRun	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)

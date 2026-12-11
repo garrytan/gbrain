@@ -4,9 +4,10 @@
  * Architecture (codex round 2 #3 + D11 + D2 + D13):
  *
  * - Op-layer, NOT engine-layer. The writers are the `search`, `query`,
- *   `get_page` and `fetch` op handlers and `recall`'s `query` arm (the page
- *   search it runs beside the facts), each AFTER the engine returns; recall's
- *   facts-only reads write nothing. test/last-retrieved-writers.test.ts pins
+ *   `get_page` and `fetch` op handlers and `recall`'s page-search arm (`query`
+ *   or unqualified `question`), each AFTER the engine returns; recall's
+ *   facts-only reads (`entity`, `session_id`, `since`, `grep`, `supersessions`)
+ *   write nothing. test/last-retrieved-writers.test.ts pins
  *   this list, so a new reader that bumps is a deliberate choice. Internal
  *   callers (sync, migrations, helper flows) bypass the op layer entirely,
  *   so this never fires from `import-file.ts`, the dream cycle, doctor

@@ -28,10 +28,18 @@ export function captureOpNotice(n: Notice): void {
   pending.push(n);
 }
 
-/** #6696 (A4): a local write's output carries the capacity notices (60 s snapshot, hourly per scope); a failed read adds none. */
+/** #6696 (A4) / #11380: a local write's output carries capacity notices (cross-process cached, skipped when `write_capacity_low` is muted); a failed read adds none. */
 export async function captureCapacityNotices(engine: import('../core/engine.ts').BrainEngine): Promise<void> {
-  const { capacityNotices, CAPACITY_READ_WAIT_MS } = await import('../core/persistence/capacity-snapshot.ts');
-  for (const notice of await capacityNotices(engine, { throttle: true, deadlineAt: Date.now() + CAPACITY_READ_WAIT_MS }).catch(() => [])) pending.push(notice);
+  const [{ capacityNotices, CAPACITY_READ_WAIT_MS }, { fileSharedCapacityCache }] = await Promise.all([
+    import('../core/persistence/capacity-snapshot.ts'),
+    import('./capacity-shared-cache.ts'),
+  ]);
+  for (const notice of await capacityNotices(engine, {
+    throttle: true,
+    deadlineAt: Date.now() + CAPACITY_READ_WAIT_MS,
+    muted: mutedNoticeCodes(),
+    sharedCache: fileSharedCapacityCache,
+  }).catch(() => [])) pending.push(notice);
 }
 
 /**

@@ -102,7 +102,7 @@ const READS: Array<[string, string, (slug: string) => Record<string, unknown>, b
   ['search keyword', 'search', () => ({ query: 'planning notes', match: 'keyword', fields: 'full', limit: 100 }), false],
   ['query', 'query', () => ({ query: 'harbor ledger planning notes', expand: false, fields: 'full', limit: 100 }), false],
   ['facts since', 'recall', () => ({ since: '2000-01-01', limit: 100 }), false],
-  ['facts question', 'recall', () => ({ question: 'harbor fact planning' }), false],
+  ['facts question', 'recall', () => ({ question: 'harbor planning', limit: 100 }), false],
 ];
 
 for (const kind of testBackends()) {
@@ -163,8 +163,8 @@ for (const kind of testBackends()) {
         const out: Record<string, string[]> = {};
         for (const [label, op] of READS) {
           // Search finds a remembered fact through its entity page's indexed facts fence on the repo-less brain; the git fixture never re-syncs that page.
-          const withFacts = op === 'query' || (op === 'search' && store === 'database');
-          out[label] = op === 'recall' ? facts : withFacts ? KEYS.filter(k => pages.includes(k) || facts.includes(k)) : pages;
+          const withFacts = op === 'query' || label === 'facts question' || (op === 'search' && store === 'database');
+          out[label] = op === 'recall' && label !== 'facts question' ? facts : withFacts ? KEYS.filter(k => pages.includes(k) || facts.includes(k)) : pages;
         }
         out['facts entity'] = facts;
         return out;

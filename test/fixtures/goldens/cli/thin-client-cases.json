@@ -50,8 +50,9 @@
       "argv": "import",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain import` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain import` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain import",
+        "Why: import reads files on the brain host. With an admin grant on a git-backed filesystem source you can queue a host import via `gbrain jobs submit import`; otherwise ask the host operator to run `gbrain import` on the brain host.",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
       "stdout": []
@@ -60,7 +61,7 @@
       "argv": "access",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain access` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain access` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain access",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -145,7 +146,7 @@
       "argv": "policy",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain policy` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain policy` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain policy",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -155,7 +156,7 @@
       "argv": "ledger",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain ledger` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain ledger` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain ledger",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -200,7 +201,7 @@
       "stderr": [
         "Error [requires_local_engine]: `gbrain jobs` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain jobs",
-        "Why: `jobs list`, `jobs get <id>`, and `jobs stats` are thin-client routable; this subcommand runs against the host queue. Use the submit_job / list_jobs / get_job / get_job_stats MCP tools from your agent, or run on the host with GBRAIN_HOME set.",
+        "Why: `jobs list`, `jobs get <id>`, `jobs wait <id>`, `jobs stats`, `jobs submit <sync|import|lint|lint-fix>`, `jobs cancel <id>`, and `jobs retry <id>` are thin-client routable (admin scope). This subcommand or flag runs against the host queue — ask the host operator to run it on the brain host.",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
       "stdout": []
@@ -209,8 +210,9 @@
       "argv": "agent",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain agent` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain agent` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain agent",
+        "Why: agent subcommands (`register`, `run`, `logs`) run on the brain host. For remote delegation with a `delegating-agent` grant, call the `submit_agent` and `get_agent_job` MCP tools instead.",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
       "stdout": []
@@ -219,8 +221,9 @@
       "argv": "book-mirror",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain book-mirror` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain book-mirror` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain book-mirror",
+        "Why: book-mirror writes a local mirror from the brain host. Ask the host operator to run `gbrain book-mirror` on the brain host.",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
       "stdout": []
@@ -231,7 +234,7 @@
       "stderr": [
         "Error [requires_local_engine]: `gbrain sync` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain sync",
-        "Why: sync runs on the host. Use the dedicated `sync_brain` MCP operation, or run `gbrain sync` on the host.",
+        "Why: sync runs on the brain host (the sync_brain MCP op is localOnly). With an admin grant on a git-backed filesystem source you can queue a host sync via `gbrain jobs submit sync` (submit_job); for connector sources or repo-less brains, ask the host operator to run `gbrain sync` on the brain host.",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
       "stdout": []
@@ -273,7 +276,7 @@
       "argv": "features",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain features` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain features` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain features",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -283,7 +286,7 @@
       "argv": "autopilot",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain autopilot` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain autopilot` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain autopilot",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -345,7 +348,7 @@
       "argv": "reconcile-links",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain reconcile-links` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain reconcile-links` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain reconcile-links",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -366,7 +369,7 @@
       "argv": "secrets",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain secrets` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain secrets` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain secrets",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -376,7 +379,7 @@
       "argv": "diag",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain diag` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain diag` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain diag",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -397,7 +400,7 @@
       "argv": "maintain",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain maintain` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain maintain` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain maintain",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -407,7 +410,7 @@
       "argv": "reindex",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain reindex` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain reindex` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain reindex",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -438,7 +441,7 @@
       "argv": "dedupe",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain dedupe` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain dedupe` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain dedupe",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -448,7 +451,7 @@
       "argv": "feedback",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain feedback` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain feedback` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain feedback",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -515,7 +518,7 @@
       "argv": "edges-backfill",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain edges-backfill` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain edges-backfill` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain edges-backfill",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -549,7 +552,7 @@
       "argv": "identity",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain identity` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain identity` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain identity",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -559,8 +562,9 @@
       "argv": "brainstorm",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain brainstorm` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain brainstorm` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain brainstorm",
+        "Why: brainstorm runs against the local engine on the brain host. Ask the host operator to run `gbrain brainstorm` on the brain host.",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
       "stdout": []
@@ -569,8 +573,9 @@
       "argv": "lsd",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain lsd` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain lsd` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain lsd",
+        "Why: lsd runs against the local engine on the brain host. Ask the host operator to run `gbrain lsd` on the brain host.",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
       "stdout": []
@@ -579,7 +584,7 @@
       "argv": "skillopt",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain skillopt` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain skillopt` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain skillopt",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -589,8 +594,9 @@
       "argv": "calibration",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain calibration` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain calibration` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain calibration",
+        "Why: calibration runs against the local engine on the brain host (use `gbrain takes calibration` for remote read-only take calibration). Ask the host operator to run `gbrain calibration` on the brain host.",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
       "stdout": []
@@ -610,8 +616,9 @@
       "argv": "models",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain models` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain models` is not routable (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain models",
+        "Why: models inspects and configures provider models on the brain host. Ask the host operator to run `gbrain models` on the brain host.",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
       "stdout": []
@@ -631,7 +638,7 @@
       "argv": "onboard",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain onboard` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain onboard` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain onboard",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -641,7 +648,7 @@
       "argv": "onboarding",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain onboarding` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain onboarding` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain onboarding",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -651,7 +658,7 @@
       "argv": "value",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain value` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain value` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain value",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -661,7 +668,7 @@
       "argv": "propose",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain propose` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain propose` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain propose",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -760,7 +767,7 @@
       "argv": "notability-eval",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain notability-eval` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain notability-eval` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain notability-eval",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -779,19 +786,29 @@
     },
     {
       "argv": "loops",
-      "exitCode": 1,
-      "stderr": [
-        "Error [requires_local_engine]: `gbrain loops` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
-        "Fix: gbrain loops",
-        "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
-      ],
-      "stdout": []
+      "exitCode": 0,
+      "stderr": [],
+      "stdout": [
+        "gbrain loops — inspect and manage open loops",
+        "  list  [--status open|done|dropped|stale] [--type <loop_type>] [--source <id>] [--json]",
+        "  show  <id> [--json]",
+        "  done  <id> [--note <text>]   mark handled",
+        "  drop  <id> [--note <text>]   not going to do it",
+        "  drop  sender <email> [--source <id>] [--note <text>] [--dry-run]",
+        "        close every open reply-owed loop from one sender (preview with --dry-run; cannot be undone)",
+        "  mute  sender <email> | thread <thread-id>   [--source <id>] [--dry-run]",
+        "        stop new loops and close its open reply-owed loops",
+        "  unmute sender <email> | thread <thread-id>  [--source <id>] [--dry-run]",
+        "        undo a mute; loops it closed are re-checked on the next sync",
+        "",
+        "The ranked digest lives at: gbrain waiting"
+      ]
     },
     {
       "argv": "claims",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain claims` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain claims` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain claims",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -801,7 +818,7 @@
       "argv": "correct",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain correct` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain correct` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain correct",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -811,7 +828,7 @@
       "argv": "rules",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain rules` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain rules` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain rules",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -821,7 +838,7 @@
       "argv": "household",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain household` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain household` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain household",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -831,7 +848,7 @@
       "argv": "questions",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain questions` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain questions` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain questions",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -841,7 +858,7 @@
       "argv": "edge-proposals",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain edge-proposals` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain edge-proposals` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain edge-proposals",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -851,7 +868,7 @@
       "argv": "memory-proposals",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain memory-proposals` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain memory-proposals` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain memory-proposals",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -861,7 +878,7 @@
       "argv": "core",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain core` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain core` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain core",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -882,7 +899,7 @@
       "argv": "apple-contacts",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain apple-contacts` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain apple-contacts` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain apple-contacts",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -936,7 +953,7 @@
       "argv": "beliefs",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain beliefs` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain beliefs` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain beliefs",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -946,7 +963,7 @@
       "argv": "guests",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain guests` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain guests` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain guests",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -956,7 +973,7 @@
       "argv": "people",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain people` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain people` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain people",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -966,7 +983,7 @@
       "argv": "trust",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain trust` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain trust` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain trust",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -976,7 +993,7 @@
       "argv": "watch",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain watch` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain watch` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain watch",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -1019,7 +1036,7 @@
       "argv": "reindex-code",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain reindex-code` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain reindex-code` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain reindex-code",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -1029,7 +1046,7 @@
       "argv": "reindex-search-vector",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain reindex-search-vector` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain reindex-search-vector` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain reindex-search-vector",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -1039,7 +1056,7 @@
       "argv": "reindex-frontmatter",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain reindex-frontmatter` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain reindex-frontmatter` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain reindex-frontmatter",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -1049,7 +1066,7 @@
       "argv": "backfill",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain backfill` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain backfill` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain backfill",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],
@@ -1081,7 +1098,7 @@
       "argv": "repos",
       "exitCode": 1,
       "stderr": [
-        "Error [requires_local_engine]: `gbrain repos` requires a local engine. This install is a thin client of http://127.0.0.1:1/mcp.",
+        "Error [requires_local_engine]: `gbrain repos` requires a local engine (thin-client of http://127.0.0.1:1/mcp); run it on the brain host.",
         "Fix: gbrain repos",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#requires_local_engine"
       ],

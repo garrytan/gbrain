@@ -1075,6 +1075,7 @@ export interface SearchResult {
   recency_boost?: number;
   /** v0.42.x (#2390) — multiplier applied by applyChronicleTypeBoost (event/diary on temporal queries). */
   chronicle_boost?: number;
+  /** GST-6064 — bounded multiplier for effective_date/title calendar-date matches. */ temporal_date_boost?: number;
   /** Multiplier applied by applyExactMatchBoost. */
   exact_match_boost?: number;
   /** Multiplier applied by applyGraphSignals (adjacency hit). */

@@ -253,14 +253,16 @@ export type HardenedGitInput = string | Buffer | Iterable<Buffer | string> | Asy
  * asynchronously too (GBRA-133), so the whole read spawns no synchronous Git.
  */
 export function hardenedGitStream(root: string, args: string[],
-  opts: { stdin?: HardenedGitInput; timeoutMs: number; maxBytes?: number; onChunk?: (chunk: Buffer) => void | Promise<void> }): Promise<HardenedGitStreamResult> {
+  opts: { stdin?: HardenedGitInput; timeoutMs: number; maxBytes?: number; onChunk?: (chunk: Buffer) => void | Promise<void>; signal?: AbortSignal }): Promise<HardenedGitStreamResult> {
   try { assertHardenedGitArgs(args); } catch (error) { return Promise.reject(error); }
+  const { timeoutMs, maxBytes, signal: abortSignal } = opts;
+  if (abortSignal?.aborted) return Promise.reject(new DOMException('aborted', 'AbortError'));
   // GBRA-133 / GST-5063: not an async function and no callback below names `opts`, so no timer or listener closes over
   // the caller's options. `stdin` is cleared as soon as handed to `feedStdin`, `onChunk` is cleared on settle, and all
   // child/stdout listeners are detached on settle so a transiently pinned ChildProcess/Readable/WriteStream retains nothing.
-  const { timeoutMs, maxBytes } = opts;
   let { stdin, onChunk } = opts;
   return operatorConfigSafeDirectoriesAsync().then(operator => new Promise<HardenedGitStreamResult>((accept, reject) => {
+    if (abortSignal?.aborted) { reject(new DOMException('aborted', 'AbortError')); return; }
     let input = stdin;
     stdin = undefined;
     const stdinAbort = input !== undefined && typeof input !== 'string' && !Buffer.isBuffer(input) ? new AbortController() : undefined;
@@ -274,10 +276,12 @@ export function hardenedGitStream(root: string, args: string[],
     let exited = false;
     let holding = false;
     let idle: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = (): void => { fail(new DOMException('aborted', 'AbortError')); };
     const settle = (outcome: () => void): void => {
       if (settled) return;
       settled = true;
       onChunk = undefined;
+      abortSignal?.removeEventListener('abort', onAbort);
       clearTimeout(timer);
       clearTimeout(idle);
       idle = undefined;
@@ -290,8 +294,9 @@ export function hardenedGitStream(root: string, args: string[],
       child.stdin?.destroy?.();
       outcome();
     };
-    const fail = (error: unknown): void => { if (settled) return; failure ??= { error }; child.kill('SIGKILL'); };
+    const fail = (error: unknown): void => { if (settled) return; failure ??= { error }; stdinAbort?.abort(); child.stdin?.destroy?.(); child.kill('SIGKILL'); };
     const timer = setTimeout(() => { stopped ??= 'timeout'; child.kill('SIGKILL'); }, timeoutMs);
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
     const watchIdle = (): void => {
       clearTimeout(idle);
       idle = undefined;

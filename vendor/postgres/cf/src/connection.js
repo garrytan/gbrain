@@ -936,7 +936,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
           options.onrecovered && options.onrecovered({ connection: id, cause })
         } catch (_) {}
       }
-      if (!reserving)
+      if (!reserving && (query || terminated))
         return
     }
 

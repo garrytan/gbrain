@@ -40,15 +40,26 @@ import { chmodSync, copyFileSync, existsSync, readFileSync, statSync } from 'nod
 import { atomicWriteTextFile } from './atomic-write.ts';
 import { CODEX_TOML_BLOCK_BEGIN, CODEX_TOML_BLOCK_END } from './host-specs.ts';
 
-export interface CodexHttpServerBlock {
-  /** MCP server name — bare-key charset only (goes into a table header). */
-  name: string;
-  /** Streamable-HTTP MCP endpoint url (normalized upstream). */
-  url: string;
-  /** Bearer token written inline as `http_headers.Authorization` (the whole
-   * point of the direct writer; codex-cli >=0.149 rejects `bearer_token`). */
-  bearerToken: string;
-}
+export type CodexHttpServerBlock =
+  | {
+      /** MCP server name — bare-key charset only (goes into a table header). */
+      name: string;
+      /** Streamable-HTTP MCP endpoint url (normalized upstream). */
+      url: string;
+      /** Bearer token written inline as `http_headers.Authorization` (the whole
+       * point of the direct writer; codex-cli >=0.149 rejects `bearer_token`). */
+      bearerToken: string;
+      headersHelper?: undefined;
+    }
+  | {
+      /** MCP server name — bare-key charset only (goes into a table header). */
+      name: string;
+      /** Streamable-HTTP MCP endpoint url (normalized upstream). */
+      url: string;
+      /** Local shell command emitted as `http_headers_helper` (prints JSON headers on stdout; no inline token). */
+      headersHelper: string;
+      bearerToken?: undefined;
+    };
 
 export interface WriteCodexBlockResult {
   configPath: string;
@@ -174,15 +185,28 @@ export function codexToolsOutsideBlock(configText: string, name: string): string
   return isToolsOnly(server) ? Object.keys((server as { tools: CodexToolPolicy }).tools) : [];
 }
 
+function isHeadersHelperBlock(block: CodexHttpServerBlock): block is { name: string; url: string; headersHelper: string; bearerToken?: undefined } {
+  return typeof block.headersHelper === 'string';
+}
+
 function renderBlock(block: CodexHttpServerBlock, tools: CodexToolPolicy = {}): string[] {
-  // http_headers inline table, NOT `bearer_token`: codex-cli >=0.149 rejects
-  // bearer_token for streamable_http at config load (#4574); this shape loads
-  // on 0.147.x and 0.149.x.
+  let authLine: string;
+  if (isHeadersHelperBlock(block)) {
+    if (!block.headersHelper.trim()) {
+      throw new Error('http_headers_helper command must not be empty');
+    }
+    authLine = `http_headers_helper = ${tomlString(block.headersHelper)}`;
+  } else {
+    // http_headers inline table, NOT `bearer_token`: codex-cli >=0.149 rejects
+    // bearer_token for streamable_http at config load (#4574); this shape loads
+    // on 0.147.x and 0.149.x.
+    authLine = `http_headers = { Authorization = ${tomlString(`Bearer ${block.bearerToken}`)} }`;
+  }
   return [
     CODEX_TOML_BLOCK_BEGIN,
     `[mcp_servers.${block.name}]`,
     `url = ${tomlString(block.url)}`,
-    `http_headers = { Authorization = ${tomlString(`Bearer ${block.bearerToken}`)} }`,
+    authLine,
     ...Object.entries(tools).flatMap(([tool, settings]) => [
       `[mcp_servers.${block.name}.tools.${tomlKey(tool)}]`,
       ...Object.entries(settings).map(([k, v]) => `${tomlKey(k)} = ${typeof v === 'string' ? tomlString(v) : String(v)}`),
@@ -192,12 +216,23 @@ function renderBlock(block: CodexHttpServerBlock, tools: CodexToolPolicy = {}): 
 }
 
 /** Post-render assertion shared by the writer and the snippet renderer: our
- * table's keys are EXACTLY [http_headers, url] (plus a `tools` table of
- * Codex's own per-tool settings, #6799), and the http_headers inline
- * table carries EXACTLY the Authorization header we wrote. Returns an error
- * string (caller prefixes its own context) or null when valid. */
-function validateOurKeys(ours: unknown): string | null {
+ * table's keys are EXACTLY [http_headers, url] (inline mode) or
+ * [http_headers_helper, url] (helper mode), plus a `tools` table of
+ * Codex's own per-tool settings (#6799). Never allows inline headers alongside
+ * http_headers_helper. Returns an error string or null when valid. */
+function validateOurKeys(ours: unknown, mode: 'inline' | 'helper' = 'inline'): string | null {
   const ourKeys = typeof ours === 'object' && ours !== null ? Object.keys(ours as object).sort() : [];
+  if (mode === 'helper') {
+    const withTools = ourKeys.join(',') === 'http_headers_helper,tools,url' && codexToolPolicy((ours as Record<string, unknown>).tools) !== null;
+    if (ourKeys.join(',') !== 'http_headers_helper,url' && !withTools) {
+      return `keys are [${ourKeys.join(', ')}], expected exactly [http_headers_helper, url] (plus Codex tool settings)`;
+    }
+    const helper = (ours as Record<string, unknown>).http_headers_helper;
+    if (typeof helper !== 'string' || !helper.trim()) {
+      return 'http_headers_helper must be a non-empty command string';
+    }
+    return null;
+  }
   const withTools = ourKeys.join(',') === 'http_headers,tools,url' && codexToolPolicy((ours as Record<string, unknown>).tools) !== null;
   if (ourKeys.join(',') !== 'http_headers,url' && !withTools) {
     return `keys are [${ourKeys.join(', ')}], expected exactly [http_headers, url] (plus Codex tool settings)`;
@@ -221,9 +256,8 @@ function validateOurKeys(ours: unknown): string | null {
  * it.
  *
  * Validation mirrors the writer: the bare-key name assertion up front, then
- * the rendered text is parsed back and our table's keys are asserted to be
- * exactly [http_headers, url] (the same key-set check the writer's
- * post-render validation performs).
+ * the rendered text is parsed back and our table's keys are asserted to match
+ * the chosen mode (inline [http_headers, url] or helper [http_headers_helper, url]).
  */
 export function renderCodexHttpServerBlock(block: CodexHttpServerBlock): string {
   assertBareKeyName(block.name);
@@ -233,18 +267,19 @@ export function renderCodexHttpServerBlock(block: CodexHttpServerBlock): string 
   const text = lines.join('\n');
   const parsed = parseToml(text);
   const servers = parsed.mcp_servers as Record<string, unknown> | undefined;
-  const problem = validateOurKeys(servers?.[block.name]);
+  const problem = validateOurKeys(servers?.[block.name], isHeadersHelperBlock(block) ? 'helper' : 'inline');
   if (problem !== null) {
     throw new Error(`render validation failed: [mcp_servers.${block.name}] ${problem}.`);
   }
   return text;
 }
 
-/** Atomic 0600 write preserving symlinks and the file's dominant EOL
- * (forceMode: the file carries a bearer token regardless of prior mode). */
-function atomicWriteToml(configPath: string, unixText: string, crlf: boolean): void {
+/** Atomic write preserving symlinks and the file's dominant EOL. Inline bearer
+ * writes force mode 0600; helper-mode writes create fresh files 0600 without
+ * tightening an existing non-secret file's permissions. */
+function atomicWriteToml(configPath: string, unixText: string, crlf: boolean, forcePrivate = true): void {
   const out = crlf ? unixText.replace(/\n/g, '\r\n') : unixText;
-  atomicWriteTextFile(configPath, out, { forceMode: 0o600 });
+  atomicWriteTextFile(configPath, out, forcePrivate ? { forceMode: 0o600 } : { freshMode: 0o600 });
 }
 
 /**
@@ -305,31 +340,47 @@ export function writeCodexHttpServerBlock(
   const nextLines = [...body, ...renderBlock(block, carried), ''];
   const nextText = nextLines.join('\n');
 
+  const helperMode = isHeadersHelperBlock(block);
   // Post-render validation: parse + assert OUR table's keys are exactly ours.
   const rendered = parseToml(nextText);
   const renderedServers = rendered.mcp_servers as Record<string, unknown> | undefined;
   const ours = renderedServers?.[block.name] as Record<string, unknown> | undefined;
   const lost = Object.keys(carried).find(tool => canonicalJson((ours?.tools as CodexToolPolicy | undefined)?.[tool]) !== canonicalJson(carried[tool]));
-  const problem = validateOurKeys(ours) ?? (lost === undefined ? null : `Codex settings for tool ${lost} did not round-trip`);
+  const problem = validateOurKeys(ours, helperMode ? 'helper' : 'inline') ?? (lost === undefined ? null : `Codex settings for tool ${lost} did not round-trip`);
   if (problem !== null) {
     throw new Error(
       `post-render validation failed: [mcp_servers.${block.name}] ${problem} — original file left untouched.`,
     );
   }
 
+  const priorHadInlineToken = isTable(prior) && (prior.http_headers !== undefined || prior.bearer_token !== undefined);
   let backupPath: string | null = null;
   if (existed) {
     backupPath = `${configPath}.bak`;
-    copyFileSync(configPath, backupPath);
-    chmodSync(backupPath, 0o600); // on re-runs the .bak carries the previous token
-    const mode = statSync(configPath).mode & 0o777;
-    if ((mode & 0o077) !== 0) {
-      notes.push(
-        `${configPath} was group/other-readable (mode ${mode.toString(8)}); tightened to 0600 — it now carries a bearer token.`,
-      );
+    if (helperMode && priorHadInlineToken && span.begin !== -1) {
+      // Inline-to-helper migration: preserve unrelated backup content verbatim
+      // without copying the migrated plaintext bearer token into config.toml.bak.
+      const redactedLines = [
+        ...lines.slice(0, span.begin),
+        '# gbrain managed block redacted on migration to http_headers_helper',
+        ...lines.slice(span.end + 1),
+      ];
+      atomicWriteToml(backupPath, redactedLines.join('\n'), crlf, true);
+      notes.push(`Redacted the migrated inline bearer token from ${backupPath}.`);
+    } else {
+      copyFileSync(configPath, backupPath);
+      chmodSync(backupPath, 0o600); // on re-runs or mode upgrades the .bak may carry a previous token
+    }
+    if (!helperMode) {
+      const mode = statSync(configPath).mode & 0o777;
+      if ((mode & 0o077) !== 0) {
+        notes.push(
+          `${configPath} was group/other-readable (mode ${mode.toString(8)}); tightened to 0600 — it now carries a bearer token.`,
+        );
+      }
     }
   }
-  atomicWriteToml(configPath, nextText, crlf);
+  atomicWriteToml(configPath, nextText, crlf, !helperMode);
 
   return { configPath, replacedPrior: hadBlock, backupPath, notes };
 }

@@ -117,6 +117,13 @@ Parse canonical `ops/tasks` headings (`## P0 — Urgent`, `## P1 — Today`,
 1. <Top priority tied to earliest meeting or hardest deadline>
 ```
 
+## Remote / Thin-Client Mode
+
+- **Bind discovery and reads to one connection:** check transport once via `<root>/bin/gbrain whoami --json` (or MCP `whoami`) and keep all reads on that **same** MCP connection or verified absolute `<root>/bin/gbrain` launcher — never mix MCP `whoami` with ambient `gbrain` on `PATH`. When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`; never infer host CLI authority from `transport === "stdio"` alone.
+- **Capability check (OAuth & legacy):** check needed read ops (`open_loops`, `list_pages`, `get_page`, `whois`, `get_timeline`, `search`, `query`) in `available_operations`. When `whoami` omits `available_operations` (such as `transport === "legacy"` or older hosts), check the authenticated `gbrain://capabilities` resource / MCP `capabilities` (or fall back to `scopes`) rather than treating absent metadata as denied. If `open_loops`, `whois`, or `get_timeline` is genuinely unavailable, degrade to available reads (`list_pages`, `get_page`, `search`, `query`) and explicitly disclose skipped sections.
+- **Open loops on thin clients (prefer MCP `open_loops`):** on current thin clients, CLI `gbrain waiting --json` calls the local engine and refuses with `requires_local_engine` (`--stale-ok` does not bypass that refusal). Use MCP `open_loops({ group_by: "none", limit: 50 })` directly (preserving Phase 2's limit) and inspect `stale`, `stale_sources` (non-empty even when `stale` is `false` on partial staleness), and `truncated` — disclose any truncation (`count` vs returned rows) and any stale source explicitly. On CLI-only thin clients where `gbrain waiting --json` refuses with `requires_local_engine`, disclose Open Threads as unavailable rather than retrying `--stale-ok`.
+- **Stale open loops & host-only sync:** when `open_loops` (or a remotely routed `gbrain waiting --json`) reports stale data, never run `gbrain sync` (`requires_local_engine`, `fix.actor: "host_admin"`) or `gbrain google` (local-only credential vault) from a thin client — relay the host-admin sync command to the operator, and if continuing with stale rows prominently stamp the Open Threads section **STALE**.
+
 ## When it fails
 
 Follow the [agent operator protocol](../conventions/agent-operator-protocol.md)

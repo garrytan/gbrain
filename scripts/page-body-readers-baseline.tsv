@@ -355,6 +355,8 @@ src/core/fence-repair/tier1.ts	pageHasFenceText	field	STREAM
 src/core/fts-language.ts	pageSearchVectorTriggerFnSql	sql	LEAD	
 src/core/generations/adapters/atoms.ts	atomGenerationAdapter	sql	META	input size only: body_bytes for a segmented page, octet_length of an inline page columns (pages leave body_bytes NULL inline)
 src/core/generations/adapters/chronicle-events.ts	chronicleEventAdapter	field	NONE	restoreItem reads the body field of a ledger preimage JSON copy; segmented and oversize pages have no preimage
+src/core/generations/adapters/chronicle-events.ts	eventHashesAsWritten	call:contentHash	INLINE	recomputes as-written contentHash for inline Life Chronicle event pages (#11370); segmented pages return [] via isSegmentedPage guard before any body read
+src/core/generations/adapters/chronicle-events.ts	eventHashesAsWritten	field	INLINE	reads compiled_truth/timeline of inline Life Chronicle event pages (#11370); segmented pages return [] via isSegmentedPage guard before any body read
 src/core/generations/adapters/chronicle-events.ts	writeEventPage	call:putPage	INLINE	writes a Life Chronicle event page from the extractor's short proposal or a ledger preimage JSON copy; no stored page body is read
 src/core/generations/adapters/page.ts	markdownItem	field	NONE	reads the compiled_truth parseMarkdown returns for the producer's proposed markdown; no stored page body is read
 src/core/generations/adapters/page.ts	pageIdentityHash	field	INLINE	identity hash of a derived page item: a segmented row hashes its empty inline body and is held segmented_unsupported before any write, so no segmented page is rewritten or retired

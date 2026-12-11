@@ -29,6 +29,12 @@ and `writes_pages: true` so GBrain's filing audit covers optional saves).
 - **Side effects:** paid external API call (after consent) and optional page
   write under `research/` (after separate save/extraction consent).
 
+## Remote / Thin-Client Mode
+
+- **Bind discovery, reads, and saves to one connection:** check transport once via `<root>/bin/gbrain whoami --json` (or MCP `whoami`) and keep baseline reads and optional saves on that **same** MCP connection or verified absolute `<root>/bin/gbrain` launcher — never mix MCP `whoami` with ambient `gbrain` on `PATH`. When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`; never infer host CLI authority from `transport === "stdio"` alone.
+- **Baseline grants vs hosted `perplexityResearch` discovery:** verify ONLY baseline ops (`search`, `query`, `get_page`, `list_pages`) and optional save ops (`put_page`, `get_write_request`) against the baseline brain's grant (saves require effective write permission `"write"` or `"admin"` in `scopes`, `write_source !== null`, and an allowed `research/` path under `direct_write.prefixes`; when `whoami` omits `available_operations` or `direct_write` on `legacy` or older hosts, check `gbrain://capabilities` / MCP `capabilities` or fall back to effective `scopes` and `write_source`). Discover Transport B (`perplexityResearch`) separately on the **hosted `gbrain.io` MCP connection's advertised tool list** (self-hosted core registries do not list `perplexityResearch`); otherwise use Transport A (Direct `/v1/agent` with `PERPLEXITY_API_KEY` on stdin after consent), or degrade cleanly to the GBrain baseline summary alone.
+- **Host-only config (`requires_local_engine`, `fix.actor: "host_admin"`):** `gbrain config set facts.extraction_enabled false` cannot run from a thin client; disclose that host extraction policy governs saved pages and ask the brain host operator if it must be changed.
+
 ## Step 1: Establish the GBrain baseline first (read-only, keyword-first)
 
 Before touching the web or calling any paid embedding/search model, inspect
@@ -82,8 +88,9 @@ Requires `PERPLEXITY_API_KEY` in environment.
   automatically (no manual edits to the command required).
 - **Key safety & HTTP error checks:** pass the bearer header via stdin
   (`-H @-`, never on `curl`'s command line), set `--max-time 60`, capture the
-  HTTP status code, and verify `HTTP 200` plus `.status == "completed"` (and
-  no `.error`) BEFORE parsing — never silently emit empty JSON on 4xx/5xx!
+  HTTP status code, and strictly require `HTTP 200`, `.status == "completed"`
+  (no `.error`, no missing/null status such as `{}`), and non-empty usable
+  `output_text` BEFORE emitting results — never silently emit empty JSON!
 
 ```bash
 # Set TOPIC, KNOWN, and BASELINE_DATE ("YYYY-MM-DD" or "none")
@@ -127,14 +134,19 @@ if [ "$HTTP_CODE" != "200" ]; then
 fi
 
 jq -e '
-  if .error or (.status and .status != "completed") then
-    error("Perplexity response not completed: " + (.status // "error"))
+  if (type != "object") or .error or (.status != "completed") then
+    error("Perplexity response not completed: " + ((if type == "object" then .status else null end // "missing_status") | tostring))
   else
-    {
-      text: ([.output[]? | select(.type == "message") | .content[]? | select(.type == "output_text") | .text] | join("\n")),
-      # Preserve exact provider result order so inline [1], [2] markers stay aligned (never unique_by(.url), which sorts alphabetically!)
-      citations: ([.output[]? | select(.type == "search_results") | .results[]? | {title, url, date}] | to_entries | map({index: (.key + 1), title: .value.title, url: .value.url, date: .value.date}))
-    }
+    ([.output[]? | select(.type == "message") | .content[]? | select(.type == "output_text") | .text | strings] | join("\n")) as $text |
+    if ($text | gsub("^\\s+|\\s+$"; "") | length) == 0 then
+      error("Perplexity response completed without usable text")
+    else
+      {
+        text: $text,
+        # Preserve exact provider result order so inline [1], [2] markers stay aligned (never unique_by(.url), which sorts alphabetically!)
+        citations: ([.output[]? | select(.type == "search_results") | .results[]? | {title, url, date}] | to_entries | map({index: (.key + 1), title: .value.title, url: .value.url, date: .value.date}))
+      }
+    end
   end
 ' "$TMP_BODY"
 ```

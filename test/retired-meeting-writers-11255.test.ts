@@ -7,7 +7,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { extractPageLinks, makeResolver, type LinkExtractionPack } from '../src/core/link-extraction.ts';
 import { extractLinksFromFile } from '../src/commands/extract.ts';
 import { isRetiredPageFrontmatter, retiredPageSql } from '../src/core/entities/resolve.ts';
-import { extractTimelineFromMeetings } from '../src/core/extract-timeline-from-meetings.ts';
+import { extractTimelineFromMeetings, MEETING_TIMELINE_INTENT } from '../src/core/extract-timeline-from-meetings.ts';
+import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { operationsByName } from '../src/core/operations.ts';
@@ -840,4 +841,539 @@ describe('#11255 — retired meeting pages skipped across attendee links, timeli
     );
     expect(evtAfter.deleted_at).not.toBeNull();
   });
+
+  test('GST-5974 #1: unmanaged extractTimelineFromMeetings skips meetings quarantined after scan with unchanged content_hash', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-tl-quar', 'src-tl-quar', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/alice-quar', '---\ntype: person\ntitle: Alice Quar\n---\n', { noEmbed: true, sourceId: 'src-tl-quar' });
+    await importFromContent(engine, 'meetings/quar-race', '---\ntype: meeting\ntitle: Quar Race Meeting\ndate: 2026-06-08\n---\n\nDiscussed with Alice Quar.\n', { noEmbed: true, sourceId: 'src-tl-quar' });
+    await engine.addLinksBatch([
+      { from_slug: 'people/alice-quar', to_slug: 'meetings/quar-race', from_source_id: 'src-tl-quar', to_source_id: 'src-tl-quar', origin_slug: 'meetings/quar-race', origin_source_id: 'src-tl-quar', link_type: 'attended', link_source: 'frontmatter' },
+    ]);
+    const [before] = await engine.executeRaw<{ content_hash: string }>(
+      "SELECT content_hash FROM pages WHERE source_id = 'src-tl-quar' AND slug = 'meetings/quar-race'",
+    );
+
+    let quarantined = false;
+    const origExec = engine.executeRaw.bind(engine);
+    (engine as any).executeRaw = async (...args: any[]) => {
+      const res = await (origExec as any)(...args);
+      if (!quarantined && typeof args[0] === 'string' && args[0].includes("l.link_type = 'attended'")) {
+        quarantined = true;
+        delete (engine as any).executeRaw;
+        await origExec(
+          `UPDATE pages SET frontmatter = frontmatter || '{"quarantine":{"reason":"junk_pattern","detail":"toctou","assessed_at":"2026-06-08T00:00:00.000Z"}}'::jsonb WHERE source_id = 'src-tl-quar' AND slug = 'meetings/quar-race'`,
+        );
+      }
+      return res;
+    };
+    try {
+      const res = await extractTimelineFromMeetings(engine, { sourceIdFilter: 'src-tl-quar' });
+      expect(res.entries_created).toBe(0);
+    } finally {
+      delete (engine as any).executeRaw;
+    }
+    const [after] = await engine.executeRaw<{ content_hash: string }>(
+      "SELECT content_hash FROM pages WHERE source_id = 'src-tl-quar' AND slug = 'meetings/quar-race'",
+    );
+    expect(after.content_hash).toBe(before.content_hash);
+    const tl = await engine.getTimeline('people/alice-quar', { sourceId: 'src-tl-quar' });
+    expect(tl).toEqual([]);
+  });
+
+  test('GST-5974 #2a: unmanaged extractTimelineFromMeetings drops rows when meeting slug is renamed before flush', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-tl-rename', 'src-tl-rename', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/alice-rename', '---\ntype: person\ntitle: Alice Rename\n---\n', { noEmbed: true, sourceId: 'src-tl-rename' });
+    await importFromContent(engine, 'meetings/rename-before', '---\ntype: meeting\ntitle: Rename Race Meeting\ndate: 2026-06-08\n---\n\nDiscussed with Alice Rename.\n', { noEmbed: true, sourceId: 'src-tl-rename' });
+    await engine.addLinksBatch([
+      { from_slug: 'people/alice-rename', to_slug: 'meetings/rename-before', from_source_id: 'src-tl-rename', to_source_id: 'src-tl-rename', origin_slug: 'meetings/rename-before', origin_source_id: 'src-tl-rename', link_type: 'attended', link_source: 'frontmatter' },
+    ]);
+
+    let renamed = false;
+    const origExec = engine.executeRaw.bind(engine);
+    (engine as any).executeRaw = async (...args: any[]) => {
+      const res = await (origExec as any)(...args);
+      if (!renamed && typeof args[0] === 'string' && args[0].includes("l.link_type = 'attended'")) {
+        renamed = true;
+        delete (engine as any).executeRaw;
+        await origExec(
+          "UPDATE pages SET slug = 'meetings/rename-after' WHERE source_id = 'src-tl-rename' AND slug = 'meetings/rename-before'",
+        );
+      }
+      return res;
+    };
+    try {
+      const res = await extractTimelineFromMeetings(engine, { sourceIdFilter: 'src-tl-rename' });
+      expect(res.entries_created).toBe(0);
+    } finally {
+      delete (engine as any).executeRaw;
+    }
+    const tl = await engine.getTimeline('people/alice-rename', { sourceId: 'src-tl-rename' });
+    expect(tl).toEqual([]);
+  });
+
+  test('GST-5974 #2b: managed extractTimelineFromMeetings pins content_hash and rechecks quarantine before apply', async () => {
+    await managedBrain(async ({ engine: managed, ctx }) => {
+      await operationsByName.put_page.handler(ctx, {
+        slug: 'meetings/hash-race', type: 'meeting', title: 'Hash Race Meeting',
+        content: '---\ntype: meeting\ntitle: Hash Race Meeting\ndate: 2026-06-08\n---\n\nDiscussed launch with Alice HashRace.\n',
+        no_embed: true,
+      });
+
+      // Race 1: meeting body/content_hash changes through coordinator after scan (same title, slug, tier) -> apply must drop stale row
+      let mutatedHash = false;
+      const origReadSnap = managed.readPageSnapshot.bind(managed);
+      (managed as any).readPageSnapshot = async (...args: any[]) => {
+        const snap = await (origReadSnap as any)(...args);
+        if (!mutatedHash && args[0] === 'people/alice-hash') {
+          mutatedHash = true;
+          delete (managed as any).readPageSnapshot;
+          const mSnap = await origReadSnap('meetings/hash-race', { sourceId: 'default' });
+          await operationsByName.put_page.handler(ctx, {
+            slug: 'meetings/hash-race', type: 'meeting', title: 'Hash Race Meeting',
+            expected_revision: mSnap!.revision,
+            content: '---\ntype: meeting\ntitle: Hash Race Meeting\ndate: 2026-06-08\n---\n\nUnrelated follow-up notes only.\n',
+            no_embed: true,
+          });
+        }
+        return snap;
+      };
+      try {
+        const res = await extractTimelineFromMeetings(managed);
+        expect(res.batch_errors).toBe(0);
+        expect(res.entries_created).toBe(0);
+      } finally {
+        delete (managed as any).readPageSnapshot;
+      }
+      expect(await managed.getTimeline('people/alice-hash', { sourceId: 'default' })).toEqual([]);
+
+      // Restore body mentioning Alice HashRace so the second race scans the meeting, then quarantine it with unchanged content_hash right before apply
+      const mSnap2 = await managed.readPageSnapshot('meetings/hash-race', { sourceId: 'default' });
+      await operationsByName.put_page.handler(ctx, {
+        slug: 'meetings/hash-race', type: 'meeting', title: 'Hash Race Meeting',
+        expected_revision: mSnap2!.revision,
+        content: '---\ntype: meeting\ntitle: Hash Race Meeting\ndate: 2026-06-08\n---\n\nDiscussed launch with Alice HashRace.\n',
+        no_embed: true,
+      });
+      const [beforeQuar] = await managed.executeRaw<{ content_hash: string }>(
+        "SELECT content_hash FROM pages WHERE source_id = 'default' AND slug = 'meetings/hash-race'",
+      );
+
+      let quarantined = false;
+      const origReadSnap2 = managed.readPageSnapshot.bind(managed);
+      (managed as any).readPageSnapshot = async (...args: any[]) => {
+        const snap = await (origReadSnap2 as any)(...args);
+        if (!quarantined && args[0] === 'people/alice-hash') {
+          quarantined = true;
+          delete (managed as any).readPageSnapshot;
+          await managed.transaction(async tx => {
+            await tx.executeRaw(`SELECT set_config('gbrain.write_sources','["default"]',true),set_config('gbrain.persistence_protocol','2',true)`);
+            await tx.executeRaw(
+              `UPDATE pages SET frontmatter = frontmatter || '{"quarantine":{"reason":"junk_pattern","detail":"managed-toctou","assessed_at":"2026-06-08T00:00:00.000Z"}}'::jsonb WHERE source_id = 'default' AND slug = 'meetings/hash-race'`,
+            );
+          });
+        }
+        return snap;
+      };
+      try {
+        const res = await extractTimelineFromMeetings(managed);
+        expect(res.batch_errors).toBe(0);
+        expect(res.entries_created).toBe(0);
+      } finally {
+        delete (managed as any).readPageSnapshot;
+      }
+      const [afterQuar] = await managed.executeRaw<{ content_hash: string }>(
+        "SELECT content_hash FROM pages WHERE source_id = 'default' AND slug = 'meetings/hash-race'",
+      );
+      expect(afterQuar.content_hash).toBe(beforeQuar.content_hash);
+      expect(await managed.getTimeline('people/alice-hash', { sourceId: 'default' })).toEqual([]);
+    }, {
+      setup: async ({ engine: seedEngine }) => {
+        await seedEngine.putPage('people/alice-hash', { type: 'person', title: 'Alice HashRace', compiled_truth: 'Person.', timeline: '', frontmatter: {} });
+      },
+    });
+  }, 180_000);
+
+  test('GST-5974 #3: stale-checkout replaceFileLinks preserves explicit body wikilink mentions on DB-retired meetings without restoring inferred attendance', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-stale-mentions', 'src-stale-mentions', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    for (const [slug, title] of [
+      ['people/alice-stale', 'Alice Stale'],
+      ['people/bob-stale', 'Bob Stale'],
+      ['people/carol-stale', 'Carol Stale'],
+      ['people/dave-stale', 'Dave Stale'],
+    ]) {
+      await importFromContent(engine, slug, `---\ntype: person\ntitle: ${title}\n---\n`, { noEmbed: true, sourceId: 'src-stale-mentions' });
+    }
+    await importFromContent(
+      engine,
+      'meetings/stale-checkout',
+      '---\ntype: meeting\ntitle: Stale Checkout Meeting\nmerged_into: meetings/live-other\n---\n\nArchived notes.\n',
+      { noEmbed: true, sourceId: 'src-stale-mentions' },
+    );
+    // Pre-existing stale owned attended edge from before retirement must be retracted
+    await engine.addLink('people/bob-stale', 'meetings/stale-checkout', 'stale attended', 'attended', 'markdown', 'meetings/stale-checkout', undefined,
+      { fromSourceId: 'src-stale-mentions', toSourceId: 'src-stale-mentions', originSourceId: 'src-stale-mentions' });
+
+    const staleDiskContent = [
+      '---',
+      'type: meeting',
+      'title: Stale Checkout Meeting',
+      'attendees:',
+      '  - Carol Stale',
+      '---',
+      '',
+      '## Attendees',
+      '- [[people/alice-stale]]',
+      '- Bob Stale',
+      '',
+      '## Notes',
+      'Discussed launch milestones with [[people/dave-stale]].',
+    ].join('\n');
+
+    const allSlugs = new Set(['people/alice-stale', 'people/bob-stale', 'people/carol-stale', 'people/dave-stale', 'meetings/stale-checkout']);
+    const pageTypes = new Map([
+      ['people/alice-stale', 'person'],
+      ['people/bob-stale', 'person'],
+      ['people/carol-stale', 'person'],
+      ['people/dave-stale', 'person'],
+      ['meetings/stale-checkout', 'meeting'],
+    ]);
+    const fileLinks = await extractLinksFromFile(staleDiskContent, 'meetings/stale-checkout.md', allSlugs, {
+      includeFrontmatter: true,
+      pageTypes,
+      sourceId: 'src-stale-mentions',
+    });
+    expect(fileLinks.some(l => l.link_type === 'attended' && l.from_slug === 'people/alice-stale')).toBe(true);
+    expect(fileLinks.some(l => l.link_type === 'attended' && l.from_slug === 'people/bob-stale')).toBe(true);
+    expect(fileLinks.some(l => l.link_type === 'attended' && l.from_slug === 'people/carol-stale')).toBe(true);
+
+    const ownership = await fileLinkOwnership(engine, 'src-stale-mentions');
+    const snap = await engine.readPageSnapshot('meetings/stale-checkout', { sourceId: 'src-stale-mentions' });
+    expect(snap).not.toBeNull();
+    await replaceFileLinks(engine, 'meetings/stale-checkout', 'src-stale-mentions', fileLinks, true, snap!, ownership, staleDiskContent, {
+      pack: null,
+      globalBasename: false,
+    });
+
+    const dbLinks = await engine.executeRaw<{ from_slug: string; to_slug: string; link_type: string; link_source: string | null }>(
+      `SELECT pf.slug AS from_slug, pt.slug AS to_slug, l.link_type, l.link_source
+         FROM links l
+         JOIN pages pf ON pf.id = l.from_page_id
+         JOIN pages pt ON pt.id = l.to_page_id
+        WHERE pf.source_id = 'src-stale-mentions'
+        ORDER BY pf.slug, pt.slug, l.link_type`,
+    );
+    expect(dbLinks.filter(l => l.link_type === 'attended')).toEqual([]);
+    expect(dbLinks.map(l => `${l.from_slug}->${l.to_slug}:${l.link_type}`)).toEqual([
+      'meetings/stale-checkout->people/alice-stale:mentions',
+      'meetings/stale-checkout->people/dave-stale:mentions',
+    ]);
+
+    // Bare wikilink inside ## Attendees with globalBasename: true also downgrades to wikilink_basename (wikilink-resolved), never attended
+    const bareStaleContent = [
+      '---',
+      'type: meeting',
+      'title: Stale Checkout Meeting',
+      '---',
+      '',
+      '## Attendees',
+      '- [[Alice Stale]]',
+      '- Bob Stale',
+    ].join('\n');
+    const bareLinks = await extractLinksFromFile(bareStaleContent, 'meetings/stale-checkout.md', allSlugs, {
+      includeFrontmatter: false,
+      globalBasename: true,
+      pageTypes,
+      sourceId: 'src-stale-mentions',
+    });
+    expect(bareLinks.some(l => l.link_type === 'attended' && l.from_slug === 'people/alice-stale')).toBe(true);
+    const snap2 = await engine.readPageSnapshot('meetings/stale-checkout', { sourceId: 'src-stale-mentions' });
+    await replaceFileLinks(engine, 'meetings/stale-checkout', 'src-stale-mentions', bareLinks, false, snap2!, ownership, bareStaleContent, {
+      pack: null,
+      globalBasename: true,
+    });
+    const dbLinks2 = await engine.executeRaw<{ from_slug: string; to_slug: string; link_type: string; link_source: string | null }>(
+      `SELECT pf.slug AS from_slug, pt.slug AS to_slug, l.link_type, l.link_source
+         FROM links l
+         JOIN pages pf ON pf.id = l.from_page_id
+         JOIN pages pt ON pt.id = l.to_page_id
+        WHERE pf.source_id = 'src-stale-mentions'
+        ORDER BY pf.slug, pt.slug, l.link_type`,
+    );
+    expect(dbLinks2.filter(l => l.link_type === 'attended')).toEqual([]);
+    expect(dbLinks2.map(l => `${l.from_slug}->${l.to_slug}:${l.link_type}:${l.link_source}`)).toEqual([
+      'meetings/stale-checkout->people/alice-stale:wikilink_basename:wikilink-resolved',
+    ]);
+
+    // Review p1/p2: unfiltered production extractLinksFromFile + replaceFileLinks preserves nearest-ancestor
+    // and renamed slug_aliases body endpoints while never publishing stale YAML wikilinks when includeFrontmatter=false
+    await importFromContent(engine, 'meetings/alice-near', '---\ntype: person\ntitle: Alice Near\n---\n', { noEmbed: true, sourceId: 'src-stale-mentions' });
+    await importFromContent(engine, 'alice-near', '---\ntype: person\ntitle: Alice Root\n---\n', { noEmbed: true, sourceId: 'src-stale-mentions' });
+    await importFromContent(engine, 'people/dave-renamed', '---\ntype: person\ntitle: Dave Renamed\n---\n', { noEmbed: true, sourceId: 'src-stale-mentions' });
+    await engine.executeRaw(
+      "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('src-stale-mentions', 'people/dave-old', 'people/dave-renamed') ON CONFLICT DO NOTHING",
+    );
+    const ancestorAndAliasContent = [
+      '---',
+      'type: meeting',
+      'title: Stale Checkout Meeting',
+      'attendees:',
+      '  - Carol Stale',
+      '---',
+      '',
+      '## Attendees',
+      '- [[alice-near]]',
+      '- [[people/dave-old]]',
+      '- Bob Stale',
+    ].join('\n');
+    const aliasesNear = new Map([['people/dave-old', 'people/dave-renamed']]);
+    const allSlugsNear = new Set([...allSlugs, 'meetings/alice-near', 'alice-near', 'people/dave-renamed', 'people/dave-old']);
+    const pageTypesNear = new Map([...pageTypes, ['meetings/alice-near', 'person'], ['alice-near', 'person'], ['people/dave-renamed', 'person']]);
+    const nearLinks = await extractLinksFromFile(ancestorAndAliasContent, 'meetings/stale-checkout.md', allSlugsNear, {
+      includeFrontmatter: false,
+      globalBasename: false,
+      pageTypes: pageTypesNear,
+      aliases: aliasesNear,
+      sourceId: 'src-stale-mentions',
+    });
+    const ownershipNear = await fileLinkOwnership(engine, 'src-stale-mentions');
+    const snap3 = await engine.readPageSnapshot('meetings/stale-checkout', { sourceId: 'src-stale-mentions' });
+    await replaceFileLinks(engine, 'meetings/stale-checkout', 'src-stale-mentions', nearLinks, false, snap3!, ownershipNear, ancestorAndAliasContent, {
+      pack: null,
+      globalBasename: false,
+    });
+    const dbLinks3 = await engine.executeRaw<{ from_slug: string; to_slug: string; link_type: string }>(
+      `SELECT pf.slug AS from_slug, pt.slug AS to_slug, l.link_type
+         FROM links l
+         JOIN pages pf ON pf.id = l.from_page_id
+         JOIN pages pt ON pt.id = l.to_page_id
+        WHERE pf.source_id = 'src-stale-mentions'
+        ORDER BY pf.slug, pt.slug, l.link_type`,
+    );
+    expect(dbLinks3.filter(l => l.link_type === 'attended')).toEqual([]);
+    expect(dbLinks3.map(l => `${l.from_slug}->${l.to_slug}:${l.link_type}`)).toEqual([
+      'meetings/stale-checkout->meetings/alice-near:mentions',
+      'meetings/stale-checkout->people/dave-renamed:mentions',
+    ]);
+
+    // replaceFileLinks itself passes head.body (never YAML frontmatter) into extractPageLinks / explicitBodyMarkdownTargets
+    const yamlOnlyWikilinkContent = [
+      '---',
+      'type: meeting',
+      'title: Stale Checkout Meeting',
+      'attendees:',
+      '  - "[[people/carol-stale]]"',
+      '---',
+      '',
+      'General notes only.',
+    ].join('\n');
+    const snap4 = await engine.readPageSnapshot('meetings/stale-checkout', { sourceId: 'src-stale-mentions' });
+    const replaced4 = await replaceFileLinks(engine, 'meetings/stale-checkout', 'src-stale-mentions', [], false, snap4!, ownershipNear, yamlOnlyWikilinkContent, {
+      pack: null,
+      globalBasename: false,
+    });
+    expect(replaced4).toBeUndefined();
+    const dbLinks4 = await engine.executeRaw<{ to_slug: string }>(
+      `SELECT pt.slug AS to_slug
+         FROM links l
+         JOIN pages pf ON pf.id = l.from_page_id
+         JOIN pages pt ON pt.id = l.to_page_id
+        WHERE pf.source_id = 'src-stale-mentions' AND pt.slug = 'people/carol-stale'`,
+    );
+    expect(dbLinks4).toEqual([]);
+
+    // Regression guard: a live meeting whose body starts with a Markdown horizontal rule (---) keeps linked and plain-text attendance
+    const hrMeetingContent = [
+      '---',
+      'type: meeting',
+      'title: Horizontal Rule Sync',
+      '---',
+      '---',
+      '## Attendees',
+      '- [[people/alice-stale]]',
+      '- Bob Stale',
+    ].join('\n');
+    const hrLinks = await extractLinksFromFile(hrMeetingContent, 'meetings/hr-sync.md', new Set([...allSlugsNear, 'meetings/hr-sync']), {
+      includeFrontmatter: false,
+      globalBasename: false,
+      pageTypes: new Map([...pageTypesNear, ['meetings/hr-sync', 'meeting']]),
+      sourceId: 'src-stale-mentions',
+    });
+    expect(hrLinks.filter(l => l.link_type === 'attended').map(l => `${l.from_slug}->${l.to_slug}`).sort()).toEqual([
+      'people/alice-stale->meetings/hr-sync',
+      'people/bob-stale->meetings/hr-sync',
+    ]);
+    await importFromContent(engine, 'meetings/hr-sync', hrMeetingContent, { noEmbed: true, sourceId: 'src-stale-mentions' });
+    const hrOwnership = await fileLinkOwnership(engine, 'src-stale-mentions');
+    const hrSnap = await engine.readPageSnapshot('meetings/hr-sync', { sourceId: 'src-stale-mentions' });
+    await replaceFileLinks(engine, 'meetings/hr-sync', 'src-stale-mentions', hrLinks, false, hrSnap!, hrOwnership, hrMeetingContent, {
+      pack: null,
+      globalBasename: false,
+    });
+    const hrDbLinks = await engine.executeRaw<{ from_slug: string; to_slug: string; link_type: string }>(
+      `SELECT pf.slug AS from_slug, pt.slug AS to_slug, l.link_type
+         FROM links l
+         JOIN pages pf ON pf.id = l.from_page_id
+         JOIN pages pt ON pt.id = l.to_page_id
+        WHERE pf.source_id = 'src-stale-mentions' AND pt.slug = 'meetings/hr-sync'
+        ORDER BY pf.slug, l.link_type`,
+    );
+    expect(hrDbLinks.map(l => `${l.from_slug}->${l.to_slug}:${l.link_type}`)).toEqual([
+      'people/alice-stale->meetings/hr-sync:attended',
+      'people/bob-stale->meetings/hr-sync:attended',
+    ]);
+  });
+
+  test('GST-5974 review p1 (Astra #3 & #4 / Opus #1): revalidates removed attended edges before publication and keeps target quarantine consistent with scan', async () => {
+    // 1. Unmanaged: edge-only target whose attended edge is deleted before flush must not receive a timeline row
+    await engine.executeRaw(
+      "INSERT INTO sources (id, name, local_path, config) VALUES ('src-edge-race', 'src-edge-race', NULL, '{}'::jsonb) ON CONFLICT (id) DO NOTHING",
+    );
+    await importFromContent(engine, 'people/alice-edge', '---\ntype: person\ntitle: Alice Edge\n---\n', { noEmbed: true, sourceId: 'src-edge-race' });
+    await importFromContent(engine, 'meetings/edge-only', '---\ntype: meeting\ntitle: Edge Only Sync\ndate: 2026-06-10\n---\n\nGeneral roadmap review.\n', { noEmbed: true, sourceId: 'src-edge-race' });
+    await engine.addLinksBatch([
+      { from_slug: 'people/alice-edge', to_slug: 'meetings/edge-only', from_source_id: 'src-edge-race', to_source_id: 'src-edge-race', origin_slug: 'meetings/edge-only', origin_source_id: 'src-edge-race', link_type: 'attended', link_source: 'markdown' },
+    ]);
+    let deletedEdge = false;
+    const origExec = engine.executeRaw.bind(engine);
+    (engine as any).executeRaw = async (...args: any[]) => {
+      const res = await (origExec as any)(...args);
+      if (!deletedEdge && typeof args[0] === 'string' && args[0].includes("l.link_type = 'attended'")) {
+        deletedEdge = true;
+        delete (engine as any).executeRaw;
+        await origExec("DELETE FROM links WHERE link_type = 'attended' AND to_page_id = (SELECT id FROM pages WHERE source_id = 'src-edge-race' AND slug = 'meetings/edge-only')");
+      }
+      return res;
+    };
+    try {
+      const res = await extractTimelineFromMeetings(engine, { sourceIdFilter: 'src-edge-race' });
+      expect(res.entries_created).toBe(0);
+    } finally {
+      delete (engine as any).executeRaw;
+    }
+    expect(await engine.getTimeline('people/alice-edge', { sourceId: 'src-edge-race' })).toEqual([]);
+
+    // 2. Managed: edge-only target whose attended edge is removed before apply must not receive a timeline row,
+    //    while a quarantined target attendee (still scanned) does not spin into stale retries
+    await managedBrain(async ({ engine: managed }) => {
+      let deletedManagedEdge = false;
+      const origReadSnap = managed.readPageSnapshot.bind(managed);
+      (managed as any).readPageSnapshot = async (...args: any[]) => {
+        const snap = await (origReadSnap as any)(...args);
+        if (!deletedManagedEdge && args[0] === 'people/alice-medge') {
+          deletedManagedEdge = true;
+          delete (managed as any).readPageSnapshot;
+          await managed.executeRaw("DELETE FROM links WHERE link_type = 'attended' AND to_page_id = (SELECT id FROM pages WHERE source_id = 'default' AND slug = 'meetings/medge-only')");
+        }
+        return snap;
+      };
+      try {
+        const res = await extractTimelineFromMeetings(managed);
+        expect(res.batch_errors).toBe(0);
+        expect(res.entries_created).toBe(0);
+      } finally {
+        delete (managed as any).readPageSnapshot;
+      }
+      expect(await managed.getTimeline('people/alice-medge', { sourceId: 'default' })).toEqual([]);
+
+      // Quarantined attendee page stays consistent with scan (does not create infinite stale requests on rerun)
+      await managed.addLinksBatch([{ from_slug: 'people/bob-qtarget', to_slug: 'meetings/medge-only', link_type: 'attended', link_source: 'manual' }]);
+      const firstQ = await extractTimelineFromMeetings(managed);
+      expect(firstQ.entries_created).toBe(1);
+      const reqCountAfterFirst = Number((await managed.executeRaw<{ n: string }>("SELECT count(*) AS n FROM persistence_requests WHERE slug = 'people/bob-qtarget'"))[0]!.n);
+      const secondQ = await extractTimelineFromMeetings(managed);
+      expect(secondQ.entries_created).toBe(0);
+      const reqCountAfterSecond = Number((await managed.executeRaw<{ n: string }>("SELECT count(*) AS n FROM persistence_requests WHERE slug = 'people/bob-qtarget'"))[0]!.n);
+      expect(reqCountAfterSecond).toBe(reqCountAfterFirst);
+
+    }, {
+      setup: async ({ engine: seedEngine }) => {
+        await seedEngine.putPage('people/alice-medge', { type: 'person', title: 'Alice MEdge', compiled_truth: 'Person.', timeline: '', frontmatter: {} });
+        await seedEngine.putPage('people/bob-qtarget', {
+          type: 'person', title: 'Bob QTarget', compiled_truth: 'Person.', timeline: '',
+          frontmatter: { quarantine: { reason: 'junk_pattern', detail: 'target-check', assessed_at: '2026-06-10T00:00:00.000Z' } },
+        });
+        await seedEngine.putPage('meetings/medge-only', {
+          type: 'meeting', title: 'MEdge Sync', compiled_truth: 'General roadmap review.', timeline: '',
+          frontmatter: { date: '2026-06-10' }, effective_date: new Date('2026-06-10T00:00:00.000Z'),
+        });
+        await seedEngine.addLinksBatch([{ from_slug: 'people/alice-medge', to_slug: 'meetings/medge-only', link_type: 'attended', link_source: 'manual' }]);
+      },
+    });
+
+    // 3. Review p2 Astra #3 & #4: retyping an attendee away from person drops attended-only rows;
+    //    legacy pre-upgrade intents (via omitted) fail closed without a live person attended edge,
+    //    and body-mentioned targets publish with explicit via: 'body' + pinned meeting_content_hash
+    await managedBrain(async ({ engine: managed }) => {
+      const [medgeRow] = await managed.executeRaw<{ id: number; content_hash: string | null }>("SELECT id, content_hash FROM pages WHERE slug = 'meetings/medge-only'");
+      await managed.transaction(async tx => {
+        await tx.executeRaw(`SELECT set_config('gbrain.write_sources','["default"]',true),set_config('gbrain.persistence_protocol','2',true)`);
+        await tx.executeRaw("UPDATE pages SET type = 'note' WHERE slug = 'people/retype-target'");
+      });
+      const auth = (await maintenancePreflight(managed, 'default'))!;
+      const retypeSnap = (await managed.readPageSnapshot('people/retype-target', { sourceId: 'default' }))!;
+      const retypeReceipt = await submitDatabaseMaintenanceIntent(managed, auth, 'people/retype-target', {
+        kind: MEETING_TIMELINE_INTENT,
+        expected_revision: retypeSnap.revision,
+        rows: [{
+          date: '2026-06-10', summary: 'Discussed in MEdge Sync', source: 'extract-timeline-from-meetings:meetings/medge-only',
+          meeting_id: Number(medgeRow!.id), meeting_content_hash: medgeRow!.content_hash ?? null, via: 'attended',
+        }],
+      }, crypto.randomUUID());
+      expect(Number(retypeReceipt.added ?? 0)).toBe(0);
+      expect(Number(retypeReceipt.stale_rows ?? 0)).toBe(1);
+      expect(await managed.getTimeline('people/retype-target', { sourceId: 'default' })).toEqual([]);
+
+      const aliceSnap = (await managed.readPageSnapshot('people/alice-legacy', { sourceId: 'default' }))!;
+      const legacyEdgeDrop = await submitDatabaseMaintenanceIntent(managed, auth, 'people/alice-legacy', {
+        kind: MEETING_TIMELINE_INTENT,
+        expected_revision: aliceSnap.revision,
+        rows: [{
+          date: '2026-06-10', summary: 'Discussed in MEdge Sync', source: 'extract-timeline-from-meetings:meetings/medge-only',
+          meeting_id: Number(medgeRow!.id),
+        }],
+      }, crypto.randomUUID());
+      expect(Number(legacyEdgeDrop.added ?? 0)).toBe(0);
+      expect(Number(legacyEdgeDrop.stale_rows ?? 0)).toBe(1);
+      expect(await managed.getTimeline('people/alice-legacy', { sourceId: 'default' })).toEqual([]);
+
+      const [bodyMtg] = await managed.executeRaw<{ id: number; content_hash: string | null }>("SELECT id, content_hash FROM pages WHERE slug = 'meetings/legacy-body'");
+      const acmeSnap = (await managed.readPageSnapshot('companies/acme-legacy', { sourceId: 'default' }))!;
+      const legacyBodyStale = await submitDatabaseMaintenanceIntent(managed, auth, 'companies/acme-legacy', {
+        kind: MEETING_TIMELINE_INTENT,
+        expected_revision: acmeSnap.revision,
+        rows: [{
+          date: '2026-06-11', summary: 'Discussed in Legacy Body Sync', source: 'extract-timeline-from-meetings:meetings/legacy-body',
+          meeting_id: Number(bodyMtg!.id),
+        }],
+      }, crypto.randomUUID());
+      expect(Number(legacyBodyStale.added ?? 0)).toBe(0);
+      expect(Number(legacyBodyStale.stale_rows ?? 0)).toBe(1);
+
+      const bodyRun = await extractTimelineFromMeetings(managed);
+      expect(bodyRun.batch_errors).toBe(0);
+      expect(bodyRun.entries_created).toBe(1);
+      expect((await managed.getTimeline('companies/acme-legacy', { sourceId: 'default' })).length).toBe(1);
+    }, {
+      setup: async ({ engine: seedEngine }) => {
+        await seedEngine.putPage('people/retype-target', { type: 'person', title: 'Retype Target', compiled_truth: 'Person.', timeline: '', frontmatter: {} });
+        await seedEngine.putPage('people/alice-legacy', { type: 'person', title: 'Alice Legacy', compiled_truth: 'Person.', timeline: '', frontmatter: {} });
+        await seedEngine.putPage('companies/acme-legacy', { type: 'company', title: 'Acme Legacy', compiled_truth: 'Company.', timeline: '', frontmatter: {} });
+        await seedEngine.putPage('meetings/medge-only', {
+          type: 'meeting', title: 'MEdge Sync', compiled_truth: 'General roadmap review.', timeline: '',
+          frontmatter: { date: '2026-06-10' }, effective_date: new Date('2026-06-10T00:00:00.000Z'),
+        });
+        await seedEngine.putPage('meetings/legacy-body', {
+          type: 'meeting', title: 'Legacy Body Sync', compiled_truth: 'Reviewed roadmap with Acme Legacy team.', timeline: '',
+          frontmatter: { date: '2026-06-11' }, effective_date: new Date('2026-06-11T00:00:00.000Z'),
+        });
+        await seedEngine.addLinksBatch([{ from_slug: 'people/retype-target', to_slug: 'meetings/medge-only', link_type: 'attended', link_source: 'manual' }]);
+      },
+    });
+  }, 180_000);
 });

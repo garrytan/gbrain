@@ -797,7 +797,7 @@ declare namespace postgres {
      * GBrain (GBRA-156): on any pool that pipelines inside a transaction, every statement `early` accepts, in order, is
      * sent behind BEGIN before BEGIN's answer; the first it refuses, and every later one, waits. The same rule applies.
      */
-    begin<T>(options: { mode?: string; first?: (statement: string) => boolean; early?: (statement: string) => boolean }, cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
+    begin<T>(options: { mode?: string; first?: (statement: string) => boolean; early?: (statement: string) => boolean; signal?: AbortSignal }, cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
 
     reserve(options?: { signal?: AbortSignal }): Promise<ReservedSql<TTypes>>
   }

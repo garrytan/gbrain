@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 350629,
-    "stdoutSha256": "af32b2fd5db463c8187fb877b29ae5f485a1a342981c5aaeaf5971697ba9737c",
+    "stdoutBytes": 350959,
+    "stdoutSha256": "9ce7f8410e733c21415569bd0fafb7a91673eedeae4e593d006fdfd5738917ed",
     "toolNames": [
       "remember",
       "entity",
@@ -581,7 +581,7 @@
               "type": "boolean"
             },
             "context": {
-              "description": "Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5).",
+              "description": "Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, max 5).",
               "type": "number"
             },
             "context_lines": {
@@ -5710,7 +5710,7 @@
         "scope": "write"
       },
       {
-        "description": "Submit a background job. Remote callers may submit sync, import, lint or lint-fix for their authenticated filesystem source. Other kinds require local CLI or a dedicated operation.",
+        "description": "Submit a background job. Non-idempotent — before retrying after an ambiguous error, inspect list_jobs first. Remote callers may submit sync, import, lint or lint-fix for their authenticated filesystem source (queue is clamped to \"default\" and priority to non-urgent 10). Other kinds require local CLI or a dedicated operation.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -5749,11 +5749,11 @@
               "type": "string"
             },
             "priority": {
-              "description": "Priority (0 = highest, default: 0)",
+              "description": "Priority (0 = highest, default: 0; clamped to 10 for remote callers so host priority-0 maintenance is never preempted)",
               "type": "number"
             },
             "queue": {
-              "description": "Queue name (default: \"default\")",
+              "description": "Queue name (default: \"default\"; clamped to \"default\" for remote callers)",
               "type": "string"
             },
             "timeout_ms": {
@@ -8406,7 +8406,7 @@
               "type": "string"
             },
             "question": {
-              "description": "Rank facts by relevance.",
+              "description": "Rank facts and search pages (prose).",
               "type": "string"
             },
             "return_unit": {

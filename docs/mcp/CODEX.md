@@ -150,6 +150,7 @@ variable. Where the token lives depends on the path:
 | --- | --- |
 | `gbrain connect <url> --token <token> --agent codex [--install]` (this page) | Your shell environment (`GBRAIN_REMOTE_TOKEN`); Codex's config stores only the variable name. |
 | `gbrain connect <url> --harness codex --credentials-file <handoff> --install` (the [machine handoff](../guides/hosted-harness-access.md)) | **Inline** in a managed, 0600 `[mcp_servers.<name>]` block in `~/.codex/config.toml`. |
+| `gbrain connect <url> --harness codex --credentials-file <handoff> --install --headers-helper` | **Private store** under `~/.gbrain/headers-helper/` (mode 0600); `config.toml` holds only `http_headers_helper` pointing at GBrain's isolated launcher, which prints `{"Authorization":"Bearer <token>"}` and auto-renews expiring OAuth tokens without editing `config.toml`. Renew manually via `--install --headers-helper --fresh-token` (do not print helper stdout in transcripts); if `credentials.json` leaks, `gbrain mcp admin revoke` the client. |
 | `gbrain bootstrap harness` (local agent-framework boxes) | **Inline** in the same managed block; stated in its consent block, removable with `gbrain bootstrap harness --remove`. |
 
 The inline paths exist because framework-spawned Codex inherits no shell
