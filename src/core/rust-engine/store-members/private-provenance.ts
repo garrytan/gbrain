@@ -213,21 +213,29 @@ export async function callerTiers(brain: StoreBrain, excludePrivate: unknown, ti
  * failure never pins the store as a copy.
  */
 const NATIVE_FLAG = Symbol.for('gbrain.rust-engine.nativeStore');
+const SEED_GENERATION = Symbol.for('gbrain.rust-engine.seedGeneration');
 /**
  * A seed transition (a fingerprint context bound, an import, a hold, a relation replace): the store is a copy from
- * here on, so its cached native flag flips to seeded and every caller policy that reaches it after refuses.
+ * here on, so its cached native flag flips to seeded and every caller policy that reaches it after refuses. The
+ * generation the transition bumped makes the seeded state sticky: an in-flight seed-id read that started before the
+ * claim and resolves after it cannot write its stale native answer over the seeded flag.
  */
 export function markStoreSeeded(handle: object): void {
-  (handle as object & { [NATIVE_FLAG]?: Promise<boolean> })[NATIVE_FLAG] = Promise.resolve(false);
+  const slot = handle as object & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number };
+  slot[SEED_GENERATION] = (slot[SEED_GENERATION] ?? 0) + 1;
+  slot[NATIVE_FLAG] = Promise.resolve(false);
 }
 export async function storeNativeCached(brain: StoreBrain): Promise<boolean> {
-  const handle = brain as StoreBrain & { [NATIVE_FLAG]?: Promise<boolean> };
+  const handle = brain as StoreBrain & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number };
   const cached = handle[NATIVE_FLAG];
   if (cached instanceof Promise) return await cached;
+  const generationAtStart = handle[SEED_GENERATION] ?? 0;
   // silent-read-ok: fail closed: a failed seed-id read treats the store as a seeded copy for this call, so the caller
   // refusals hold; nothing is cached, and the next call reads the seed id again.
   try {
     const native = (await brain.storedSeedId()) === null;
+    // A seed transition ran while this read was in flight: the stale answer is discarded, the seeded flag wins.
+    if ((handle[SEED_GENERATION] ?? 0) !== generationAtStart) return false;
     handle[NATIVE_FLAG] = Promise.resolve(native);
     return native;
   } catch { // silent-read-ok: fail closed: a failed seed-id read treats the store as a seeded copy for this call, so the caller refusals hold; nothing is cached and the next call reads it again.

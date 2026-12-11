@@ -199,8 +199,8 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     return {
       titles: titles.map(t => t.slug),
       wanted: wanted?.total ?? null,
-      snippets: snippets.map(s => String((s as Record<string, unknown>).chunk_text ?? '')),
-      facts: facts.map(f => String((f as Record<string, unknown>).fact ?? '')),
+      snippets: snippets.map(s => String((s as unknown as Record<string, unknown>).chunk_text ?? '')),
+      facts: facts.map(f => String((f as unknown as Record<string, unknown>).fact ?? '')),
     };
   });
 
@@ -367,6 +367,38 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     const reader = await refuse(() => withEngineScope(arm.engine, () => withCallerAccess({ ...labelled, identity: ['member:bob-example'], hidePrivate: true }, () => arm.engine.listFactsByEntity('default', 'notes/plan', { excludePrivate: true } as never))));
     expect(reader).toBe('served');
   }, 60_000);
+
+  // A read that starts before a seed claim, resolving after it, cannot overwrite the seeded flag (Capy
+  // 01M9J8J5AYF3M9XF18N9P71PXA): the seeded state is sticky, so the next restricted read still refuses.
+  test('an in-flight seed-id read that resolves after a seed claim does not unseed the handle', async () => {
+    const arm = arms().find((a) => a.backend === 'rust');
+    if (!arm) return;
+    await resetArm(arm);
+    const record = { identity: ['member:bob-example'], privateReadableSources: [], hidePrivate: true, restricted: true } as never;
+    const refuse = async (run: () => Promise<unknown>): Promise<string> => {
+      const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
+      try { await run(); return 'served'; } catch (e) { return `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? (e as Error).message)}`; }
+    };
+    const store = (arm.engine as unknown as { openStore(member: string): { brain: Record<string, unknown> } }).openStore('importRelation');
+    const real = (store.brain.storedSeedId as (...a: unknown[]) => Promise<string | null>).bind(store.brain);
+    let releaseRead: (() => void) | undefined;
+    // Start a policy read: it awaits the held seed-id promise (the read is in flight).
+    const read = () => withEngineScope(arm.engine, () => withCallerAccess(record, () => arm.engine.findPagesByTitles(['plan'], ['default'], ['note'], { excludePrivate: true })));
+    // The held promise resolves with the PRE-claim answer (null: native), the stale value the in-flight read saw.
+    store.brain.storedSeedId = () => new Promise(resolve => { releaseRead = () => resolve(null); });
+    const inFlight = read();
+    await new Promise(r => setTimeout(r, 50));
+    // The seed claim lands while the read is in flight (a fresh empty store: the import claims it).
+    await (store as unknown as { configureSeedFingerprintContext(id: string, context: string): Promise<unknown> }).configureSeedFingerprintContext('seed-race', 'native-v1');
+    await (store as unknown as { importRelation(id: string, rel: string, rows: unknown[]): Promise<unknown> }).importRelation('seed-race', 'pages', []);
+    // Resolve the in-flight read: it saw the pre-claim null answer.
+    releaseRead?.();
+    await inFlight.then(() => undefined, () => undefined);
+    store.brain.storedSeedId = real;
+    // The next restricted read must refuse: the seed claim is sticky, the stale in-flight answer cannot unseed it.
+    const after = await refuse(read);
+    expect(after).toBe('engine_capability_missing:folder_rules_unseeded');
+  }, 120_000);
 
   // The parity cases this file runs must compare on the Rust arm exactly as they do today: a case that starts
   // refusing instead of comparing (or the reverse) changes these counts, and the change is the regression, not a
