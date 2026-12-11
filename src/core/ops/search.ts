@@ -641,6 +641,25 @@ function withExplainTarget(meta: Record<string, unknown>, diagnosis: ExplainTarg
   return diagnosis ? { ...meta, explain_target: diagnosis } : meta;
 }
 
+/**
+ * The target page is not among the rows a remote (or `--as`) reader gets, yet the trace saw it at a stage before the limit
+ * slice: a hit only a hidden bullet made can be lost there (limit, dedup, rerank, token budget) before the hidden-citation
+ * filter ever sees it, so the trace would read as held where an absent word reads as not retrieved. The page's own chunks
+ * run through that filter: any chunk it drops or rewrites means the trace cannot be told from a hidden match, so it is
+ * cut. A page whose chunks pass whole keeps its trace. Fails closed: a read that throws counts as held.
+ */
+async function targetHeldByHiddenText(ctx: OperationContext, p: Record<string, unknown>, trace: TargetTrace, results: readonly SearchResult[]): Promise<boolean> {
+  if (results.some(r => trace.matches(r)) || !trace.observations.some(o => o.present)) return false;
+  try {
+    const chunks = await ctx.engine.getChunks(trace.target.slug, { ...(trace.target.sourceId ? { sourceId: trace.target.sourceId } : {}), requireSafeChunks: ctx.remote !== false });
+    const rows = chunks.map(c => ({ slug: trace.target.slug, page_id: c.page_id, title: '', type: 'note', chunk_text: c.chunk_text, chunk_source: c.chunk_source, chunk_id: c.id, chunk_index: c.chunk_index, score: 0, stale: false, keyword_hit: true }) as SearchResult);
+    const kept = await withoutHiddenCitationHits(ctx, { ...p }, rows);
+    return kept.length !== rows.length || kept.some((r, i) => r.chunk_text !== rows[i].chunk_text);
+  } catch {
+    return true;
+  }
+}
+
 /** explain_target, after the search: diagnose, refine an unretrieved target with the probe, and emit the fix as a notice. */
 async function finishExplainTarget(
   ctx: OperationContext, p: Record<string, unknown>, prep: { trace?: TargetTrace; early?: ExplainTargetDiagnosis } | null,
@@ -649,8 +668,9 @@ async function finishExplainTarget(
   if (!prep) return undefined;
   let diag = prep.early;
   if (prep.trace) {
-    const results = ctx.remote === false ? rows : await withoutHiddenCitationHits(ctx, p, rows); // carbon 8b: a remote reader's trace cuts to the rows it may see
-    const traced = diagnoseTrace(ctx.remote !== false && hiddenCitationCut(p) ? hiddenCutTrace(prep.trace, results) : prep.trace, results, { tool, arguments: explainRetryArgs(p) }, degraded);
+    const results = await withoutHiddenCitationHits(ctx, p, rows); // carbon 8b: a remote (or `--as`) reader's trace cuts to the rows it may see
+    const cut = appliesHiddenCitationPolicy(ctx) && (hiddenCitationCut(p) || await targetHeldByHiddenText(ctx, p, prep.trace, results));
+    const traced = diagnoseTrace(cut ? hiddenCutTrace(prep.trace, results) : prep.trace, results, { tool, arguments: explainRetryArgs(p) }, degraded);
     // A probe finding (no chunks / no vectors / stale projection / unsealed) explains an unretrieved page better than
     // "no arm found it", except "no vectors" when the semantic arm did not run on this call at all (keyless, embed failure).
     const vectorArmOff = (degraded ?? []).some(d => ['embed_unavailable', 'embed_timeout', 'vector_arm_failed'].includes(d.stage));
@@ -1168,7 +1188,7 @@ const query: Operation = {
           // the config reads only run on the rare escalation path.
           const effectiveLimit = await resolveEffectiveLimit(ctx, p);
           let escalatedMeta: HybridSearchMeta | null = null;
-          const escalated = await hybridSearchCached(ctx.engine, queryText, {
+          const rawEscalated = await hybridSearchCached(ctx.engine, queryText, {
             excludePrivate,
             requireSafeChunks: ctx.remote !== false,
             takesHoldersAllowList: readHolders(ctx),
@@ -1196,6 +1216,9 @@ const query: Operation = {
             embeddingColumn: embeddingColumnParam,
             onMeta: (m) => { escalatedMeta = withheldHybridMeta(m, kwWithheld); }, _timings: timings,
           });
+          // A remote (or `--as`) reader's re-run is cut to the rows it may see before it is graded or capped, so a word only a
+          // hidden bullet holds grades and escalates as an absent word does. The filter throwing leaves the first result as it was.
+          const escalated = await withoutHiddenCitationHits(ctx, p, rawEscalated);
           const regraded = gradeRetrievalConfidence(escalated, { query: ops.cleanQuery });
           crag.escalated = true;
           crag.escalated_confidence = regraded.level;

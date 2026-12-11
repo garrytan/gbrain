@@ -35,7 +35,7 @@ import { loadConfigWithEngine } from '../config.ts';
 import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
 import { resolveSearchDateBounds } from './date-bounds.ts';
 import { requestSignal, withRequestSignal } from '../request-signal.ts';
-import { accessRestrictionsPresent } from './private-visibility.ts';
+import { accessRestrictionsPresent, appliesHiddenCitationPolicy } from './private-visibility.ts';
 
 export type SearchMatch = 'hybrid' | 'keyword';
 
@@ -208,9 +208,10 @@ export function withCountMeta(meta: Record<string, unknown>, extra: { meta: Reco
 /**
  * C3-6 (a), ruling A: a remote caller on a brain with members or readers lists gets no keyword count, since the count
  * runs before the hidden-citation filter. It depends on the caller and the brain only, never on the query or its rows.
+ * An operator's `--as <member>` preview is such a caller too (it shows what that member sees); the trusted local one is not.
  */
-export async function keywordCountWithheld(ctx: Pick<OperationContext, 'engine' | 'remote'>): Promise<boolean> {
-  return ctx.remote !== false && await accessRestrictionsPresent(ctx.engine);
+export async function keywordCountWithheld(ctx: Pick<OperationContext, 'engine' | 'remote' | 'applyRemoteReadPolicy'>): Promise<boolean> {
+  return appliesHiddenCitationPolicy(ctx) && await accessRestrictionsPresent(ctx.engine);
 }
 
 /**
