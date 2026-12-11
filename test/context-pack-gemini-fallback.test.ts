@@ -329,7 +329,23 @@ describe('GST-6367 Bug 1a: Gemini-shape context_pack fallback on non-entity repo
         localFederatedSourceIds: ['default'],
       },
     ));
-    expect(strictBody.cards.some((c: { slug: string }) => c.slug === 'architecture/plumbus-body-only')).toBe(true);
+    expect(strictBody.cards.map((c: { slug: string }) => c.slug)).toEqual(['architecture/plumbus-body-only']);
+
+    // Relaxed single-token OR title hits must never surface unrelated pages for a missing/restricted multi-word entity
+    const noRelaxedLeak = parseBody(await dispatchToolCall(
+      engine as never,
+      'context_pack',
+      { entities: ['Alice Nonexistent'] },
+      {
+        remote: true,
+        transport: 'stdio',
+        sourceId: 'default',
+        allowedOps: STARTER,
+        surface: 'starter',
+        localFederatedSourceIds: ['default'],
+      },
+    ));
+    expect(noRelaxedLeak.cards).toEqual([]);
 
     // Hard-excluded slugs (.raw/, attachments/, atoms/_*) must not crowd out real pages in source-name fallback
     await engine.putPage('.raw/dump-1', { type: 'note', title: 'Raw Dump', compiled_truth: 'raw sidecar', timeline: '' }, { sourceId: 'gstack-code-zephyr-net-abcdef12' });

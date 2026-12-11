@@ -835,14 +835,20 @@ async function assemblePack(
         if (lexicalQuery) {
           try {
             const titleHits = await engine.searchTitles(lexicalQuery, searchScope);
-            for (const h of titleHits) pushCand(h.source_id ?? nameSources[0]!, h.slug, h.keyword_relaxed ? 3 : 0, Number(h.score ?? 0));
+            for (const h of titleHits) {
+              if (h.keyword_relaxed) continue;
+              pushCand(h.source_id ?? nameSources[0]!, h.slug, 0, Number(h.score ?? 0));
+            }
           } catch (err) { // silent-read-ok: best-effort context_pack title fallback skips a failing search arm
             rethrowCapabilityRefusal(err);
           }
           if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
           try {
             const kwHits = await engine.searchKeyword(lexicalQuery, searchScope);
-            for (const h of kwHits) pushCand(h.source_id ?? nameSources[0]!, h.slug, 1, Number(h.score ?? 0));
+            for (const h of kwHits) {
+              if (h.keyword_relaxed) continue;
+              pushCand(h.source_id ?? nameSources[0]!, h.slug, 1, Number(h.score ?? 0));
+            }
           } catch (err) { // silent-read-ok: best-effort context_pack keyword fallback skips a failing search arm
             rethrowCapabilityRefusal(err);
           }
