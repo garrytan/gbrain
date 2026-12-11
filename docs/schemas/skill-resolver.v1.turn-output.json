@@ -233,10 +233,33 @@
     },
     "suggestions": {
       "type": "array",
-      "description": "Primary matches (capped by top_k, at most 8) plus any expanded composed skill dependencies that fit within block_tokens.",
+      "maxItems": 104,
+      "description": "Primary matches (at most 8, bounded by contains/maxContains) plus any expanded composed skill dependencies (at most 12 children per primary, bounded by maxItems and block_tokens).",
       "items": {
         "$ref": "#/$defs/suggestion"
-      }
+      },
+      "contains": {
+        "type": "object",
+        "required": [
+          "match_strength"
+        ],
+        "properties": {
+          "match_strength": {
+            "enum": [
+              "named",
+              "picked",
+              "name",
+              "triggers",
+              "routing",
+              "description",
+              "vector",
+              "body"
+            ]
+          }
+        }
+      },
+      "minContains": 0,
+      "maxContains": 8
     },
     "block": {
       "type": "string",
