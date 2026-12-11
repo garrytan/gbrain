@@ -34,7 +34,7 @@ import { sanitizeRemoteBody } from '../remote-body.ts';
 import { getContentFlag } from '../quarantine.ts';
 import { fileHeldField, readHeldPages } from '../persistence/held-reads.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
-import { callerIsOwner, currentCallerAccess, ownerFenceView, resolveExcludePrivatePages, isPrivatePage, findPrivateOnlySlugs, isPrivatePageForCaller } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, callerIsOwner, currentCallerAccess, ownerFenceView, resolveExcludePrivatePages, isPrivatePage, findPrivateOnlySlugs, isPrivatePageForCaller } from '../search/private-visibility.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { unquoteAnyTranscriptText } from '../search/transcript-quote.ts';
 import { withIgnoredPrivacyLabelNotice } from '../search/ignored-privacy-labels.ts';
@@ -312,12 +312,13 @@ const fetch_page: Operation = {
     const tags = snapshot!.tags;
     // Same boundaries as get_page: untrusted readers other than the owner's own credential (GST-3058) never see takes or private facts fences, nor a quarantined body (#6259).
     const segmented = isSegmentedPage(page);
-    const visibleBody = ctx.remote === false || segmented ? page : await stripPrivacyFencesForRemoteReader(ctx, page);
+    const hidesCitations = appliesHiddenCitationPolicy(ctx); // a remote reader, or a local --as preview of a member
+    const visibleBody = segmented ? page : ctx.remote === false ? (hidesCitations ? await withoutHiddenCitationBullets(ctx, page) : page) : await stripPrivacyFencesForRemoteReader(ctx, page);
     const quarantined = readQuarantined(ctx, page, p.include_quarantined === true);
     unverifiedOriginNotice(ctx, page, readable.trust); const quoteFlags = await resolvePageQuoteFlags(ctx, page, readable.trust); // GST-4961
     if (!quarantined?.body_omitted && (segmented || (ctx.remote !== false && bodyBytes(visibleBody) > await inlineBodyBytes(ctx)))) {
       const pin = authorizedReadPin(ctx, page, snapshot!.bodyGeneration, p.min_trust, missing);
-      if (segmented && ctx.remote !== false) await assertSegmentedReadsPermitted(ctx, page, pin, snapshot!.revision); return fetchWindowResult(ctx, { page, visibleBody: visibleBody as Page, revision: snapshot!.revision, tags, quarantined, trust: readable.trust, extras: {}, pin, ...quoteFlags }, id, identity ? decodeDeepResearchAnchor(id) : null);
+      if (segmented && hidesCitations) await assertSegmentedReadsPermitted(ctx, page, pin, snapshot!.revision); return fetchWindowResult(ctx, { page, visibleBody: visibleBody as Page, revision: snapshot!.revision, tags, quarantined, trust: readable.trust, extras: {}, pin, ...quoteFlags }, id, identity ? decodeDeepResearchAnchor(id) : null);
     }
     const meta = quotedPageMeta(page, quoteFlags.quote, tags);
     return { id: identity ? id : page.slug, title: meta.title,

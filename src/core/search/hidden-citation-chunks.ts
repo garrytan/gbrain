@@ -19,7 +19,7 @@ import { hiddenBlockRanges, hiddenSourceSlugs } from '../timeline-source-blocks.
 import { unquoteAnyTranscriptText } from './transcript-quote.ts';
 import { segmentFallbackDrops } from './hidden-citation-fallback.ts';
 import { locate, type Range } from './hidden-citation-locate.ts';
-import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
+import { appliesHiddenCitationPolicy, resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 
 /** The one read the resolver makes per call (a seam tests count). */
 export const citationReads = {
@@ -45,7 +45,7 @@ type PageView = { drop: true } | { drop: false; doc: PageDocument; text: string;
 const views = new WeakMap<object, Map<number, PageView>>();
 
 export async function withoutHiddenCitationChunks<T extends CitationChunk>(ctx: OperationContext, rows: T[], call?: object): Promise<T[]> {
-  if (ctx.remote === false || rows.length === 0) return rows;
+  if (!appliesHiddenCitationPolicy(ctx) || rows.length === 0) return rows;
   const cache = call ? views.get(call) ?? new Map<number, PageView>() : new Map<number, PageView>();
   if (call) views.set(call, cache);
   // COST: per call (or request) and source, whether the source holds any page hidden from the caller (fail closed).
@@ -104,6 +104,7 @@ async function pageView(ctx: OperationContext, page: ChunkWindowPage, sourceHide
     return drops ? { drop: true } : kept;
   }
   // carbon 10: the document the caller reads hides the fact rows held from a non-owner caller.
+  // A --as preview reads held rows as get_page gives them to it (ctx.remote is false), so the chunks and the document agree.
   const doc = await readPageDocument(ctx.engine, page, { hideHeld: worldOnlyFacts(ctx.remote) });
   const text = doc.bytes.toString('utf8');
   // Truth and timeline separately, so an unclosed fence in compiled truth cannot hide the timeline's bullets.

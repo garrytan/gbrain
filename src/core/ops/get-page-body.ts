@@ -34,7 +34,7 @@
  */
 import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
-import { isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
 import { remoteReadStrips } from '../remote-body.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
@@ -453,7 +453,7 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
     ? (await dropHeldFenceRows(ctx.engine, [{ source_id: page.source_id, slug: page.slug, chunk_text: row.chunk_text }]))[0]?.chunk_text ?? ''
     : row.chunk_text;
   // D2: the chunk itself answers through the same hidden-citation filter as the page body.
-  if (ctx.remote !== false) chunkText = await withoutHiddenSourceBullets(ctx, page.source_id, chunkText);
+  if (appliesHiddenCitationPolicy(ctx)) chunkText = await withoutHiddenSourceBullets(ctx, page.source_id, chunkText);
   const chunk = { chunk_source: row.chunk_source,
     projected_byte_start: row.projected_byte_start == null ? null : Number(row.projected_byte_start),
     projected_byte_end: row.projected_byte_end == null ? null : Number(row.projected_byte_end) };
@@ -723,13 +723,13 @@ async function containsHiddenSourceBlock(ctx: OperationContext, sourceId: string
  * (named reason) while any hidden one exists for this caller, instead of splicing raw segment bytes around it. */
 export async function assertSegmentedReadsPermitted(ctx: OperationContext, page: Page, pin: PartialReadInput['pin'], revision: string): Promise<void> {
   // A source with no page hidden from this caller has no hidden citation to find: skip the whole-body scan.
-  if (ctx.remote === false || !await remoteSourceHidesAnyOnce(ctx, ctx.engine, page.source_id)) return;
+  if (!appliesHiddenCitationPolicy(ctx) || !await remoteSourceHidesAnyOnce(ctx, ctx.engine, page.source_id)) return;
   await assertSegmentedBodyPermitted(ctx, await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...pin, revision } }));
 }
 
 /** The same check on a body already opened (an edition's own generation), each region scanned whole (N3-7). */
 export async function assertSegmentedBodyPermitted(ctx: OperationContext, body: SegmentedBody): Promise<void> {
-  if (ctx.remote !== false && await remoteSourceHidesAnyOnce(ctx, ctx.engine, body.sourceId)) await assertNoHiddenSourceBlocks(ctx, body.sourceId, await segmentedRegionTexts(ctx.engine, body), 'This page');
+  if (appliesHiddenCitationPolicy(ctx) && await remoteSourceHidesAnyOnce(ctx, ctx.engine, body.sourceId)) await assertNoHiddenSourceBlocks(ctx, body.sourceId, await segmentedRegionTexts(ctx.engine, body), 'This page');
 }
 
 export async function readPartialBody(ctx: OperationContext, input: PartialReadInput, req: BodyRequest): Promise<Record<string, unknown>> {

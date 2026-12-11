@@ -105,7 +105,7 @@ describe('local --as <member> keeps a hidden citation bullet out of page and chu
     const open = await cli(['fetch', SEGMENTED_OPEN, '--as', MEMBER]);
     const plain = await cli(['fetch', SEGMENTED]);
     expect([plain.exitCode, open.exitCode]).toEqual([0, 0]);
-    expect({ asSecret: has(as, 'zqsegsecret'), asRefused: as.exitCode !== 0 && text(as).includes('hidden_source_blocks'), open: has(open, 'zqsegopen'), plain: has(plain, 'zqsegsecret', 'zqsegopen') })
+    expect({ asSecret: has(as, 'zqsegsecret'), asRefused: as.exitCode !== 0 && text(as).includes('cites a page this reader cannot read'), open: has(open, 'zqsegopen'), plain: has(plain, 'zqsegsecret', 'zqsegopen') })
       .toEqual({ asSecret: [false], asRefused: true, open: [true], plain: [true, true] });
   }, 300_000);
 
@@ -114,7 +114,7 @@ describe('local --as <member> keeps a hidden citation bullet out of page and chu
     const open = await cli(['get', SEGMENTED_OPEN, '--as', MEMBER]);
     const plain = await cli(['get', SEGMENTED]);
     expect([plain.exitCode, open.exitCode]).toEqual([0, 0]);
-    expect({ asSecret: has(as, 'zqsegsecret'), asRefused: as.exitCode !== 0 && text(as).includes('hidden_source_blocks'), open: has(open, 'zqsegopen'), plain: has(plain, 'zqsegsecret', 'zqsegopen') })
+    expect({ asSecret: has(as, 'zqsegsecret'), asRefused: as.exitCode !== 0 && text(as).includes('cites a page this reader cannot read'), open: has(open, 'zqsegopen'), plain: has(plain, 'zqsegsecret', 'zqsegopen') })
       .toEqual({ asSecret: [false], asRefused: true, open: [true], plain: [true, true] });
   }, 300_000);
 
@@ -122,7 +122,7 @@ describe('local --as <member> keeps a hidden citation bullet out of page and chu
     const as = await cli(['get', SEGMENTED, '--as', MEMBER, '--json']);
     const plain = await cli(['get', SEGMENTED, '--json']);
     expect(plain.exitCode).toBe(0);
-    expect({ asSecret: has(as, 'zqsegsecret'), asRefused: as.exitCode !== 0 && text(as).includes('hidden_source_blocks'), plain: has(plain, 'zqsegsecret') })
+    expect({ asSecret: has(as, 'zqsegsecret'), asRefused: as.exitCode !== 0 && text(as).includes('cites a page this reader cannot read'), plain: has(plain, 'zqsegsecret') })
       .toEqual({ asSecret: [false], asRefused: true, plain: [true] });
   }, 300_000);
 
@@ -132,7 +132,7 @@ describe('local --as <member> keeps a hidden citation bullet out of page and chu
     const open = await cli(['get', SEGMENTED_OPEN, ...args, '--as', MEMBER]);
     const plain = await cli(['get', SEGMENTED, ...args]);
     expect([plain.exitCode, open.exitCode]).toEqual([0, 0]);
-    expect({ asSecret: has(as, 'zqsegsecret'), asRefused: as.exitCode !== 0 && text(as).includes('hidden_source_blocks'), open: has(open, 'zqsegopen'), plain: has(plain, 'zqsegsecret', 'zqsegopen') })
+    expect({ asSecret: has(as, 'zqsegsecret'), asRefused: as.exitCode !== 0 && text(as).includes('cites a page this reader cannot read'), open: has(open, 'zqsegopen'), plain: has(plain, 'zqsegsecret', 'zqsegopen') })
       .toEqual({ asSecret: [false], asRefused: true, open: [true], plain: [true, true] });
   }, 300_000);
 

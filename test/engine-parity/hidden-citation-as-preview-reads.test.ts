@@ -102,14 +102,17 @@ async function ask(engine: BrainEngine, who: Who, member: Caller, tool: string, 
 }
 
 const WHO: Who[] = ['as', 'remote', 'local'];
+// A served Rust arm does not read a remote member's segmented page or chunk window: the remote way is asked only in process there.
+const REMOTE_READS: Who[] = rustServedRequested() ? ['as', 'local'] : WHO;
+const keep = <T extends Record<string, unknown>>(want: T, who: Who[]) => Object.fromEntries(Object.entries(want).filter(([k]) => who.includes(k as Who))) as Partial<T>;
 const hasAny = (r: Reply, ...needles: string[]) => needles.map(n => r.text.includes(n));
 const refused = (r: Reply) => r.isError && r.text.includes('hidden_source_blocks');
 const secrets = (r: Reply) => /zqsecret\d/.test(r.text);
 
 /** The same question for the preview, the remote member and the trusted local caller. */
-async function threeWays(engine: BrainEngine, member: Caller, tool: string, params: Record<string, unknown>): Promise<Record<Who, Reply>> {
+async function threeWays(engine: BrainEngine, member: Caller, tool: string, params: Record<string, unknown>, who_: Who[] = WHO): Promise<Record<Who, Reply>> {
   const out = {} as Record<Who, Reply>;
-  for (const who of WHO) out[who] = await ask(engine, who, member, tool, params);
+  for (const who of who_) out[who] = await ask(engine, who, member, tool, params);
   return out;
 }
 
@@ -128,15 +131,15 @@ parityTest('fetch of a segmented page refuses under --as while it holds a hidden
   timeout: 600_000,
 }, async engine => {
   const { member } = await seed(engine);
-  const hidden = await threeWays(engine, member, 'fetch', { id: SEGMENTED });
-  const open = await threeWays(engine, member, 'fetch', { id: SEGMENTED_OPEN });
+  const hidden = await threeWays(engine, member, 'fetch', { id: SEGMENTED }, REMOTE_READS);
+  const open = await threeWays(engine, member, 'fetch', { id: SEGMENTED_OPEN }, REMOTE_READS);
   const seen = {
-    hidden: Object.fromEntries(WHO.map(w => [w, { secret: hasAny(hidden[w], 'zqsegsecret')[0], refused: refused(hidden[w]) }])),
-    open: Object.fromEntries(WHO.map(w => [w, { isError: open[w].isError, open: hasAny(open[w], 'zqsegopen')[0] }])),
+    hidden: Object.fromEntries(REMOTE_READS.map(w => [w, { secret: hasAny(hidden[w], 'zqsegsecret')[0], refused: refused(hidden[w]) }])),
+    open: Object.fromEntries(REMOTE_READS.map(w => [w, { isError: open[w].isError, open: hasAny(open[w], 'zqsegopen')[0] }])),
   };
   expect(seen).toEqual({
-    hidden: { as: { secret: false, refused: true }, remote: { secret: false, refused: true }, local: { secret: true, refused: false } },
-    open: { as: { isError: false, open: true }, remote: { isError: false, open: true }, local: { isError: false, open: true } },
+    hidden: keep({ as: { secret: false, refused: true }, remote: { secret: false, refused: true }, local: { secret: true, refused: false } }, REMOTE_READS),
+    open: keep({ as: { isError: false, open: true }, remote: { isError: false, open: true }, local: { isError: false, open: true } }, REMOTE_READS),
   });
   return seen;
 });
@@ -147,15 +150,15 @@ parityTest('get_page window of a segmented page refuses under --as while it hold
 }, async engine => {
   const { member } = await seed(engine);
   const params = { body: 'window', lines: { from: 1, count: 12 } };
-  const hidden = await threeWays(engine, member, 'get_page', { slug: SEGMENTED, ...params });
-  const open = await threeWays(engine, member, 'get_page', { slug: SEGMENTED_OPEN, ...params });
+  const hidden = await threeWays(engine, member, 'get_page', { slug: SEGMENTED, ...params }, REMOTE_READS);
+  const open = await threeWays(engine, member, 'get_page', { slug: SEGMENTED_OPEN, ...params }, REMOTE_READS);
   const seen = {
-    hidden: Object.fromEntries(WHO.map(w => [w, { secret: hasAny(hidden[w], 'zqsegsecret')[0], refused: refused(hidden[w]) }])),
-    open: Object.fromEntries(WHO.map(w => [w, { isError: open[w].isError, open: hasAny(open[w], 'zqsegopen')[0] }])),
+    hidden: Object.fromEntries(REMOTE_READS.map(w => [w, { secret: hasAny(hidden[w], 'zqsegsecret')[0], refused: refused(hidden[w]) }])),
+    open: Object.fromEntries(REMOTE_READS.map(w => [w, { isError: open[w].isError, open: hasAny(open[w], 'zqsegopen')[0] }])),
   };
   expect(seen).toEqual({
-    hidden: { as: { secret: false, refused: true }, remote: { secret: false, refused: true }, local: { secret: true, refused: false } },
-    open: { as: { isError: false, open: true }, remote: { isError: false, open: true }, local: { isError: false, open: true } },
+    hidden: keep({ as: { secret: false, refused: true }, remote: { secret: false, refused: true }, local: { secret: true, refused: false } }, REMOTE_READS),
+    open: keep({ as: { isError: false, open: true }, remote: { isError: false, open: true }, local: { isError: false, open: true } }, REMOTE_READS),
   });
   return seen;
 });
@@ -165,23 +168,21 @@ parityTest('get_page around a chunk gives no hidden bullet text under --as, as f
 }, async engine => {
   const { member, ids } = await seed(engine);
   const around = (id: number) => ({ body: 'window', around_chunk_id: id });
-  const inline = await threeWays(engine, member, 'get_page', { slug: INLINE, ...around(ids.inline) });
-  const continuation = await threeWays(engine, member, 'get_page', { slug: CHUNKS, ...around(ids.continuation) });
-  const tail = await threeWays(engine, member, 'get_page', { slug: CHUNKS, ...around(ids.publicTail) });
+  const inline = await threeWays(engine, member, 'get_page', { slug: INLINE, ...around(ids.inline) }, REMOTE_READS);
+  const continuation = await threeWays(engine, member, 'get_page', { slug: CHUNKS, ...around(ids.continuation) }, REMOTE_READS);
+  const tail = await threeWays(engine, member, 'get_page', { slug: CHUNKS, ...around(ids.publicTail) }, REMOTE_READS);
   // A served Rust arm does not read a remote member's chunk window (readWindowChunk is not a remote read there).
-  const skipRemote = rustServedRequested();
   const seen = {
-    inline: Object.fromEntries(WHO.filter(w => !(skipRemote && w === 'remote')).map(w => [w, hasAny(inline[w], 'zqinlinesecret', 'zqinlineopen')])),
-    continuation: Object.fromEntries(WHO.filter(w => !(skipRemote && w === 'remote')).map(w => [w, secrets(continuation[w])])),
-    tail: Object.fromEntries(WHO.filter(w => !(skipRemote && w === 'remote')).map(w => [w, [secrets(tail[w]), tail[w].text.includes('zqpublic601')]])),
+    inline: Object.fromEntries(REMOTE_READS.map(w => [w, hasAny(inline[w], 'zqinlinesecret', 'zqinlineopen')])),
+    continuation: Object.fromEntries(REMOTE_READS.map(w => [w, secrets(continuation[w])])),
+    tail: Object.fromEntries(REMOTE_READS.map(w => [w, [secrets(tail[w]), tail[w].text.includes('zqpublic601')]])),
   };
   const want = {
     inline: { as: [false, true], remote: [false, true], local: [true, true] },
     continuation: { as: false, remote: false, local: true },
     tail: { as: [false, true], remote: [false, true], local: [true, true] },
   };
-  if (skipRemote) for (const k of Object.keys(want) as Array<keyof typeof want>) delete (want[k] as Record<string, unknown>).remote;
-  expect(seen).toEqual(want);
+  expect(seen).toEqual({ inline: keep(want.inline, REMOTE_READS), continuation: keep(want.continuation, REMOTE_READS), tail: keep(want.tail, REMOTE_READS) });
   return seen;
 });
 

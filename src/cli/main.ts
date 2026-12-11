@@ -732,7 +732,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
           configSnapshot!.run(() => withRequestIdentityMemo(() => asPreview.run(() => op.handler(ctx, params)))).catch(async (e: unknown) => { // large pages: a segmented page streams to stdout
             if (op.name !== 'get_page') throw e;
             const { streamSegmentedGet, SEGMENTED_STREAMED } = await import('./page-render.ts');
-            if (await streamSegmentedGet(engine, params, e, writeStdoutFinal)) return SEGMENTED_STREAMED;
+            if (await asPreview.run(() => streamSegmentedGet(engine, params, e, writeStdoutFinal, ctx))) return SEGMENTED_STREAMED;
             throw e;
           }),
           wallclockMs,

@@ -27,7 +27,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { serializeMarkdown } from '../core/markdown.ts';
-import { opError } from '../core/ops/contract.ts';
+import { opError, type OperationContext } from '../core/ops/contract.ts';
+import { appliesHiddenCitationPolicy } from '../core/search/private-visibility.ts';
 import { transcriptFence, unquoteTranscriptText } from '../core/search/transcript-quote.ts';
 import { guestWarningLine } from '../core/guests/marker.ts';
 import { readFix } from '../core/ops/op-fix.ts';
@@ -309,7 +310,7 @@ export const SEGMENTED_STREAMED = Symbol('segmented page streamed');
  * resolved slug and source): stream the trusted markdown view to `write`, one segment at a time, as the inline
  * page would print. False when `error` is not that refusal of a whole-page read.
  */
-export async function streamSegmentedGet(engine: BrainEngine, params: Record<string, unknown>, error: unknown, write: (text: string) => Promise<void>): Promise<boolean> {
+export async function streamSegmentedGet(engine: BrainEngine, params: Record<string, unknown>, error: unknown, write: (text: string) => Promise<void>, ctx?: OperationContext): Promise<boolean> {
   const ref = (error as { fix?: { mcp?: { arguments?: Record<string, unknown> } } } | null)?.fix?.mcp?.arguments;
   if (remoteErrorCode(error) !== 'page_body_segmented' || !wantsWholePage(params, error) || typeof ref?.slug !== 'string' || typeof ref.source_id !== 'string') return false;
   const snapshot = await engine.readPageSnapshot(ref.slug, { sourceId: ref.source_id, includeDeleted: params.include_deleted === true });
@@ -320,6 +321,11 @@ export async function streamSegmentedGet(engine: BrainEngine, params: Record<str
   const [{ openSegmentedBody }, { markdownHead, segmentedMarkdownDocument }] = await Promise.all([import('../core/page-body/read-range.ts'), import('../core/page-window/segmented.ts')]);
   const body = await openSegmentedBody(engine, { pageId: page.id, ledger: { withdrawals: snapshot.withdrawals, ...(snapshot.globalPurges ? { globalPurges: snapshot.globalPurges } : {}) },
     pin: { revision: snapshot.revision, generation: snapshot.bodyGeneration } });
+  // A --as preview streams only a page that cites nothing the member cannot read: the bytes are streamed whole, so a hidden
+  // bullet cannot be cut out of them (the window reads refuse the same way, with hidden_source_blocks).
+  // Without a context the caller access (the preview's, when run under it) alone decides.
+  const reader = ctx ?? { engine, remote: false } as OperationContext;
+  if (appliesHiddenCitationPolicy(reader)) await (await import('../core/ops/get-page-body.ts')).assertSegmentedBodyPermitted(reader, body);
   const doc = await segmentedMarkdownDocument(engine, body, markdownHead(page, tags), 'trusted');
   const parts: string[] = [];
   for await (const bytes of doc.stream()) {
