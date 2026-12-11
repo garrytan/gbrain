@@ -71,7 +71,11 @@ export async function withoutHiddenCitationChunks<T extends CitationChunk>(ctx: 
       cache.set(id, page ? await pageView(ctx, page, sourceHides).catch((): PageView => ({ drop: true })) : { drop: true });
     }));
   }
-  return rows.filter(r => r.result_type === 'fact' || keep(cache.get(Number(r.page_id)), r));
+  return rows.flatMap(r => {
+    if (r.result_type === 'fact') return [r];
+    const kept = keep(cache.get(Number(r.page_id)), r);
+    return kept ? [kept === true ? r : { ...r, chunk_text: kept.text }] : [];
+  });
 }
 
 async function pageView(ctx: OperationContext, page: ChunkWindowPage, sourceHides: (sourceId: string) => Promise<boolean>): Promise<PageView> {
@@ -100,7 +104,8 @@ async function pageView(ctx: OperationContext, page: ChunkWindowPage, sourceHide
   return { drop: false, doc, text, hidden: ranges, spans: new Map(page.chunks.map(c => [c.chunk_index, c] as const)) };
 }
 
-function keep(view: PageView | undefined, row: CitationChunk): boolean {
+/** true: the row stays as it is; { text }: it stays cut back to the text before a hidden block; false: it drops. */
+function keep(view: PageView | undefined, row: CitationChunk): boolean | { text: string } {
   if (!view || view.drop) return false;
   if (view.hidden.length === 0) return true;
   // Delivered evidence arrives already quoted; it is located by the text inside the fence.
@@ -110,7 +115,20 @@ function keep(view: PageView | undefined, row: CitationChunk): boolean {
   if (!at) return false;
   // A hidden block that starts inside the chunk is stripped by the text filter (the chunk holds its bullet line);
   // one that starts before the chunk and runs into it is a continuation the filter cannot see.
-  return !view.hidden.some(h => h.start < at.start && h.end > at.start);
+  if (view.hidden.some(h => h.start < at.start && h.end > at.start)) return false;
+  // carbon 9: a slice that ends inside a hidden block holds its header cut short of the ' — ' delimiter (a lead cut at
+  // 200 or 240 characters, a block cut to fit), which the text filter cannot see either. Keep only what lies before it.
+  const cut = view.hidden.find(h => h.start >= at.start && h.start < at.end && at.end < h.end)?.start;
+  if (cut === undefined) return true;
+  // A quoted row keeps its frame whole or not at all; so does any row whose text does not map onto the located span.
+  if (text !== row.chunk_text) return false;
+  const before = view.doc.bytes.subarray(at.start, cut).toString('utf8');
+  const solid = before.replace(/\s+/g, '');
+  let left = solid.length;
+  let end = 0;
+  while (end < text.length && left > 0) { if (!/\s/.test(text[end]!)) left--; end++; }
+  const kept = text.slice(0, end).trimEnd();
+  return kept && kept.replace(/\s+/g, '') === solid ? { text: kept } : false;
 }
 
 function locate(view: Extract<PageView, { drop: false }>, row: CitationChunk, text: string): Range | null {
