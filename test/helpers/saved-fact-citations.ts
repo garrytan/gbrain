@@ -21,6 +21,14 @@ export const SF = {
   OPEN_FACT: '- **2027-07-01** | meetings/sf-open — sf V000 presented the marigoldvane demo',
   /** An entity fact: a hidden bullet on the first line, then a public line. */
   ENTITY_MIXED: '- **2027-07-02** | meetings/sf-private — sf H001 reviewed the quillfeather budget\nGerda Example tracks the marigoldvane budget.',
+  /** A word only the hidden bullet of ORACLE_FACT holds: a search for it must answer as for a word no fact holds. */
+  ORACLE: 'zephyrgate',
+  /** A fact whose public line matches `ORACLE_PUBLIC_QUERY` and whose hidden bullet holds `ORACLE`. */
+  ORACLE_FACT: 'Plain note about the orchard harvest.\n- **2027-07-02** | meetings/sf-private — sf H002 holds the zephyrgate detail',
+  ORACLE_PUBLIC_QUERY: 'orchard harvest',
+  /** A fact with no entity (so its follow-up is a grep of its text): a hidden bullet on the first line, then a public line. */
+  FOLLOW_FACT: '- **2027-07-02** | meetings/sf-private — sf H003 hid the ledger\nGlimmerton Example keeps a public ledger of orchard sales.',
+  FOLLOW_QUERY: 'glimmerton ledger',
 } as const;
 
 const fact = (text: string, extra: Partial<NewFact> = {}): NewFact =>
@@ -33,5 +41,7 @@ export async function savedFactSeed(engine: BrainEngine): Promise<void> {
   await importFromContent(engine, SF.ENTITY, `---\ntype: person\ntitle: Gerda Example\n---\nGerda Example is an invented person.`, { noEmbed: true } as never);
   await engine.insertFact(fact(SF.HIDDEN_FACT, { valid_from: new Date('2027-07-02T00:00:00Z') }), { source_id: 'default' });
   await engine.insertFact(fact(SF.OPEN_FACT, { valid_from: new Date('2027-07-01T00:00:00Z') }), { source_id: 'default' });
+  await engine.insertFact(fact(SF.ORACLE_FACT, { valid_from: new Date('2027-07-04T00:00:00Z') }), { source_id: 'default' });
+  await engine.insertFact(fact(SF.FOLLOW_FACT, { valid_from: new Date('2027-07-05T00:00:00Z') }), { source_id: 'default' });
   await engine.insertFact(fact(SF.ENTITY_MIXED, { entity_slug: SF.ENTITY, valid_from: new Date('2027-07-03T00:00:00Z') }), { source_id: 'default' });
 }

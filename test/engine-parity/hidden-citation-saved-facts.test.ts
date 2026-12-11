@@ -128,3 +128,74 @@ parityTest('query with a token budget: the facts block quotes no hidden citation
   expect(open.as).toMatchObject({ open: true });
   return { hidden, open };
 });
+
+/** The two forms a caller gets saved facts in: the response meta's list and the notice block MCP and the CLI print. */
+async function savedFactForms(engine: BrainEngine, tool: string, params: Record<string, unknown>, auth?: Caller) {
+  const out = await dispatchToolCall(engine, tool, params, auth
+    ? { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] }
+    : { remote: false, sourceId: 'default' }) as Out;
+  const meta = JSON.stringify((out._meta?.retrieval as { saved_facts?: unknown } | undefined)?.saved_facts ?? []);
+  const block = out.content.map(c => c.text).filter(t => t.startsWith('Saved facts (remember)')).join('\n');
+  return { meta, block };
+}
+
+for (const [label, tool, config] of [['search', 'search', null], ['query with the facts arm off', 'query', 'false']] as const) {
+  parityTest(`${label}: the saved-facts list and the saved-facts notice block each omit a hidden citation bullet for a remote member`, {
+    methods: ['putPage', 'insertFact', 'searchKeyword'],
+  }, async engine => {
+    const bob = await setup(engine);
+    if (config) await engine.setConfig('search.query_facts_arm', config);
+    const params = { query: HIDDEN_QUERY, limit: 10 };
+    const remote = await savedFactForms(engine, tool, params, bob);
+    expect({ meta: view(remote.meta), block: view(remote.block) }).toMatchObject({ meta: HIDDEN_ABSENT, block: HIDDEN_ABSENT });
+    // The control: the trusted local caller gets the fact in both forms, so the forms above are not empty for another reason.
+    const local = await savedFactForms(engine, tool, params);
+    expect({ meta: view(local.meta), block: view(local.block) }).toMatchObject({ meta: { secret: true, date: true }, block: { secret: true, date: true } });
+    const open = await savedFactForms(engine, tool, { query: OPEN_QUERY, limit: 10 }, bob);
+    expect({ meta: view(open.meta).open, block: view(open.block).open }).toEqual({ meta: true, block: true });
+    return { remote: { meta: view(remote.meta), block: view(remote.block) }, local: { meta: view(local.meta), block: view(local.block) } };
+  });
+
+  parityTest(`${label}: a word only a fact's hidden citation bullet holds finds no saved fact for a remote member, as an absent word finds none`, {
+    methods: ['putPage', 'insertFact', 'searchKeyword'],
+  }, async engine => {
+    const bob = await setup(engine);
+    if (config) await engine.setConfig('search.query_facts_arm', config);
+    const hiddenWord = await savedFactForms(engine, tool, { query: SF.ORACLE, limit: 10 }, bob);
+    const absentWord = await savedFactForms(engine, tool, { query: 'nonexistentwordxyz', limit: 10 }, bob);
+    expect(hiddenWord).toEqual(absentWord);
+    expect(hiddenWord).toEqual({ meta: '[]', block: '' });
+    expect(await surfaces(engine, tool, { query: SF.ORACLE, limit: 10 }, bob)).toMatchObject({ remote: { secret: false, date: false }, as: { secret: false, date: false } });
+    expect((await asCall(engine, tool, { query: SF.ORACLE, limit: 10 })).includes('Saved facts (remember)')).toBe(false);
+    // The controls: the local caller finds the fact by that word, and the fact's public line still finds it for the member.
+    const local = await savedFactForms(engine, tool, { query: SF.ORACLE, limit: 10 });
+    expect(local.meta).toContain(SF.ORACLE);
+    const publicLine = await savedFactForms(engine, tool, { query: SF.ORACLE_PUBLIC_QUERY, limit: 10 }, bob);
+    expect(publicLine.meta).toContain('orchard harvest');
+    expect(publicLine.meta).not.toContain(SF.ORACLE);
+    return { hiddenWord, publicLine: view(publicLine.meta) };
+  });
+}
+
+parityTest('query: the follow-up of a fact row copies only the visible text of a fact whose first line is a hidden citation bullet', {
+  methods: ['putPage', 'insertFact', 'searchKeyword'],
+}, async engine => {
+  const bob = await setup(engine);
+  const grepOf = async (auth?: Caller): Promise<string[]> => {
+    const out = await dispatchToolCall(engine, 'query', { query: SF.FOLLOW_QUERY, limit: 10 }, auth
+      ? { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] }
+      : { remote: false, sourceId: 'default' }) as Out;
+    const rows = JSON.parse(out.content[0]!.text) as Array<{ result_type?: string; follow_up?: { args?: { grep?: string } } }>;
+    return rows.filter(r => r.result_type === 'fact').flatMap(r => r.follow_up?.args?.grep ?? []);
+  };
+  const remote = await grepOf(bob);
+  expect(remote).toHaveLength(1);
+  expect(remote[0]).toContain('Glimmerton');
+  expect(remote[0]).not.toContain(SF.HIDDEN_DATE);
+  expect(remote[0]).not.toContain('H003');
+  // The control: the trusted local caller's follow-up copies the fact's text as stored.
+  const local = await grepOf();
+  expect(local).toHaveLength(1);
+  expect(local[0]).toContain(SF.HIDDEN_DATE);
+  return { remote, local };
+});
