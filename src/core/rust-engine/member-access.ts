@@ -386,7 +386,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readOwnerOnlySourceConfig', 'readOwnerOnlySourcesPresent', 'readPageAccessAllowed', 'readPageAliasRows',
   'readPageBodySizes', 'readPageChunkerVersion', 'readPageCompiledTruths', 'readPageDatabaseOnlyReason',
   'readPageDateFieldsByIds', 'readPageEmbeddingBudget', 'readPageExtractionReceipt', 'readPageExtractionWatermark',
-  'readPageFeedbackWeights', 'readPageFileOrigin', 'readPageFolderRulesAllowed', 'readPageHiddenFromCaller',
+  'readPageFeedbackWeights', 'readPageFileOrigin', 'readPageFolderRulesAllowed', 'readPageHiddenFromCaller', 'readAnyPageHiddenFromCaller',
   'readPageHiddenFromWriter', 'readPageIdInSource', 'readPageIdentity', 'readPageIndexingState', 'readPageInlineBody',
   'readPageIsSegmented', 'readPageLabelRow', 'readPageNameText', 'readPageOrigin', 'readPagePrivacyHidden',
   'readPageProvenanceComplete', 'readPageRedactionRow', 'readPageRedactionRows', 'readPageReferenceDate',

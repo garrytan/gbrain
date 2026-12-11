@@ -169,6 +169,7 @@ readAccessTokenWriteGrant	TYPED	a1-arg-guards	test/engine-parity/served-remote-p
 readAdmissionSource	TYPED	a1-arg-guards	test/engine-parity/served-remote-sources.test.ts:58	traced:env+config	proven	pages/sources	write-misc	-	-	-
 readAdmittedPageDateFields	TYPED	none	test/engine-parity/served-remote-g1-facts-recall.test.ts:119	traced:env+config	proven	pages/pages	page-ops	-	-	-
 readAdmittedPageRefs	TYPED	none	test/engine-parity/served-remote-search-reads.test.ts:98	traced:env+config	proven	pages/pages	page-ops	-	-	-
+readAnyPageHiddenFromCaller	TYPED	none	none	none	unproven	pages/pages	page-visibility	test/engine-parity/served-remote-pages.test.ts	L3b	added by Unit B COST (row written from the static run, not traced): remote get_chunks reaches it in test/engine-parity/hidden-citation-segment-fallback.test.ts (g)-(k), green on env and config; that file is not in rust-served-set.tsv
 readBeliefCoverageEvents	TYPED	none	test/engine-parity/served-remote-g1-belief-links.test.ts:59	traced:env+config	held	pages/belief_ledger	list-reads	test/engine-parity/served-remote-belief-ledger.test.ts	L3	held by L3 2026-11-29: L3 has an unpushed g1 change on this member (red test 0db23853fa, then a grant filter); its proof is taken after that lands
 readBeliefHistoryRows	TYPED	a1-arg-guards	test/engine-parity/served-remote-g1-belief-links.test.ts:59	traced:env+config	proven	ledgers/belief_ledger	trust-tier-reads	-	-	-
 readBodyManifestMeta	TYPED	none	test/engine-parity/served-remote-g1-body.test.ts:46	traced:env+config	proven	pages/pages	cli-reads-export	-	-	-

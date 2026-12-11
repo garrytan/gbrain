@@ -46,6 +46,7 @@ export const PAGES_MEMBERS = {
   readStoredPageTier: 'pages',
   readPageIndexingState: 'pages',
   readPageHiddenFromCaller: 'pages',
+  readAnyPageHiddenFromCaller: 'pages',
   readPageWorldVisible: 'pages',
   readCallerPageAccess: 'pages',
   readWriteVisibilityProbe: 'pages',

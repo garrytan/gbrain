@@ -14,6 +14,7 @@ local writer registration it already keeps; it adds no keys.
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `brain.readPageHiddenFromCaller(sourceId, slug, policy)` | `true` when the page row of the source (live or soft-deleted) fails `policy`; `false` for a missing page | `readPageHiddenFromCaller` |
+| `brain.readAnyPageHiddenFromCaller(sourceId, policy)` | `true` when any page row of the source (live or soft-deleted) fails `policy`, the predicate of `readPageHiddenFromCaller`; `false` for a source with no such row | `readAnyPageHiddenFromCaller` |
 | `brain.readWriteVisibilityProbe(sourceId, slug, policy)` | `{ any_labelled, identity_may_open, owner_only_source, owner_only_any }`. `any_labelled` is whether any `access_members` row holds the labelled-only grant (`EXISTS (SELECT 1 FROM access_members WHERE labelled_only)`): a disabled or removed member still counts, and the owner is not excluded here (the later writer check excludes it). `identity_may_open` is `null` when the page row (live or soft-deleted) is missing or passes `policy`, else whether it names readers (`readable_by`) or a folder rule of its source is stamped on it. `owner_only_source` is whether this source has `config ->> 'kind'` `imessage` or `config ->> 'owner_only'` `true`. `owner_only_any` is whether any source is owner-only or any owner-only mark was ever set (once one is, it stays on) | `readWriteVisibilityProbe` |
 | `brain.readPagePrivacyHidden(sourceId, slug, honorAliases)` | `true` when the live page fails the privacy part alone (`privacyPartSql`: its own fields, derived origin and declared lineage, judged by `privacy_allows`), `false` when it passes, `null` when it has no live row (missing or soft-deleted). `honorAliases` is whether the privacy aliases count, as the rendered fragment says | `readPagePrivacyHidden` |
 | `brain.readCallerPageAccess(pages, policy)` | `[{ source_id, slug, readable }]`, one row per distinct `{ sourceId, slug }` of `pages` that names a page row, `readable` when the row is live and passes `policy`. Rows come in pair order; PGLite sets no order | `readCallerPageAccess` |
@@ -26,7 +27,7 @@ member-access part alone (the page's readers, and the origin of a derived page):
 
 `src/core/rust-engine/store-members/page-visibility.ts` answers the BrainEngine members on a Rust brain.
 
-- `readPageHiddenFromCaller` and `readCallerPageAccess` take `{ policy: 'read' | 'access' }`. The `read` part
+- `readPageHiddenFromCaller`, `readAnyPageHiddenFromCaller` and `readCallerPageAccess` take `{ policy: 'read' | 'access' }`. The `read` part
   renders `privatePagesFilterForCaller('p')` and maps it through `storePageTextPolicy`, as the other page reads do.
   The `access` part renders `callerAccessAllowedSql('p')` in the current access record and serves matching no-caller
   or fresh reference renderings with the caller's reader identity, private-readable grant, satisfied folder rules,

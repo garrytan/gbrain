@@ -20,7 +20,7 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { RankCoverageRow } from '../engine-sql/graph-rank-reads.ts';
 import type { FactReadableSpec, FactWithdrawalClaim, FactWithdrawalClaimSpec, ForgetTargetRow, ForgetTargetSpec, LinkedFactCopiesSpec, LinkedFactCopy, OwnerReachSpec, SourceWriteRow } from '../engine.ts';
 import type { PageReadScope } from '../types.ts';
-import type { PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
+import type { PagePolicyPart, PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
 import type { FrontmatterWhere } from '../search/frontmatter-where.ts';
 import type { RankCoverageStatementOpts, RankEntitiesStatementOpts, RankEntityRow } from '../engine-sql/graph-rank.ts';
 import type { WithdrawalDiscoveryKind, WithdrawalDiscoveryRead, WithdrawalDiscoveryRows } from '../engine-sql/withdrawal-discovery.ts';
@@ -263,6 +263,8 @@ export interface ReadStatementMembers {
   readPageChunkerVersion(pageId: number): Promise<{ chunker_version: number | null } | null>;
   /** Up to 10 newest live pages of the source under a literal slug prefix, no question, synthesis or pinned-question page. */
   readPrefixAnchoredPages(sourceId: string, prefix: string): Promise<Array<{ id: number; slug: string }>>;
+  /** Whether any page row of the source (live or soft-deleted) fails the caller's `policy`; false means readPageHiddenFromCaller is false for every slug there. */
+  readAnyPageHiddenFromCaller(sourceId: string, opts: { policy: PagePolicyPart }): Promise<boolean>;
   /** The slugs whose every in-scope page row (live unless `includeDeleted`) the caller's page policy hides, in no set order. */
   readPrivateOnlySlugs(slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }): Promise<string[]>;
   /**

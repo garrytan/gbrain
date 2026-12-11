@@ -2,7 +2,7 @@
 //! the page it names and which of a list of pages the caller reads (the TypeScript
 //! `engine-sql/page-visibility.ts`).
 //!
-//! Members: readPageHiddenFromCaller, readCallerPageAccess, readWriteVisibilityProbe, readPagePrivacyHidden,
+//! Members: readPageHiddenFromCaller, readAnyPageHiddenFromCaller, readCallerPageAccess, readWriteVisibilityProbe, readPagePrivacyHidden,
 //! readPrivateOnlySlugs (get_page's fuzzy candidates). The TypeScript member turns the
 //! caller's rendered page policy into a [`PrivacyPolicy`] (or refuses), so both reads judge a page
 //! with `page_hidden` (facts/privacy.rs): `entity_privacy` false is the member-access part alone.
@@ -30,6 +30,7 @@ use std::collections::BTreeSet;
 
 use crate::access_members::any_labelled_only;
 use crate::facts::{PrivacyPolicy, page_hidden, privacy_allows, stamped_rules};
+use crate::link_slug_reads::source_pages;
 use crate::owner_only::{any_owner_only, source_owner_only};
 use crate::owner_only_marks::any_marked;
 use crate::pages::{read_page, scope_sources};
@@ -102,6 +103,22 @@ impl Store {
             Some(page) => page_hidden(&*read, &page, policy),
             None => Ok(false),
         }
+    }
+
+    /// `readAnyPageHiddenFromCaller(sourceId, { policy })`: whether any page row of the source
+    /// (live or soft-deleted) fails `policy`, the predicate of `read_page_hidden_from_caller`.
+    pub fn read_any_page_hidden_from_caller(
+        &self,
+        source_id: &str,
+        policy: &PrivacyPolicy,
+    ) -> Result<bool> {
+        let read = self.read()?;
+        for page in source_pages(&*read, source_id)? {
+            if page_hidden(&*read, &page, policy)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// `readPagePrivacyHidden(sourceId, slug, honorAliases)`: whether the live page fails the privacy part alone

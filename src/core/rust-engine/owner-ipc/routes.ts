@@ -227,7 +227,7 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'readEntityAnchoredPages', 'readEntityIdentityIdsForPages', 'readEntityInboundEdges',
   'readEntityNewestFacts', 'readExactSnippetChunks', 'readFactCacheWatermark', 'readFactsEmbeddingColumn',
   'readFolderAccess', 'readGuestMarks', 'readGuestRefPages', 'readHeldHitRows', 'readLiveSlugs', 'readLongPageSizes',
-  'readNotifierStatusRows', 'readPageAliasRows', 'readPageDateFieldsByIds', 'readPageHiddenFromCaller',
+  'readNotifierStatusRows', 'readPageAliasRows', 'readPageDateFieldsByIds', 'readPageHiddenFromCaller', 'readAnyPageHiddenFromCaller',
   'readPageReferenceDate', 'readPageRevisionAttribution', 'readPageSynopses',
   // served-remote-write-requests, served-remote-watches (both routes): the reads behind a remote get_write_request (the
   // checkpoint-timeout index states, the request's effects and, with applied: true, the write watermark), list_write_conflicts,

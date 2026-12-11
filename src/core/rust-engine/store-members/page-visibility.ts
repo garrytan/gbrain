@@ -1,5 +1,5 @@
 /**
- * The page visibility guards (BrainEngine readPageHiddenFromCaller, readCallerPageAccess, readPageWorldVisible, readWriteVisibilityProbe,
+ * The page visibility guards (BrainEngine readPageHiddenFromCaller, readAnyPageHiddenFromCaller, readCallerPageAccess, readPageWorldVisible, readWriteVisibilityProbe,
  * readPagePrivacyHidden, readWriterSlugFence): the reads a remote page write runs to learn whether the caller may see a page, which of a list
  * of pages the caller reads, what its visibility check opens with, and whether a stored writer carries a slug fence
  * (engine-sql/page-visibility.ts on the SQL engines).
@@ -25,6 +25,12 @@ export const readPageHiddenFromCaller: StoreMember<[sourceId: string, slug: stri
   async (brain, sourceId, slug, opts) => {
     const policy = callerPolicy('readPageHiddenFromCaller', opts.policy);
     return await storeCall({ member: 'readPageHiddenFromCaller', slug, sourceId }, () => brain.readPageHiddenFromCaller(sourceId, slug, policy)) === true;
+  };
+
+export const readAnyPageHiddenFromCaller: StoreMember<[sourceId: string, opts: { policy: PagePolicyPart }], boolean> =
+  async (brain, sourceId, opts) => {
+    const policy = callerPolicy('readAnyPageHiddenFromCaller', opts.policy);
+    return await storeCall({ member: 'readAnyPageHiddenFromCaller', sourceId }, () => brain.readAnyPageHiddenFromCaller(sourceId, policy)) === true;
   };
 
 /**

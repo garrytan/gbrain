@@ -5,8 +5,9 @@
  * holds no bullet line, so the filter cannot see it. The resolver locates each chunk in its page's projected document
  * (the stored span when spanHoldsChunk passes, else a unique text match) and drops it when a hidden block starts
  * before the chunk and runs into it; a chunk it cannot locate on a page with a hidden block is dropped too, and so is
- * every chunk of a segmented page that holds one (a failed segment read checks its stored chunks instead, SRF). Fail
- * closed: a page the batched read does not return is dropped.
+ * every chunk of a segmented page that holds one (a failed segment read checks its stored chunks instead, SRF). A
+ * segmented page is read only when its source holds a page hidden from the caller (one cheap read per source per call;
+ * a failed one counts as yes). Fail closed: a page the batched read does not return is dropped.
  * A trusted local caller returns before any read; one batched page read per call, one view per distinct page.
  */
 import type { BrainEngine } from '../engine.ts';
@@ -44,6 +45,9 @@ export async function withoutHiddenCitationChunks<T extends CitationChunk>(ctx: 
   if (ctx.remote === false || rows.length === 0) return rows;
   const cache = call ? views.get(call) ?? new Map<number, PageView>() : new Map<number, PageView>();
   if (call) views.set(call, cache);
+  // COST: per call (or request) and source, whether the source holds any page hidden from the caller (fail closed).
+  const sourceHides = async (sourceId: string) =>
+    (await import('../persistence/page-visibility.ts')).remoteSourceHidesAnyOnce(call ?? ctx, ctx.engine, sourceId);
   const want = new Map<number, Set<number>>();
   for (const r of rows) {
     const id = Number(r.page_id);
@@ -61,22 +65,25 @@ export async function withoutHiddenCitationChunks<T extends CitationChunk>(ctx: 
     const byId = new Map(pages.map(p => [Number(p.page_id), p] as const));
     await Promise.all([...want.keys()].map(async id => {
       const page = byId.get(id);
-      cache.set(id, page ? await pageView(ctx, page).catch((): PageView => ({ drop: true })) : { drop: true });
+      cache.set(id, page ? await pageView(ctx, page, sourceHides).catch((): PageView => ({ drop: true })) : { drop: true });
     }));
   }
   return rows.filter(r => keep(cache.get(Number(r.page_id)), r));
 }
 
-async function pageView(ctx: OperationContext, page: ChunkWindowPage): Promise<PageView> {
+async function pageView(ctx: OperationContext, page: ChunkWindowPage, sourceHides: (sourceId: string) => Promise<boolean>): Promise<PageView> {
   const { remoteTargetHidden } = await import('../persistence/page-visibility.ts');
   const hidden = (slug: string) => remoteTargetHidden(ctx.engine, true, page.source_id, slug);
+  const kept: PageView = { drop: false, doc: { bytes: Buffer.alloc(0), timelineByte: -1 }, text: '', hidden: [], spans: new Map() };
   if (page.segmented) {
+    // COST: no page of the source is hidden from the caller, so no citation on this page can be.
+    if (!await sourceHides(page.source_id)) return kept;
     const body = await openSegmentedBody(ctx.engine, { pageId: page.page_id });
     // SRF: a failed segment read falls back to the page's stored chunks, kept only when they tile it and hide nothing.
     const texts = await segmentedRegionTexts(ctx.engine, body).catch(() => null);
     const drops = texts ? (await hiddenSourceSlugs(ctx.engine, page.source_id, texts, hidden)).size > 0
       : await segmentFallbackDrops(ctx.engine, page, body, (requests, opts) => citationReads.pages(ctx.engine, requests, opts), hidden);
-    return drops ? { drop: true } : { drop: false, doc: { bytes: Buffer.alloc(0), timelineByte: -1 }, text: '', hidden: [], spans: new Map() };
+    return drops ? { drop: true } : kept;
   }
   const doc = await readPageDocument(ctx.engine, page);
   const text = doc.bytes.toString('utf8');

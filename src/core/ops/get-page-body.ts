@@ -67,7 +67,7 @@ import { fenceTranscriptText, neutralizeToolCalls } from '../search/transcript-q
 import { pageTrustForRead, quotedPageMeta, type QuarantinedView } from './get-page-projection.ts';
 import { assertNoHiddenSourceBlocks, withoutHiddenSourceBullets } from './timeline-quote.ts';
 import { hiddenSourceSlugs } from '../timeline-source-blocks.ts';
-import { remoteTargetHidden } from '../persistence/page-visibility.ts';
+import { remoteSourceHidesAnyOnce, remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { chunkGenerationProbe, chunkManifestReads } from '../search/safe-chunks.ts';
 import { withoutHiddenCitationChunks } from '../search/hidden-citation-chunks.ts';
 import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSectionWithSpan, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
@@ -551,7 +551,7 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
     seg = await segmentedReadDocument(ctx.engine, body);
     size = { total_bytes: seg.total, total_lines: await readViewLines(seg, revision), ...(seg.timelineByte >= 0 ? { timeline_byte_start: seg.timelineByte } : {}),
       ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false,
-        ctx.remote === false ? undefined : async text => await containsHiddenSourceBlock(ctx, page.source_id, text)) : {}) };
+        ctx.remote === false || !await remoteSourceHidesAnyOnce(ctx, ctx.engine, page.source_id) ? undefined : async text => await containsHiddenSourceBlock(ctx, page.source_id, text)) : {}) };
   }
   return { size, doc: {
     total: seg.total, segmented: true, segments: seg,
@@ -722,13 +722,14 @@ async function containsHiddenSourceBlock(ctx: OperationContext, sourceId: string
 /** D3: a segmented body's citation blocks can cross segment boundaries, so a remote partial or fetch read refuses
  * (named reason) while any hidden one exists for this caller, instead of splicing raw segment bytes around it. */
 export async function assertSegmentedReadsPermitted(ctx: OperationContext, page: Page, pin: PartialReadInput['pin'], revision: string): Promise<void> {
-  if (ctx.remote === false) return;
+  // A source with no page hidden from this caller has no hidden citation to find: skip the whole-body scan.
+  if (ctx.remote === false || !await remoteSourceHidesAnyOnce(ctx, ctx.engine, page.source_id)) return;
   await assertSegmentedBodyPermitted(ctx, await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...pin, revision } }));
 }
 
 /** The same check on a body already opened (an edition's own generation), each region scanned whole (N3-7). */
 export async function assertSegmentedBodyPermitted(ctx: OperationContext, body: SegmentedBody): Promise<void> {
-  if (ctx.remote !== false) await assertNoHiddenSourceBlocks(ctx, body.sourceId, await segmentedRegionTexts(ctx.engine, body), 'This page');
+  if (ctx.remote !== false && await remoteSourceHidesAnyOnce(ctx, ctx.engine, body.sourceId)) await assertNoHiddenSourceBlocks(ctx, body.sourceId, await segmentedRegionTexts(ctx.engine, body), 'This page');
 }
 
 export async function readPartialBody(ctx: OperationContext, input: PartialReadInput, req: BodyRequest): Promise<Record<string, unknown>> {

@@ -199,7 +199,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readOauthClient', 'readOldestVersionAttribution', 'readOldestWaitingAge', 'readOpCheckpointKeys',
   'readOwnerOnlySourceConfig', 'readOwnerOnlySourcesPresent', 'readPageAliasRows', 'readPageDateFieldsByIds', 'readPageEmbeddingBudget',
   'readPageExtractionReceipt', 'readPageExtractionWatermark',
-  'readPageFeedbackWeights', 'readPageFileOrigin', 'readPageHiddenFromCaller', 'readPageIdInSource', 'readPageIndexingState', 'readPageOrigin', 'readPageWorldVisible',
+  'readPageFeedbackWeights', 'readPageFileOrigin', 'readPageHiddenFromCaller', 'readAnyPageHiddenFromCaller', 'readPageIdInSource', 'readPageIndexingState', 'readPageOrigin', 'readPageWorldVisible',
   'readPageRevisionAttribution', 'readPageRevisions', 'readPageTierRef', 'readPageTierRows', 'readPageTitle',
   'readPageTrustRows', 'readPageTwinCandidates', 'readPageTwinMeta', 'readPageVersionEdition', 'readPagesForVersionHistory', 'readVersionHistoryPageRows', 'readPairFactRow',
   'readPendingProposalSummary', 'readPendingWriteReceipt', 'readPlainSyncSource', 'readPrincipalCounters',

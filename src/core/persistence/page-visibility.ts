@@ -323,6 +323,22 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
   return engine.readPageHiddenFromCaller(sourceId, slug, { policy });
 }
 
+/** COST: whether any page row of `sourceId` is hidden from the current remote caller (remoteTargetHidden's policy, every slug at once). */
+export async function remoteSourceHidesAny(engine: BrainEngine, sourceId: string): Promise<boolean> {
+  return engine.readAnyPageHiddenFromCaller(sourceId, { policy: await remoteReadPolicyPart(engine) });
+}
+
+const sourceHidesOnce = new WeakMap<object, Map<string, Promise<boolean>>>();
+/** remoteSourceHidesAny once per request (`key`: the op context or the call); an error answers true, so the caller runs
+ * its full hidden-citation check (fail closed). False means no citation in `sourceId` can be hidden from this caller. */
+export function remoteSourceHidesAnyOnce(key: object, engine: BrainEngine, sourceId: string): Promise<boolean> {
+  const memo = sourceHidesOnce.get(key) ?? new Map<string, Promise<boolean>>();
+  sourceHidesOnce.set(key, memo);
+  let hit = memo.get(sourceId);
+  if (!hit) memo.set(sourceId, hit = remoteSourceHidesAny(engine, sourceId).catch(() => true));
+  return hit;
+}
+
 /**
  * D2: whether a remote caller must treat page `slug` of `sourceId` as missing: the caller may not read it, or no live row
  * holds it (never written, soft-deleted or purged). False for a local caller.

@@ -27,6 +27,13 @@ export async function readPageHiddenFromCaller(exec: LegacyUnscopedRead, sourceI
   return rows.length > 0;
 }
 
+/** Whether any page row of `sourceId` (live or soft-deleted) fails `opts.policy`: false means readPageHiddenFromCaller is false for every slug there. */
+export async function readAnyPageHiddenFromCaller(exec: LegacyUnscopedRead, sourceId: string, opts: { policy: PagePolicyPart }): Promise<boolean> {
+  const { rows } = await exec.run(
+    sqlFragment`SELECT 1 FROM pages WHERE source_id=${sourceId} AND NOT ${trustedSql(opts.policy === 'access' ? callerAccessAllowedSql('pages') : privatePagesFilterForCaller('pages'))} LIMIT 1`);
+  return rows.length > 0;
+}
+
 /**
  * For each (source_id, slug) among `pages` that names a page row (soft-deleted rows included), whether a live row of
  * it passes the current caller's policy. One row per pair, in no set order.

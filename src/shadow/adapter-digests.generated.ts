@@ -23,7 +23,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/ledgers.ts", "bb77fcc237c4d4a99e7069552a5e97012719e435c01745f402fc62b644938401"],
 
-  ["members/pages.ts", "f493f531f2213e9d3a72062a71a39a02324ee25b83fe37b4a960bb99f3351b1f"],
+  ["members/pages.ts", "78cfd3f79382b634d016ad1463378c75cd71668a109b92d050a44b4705945b4d"],
 
   ["members/persistence.ts", "1c566a04ef7e1732cdf14eb9ce1a5e18a0ecf2ba8d2eed08db67a310d023a659"],
 
@@ -413,7 +413,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-view-digests.ts", "e97a4709600352f30a1e0fea7e03378bb02adebae2cedaf679e64b3857e1bb49"],
 
-  ["store-members/page-visibility.ts", "63f855053421c14bf9b94e692e675644a30b88f1c446f0d1d11c2542ce54d33e"],
+  ["store-members/page-visibility.ts", "4365439acbe42089333ba3fb8d0daa4eab6cc47b21ac306be3918163f3723791"],
 
   ["store-members/pages.ts", "af3a614db3a13880d89edd72683dce05202fd87d945c7ff060bd476f96f0a175"],
 

@@ -85,7 +85,7 @@
  * The snapshot residual (accepted): a member that checks first and reads after (`findExactBasenameCandidates`,
  * `readLiveSlugs`, the belief history slug check) and the unlimited reads filtered after the read answer a page as the
  * check saw it, when its readers change between the check and the read.
- * `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`; anything else is `read`): both
+ * `readPageHiddenFromCaller` and `readAnyPageHiddenFromCaller` keep the policy part the client chose (`read` or `access`; anything else is `read`): both
  * run under the caller's access record, and the in-process subagent path sends `access`. For a source outside the grant
  * it answers true (hidden) without a read. Within the grant it still tells its caller whether a page it may not read
  * exists, as it does in process.
@@ -918,6 +918,11 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     if (!(typeof sourceId === 'string' && grant.has(sourceId))) return empty(true);
     const policy = obj(opts).policy === 'access' ? 'access' : 'read';
     return run(sourceId, slug, { ...obj(opts), policy }, ...rest);
+  },
+  readAnyPageHiddenFromCaller: (_e, grant, [sourceId, opts, ...rest]) => {
+    if (!(typeof sourceId === 'string' && grant.has(sourceId))) return empty(true);
+    const policy = obj(opts).policy === 'access' ? 'access' : 'read';
+    return run(sourceId, { ...obj(opts), policy }, ...rest);
   },
   readReferrerGroupRows: referrers(false),
   readReferrerRecordCandidates: referrers(true),

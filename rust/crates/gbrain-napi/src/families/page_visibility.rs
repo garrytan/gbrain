@@ -38,6 +38,22 @@ impl Brain {
         })
     }
 
+    /// `readAnyPageHiddenFromCaller(sourceId, policy)`: whether any page row of the source fails `policy`.
+    #[napi]
+    pub fn read_any_page_hidden_from_caller<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        policy: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_any_page_hidden_from_caller(
+                &source_id,
+                &required(policy, "readAnyPageHiddenFromCaller policy")?,
+            )
+        })
+    }
+
     /// `readWriteVisibilityProbe(sourceId, slug, policy)`: the opening read of a remote page write's visibility check.
     #[napi]
     pub fn read_write_visibility_probe<'env>(
