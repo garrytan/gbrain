@@ -344,7 +344,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPendingTakeProposals', 'readTakeProposal', 'readStrandedTakeProposalClaim', 'takeProposalCached',
   'listRejectedTakeProposalClaims', 'listTakeProposalTombstones', 'listProposeTakesCandidatePages',
   'listWriteRequestsByRequestId', 'countMcpResolvedTakes', 'listTakePreimages', 'readTakePreimages',
-  'findTakeId', 'readLivePageIdBySlug',
+  'findTakeId', 'readLivePageIdBySlug', 'matchTakeRows',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
@@ -567,7 +567,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // Part 8.6 served writes: the take grade cache, a calibration wave's undo, the nudge log and the proposal queue.
   'insertTakeGrade', 'deleteTakeGrade', 'revertWaveTakeResolutions', 'unapplyWaveTakeGrades', 'purgeTakeNudgesByWave',
   'insertTakeNudge', 'claimTakeProposal', 'releaseTakeProposalClaim', 'setTakeProposalPromotedRow', 'rejectTakeProposal',
-  'insertTakeProposal', 'deleteTakeProposalTombstones', 'writeOpCheckpointDoc',
+  'insertTakeProposal', 'deleteTakeProposalTombstones', 'writeOpCheckpointDoc', 'deleteTakeRows',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */
