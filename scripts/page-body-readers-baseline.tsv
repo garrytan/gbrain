@@ -581,7 +581,6 @@ src/core/persistence/page-advisories.ts	scanDanglingLinksForCommittedWrite	field
 src/core/persistence/page-advisories.ts	lineGrammarAdvisory	field	STREAM	
 src/core/persistence/page-advisories.ts	preparePageAdvisories	field	STREAM	
 src/core/persistence/page-edit.ts	assertEditCitationsStillReadable	field	INLINE	re-reads the locked snapshot inside the publication transaction; a segmented page returns early (isSegmentedPage guard) and its splice path re-runs the segment scan instead
-src/core/persistence/page-edit.ts	assertHiddenBlocksIntact	field	INLINE	runs inside applyPageEdits/applyPageSectionEdit on the page those already hold inline or materialized (segmented fallback included); a segmented splice edit never reaches it
 src/core/persistence/page-mutations.ts	preparePageAdmission	field	INLINE	reads the body only in the !isSegmentedPage branch (line 631): a segmented edit is matched by its preparation and never read whole here
 src/core/persistence/page-prepare.ts	editLockedPage	field	INLINE	the snapshot is materialized first (materializedSnapshot, page-prepare.ts:1175); a segmented page's body is materialized within the single-string ceiling, never NULL
 src/core/persistence/page-append.ts	prepareAppendMutation	call:serializePageToMarkdown	SEGW	inline append, or a segmented page the splice declined within PAGE_MAX_BYTES (materializedSnapshot); over it the append refuses page_body_segmented
