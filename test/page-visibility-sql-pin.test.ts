@@ -13,6 +13,7 @@ import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { callerAccessAllowedSql, privatePagesFilterForCaller, privatePagesFilterFragment, readPolicyFragment, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { ANY_OWNER_ONLY_SQL, OWNER_ONLY_LINEAGE_PRESENT_SQL, ownerOnlyLineageReadable, ownerOnlySourceSql } from '../src/core/access/owner-only.ts';
 import { renderWriterReadPolicy } from '../src/core/engine-sql/remote-links.ts';
+import { ANY_HIDDEN_MAX_PAGES } from '../src/core/engine-sql/page-visibility.ts';
 import { makeFakeSql } from './helpers/fake-postgres-sql.ts';
 
 const CALLERS = {
@@ -44,8 +45,11 @@ describe('page visibility guards send the hand-written Postgres statement', () =
       test(`readAnyPageHiddenFromCaller, ${part} part, ${name} caller`, async () => {
         const typed = await sent(/FROM pages/, e => under(() => e.readAnyPageHiddenFromCaller('default', { policy: part })));
         const one = await sent(/FROM pages/, e => under(() => e.readPageHiddenFromCaller('default', 'notes/a', { policy: part })));
-        // The per-page statement without its slug test: the same predicate over every page row of the source.
-        expect(typed).toEqual([{ text: one[0]!.text.replace(' AND slug=$2', '').replace(/\$(\d+)/g, (_m, n) => `$${Number(n) > 2 ? Number(n) - 1 : n}`), params: [one[0]!.params[0], ...one[0]!.params.slice(2)] }]);
+        // COST-2: a bounded row walk on the source index first; then the per-page statement without its slug test, the
+        // same predicate over the source's page rows (at most ANY_HIDDEN_MAX_PAGES of them).
+        const inner = one[0]!.text.replace(' AND slug=$2', '').replace(/\$(\d+)/g, (_m, n) => `$${Number(n) === 1 ? 3 : Number(n) + 1}`);
+        expect(typed).toEqual([{ text: `SELECT CASE WHEN EXISTS (SELECT 1 FROM pages WHERE source_id=$1 OFFSET $2 LIMIT 1) THEN true ELSE EXISTS (${inner}) END AS hidden`,
+          params: [one[0]!.params[0], ANY_HIDDEN_MAX_PAGES, one[0]!.params[0], ...one[0]!.params.slice(2)] }]);
       });
 
       test(`readCallerPageAccess, ${part} part, ${name} caller`, async () => {

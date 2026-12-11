@@ -34,6 +34,7 @@ use crate::link_slug_reads::source_pages;
 use crate::owner_only::{any_owner_only, source_owner_only};
 use crate::owner_only_marks::any_marked;
 use crate::pages::{read_page, scope_sources};
+use crate::kv::KvRead;
 use crate::{Result, Store};
 
 /// One (source, slug) a caller asks about.
@@ -113,12 +114,7 @@ impl Store {
         policy: &PrivacyPolicy,
     ) -> Result<bool> {
         let read = self.read()?;
-        for page in source_pages(&*read, source_id)? {
-            if page_hidden(&*read, &page, policy)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        any_page_hidden(&*read, source_id, policy)
     }
 
     /// `readPagePrivacyHidden(sourceId, slug, honorAliases)`: whether the live page fails the privacy part alone
@@ -205,3 +201,22 @@ impl Store {
         Ok(out)
     }
 }
+
+/// COST-2 (red): page records per scan and the most page rows to judge; not applied yet.
+#[cfg_attr(not(test), allow(dead_code))]
+const ANY_HIDDEN_SCAN_PAGE: usize = 256;
+pub const ANY_HIDDEN_MAX_PAGES: usize = 1_000;
+
+/// `readAnyPageHiddenFromCaller` (red): every page record of the source, decoded whole, then judged.
+pub(crate) fn any_page_hidden(read: &dyn KvRead, source_id: &str, policy: &PrivacyPolicy) -> Result<bool> {
+    for page in source_pages(read, source_id)? {
+        if page_hidden(read, &page, policy)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+#[path = "page_visibility_cost_tests.rs"]
+mod cost_tests;

@@ -131,3 +131,6 @@ export async function readWriterSlugFence(exec: LegacyUnscopedRead, principal: {
   const [row] = await exec.executeRaw<{ prefixes: unknown }>(sql, [principal.id]);
   return row?.prefixes ?? null;
 }
+
+/** COST-2 (red): the most page rows readAnyPageHiddenFromCaller is to judge; not applied yet. */
+export const ANY_HIDDEN_MAX_PAGES = 1000;

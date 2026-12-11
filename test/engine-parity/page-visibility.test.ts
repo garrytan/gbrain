@@ -21,6 +21,7 @@ import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { ANY_HIDDEN_MAX_PAGES } from '../../src/core/engine-sql/page-visibility.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
 import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
@@ -114,6 +115,34 @@ describe('engine parity: page visibility guards', () => {
       grantedRead: row(false, true),
       perPage: { memberAccess: false, grantedRead: false },
     });
+    return answers;
+  });
+
+  parityTest('readAnyPageHiddenFromCaller is bounded: it judges up to ANY_HIDDEN_MAX_PAGES rows, and a larger source answers true', {
+    methods: ['putPage', 'readAnyPageHiddenFromCaller'],
+    timeout: 240_000,
+  }, async (engine, backend) => {
+    // COST-2: a source with many world pages and none hidden. At the cap every row is judged (false); one world row past it
+    // the read stops and answers true, so the caller runs its full check. Bytes read are measured by the Rust store test
+    // (page_visibility_cost_tests.rs); the time prints here per arm.
+    await createSource(engine, backend, 'vis-many');
+    const body = 'Alice said "ship the ledger" on Tuesday; the notes follow.\n'.repeat(36);
+    for (let i = 0; i < ANY_HIDDEN_MAX_PAGES; i++) {
+      await engine.putPage(`notes/many-${String(i).padStart(5, '0')}`, { ...NOTE, compiled_truth: body }, { sourceId: 'vis-many' });
+    }
+    const timed = async () => {
+      const started = performance.now();
+      const answer = await withCallerAccess(MEMBER, () => engine.readAnyPageHiddenFromCaller('vis-many', { policy: 'read' }));
+      return { answer, ms: performance.now() - started };
+    };
+    const atCap = await timed();
+    await engine.putPage('notes/many-extra', { ...NOTE, compiled_truth: body }, { sourceId: 'vis-many' });
+    const pastCap = await timed();
+    await engine.putPage('notes/vis-private', { ...NOTE, frontmatter: { visibility: 'private' } }, { sourceId: 'default' });
+    const small = await withCallerAccess(MEMBER, () => engine.readAnyPageHiddenFromCaller('default', { policy: 'read' }));
+    console.error(`COST-2 ${backend} pages=${ANY_HIDDEN_MAX_PAGES} at-cap ${atCap.ms.toFixed(1)} ms; pages=${ANY_HIDDEN_MAX_PAGES + 1} past-cap ${pastCap.ms.toFixed(1)} ms`);
+    const answers = { atCap: atCap.answer, pastCap: pastCap.answer, small };
+    expect(answers).toEqual({ atCap: false, pastCap: true, small: true });
     return answers;
   });
 
