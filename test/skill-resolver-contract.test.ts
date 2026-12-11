@@ -139,8 +139,8 @@ describe('turn output and build receipt', () => {
     const rec = await buildSkillIndex({ catalog: 'comp', dirs: [root], harness: 'gemini' }, { home });
     expect(rec.catalog.composes).toBe(1);
     expect(validate(RECEIPT, JSON.parse(JSON.stringify(rec)))).toEqual([]);
-    // Use a path-free harness so block_tokens never depends on TMPDIR path length.
-    const out = (await resolveSkills({ message: 'deploy task', harness: 'claude-code', top_k: 8 }, { home, catalogs: ['comp'] })).output;
+    // Use qm (not in COMPOSE_PATH_HARNESSES) so block_tokens never depends on TMPDIR path length.
+    const out = (await resolveSkills({ message: 'deploy task', harness: 'qm', top_k: 8 }, { home, catalogs: ['comp'] })).output;
     expect(out.suggestions.length).toBe(9);
     expect(out.suggestions.some(s => s.match_strength === 'composed' && s.id === 'helper-dep')).toBe(true);
     expect(validate(OUTPUT, JSON.parse(JSON.stringify(out)))).toEqual([]);
