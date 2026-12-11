@@ -387,7 +387,6 @@ marker that names a head stops being due once that head equals the source's `las
 
 | `brain.readSourceSyncShape(sourceId)` | `{ local_path, root, bound }` for a source that exists and is not archived, else `null`. This engine keeps no managed worktree binding, so `root` is `null` and `bound` is `false` | `readSourceSyncShape` |
 | `brain.readNotifierFirstDue(ids)` | one row per existing listed source (archived included), in id order: `{ source_id, observed_head, first_due_at }`. `observed_head` is the notifier row's at the source's incarnation; `first_due_at` is the earlier of that row's `first_due_at` when its state is not idle and the oldest freshness marker whose `wanted_head` is null or differs from the source's `last_commit` | `readNotifierFirstDue` |
-| `readDrainHolderProgress(sourceId, since)` | not served: no file `store-members/write-misc.ts` exists and no file under `src/` or `crates/` names `readDrainHolderProgress` | none |
 A source delete removes its notifier row and its wanted markers. The drain lease's holder record and
 the notifier's live-job read are in [jobs.md](jobs.md); the source's `last_commit` read is in
 [sources.md](sources.md).
