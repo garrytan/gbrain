@@ -72,7 +72,8 @@ export async function readDeclaredBrainAudience(
     if (resolveBrainId(undefined) === HOST_BRAIN_ID) {
       fileRaw = fileCfg?.brain?.audience ?? null;
     }
-  } catch { /* mount resolution failed — the mirror is not this brain's voice */ }
+  } catch { // silent-read-ok: mount resolution failed — the mirror is not this brain's voice
+  }
   const source: 'db' | 'file' | null = dbRaw != null ? 'db' : fileRaw != null ? 'file' : null;
   const raw = dbRaw ?? fileRaw;
   const d = raw == null ? '' : raw.trim().toLowerCase();
@@ -91,13 +92,12 @@ export async function ensureSoloDeclaredAudience(
   config: GBrainConfig,
   opts: { fresh: boolean; skip?: boolean },
 ): Promise<boolean> {
-  if (opts.skip || process.env.GBRAIN_INIT_SKIP_AUDIENCE === '1' || !opts.fresh) return false;
-  const existingDb = (await engine.getConfig(BRAIN_AUDIENCE_KEY).catch(() => null))?.trim().toLowerCase();
+  if (opts.skip || !opts.fresh) return false;
   const existingFile = config.brain?.audience?.trim().toLowerCase();
-  if (existingDb === 'personal' || existingDb === 'shared' || existingFile === 'personal' || existingFile === 'shared') {
-    return false;
-  }
-  const serves = (await engine.getConfig('access.serves').catch(() => null))?.trim().toLowerCase();
+  if (existingFile === 'personal' || existingFile === 'shared') return false;
+  const existingDb = (await engine.getConfig(BRAIN_AUDIENCE_KEY))?.trim().toLowerCase();
+  if (existingDb === 'personal' || existingDb === 'shared') return false;
+  const serves = (await engine.getConfig('access.serves'))?.trim().toLowerCase();
   if (serves === 'several') return false;
   await engine.setConfig(BRAIN_AUDIENCE_KEY, 'personal');
   config.brain = { ...(config.brain ?? {}), audience: 'personal' };

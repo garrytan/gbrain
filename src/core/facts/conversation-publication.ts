@@ -620,20 +620,26 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
   const rowVis = rows.map(row => row.visibility ?? 'private');
   const rowEntities = rows.map(row => row.entity_slug ? ensureWellFormed(row.entity_slug) : null);
   const rowSources = rows.map(row => row.source ?? null);
-  const matches = await tx.executeRaw<{ ord: number | string }>(`SELECT n.ord FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, ord)
-    WHERE NOT ${outcomeMarkerSql('n')} AND EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
-      AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact))`,
-  [sourceId, rowFacts, rowVis, rowEntities, rowSources]);
-  const purged = new Set(matches.map(match => Number(match.ord) - 1));
-  // #10895: never resurrect a conversation-derived fact on this page that was already superseded in DB
-  // (e.g. via an accepted decide conflict proposal); keep the existing expired/superseded_by row intact.
-  const supersededMatches = await tx.executeRaw<{ ord: number | string }>(`SELECT n.ord FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, ord)
-    WHERE NOT ${outcomeMarkerSql('n')} AND EXISTS (SELECT 1 FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$6
-      AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
-      AND f.visibility=n.visibility AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
-      AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact))`,
+  // #7438 / #10895: in one pass, skip facts tombstoned by fact_purges or already superseded in DB on this page.
+  const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_superseded: boolean }>(`SELECT n.ord,
+      EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
+        AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
+      EXISTS (SELECT 1 FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$6
+        AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
+        AND f.visibility=n.visibility AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
+        AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)) AS is_superseded
+    FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, ord)
+    WHERE NOT ${outcomeMarkerSql('n')}`,
   [sourceId, rowFacts, rowVis, rowEntities, rowSources, slug]);
-  const superseded = new Set(supersededMatches.map(match => Number(match.ord) - 1).filter(i => !purged.has(i)));
+  const purged = new Set<number>();
+  const superseded = new Set<number>();
+  for (const match of blocked) {
+    const idx = Number(match.ord) - 1;
+    const pFlag = match.is_purged === true || (match.is_purged as unknown) === 't';
+    const sFlag = match.is_superseded === true || (match.is_superseded as unknown) === 't';
+    if (pFlag) purged.add(idx);
+    else if (sFlag) superseded.add(idx);
+  }
   rows = await insertableSlots(tx, sourceId, slug, rows.filter((_, i) => !purged.has(i) && !superseded.has(i)));
   if (!rows.length) return { inserted: 0, ids: [], purged, superseded };
   const [top] = await tx.executeRaw<{ n: number | string | null }>(

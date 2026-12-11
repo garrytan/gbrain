@@ -9,7 +9,7 @@
  *  - archiveStatus.archived_days counts distinct local days (not ledger entries),
  *    and exposes archived_entries alongside it.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,8 +21,9 @@ import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { applyDeclaredAudienceFromInterview } from '../src/commands/bootstrap.ts';
 import { initState, setAnswer } from '../src/core/bootstrap/interview.ts';
 import { HYGIENE_CHECK_NAMES } from '../src/core/doctor-priority.ts';
-import { makeDoctorHome, runGbrain, type DoctorHome } from './helpers/doctor-json-golden.ts';
 import { isMultiUserSetup } from '../src/commands/setup-serves.ts';
+import { makeDoctorHome, runGbrain, type DoctorHome } from './helpers/doctor-json-golden.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const tempDirs: string[] = [];
 const homes: DoctorHome[] = [];
@@ -38,58 +39,45 @@ function tmpDir(prefix: string): string {
   return dir;
 }
 
-async function withEnv<T>(patch: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
-  const prev: Record<string, string | undefined> = {};
-  for (const [k, v] of Object.entries(patch)) {
-    prev[k] = process.env[k];
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-  try {
-    return await fn();
-  } finally {
-    for (const [k, v] of Object.entries(prev)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
+describe('D1 (#11372): solo gbrain init declares brain.audience=personal', () => {
+  let soloHome: DoctorHome;
+  let soloCfg: { database_path: string; brain?: { audience?: string } };
+  let soloEngine: PGLiteEngine;
 
-describe('D1 (#11372): brain.audience explicit declaration on solo init/setup/bootstrap', () => {
-  test('solo gbrain init writes brain.audience=personal to DB and config.json so >=3 unbound MCP tokens keep archive ON', async () => {
-    const h = makeDoctorHome('d1-solo-init-');
-    homes.push(h);
-    const init = await runGbrain(h, ['init', '--pglite', '--no-embedding']);
+  beforeAll(async () => {
+    soloHome = makeDoctorHome('d1-solo-init-');
+    homes.push(soloHome);
+    const init = await runGbrain(soloHome, ['init', '--pglite', '--no-embedding']);
     expect(init.exitCode).toBe(0);
+    soloCfg = JSON.parse(readFileSync(join(soloHome.home, '.gbrain', 'config.json'), 'utf8')) as { database_path: string; brain?: { audience?: string } };
+    soloEngine = new PGLiteEngine();
+    await soloEngine.connect({ engine: 'pglite', database_path: soloCfg.database_path });
+  }, 120_000);
 
-    const cfgPath = join(h.home, '.gbrain', 'config.json');
-    const cfg = JSON.parse(readFileSync(cfgPath, 'utf8')) as { database_path: string; brain?: { audience?: string } };
-    expect(cfg.brain?.audience).toBe('personal');
+  afterAll(async () => {
+    await soloEngine?.disconnect();
+  }, 60_000);
 
-    const engine = new PGLiteEngine();
-    await engine.connect({ engine: 'pglite', database_path: cfg.database_path });
-    try {
-      expect(await engine.getConfig(BRAIN_AUDIENCE_KEY)).toBe('personal');
+  test('solo gbrain init writes brain.audience=personal to DB and config.json so >=3 unbound MCP tokens keep archive ON', async () => {
+    expect(soloCfg.brain?.audience).toBe('personal');
+    expect(await soloEngine.getConfig(BRAIN_AUDIENCE_KEY)).toBe('personal');
 
-      for (const name of ['tool-a', 'tool-b', 'tool-c', 'tool-d']) {
-        await mintLegacyToken(engine, { name, scopes: ['read'], takesHolders: ['world'] });
-        await engine.executeRaw(
-          "INSERT INTO mcp_request_log (token_name, operation, latency_ms, status) VALUES ($1, 'search', 5, 'success')",
-          [name],
-        );
-      }
-
-      const aud = await classifyBrainAudience(engine, cfg as never);
-      expect(aud.audience).toBe('personal');
-      expect(aud.reasons[0]).toBe('declared: brain.audience=personal');
-
-      const arch = await resolveArchiveEnabled(engine, { config: cfg as never });
-      expect(arch.enabled).toBe(true);
-      expect(arch.source).toBe('default');
-      expect(arch.audience).toBe('personal');
-    } finally {
-      await engine.disconnect();
+    for (const name of ['tool-a', 'tool-b', 'tool-c', 'tool-d']) {
+      await mintLegacyToken(soloEngine, { name, scopes: ['read'], takesHolders: ['world'] });
+      await soloEngine.executeRaw(
+        "INSERT INTO mcp_request_log (token_name, operation, latency_ms, status) VALUES ($1, 'search', 5, 'success')",
+        [name],
+      );
     }
+
+    const aud = await classifyBrainAudience(soloEngine, soloCfg as never);
+    expect(aud.audience).toBe('personal');
+    expect(aud.reasons[0]).toBe('declared: brain.audience=personal');
+
+    const arch = await resolveArchiveEnabled(soloEngine, { config: soloCfg as never });
+    expect(arch.enabled).toBe(true);
+    expect(arch.source).toBe('default');
+    expect(arch.audience).toBe('personal');
   }, 120_000);
 
   test('gbrain init --force preserves an existing brain.audience=shared declaration', async () => {
@@ -99,15 +87,11 @@ describe('D1 (#11372): brain.audience explicit declaration on solo init/setup/bo
     expect((await runGbrain(h, ['config', 'set', 'brain.audience', 'shared'])).exitCode).toBe(0);
     expect((await runGbrain(h, ['init', '--pglite', '--no-embedding', '--force'])).exitCode).toBe(0);
 
-    const cfg = JSON.parse(readFileSync(join(h.home, '.gbrain', 'config.json'), 'utf8')) as { database_path: string; brain?: { audience?: string } };
+    const cfg = JSON.parse(readFileSync(join(h.home, '.gbrain', 'config.json'), 'utf8')) as { brain?: { audience?: string } };
     expect(cfg.brain?.audience).toBe('shared');
-    const engine = new PGLiteEngine();
-    await engine.connect({ engine: 'pglite', database_path: cfg.database_path });
-    try {
-      expect(await engine.getConfig(BRAIN_AUDIENCE_KEY)).toBe('shared');
-    } finally {
-      await engine.disconnect();
-    }
+    const getAud = await runGbrain(h, ['config', 'get', 'brain.audience']);
+    expect(getAud.exitCode).toBe(0);
+    expect(getAud.stdout.trim()).toBe('shared');
   }, 120_000);
 
   test('single-principal gbrain bootstrap declares brain.audience=personal (set-if-unset)', async () => {
@@ -170,31 +154,36 @@ describe('D1 (#11372): brain_audience doctor hygiene warning', () => {
 });
 
 describe('D1 (#11372): archiveStatus.archived_days counts distinct local days', () => {
+  let archiveEngine: PGLiteEngine;
+
+  beforeAll(async () => {
+    archiveEngine = new PGLiteEngine();
+    await archiveEngine.connect({});
+    await archiveEngine.initSchema();
+  }, 60_000);
+
+  afterAll(async () => {
+    await archiveEngine?.disconnect();
+  }, 60_000);
+
   test('multiple ledger entries on the same day count as 1 day in archived_days and full count in archived_entries', async () => {
-    const engine = new PGLiteEngine();
-    await engine.connect({});
-    await engine.initSchema();
-    try {
-      await engine.setConfig(BRAIN_AUDIENCE_KEY, 'personal');
-      const ledgerRows = [
-        { source_id: 'default', harness: 'claude-code', conversation_key_hash: 'c1', day: '2026-12-01', hash: 'h1', complete: true },
-        { source_id: 'default', harness: 'claude-code', conversation_key_hash: 'c2', day: '2026-12-01', hash: 'h2', complete: true },
-        { source_id: 'default', harness: 'codex', conversation_key_hash: 'c3', day: '2026-12-01', hash: 'h3', complete: true },
-        { source_id: 'default', harness: 'claude-code', conversation_key_hash: 'c4', day: '2026-12-02', hash: 'h4', complete: true },
-        { source_id: 'default', harness: 'codex', conversation_key_hash: 'c5', day: '2026-12-02', hash: 'h5', complete: true },
-        { source_id: 'default', harness: 'claude-code', conversation_key_hash: 'c6', day: '2026-12-03', hash: 'h6', held: { code: 'secret', at: '2026-12-03T12:00:00Z' } },
-      ];
-      for (const row of ledgerRows) {
-        const { source_id, harness, conversation_key_hash, day, ...rest } = row;
-        const key = `transcripts.archive.ledger.${source_id}.${harness}.${conversation_key_hash}.${day}`;
-        await engine.setConfig(key, JSON.stringify({ ...rest, updated_at: new Date().toISOString() }));
-      }
-      const status = await archiveStatus(engine, { sourceId: 'default', readers: [] });
-      expect(status.archived_days).toBe(2);
-      expect(status.archived_entries).toBe(5);
-      expect(status.held).toHaveLength(1);
-    } finally {
-      await engine.disconnect();
+    await archiveEngine.setConfig(BRAIN_AUDIENCE_KEY, 'personal');
+    const ledgerRows = [
+      { source_id: 'default', harness: 'claude-code', conversation_key_hash: 'c1', day: '2026-12-01', hash: 'h1', complete: true },
+      { source_id: 'default', harness: 'claude-code', conversation_key_hash: 'c2', day: '2026-12-01', hash: 'h2', complete: true },
+      { source_id: 'default', harness: 'codex', conversation_key_hash: 'c3', day: '2026-12-01', hash: 'h3', complete: true },
+      { source_id: 'default', harness: 'claude-code', conversation_key_hash: 'c4', day: '2026-12-02', hash: 'h4', complete: true },
+      { source_id: 'default', harness: 'codex', conversation_key_hash: 'c5', day: '2026-12-02', hash: 'h5', complete: true },
+      { source_id: 'default', harness: 'claude-code', conversation_key_hash: 'c6', day: '2026-12-03', hash: 'h6', held: { code: 'secret', at: '2026-12-03T12:00:00Z' } },
+    ];
+    for (const row of ledgerRows) {
+      const { source_id, harness, conversation_key_hash, day, ...rest } = row;
+      const key = `transcripts.archive.ledger.${source_id}.${harness}.${conversation_key_hash}.${day}`;
+      await archiveEngine.setConfig(key, JSON.stringify({ ...rest, updated_at: new Date().toISOString() }));
     }
+    const status = await archiveStatus(archiveEngine, { sourceId: 'default', readers: [] });
+    expect(status.archived_days).toBe(2);
+    expect(status.archived_entries).toBe(5);
+    expect(status.held).toHaveLength(1);
   }, 60_000);
 });

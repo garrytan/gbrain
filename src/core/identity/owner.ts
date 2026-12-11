@@ -137,15 +137,15 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
     if (resolved.status === 'pack_unavailable') degraded = 'person_types_unavailable';
     const { text, params } = exactIdentityStatement({
       probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: [...new Set(emails.flatMap(e => [...(spellings.get(e) ?? [e])]))].sort() },
-      sourceIds, types: resolved.filter, emailsOnly: true, limit: CANDIDATE_CAP,
+      sourceIds, types: resolved.filter, emailsOnly: true, includeCopyMeta: true, limit: CANDIDATE_CAP,
     });
     const wanted = new Set(emails);
-    pages = (await engine.executeRaw<ExactIdentityRow>(text, params))
-      .filter(r => frontmatterEmails(r).some(e => wanted.has(e)))
-      .map(r => ({ slug: r.slug, source_id: r.source_id }));
-    let own = pages.length === 1 ? pages : pages.filter(p => !connectorSources.has(p.source_id));
-    if (own.length > 1) own = await filterDeclaredCopyPages(engine, own);
-    if (own.length === 1) entity = { ...own[0]!, basis: 'identifier_page' };
+    const matchedRows = (await engine.executeRaw<ExactIdentityRow>(text, params))
+      .filter(r => frontmatterEmails(r).some(e => wanted.has(e)));
+    pages = matchedRows.map(r => ({ slug: r.slug, source_id: r.source_id }));
+    let own = matchedRows.length === 1 ? matchedRows : matchedRows.filter(r => !connectorSources.has(r.source_id));
+    if (own.length > 1) own = filterDeclaredCopyPages(own);
+    if (own.length === 1) entity = { slug: own[0]!.slug, source_id: own[0]!.source_id, basis: 'identifier_page' };
   }
   return { member, identifiers, entity, pages, conflicts, skipped_sources: skipped, ...(degraded ? { degraded } : {}) };
 }
@@ -166,19 +166,22 @@ function normalizePagePointer(raw: unknown): { source_id: string | null; slug: s
  * non-canonical `entity_identities` link to a canonical match in the same group). Unverified
  * targets and cycles are never resolved so ambiguity still fails safely to the fallback page.
  */
-async function filterDeclaredCopyPages(
-  engine: BrainEngine,
-  candidates: Array<{ slug: string; source_id: string }>,
-): Promise<Array<{ slug: string; source_id: string }>> {
+function parseIdentityLinks(raw: unknown): Array<{ entity_id: string; canonical: boolean }> {
+  const parsed = typeof raw === 'string' ? (() => { try { return JSON.parse(raw); } catch { return []; } })() : raw;
+  if (!Array.isArray(parsed)) return [];
+  const out: Array<{ entity_id: string; canonical: boolean }> = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.entity_id !== 'string' || !rec.entity_id) continue;
+    out.push({ entity_id: rec.entity_id, canonical: rec.canonical === true || rec.canonical === 't' });
+  }
+  return out;
+}
+
+function filterDeclaredCopyPages(candidates: ExactIdentityRow[]): ExactIdentityRow[] {
   const key = (p: { source_id: string; slug: string }) => `${p.source_id}:${p.slug}`;
   const candidateKeys = new Set(candidates.map(key));
-  const rows = await engine.executeRaw<{ id: number; source_id: string; slug: string; canonical_page: unknown; redirect_to: unknown }>(
-    `SELECT p.id, p.source_id, p.slug, p.frontmatter->'canonical_page' AS canonical_page, p.frontmatter->'redirect_to' AS redirect_to
-       FROM pages p
-       JOIN unnest($1::text[], $2::text[]) AS t(source_id, slug) ON p.source_id = t.source_id AND p.slug = t.slug
-      WHERE p.deleted_at IS NULL`,
-    [candidates.map(c => c.source_id), candidates.map(c => c.slug)],
-  );
   const copies = new Set<string>();
   const pointsToOtherCandidate = (row: { source_id: string; slug: string }, raw: unknown): boolean => {
     const ptr = normalizePagePointer(raw);
@@ -190,35 +193,22 @@ async function filterDeclaredCopyPages(
     }
     return candidates.some(c => c.slug === ptr.slug && key(c) !== selfKey);
   };
-  const byId = new Map<number, { source_id: string; slug: string }>();
-  for (const row of rows) {
+  const byEntity = new Map<string, Array<{ key: string; canonical: boolean }>>();
+  for (const row of candidates) {
     const k = key(row);
-    byId.set(Number(row.id), { source_id: row.source_id, slug: row.slug });
     if (pointsToOtherCandidate(row, row.canonical_page) || pointsToOtherCandidate(row, row.redirect_to)) {
       copies.add(k);
     }
-  }
-  const pageIds = [...byId.keys()];
-  if (pageIds.length > 1) {
-    const links = await engine.executeRaw<{ entity_id: string; page_id: number; canonical: boolean }>(
-      'SELECT entity_id, page_id, canonical FROM entity_identities WHERE page_id = ANY($1::int[])',
-      [pageIds],
-    ).catch(() => []);
-    const byEntity = new Map<string, Array<{ page_id: number; canonical: boolean }>>();
-    for (const l of links) {
+    for (const l of parseIdentityLinks(row.identity_links)) {
       const list = byEntity.get(l.entity_id) ?? [];
-      list.push({ page_id: Number(l.page_id), canonical: l.canonical === true || (l.canonical as unknown) === 't' });
+      list.push({ key: k, canonical: l.canonical });
       byEntity.set(l.entity_id, list);
     }
-    for (const members of byEntity.values()) {
-      const hasCanonical = members.some(m => m.canonical);
-      if (!hasCanonical) continue;
-      for (const m of members) {
-        if (!m.canonical) {
-          const ref = byId.get(m.page_id);
-          if (ref) copies.add(key(ref));
-        }
-      }
+  }
+  for (const members of byEntity.values()) {
+    if (!members.some(m => m.canonical)) continue;
+    for (const m of members) {
+      if (!m.canonical) copies.add(m.key);
     }
   }
   return candidates.filter(c => !copies.has(key(c)));

@@ -123,7 +123,11 @@ export function ensureSoloSetupAudience(
   opts: { dryRun: boolean; multiUser: boolean; servesStatus: ServesStatus | null; liveServe: boolean },
 ): void {
   if (opts.dryRun || opts.multiUser || opts.liveServe || opts.servesStatus?.serves === 'several') return;
-  const fileCfg = (() => { try { return loadConfigFileOnly(); } catch { return null; } })();
+  let fileCfg = null;
+  try {
+    fileCfg = loadConfigFileOnly();
+  } catch { // silent-read-ok: missing or unreadable config file skips solo audience stamp
+  }
   if (!fileCfg || isThinClient(fileCfg)) return;
   const fileAud = fileCfg.brain?.audience?.trim().toLowerCase();
   if (fileAud === 'personal' || fileAud === 'shared') return;

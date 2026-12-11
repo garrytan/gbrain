@@ -793,7 +793,7 @@ const teamOnOneServer = (flags: SetupFlags, cfg: GBrainConfig | null): boolean =
 /** Run the `gbrain init --json` child that creates a new keyless brain; returns setup's form of its first-run bundle. */
 function runBrainInit(initArgv: string[], out: Out, harness: SetupHarnessId, harnessBinary?: HarnessBinaryCheck, skipAudience = false): Notice[] {
   say(out, `Creating the brain: ${initArgv.join(' ')}`);
-  const child = Bun.spawnSync(initArgv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: skipAudience ? { ...process.env, GBRAIN_INIT_SKIP_AUDIENCE: '1' } : process.env });
+  const child = Bun.spawnSync(initArgv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: skipAudience ? { ...process.env, GBRAIN_SETUP_SKIP_AUDIENCE: '1' } : process.env });
   const initOut = child.stdout?.toString() ?? '';
   const initErr = child.stderr?.toString() ?? '';
   if (child.exitCode !== 0) {

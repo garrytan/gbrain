@@ -16,6 +16,7 @@ import { basisEmbedding } from '../src/eval/deterministic-embed.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const DIM = 1536;
 
@@ -34,13 +35,10 @@ for (const kind of testBackends()) {
   describe('F1 (#11049): post-rerank <1.0 source_boosts demotion in hybridSearch (' + kind + ')', () => {
     let engine: BrainEngine;
     let close: () => Promise<void>;
-    let prevHome: string | undefined;
     let isolatedHome: string;
 
     beforeAll(async () => {
-      prevHome = process.env.GBRAIN_HOME;
       isolatedHome = mkdtempSync(join(tmpdir(), 'gbrain-f1-home-'));
-      process.env.GBRAIN_HOME = isolatedHome;
       if (kind === 'postgres') {
         ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
       } else {
@@ -55,8 +53,6 @@ for (const kind of testBackends()) {
     afterAll(async () => {
       resetGateway();
       await close?.();
-      if (prevHome === undefined) delete process.env.GBRAIN_HOME;
-      else process.env.GBRAIN_HOME = prevHome;
       rmSync(isolatedHome, { recursive: true, force: true });
     }, 60_000);
 
@@ -76,7 +72,7 @@ for (const kind of testBackends()) {
       await engine.setConfig('search.source_boosts', 'writeups/:0.4');
 
       let rerankCalls = 0;
-      const out = await hybridSearch(engine, 'harbor deployment schedule freight routing protocol', {
+      const out = await withEnv({ GBRAIN_HOME: isolatedHome }, () => hybridSearch(engine, 'harbor deployment schedule freight routing protocol', {
         limit: 10,
         useCache: false,
         queryEmbedFn: () => basisEmbedding(10, DIM),
@@ -92,7 +88,7 @@ for (const kind of testBackends()) {
             })).sort((a, b) => b.relevanceScore - a.relevanceScore);
           },
         },
-      });
+      }));
 
       expect(rerankCalls).toBe(1);
       expect(out.length).toBeGreaterThanOrEqual(2);
@@ -106,7 +102,7 @@ for (const kind of testBackends()) {
       await seedEmbeddedPage(engine, 'notes/harbor-current', 'Harbor Current Plan', 'Harbor berth allocation ledger for current operations.', 11);
 
       let rerankCalls = 0;
-      const out = await hybridSearch(engine, 'harbor berth allocation ledger', {
+      const out = await withEnv({ GBRAIN_HOME: isolatedHome }, () => hybridSearch(engine, 'harbor berth allocation ledger', {
         limit: 10,
         useCache: false,
         queryEmbedFn: () => basisEmbedding(11, DIM),
@@ -122,7 +118,7 @@ for (const kind of testBackends()) {
             })).sort((a, b) => b.relevanceScore - a.relevanceScore);
           },
         },
-      });
+      }));
 
       expect(rerankCalls).toBe(1);
       expect(out.length).toBeGreaterThanOrEqual(2);
@@ -137,7 +133,7 @@ for (const kind of testBackends()) {
       await engine.setConfig('search.source_boosts', 'writeups/:2.0');
 
       let rerankCalls = 0;
-      const out = await hybridSearch(engine, 'harbor crane maintenance schedule', {
+      const out = await withEnv({ GBRAIN_HOME: isolatedHome }, () => hybridSearch(engine, 'harbor crane maintenance schedule', {
         limit: 10,
         useCache: false,
         queryEmbedFn: () => basisEmbedding(12, DIM),
@@ -153,7 +149,7 @@ for (const kind of testBackends()) {
             })).sort((a, b) => b.relevanceScore - a.relevanceScore);
           },
         },
-      });
+      }));
 
       expect(rerankCalls).toBe(1);
       expect(out.length).toBeGreaterThanOrEqual(2);
@@ -168,7 +164,7 @@ for (const kind of testBackends()) {
       await engine.setConfig('search.source_boosts', 'writeups/:0.4');
 
       let rerankCalls = 0;
-      const out = await hybridSearch(engine, 'harbor telemetry calibration procedure', {
+      const out = await withEnv({ GBRAIN_HOME: isolatedHome }, () => hybridSearch(engine, 'harbor telemetry calibration procedure', {
         limit: 10,
         detail: 'high',
         useCache: false,
@@ -185,7 +181,7 @@ for (const kind of testBackends()) {
             })).sort((a, b) => b.relevanceScore - a.relevanceScore);
           },
         },
-      });
+      }));
 
       expect(rerankCalls).toBe(1);
       expect(out.length).toBeGreaterThanOrEqual(2);

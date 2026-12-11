@@ -15,7 +15,11 @@ const name = 'brain_audience';
 
 export async function checkBrainAudience(engine: BrainEngine): Promise<Check> {
   try {
-    const fileCfg = (() => { try { return loadConfigFileOnly(); } catch { return null; } })();
+    let fileCfg = null;
+    try {
+      fileCfg = loadConfigFileOnly();
+    } catch { // silent-read-ok: missing or unreadable config file falls back to DB declaration
+    }
     const declared = await readDeclaredBrainAudience(engine, fileCfg);
     if (declared.unreadable) {
       return checkError(name, 'read brain.audience', new Error('config read failed'));
