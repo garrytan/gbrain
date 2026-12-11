@@ -563,6 +563,18 @@ export function segmentedCitesHiddenFor(ctx: OperationContext, page: Pick<Page, 
 }
 
 /**
+ * The room citation mark for a recorded segmented body (`generation`, else the page's live one) that the caller is not
+ * handed: the whole stored body is judged under the room's access, as segmentedCitesHiddenFor does for a live page.
+ */
+export function segmentedGenerationCitesHiddenFor(ctx: OperationContext, page: Pick<Page, 'id' | 'source_id'>, generation: number | undefined): RoomCitesCheck {
+  return async access => {
+    const body = await openSegmentedBody(ctx.engine, { pageId: page.id, ...(generation !== undefined ? { generation } : {}), hideHeld: worldOnlyFacts(ctx.remote) });
+    const { segmentedDocHidden } = await import('./timeline-quote.ts');
+    return withCallerAccess(access, async () => segmentedDocHidden(ctx, page.source_id, await segmentedReadDocument(ctx.engine, body)));
+  };
+}
+
+/**
  * The room marker's check for a partial read: view 'markdown' is judged on the whole body it pages (the mark is per
  * page), the caller's visible body inline or the stored body when markdownAudienceFor gives the stored one. The read
  * view needs none: it is sanitizeRemoteBody's output for every caller, the local CLI included.

@@ -8,7 +8,7 @@ import type { OperationContext, ParamDef } from './contract.ts';
 import { opError } from './contract.ts';
 import { opTransport, readFix } from './op-fix.ts';
 import { assertExplicitSourceLive, federatedSearchScope, pageNotFoundError, parseSourceIdParam, readHolders } from './context.ts';
-import { bodyCitesHiddenFor, inlineBodyBytes } from './get-page-body.ts';
+import { bodyCitesHiddenFor, inlineBodyBytes, segmentedGenerationCitesHiddenFor } from './get-page-body.ts';
 import { keepRoomBody, type RoomCitesCheck } from '../access/page-items.ts';
 import { historyQuarantine, pageTrustForRead, type QuarantinedView } from './get-page-projection.ts';
 import { derivedHiddenCutoffSql } from '../belief/history.ts';
@@ -87,7 +87,7 @@ async function readAsCaller(ctx: OperationContext, q: Parameters<typeof readPage
   }
 }
 
-type GatedInterval = PageInterval & { quarantined?: QuarantinedView; live?: { sourceId: string; slug: string }; ownerRead?: boolean };
+type GatedInterval = PageInterval & { quarantined?: QuarantinedView; live?: { sourceId: string; slug: string }; ownerRead?: boolean; pageId?: number };
 
 /**
  * Readable intervals: a remote caller sees an interval only under the ledger's visibility rule and the page's current
@@ -113,11 +113,26 @@ async function readable(ctx: OperationContext, read: PageAtTime, intervals: Page
     if (!ownerSees && !(await remoteMayRead(ctx.engine, read.page_id, i))) continue;
     const view = quarantine(i.page?.frontmatter);
     const held = { sourceId: live.source_id, slug: live.slug };
+    const pageId = read.page_id;
     out.push(view?.body_omitted && i.page
-      ? { ...i, live: held, ownerRead: ownerSees, body: 'unavailable', page: { ...i.page, compiled_truth: null, timeline: null, body_bytes: 0 }, quarantined: view }
-      : { ...i, live: held, ownerRead: ownerSees });
+      ? { ...i, live: held, ownerRead: ownerSees, pageId, body: 'unavailable', page: { ...i.page, compiled_truth: null, timeline: null, body_bytes: 0 }, quarantined: view }
+      : { ...i, live: held, ownerRead: ownerSees, pageId });
   }
   return out;
+}
+
+/**
+ * The room marker's citation check for an interval whose body the caller is not handed whole: a segmented body is
+ * judged from its stored segments (the recorded generation, else the live one), an inline body from its stored text.
+ * Run lazily, so only a room read pays for it; a body that cannot be opened or judged fails the room check, which
+ * marks the room unknown.
+ */
+function storedBodyCitesHidden(ctx: OperationContext, sourceId: string, i: GatedInterval, page: NonNullable<GatedInterval['page']>): RoomCitesCheck {
+  if (i.body !== 'segmented') return bodyCitesHiddenFor(ctx, { source_id: sourceId }, { compiled_truth: page.compiled_truth ?? '', timeline: page.timeline });
+  return async access => {
+    if (i.pageId == null) throw opError('storage_error', `The stored segmented body of ${i.slug} has no page to open.`, 'Read the page again; the room is marked unknown until its body can be judged.');
+    return segmentedGenerationCitesHiddenFor(ctx, { id: i.pageId, source_id: sourceId }, i.body_generation)(access);
+  };
 }
 
 async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInterval, opts: { body: boolean; inlineMax: number; room?: { cites?: RoomCitesCheck } }) {
@@ -125,10 +140,14 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
     source_time: i.event.source_time, event: i.event.type, event_id: i.event.id, origin: i.event.origin, body: i.body,
     ...(i.body_reason ? { body_reason: i.body_reason } : {}), ...(i.version_id != null ? { version_id: i.version_id } : {}),
     ...(i.page ? { title: i.page.title, type: i.page.type, tags: i.page.tags, frontmatter: i.page.frontmatter } : {}), ...(i.quarantined ? { quarantined: i.quarantined } : {}) };
-  if (!opts.body || !i.page || i.quarantined?.body_omitted) return meta;
+  if (!i.page || i.quarantined?.body_omitted) return meta;
   const bytes = i.page.body_bytes ?? 0;
-  if (i.body === 'segmented' || bytes > opts.inlineMax) {
-    return { ...meta, body_ref: { total_bytes: bytes } };
+  const segmented = i.body === 'segmented';
+  if (!opts.body || segmented || bytes > opts.inlineMax) {
+    // No body is handed back, but the page still quotes what its stored body quotes: the room marker's citation check
+    // judges that stored body, so a body_ref, a segmented interval and a body: 'none' read are marked as an inline one is.
+    if (opts.room) opts.room.cites = storedBodyCitesHidden(ctx, sourceId, i, i.page);
+    return opts.body ? { ...meta, body_ref: { total_bytes: bytes } } : meta;
   }
   const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { ...(i.live ?? { sourceId, slug: i.slug }), compiled_truth: i.page.compiled_truth ?? '', timeline: i.page.timeline });
   const clean = async (s: string | null) => {

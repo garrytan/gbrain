@@ -9,7 +9,7 @@ important: security
 - The exact-phrase search's snippets and the image-similarity search answers filter hidden citation blocks too, and a search row whose page cannot even be resolved fails closed instead of crashing. The keyword search count no longer counts a page that matched only through hidden citation text.
 - A whole-page replace that would delete a citation its writer cannot read is refused the same way for a streamed upload (begin_page_upload, upload_page_part, commit_page_upload) as for put_page.
 - A soft-deleted quarantined page keeps hiding the citations and timeline entries that name it.
-- Historical get_page reads (as_of, known_as_of) no longer mark a room as able to read a page whose body quotes a page the room's members cannot read.
+- Historical get_page reads (as_of, known_as_of) no longer mark a room as able to read a page whose body quotes a page the room's members cannot read, including a large, segmented or body: none recorded-time read.
 - A large page whose citation follows a fenced code block with a blank line now refuses a remote partial read, like any other hidden citation. Pages stored before this change keep their old citation record until their body is rewritten.
 - A remote CJK keyword search that times out still returns a degraded `keyword_candidates_incomplete` result instead of failing; its match count reads as unavailable, so it cannot count hidden pages.
 - Remote keyword searches through a second-process brain owner keep working: the owner applies the caller's hidden-citation filter itself.
