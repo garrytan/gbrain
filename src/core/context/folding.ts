@@ -29,33 +29,53 @@ import {
   estimateSingleMessageTokens,
   extractRecentToolCallIds,
   extractTextOnlyBody,
+  FOLD_ID_RE,
   FOLD_INDEX_VERSION as INDEX_VERSION,
   formatFoldDigest,
   isToolResultMessage,
   parseFellShortMarker,
   parsePendingFold,
+  parsePersistedSessionIndex,
   replaceMessageWithDigest,
   safeAbsoluteDir,
   sanitizeToolName,
   scanTrustedFoldDigestMax,
   shortHash,
   toolResultCallKey,
+  unfoldErr,
   type ContextFoldingOptions,
+  type EvictedDigestRecord,
   type FoldableMessage,
+  type FoldedEntryMeta,
+  type FoldRunResult,
   type PendingFoldBudget,
   type PersistedFellShortMarker,
   type PersistedPendingFold,
+  type PersistedSessionIndex,
   type PluginFoldingConfigInput,
+  type ResolvedContextFoldingConfig,
+  type UnfoldErrorCode,
+  type UnfoldResult,
+  type UnfoldToolDefinition,
+  type UnfoldToolResult,
 } from './folding-format.ts';
 export {
   canonicalSessionDirKey,
   extractRecentToolCallIds,
+  FOLD_ID_RE,
   foldingOptionsFromPluginConfig,
   formatFoldDigest,
   type ContextFoldingOptions,
   type FoldableMessage,
+  type FoldedEntryMeta,
+  type FoldRunResult,
   type PendingFoldBudget,
   type PluginFoldingConfigInput,
+  type ResolvedContextFoldingConfig,
+  type UnfoldErrorCode,
+  type UnfoldResult,
+  type UnfoldToolDefinition,
+  type UnfoldToolResult,
 } from './folding-format.ts';
 
 export const DEFAULT_FOLD_TARGET_RATIO = 0.5;
@@ -67,7 +87,6 @@ export const DEFAULT_FOLD_MAX_BYTES_PER_SESSION = 20 * 1024 * 1024;
 export const DEFAULT_FOLD_MAX_SESSIONS = 64;
 export const DEFAULT_FOLD_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-export const FOLD_ID_RE = /^f([1-9]\d{0,7})$/;
 const MAX_FOLD_ID = 99_999_999;
 const SESSION_MARKER_FILE = '.gbrain-fold-session';
 const PENDING_FOLD_FILE = 'pending-fold.json';
@@ -76,35 +95,8 @@ const SESSION_LOCK_DIR = '.lock';
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_TOTAL_MS = 200;
 const DISK_TOUCH_INTERVAL_MS = 60_000;
-export interface ResolvedContextFoldingConfig {
-  enabled: boolean; targetRatio: number; keepRecentSteps: number; minChars: number; unfoldCap: number;
-  maxEntriesPerSession: number; maxBytesPerSession: number; maxSessions: number; sessionTtlMs: number;
-  storeDir: string; disabledReason?: string;
-}
-export interface FoldedEntryMeta {
-  id: string; callKey: string; bodyHash: string; toolName: string; isError: boolean;
-  chars: number; bytes: number; lines: number; digest: string; createdAt: number;
-}
-export interface FoldRunResult<T extends FoldableMessage = FoldableMessage> {
-  messages: T[]; foldedNow: number; foldedTotal: number; tokensBefore: number; tokensAfter: number;
-  room: number; need: number; fellShort: boolean;
-}
-export type UnfoldErrorCode = 'invalid_fold_id' | 'fold_not_found' | 'fold_evicted';
 type SessionIdArg = string | null | undefined;
-function unfoldErr(code: UnfoldErrorCode, id: string, message: string): Extract<UnfoldResult, { ok: false }> {
-  return { ok: false, code, id, message };
-}
-export type UnfoldResult =
-  | { ok: true; id: string; toolName: string; text: string; totalChars: number; totalBytes: number; totalLines: number; truncated: boolean }
-  | { ok: false; code: UnfoldErrorCode; id: string; message: string };
-export interface UnfoldToolResult { content: Array<{ type: 'text'; text: string }>; details: Record<string, unknown>; }
-export interface UnfoldToolDefinition {
-  name: 'unfold'; label: string; catalogMode: 'direct-only'; description: string;
-  parameters: { type: 'object'; properties: { id: { type: 'string'; description: string } }; required: ['id']; additionalProperties: false };
-  execute(toolCallId: string, params: { id?: unknown } | undefined): Promise<UnfoldToolResult>;
-}
-interface EvictedDigestRecord { callKey: string; bodyHash: string; digest: string; }
-interface PersistedSessionIndex { version: number; next: number; entries: FoldedEntryMeta[]; evictedDigests?: EvictedDigestRecord[]; }
+
 interface ObservedFoldables { foldableCount: number; foldableSavingsTokens: number; assembledTokens: number; unfoldUnavailable: boolean; maxRoom?: number; }
 interface SessionFoldState {
   dirKey: string; next: number; entries: FoldedEntryMeta[];
@@ -437,6 +429,7 @@ export class ContextFoldStore {
   }
 
   private recordHighWater(dirKey: string, next: number): void {
+    if (next <= 1) return;
     const prev = this.highWaterNext.get(dirKey) ?? 1;
     const best = Math.max(prev, next);
     this.highWaterNext.delete(dirKey);
@@ -479,7 +472,7 @@ export class ContextFoldStore {
 
   private clearLoadedIndexState(state: SessionFoldState): void {
     const hw = Math.max(state.next, this.highWaterNext.get(state.dirKey) ?? 1);
-    this.recordHighWater(state.dirKey, hw);
+    if (hw > 1) this.recordHighWater(state.dirKey, hw);
     state.next = hw;
     state.entries = [];
     state.byId = new Map();
@@ -567,59 +560,14 @@ export class ContextFoldStore {
     const sigBeforeRead = disk.sig;
     try {
       const raw = JSON.parse(readFileSync(indexPath, 'utf8')) as Partial<PersistedSessionIndex>;
-      if (raw?.version !== INDEX_VERSION || !Array.isArray(raw.entries)) return;
-      const entries: FoldedEntryMeta[] = [];
-      const byId = new Map<string, FoldedEntryMeta>();
-      const byContentKey = new Map<string, FoldedEntryMeta>();
-      const evictedDigests = new Map<string, EvictedDigestRecord>();
-      let totalBytes = 0;
-      let next = typeof raw.next === 'number' && Number.isInteger(raw.next) && raw.next >= 1 ? raw.next : 1;
-
-      for (const e of raw.entries) {
-        if (
-          !e ||
-          typeof e.id !== 'string' || !FOLD_ID_RE.test(e.id) ||
-          typeof e.callKey !== 'string' ||
-          typeof e.bodyHash !== 'string' || !e.bodyHash ||
-          typeof e.digest !== 'string'
-        ) continue;
-        const entry: FoldedEntryMeta = {
-          id: e.id,
-          callKey: e.callKey,
-          bodyHash: e.bodyHash,
-          toolName: sanitizeToolName(e.toolName),
-          isError: Boolean(e.isError),
-          chars: typeof e.chars === 'number' && Number.isFinite(e.chars) ? e.chars : 0,
-          bytes: typeof e.bytes === 'number' && Number.isFinite(e.bytes) ? e.bytes : 0,
-          lines: typeof e.lines === 'number' && Number.isFinite(e.lines) ? e.lines : 0,
-          digest: e.digest,
-          createdAt: typeof e.createdAt === 'number' && Number.isFinite(e.createdAt) ? e.createdAt : 0,
-        };
-        const num = Number(entry.id.slice(1));
-        if (num >= next) next = num + 1;
-        entries.push(entry);
-        byId.set(entry.id, entry);
-        byContentKey.set(contentKey(entry.callKey, entry.bodyHash), entry);
-        totalBytes += entry.bytes;
-      }
-      if (Array.isArray(raw.evictedDigests)) {
-        const cap = this.maxEntriesPerSession * 4;
-        for (const item of raw.evictedDigests.slice(-cap)) {
-          if (item && typeof item.callKey === 'string' && typeof item.bodyHash === 'string' && item.bodyHash && typeof item.digest === 'string') {
-            evictedDigests.set(contentKey(item.callKey, item.bodyHash), {
-              callKey: item.callKey,
-              bodyHash: item.bodyHash,
-              digest: item.digest,
-            });
-          }
-        }
-      }
-      state.next = Math.max(next, hw);
-      state.entries = entries;
-      state.byId = byId;
-      state.byContentKey = byContentKey;
-      state.evictedDigests = evictedDigests;
-      state.totalBytes = totalBytes;
+      const parsed = parsePersistedSessionIndex(raw, this.maxEntriesPerSession);
+      if (!parsed) return;
+      state.next = Math.max(parsed.next, hw);
+      state.entries = parsed.entries;
+      state.byId = parsed.byId;
+      state.byContentKey = parsed.byContentKey;
+      state.evictedDigests = parsed.evictedDigests;
+      state.totalBytes = parsed.totalBytes;
       state.indexStatSig = sigBeforeRead;
       this.recordHighWater(state.dirKey, state.next);
     } catch (err) { // silent-read-ok: corrupt or unreadable fold index degrades fail-open so assemble() never crashes
@@ -646,7 +594,17 @@ export class ContextFoldStore {
     state.indexStatSig = this.readIndexStatSig(state.dirKey);
   }
 
-  private ensureStoreRootAndPrune(activeDirKey: string): void {
+  private readLivePendingInDir(sessionDir: string): PendingFoldBudget | null {
+    const pendingPath = join(sessionDir, PENDING_FOLD_FILE);
+    if (!isOwnedSessionDir(sessionDir) || !isRegularFileSafe(pendingPath)) return null;
+    try {
+      return parsePendingFold(JSON.parse(readFileSync(pendingPath, 'utf8')));
+    } catch { // silent-read-ok: corrupt or concurrently removed pending-fold file degrades cleanly
+      return null;
+    }
+  }
+
+  private ensureStoreRootAndPrune(activeDirKey: string): number {
     if (!this.rootEnsured) {
       try { ensureGbrainHome(); } catch { /* custom storeDir outside GBRAIN_HOME still works */ }
       ensureStoreRootSafe(this.storeDir);
@@ -654,10 +612,11 @@ export class ContextFoldStore {
     } else {
       ensureStoreRootSafe(this.storeDir);
     }
-    this.pruneDiskSessions(activeDirKey);
+    return this.pruneDiskSessions(activeDirKey);
   }
 
-  private pruneDiskSessions(activeDirKey: string): void {
+  private pruneDiskSessions(activeDirKey: string): number {
+    let protectedCount = 0;
     try {
       const names = readdirSync(this.storeDir);
       const now = Date.now();
@@ -666,6 +625,10 @@ export class ContextFoldStore {
         if (name === activeDirKey) continue;
         const full = join(this.storeDir, name);
         if (!isOwnedSessionDir(full)) continue;
+        if (this.readLivePendingInDir(full) !== null) {
+          protectedCount += 1;
+          continue;
+        }
 
         let diskMtimeMs = 0;
         for (const probe of [full, join(full, 'index.json'), join(full, SESSION_MARKER_FILE), join(full, PENDING_FOLD_FILE)]) {
@@ -682,12 +645,10 @@ export class ContextFoldStore {
           this.sessions.delete(name);
           continue;
         }
-        // Rank all marked sessions fairly by max(disk mtime, in-memory activity) so another
-        // process's fresh session outranks a stale in-memory session here.
         const effectiveMtimeMs = Math.max(diskMtimeMs, inMem?.lastTouchedAt ?? 0);
         kept.push({ name, effectiveMtimeMs });
       }
-      const maxOther = Math.max(0, this.maxSessions - 1);
+      const maxOther = Math.max(0, this.maxSessions - 1 - protectedCount);
       if (kept.length > maxOther) {
         kept.sort((a, b) => a.effectiveMtimeMs - b.effectiveMtimeMs);
         const toDrop = kept.slice(0, kept.length - maxOther);
@@ -699,6 +660,7 @@ export class ContextFoldStore {
     } catch { // silent-read-ok: best-effort disk session pruning must never break or delay context assembly
       /* best-effort pruning */
     }
+    return protectedCount;
   }
 
   private planCapacityEvictions(state: SessionFoldState, incomingBytes: number, evictedIds: string[]): void {
@@ -726,14 +688,14 @@ export class ContextFoldStore {
     }
   }
 
-  stagePendingFold(sessionId: SessionIdArg, sessionKey: SessionIdArg, budget: PendingFoldBudget): boolean {
+  stagePendingFold(sessionId: SessionIdArg, sessionKey: SessionIdArg, budget: PendingFoldBudget): 'staged' | 'pending_unapplied' | 'failed' {
     const dirKey = this.resolveDirKey(sessionId, sessionKey, { recordAlias: true });
-    if (!dirKey) return false;
+    if (!dirKey) return 'failed';
     if (
       typeof budget.currentTokenCount !== 'number' || !Number.isFinite(budget.currentTokenCount) || budget.currentTokenCount < 0 ||
       typeof budget.tokenBudget !== 'number' || !Number.isFinite(budget.tokenBudget) || budget.tokenBudget <= 0
     ) {
-      return false;
+      return 'failed';
     }
     const payload: PersistedPendingFold = {
       version: INDEX_VERSION,
@@ -746,35 +708,48 @@ export class ContextFoldStore {
     };
     const sessionDir = this.sessionPath(dirKey);
     try {
-      this.ensureStoreRootAndPrune(dirKey);
+      const protectedOther = this.ensureStoreRootAndPrune(dirKey);
+      if (!isOwnedSessionDir(sessionDir) && protectedOther >= this.maxSessions) {
+        return 'failed';
+      }
       claimOwnedSessionDir(sessionDir);
     } catch {
-      return false;
+      return 'failed';
     }
-    const committed = withSessionLock(sessionDir, () => {
+    const result = withSessionLock(sessionDir, (): 'staged' | 'pending_unapplied' | 'failed' => {
+      if (this.readLivePendingInDir(sessionDir) !== null) return 'pending_unapplied';
       try {
         atomicWriteOwnerFile(join(sessionDir, PENDING_FOLD_FILE), JSON.stringify(payload));
         const nowSec = Date.now() / 1000;
         try { utimesSync(join(sessionDir, SESSION_MARKER_FILE), nowSec, nowSec); } catch { /* best-effort */ }
-        return true;
+        return 'staged';
       } catch {
-        return false;
+        return 'failed';
       }
     });
-    return committed === true;
+    return result ?? 'failed';
   }
 
   hasPendingFold(sessionId: SessionIdArg, sessionKey: SessionIdArg): boolean {
     const dirKey = this.resolveDirKey(sessionId, sessionKey, { recordAlias: true });
-    if (!dirKey) return false;
+    return Boolean(dirKey && this.readLivePendingInDir(this.sessionPath(dirKey)) !== null);
+  }
+
+  peekPendingFold(sessionId: SessionIdArg, sessionKey: SessionIdArg): PendingFoldBudget | null {
+    const dirKey = this.resolveDirKey(sessionId, sessionKey, { recordAlias: true });
+    if (!dirKey) return null;
     const sessionDir = this.sessionPath(dirKey);
     const pendingPath = join(sessionDir, PENDING_FOLD_FILE);
-    if (!isOwnedSessionDir(sessionDir) || !isRegularFileSafe(pendingPath)) return false;
-    try {
-      return parsePendingFold(JSON.parse(readFileSync(pendingPath, 'utf8'))) !== null;
-    } catch { // silent-read-ok: corrupt or concurrently removed pending-fold file degrades cleanly
-      return false;
-    }
+    if (!isOwnedSessionDir(sessionDir) || !isRegularFileSafe(pendingPath)) return null;
+    const live = this.readLivePendingInDir(sessionDir);
+    if (live !== null) return live;
+    // Remove stale or corrupt pending-fold.json under lock without affecting live intents.
+    withSessionLock(sessionDir, () => {
+      if (!isOwnedSessionDir(sessionDir) || !isRegularFileSafe(pendingPath)) return;
+      if (this.readLivePendingInDir(sessionDir) !== null) return;
+      try { unlinkSync(pendingPath); } catch { /* best-effort */ }
+    });
+    return null;
   }
 
   consumePendingFold(sessionId: SessionIdArg, sessionKey: SessionIdArg): PendingFoldBudget | null {
@@ -785,13 +760,7 @@ export class ContextFoldStore {
     if (!isOwnedSessionDir(sessionDir) || !isRegularFileSafe(pendingPath)) return null;
     return withSessionLock(sessionDir, () => {
       if (!isOwnedSessionDir(sessionDir) || !isRegularFileSafe(pendingPath)) return null;
-      let parsed: PendingFoldBudget | null = null;
-      try {
-        parsed = parsePendingFold(JSON.parse(readFileSync(pendingPath, 'utf8')));
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
-        parsed = null;
-      }
+      const parsed = this.readLivePendingInDir(sessionDir);
       try {
         unlinkSync(pendingPath);
       } catch {
@@ -818,7 +787,14 @@ export class ContextFoldStore {
     }
   }
 
-  private setFellShort(state: SessionFoldState, fellShort: boolean): void {
+  private unlinkPendingLocked(sessionDir: string): void {
+    const pendingPath = join(sessionDir, PENDING_FOLD_FILE);
+    if (isRegularFileSafe(pendingPath)) {
+      try { unlinkSync(pendingPath); } catch { /* best-effort */ }
+    }
+  }
+
+  private setFellShort(state: SessionFoldState, fellShort: boolean, clearPending = false): void {
     state.fellShort = fellShort;
     state.fellShortPersisted = false;
     const sessionDir = this.sessionPath(state.dirKey);
@@ -834,7 +810,10 @@ export class ContextFoldStore {
     }
     const persisted = withSessionLock(sessionDir, () => {
       if (!isOwnedSessionDir(sessionDir)) return false;
-      return this.syncFellShortLocked(sessionDir, fellShort);
+      if (clearPending && this.readLivePendingInDir(sessionDir) === null) return false;
+      const ok = this.syncFellShortLocked(sessionDir, fellShort);
+      if (clearPending) this.unlinkPendingLocked(sessionDir);
+      return ok;
     });
     if (fellShort && persisted === true) state.fellShortPersisted = true;
   }
@@ -1006,7 +985,7 @@ export class ContextFoldStore {
     messages: T[],
     budget: PendingFoldBudget,
     config: ResolvedContextFoldingConfig,
-    opts: { fromCompact?: boolean; maxRoom?: number } = {},
+    opts: { fromCompact?: boolean; maxRoom?: number; clearPendingOnFinish?: boolean } = {},
   ): FoldRunResult<T> {
     const computeRoom = (tokens: number): number => {
       const overhead = Math.max(0, budget.currentTokenCount - tokens);
@@ -1047,7 +1026,7 @@ export class ContextFoldStore {
     const hasCandidate = messages.some((m, i) => this.eligibleCandidate(m, i, state, config, keepIds, protectedFromIndex) !== null);
     if (!hasCandidate) {
       const r = failResult(appliedBefore, state.entries.length);
-      if (opts.fromCompact) this.setFellShort(state, r.fellShort);
+      if (opts.fromCompact) this.setFellShort(state, r.fellShort, Boolean(opts.clearPendingOnFinish));
       return r;
     }
 
@@ -1066,6 +1045,12 @@ export class ContextFoldStore {
     const locked = withSessionLock(sessionDir, (): FoldRunResult<T> => {
       // Reload latest disk index under lock to coordinate across concurrent processes.
       this.reloadIndexFromDisk(state);
+      if (opts.clearPendingOnFinish && this.readLivePendingInDir(sessionDir) === null) {
+        const appliedRace = this.applyFolds(sessionId, sessionKey, messages);
+        const tokens = estimateMessageTokens(appliedRace);
+        const room = computeRoom(tokens);
+        return { messages: appliedRace, foldedNow: 0, foldedTotal: state.entries.length, tokensBefore: tokens, tokensAfter: tokens, room, need: 0, fellShort: false };
+      }
       if (state.entries.length === 0) {
         const seenMax = scanTrustedFoldDigestMax(messages);
         if (seenMax >= state.next) {
@@ -1155,6 +1140,7 @@ export class ContextFoldStore {
             state.fellShort = r.fellShort;
             state.fellShortPersisted = r.fellShort && this.syncFellShortLocked(sessionDir, true);
           }
+          if (opts.clearPendingOnFinish) this.unlinkPendingLocked(sessionDir);
           return r;
         }
         // Only delete evicted payload files after index.json has atomically committed.
@@ -1171,12 +1157,13 @@ export class ContextFoldStore {
         state.fellShortPersisted = fellShort && this.syncFellShortLocked(sessionDir, true);
         if (!fellShort) this.syncFellShortLocked(sessionDir, false);
       }
+      if (opts.clearPendingOnFinish) this.unlinkPendingLocked(sessionDir);
       return { messages: out, foldedNow, foldedTotal: state.entries.length, tokensBefore, tokensAfter, room, need, fellShort };
     });
 
     if (locked) return locked;
     const r = failResult(appliedBefore, state.entries.length);
-    if (opts.fromCompact) this.setFellShort(state, r.fellShort);
+    if (opts.fromCompact && !opts.clearPendingOnFinish) this.setFellShort(state, r.fellShort);
     return r;
   }
 
@@ -1316,11 +1303,12 @@ export function assembleMessagesWithFolding<T extends FoldableMessage>(params: {
       store.markUnfoldUnavailable(sessionId, sessionKey, messages);
       return messages;
     }
-    const pending = store.consumePendingFold(sessionId, sessionKey);
+    const pending = store.peekPendingFold(sessionId, sessionKey);
     const out = pending
       ? store.foldMessages(sessionId, sessionKey, messages, pending, config, {
           fromCompact: true,
           maxRoom: tokenBudget,
+          clearPendingOnFinish: true,
         }).messages
       : store.applyFolds(sessionId, sessionKey, messages);
     store.observeMessages(sessionId, sessionKey, out, config, tokenBudget);
@@ -1414,7 +1402,12 @@ export function planCompactWithFolding(params: {
       return { action: 'delegate', reason: 'fold_insufficient' };
     }
 
-    if (!store.stagePendingFold(sessionId, sessionKey, { currentTokenCount, tokenBudget, maxRoom: room })) {
+    const staged = store.stagePendingFold(sessionId, sessionKey, { currentTokenCount, tokenBudget, maxRoom: room });
+    if (staged === 'pending_unapplied') {
+      store.clearFellShort(sessionId, sessionKey);
+      return { action: 'delegate', reason: 'fold_pending_unapplied' };
+    }
+    if (staged !== 'staged') {
       return { action: 'delegate', reason: 'stage_failed' };
     }
     return { action: 'fold', tokensBefore: currentTokenCount, tokenBudget };

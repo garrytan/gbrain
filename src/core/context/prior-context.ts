@@ -90,9 +90,37 @@ function isToolResultBlock(block: Record<string, unknown>): boolean {
   return block.type === 'tool_result' || (typeof block.type === 'string' && block.type.endsWith('_tool_result'));
 }
 
+function isNoticeContinuationLine(line: string): boolean {
+  return (
+    line.startsWith('why: ') ||
+    line.startsWith('fix: ') ||
+    line.startsWith('then: ') ||
+    line.startsWith('next: ') ||
+    line.startsWith('user_message: ') ||
+    line.startsWith('decision ')
+  );
+}
+
 function stripGbrainNoticeTrailer(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed || trimmed.startsWith(GBRAIN_TRAILER_PREFIX)) return '';
+  let trimmed = text.trim();
+  if (!trimmed) return '';
+  while (trimmed.startsWith(GBRAIN_TRAILER_PREFIX)) {
+    let pos = trimmed.indexOf('\n');
+    if (pos === -1) return '';
+    pos += 1;
+    while (pos < trimmed.length) {
+      const nl = trimmed.indexOf('\n', pos);
+      const end = nl === -1 ? trimmed.length : nl;
+      const line = trimmed.slice(pos, end).trim();
+      if (!line || isNoticeContinuationLine(line)) {
+        pos = nl === -1 ? trimmed.length : nl + 1;
+        continue;
+      }
+      break;
+    }
+    trimmed = trimmed.slice(pos).trim();
+  }
+  if (!trimmed) return '';
   const idx = trimmed.indexOf(`\n${GBRAIN_TRAILER_PREFIX}`);
   return (idx === -1 ? trimmed : trimmed.slice(0, idx)).trim();
 }
@@ -212,7 +240,22 @@ export function isCatalogToolPayload(text: string): boolean {
       return false;
     }
   }
-  const lines = core
+  let tsvCore = core;
+  let sp = 0;
+  while ((sp = tsvCore.indexOf(GBRAIN_TRAILER_PREFIX, sp)) !== -1) {
+    let i = sp - 1;
+    while (i >= 0 && (tsvCore[i] === ' ' || tsvCore[i] === '\t')) i--;
+    if (i < sp - 1 && i >= 0) {
+      const lineStart = tsvCore.lastIndexOf('\n', i) + 1;
+      const lineBefore = tsvCore.slice(lineStart, i + 1).trim();
+      if (TSV_LIST_LINE.test(lineBefore) || TSV_FIND_LINE.test(lineBefore)) {
+        tsvCore = tsvCore.slice(0, i + 1).trim();
+        break;
+      }
+    }
+    sp += GBRAIN_TRAILER_PREFIX.length;
+  }
+  const lines = tsvCore
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !l.startsWith('[outside guest') && !l.startsWith('[gbrain ') && !l.startsWith('[find] '));

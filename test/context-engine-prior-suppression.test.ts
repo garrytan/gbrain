@@ -429,4 +429,28 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
     expect(out2).toContain('not-json');
     expect(elapsedMs).toBeLessThan(250);
   });
+
+  test('shell TSV catalog output with leading notice or space-joined multiline notice still classifies as catalog', async () => {
+    const ce = makeContextEngine();
+    const tsv = `${TARGET_SLUG}\tproject\t2026-04-01\tCalibration Ledger\nother/page\tconcept\t2026-03-01\tOther`;
+    const notice = '[gbrain notice stale_index kind=info]\nwhy: index is behind by 1 file';
+    const cases = [
+      { label: 'leading multiline notice before TSV (merged stderr+stdout)', content: `${notice}\n\n${tsv}` },
+      { label: 'leading single-line notice before TSV', content: `[gbrain degraded: keyword_only]\n${tsv}` },
+      { label: 'space-joined multiline notice after TSV', content: `${tsv} ${notice}` },
+    ];
+    for (const c of cases) {
+      expect(isCatalogToolPayload(c.content), `isCatalogToolPayload false: ${c.label}`).toBe(true);
+      const res = await ce.assemble({
+        sessionId: `gst6162-tsv-${c.label}`,
+        messages: [
+          { role: 'user', content: 'List workspace pages.' },
+          { role: 'toolResult', toolCallId: `tsv_${c.label}`, toolName: 'bash', content: c.content },
+          { role: 'assistant', content: 'Listed.' },
+          { role: 'user', content: 'Check the Calibration Ledger for me.' },
+        ],
+      });
+      expect(res.systemPromptAddition, `TSV catalog case suppressed pointer: ${c.label}`).toContain(TARGET_SLUG);
+    }
+  });
 });

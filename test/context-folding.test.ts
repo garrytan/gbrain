@@ -1677,4 +1677,130 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
     // Worker B must not retain a phantom in-memory fellShort once Worker A cleared the disk marker.
     expect(workerB.didLastFoldFallShort('sess-fell-short-xw', undefined)).toBe(false);
   });
+
+  it('never-folded sessions do not evict a pruned session high-water mark or allow f1 ID reuse', () => {
+    const dir = join(tmpHome, 'hw-eviction-guard');
+    const store = new ContextFoldStore({ storeDir: dir, maxSessions: 1 });
+    const cfg = resolveContextFoldingConfig({ enabled: true, keepRecentSteps: 1, minChars: 100, targetRatio: 0.3, storeDir: dir, maxSessions: 1 });
+
+    const msgs1: FoldableMessage[] = [
+      { role: 'user', content: 'Session A initial' },
+      ...makeToolTurn('hw_1', 'read', bigOutput('original-f1-body', 45)),
+      ...makeToolTurn('hw_recent', 'read', 'recent'),
+    ];
+    const r1 = store.foldMessages('sess-hw-a', undefined, msgs1, { currentTokenCount: 2000, tokenBudget: 400 }, cfg);
+    expect(r1.foldedNow).toBe(1);
+    expect(store.unfold({ sessionId: 'sess-hw-a', id: 'f1' }).ok).toBe(true);
+
+    // Sibling deletes session A's directory on disk.
+    rmSync(join(dir, canonicalSessionDirKey('sess-hw-a')), { recursive: true, force: true });
+
+    // Load 12 ordinary never-folded sessions (> maxSessions * 8 = 8 highWaterNext entries).
+    for (let i = 0; i < 12; i++) {
+      store.applyFolds(`sess-never-folded-${i}`, undefined, [{ role: 'user', content: 'plain chat' }]);
+    }
+
+    // Session A returns with a DIFFERENT foldable output; its high-water mark must survive
+    // so it issues f2 (never f1) and unfold('f1') reports fold_evicted rather than wrong payload.
+    const msgs2: FoldableMessage[] = [
+      { role: 'user', content: 'Session A resumed' },
+      ...makeToolTurn('hw_2', 'read', bigOutput('brand-new-body', 45)),
+      ...makeToolTurn('hw_recent2', 'read', 'recent 2'),
+    ];
+    const r2 = store.foldMessages('sess-hw-a', undefined, msgs2, { currentTokenCount: 2000, tokenBudget: 400 }, cfg);
+    expect(r2.foldedNow).toBe(1);
+    expect((r2.messages.find((m) => m.toolCallId === 'hw_2')!.content as Array<{ text: string }>)[0]!.text).toContain('[folded f2:');
+    const oldUnfold = store.unfold({ sessionId: 'sess-hw-a', id: 'f1' });
+    expect(oldUnfold.ok).toBe(false);
+    if (!oldUnfold.ok) expect(oldUnfold.code).toBe('fold_evicted');
+  });
+
+  it('protects an unconsumed pending-fold.json from maxSessions eviction and refuses overwriting a live pending fold under lock', () => {
+    const dir = join(tmpHome, 'pending-eviction-and-lock-guard');
+    const store = new ContextFoldStore({ storeDir: dir, maxSessions: 1 });
+    const cfg = resolveContextFoldingConfig({ enabled: true, keepRecentSteps: 1, minChars: 100, targetRatio: 0.3, storeDir: dir, maxSessions: 1 });
+
+    const msgsA: FoldableMessage[] = [
+      { role: 'user', content: 'Session A' },
+      ...makeToolTurn('pa_1', 'read', bigOutput('pending-a', 45)),
+      ...makeToolTurn('pa_recent', 'read', 'recent'),
+    ];
+    const obsA = assembleMessagesWithFolding({ store, config: cfg, sessionId: 'sess-pend-a', messages: msgsA, tokenBudget: 450 });
+    expect(planCompactWithFolding({
+      store,
+      config: cfg,
+      sessionId: 'sess-pend-a',
+      currentTokenCount: estimateMessageTokens(obsA),
+      tokenBudget: 900,
+    }).action).toBe('fold');
+
+    const pendAPath = join(dir, canonicalSessionDirKey('sess-pend-a'), 'pending-fold.json');
+    expect(existsSync(pendAPath)).toBe(true);
+    const savedA = JSON.parse(readFileSync(pendAPath, 'utf8')) as { maxRoom?: number };
+
+    // Direct concurrent stagePendingFold on session A with a looser budget must NOT clobber the live intent.
+    const dupStage = store.stagePendingFold('sess-pend-a', undefined, { currentTokenCount: 5000, tokenBudget: 9999, maxRoom: 9999 });
+    expect(dupStage).not.toBe(true);
+    expect(dupStage).not.toBe('staged');
+    expect((JSON.parse(readFileSync(pendAPath, 'utf8')) as { maxRoom?: number }).maxRoom).toBe(savedA.maxRoom);
+
+    // Staging session B while maxSessions=1 must NOT evict session A's unconsumed pending-fold.json; B delegates instead.
+    const msgsB: FoldableMessage[] = [
+      { role: 'user', content: 'Session B' },
+      ...makeToolTurn('pb_1', 'read', bigOutput('pending-b', 45)),
+      ...makeToolTurn('pb_recent', 'read', 'recent'),
+    ];
+    const obsB = assembleMessagesWithFolding({ store, config: cfg, sessionId: 'sess-pend-b', messages: msgsB, tokenBudget: 450 });
+    const planB = planCompactWithFolding({
+      store,
+      config: cfg,
+      sessionId: 'sess-pend-b',
+      currentTokenCount: estimateMessageTokens(obsB),
+      tokenBudget: 900,
+    });
+    expect(planB).toEqual({ action: 'delegate', reason: 'stage_failed' });
+    expect(existsSync(pendAPath)).toBe(true);
+
+    // Session A's assemble still consumes and folds its intact pending intent cleanly.
+    const foldedA = assembleMessagesWithFolding({ store, config: cfg, sessionId: 'sess-pend-a', messages: msgsA });
+    expect((foldedA.find((m) => m.toolCallId === 'pa_1')!.content as Array<{ text: string }>)[0]!.text).toContain('[folded f1:');
+    expect(existsSync(pendAPath)).toBe(false);
+  });
+
+  it('keeps pending-fold.json intact if assemble() crashes before foldMessages commits so a replacement worker still folds', () => {
+    const dir = join(tmpHome, 'pending-crash-recovery');
+    const workerA = new ContextFoldStore({ storeDir: dir });
+    const cfg = resolveContextFoldingConfig({ enabled: true, keepRecentSteps: 1, minChars: 100, targetRatio: 0.3, storeDir: dir });
+
+    const msgs: FoldableMessage[] = [
+      { role: 'user', content: 'Crash recovery session' },
+      ...makeToolTurn('cr_1', 'read', bigOutput('crash-rec-1', 45)),
+      ...makeToolTurn('cr_recent', 'read', 'recent'),
+    ];
+    const obs = assembleMessagesWithFolding({ store: workerA, config: cfg, sessionId: 'sess-crash-rec', messages: msgs, tokenBudget: 450 });
+    expect(planCompactWithFolding({
+      store: workerA,
+      config: cfg,
+      sessionId: 'sess-crash-rec',
+      currentTokenCount: estimateMessageTokens(obs),
+      tokenBudget: 900,
+    }).action).toBe('fold');
+
+    const sessDir = join(dir, canonicalSessionDirKey('sess-crash-rec'));
+    const pendingPath = join(sessDir, 'pending-fold.json');
+
+    // Simulate Worker B crashing after assemble() starts but before foldMessages() commits index.json:
+    // pending-fold.json MUST stay intact on disk so replacement Worker C still executes the fold.
+    const workerB = new ContextFoldStore({ storeDir: dir });
+    workerB.foldMessages = () => { throw new Error('simulated worker crash before commit'); };
+    const outWhileCrashed = assembleMessagesWithFolding({ store: workerB, config: cfg, sessionId: 'sess-crash-rec', messages: msgs });
+    expect((outWhileCrashed.find((m) => m.toolCallId === 'cr_1')!.content as Array<{ text: string }>)[0]!.text).not.toContain('[folded ');
+    expect(existsSync(pendingPath)).toBe(true);
+
+    // Replacement Worker C executes the still-present pending fold and unlinks it atomically on commit.
+    const workerC = new ContextFoldStore({ storeDir: dir });
+    const outRecovered = assembleMessagesWithFolding({ store: workerC, config: cfg, sessionId: 'sess-crash-rec', messages: msgs });
+    expect((outRecovered.find((m) => m.toolCallId === 'cr_1')!.content as Array<{ text: string }>)[0]!.text).toContain('[folded f1:');
+    expect(existsSync(pendingPath)).toBe(false);
+  });
 });

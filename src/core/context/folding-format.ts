@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 
 export const FOLD_INDEX_VERSION = 1;
+export const FOLD_ID_RE = /^f([1-9]\d{0,7})$/;
 export const PENDING_FOLD_TTL_MS = 5 * 60_000;
 const CLOCK_SKEW_TOLERANCE_MS = 60_000;
 const MAX_SCAN_BUMP = 100_000;
@@ -55,6 +56,36 @@ export interface ContextFoldingOptions {
 export interface PluginFoldingConfigInput {
   contextFolding?: boolean; contextFoldingTargetRatio?: number; contextFoldingKeepSteps?: number;
   contextFoldingMinChars?: number; contextFoldingUnfoldCap?: number; contextFoldingDir?: string;
+}
+
+export interface ResolvedContextFoldingConfig {
+  enabled: boolean; targetRatio: number; keepRecentSteps: number; minChars: number; unfoldCap: number;
+  maxEntriesPerSession: number; maxBytesPerSession: number; maxSessions: number; sessionTtlMs: number;
+  storeDir: string; disabledReason?: string;
+}
+
+export interface FoldedEntryMeta {
+  id: string; callKey: string; bodyHash: string; toolName: string; isError: boolean;
+  chars: number; bytes: number; lines: number; digest: string; createdAt: number;
+}
+
+export interface FoldRunResult<T extends FoldableMessage = FoldableMessage> {
+  messages: T[]; foldedNow: number; foldedTotal: number; tokensBefore: number; tokensAfter: number;
+  room: number; need: number; fellShort: boolean;
+}
+
+export type UnfoldErrorCode = 'invalid_fold_id' | 'fold_not_found' | 'fold_evicted';
+export type UnfoldResult =
+  | { ok: true; id: string; toolName: string; text: string; totalChars: number; totalBytes: number; totalLines: number; truncated: boolean }
+  | { ok: false; code: UnfoldErrorCode; id: string; message: string };
+export interface UnfoldToolResult { content: Array<{ type: 'text'; text: string }>; details: Record<string, unknown>; }
+export interface UnfoldToolDefinition {
+  name: 'unfold'; label: string; catalogMode: 'direct-only'; description: string;
+  parameters: { type: 'object'; properties: { id: { type: 'string'; description: string } }; required: ['id']; additionalProperties: false };
+  execute(toolCallId: string, params: { id?: unknown } | undefined): Promise<UnfoldToolResult>;
+}
+export function unfoldErr(code: UnfoldErrorCode, id: string, message: string): Extract<UnfoldResult, { ok: false }> {
+  return { ok: false, code, id, message };
 }
 
 export function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
@@ -302,4 +333,68 @@ export function parseFellShortMarker(raw: unknown, nowMs = Date.now(), ttlMs = P
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const obj = raw as Partial<PersistedFellShortMarker>;
   return obj.version === FOLD_INDEX_VERSION && isFreshTimestamp(obj.createdAt, nowMs, ttlMs);
+}
+
+export interface EvictedDigestRecord { callKey: string; bodyHash: string; digest: string; }
+export interface PersistedSessionIndex { version: number; next: number; entries: FoldedEntryMeta[]; evictedDigests?: EvictedDigestRecord[]; }
+
+export function parsePersistedSessionIndex(
+  raw: Partial<PersistedSessionIndex> | null | undefined,
+  maxEntriesPerSession: number,
+): {
+  next: number;
+  entries: FoldedEntryMeta[];
+  byId: Map<string, FoldedEntryMeta>;
+  byContentKey: Map<string, FoldedEntryMeta>;
+  evictedDigests: Map<string, EvictedDigestRecord>;
+  totalBytes: number;
+} | null {
+  if (raw?.version !== FOLD_INDEX_VERSION || !Array.isArray(raw.entries)) return null;
+  const entries: FoldedEntryMeta[] = [];
+  const byId = new Map<string, FoldedEntryMeta>();
+  const byContentKey = new Map<string, FoldedEntryMeta>();
+  const evictedDigests = new Map<string, EvictedDigestRecord>();
+  let totalBytes = 0;
+  let next = typeof raw.next === 'number' && Number.isInteger(raw.next) && raw.next >= 1 ? raw.next : 1;
+
+  for (const e of raw.entries) {
+    if (
+      !e ||
+      typeof e.id !== 'string' || !FOLD_ID_RE.test(e.id) ||
+      typeof e.callKey !== 'string' ||
+      typeof e.bodyHash !== 'string' || !e.bodyHash ||
+      typeof e.digest !== 'string'
+    ) continue;
+    const entry: FoldedEntryMeta = {
+      id: e.id,
+      callKey: e.callKey,
+      bodyHash: e.bodyHash,
+      toolName: sanitizeToolName(e.toolName),
+      isError: Boolean(e.isError),
+      chars: typeof e.chars === 'number' && Number.isFinite(e.chars) ? e.chars : 0,
+      bytes: typeof e.bytes === 'number' && Number.isFinite(e.bytes) ? e.bytes : 0,
+      lines: typeof e.lines === 'number' && Number.isFinite(e.lines) ? e.lines : 0,
+      digest: e.digest,
+      createdAt: typeof e.createdAt === 'number' && Number.isFinite(e.createdAt) ? e.createdAt : 0,
+    };
+    const num = Number(entry.id.slice(1));
+    if (num >= next) next = num + 1;
+    entries.push(entry);
+    byId.set(entry.id, entry);
+    byContentKey.set(contentKey(entry.callKey, entry.bodyHash), entry);
+    totalBytes += entry.bytes;
+  }
+  if (Array.isArray(raw.evictedDigests)) {
+    const cap = maxEntriesPerSession * 4;
+    for (const item of raw.evictedDigests.slice(-cap)) {
+      if (item && typeof item.callKey === 'string' && typeof item.bodyHash === 'string' && item.bodyHash && typeof item.digest === 'string') {
+        evictedDigests.set(contentKey(item.callKey, item.bodyHash), {
+          callKey: item.callKey,
+          bodyHash: item.bodyHash,
+          digest: item.digest,
+        });
+      }
+    }
+  }
+  return { next, entries, byId, byContentKey, evictedDigests, totalBytes };
 }
