@@ -8,7 +8,10 @@ import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
-import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { __resetPrivateVisibilityCacheForTests, resolveExcludePrivatePages } from '../src/core/search/private-visibility.ts';
+import { visibleKeywordFor } from '../src/core/search/visible-keyword.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import type { SearchOpts } from '../src/core/types.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
 import { publishCitedSegmentedPage } from './helpers/page-body-fixtures.ts';
 
@@ -19,6 +22,8 @@ const HIDDEN_WORD = 'canaryhiddenkeyword', PUBLIC_WORD = 'canarypublickeyword', 
 // the segment stream), and a page that cites only a readable page, under its own word.
 const SEG_PARENT = 'people/keyword-seg-parent', SEG_UNMARKED = 'people/keyword-seg-unmarked', SEG_CLEAN = 'notes/keyword-seg-clean';
 const SEG_WORD = 'canarysegmentedkeyword';
+// A page a hidden citation line lifts above a neighbour that wins on readable text (BOOST_WORD, four hits against two).
+const BOOST_WORD = 'canaryboostkeyword', BOOSTED = 'people/keyword-boosted', PLAIN = 'people/keyword-plain';
 // CJK pages under their own words (the CJK keyword statement scores the whole chunk, hidden citation included).
 const CJK_PUBLIC = '公开词汇', CJK_HIDDEN = '秘密词汇', CJK_ABSENT = '不存在词汇', CJK_PARENT = 'people/keyword-cjk-parent', CJK_OTHER = 'people/keyword-cjk-other';
 type Auth = { token: string; principal: { kind: 'legacy_token'; id: string }; member: { id: string; groups: string[] }; scopes: string[]; sourceId: string; allowedSources: string[] };
@@ -46,6 +51,12 @@ for (const kind of testBackends()) {
     // A second readable page that shares the public word, so an exclusion and a relaxed retry have a neighbour to rank against.
     await engine.putPage(OTHER, { type: 'person', title: 'Other', compiled_truth: `${PUBLIC_WORD} other thing`, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await installFixtureChunks(engine, OTHER, [{ chunk_index: 0, chunk_text: `${PUBLIC_WORD} other thing`, chunk_source: 'compiled_truth', token_count: 5 }]);
+    const boosted = `${BOOST_WORD} xy\n\n- **2026-12-01** | ${HIDDEN} — ${BOOST_WORD} ${BOOST_WORD} ${BOOST_WORD}`;
+    await engine.putPage(BOOSTED, { type: 'person', title: 'Keyword boosted', compiled_truth: boosted, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await installFixtureChunks(engine, BOOSTED, [{ chunk_index: 0, chunk_text: boosted, chunk_source: 'compiled_truth', token_count: 20 }]);
+    const plain = `${BOOST_WORD} ${BOOST_WORD} plain thing`;
+    await engine.putPage(PLAIN, { type: 'person', title: 'Keyword plain', compiled_truth: plain, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await installFixtureChunks(engine, PLAIN, [{ chunk_index: 0, chunk_text: plain, chunk_source: 'compiled_truth', token_count: 5 }]);
     const cjkParent = `${CJK_PUBLIC} 测试\n\n- **2026-12-01** | ${HIDDEN} — ${CJK_HIDDEN}`;
     await engine.putPage(CJK_PARENT, { type: 'person', title: 'Keyword cjk parent', compiled_truth: cjkParent, timeline: '', frontmatter: {} }, { sourceId: 'default' });
     await installFixtureChunks(engine, CJK_PARENT, [{ chunk_index: 0, chunk_text: cjkParent, chunk_source: 'compiled_truth', token_count: 20 }]);
@@ -128,6 +139,17 @@ for (const kind of testBackends()) {
       expect(out.text.includes(HIDDEN_WORD)).toBe(false);
       if (mode === 'recall public') expect(out.text).toContain('keyword-parent');
     }
+  }, 180_000);
+  // A hidden citation line lifts a page's canonical score above a neighbour that wins on readable text: with room for one row the
+  // caller must get the readable winner, not the page the hidden word put in the window.
+  test(`a hidden citation word never decides which page a small keyword window keeps (${kind})`, async () => {
+    const ctx = { engine, config: { engine: kind }, remote: true, transport: 'stdio', dryRun: false, sourceId: 'default', takesHoldersAllowList: ['world'],
+      logger: { info() {}, warn() {}, error() {} }, emitNotice() {} } as unknown as OperationContext;
+    const opts = { excludePrivate: await resolveExcludePrivatePages(engine, true), requireSafeChunks: true, ...visibleKeywordFor(ctx) } as SearchOpts;
+    // The engine ranks BOOSTED first (four hits to PLAIN's two), but only because of the hidden line: on readable text PLAIN wins.
+    expect((await engine.searchKeyword(BOOST_WORD, { ...opts, limit: 1 })).map(r => r.slug)).toEqual([PLAIN]);
+    expect((await engine.searchKeyword(BOOST_WORD, { ...opts, limit: 2 })).map(r => r.slug)).toEqual([PLAIN, BOOSTED]);
+    expect((await engine.searchKeyword(BOOST_WORD, { ...opts, limit: 1, offset: 1 })).map(r => r.slug)).toEqual([BOOSTED]);
   }, 180_000);
   // The CJK keyword statement scores the whole chunk, so a row that lost a hidden citation line to redaction carries a score
   // earned by the hidden text. For a remote caller such a row is dropped; a row with nothing redacted keeps its score.

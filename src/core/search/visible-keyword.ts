@@ -43,7 +43,11 @@ export function visibleKeywordFor(ctx: OperationContext): { visibleKeyword?: Vis
         const plain = plainKeywordOpts(opts);
         if (!parseQueryOperators(query).hasExclusions) {
           const shown = await rescoreReadable(ctx.engine, query, plain, rows, await witness(query, plain, rows));
-          if (shown.length === rows.length || rows.length < window.limit) return shown;
+          // The engine cut `rows` by scores over the whole text, hidden citation included. Only a first window that holds the whole
+          // population can be re-ranked here by readable score; a deeper window, or a cut one whose scores moved, is read from the visible population.
+          const was = new Map(rows.map(row => [`${row.page_id}:${row.chunk_id}`, row.score] as const));
+          const rescored = shown.some(row => was.get(`${row.page_id}:${row.chunk_id}`) !== row.score);
+          if (window.offset === 0 && (rescored ? rows.length < window.limit : shown.length === rows.length || rows.length < window.limit)) return shown;
         }
         // An exclusion can drop a page on text the caller cannot read, and a full page that lost a row to a hidden match
         // would otherwise be refilled differently from one that never held it: read the visible population and window it.
