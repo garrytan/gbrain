@@ -182,6 +182,7 @@ test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
 test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
+test/engine-parity/calibration-profiles.test.ts
 test/engine-parity/call-off-cues-direct.test.ts
 test/engine-parity/catalog-hold-triple-direct.test.ts
 test/engine-parity/chain-anchors-direct.test.ts
@@ -195,6 +196,7 @@ test/engine-parity/chunk-vector-overflow.test.ts
 test/engine-parity/chunks.test.ts
 test/engine-parity/claim-lifecycle-direct.test.ts
 test/engine-parity/cli-reads-export.test.ts
+test/engine-parity/cli-reads-import.test.ts
 test/engine-parity/client-lifetime-direct.test.ts
 test/engine-parity/client-mutations-direct.test.ts
 test/engine-parity/client-name-lock-direct.test.ts
@@ -213,6 +215,7 @@ test/engine-parity/derivation-edges-write-direct.test.ts
 test/engine-parity/derivation-record-direct.test.ts
 test/engine-parity/derivation-sweep-direct.test.ts
 test/engine-parity/doctor-fence-census.test.ts
+test/engine-parity/doctor-sources.test.ts
 test/engine-parity/dream-config-direct.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts
@@ -238,7 +241,9 @@ test/engine-parity/fence-position-writes-direct.test.ts
 test/engine-parity/fence-projection-reads-direct.test.ts
 test/engine-parity/fence-retire-direct.test.ts
 test/engine-parity/fence-trust-reads-direct.test.ts
+test/engine-parity/fenced-import-purge.test.ts
 test/engine-parity/field-usage.test.ts
+test/engine-parity/files-ops-sites.test.ts
 test/engine-parity/first-day-fact-bindings.test.ts
 test/engine-parity/generation-reads-direct.test.ts
 test/engine-parity/git-durability-store-direct.test.ts
@@ -254,6 +259,8 @@ test/engine-parity/hidden-exact-identity.test.ts
 test/engine-parity/idle-probe-direct.test.ts
 test/engine-parity/ignored-privacy-label-reads.test.ts
 test/engine-parity/import-command.test.ts
+test/engine-parity/import-folder-stamp.test.ts
+test/engine-parity/import-members.test.ts
 test/engine-parity/import-path.test.ts
 test/engine-parity/import-writes.test.ts
 test/engine-parity/issue-tokens-direct.test.ts
@@ -274,6 +281,7 @@ test/engine-parity/live-slug-sources-direct.test.ts
 test/engine-parity/managed-sync-statements-direct.test.ts
 test/engine-parity/mcp-lifetime-direct.test.ts
 test/engine-parity/mcp-log-direct.test.ts
+test/engine-parity/meeting-pages.test.ts
 test/engine-parity/member-token-direct.test.ts
 test/engine-parity/nearest-fact-rows-direct.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
@@ -324,9 +332,11 @@ test/engine-parity/part7-repair33-checkpoint.test.ts
 test/engine-parity/part7-repair33-replay.test.ts
 test/engine-parity/part7-repair33.test.ts
 test/engine-parity/part7-seeded-embedding-withdrawal.test.ts
+test/engine-parity/part8-83-served.test.ts
 test/engine-parity/people-promotion-receipts.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
 test/engine-parity/persistence-watermark-dates-direct.test.ts
+test/engine-parity/persistence.test.ts
 test/engine-parity/pooled-fact-rows-direct.test.ts
 test/engine-parity/private-only-slugs-direct.test.ts
 test/engine-parity/private-page-reads.test.ts
@@ -382,8 +392,10 @@ test/engine-parity/source-delete-people-promotion-receipts.test.ts
 test/engine-parity/source-page-count-direct.test.ts
 test/engine-parity/source-share-direct.test.ts
 test/engine-parity/source-suggestion.test.ts
+test/engine-parity/source-verify-reads.test.ts
 test/engine-parity/source-watermarks-direct.test.ts
 test/engine-parity/source-write-row-direct.test.ts
+test/engine-parity/sources-add-json.test.ts
 test/engine-parity/stale-origin-release-direct.test.ts
 test/engine-parity/stats-vectors.test.ts
 test/engine-parity/stats.test.ts
@@ -392,6 +404,7 @@ test/engine-parity/sync-admission-direct.test.ts
 test/engine-parity/sync-aliases.test.ts
 test/engine-parity/sync-hold-checkpoints-direct.test.ts
 test/engine-parity/sync-restored-file-holds.test.ts
+test/engine-parity/sync-route.test.ts
 test/engine-parity/sync-routing-file-claims-direct.test.ts
 test/engine-parity/sync-routing-job-admission-direct.test.ts
 test/engine-parity/sync-routing-notifier-direct.test.ts
@@ -399,6 +412,7 @@ test/engine-parity/sync-routing-reads-direct.test.ts
 test/engine-parity/take-fence-direct.test.ts
 test/engine-parity/take-resolution-writes-direct.test.ts
 test/engine-parity/takes.test.ts
+test/engine-parity/tie-purge-files-links-facts.test.ts
 test/engine-parity/timeline-history-direct.test.ts
 test/engine-parity/timeline-reads.test.ts
 test/engine-parity/timeline-stored-direct.test.ts
@@ -1059,6 +1073,7 @@ test/restated-private-cross-entity-2891.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/run-child-engine-scope.test.ts
+test/rust-writer-failures-source-check.serial.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
