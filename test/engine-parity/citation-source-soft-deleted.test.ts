@@ -79,3 +79,29 @@ parityTest('a soft-deleted private page hides its citations under bare and path 
     });
     return value;
   });
+
+const QUARANTINED = { quarantine: { reason: 'junk', detail: 'fixture', assessed_at: '2026-12-01T00:00:00.000Z' } };
+
+async function quarantineScenario(engine: BrainEngine) {
+  __resetPrivateVisibilityCacheForTests();
+  const pages: Array<[slug: string, deleted: boolean]> = [['quarroot', true], ['notes/quar-path', true], ['quarlive', false], ['notes/quar-live', false]];
+  for (const [slug] of pages) await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'fixture', timeline: '', frontmatter: QUARANTINED }, { sourceId: 'default' });
+  for (const [slug, deleted] of pages) if (deleted) await engine.softDeletePage(slug, { sourceId: 'default' });
+  const hidden: Record<string, boolean> = {};
+  for (const source of ['quarroot', 'notes/quar-path', 'quarlive', 'notes/quar-live', 'life-chronicle:event:quarroot']) hidden[source] = await citationSourceHidden(engine, 'default', source);
+  return hidden;
+}
+
+parityTest('a soft-deleted quarantined page hides its citations under bare and path slugs: every arm equals PGLite',
+  { methods: ['getPage', 'softDeletePage'], timeout: 120_000 }, async (engine: BrainEngine) => {
+    let value: Record<string, boolean>;
+    try { value = await quarantineScenario(engine); } catch (error) { throw new Error(`the citation-source read did not serve: ${(error as Error).message}`); }
+    expect(value).toEqual({
+      'quarroot': true,
+      'notes/quar-path': true,
+      'quarlive': true,
+      'notes/quar-live': true,
+      'life-chronicle:event:quarroot': true,
+    });
+    return value;
+  });
