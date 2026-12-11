@@ -176,10 +176,10 @@ pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
 getPage	pages	yes	426	yes	yes	yes	serves
-readPageSnapshot	pages	yes	175	no	yes	yes	serves
+readPageSnapshot	pages	yes	178	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	21	no	yes	yes	serves
-putPage	pages	yes	1832	yes	yes	yes	serves
+putPage	pages	yes	1856	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -333,15 +333,15 @@ listQuestionEvidenceJoin	pages	yes	1	no	yes	yes	refuses:pages
 hasNewQuestionPages	pages	yes	1	no	yes	yes	refuses:pages
 hasNewQuestionFacts	pages	yes	1	no	yes	yes	serves
 lockQuestionEvidenceRows	pages	yes	1	no	yes	yes	refuses:pages
-searchKeyword	search	yes	60	yes	yes	yes	serves
+searchKeyword	search	yes	69	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	22	no	yes	yes	serves
 searchTitles	search	yes	23	yes	yes	yes	serves
-searchVector	search	yes	22	yes	yes	yes	serves
+searchVector	search	yes	24	yes	yes	yes	serves
 getEmbeddingsByChunkIds	search	yes	2	no	yes	yes	serves
 searchKeywordChunks	search	yes	18	yes	yes	yes	serves
 filterPageIdsByFrontmatter	search	yes	3	no	yes	yes	serves
-matchTextsToWebsearch	search	yes	6	no	yes	yes	serves
+matchTextsToWebsearch	search	yes	9	no	yes	yes	serves
 cosinesByChunkIds	search_reads	yes	3	no	yes	yes	serves
 hasSupersedeEdges	search_reads	yes	3	no	yes	yes	serves
 supersedingPageSlugs	search_reads	yes	15	no	yes	yes	serves
@@ -381,7 +381,7 @@ edgeValidityCounts	link_temporal	yes	2	no	yes	yes	serves
 listPageStatusByRef	link_temporal	yes	3	no	yes	yes	serves
 listRecordMetadataRows	link_temporal	yes	5	no	yes	yes	serves
 readReferrerGroupRows	link_temporal	yes	6	no	yes	yes	serves
-readReferrerPageDetails	link_temporal	yes	4	no	yes	yes	serves
+readReferrerPageDetails	link_temporal	yes	6	no	yes	yes	serves
 readPageReferenceDate	link_temporal	yes	4	no	yes	yes	serves
 readReferrerTargetCounts	link_temporal	yes	4	no	yes	yes	serves
 listReferrerTargetSources	link_temporal	yes	8	no	yes	yes	serves
@@ -401,7 +401,7 @@ readProjectionReadinessGeneration	retrieval_coverage	yes	3	no	yes	yes	serves
 readProjectionReadiness	retrieval_coverage	yes	8	no	yes	yes	serves
 readSourceChunkerVersion	chunks	yes	2	no	yes	yes	serves
 setSourceChunkerVersion	chunks	yes	1	no	yes	yes	serves
-readWindowChunk	chunks	yes	2	no	yes	yes	serves
+readWindowChunk	chunks	yes	3	no	yes	yes	serves
 countPageChunks	chunks	yes	1	no	yes	yes	serves
 findCodeDefinitions	chunks	yes	5	no	yes	yes	serves
 listSymbolTypesForName	chunks	yes	5	no	yes	yes	serves
@@ -420,8 +420,8 @@ resolveFrozenHits	chunks	yes	6	no	yes	yes	serves
 upsertChunks	chunks	yes	83	yes	yes	yes	serves
 sealChunks	chunks	yes	192	no	yes	yes	serves
 getChunks	chunks	yes	95	yes	yes	yes	serves
-getChunkPage	chunks	yes	24	no	yes	yes	serves
-getChunkWindows	chunks	yes	35	no	yes	yes	serves
+getChunkPage	chunks	yes	27	no	yes	yes	serves
+getChunkWindows	chunks	yes	40	no	yes	yes	serves
 countStaleChunks	chunks	yes	10	no	yes	yes	serves
 sumStaleChunkChars	chunks	yes	4	no	yes	yes	serves
 setPageEmbeddingSignature	chunks	yes	7	no	yes	yes	serves
@@ -474,8 +474,8 @@ listFactsFencePages	extraction	no	0	no	-	-	-
 listSweepStalePages	extraction	yes	2	no	yes	yes	serves
 listSweepDeferredPages	extraction	no	0	no	-	-	-
 listPageRefsForSlugs	extraction	yes	1	no	yes	yes	serves
-addLink	links	yes	240	yes	yes	yes	serves
-addLinksBatch	links	yes	50	yes	yes	yes	serves
+addLink	links	yes	241	yes	yes	yes	serves
+addLinksBatch	links	yes	54	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	24	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	4	no	yes	yes	serves
 removeLink	links	yes	3	no	yes	yes	serves
@@ -716,7 +716,7 @@ hasActiveFactText	facts	yes	2	no	yes	yes	serves
 readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
-insertFact	facts	yes	219	yes	yes	yes	serves
+insertFact	facts	yes	227	yes	yes	yes	serves
 insertFacts	facts	yes	380	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	107	no	yes	yes	serves
@@ -756,7 +756,7 @@ readTierProjectionPage	facts	yes	1	no	yes	yes	serves
 readPageInlineBody	facts	yes	2	no	yes	yes	serves
 allocateBodyOccurrenceIds	segmented_body	yes	41	no	yes	yes	serves
 stageSegmentTexts	segmented_body	yes	49	no	yes	yes	serves
-readSegmentTexts	segmented_body	yes	28	no	yes	yes	serves
+readSegmentTexts	segmented_body	yes	31	no	yes	yes	serves
 stageManifestRows	segmented_body	yes	48	no	yes	yes	serves
 readManifest	segmented_body	yes	27	no	yes	yes	serves
 readSegmentedEmbedPage	segmented_body	yes	3	no	yes	yes	serves
@@ -842,7 +842,7 @@ replaceDerivedAliases	sync_aliases	yes	19	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
-getConfig	config	yes	70	no	yes	yes	serves
+getConfig	config	yes	72	no	yes	yes	serves
 setConfig	config	yes	185	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	7	no	yes	yes	serves
@@ -1517,7 +1517,7 @@ readRankCoverage	cli_reads_ops	yes	1	no	yes	yes	serves
 readExactSnippetChunks	cli_reads_ops	yes	4	no	yes	yes	serves
 listExactRescanChunks	cli_reads_ops	yes	4	no	yes	yes	serves
 listHeldFenceCells	cli_reads_ops	yes	5	no	yes	yes	serves
-readFenceOverlayRows	cli_reads_ops	yes	9	no	yes	yes	serves
+readFenceOverlayRows	cli_reads_ops	yes	10	no	yes	yes	serves
 listFenceRowTrust	cli_reads_ops	yes	4	no	yes	yes	serves
 listExtractionPendingPages	cli_reads_ops	yes	3	no	yes	yes	serves
 listUnattributedFacts	cli_reads_ops	yes	7	no	yes	yes	serves
@@ -2022,7 +2022,7 @@ listSegmentedPages	withdrawal_pages	yes	2	no	yes	yes	serves
 invalidateWithdrawnPages	withdrawal_pages	yes	2	no	yes	yes	serves
 hasWithdrawnFenceClaim	withdrawal_fence	yes	2	no	yes	yes	serves
 runMigration	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
-executeRaw	raw_sql	yes	38	yes	yes	yes	refuses:raw_sql
+executeRaw	raw_sql	yes	40	yes	yes	yes	refuses:raw_sql
 executeRawDirect	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 keywordBoundedRead	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 addCodeEdges	code_edges	yes	13	yes	yes	yes	serves
@@ -2411,7 +2411,7 @@ readCallerPageAccess	page_visibility	yes	4	no	yes	yes	serves
 readWriteVisibilityProbe	page_visibility	yes	15	no	yes	yes	serves
 readPagePrivacyHidden	page_visibility	yes	3	no	yes	yes	serves
 readWriterSlugFence	page_visibility	yes	3	no	yes	yes	serves
-readAnyPageHiddenFromCaller	page_visibility	yes	7	no	yes	yes	serves
+readAnyPageHiddenFromCaller	page_visibility	yes	9	no	yes	yes	serves
 readPrivateOnlySlugs	page_visibility	yes	2	no	yes	yes	serves
 setEffectTransactionLimits	remote_links	yes	1	no	yes	yes	serves
 readOwnedLinks	remote_links	yes	1	no	yes	yes	serves
