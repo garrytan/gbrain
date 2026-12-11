@@ -48,6 +48,13 @@ const DIM = 1536;
  */
 const INTERFACE_METHODS: readonly string[] = [
   // part7b-71a
+  'countActiveConversationFacts', 'countConversationFactsOutsideWindows', 'countConversationPagesToExtract',
+  'countConversationWindowFacts', 'countEmbeddedFactsAmong', 'countPageConversationFacts', 'findOntologyTwin', 'findSameClaimFenceRow',
+  'findSpentConversationRequest', 'listClearedRelinkedFacts', 'listConversationBatchRequests', 'listConversationRelinkPages',
+  'listEntityHintPages', 'listHeldFactSlots', 'listMergedEntityAliases', 'listPurgeTombstoneMatches', 'listUnbackedConversationRows',
+  'listUnlinkedConversationRows', 'readConversationSlotValueHash', 'readPrincipalCounters', 'readRelinkSource',
+  'readStoredConversationEntry', 'readNewestConversationFactId', 'readReextractOutcomeRow', 'readFactContext',
+  'factRelinkAttemptsTableExists', 'upsertFactRelinkAttempt', 'listFactRelinkOutcomes', 'deleteFactRelinkMemos',
   // part7b-71b
   // part7b-72
   // part7b-7375

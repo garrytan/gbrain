@@ -12,6 +12,13 @@
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // part7b-71a
+  'countActiveConversationFacts', 'countConversationFactsOutsideWindows', 'countConversationPagesToExtract',
+  'countConversationWindowFacts', 'countEmbeddedFactsAmong', 'countPageConversationFacts', 'findOntologyTwin', 'findSameClaimFenceRow',
+  'findSpentConversationRequest', 'listClearedRelinkedFacts', 'listConversationBatchRequests', 'listConversationRelinkPages',
+  'listEntityHintPages', 'listHeldFactSlots', 'listMergedEntityAliases', 'listPurgeTombstoneMatches', 'listUnbackedConversationRows',
+  'listUnlinkedConversationRows', 'readConversationSlotValueHash', 'readPrincipalCounters', 'readRelinkSource',
+  'readStoredConversationEntry', 'readNewestConversationFactId', 'readReextractOutcomeRow', 'readFactContext',
+  'factRelinkAttemptsTableExists', 'listFactRelinkOutcomes',
   // part7b-71b
   // part7b-72
   // part7b-7375
@@ -310,6 +317,8 @@ const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   // part7b-71a
+  upsertFactRelinkAttempt: 'listFactRelinkOutcomes for that source and fact id',
+  deleteFactRelinkMemos: 'nothing: a second delete finds no memo left, so running it again repeats no write',
   // part7b-71b
   // part7b-72
   // part7b-7375
