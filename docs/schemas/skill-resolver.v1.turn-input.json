@@ -30,7 +30,9 @@
         "hermes",
         "qm",
         "pi",
-        "cursor"
+        "cursor",
+        "gemini",
+        "muse"
       ],
       "description": "Picks the load line, and whether suggestion lines carry the SKILL.md path (codex, openclaw, pi, cursor)."
     },
