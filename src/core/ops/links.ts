@@ -33,7 +33,7 @@ import {
   assertSourceInCallerScope,
 } from './context.ts';
 import { listWantedPages } from '../wanted-links-store.ts';
-import { currentCallerAccess, privateLinkOriginFilterForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { appliesHiddenCitationPolicy, currentCallerAccess, privateLinkOriginFilterForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { scopedRawRead } from './scoped-raw-read.ts';
 import type { OperationContext } from './contract.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
@@ -319,7 +319,7 @@ async function readLinkEdges(
   // itself runs in SQL (and a second read counts what it hid).
   const annotate = temporal.disabled ? undefined : { ...temporal, status: 'all' as const, during: undefined };
   const filtering = !temporal.disabled && relationshipFilterSql('l', temporal) !== 'TRUE';
-  const scopes: PageReadPolicy[] = ctx.remote === false && policy.sourceIds
+  const scopes: PageReadPolicy[] = ctx.remote === false && !appliesHiddenCitationPolicy(ctx) && policy.sourceIds
     ? policy.sourceIds.map((sourceId) => ({ ...policy, sourceIds: undefined, sourceId }))
     : [policy];
   const read = async (page: LinkReadPage) => {
@@ -391,7 +391,7 @@ async function hintScopedLinkMiss(
   policy: PageReadPolicy,
   direction: 'out' | 'in',
 ): Promise<void> {
-  if (ctx.remote !== false || requested !== undefined || p.json === true) return;
+  if (appliesHiddenCitationPolicy(ctx) || requested !== undefined || p.json === true) return;
   const readSources = policy.sourceIds ?? (policy.sourceId !== undefined ? [policy.sourceId] : undefined);
   if (readSources === undefined) return;
   const slug = p.slug as string;
