@@ -40,6 +40,7 @@ import { privateProvenanceFilterUnderPolicy } from './private-visibility.ts';
 import { factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { quarantinedProvenanceFilterFragment } from '../quarantine.ts';
+import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { escapeLikePattern } from '../cjk.ts';
@@ -143,6 +144,8 @@ export interface FactPoolOpts {
   history?: boolean;
   /** Search and score a literalQuestion on its literalTerms instead of no terms (recall). */
   literalFallback?: boolean;
+  /** Pre-resolved named entity (e.g. from readSlotHistory) to avoid repeating entity resolution in the same request. */
+  resolvedEntity?: { source_id: string; slug: string } | null;
 }
 
 export interface FactCandidate {
@@ -325,8 +328,17 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     });
   };
   const entityFacts = async (): Promise<Row[]> => {
-    const sourceIds = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
-    const named = await namedEntity(engine, question, { sourceIds, excludePrivate: scope.excludePrivate });
+    let named = opts.resolvedEntity;
+    if (named === undefined) {
+      const sourceIds = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
+      const page = await namedEntity(engine, question, { sourceIds, excludePrivate: scope.excludePrivate });
+      const unbacked = page ? null : await matchUnbackedKey(engine, question, scope, opts.filters, opts.history);
+      named = page
+        ? { source_id: page.source_id, slug: page.slug }
+        : unbacked
+          ? { source_id: unbacked.source_id, slug: unbacked.entity_slug }
+          : null;
+    }
     if (!named) return [];
     const p = armParams(allSim ? simParams : []);
     // GST-3170: a future-dated fact ranks as of when it was written, and #10288 an undated one as of when it was saved;
@@ -701,14 +713,42 @@ export async function readEntityDatedFacts(
  * GBRA-574 F (D1): the distinct (source_id, entity_slug) pairs among `keys` that hold an active fact in the pool under
  * its read policy and have no live page at that slug (an unbacked name key), at most `limit`, by source then slug.
  */
-export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>> {
+export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope, keys: readonly string[], limit: number, filters?: FactPoolFilters, history?: boolean): Promise<Array<{ source_id: string; entity_slug: string }>> {
   if (!keys.length) return [];
-  const { where, params } = poolPredicate(scope, undefined);
+  const includeEnded = history === true && !filters?.includeExpired;
+  const { where, params } = poolPredicate(scope, includeEnded ? { ...filters, includeExpired: true } : filters);
+  const endedClause = includeEnded
+    ? ` AND ((f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())) OR (${ENDED_FACT_SQL}))`
+    : '';
   const n = params.length;
   return engine.executeRaw<{ source_id: string; entity_slug: string }>(
-    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where} AND f.entity_slug = ANY($${n + 1}::text[])
+    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where}${endedClause} AND f.entity_slug = ANY($${n + 1}::text[])
        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
      ORDER BY f.source_id, f.entity_slug LIMIT $${n + 2}`, [...params, [...keys], limit]);
+}
+
+const MAX_KEY_WORDS = 5;
+const MAX_KEY_SCAN_WORDS = 64;
+const MAX_KEY_MATCHES = 8;
+
+function keyCandidates(query: string): string[] {
+  const words = query.split(/[^\p{L}\p{N}]+/u).filter(Boolean).slice(-MAX_KEY_SCAN_WORDS);
+  const keys = new Set<string>();
+  for (let i = 0; i < words.length; i++) {
+    for (let n = 2; n <= MAX_KEY_WORDS && i + n <= words.length; n++) {
+      const key = fallbackSlugify(words.slice(i, i + n).join(' ')) ?? '';
+      if (key.includes('-')) keys.add(key);
+    }
+  }
+  return [...keys];
+}
+
+/** D1 + GST-5852: the one unbacked name key the question names in the authorized pool, or null for none or several. */
+export async function matchUnbackedKey(engine: BrainEngine, query: string, scope: FactPoolScope, filters?: FactPoolFilters, history?: boolean): Promise<{ source_id: string; entity_slug: string } | null> {
+  const matches = await poolUnbackedKeys(engine, scope, keyCandidates(query), MAX_KEY_MATCHES, filters, history);
+  const inside = (short: string, long: string) => short.length < long.length && ('-' + long + '-').includes('-' + short + '-');
+  const outer = matches.filter(m => !matches.some(o => inside(m.entity_slug, o.entity_slug)));
+  return outer.length === 1 ? outer[0]! : null;
 }
 
 /** GBRA-574 B5: what marks a later fact as calling an earlier one off: saved-facts-match.ts's RETRACTION plus plain cancellation words. Fixed, never configurable. */
