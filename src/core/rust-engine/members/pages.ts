@@ -7,6 +7,9 @@ export const PAGES_MEMBERS = {
   // decision makes, served from the store's pages (rust/docs/store/chronicle-reads.md).
   readChronicleBackfillBatch: 'pages',
   readPageTruthLead: 'pages',
+  // The write receipts, tier and origin one fact, take or timeline entry carries (engine-sql/write-attribution.ts;
+  // rust/docs/store/write_attribution.md).
+  readRowAttribution: 'pages',
   listUntiledSegmentedPages: 'pages',
   readChatCensusRows: 'pages',
   listSourceIds: 'sources',
@@ -17,6 +20,11 @@ export const PAGES_MEMBERS = {
   readSourceMaxPageId: 'pages',
   listFileClaimCandidates: 'pages',
   readStoredPageHead: 'pages',
+  // The enforced member CLI's reads around a write (engine-sql/page-mutation-reads.ts; rust/docs/store/page-mutation-reads.md).
+  readStoredPageLabels: 'pages',
+  readMemberPageReadable: 'pages',
+  readSlugFolderRules: 'pages',
+  readHiddenPageSlugs: 'pages',
   readPageDatabaseOnlyReason: 'pages',
   listMentionSourceIds: 'pages',
   readPageStampTimes: 'pages',

@@ -1,4 +1,4 @@
-import type {PeopleFolderCount} from '../../engine-sql/access-setup.ts';
+import type {LiveAccessTokenRow,MemberKeyReadingRow,PeopleFolderCount} from '../../engine-sql/access-setup.ts';
 import type {StoreBrain} from '../store.ts';
 import {storeCall,type StoreMember} from './common.ts';
 async function sourceRows(brain: StoreBrain, member: string, includeArchived: boolean): Promise<Array<{ id: string }>> {
@@ -8,6 +8,30 @@ async function sourceRows(brain: StoreBrain, member: string, includeArchived: bo
 async function liveSlugs(brain: StoreBrain, member: string, sourceId: string, prefix: string): Promise<string[]> {
   return storeCall({ member, sourceId }, () => brain.listAccessPrefixSlugs(sourceId, [prefix]));
 }
+
+export const listUnboundClientIds: StoreMember<[], string[]> = (brain) =>
+  storeCall({ member: 'listUnboundClientIds' }, () => brain.listUnboundClientIds()) as Promise<string[]>;
+
+export const readLiveAccessToken: StoreMember<[name: string], LiveAccessTokenRow | null> = (brain, name) =>
+  storeCall({ member: 'readLiveAccessToken' }, () => brain.readLiveAccessToken(name)) as Promise<LiveAccessTokenRow | null>;
+
+export const recordTokenSetupReads: StoreMember<[name: string, reads: readonly string[]], void> = async (brain, name, reads) => {
+  await storeCall({ member: 'recordTokenSetupReads' }, () => brain.recordTokenSetupReads(name, [...reads]));
+};
+
+export const listKeysReadingSource: StoreMember<[sourceId: string], MemberKeyReadingRow[]> = (brain, sourceId) =>
+  storeCall({ member: 'listKeysReadingSource', sourceId }, () => brain.listKeysReadingSource(sourceId)) as Promise<MemberKeyReadingRow[]>;
+
+/** The store's revoke of one live token by id (`revokeAccessToken`); the name it answers is not needed here. */
+export const revokeAccessTokenById: StoreMember<[id: string], void> = async (brain, id) => {
+  await storeCall({ member: 'revokeAccessTokenById' }, () => brain.revokeAccessToken(id));
+};
+
+/** `LIKE 'company/calls/%'` has no `_`, so it is a starts-with test. */
+export const countCompanyPages: StoreMember<[sourceId: string], { pages: number; calls: number }> = async (brain, sourceId) => {
+  const slugs = await liveSlugs(brain, 'countCompanyPages', sourceId, '');
+  return { pages: slugs.length, calls: slugs.filter(s => s.startsWith('company/calls/')).length };
+};
 
 export const filterUnarchivedSourceIds: StoreMember<[ids: readonly string[]], string[]> = async (brain, ids) => {
   const wanted = new Set(ids);

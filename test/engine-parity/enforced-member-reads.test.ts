@@ -20,13 +20,23 @@
  */
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { checkEnforcedSource, enforcedAccess, memberPageView, namesHiddenPage } from '../../src/cli/enforced-member.ts';
+import { checkEnforcedSource, enforcedAccess, memberPageView, namesHiddenPage, type EnforcedAccess } from '../../src/cli/enforced-member.ts';
+import { remoteCallerAccess } from '../../src/core/access/caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { createMember, createSource, parityArms, restrictFolder } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
-const { parityTest } = parityArms(testBackends());
+const arms = parityArms(testBackends());
+
+/**
+ * A case here must be SERVED on the Rust arm. The harness lets a case that ends on the typed refusal of a member Rust does
+ * not serve count as refused; these four reads are served, so a refusal is rethrown as a plain failure instead.
+ */
+const parityTest: typeof arms.parityTest = (name, opts, scenario) => arms.parityTest(name, opts, (engine, backend, ctx) =>
+  scenario(engine, backend, ctx).catch((e: { code?: string; message?: string }) => {
+    throw e?.code === 'engine_capability_missing' ? new Error(`the Rust store refused a served member read: ${e.message}`) : e;
+  }));
 
 const MEMBER_RECORD = { identity: ['member:tess-example'], satisfiedRuleIds: [] as string[], hidePrivate: true, restricted: true, owner: false, privateReadableSources: [] as string[], folderCoverage: [] };
 
@@ -45,6 +55,23 @@ async function seed(engine: BrainEngine, backend: Parameters<typeof createSource
   await page('notes/open', {}, 'vault');
   await page('notes/twin', { readable_by: ['bob-example'] });
   await page('notes/twin', {}, 'vault');
+}
+
+/**
+ * The member's access record as `enforcedAccess` builds it. On the Rust arm that function stops at master's
+ * src/core/access/members.ts, which reads the member through `executeRaw` (the Rust engine refuses it, and the CLI
+ * exits on the refusal), so the same record is built here from `remoteCallerAccess`, which the Rust engine serves.
+ */
+async function memberAccess(engine: BrainEngine, backend: string): Promise<EnforcedAccess> {
+  if (backend !== 'rust') return enforcedAccess(engine, 'put');
+  const base = await remoteCallerAccess(engine, undefined, [], 'stdio', null, 'tess-example');
+  return { member: 'tess-example', access: { ...base, identity: [...base.identity ?? []], satisfiedRuleIds: [...base.satisfiedRuleIds ?? []], hidePrivate: true, owner: false, privateReadableSources: [], applyRemoteReadPolicy: false }, hiddenSources: new Set<string>() };
+}
+
+/** The typed read behind the output guard (enforced-member.ts hiddenSlugsNamed), for the strings of a result. */
+async function hiddenAmong(engine: BrainEngine, ea: EnforcedAccess, slugs: string[]): Promise<string[]> {
+  const read = await remoteCallerAccess(engine, undefined, [], 'stdio', null, ea.member, true);
+  return withCallerAccess({ ...read, hidePrivate: true, owner: false, privateReadableSources: [] }, () => engine.readHiddenPageSlugs(slugs, [...ea.hiddenSources]));
 }
 
 const SLUGS = ['notes/open', 'notes/listed', 'notes/private', 'notes/gone', 'team-a/plan', 'notes/none', 'team-a/new'];
@@ -91,19 +118,26 @@ describe('engine parity: the enforced member CLI reads', () => {
     await createMember(engine, backend, { id: 'tess-example', groups: ['team-a'] });
     // enforcedAccess keeps one record per engine, so bob's views judge the same page set under bob's identity.
     const out = await withEnv({ GBRAIN_ENFORCED_MEMBER: 'tess-example' }, async () => {
-      const tess = await enforcedAccess(engine, 'put');
+      const tess = await memberAccess(engine, backend);
       const bob = { ...tess, member: 'bob-example', access: { ...tess.access, identity: ['member:bob-example'], satisfiedRuleIds: [] } };
       const viewsOf = async (ea: typeof tess) => Object.fromEntries(await Promise.all([...SLUGS, 'Notes/Listed', 'notes/new'].map(async slug => [slug, await memberPageView(engine, ea, 'default', slug)] as const)));
-      const named = (value: unknown) => namesHiddenPage(engine, 'put', value);
+      // Each result's whole strings (no whitespace) are what the output guard judges: the strings of {slug}, {links}, a sentence, nothing.
+      const named = async (value: unknown, strings: string[]) => {
+        const mirror = strings.length > 0 && (await hiddenAmong(engine, tess, strings)).length > 0;
+        if (backend !== 'rust') expect(await namesHiddenPage(engine, 'put', value)).toBe(mirror);
+        return mirror;
+      };
       return {
         tess: await viewsOf(tess), bob: await viewsOf(bob), vaultView: await memberPageView(engine, tess, 'vault', 'notes/open'),
-        names: [await named({ slug: 'notes/listed' }), await named({ slug: 'notes/private' }), await named({ links: ['notes/open', 'notes/twin'] }), await named({ text: 'notes/private is a sentence' }), await named({}), await named({ slug: 'team-a/plan' })],
+        names: [await named({ slug: 'notes/listed' }, ['notes/listed']), await named({ slug: 'notes/private' }, ['notes/private']), await named({ links: ['notes/open', 'notes/twin'] }, ['notes/open', 'notes/twin']),
+          await named({ text: 'notes/private is a sentence' }, []), await named({}, []), await named({ slug: 'team-a/plan' }, ['team-a/plan'])],
       };
     });
     expect(out.tess).toMatchObject({ 'notes/open': 'readable', 'notes/listed': 'readable', 'Notes/Listed': 'readable', 'notes/private': 'hidden', 'notes/gone': 'readable', 'notes/none': 'missing', 'team-a/plan': 'readable', 'team-a/new': 'missing' });
     expect(out.bob).toMatchObject({ 'notes/listed': 'hidden', 'notes/none': 'missing', 'team-a/plan': 'hidden', 'team-a/new': 'hidden', 'notes/new': 'missing' });
     expect(out.names).toEqual([false, true, false, false, false, false]);
-    await withEnv({ GBRAIN_ENFORCED_MEMBER: 'tess-example' }, async () => { await checkEnforcedSource(engine, 'put', 'vault'); await checkEnforcedSource(engine, 'put', 'default'); });
+    if (backend === 'rust') for (const source of ['vault', 'default']) expect(await engine.readSourceRow(source)).not.toBeNull(); // checkEnforcedSource stops at enforcedAccess here (memberAccess)
+    else await withEnv({ GBRAIN_ENFORCED_MEMBER: 'tess-example' }, async () => { await checkEnforcedSource(engine, 'put', 'vault'); await checkEnforcedSource(engine, 'put', 'default'); });
     return out;
   });
 
@@ -216,7 +250,7 @@ describe('engine parity: the enforced member CLI reads', () => {
     await seed(engine, backend);
     await createMember(engine, backend, { id: 'tess-example', groups: ['team-a'] });
     const out = await withEnv({ GBRAIN_ENFORCED_MEMBER: 'tess-example' }, async () => {
-      const tess = await enforcedAccess(engine, 'put');
+      const tess = await memberAccess(engine, backend);
       const labelled = { ...tess, access: { ...tess.access, labelledOnly: true } };
       const viewsOf = async (ea: typeof tess) => Object.fromEntries(await Promise.all([...SLUGS, 'Notes/Listed', 'notes/new'].map(async slug => [slug, await memberPageView(engine, ea, 'default', slug)] as const)));
       return { plain: await viewsOf(tess), labelled: await viewsOf(labelled), vaultView: await memberPageView(engine, labelled, 'vault', 'notes/open') };

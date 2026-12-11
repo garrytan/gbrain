@@ -262,6 +262,12 @@ export async function admitJob(tx: BrainEngine, spec: AdmitJobSpec, policy: Admi
   return { row: outcome.inserted, coalesced: false, audit: null };
 }
 
+/** `{ data }` of the job holding `key` (any status), or null; serve-http-webhooks.ts legacyIngestJob reads it. */
+export async function readJobDataByIdempotencyKey(tx: Raw, key: string): Promise<{ data: unknown } | null> {
+  const [row] = await tx.executeRaw<{ data: unknown }>('SELECT data FROM minion_jobs WHERE idempotency_key = $1', [key]);
+  return row ?? null;
+}
+
 /**
  * One admission inside the caller's engine transaction, as `MinionQueue.add` always opened it: the statements run
  * on the transaction handle the caller's engine yields, so a caller-wrapped engine still observes (and can

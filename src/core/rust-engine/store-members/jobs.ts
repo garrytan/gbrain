@@ -29,6 +29,9 @@ export const releaseCycleLock: StoreMember<[lockId: string, opts: HolderOpts], b
 export const countOauthAccessTokens: StoreMember<[from: number, to: number | null], number> = async (brain, from, to) =>
   Number(await storeCall({ member: 'countOauthAccessTokens' }, () => brain.countOauthAccessTokens(from, to)));
 
+export const readJobDataByIdempotencyKey: StoreMember<[key: string], { data: unknown } | null> = async (brain, key) =>
+  await storeCall({ member: 'readJobDataByIdempotencyKey' }, () => brain.readJobDataByIdempotencyKey(key)) as { data: unknown } | null;
+
 /** The `timestamptz` columns of `minion_jobs`. */
 const JOB_DATES = ['lock_until', 'delay_until', 'timeout_at', 'private_queue_lease_until', 'created_at', 'started_at', 'finished_at', 'updated_at'] as const;
 

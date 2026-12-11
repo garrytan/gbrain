@@ -43,6 +43,7 @@ import type { TestBackend } from '../helpers/test-backends.ts';
 import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability } from './arm-capabilities.ts';
 import {
   archiveRustSource, createRustSource, newRustBrain, openRustBrain, refreshRustPageOrigin, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
+  createRustMember, type MemberSeed,
 } from './rust-arm.ts';
 
 /** The backends a parity arm can run on: the SQL ones every suite selects, and the opt-in Rust engine. */
@@ -210,6 +211,34 @@ export async function createSource(engine: BrainEngine, backend: ParityBackend, 
 }
 
 /**
+ * Fixture: seed an access member (enabled, disabled or removed) with the groups it joins. BrainEngine has no member
+ * write in this stack, so the SQL arms insert the rows with harness-only SQL and the Rust arm writes the store's
+ * member records. A removed member is disabled too and declares no email and joins no group, as a tombstone leaves it.
+ */
+export async function createMember(engine: BrainEngine, backend: ParityBackend, seed: MemberSeed): Promise<void> {
+  switch (backend) {
+    case 'rust':
+      await createRustMember(engine, seed);
+      return;
+    case 'pglite':
+    case 'postgres': {
+      const removed = seed.state === 'removed';
+      await engine.executeRaw(
+        `INSERT INTO access_members (id, email, kind, disabled_at, tombstoned_at) VALUES ($1, $2, $3, CASE WHEN $4::boolean THEN now() END, CASE WHEN $5::boolean THEN now() END)`,
+        [seed.id, removed ? null : seed.email ?? null, seed.kind ?? 'person', seed.state !== undefined, removed],
+      );
+      for (const group of removed ? [] : seed.groups ?? []) {
+        await engine.executeRaw('INSERT INTO access_groups (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [group]);
+        await engine.executeRaw('INSERT INTO access_group_members (group_id, member_id) VALUES ($1, $2)', [group, seed.id]);
+      }
+      return;
+    }
+    default:
+      return assertNever(backend);
+  }
+}
+
+/**
  * Fixture: set a page's `updated_at` to an exact microsecond time (`iso`), for cases that need two pages written in the
  * same millisecond. BrainEngine has no write that takes a page time, so the SQL arms set it with harness-only SQL. The
  * Rust store has no such write either: its arm keeps the microsecond time of each write, so a case writes the pages in
@@ -293,14 +322,19 @@ export async function enableBeliefCoverage(engine: BrainEngine, backend: ParityB
  * Fixture: put a folder access rule (`kind: 'rule'`) or a pending coverage prefix (`kind: 'pending'`) on `prefix` of a
  * source, so the folder-restriction read has something to find. Harness-only SQL behind the backend switch.
  */
-export async function restrictFolder(engine: BrainEngine, backend: ParityBackend, sourceId: string, prefix: string, kind: 'rule' | 'pending'): Promise<void> {
+export async function restrictFolder(
+  engine: BrainEngine, backend: ParityBackend, sourceId: string, prefix: string, kind: 'rule' | 'pending',
+  opts: { ruleId?: string; readers?: string[] } = {},
+): Promise<void> {
+  const ruleId = opts.ruleId ?? 'parity-rule';
+  const readers = opts.readers ?? ['member:parity'];
   switch (backend) {
     case 'rust': {
       // The store's own writes (no BrainEngine member writes rules): the same rule row the SQL arms insert.
       const brain = (engine as RustEngine).openStore('restrictFolder').brain;
       await brain.putAccessPolicyState(sourceId);
       if (kind === 'rule') {
-        await brain.putAccessRule({ source_id: sourceId, rule_id: 'parity-rule', prefix, readable_by: ['member:parity'], revision: 1 });
+        await brain.putAccessRule({ source_id: sourceId, rule_id: ruleId, prefix, readable_by: readers, revision: 1 });
       } else {
         await brain.putAccessPendingCoverage({ source_id: sourceId, prefix, reason: 'pending' });
       }
@@ -310,7 +344,7 @@ export async function restrictFolder(engine: BrainEngine, backend: ParityBackend
     case 'postgres':
       await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
       if (kind === 'rule') {
-        await engine.executeRaw(`INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'parity-rule', $2, ARRAY['member:parity'], 1)`, [sourceId, prefix]);
+        await engine.executeRaw(`INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, $2, $3, $4::text[], 1)`, [sourceId, ruleId, prefix, readers]);
       } else {
         await engine.executeRaw(`INSERT INTO access_pending_coverage (source_id, prefix, reason) VALUES ($1, $2, 'pending')`, [sourceId, prefix]);
       }

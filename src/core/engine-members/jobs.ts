@@ -36,4 +36,8 @@ export interface JobsMembers {
   /** A revoked token's or deleted OAuth client's Wakeshift state: queue a forget of each user its member-less watches ran under, end its open watches, drop its terms acceptances. */
   forgetWakeCredential(kind: JobsWake.WakeCredentialKind, id: string): Promise<{ ended: number; queued: number }>;
   readOauthClient(clientId: string): Promise<OauthClientRow | null>;
+  /** `{ data }` of the job holding the idempotency key, whatever its status, or null (serve-http-webhooks.ts legacyIngestJob). */
+  readJobDataByIdempotencyKey(key: string): Promise<{ data: unknown } | null>;
+  /** Every OAuth client, deleted ones included, as its inspection columns: newest `created_at` first, then by byte order of client id (serve-http-clients.ts). */
+  listAdminClientRows(): Promise<Array<Record<string, unknown>>>;
 }

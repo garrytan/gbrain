@@ -1,6 +1,6 @@
 import type { ReasonPurgeTombstone } from '../engine-sql/sources.ts';
 import type { SyncDispatchRow } from '../engine-sql/sync-dispatch.ts';
-import type { StoredPageHead } from '../engine-sql/page-mutation-reads.ts';
+import type { StoredPageHead, StoredPageLabels } from '../engine-sql/page-mutation-reads.ts';
 import type * as DreamCycleSql from '../engine-sql/dream-cycle.ts';
 import type { SyncAdmissionEffectsInput } from '../engine-sql/sync-admission.ts';
 import type { SyncCheckpointAdvance } from '../engine-sql/sources.ts';
@@ -93,6 +93,14 @@ export interface Part5FacadeMembers {
   readSyncDispatchRow(sourceId: string): Promise<SyncDispatchRow | undefined>;
   /** The stored type, tier, title, frontmatter and body storage of the page at (source, slug), soft-deleted or not; null for none. */
   readStoredPageHead(sourceId: string, slug: string): Promise<StoredPageHead | null>;
+  /** The stored label columns of the page at (source, slug), soft-deleted or not, with no withdrawal overlay; null for none (the enforced member CLI's label check). */
+  readStoredPageLabels(sourceId: string, slug: string): Promise<StoredPageLabels | null>;
+  /** Whether the member's read policy for `identity` and the rules it satisfies (and, labelled, the labelled-only conjunct) admits the page at (source, slug), soft-deleted or not; null when no row is there. */
+  readMemberPageReadable(sourceId: string, slug: string, identity: readonly string[], satisfied: readonly string[], labelled: boolean): Promise<boolean | null>;
+  /** The source-qualified ids of the folder rules of `sourceId` that cover `slug`, whether or not a page exists there; null when none does. */
+  readSlugFolderRules(sourceId: string, slug: string): Promise<string[] | null>;
+  /** Each of `slugs` that names a page in some source and no page the current caller record reads outside `hiddenSources`, in byte order (the output guard). */
+  readHiddenPageSlugs(slugs: readonly string[], hiddenSources: readonly string[]): Promise<string[]>;
   /** The `database_only_reason` of the page at (source, slug), live or a tombstone; null for none or no reason. */
   readPageDatabaseOnlyReason(sourceId: string, slug: string): Promise<string | null>;
   /** Deletes the freshness and pull markers of `sourceIds` that name the head the source already reached. */

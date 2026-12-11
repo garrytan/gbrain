@@ -16,6 +16,7 @@ import type {
   AnomaliesOpts, AnomalyResult, BrainHealth, BrainStats, EnrichCandidate, EnrichCandidatesOpts, IngestLogEntry, IngestLogInput,
 } from '../../types.ts';
 import { MIN_ENTITY_PAGES_FOR_COVERAGE } from '../../types.ts';
+import { throwIfAborted as throwIfQueryAborted } from '../../engine-sql/executor.ts';
 import { computeAnomaliesFromBuckets, type CohortDayRow, type CohortTodayRow } from '../../cycle/anomaly.ts';
 import { effectiveLinkExtractorWatermark } from '../../link-extraction-watermark.ts';
 import { loadOrphanPolicyOverrides, shouldExcludeFromOrphanReporting } from '../../orphan-policy.ts';
@@ -250,4 +251,10 @@ export const findAnomalies: StoreMember<[opts: AnomaliesOpts], AnomalyResult[]> 
     }
   }
   return computeAnomaliesFromBuckets(baseline, found.today, sigma);
+};
+
+/** The liveness round trip (engine-sql/health.ts pingStore): the store opens a read snapshot. An aborted `signal` rejects first. */
+export const pingStore: StoreMember<[opts?: { signal?: AbortSignal; direct?: boolean }], void> = async (brain, opts) => {
+  throwIfQueryAborted(opts);
+  await storeCall({ member: 'pingStore' }, () => brain.pingStore());
 };

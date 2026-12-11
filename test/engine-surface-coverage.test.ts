@@ -56,6 +56,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'countPageChunks', 'countPendingProjectionPages', 'probeTargetRows', 'projectionRebuildProgress', 'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readRetirementHop', 'readStoredSlugSpellings', 'readWindowChunk', 'resolveFrozenHits',
   // Real C1 reads: engine-parity/c1-count-bindings.test.ts and c1-privacy-bindings.test.ts.
   'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
+  // Member-key setup members `gbrain access serves` calls (engine-sql/access-setup.ts; engine-parity/access-setup-members.test.ts).
+  'listUnboundClientIds', 'readLiveAccessToken', 'recordTokenSetupReads', 'listKeysReadingSource', 'countCompanyPages', 'revokeAccessTokenById',
   // Typed persistence effect, no-op embedding, and remember members (part 5b-02).
   'advanceEffectRow', 'retryEffectRow', 'retryBusyEffectRow', 'requeueEffectRow', 'parkEffectRow', 'selectClaimableEffect', 'readMirrorGateRows',
   'probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'settleNoopEmbeddingRows',
@@ -87,6 +89,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // Trust-tier reads (engine-sql/trust-tier-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)
   'listVersionTrustTiers', 'listVersionReasonWriters',   // Withdrawal discovery (engine-sql/withdrawal-discovery.ts)
   'readWithdrawalDiscovery',
+  // Carried reads the serve, doctor and worker callers make (engine-sql/health.ts, oauth-clients.ts, jobs.ts, doctor-persistence.ts)
+  'pingStore', 'listAdminClientRows', 'readJobDataByIdempotencyKey', 'listRefusalBreakerRows',
   // Lifecycle
   'connect', 'disconnect', 'reconnect', 'initSchema', 'transaction', 'transactionDirect', 'registerBeforeDisconnect', 'withReservedConnection',
   // Pages CRUD
@@ -225,6 +229,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'listHeldFenceTakeRows', 'readTakeRowTrust', 'listCatalogForeignKeys', 'countZeroWeightWithTakes', 'readDoctorSources',
   'recordHeldGenerationRow', 'renameSource', 'advanceSourceCommit', 'writeLinkRelationshipState', 'writeManualLinkTransitions',
   'readChatUsage',
+  // Cut 9.1 carried member: get_write_attribution's row receipt read (parity: test/engine-parity/row-attribution.test.ts).
+  'readRowAttribution',
   // Own-33 typed caller replacements, installed through the composed SQL-engine facade.
   // Their exact master SQL/binds are pinned by part7-facts-master-sql-pin and
   // part7-repair33-master-sql; parity coverage is in part7-facts21 and part7-repair33.

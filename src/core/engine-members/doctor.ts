@@ -23,6 +23,8 @@ export interface DoctorMembers {
   readRequestIndexStates(names: readonly string[]): Promise<DoctorPersistenceSql.RequestIndexRow[]>;
   readSyncAdmissionSettingRow(key: string, op: string, fingerprint: string): Promise<DoctorCheckpointsSql.SyncAdmissionSettingRecord>;
   listCapacityCounters(): Promise<DoctorPersistenceSql.CapacityCounterRow[]>;
+  /** Maintenance submit_job slugs refused `threshold` times or more with the same write and code inside `windowHours` (persistence/refusal-breaker.ts). */
+  listRefusalBreakerRows(sourceId: string, windowHours: number, threshold: number, limit: number): Promise<DoctorPersistenceSql.RefusalBreakerRow[]>;
   /** The fence candidate records of live source incarnations (one source's when `sourceIds` is given), by fingerprint. */
   listFenceCandidateRecords(op: string, sourceIds?: readonly string[]): Promise<CandidateRecord[]>;
   /** Every derived-origin park whose page is still a tombstone, oldest first. */

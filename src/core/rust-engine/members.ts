@@ -312,6 +312,7 @@ export const RUST_ENGINE_MEMBERS = {
   countBrainLivePages: 'health',
   getStats: 'health',
   getHealth: 'health',
+  pingStore: 'health',
   listEnrichCandidates: 'health',
   findAnomalies: 'health',
   // raw_data

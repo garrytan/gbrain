@@ -480,6 +480,7 @@ import type { ReadStatementMembers } from './engine-members/read-statements.ts';
 import type { FactsRepairMembers } from './engine-members/facts-repair-composition.ts';
 import type { PersistenceMembers } from './engine-members/persistence.ts';
 import type { DecideStoreMembers } from './engine-members/decide-store.ts';
+import type { RowAttributionMembers } from './engine-members/row-attribution.ts';
 import type { LedgerMembers } from './engine-members/ledgers.ts';
 import type { GovernanceMembers } from './engine-members/governance.ts';
 import type { DecideMembers } from './engine-members/decide.ts';
@@ -1012,7 +1013,7 @@ export interface SourceRecordRow {
   created_at: Date; archived?: boolean; newest_content_at?: Date | null;
 }
 
-export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsRepairMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, DecideStoreMembers {
+export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsRepairMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, DecideStoreMembers, RowAttributionMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
@@ -2975,6 +2976,8 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    */
   getStats(opts?: { sourceId?: string; sourceIds?: string[] }): Promise<BrainStats>;
   getHealth(opts?: { sourceId?: string; sourceIds?: string[] }): Promise<BrainHealth>;
+  /** The liveness round trip (`/health`, doctor's connection check, the minion worker's probe): resolves when the store answers. `direct`: a SQL engine's direct lane (Rust has one lane). */
+  pingStore(opts?: { signal?: AbortSignal; direct?: boolean }): Promise<void>;
 
   // Ingest log
   logIngest(entry: IngestLogInput): Promise<void>;
