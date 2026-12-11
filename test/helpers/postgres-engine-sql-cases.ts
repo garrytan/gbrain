@@ -220,6 +220,7 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-71a
   // part7b-71b
   // part7b-72
+  ...Object.fromEntries(['countRelinkCandidates', 'countSegmentedFencePages', 'countSegmentedVersionsOfPage', 'countUnfencedFactGroups', 'hasActiveFactText', 'hasBodylessPageVersion', 'hasTakeClaim', 'listCaptureDuplicateCandidates', 'listFactsFromQuotedPages', 'listFenceFactRowNums', 'listFenceRowClaims', 'listFenceVersionBodies', 'listHeldFenceFactRows', 'listHeldHomeRows', 'listInlineVersionTexts', 'listLiveEntityPages', 'listLivePersonTitles', 'listOrphanedFenceRows', 'listPageAliasNames', 'listPageStates', 'listRecordedFenceItemKeys', 'listRelinkCandidateRows', 'listRetiredFenceItems', 'listTakeRowNums', 'listUnfencedFactRows', 'readFactCacheWatermark', 'readFactEntitySlugById', 'readFactTrustTier', 'readFenceHoldFiles', 'readFenceOriginGone', 'readLiveFactRowTier', 'readPageKind', 'readReviewAcceptedMark', 'readRowTrustTier', 'readSupersessionReplacement', 'readTakeRowTierByClaim', 'readTrustGeneration', 'readWithdrawalAnchor'].map(m => [m, 'out-of-scope:part7b-72-caller-raw-sql (7.2 fence, trust-tier and fact-text reads moved from their callers with master SQL and binds; pinned by test/part7b-72-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-72-a.test.ts and part7b-72-b.test.ts)'])),
   // part7b-7375
   // part7b-74
   // part7b-76
@@ -763,7 +764,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'readMemberPageWithdrawal': OOS.part5_facts_trust, 'readFactVisibility': OOS.part5_facts_trust,
   'readReplacementTarget': OOS.part5_facts_trust, 'readFactForForget': OOS.part5_facts_trust,
   'pruneHoldingPageVersions': OOS.helper, 'countPageVersionRows': OOS.helper,
-  'part7FactsSql': OOS.helper, 'factsPurgeRaw': OOS.helper,
+  'part7FactsSql': OOS.helper, 'factsPurgeRaw': OOS.helper, '_raw72': OOS.helper, '_part7bSql': OOS.helper,
 
   "writeManualLinkTransitions": "out-of-scope:links (member=writeManualLinkTransitions; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",
   "writeLinkRelationshipState": "out-of-scope:links (member=writeLinkRelationshipState; SQL=src/core/engine-sql/link-temporal-producers6a.ts; parity=test/engine-parity/part6-links-proof.test.ts:48; approved=EMBER-part6-6a-prereqs)",

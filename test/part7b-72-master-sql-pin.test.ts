@@ -136,6 +136,13 @@ test('the relink candidate reads retain their master statements and bind vectors
   expect(calls).toEqual([master('listRelinkCandidateRows', ['a', 0, '2026-01-02T03:04:05.000Z', 51]), master('countRelinkCandidates', ['a'])]);
 });
 
+test('readPageKind retains its master statement and bind vector', async () => {
+  const { raw, calls } = recorder([[{ page_kind: 'code' }], []]);
+  expect(await sql72.readPageKind(raw, 9)).toBe('code');
+  expect(await sql72.readPageKind(raw, 10)).toBeNull();
+  expect(calls).toEqual([master('readPageKind', [9]), master('readPageKind', [10])]);
+});
+
 test('readFactEntitySlugById retains its master statement and bind vector', async () => {
   const { raw, calls } = recorder([[{ entity_slug: 'people/a' }], []]);
   expect(await factsTrust.readFactEntitySlugById(raw, 5)).toBe('people/a');

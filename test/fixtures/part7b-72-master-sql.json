@@ -150,6 +150,11 @@
    "file": "src/core/facts/file-body-guard.ts",
    "line": 142,
    "text": "(SELECT p.compiled_truth, p.timeline, p.frontmatter, p.title, p.type,\n             to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags\n        FROM pages p WHERE p.source_id = $1 AND p.slug = $2)\n     UNION ALL\n     (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags FROM page_versions v JOIN pages p ON p.id = v.page_id\n       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL ORDER BY v.id DESC LIMIT 20)"
+  },
+  "readPageKind": {
+   "file": "src/core/facts/unfenced-facts.ts",
+   "line": 823,
+   "text": "SELECT page_kind FROM pages WHERE id = $1"
   }
  },
  "helpers": {
