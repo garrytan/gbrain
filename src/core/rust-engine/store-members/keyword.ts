@@ -216,8 +216,10 @@ export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts]
 
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
   const options = await keywordOptions(brain, 'countKeywordPages', query, opts, () => callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
-  if (query.trim() === '') return 0;
+  // The lineage and seeded-copy guard runs before the empty-query return: an empty query answers 0 on a native
+  // store (SQL byte-identical), but a seeded copy refuses by name instead of answering from the empty rulebook.
   await refuseUnmodelledLineage(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
+  if (query.trim() === '') return 0;
   options.handles = slugHandles(query, true) ?? [];
   return Number(await storeCall({ member: 'countKeywordPages' }, () => brain.countKeywordPages(query, options)));
 };
@@ -225,8 +227,10 @@ export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & 
 export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | undefined, page: KeywordPageWindow], SearchResult[]> =
   async (brain, query, opts, page) => {
     const options = await keywordOptions(brain, 'searchKeywordPages', query, opts, () => callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
-    if (query.trim() === '') return [];
+    // The guard runs before the empty-query return, exactly as countKeywordPages: a seeded copy never answers
+    // from its empty rulebook, an empty query on a native store still answers [] (SQL byte-identical).
     await refuseUnmodelledLineage(brain, 'searchKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
+    if (query.trim() === '') return [];
     options.handles = slugHandles(query, true) ?? [];
     options.limit = wholeCount('searchKeywordPages', page?.limit, 'a page limit');
     options.offset = wholeCount('searchKeywordPages', page?.offset ?? 0, 'a page offset');

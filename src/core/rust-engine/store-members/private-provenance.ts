@@ -281,7 +281,9 @@ export function bindStoreNativeRoot(brain: object, root: object): void {
  * (a fresh function each read is never the cached promise, and a write onto it never sticks), so every slot read
  * goes through here. Writes stay plain assignment (no set trap invents values).
  */
-function ownSlot(handle: object, slot: symbol): unknown {
+function ownSlot(handle: object | null | undefined, slot: symbol): unknown {
+  // Null-safe: a nullish handle (nativeRootOf returning null, a missing brain) reads as no slot, never a TypeError.
+  if (!handle || (typeof handle !== 'object' && typeof handle !== 'function')) return undefined;
   return Reflect.getOwnPropertyDescriptor(handle, slot)?.value;
 }
 function nativeRootOf(handle: object | null | undefined): object | null {
@@ -341,12 +343,18 @@ export function markComparisonOnlyEngine(engine: object): void {
  * generation the transition bumped makes the seeded state sticky: an in-flight seed-id read that started before the
  * claim and resolves after it cannot write its stale native answer over the seeded flag.
  */
-export function markStoreSeeded(handle: object): void {
-  const slot = nativeRootOf(handle) as object & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number };
-  slot[SEED_GENERATION] = ((ownSlot(slot, SEED_GENERATION) as number | undefined) ?? 0) + 1;
-  slot[NATIVE_FLAG] = Promise.resolve(false);
+export function markStoreSeeded(handle: object | null | undefined): void {
+  const slot = nativeRootOf(handle);
+  // A nullish handle has no root to stamp: nothing to mark, and the next read re-resolves (fail closed elsewhere).
+  if (!slot) return;
+  (slot as object & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number })[SEED_GENERATION] =
+    ((ownSlot(slot, SEED_GENERATION) as number | undefined) ?? 0) + 1;
+  (slot as object & { [NATIVE_FLAG]?: Promise<boolean> })[NATIVE_FLAG] = Promise.resolve(false);
 }
-export async function storeNativeCached(brain: StoreBrain): Promise<boolean> {
+export async function storeNativeCached(brain: StoreBrain | null | undefined): Promise<boolean> {
+  // A nullish brain cannot be proven native, so it reads as a copy: fail closed before any slot read (ownSlot is
+  // null-safe too, but this guard keeps the typed path explicit for every callerTiers member).
+  if (!brain) return false;
   const handle = nativeRootOf(brain) as StoreBrain & { [NATIVE_FLAG]?: Promise<boolean>; [SEED_GENERATION]?: number };
   const cached = ownSlot(handle, NATIVE_FLAG) as Promise<boolean> | undefined;
   if (cached instanceof Promise) return await cached;
@@ -421,7 +429,7 @@ export async function retirementHopPolicy(brain: StoreBrain | null | undefined, 
   // evaluator fail closed by name instead of judging the copy's empty rulebook, and a missing handle fails closed
   // with the same refusal (it cannot be proven native). A stamped shadow store still refuses here for a restricted
   // caller record (M4); the callerless member-access hop ignores the stamp by its own gate in cli-entities.ts.
-  if (access.restricted !== false && (!brain || (await storeNativeCached(brain)) !== true)) {
+  if (!brain || (access.restricted !== false && (await storeNativeCached(brain)) !== true)) {
     refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
   }
   const readers = { identity: [...access.identity], privateReadableSources: [...access.privateReadableSources] };

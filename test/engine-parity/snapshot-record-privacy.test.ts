@@ -15,7 +15,7 @@
  *    cannot reproduce the SQL (a page with withdrawals or purges under a caller policy) it refuses the typed refusal
  *    `withdrawal_overlay`, exactly as `getPage` does.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { hasPendingMigrations } from '../../src/core/migrate.ts';
@@ -76,6 +76,12 @@ const mustServe = async <T>(what: string, run: () => Promise<T>): Promise<T> => 
 };
 
 describe('engine parity: snapshot overlay and caller records under excludePrivate', () => {
+  // The relax case joins its engine to private-visibility's process-global expose/strict sets; the reset keeps the
+  // last arm's registry entry from lingering for later tests in this file (carbon #7's optional afterEach, taken).
+  afterEach(async () => {
+    const { __resetPrivateVisibilityCacheForTests } = await import('../../src/core/search/private-visibility.ts');
+    __resetPrivateVisibilityCacheForTests();
+  });
   parityTest('readPageSnapshot under excludePrivate strikes a purged claim, as the SQL overlay does', { methods: ['putPage', 'insertFacts', 'insertPageFactPurges', 'readPageSnapshot'] }, async engine => {
     const slug = 'people/erin-example';
     await engine.putPage(slug, page('Erin'));
@@ -903,7 +909,13 @@ describe('engine parity: snapshot overlay and caller records under excludePrivat
     await seededStore.importRelation('seed-tx-open', 'pages', []);
     await seeded.putPage('notes/tx-plan', page('Tx Plan'));
     const seededEngine = seeded as unknown as { transaction<T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> };
-    const seededInside = await seededEngine.transaction(async (tx) => outcome(() => read(tx)));
+    const seededInside = await seededEngine.transaction(async (tx) => {
+      // (T1b) The RustStore wrapper's own seed-id read refuses inside a transaction (transactions.ts), so a
+      // policy that goes through the wrapper fails closed at its source, never reads the copy as native.
+      const wrapperOutcome = await outcome(() => (tx as unknown as { openStore(member: string): { storedSeedId(): Promise<unknown> } }).openStore('getPage').storedSeedId());
+      expect(wrapperOutcome).toContain('engine_capability_missing');
+      return outcome(() => read(tx));
+    });
     expect(seededInside).toBe('engine_capability_missing:folder_rules_unseeded');
     await seeded.disconnect();
     rmSync(dir, { recursive: true, force: true });

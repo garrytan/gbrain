@@ -52,8 +52,10 @@ export const readPageHiddenFromCaller: StoreMember<[sourceId: string, slug: stri
 export const readCallerPageAccess: StoreMember<[pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }], CallerPageAccessRow[]> =
   async (brain, pages, opts) => {
     const policy = await callerPolicy(brain, 'readCallerPageAccess', opts.policy);
-    if (pages.length === 0) return [];
+    // The guard runs before the empty-list return: an empty list answers [] on a native store (SQL
+    // byte-identical), but a seeded copy refuses by name instead of answering from the empty rulebook.
     await refuseUnmodelledLineage(brain, 'readCallerPageAccess', policy, {slug: pages[0]?.slug});
+    if (pages.length === 0) return [];
     return storeCall({ member: 'readCallerPageAccess' }, () =>
       brain.readCallerPageAccess(pages.map(p => ({ sourceId: p.source_id, slug: p.slug })), policy));
   };
