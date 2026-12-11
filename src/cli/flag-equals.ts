@@ -121,6 +121,8 @@ export const COMMAND_VALUES: Readonly<Record<string, readonly string[]>> = {
     '--destination-driver', '--strategy', '--artifact-ref', '--part', '--reason', '--ttl-seconds',
     '--core-url', '--key-file', '--secret-file', '--target-id', '--config', '--description',
     '--worker-socket', '--worker-secret-path', '--audience', '--codex-schema-hash',
+    '--webhook-allow-cidr', '--tailnet-whois-socket', '--out-secret-file', '--allow-cidr',
+    '--events', '--url', '--webhook-id', '--delivery-id', '--push-remote', '--path',
   ],
 };
 

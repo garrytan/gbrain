@@ -71,6 +71,7 @@ import {
   verifyFenceAInTx,
   verifyFenceAWithIncarnationInTx,
   verifyFenceBInTx,
+  renewFenceCHeartbeatInTx,
   verifyFenceCInTx,
   verifyFenceDInTx,
   type FenceResult,
@@ -477,31 +478,17 @@ export class RelayV2WorkerServer {
         if (!sid || epoch === null) continue;
 
         if (hbKind === 'handoff_stage' || hbKind === 'handoff_activate' || hbKind === 'handoff_abort') {
-          if (!cmdId || !attTok) {
-            sessionResults.push({ session_id: sid, accepted: false, fenced_reason: 'missing_command_lease' });
-            continue;
-          }
-          const fc = verifyFenceCInTx(store, {
-            grantId: grant.grant_id,
-            targetId,
-            workerIncarnationId,
-            sessionId: sid,
-            leaseEpoch: epoch,
-            commandId: cmdId,
-            attemptToken: attTok,
-            kind: hbKind,
-            allowLateReceiptClose: false,
-            nowMs,
+          const fcHb = renewFenceCHeartbeatInTx(store, {
+            grantId: grant.grant_id, targetId, workerIncarnationId, sessionId: sid, leaseEpoch: epoch,
+            kind: hbKind, commandId: cmdId, attemptToken: attTok, nextLeaseIso, nextAttemptIso, nowIso, nowMs,
           });
-          if (!fc.ok) {
-            sessionResults.push({ session_id: sid, accepted: false, fenced_reason: fc.code });
-            killSessionIds.push(sid);
-            continue;
-          }
-          store
-            .prepareStatement("UPDATE relay_v2_commands SET attempt_expires_at = ?, updated_at = ? WHERE command_id = ? AND status = 'leased' AND attempt_token = ?")
-            .run(nextAttemptIso, nowIso, cmdId, attTok);
-          sessionResults.push({ session_id: sid, accepted: true, lease_expires_at: nextAttemptIso });
+          sessionResults.push({
+            session_id: sid,
+            accepted: fcHb.accepted,
+            ...(fcHb.lease_expires_at ? { lease_expires_at: fcHb.lease_expires_at } : {}),
+            ...(fcHb.fenced_reason ? { fenced_reason: fcHb.fenced_reason } : {}),
+          });
+          if (fcHb.kill) killSessionIds.push(sid);
           continue;
         }
 
@@ -1005,7 +992,7 @@ export class RelayV2WorkerServer {
           if (typeof parsed.status !== 'string') {
             return { ok: false as const, status: 400 as const, code: 'invalid_state_event', message: 'session.state event requires status string' };
           }
-          if (simulatedStatus === 'handing_off' && (parsed.status === 'running' || parsed.status === 'idle')) {
+          if (simulatedStatus === 'handing_off' && (parsed.status === 'running' || parsed.status === 'idle' || parsed.status === 'completed' || parsed.status === 'failed')) {
             continue;
           }
           if (!isAllowedWorkerStateTransition(simulatedStatus, parsed.status)) {
