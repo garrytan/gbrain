@@ -184,14 +184,22 @@ async function probeDetachedRemoteHeads(
     '-c', 'protocol.https.allow=always', '-c', 'protocol.http.allow=always', '-c', 'protocol.ssh.allow=always',
     '-c', 'http.followRedirects=false', '-c', 'credential.interactive=false',
     'ls-remote', '--exit-code', '--heads', 'origin'];
-  const env = { ...backupGitEnv(), GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never',
-    GIT_SSH_COMMAND: `ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oConnectTimeout=${Math.ceil(timeoutMs / 1000)}` };
   const streamed = await new Promise<
     | { ok: true; exact: string }
     | { ok: true; exact: null; firstSha: string | undefined; candidates: string[]; truncated: boolean }
     | { ok: false; missingRef?: true; cause?: 'timeout' | 'exit' }
   >((resolve) => {
-    const child = spawn('git', args, { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn('git', args, {
+      env: {
+        ...backupGitEnv(),
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_ASKPASS: '',
+        SSH_ASKPASS: '',
+        SSH_ASKPASS_REQUIRE: 'never',
+        GIT_SSH_COMMAND: `ssh -oBatchMode=yes -oStrictHostKeyChecking=yes -oConnectTimeout=${Math.ceil(timeoutMs / 1000)}`,
+      },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
     let settled = false;
     let timedOut = false;
     let firstSha: string | undefined;

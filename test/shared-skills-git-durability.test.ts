@@ -40,6 +40,17 @@ function git(root: string, ...args: string[]): string {
   return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
+async function withPausedBackgroundEffects<T>(
+  engine: OperationContext['engine'],
+  config: OperationContext['config'],
+  fn: () => Promise<T>,
+): Promise<T> {
+  const consumer = startPersistenceConsumer(engine, config) as unknown as {
+    withBackgroundEffectsPaused: <R>(inner: () => Promise<R>) => Promise<R>;
+  };
+  return consumer.withBackgroundEffectsPaused(fn);
+}
+
 describe('#10357: shared-skill bundle publications queue coordinated Git effects', () => {
   test('adopt, put_skill, and delete_skill commit and push bundle files cleanly with backup verified', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-skill-git-10357-'));
@@ -77,6 +88,7 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
             sourceId: 'default',
           };
 
+          await withPausedBackgroundEffects(engine, ctx.config, async () => {
           const skillBody = (v: string) => `---\nname: alpha\ndescription: Synthetic skill ${v}\ntriggers: [alpha task]\n---\n\n# Alpha ${v}\n`;
           await adoptSharedSkillpack(ctx, 'default', {
             pack_id: 'brain-skills',
@@ -131,6 +143,7 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
           expect(afterDelete.state).toBe('ok');
           expect(afterDelete.verification?.state).toBe('verified');
           expect(git(remote, 'ls-tree', '-r', '--name-only', 'main')).not.toContain('skills/alpha/SKILL.md');
+          });
         } finally {
           await disposePersistenceConsumer(engine);
           await isolated.close();
@@ -173,6 +186,7 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
             sourceId: 'default',
           };
 
+          await withPausedBackgroundEffects(engine, ctx.config, async () => {
           await adoptSharedSkillpack(ctx, 'default', {
             pack_id: 'brain-skills',
             policy: POLICY,
@@ -218,6 +232,7 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
           const afterCatchUp = await assessBackupRepository(root, 'source_repo', 'default', new Date('2026-10-01T12:00:00Z'), { remaining: 4 });
           expect(afterCatchUp.state).toBe('ok');
           expect(afterCatchUp.verification?.state).toBe('verified');
+          });
         } finally {
           await disposePersistenceConsumer(engine);
           await isolated.close();
@@ -263,6 +278,7 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
             sourceId: 'default',
           };
 
+          await withPausedBackgroundEffects(engine, ctx.config, async () => {
           await adoptSharedSkillpack(ctx, 'default', {
             pack_id: 'brain-skills',
             policy: POLICY,
@@ -316,6 +332,7 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
           expect(partialEff?.state).toBe('failed');
           expect(partialEff?.error_code).toBe('targets_parked');
           expect(partialEff?.data?.parked?.some((p) => p.error_code === 'git_target_changed')).toBe(true);
+          });
         } finally {
           await disposePersistenceConsumer(engine);
           await isolated.close();
@@ -377,6 +394,7 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
           expect(suppressedEffects).toHaveLength(0);
 
           await engine.executeRaw("DELETE FROM persistence_consumers WHERE nonce='old-skill-nonce'");
+          await withPausedBackgroundEffects(engine, ctx.config, async () => {
           await submitSharedSkillMutation(ctx, 'put_skill', {
             pack_id: 'brain-skills',
             name: 'sub1',
@@ -410,6 +428,7 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
 
           expect(git(remote, 'rev-parse', 'refs/heads/main')).toBe(committedSha);
           expect(git(remote, 'ls-tree', '-r', '--name-only', 'main')).toContain('brain/skills/sub2/SKILL.md');
+          });
         } finally {
           await disposePersistenceConsumer(engine);
           await isolated.close();
@@ -501,20 +520,19 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
             sourceId: 'default',
           };
 
-          await adoptSharedSkillpack(ctx, 'default', {
-            pack_id: 'brain-skills',
-            policy: POLICY,
-            skills: [{ pack_id: 'brain-skills', name: 'base-skill', expected_revision: null, files: [{ path: 'skills/base-skill/SKILL.md', content: '---\nname: base-skill\ndescription: Base\ntriggers: [base]\n---\n\n# Base\n', file_class: 'prose' }] }],
-          });
-          const hostId = localHostId();
-          for (let i = 0; i < 4; i++) {
-            if (!(await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 }))) break;
-          }
-          const headAfterBase = git(root, 'rev-parse', 'HEAD');
+          await withPausedBackgroundEffects(engine, ctx.config, async () => {
+            await adoptSharedSkillpack(ctx, 'default', {
+              pack_id: 'brain-skills',
+              policy: POLICY,
+              skills: [{ pack_id: 'brain-skills', name: 'base-skill', expected_revision: null, files: [{ path: 'skills/base-skill/SKILL.md', content: '---\nname: base-skill\ndescription: Base\ntriggers: [base]\n---\n\n# Base\n', file_class: 'prose' }] }],
+            });
+            const hostId = localHostId();
+            for (let i = 0; i < 4; i++) {
+              if (!(await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 }))) break;
+            }
+            const headAfterBase = git(root, 'rev-parse', 'HEAD');
 
-          // Hold background Git effects while publishing two new skills, then delete skill-one locally so BOTH targets of effect 1 mismatch.
-          const consumer = startPersistenceConsumer(engine, ctx.config) as unknown as { withBackgroundEffectsPaused: <T>(fn: () => Promise<T>) => Promise<T> };
-          await consumer.withBackgroundEffectsPaused(async () => {
+            // Publish two new skills while background Git effects are paused, then delete skill-one locally so BOTH targets of effect 1 mismatch.
             await submitSharedSkillMutation(ctx, 'put_skill', {
               pack_id: 'brain-skills',
               name: 'skill-one',

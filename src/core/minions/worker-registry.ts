@@ -127,6 +127,7 @@ export function canonicalBrainKey(cfg: { database_url?: string; database_path?: 
     }
     return url;
   }
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizing configured database_path purely to compute an in-memory brain_id hash; never used for filesystem I/O
   if (cfg?.database_path) return resolve(cfg.database_path);
   return 'default';
 }
