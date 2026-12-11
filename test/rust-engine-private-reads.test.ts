@@ -1242,4 +1242,21 @@ describe('a seeded copy reads no folder rules: the folder members and reader-onl
     await refusalOf(() => members.readFolderAccess!(b.brain, ['member:bob-example'])).catch(() => undefined);
     expect(b.calls).toEqual([['storedSeedId']]);
   });
+
+  // Carbon NIT 1: a null handle under the lineage policy refuses by name before any mark read - a TypeError from
+  // brain.ownerOnlyMarkState() would close the read by crash, never by a refusal a caller can act on. Red before
+  // the null guard in refuseUnmodelledLineage (private-provenance.ts), green after it.
+  test('refuseUnmodelledLineage on a null brain under the lineage policy refuses by name, never a TypeError', async () => {
+    const { refuseUnmodelledLineage } = await import('../src/core/rust-engine/store-members/private-provenance.ts');
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
+    const outcome = (e: unknown): string => `${String((e as { code?: unknown }).code)}:${String(namedRefusalOf(e) ?? 'unnamed')}`;
+    let served = false;
+    try {
+      await refuseUnmodelledLineage(null as never, 'getTimeline', { honorAliases: false, entityPrivacy: false, ownerOnly: 'lineage' } as never, { slug: 'notes/x', rowLineage: true });
+      served = true;
+    } catch (e) {
+      expect(outcome(e)).toBe('engine_capability_missing:folder_rules_unseeded');
+    }
+    expect(served).toBe(false);
+  });
 });

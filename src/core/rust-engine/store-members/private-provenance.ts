@@ -562,11 +562,20 @@ export async function refuseSeededCopyRead(brain: StoreBrain | null | undefined,
 }
 
 export async function refuseUnmodelledLineage(
-  brain: StoreBrain,
+  brain: StoreBrain | null | undefined,
   member: string,
   policy: StorePrivacyPolicy | undefined,
   opts: { slug?: string; rowLineage?: boolean } = {},
 ): Promise<void> {
+  // A nullish handle cannot be proven native, so a policy-scoped read on it fails closed by name here, before the
+  // owner-only mark read: a TypeError from brain.ownerOnlyMarkState() would close the read by crash instead of by
+  // a refusal a caller can act on (carbon NIT 1).
+  if (!brain) {
+    if (policy !== undefined) {
+      refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+    }
+    return;
+  }
   if (policy?.ownerOnly === 'lineage') {
     const state: { closed?: boolean; rowSecurity?: boolean; held?: boolean; mirrorGap?: string | null } =
       await storeCall({ member, slug: opts.slug }, () => brain.ownerOnlyMarkState());
