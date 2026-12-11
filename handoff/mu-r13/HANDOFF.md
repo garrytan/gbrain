@@ -8,7 +8,7 @@ Never merge this branch. Living file: updated after each step.
 | `rust-engine/multiuser` | 39bb3153b0 | Do not push. |
 | `vorflux/multiuser-trunk7-backup` | 5cafa46b5b | Never move. |
 | `vorflux/mu-slug-exact` | see log below | ff only. |
-| `vorflux/mu-unitB` | 1782148e6b | Unit B in progress (ff only). |
+| `vorflux/mu-unitB` | b4e93bedaa | Unit B in progress (ff only). |
 
 ## Env
 Worktree /var/tmp/wt-mu17, CARGO_TARGET_DIR=/home/ubuntu/.cache/cargo-target/wt-mu17, CARGO_PROFILE_DEV_DEBUG=line-tables-only.
@@ -138,3 +138,17 @@ Postgres: `sudo -n pg_ctlcluster 17 main start; sudo -n -u postgres psql -c "ALT
 - Master-port follow-up: port the resolver to master (not started).
 - NEXT: N3-4 as a new engine member matchTextsToWebsearch(texts, query) (SQL: to_tsvector(lang, gbrain_fts_input(t)) @@
   websearch_to_tsquery(lang, q); Rust: to_tsvector_in + websearch_to_tsquery + ts_matches; wire like wordLexemes).
+
+## N3-4 (2026-12-11 ~04:50 UTC): DONE, pushed
+- d52160fe28 red (test/engine-parity/hidden-citation-keyword-match.test.ts), b4e93bedaa fix. mu-unitB = b4e93bedaa.
+- Fix: new read-only engine member `matchTextsToWebsearch(texts, query)` (engine-sql/websearch-match.ts via sqlFragment + linkRead; Rust keyword/websearch_match.rs, english only, napi keyword family; store member refuses non-english like other keyword members). search/evidence.ts `withoutHiddenCitationHits` drops `queryLexemes`; batches every keyword_hit row whose visible text changed into ONE call on `${visible}\n${title}`; query = collapseWebsearchDashRuns(parseQueryOperatorsSafe(raw).compiledWebsearchQuery). CJK raw query: substring rule per cjkMatchGroups alternative. Empty query: no gate.
+- Registered: member-access, members/content (keyword_search), typed-member-classes, OWNER_IPC_REMOTE_TYPED_READS, write-map, remote-trust-floor NO_MEMORY_TEXT, remote-read-guard-sweep TEXT_ONLY_READS, coverage.ts FAMILIES search, engine-surface-coverage list, postgres-engine-sql-cases OOS.search, goldens (runtime/types/rls/sql-text classification), rust/docs/store/keyword.md, adapter digests, status.md. Tally rows 2/0 (second case = member parity case).
+- Red d52160fe28: 0p/1f x5 arms (pglite arm fails first, Rust arm never reached). Green b4e93bedaa: 2p/0f x5. Revert-red (evidence.ts at d52160fe28): 1p/1f x5 (member case passes; behaviour case member:false).
+- The red commit's case declared methods ['putPage','searchKeyword']; the case never calls searchKeyword (hidden in red by the earlier failing expect). The fix commit declares ['putPage','searchKeywordPages','matchTextsToWebsearch'].
+- Cargo: websearch_match 1/0; clippy -p gbrain-store -p gbrain-napi --all-targets -D warnings rc=0; rustfmt check 0. Addon md5 e98ec3950739bac9d9fc2cc5f1a22a15 (pre-N3-4 copy /var/tmp/mu17/addon-pre-n34.node).
+- Regressions 0 fail: hidden-citation-chunks 3 x5; keyword-visibility 7, link-reads 16, fts-german 4, served-remote-keyword-search 1 (pglite/pg/embedded); extract-timeline-member-privacy 20/38, known-as-of-hidden-citation 1/1 (pglite/pg).
+- Gates: typecheck 0, regen-all fresh, engine-dynamic-import ok, engine-sql-dynamic ok, ratchet ok, brands ok, census ok; module-size/function-size only the known 5+3 FAILs. remote-read-guard-sweep 27/0, owner-ipc-remote 16/0, confirming-reads 10/0, sql-text 15/0, coverage 6/0, parity-tally 8/0.
+- PRE-EXISTING on base 4a2708bb68 too (not N3-4): export-surface-golden types (listChronicleCoverageGapRows, listDerivedStreamSlugs, fence/rank namespace drift; only my lines added), engine-surface-coverage `disconnectDeadline` unclassified (10/1), engine-sql-caller-raw-sql-pins 730/4 (readChronicleBackfillBatch x3, listExpiringOriginPages).
+- Not regenerated: internal/docs/research/served-remote-proof-inventory.tsv (needs a traced served gate run).
+- Source ~ +114/-29 (TS +53/-29 tracked + 20 new; Rust 41 new incl. its unit test). Remaining over-drop: an OR-fallback keyword hit still needs the full websearch match on the visible text.
+- NEXT: N3-7 a-d, N3-9 test part, C3-4/6/8/9, closure naming, READY.
