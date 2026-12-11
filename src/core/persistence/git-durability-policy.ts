@@ -92,7 +92,7 @@ export interface GitDurabilityCatchUpEffect { id: string; request_id: string; re
  */
 export async function planGitDurabilityCatchUp(engine: SqlEngine, binding: Pick<WorktreeBinding, 'worktree_id' | 'source_id' | 'source_incarnation'>): Promise<GitDurabilityCatchUpEffect[]> {
   return engine.executeRaw<GitDurabilityCatchUpEffect>(`
-    SELECT DISTINCT ON (COALESCE(e.data->>'relative_path', 'skill_bundle:' || e.source_id))
+    SELECT DISTINCT ON (COALESCE(e.data->>'relative_path', 'skill_bundle:' || e.id::text))
            e.id::text AS id,
            e.request_id::text AS request_id,
            COALESCE(e.data->>'relative_path', e.data->'bundle_files'->0->>'relative_path') AS relative_path,
@@ -102,7 +102,7 @@ export async function planGitDurabilityCatchUp(engine: SqlEngine, binding: Pick<
        AND e.outcome->>'reason'=$4 AND e.recovery IS NULL AND e.execution_token IS NULL
        AND COALESCE((e.data->>'source_scan')::boolean,false)=false
        AND (e.data->>'relative_path' IS NOT NULL OR COALESCE((e.data->>'skill_bundle')::boolean,false)=true)
-     ORDER BY COALESCE(e.data->>'relative_path', 'skill_bundle:' || e.source_id),e.id DESC`, [binding.worktree_id, binding.source_id, binding.source_incarnation, DURABILITY_NOT_ENABLED_REASON]);
+     ORDER BY COALESCE(e.data->>'relative_path', 'skill_bundle:' || e.id::text),e.id DESC`, [binding.worktree_id, binding.source_id, binding.source_incarnation, DURABILITY_NOT_ENABLED_REASON]);
 }
 
 /**

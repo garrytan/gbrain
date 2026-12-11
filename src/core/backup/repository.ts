@@ -113,12 +113,12 @@ function currentHeadBranch(root: string): string | null {
   }
 }
 
-function isGitAncestor(root: string, ancestor: string, descendant: string): boolean {
+function gitAncestry(root: string, ancestor: string, descendant: string): 'yes' | 'no' | 'unknown' {
   try {
     git(root, ['merge-base', '--is-ancestor', ancestor, descendant]);
-    return true;
-  } catch {
-    return false;
+    return 'yes';
+  } catch (error) {
+    return (error as { status?: unknown }).status === 1 ? 'no' : 'unknown';
   }
 }
 
@@ -140,7 +140,7 @@ function matchRemoteCommit(
   output: string,
   head: string,
   ref: string | null,
-): { remoteHead: string | undefined; backedUp: boolean } {
+): { remoteHead: string | undefined; backedUp: boolean; unknown: boolean } {
   const entries = output
     .trim()
     .split('\n')
@@ -149,13 +149,17 @@ function matchRemoteCommit(
     .map((parts) => ({ sha: parts[0]!, ref: parts[1]! }));
   if (ref) {
     const remoteHead = entries.find((e) => e.ref === ref)?.sha;
-    return { remoteHead, backedUp: remoteHead === head };
+    return { remoteHead, backedUp: remoteHead === head, unknown: false };
   }
   const exact = entries.find((e) => e.sha === head);
-  if (exact) return { remoteHead: exact.sha, backedUp: true };
-  const descendant = entries.find((e) => isGitAncestor(root, head, e.sha));
-  if (descendant) return { remoteHead: descendant.sha, backedUp: true };
-  return { remoteHead: entries[0]?.sha, backedUp: false };
+  if (exact) return { remoteHead: exact.sha, backedUp: true, unknown: false };
+  let sawUnknown = false;
+  for (const entry of entries) {
+    const rel = gitAncestry(root, head, entry.sha);
+    if (rel === 'yes') return { remoteHead: entry.sha, backedUp: true, unknown: false };
+    if (rel === 'unknown') sawUnknown = true;
+  }
+  return { remoteHead: entries[0]?.sha, backedUp: false, unknown: sawUnknown };
 }
 
 function repositoryFingerprint(root: string, origin: string, branch: string, head: string): string {
@@ -225,7 +229,7 @@ export async function assessBackupRepository(
         asset.verification = { ...prior };
         if (prior.state === 'verified') {
           const priorMatches = prior.local_commit === head && typeof prior.remote_commit === 'string'
-            && (prior.remote_commit === head || (branch === null && isGitAncestor(root, head, prior.remote_commit)));
+            && (prior.remote_commit === head || (branch === null && gitAncestry(root, head, prior.remote_commit) === 'yes'));
           if (previous.state === 'ok' && !dirty && age <= BACKUP_VERIFICATION_MAX_AGE_MS && priorMatches) {
             asset.state = 'ok'; asset.fix_argv = null; delete asset.ahead; delete asset.detail;
             return asset;
@@ -273,7 +277,10 @@ export async function assessBackupRepository(
       && !await worktreeDirty(root)
       && git(root, ['remote', 'get-url', 'origin']) === origin
       && repositoryFingerprint(root, origin, headLabel, head) === fingerprint;
-    asset.verification = { state: match.backedUp && stillClean && !dirty ? 'verified' : 'mismatch', checked_at: now.toISOString(), local_commit: head, remote_commit: match.remoteHead, repository_fingerprint: fingerprint };
+    asset.verification = {
+      state: match.backedUp && stillClean && !dirty ? 'verified' : (!match.backedUp && match.unknown ? 'unavailable' : 'mismatch'),
+      checked_at: now.toISOString(), local_commit: head, remote_commit: match.remoteHead, repository_fingerprint: fingerprint,
+    };
     if (asset.verification.state === 'verified') {
       asset.state = 'ok';
       asset.fix_argv = null;

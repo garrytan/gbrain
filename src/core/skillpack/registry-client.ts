@@ -123,6 +123,20 @@ function endorsementsUrlFor(registryUrl: string): string {
   return registryUrl.replace(/registry\.json$/, 'endorsements.json');
 }
 
+/** Strip credentials, query parameters, and fragments before emitting a registry URL in errors or JSON output. */
+export function redactRegistryUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return raw.replace(/\/\/[^/@\s]+@/, '//').replace(/[?#].*$/, '');
+  }
+}
+
 /** Resolve the active registry URL: opts → config → default. */
 export function resolveRegistryUrl(opts: { url?: string } = {}): string {
   if (opts.url) return opts.url;
@@ -194,6 +208,7 @@ function fmtAge(ms: number): string {
  */
 export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<LoadedRegistry> {
   const url = resolveRegistryUrl(opts);
+  const safeUrl = redactRegistryUrl(url);
   const cacheDir = opts.cacheDir ?? defaultCacheDir();
   const cacheFile = cachePathFor(url, cacheDir);
   const cached = readCache(cacheFile);
@@ -207,7 +222,7 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
         endorsements: cached.endorsements,
         origin: 'cache_warm',
         cache_age_ms: ageMs,
-        registry_url: url,
+        registry_url: safeUrl,
       };
     }
   }
@@ -229,7 +244,7 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
           endorsements: refreshed.endorsements,
           origin: 'fresh_fetch',
           cache_age_ms: 0,
-          registry_url: url,
+          registry_url: safeUrl,
         };
       }
 
@@ -264,7 +279,7 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
       const payload: RegistryCacheFile = {
         fetched_at: new Date().toISOString(),
         etag,
-        url,
+        url: safeUrl,
         catalog,
         endorsements,
       };
@@ -275,7 +290,7 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
         endorsements,
         origin: 'fresh_fetch',
         cache_age_ms: 0,
-        registry_url: url,
+        registry_url: safeUrl,
       };
     } catch (err) {
       // Schema-invalid responses are a hard failure — don't degrade to cache.
@@ -298,7 +313,7 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
           endorsements: cached.endorsements,
           origin,
           cache_age_ms: ageMs,
-          registry_url: url,
+          registry_url: safeUrl,
         };
       }
       if (err instanceof RegistryHttpStatusError) {
@@ -307,12 +322,12 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
             ? 'The default public skillpack registry is not published yet. Point at a custom registry with `--url <url>` (or `gbrain skillpack registry --url <url>`), or scaffold directly from git or a local path: `gbrain skillpack scaffold <owner/repo|https-url|./local-dir>`.'
             : 'Check the registry URL, pass `--url <url>`, or update it with `gbrain skillpack registry --url <url>`.';
           throw new RegistryClientError(
-            `skillpack registry not found (HTTP 404) at ${url}. ${hint}`,
+            `skillpack registry not found (HTTP 404) at ${safeUrl}. ${hint}`,
             'registry_not_found',
           );
         }
         throw new RegistryClientError(
-          `skillpack registry fetch failed (${err.message}) at ${url} and no on-disk cache exists.`,
+          `skillpack registry fetch failed (${err.message}) at ${safeUrl} and no on-disk cache exists.`,
           'registry_http_error',
         );
       }
@@ -333,11 +348,11 @@ export async function loadRegistry(opts: LoadRegistryOptions = {}): Promise<Load
       endorsements: cached.endorsements,
       origin,
       cache_age_ms: ageMs,
-      registry_url: url,
+      registry_url: safeUrl,
     };
   }
   throw new RegistryClientError(
-    `--no-cache or noNetwork was set but no cache exists for ${url}`,
+    `--no-cache or noNetwork was set but no cache exists for ${safeUrl}`,
     'no_cache_no_network',
   );
 }

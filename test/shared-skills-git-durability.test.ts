@@ -16,6 +16,7 @@ import { activateSharedSkillPersistence } from '../src/core/persistence/skill-ac
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
+import { CONSUMER_CAPABILITIES } from '../src/core/persistence/consumer-heartbeat.ts';
 import { planGitDurabilityCatchUp, requeueGitDurabilityCatchUp } from '../src/core/persistence/git-durability-policy.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { adoptSharedSkillpack, submitSharedSkillMutation } from '../src/core/shared-skills/publication.ts';
@@ -174,29 +175,203 @@ describe('#10357: shared-skill bundle publications queue coordinated Git effects
             pack_id: 'brain-skills',
             policy: POLICY,
             skills: [{ pack_id: 'brain-skills', name: 'beta', expected_revision: null, files: [{ path: 'skills/beta/SKILL.md', content: '---\nname: beta\ndescription: Beta\ntriggers: [beta]\n---\n\n# Beta\n', file_class: 'prose' }] }],
+            initial_files: { LICENSE: 'MIT\n' },
+          });
+          // Second sequential publication while durability is still disabled: catch-up must keep BOTH effects.
+          await submitSharedSkillMutation(ctx, 'put_skill', {
+            pack_id: 'brain-skills',
+            name: 'gamma',
+            expected_revision: null,
+            files: [{ path: 'skills/gamma/SKILL.md', content: '---\nname: gamma\ndescription: Gamma\ntriggers: [gamma]\n---\n\n# Gamma\n', file_class: 'prose' }],
           });
 
           const hostId = localHostId();
-          for (let i = 0; i < 4; i++) {
+          for (let i = 0; i < 6; i++) {
             if (!(await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 }))) break;
           }
-          // Durability was off -> skipped and planned for catch-up.
+          // Durability was off -> both skill_bundle effects skipped and both planned for catch-up.
           const liveBinding = (await getWorktreeBinding(engine, 'default', hostId))!;
           const plan = await planGitDurabilityCatchUp(engine, liveBinding);
-          expect(plan.length).toBeGreaterThanOrEqual(1);
+          expect(plan.length).toBe(2);
 
           await engine.transaction(async (tx) => {
             await declarePersistenceProtocol(tx);
             await tx.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled' WHERE worktree_id=$1::uuid", [binding.worktree_id]);
             await requeueGitDurabilityCatchUp(tx, liveBinding, plan.map((e) => e.id));
           });
+          for (let i = 0; i < 6; i++) {
+            if (!(await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 }))) break;
+          }
+          expect(git(root, 'status', '--porcelain')).toBe('');
+          const remoteTree = git(remote, 'ls-tree', '-r', '--name-only', 'main');
+          expect(remoteTree).toContain('skills/beta/SKILL.md');
+          expect(remoteTree).toContain('skills/gamma/SKILL.md');
+          expect(remoteTree).toContain('LICENSE');
+          expect(remoteTree).toContain('skillpack.json');
+          const afterCatchUp = await assessBackupRepository(root, 'source_repo', 'default', new Date('2026-10-01T12:00:00Z'), { remaining: 4 });
+          expect(afterCatchUp.state).toBe('ok');
+          expect(afterCatchUp.verification?.state).toBe('verified');
+        } finally {
+          await disposePersistenceConsumer(engine);
+          await isolated.close();
+        }
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('preserves user staged index edit on skillpack.json instead of overwriting it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-skill-staged-10357-'));
+    try {
+      await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
+        const isolated = await isolatedSharedSkillsEngine();
+        const engine = isolated.engine;
+        try {
+          const root = join(dir, 'brain');
+          const remote = join(dir, 'origin.git');
+          mkdirSync(root);
+          await makeGitFixture(root);
+          git(root, 'branch', '-M', 'main');
+          writeFileSync(join(root, 'README.md'), '# Fixture brain\n');
+          git(root, 'add', '.');
+          git(root, 'commit', '-m', 'initial');
+          git(dir, 'init', '--bare', '-b', 'main', remote);
+          git(root, 'remote', 'add', 'origin', remote);
+          git(root, 'push', '-u', 'origin', 'main');
+
+          await engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [root, 'default']);
+          const binding = await claimWorktree(engine, 'default', root);
+          await engine.transaction(async (tx) => {
+            await declarePersistenceProtocol(tx);
+            await tx.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled' WHERE worktree_id=$1::uuid", [binding.worktree_id]);
+          });
+          await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+          const ctx: OperationContext = {
+            engine,
+            config: { engine: 'pglite', embedding_disabled: true } as never,
+            logger: { info() {}, warn() {}, error() {} },
+            dryRun: false,
+            remote: false,
+            sourceId: 'default',
+          };
+
+          await adoptSharedSkillpack(ctx, 'default', {
+            pack_id: 'brain-skills',
+            policy: POLICY,
+            skills: [{ pack_id: 'brain-skills', name: 'alpha', expected_revision: null, files: [{ path: 'skills/alpha/SKILL.md', content: '---\nname: alpha\ndescription: Alpha\ntriggers: [alpha]\n---\n\n# Alpha\n', file_class: 'prose' }] }],
+          });
+          const hostId = localHostId();
           for (let i = 0; i < 4; i++) {
             if (!(await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 }))) break;
           }
           expect(git(root, 'status', '--porcelain')).toBe('');
-          const afterCatchUp = await assessBackupRepository(root, 'source_repo', 'default', new Date('2026-10-01T12:00:00Z'), { remaining: 4 });
-          expect(afterCatchUp.state).toBe('ok');
-          expect(afterCatchUp.verification?.state).toBe('verified');
+
+          const headManifest = git(root, 'show', 'HEAD:skillpack.json');
+          writeFileSync(join(root, 'skillpack.json'), '{"user_staged_edit":true}\n');
+          git(root, 'add', 'skillpack.json');
+          const stagedBlob = git(root, 'rev-parse', ':skillpack.json');
+          writeFileSync(join(root, 'skillpack.json'), headManifest + '\n');
+
+          await submitSharedSkillMutation(ctx, 'put_skill', {
+            pack_id: 'brain-skills',
+            name: 'delta',
+            expected_revision: null,
+            files: [{ path: 'skills/delta/SKILL.md', content: '---\nname: delta\ndescription: Delta\ntriggers: [delta]\n---\n\n# Delta\n', file_class: 'prose' }],
+          });
+          await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 });
+
+          expect(git(root, 'rev-parse', ':skillpack.json')).toBe(stagedBlob);
+          const [eff] = await engine.executeRaw<{ state: string; error_code: string | null; data: { parked?: Array<{ error_code?: string }> } }>(
+            "SELECT state, error_code, data FROM persistence_effects WHERE kind='git' ORDER BY id DESC LIMIT 1",
+          );
+          expect(eff?.state).toBe('failed');
+          expect(eff?.error_code).toBe('targets_parked');
+          expect(eff?.data?.parked?.some((p) => p.error_code === 'git_target_changed')).toBe(true);
+        } finally {
+          await disposePersistenceConsumer(engine);
+          await isolated.close();
+        }
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('tracked subdirectory binding commits bundle, push retry still pushes superseded local commit, and rolling upgrade gates emission', async () => {
+    expect(CONSUMER_CAPABILITIES).toContain('skill_bundle_git_1');
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-skill-subdir-10357-'));
+    try {
+      await withEnv({ GBRAIN_HOME: join(dir, 'home'), DATABASE_URL: undefined }, async () => {
+        const isolated = await isolatedSharedSkillsEngine();
+        const engine = isolated.engine;
+        try {
+          const repo = join(dir, 'repo');
+          const sub = join(repo, 'brain');
+          const remote = join(dir, 'origin.git');
+          mkdirSync(sub, { recursive: true });
+          await makeGitFixture(repo);
+          git(repo, 'branch', '-M', 'main');
+          writeFileSync(join(sub, 'README.md'), '# Tracked subdir brain\n');
+          git(repo, 'add', '.');
+          git(repo, 'commit', '-m', 'initial tracked subdir');
+          git(dir, 'init', '--bare', '-b', 'main', remote);
+          git(repo, 'remote', 'add', 'origin', remote);
+          git(repo, 'push', '-u', 'origin', 'main');
+
+          await engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [sub, 'default']);
+          const binding = await claimWorktree(engine, 'default', sub);
+          await engine.transaction(async (tx) => {
+            await declarePersistenceProtocol(tx);
+            await tx.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled' WHERE worktree_id=$1::uuid", [binding.worktree_id]);
+          });
+          await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
+          const ctx: OperationContext = {
+            engine,
+            config: { engine: 'pglite', embedding_disabled: true } as never,
+            logger: { info() {}, warn() {}, error() {} },
+            dryRun: false,
+            remote: false,
+            sourceId: 'default',
+          };
+
+          const hostId = localHostId();
+          await engine.executeRaw(
+            "INSERT INTO persistence_consumers(host_id,kind,pid,nonce,mode,host_json_path,persistence_home,version,capabilities,started_at,renewed_at) VALUES($1::uuid,'serve',999998,'old-skill-nonce','full','/tmp/old.json','/tmp','0.60.0',ARRAY['refresh_barrier_1']::text[],now(),now())",
+            [hostId],
+          );
+          await adoptSharedSkillpack(ctx, 'default', {
+            pack_id: 'brain-skills',
+            policy: POLICY,
+            skills: [{ pack_id: 'brain-skills', name: 'sub1', expected_revision: null, files: [{ path: 'skills/sub1/SKILL.md', content: '---\nname: sub1\ndescription: Sub1\ntriggers: [sub1]\n---\n\n# Sub1\n', file_class: 'prose' }] }],
+          });
+          const suppressedEffects = await engine.executeRaw<{ id: string }>("SELECT id::text AS id FROM persistence_effects WHERE kind='git'");
+          expect(suppressedEffects).toHaveLength(0);
+
+          await engine.executeRaw("DELETE FROM persistence_consumers WHERE nonce='old-skill-nonce'");
+          const brokenRemote = join(dir, 'missing-remote.git');
+          git(repo, 'remote', 'set-url', 'origin', brokenRemote);
+          await submitSharedSkillMutation(ctx, 'put_skill', {
+            pack_id: 'brain-skills',
+            name: 'sub2',
+            expected_revision: null,
+            files: [{ path: 'skills/sub2/SKILL.md', content: '---\nname: sub2\ndescription: Sub2\ntriggers: [sub2]\n---\n\n# Sub2\n', file_class: 'prose' }],
+          });
+          await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 });
+          expect(Number(git(repo, 'rev-list', '--count', 'origin/main..HEAD'))).toBeGreaterThanOrEqual(1);
+          const committedSha = git(repo, 'rev-parse', 'HEAD');
+
+          writeFileSync(join(sub, 'skills/sub2/SKILL.md'), '---\nname: sub2\ndescription: Edited\ntriggers: [sub2]\n---\n\n# Edited\n');
+          writeFileSync(join(sub, 'skillpack.json'), '{"mutated":true}\n');
+          git(repo, 'remote', 'set-url', 'origin', remote);
+          await engine.transaction(async (tx) => {
+            await declarePersistenceProtocol(tx);
+            await tx.executeRaw("UPDATE persistence_effects SET next_attempt_at=now()-interval '1 second' WHERE kind='git' AND state='queued'");
+          });
+          await runPersistenceEffects(engine, ctx.config, { hostId, limit: 10 });
+
+          expect(git(remote, 'rev-parse', 'refs/heads/main')).toBe(committedSha);
+          expect(git(remote, 'ls-tree', '-r', '--name-only', 'main')).toContain('brain/skills/sub2/SKILL.md');
         } finally {
           await disposePersistenceConsumer(engine);
           await isolated.close();

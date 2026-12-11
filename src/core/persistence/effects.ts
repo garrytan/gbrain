@@ -378,7 +378,9 @@ async function publishSkillBundleGitEffect(
     return;
   }
   if (!matchingPaths.length) {
-    await completeEffect(engine, effect, { git: 'superseded' });
+    const pushed = await gitRootAhead(root, opts.signal) ? await pushGitRoot(root, opts.signal) : undefined;
+    await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
+    await completeEffect(engine, effect, { git: 'superseded', ...(pushed ?? {}) });
     return;
   }
   const note: GitCommitNote | undefined = typeof effect.data.commit_subject === 'string' && typeof effect.data.commit_line === 'string'
@@ -386,8 +388,15 @@ async function publishSkillBundleGitEffect(
         ...(Array.isArray(effect.data.commit_trailers) ? { trailers: effect.data.commit_trailers.filter((t): t is string => typeof t === 'string') } : {}) }
     : undefined;
   const notes = note ? new Map(matchingPaths.map((p) => [p, note] as const)) : undefined;
+  const headPins = new Map<string, GitHeadPin>();
+  if (effect.data.head_pins) {
+    for (const p of matchingPaths) {
+      const pin = effect.data.head_pins[p];
+      if (isGitHeadPin(pin)) headPins.set(p, pin);
+    }
+  }
   const commits = new Map<string, string>();
-  const outcomes = await commitGitTargets(root, matchingPaths, opts.signal, notes, owner, expected, commits);
+  const outcomes = await commitGitTargets(root, matchingPaths, opts.signal, notes, owner, expected, commits, headPins.size ? headPins : undefined);
   let committed = false;
   let commitSha: string | undefined;
   for (const p of matchingPaths) {

@@ -459,8 +459,20 @@ test('#9112: a detached-HEAD linked worktree on a commit backed up on origin ver
   expect(unpushedResult.totals.unpushed).toBe(1);
   expect(unpushedResult.assets[0].verification?.state).toBe('mismatch');
 
-  // A dirty detached worktree is flagged dirty and not recoverable.
+  // When another checkout pushes a descendant to origin that this repo has not fetched yet,
+  // ancestry is unknown -> report unavailable rather than a false mismatch.
   git(worktree, 'reset', '--hard', head);
+  const remoteUrl = git(root, 'remote', 'get-url', 'origin');
+  const peer = join(tmp, 'detached-peer');
+  git(tmp, 'clone', remoteUrl, peer);
+  git(peer, 'config', 'user.email', 'test@example.com');
+  git(peer, 'config', 'user.name', 'Test');
+  git(peer, 'commit', '--allow-empty', '-m', 'unfetched peer commit on origin');
+  git(peer, 'push', 'origin', 'main');
+  const unknownResult = await computeBackupCoverage(engine([worktree]), verified);
+  expect(unknownResult.assets[0].verification?.state).toBe('unavailable');
+
+  // A dirty detached worktree is flagged dirty and not recoverable.
   writeFileSync(join(worktree, 'note.md'), '# dirty detached edit\n');
   const dirtyResult = await computeBackupCoverage(engine([worktree]), verified);
   expect(dirtyResult.overall).toBe('warn');

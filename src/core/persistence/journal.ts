@@ -644,6 +644,8 @@ async function assertWorktreeAdmission(tx: BrainEngine, input: WriteAdmission, r
 export const REFRESH_BARRIER_CAPABILITY = 'refresh_barrier_1';
 /** GST-1582: a consumer that claims a write held for an import (`deferred_import_from`); an older one would stall on it. */
 export const IMPORT_HOLD_CAPABILITY = 'refresh_barrier_import_1';
+/** #10357: a consumer that executes multi-file skill_bundle Git effects; older protocol-2 workers would treat them as single-file effects and park them. */
+export const SKILL_BUNDLE_GIT_CAPABILITY = 'skill_bundle_git_1';
 /** A single page write whose caller opted in may wait behind a refresh; jobs (managed sync included), grouped batches and skill bundles keep the refusal. */
 function deferrable(input: WriteAdmission): boolean {
   return input.deferrable === true && (input.targetKind ?? 'page') === 'page' && input.operation !== 'submit_job' && publicationGroupKey({ operation: input.operation, intent: input.intent }) === null;

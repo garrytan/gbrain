@@ -12,6 +12,8 @@ import { authorizeStoredRequest, authorizeWrite, submissionAuthority } from '../
 import { admitWrite, assertReplayIntent, getWriteRequest, intentDigest } from '../persistence/journal.ts';
 import { initializeLocalPersistence, pageMutationSource, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
+import { classifyGitCheckout } from '../git-checkout.ts';
+import { belongsToGitCheckout } from '../persistence/root-registry.ts';
 import { assertSharedSkillPersistence } from '../persistence/protocol.ts';
 import { assertPersistenceAccepting, waitForWrite, writeResponse } from '../persistence/service.ts';
 import { digest, requireUuid, sha256, stableJson } from '../persistence/digest.ts';
@@ -543,7 +545,7 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
     throw opError('invalid_params', 'The complete canonical publication exceeds the file-set bound.',
       `Request ${row.request_id} would write ${changedFiles.size + Object.keys(intent.extra_files).length + 1} files and ${totalBytes} bytes; one publication may write at most ${SHARED_SKILL_LIMITS.packFiles} files and ${SHARED_SKILL_LIMITS.bundleBytes} bytes. Split the shared-conventions edit into smaller changes and resubmit each with a new request_id.`);
   }
-  const gitBacked = Boolean(binding.local_path && existsSync(join(binding.local_path, '.git')));
+  const gitBacked = Boolean(binding.local_path && classifyGitCheckout(binding.local_path) === 'git' && belongsToGitCheckout(binding.local_path));
   return {
     target: 'skill_bundle', sourceExclusive: true, observedRevision: intent.expected_revision,
     ...(gitBacked ? { gitCommit: { subject: `shared-skills: ${row.operation} ${intent.pack_id}`, line: `pack=${intent.pack_id}` } } : {}),

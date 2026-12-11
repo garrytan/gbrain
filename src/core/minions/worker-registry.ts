@@ -111,11 +111,12 @@ export function canonicalBrainKey(cfg: { database_url?: string; database_path?: 
         const host = parsed.hostname.toLowerCase();
         const port = parsed.port || '5432';
         const db = parsed.pathname.replace(/\/+$/, '') || '/';
-        if (!host) {
-          const sockHost = parsed.searchParams.get('host');
-          return sockHost ? `postgres://${user}${db}?host=${sockHost}` : `postgres://${user}${db}`;
-        }
-        return `postgres://${user}${host}:${port}${db}`;
+        const behaviorParams = [...parsed.searchParams.entries()]
+          .filter(([k]) => k === 'options' || k === 'currentSchema' || (!host && k === 'host'))
+          .sort(([a, av], [b, bv]) => (a === b ? av.localeCompare(bv) : a.localeCompare(b)));
+        const qs = behaviorParams.length ? `?${new URLSearchParams(behaviorParams).toString()}` : '';
+        if (!host) return `postgres://${user}${db}${qs}`;
+        return `postgres://${user}${host}:${port}${db}${qs}`;
       }
     } catch {
       // Unparseable URL falls back to raw string.

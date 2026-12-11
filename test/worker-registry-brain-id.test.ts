@@ -66,6 +66,13 @@ describe('#9229: canonical currentBrainId()', () => {
 
       writeDbUrl(buildPgUrl({ user: 'postgres.projA', pw: 'pw', host: 'pooler.example.com', port: 6543, db: 'otherdb' }));
       expect(currentBrainId()).not.toBe(a);
+
+      writeDbUrl(buildPgUrl({ user: 'alice', pw: 'pw', host: 'db.example.com', db: 'shared', query: 'options=-c%20search_path%3Dtenant_a&sslmode=require' }));
+      const schemaA = currentBrainId();
+      writeDbUrl(buildPgUrl({ user: 'alice', pw: 'pw', host: 'db.example.com', db: 'shared', query: 'options=-c%20search_path%3Dtenant_b&sslmode=require' }));
+      expect(currentBrainId()).not.toBe(schemaA);
+      writeDbUrl(buildPgUrl({ user: 'alice', pw: 'rotated', host: 'DB.EXAMPLE.COM', port: 5432, db: 'shared', query: 'prepare=false&options=-c%20search_path%3Dtenant_a' }));
+      expect(currentBrainId()).toBe(schemaA);
     });
   });
 

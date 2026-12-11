@@ -641,13 +641,13 @@ async function cmdSearch(args: string[]): Promise<void> {
     }
   }
 
-  const { loadRegistry, resolveRegistryUrl, searchPacks, RegistryClientError } = await import('../core/skillpack/registry-client.ts');
+  const { loadRegistry, redactRegistryUrl, resolveRegistryUrl, searchPacks, RegistryClientError } = await import('../core/skillpack/registry-client.ts');
   let loaded;
   try {
     loaded = await loadRegistry({ url: urlOverride, refresh });
   } catch (err) {
     if (err instanceof RegistryClientError) {
-      const registryUrl = resolveRegistryUrl({ url: urlOverride });
+      const registryUrl = redactRegistryUrl(resolveRegistryUrl({ url: urlOverride }));
       if (json) {
         console.log(JSON.stringify({ ok: false, error: err.code, message: err.message, registry_url: registryUrl }, null, 2));
       } else {
@@ -725,13 +725,13 @@ async function cmdInfo(args: string[]): Promise<void> {
     process.exit(2);
   }
 
-  const { loadRegistry, resolveRegistryUrl, findPackWithTier, RegistryClientError } = await import('../core/skillpack/registry-client.ts');
+  const { loadRegistry, redactRegistryUrl, resolveRegistryUrl, findPackWithTier, RegistryClientError } = await import('../core/skillpack/registry-client.ts');
   let loaded;
   try {
     loaded = await loadRegistry({ url: urlOverride, refresh });
   } catch (err) {
     if (err instanceof RegistryClientError) {
-      const registryUrl = resolveRegistryUrl({ url: urlOverride });
+      const registryUrl = redactRegistryUrl(resolveRegistryUrl({ url: urlOverride }));
       if (json) {
         console.log(JSON.stringify({ ok: false, error: err.code, message: err.message, registry_url: registryUrl }, null, 2));
       } else {
@@ -832,11 +832,12 @@ async function cmdRegistry(args: string[]): Promise<void> {
     fs.mkdirSync(require('path').dirname(cfgPath), { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + '\n');
     fs.renameSync(tmp, cfgPath);
-    console.log(`Set skillpack.registry_url = ${setUrl}`);
+    const { redactRegistryUrl: redactSetUrl } = await import('../core/skillpack/registry-client.ts');
+    console.log(`Set skillpack.registry_url = ${redactSetUrl(setUrl)}`);
   }
 
-  const { loadRegistry, resolveRegistryUrl } = await import('../core/skillpack/registry-client.ts');
-  const url = resolveRegistryUrl({});
+  const { loadRegistry, redactRegistryUrl, resolveRegistryUrl } = await import('../core/skillpack/registry-client.ts');
+  const url = redactRegistryUrl(resolveRegistryUrl({}));
   try {
     const loaded = await loadRegistry({ refresh });
     if (json) {

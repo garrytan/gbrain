@@ -44,6 +44,28 @@ describe('#9066: skillpack CLI handles HTTP 404 registry cleanly', () => {
       const payload = JSON.parse(jsonRes.stdout);
       expect(payload.ok).toBe(false);
       expect(payload.error).toBe('registry_not_found');
+
+      const signed = new URL(`http://127.0.0.1:${server.port}/private/registry.json`);
+      signed.username = 'private-reader';
+      signed.password = 'secret-pass-value';
+      signed.searchParams.set('sig', 'signed-token-xyz');
+      signed.hash = 'frag-secret';
+      const signedTextRes = await runCli(['skillpack', 'search', '--url', signed.toString()], home);
+      expect(signedTextRes.status).toBe(2);
+      const textOut = signedTextRes.stdout + signedTextRes.stderr;
+      expect(textOut).toContain(`http://127.0.0.1:${server.port}/private/registry.json`);
+      expect(textOut).not.toContain('private-reader');
+      expect(textOut).not.toContain('secret-pass-value');
+      expect(textOut).not.toContain('signed-token-xyz');
+      expect(textOut).not.toContain('frag-secret');
+
+      const signedJsonRes = await runCli(['skillpack', 'search', '--url', signed.toString(), '--json'], home);
+      expect(signedJsonRes.status).toBe(2);
+      const signedPayload = JSON.parse(signedJsonRes.stdout);
+      expect(signedPayload.registry_url).toBe(`http://127.0.0.1:${server.port}/private/registry.json`);
+      expect(signedJsonRes.stdout).not.toContain('secret-pass-value');
+      expect(signedJsonRes.stdout).not.toContain('signed-token-xyz');
+      expect(signedJsonRes.stdout).not.toContain('frag-secret');
     } finally {
       server.stop(true);
       rmSync(home, { recursive: true, force: true });
