@@ -16,6 +16,7 @@ import { probeProjectionReadiness, type ProjectionReadinessScope } from '../../s
 import { countPendingProjections, type CoverageRelevance } from '../../src/core/search/retrieval-coverage.ts';
 import {
   countPendingProjectionPages,
+  projectionRebuildProgress,
   readProjectionReadiness,
   readProjectionReadinessGeneration,
 } from '../../src/core/engine-sql/retrieval-coverage.ts';
@@ -182,4 +183,89 @@ describePostgres('projection readiness probe plan on Postgres (GBRA-156)', () =>
       expect(text.split('\n').filter(line => line.includes('idx_pages_source_id on pages p') && !line.includes('never executed'))).toEqual([]);
     });
   }
+
+  // GST-6297: after autovacuum flushes idx_pages_slug_trgm's GIN pending list (n_pending_pages -> 0),
+  // Postgres's planner can price Bitmap Index Scan on idx_pages_slug_trgm below pages_source_slug_key
+  // for projectionRebuildProgress's per-job page lookup when a multi-source grant multiplies B-tree
+  // cost by the source-list length, turning ~100 ms searches into 30–50 s cliffs. Pin the plan on
+  // post-VACUUM ANALYZE pages: every queued job probes pages_source_slug_key and never touches
+  // idx_pages_slug_trgm or a sequential scan.
+  test('projectionRebuildProgress stays on pages_source_slug_key after VACUUM flushes the slug trigram pending list (GST-6297)', async () => {
+    await engine.executeRaw("UPDATE pages SET page_kind='image', text_projection_revision=NULL WHERE id IN (SELECT id FROM pages ORDER BY id LIMIT 100)");
+    await engine.executeRaw('DELETE FROM page_projection_jobs');
+    await engine.executeRaw(`INSERT INTO page_projection_jobs (source_incarnation, slug, revision, reason)
+      SELECT s.incarnation, p.slug, p.knowledge_revision, 'protocol_activation'
+      FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.page_kind = 'image'`);
+    try {
+      await engine.executeRaw('VACUUM ANALYZE pages');
+      await engine.executeRaw('ANALYZE sources');
+      await engine.executeRaw('ANALYZE page_projection_jobs');
+      const scopes: Array<[string, ProjectionReadinessScope]> = [
+        ['3-source remote scope with excluded prefixes', {
+          sourceIds: ['default', 'source-a', 'source-b'],
+          excludePrivate: true,
+          excludeSlugPrefixes: ['test/', 'attachments/', '.raw/', 'atoms/_'],
+        }],
+        ['multi-source grant (10 sources, private excluded)', {
+          sourceIds: ['source-a', 'source-b', 'source-c', 'source-d', 'source-e', 'source-f', 'source-g', 'source-h', 'source-i', 'source-j'],
+          excludePrivate: true,
+        }],
+        ['multi-source grant (10 sources, private included)', {
+          sourceIds: ['source-a', 'source-b', 'source-c', 'source-d', 'source-e', 'source-f', 'source-g', 'source-h', 'source-i', 'source-j'],
+          excludePrivate: false,
+        }],
+        ['typed remote scope (types + excludePrivate)', {
+          sourceIds: ['source-a', 'source-b'],
+          types: ['concept', 'note'],
+          excludePrivate: true,
+        }],
+        ['pageKind remote scope (markdown + excludePrivate)', {
+          sourceIds: ['source-a', 'source-b'],
+          pageKind: 'markdown',
+          excludePrivate: true,
+        }],
+        ['typed local scope (types + excludePrivate=false)', {
+          sourceIds: ['source-a', 'source-b'],
+          types: ['concept'],
+          excludePrivate: false,
+        }],
+      ];
+      type PlanNode = {
+        'Node Type'?: string;
+        'Relation Name'?: string;
+        'Index Name'?: string;
+        'Actual Loops'?: number;
+        Plans?: PlanNode[];
+      };
+      const collect = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(collect)];
+      for (const [, scope] of scopes) {
+        const captured: Array<{ sql: string; params?: unknown[]; opts?: Parameters<BrainEngine['executeRaw']>[2] }> = [];
+        const raw = recordingRaw(engine, captured);
+        expect(await projectionRebuildProgress(raw, scope)).toBeNull();
+        expect(captured).toHaveLength(1);
+        const [explained] = await engine.executeRaw<Record<string, unknown>>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${captured[0]!.sql}`, captured[0]!.params, captured[0]!.opts,
+        );
+        const rawPlan = Object.values(explained!)[0];
+        const parsed = (typeof rawPlan === 'string' ? JSON.parse(rawPlan) : rawPlan) as Array<{ Plan: PlanNode }>;
+        const nodes = collect(parsed[0]!.Plan);
+        const executedPageScans = nodes.filter(n => n['Relation Name'] === 'pages' && (n['Actual Loops'] ?? 0) > 0);
+        expect(executedPageScans.length).toBeGreaterThan(0);
+        expect(executedPageScans.some(scan => scan['Index Name'] === 'pages_source_slug_key')).toBe(true);
+        for (const scan of executedPageScans) {
+          expect(scan['Node Type']).toBe('Index Scan');
+          expect(scan['Index Name']).toBeDefined();
+          expect(['pages_source_slug_key', 'pages_pkey']).toContain(scan['Index Name']!);
+        }
+        expect(nodes.filter(n => n['Index Name'] === 'idx_pages_slug_trgm')).toEqual([]);
+        expect(nodes.filter(n => n['Node Type'] === 'BitmapAnd' && (n['Actual Loops'] ?? 0) > 0)).toEqual([]);
+        expect(nodes.filter(n => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'pages' && (n['Actual Loops'] ?? 0) > 0)).toEqual([]);
+      }
+    } finally {
+      await engine.executeRaw('DELETE FROM page_projection_jobs');
+      await engine.executeRaw("UPDATE pages SET page_kind='markdown', text_projection_revision=knowledge_revision WHERE page_kind='image'");
+      await engine.executeRaw('ANALYZE pages');
+      await engine.executeRaw('ANALYZE page_projection_jobs');
+    }
+  });
 });
