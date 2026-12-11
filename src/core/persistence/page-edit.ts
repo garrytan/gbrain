@@ -373,7 +373,8 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
   if (pageSlug) {
     // A1, Capy 01M9HSNQR6YM4JG8BW2A7F6JFQ, carbon r16 MUST 1: the line's distinct link targets, self-links included,
     // read with no database lookup, are charged before any lookup resolves them; every lookup below runs once per key.
-    if (budget) await chargeTargets(budget, await citationTargetKeys(sourceId, pageSlug, flat, unmasked));
+    const keys = await citationTargetKeys(sourceId, pageSlug, flat, unmasked);
+    if (budget) await chargeTargets(budget, keys);
     // MUST 4 (carbon r3): the extractor's own basename resolution, not a narrower probe. The real resolver keys
     // every live slug's raw, lowercased and slugified tail (link-extraction.ts buildBasenameIndex), so a name the
     // href did not lowercase still matches — slugs are stored in normalizeSlug form, so the one normal form of the
@@ -412,6 +413,9 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
       }
       targets.push({ slug: pick.targetSlug, sourceId: pick.targetSourceId ?? sourceId });
     }
+    // Capy 01M9J0RX82574JJWDCZRCVPJWN: the extractor drops a self-link, which cites this page itself, anchored or not:
+    // judged as that page, never handed to the bare fallback, where many links read as one name and an anchor did not.
+    if (keys.has(`${sourceId}\0${normalizeSlug(pageSlug)}`)) targets.push({ slug: normalizeSlug(pageSlug), sourceId });
     if (targets.length) return targets;
   }
   // Carbon r14 MUST 1: an external URL or a link to one names no page here, so it leaves the bare fallback; what is
