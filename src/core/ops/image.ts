@@ -174,7 +174,7 @@ const search_by_image: Operation = {
     // on every hit. Filtered after the settle so the paid call is still metered; a filter error blocks the response.
     // The trusted local caller (ctx.remote === false) keeps the rows as stored.
     if (ctx.remote === false) return results;
-    return stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, results), imageSourceScope.minTrust, undefined, worldOnlyFacts(ctx.remote));
+    return stampPageTrust(ctx.engine, await withoutHiddenCitationHits(ctx, p, results), undefined, undefined, worldOnlyFacts(ctx.remote));
   },
   cliHints: { name: 'search-by-image' },
 };
