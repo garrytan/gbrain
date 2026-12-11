@@ -7,6 +7,10 @@
  * Fixture: a hand-built segmented page (two truth segments, one fenced code chunk without a span) whose chunk spans the
  * cases set exactly, a private cited page, and a member who cannot read it. Each case forces readSegmentTexts to throw.
  * Kept: get_chunks (every arm) and assemble_evidence (in process) still deliver the needle chunk. Dropped: neither does.
+ *
+ * COST (ruling A): before any segment read, the resolver asks once per request whether the page's source holds any
+ * page hidden from the caller (readAnyPageHiddenFromCaller). None: no citation can be hidden, so the hits stay with
+ * no segment read. One or more, or a failed cheap read: the segment read (and the SRF path above) runs as before.
  */
 import { afterEach, expect, spyOn } from 'bun:test';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
@@ -129,15 +133,15 @@ async function outcome(engine: BrainEngine, slug: string, member: Caller) {
   }
 }
 
-async function seed(engine: BrainEngine) {
+async function seed(engine: BrainEngine, hiddenPage = true) {
   configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
-  await engine.putPage(HIDDEN, { type: 'meeting', title: 'Cedar private', compiled_truth: 'Private.', timeline: '',
+  if (hiddenPage) await engine.putPage(HIDDEN, { type: 'meeting', title: 'Cedar private', compiled_truth: 'Private.', timeline: '',
     frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } } as never);
   return caller(engine);
 }
 
-const kept = () => rustServedRequested() ? { get_chunks: true, leak: false } : { get_chunks: true, evidence: true, evidence_fenced: true, leak: false };
-const dropped = () => rustServedRequested() ? { get_chunks: false, leak: false } : { get_chunks: false, evidence: false, evidence_fenced: false, leak: false };
+const kept = (): Record<string, boolean> => rustServedRequested() ? { get_chunks: true, leak: false } : { get_chunks: true, evidence: true, evidence_fenced: true, leak: false };
+const dropped = (): Record<string, boolean> => rustServedRequested() ? { get_chunks: false, leak: false } : { get_chunks: false, evidence: false, evidence_fenced: false, leak: false };
 
 parityTest('(a) the read fails on a page whose chunks overlap and leave only 1-byte gaps, with no hidden block: the hit stays', {
   methods: ['getChunkWindows', 'readSegmentTexts'],
@@ -221,5 +225,87 @@ parityTest('(f) the read fails and a segment with a projection has no chunks: th
   await publish(engine, 'notes/srf-f', [s0, s1], layout(s0, s1).filter(s => s.seg === 0));
   const got = await outcome(engine, 'notes/srf-f', member);
   expect(got).toEqual(dropped());
+  return got;
+});
+
+/** With the segment read working: does the needle reach the member, and did get_chunks read any segment text? */
+async function costOutcome(engine: BrainEngine, slug: string, member: Caller, cheapFails = false) {
+  let reads = 0;
+  const read = engine.readSegmentTexts;
+  const cheap = engine.readAnyPageHiddenFromCaller;
+  engine.readSegmentTexts = async (...args) => { reads++; return read.apply(engine, args); };
+  if (cheapFails) engine.readAnyPageHiddenFromCaller = async () => { throw new Error('forced cheap read failure'); };
+  try {
+    const listed = await call(engine, 'get_chunks', { slug }, member);
+    const out: Record<string, boolean> = { get_chunks: listed.includes('zqneedle'), segment_read: reads > 0 };
+    if (!rustServedRequested()) {
+      const { chunks } = await engine.getChunkPage(slug, { sourceId: 'default', fromIndex: 0, limit: 50 });
+      const needle = chunks.find(c => c.chunk_text.includes('zqneedle'))!;
+      out.evidence = (await call(engine, 'assemble_evidence', { hits: [{ source_id: 'default', slug, chunk_id: needle.id }] }, member)).includes('zqneedle');
+    }
+    out.leak = /zqsecret\d/.test(listed);
+    return out;
+  } finally {
+    engine.readSegmentTexts = read;
+    engine.readAnyPageHiddenFromCaller = cheap;
+  }
+}
+
+const costKept = (segment_read: boolean) => ({ get_chunks: true, segment_read, ...(rustServedRequested() ? {} : { evidence: true }), leak: false });
+const costDropped = () => ({ get_chunks: false, segment_read: true, ...(rustServedRequested() ? {} : { evidence: false }), leak: false });
+
+// readSegmentTexts is not declared: get_chunks must not call it here (only assemble_evidence does, off the served arms).
+parityTest('(g) COST: no page of the source is hidden from the member: the hit stays and get_chunks reads no segment text', {
+  methods: ['readAnyPageHiddenFromCaller'],
+}, async engine => {
+  const member = await seed(engine, false);
+  const s0 = seg0(PUBLIC_BULLET); const s1 = seg1();
+  await publish(engine, 'notes/cost-g', [s0, s1], layout(s0, s1));
+  const got = await costOutcome(engine, 'notes/cost-g', member);
+  expect(got).toEqual(costKept(false));
+  return got;
+});
+
+parityTest('(h) COST: a page is hidden from the member but not cited: the segments are read and the hit stays', {
+  methods: ['readAnyPageHiddenFromCaller', 'readSegmentTexts'],
+}, async engine => {
+  const member = await seed(engine);
+  const s0 = seg0(PUBLIC_BULLET); const s1 = seg1();
+  await publish(engine, 'notes/cost-h', [s0, s1], layout(s0, s1));
+  const got = await costOutcome(engine, 'notes/cost-h', member);
+  expect(got).toEqual(costKept(true));
+  return got;
+});
+
+parityTest('(i) COST: one hidden page, cited on the page: the segments are read and the hit drops', {
+  methods: ['readAnyPageHiddenFromCaller', 'readSegmentTexts'],
+}, async engine => {
+  const member = await seed(engine);
+  const s0 = seg0(PUBLIC_BULLET); const s1 = seg1(`${BULLET}\n`);
+  await publish(engine, 'notes/cost-i', [s0, s1], layout(s0, s1));
+  const got = await costOutcome(engine, 'notes/cost-i', member);
+  expect(got).toEqual(costDropped());
+  return got;
+});
+
+parityTest('(j) COST: the cheap read fails on a brain with no hidden page: the segments are read and the hit stays', {
+  methods: ['readAnyPageHiddenFromCaller', 'readSegmentTexts'],
+}, async engine => {
+  const member = await seed(engine, false);
+  const s0 = seg0(PUBLIC_BULLET); const s1 = seg1();
+  await publish(engine, 'notes/cost-j', [s0, s1], layout(s0, s1));
+  const got = await costOutcome(engine, 'notes/cost-j', member, true);
+  expect(got).toEqual(costKept(true));
+  return got;
+});
+
+parityTest('(k) COST: the cheap read fails and the page cites a hidden page: the segments are read and the hit drops', {
+  methods: ['readAnyPageHiddenFromCaller', 'readSegmentTexts'],
+}, async engine => {
+  const member = await seed(engine);
+  const s0 = seg0(PUBLIC_BULLET); const s1 = seg1(`${BULLET}\n`);
+  await publish(engine, 'notes/cost-k', [s0, s1], layout(s0, s1));
+  const got = await costOutcome(engine, 'notes/cost-k', member, true);
+  expect(got).toEqual(costDropped());
   return got;
 });

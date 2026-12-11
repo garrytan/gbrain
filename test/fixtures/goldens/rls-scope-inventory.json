@@ -11503,6 +11503,7 @@
         "readAdmittedPageRefs": "none",
         "readAdmittedWriteRequests": "none",
         "readAgentClientSpend": "none",
+        "readAnyPageHiddenFromCaller": "none",
         "readArchivedVersionBody": "none",
         "readAtomGeneration": "none",
         "readAtomOriginInput": "none",

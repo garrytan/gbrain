@@ -85,6 +85,31 @@ fn hidden_judges_the_row_by_the_policy() {
     );
 }
 
+/// COST: whether any page row of a source fails the policy, the predicate of `read_page_hidden_from_caller` over every slug.
+#[test]
+fn any_hidden_is_the_row_predicate_over_the_whole_source() {
+    let dir = TempDir::new("visibility-any-hidden");
+    let store = seeded(&dir);
+    let any = |source: &str, policy: &PrivacyPolicy| {
+        store
+            .read_any_page_hidden_from_caller(source, policy)
+            .unwrap()
+    };
+    assert!(any("default", &read_policy()));
+    assert!(any("default", &access_policy(&[])));
+    // alice passes access on every row (privacy is not part of `access`), so nothing in the source is hidden from her.
+    assert!(!any("default", &access_policy(&["member:alice"])));
+    assert!(!any("other", &read_policy()));
+    let open_only = TempDir::new("visibility-any-open");
+    let open_store = open(&open_only);
+    put(&open_store, "notes/open", json!({}));
+    assert!(
+        !open_store
+            .read_any_page_hidden_from_caller("default", &read_policy())
+            .unwrap()
+    );
+}
+
 /// The labelled-only conjunct of a stored write's writer (`labelledOnlyForSql`): the page names one of the identities, or a
 /// folder rule stamped on it is one the writer satisfies; the rest of the policy still applies, so it only narrows.
 #[test]

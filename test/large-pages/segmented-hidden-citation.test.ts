@@ -8,6 +8,9 @@
  *    guard); body:'none' answers (without the digest) on a segmented page with a whole hidden citation instead of
  *    refusing; an as_of read of an older segmented edition checks that edition's own generation, so a clean edition is
  *    answered (not edition_pruned) and a hidden citation in it refuses permission_denied (not edition_pruned).
+ *    When the source-wide hidden-page read (readAnyPageHiddenFromCaller) fails, every one of these reads still runs the
+ *    full check (fail closed); a brain with no page hidden from the reader skips the whole-body scan
+ *    (test/large-pages/read-cost.test.ts).
  * 2. Fails when: the hidden check scans each segment alone, body:'none' runs the window-read guard, or the as_of read
  *    checks the live generation under the edition's revision pin and maps every error to edition_pruned.
  * 3. PGLite always; PostgreSQL when DATABASE_URL is set (test/postgres-unit-arms.txt).
@@ -71,6 +74,24 @@ for (const kind of testBackends()) {
         none: { isError: none.isError, tail: none.body.size?.tail_sha256 },
       }).toEqual({ lines: DENIED, grep: DENIED, fetch: DENIED, none: { isError: false, tail: undefined } });
       expect((await brain.call('get_page', { slug: SPLIT, body: 'none' })).body.size.tail_sha256).toMatch(/^[0-9a-f]{64}$/);
+    }, 600_000);
+
+    test('read-cost bisect: when the source-wide hidden-page read fails, lines, grep and fetch still refuse and none withholds the digest', async () => {
+      const cheap = brain.engine.readAnyPageHiddenFromCaller;
+      let tried = 0;
+      brain.engine.readAnyPageHiddenFromCaller = async () => { tried++; throw new Error('forced source-wide read failure'); };
+      try {
+        const none = await remote('get_page', { slug: SPLIT, body: 'none' });
+        expect({
+          lines: denied(await remote('get_page', { slug: SPLIT, body: 'window', lines: { from: 3, count: 4 } })),
+          grep: denied(await remote('get_page', { slug: SPLIT, body: 'window', grep: SECRET })),
+          fetch: denied(await remote('fetch', { id: SPLIT })),
+          none: { isError: none.isError, tail: none.body.size?.tail_sha256 },
+          tried: tried >= 4,
+        }).toEqual({ lines: DENIED, grep: DENIED, fetch: DENIED, none: { isError: false, tail: undefined }, tried: true });
+      } finally {
+        brain.engine.readAnyPageHiddenFromCaller = cheap;
+      }
     }, 600_000);
 
     test('chunks, query, recall and assemble_evidence keep the public hit and never surface the split citation', async () => {

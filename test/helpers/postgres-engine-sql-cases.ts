@@ -1133,6 +1133,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'lockEffectClaimRow': OOS.embeddingInstall,
   'lockEmbeddingSwitch': OOS.embeddingInstall,
   'installChunkEmbeddings': OOS.embeddingInstall,
+  'readAnyPageHiddenFromCaller': OOS.pageVisibility,
   'readPageHiddenFromCaller': OOS.pageVisibility,
   'readPageWorldVisible': OOS.pageVisibility,
   'readCallerPageAccess': OOS.pageVisibility,

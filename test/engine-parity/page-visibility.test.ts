@@ -4,7 +4,7 @@
  * a stored writer carries.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: readPageHiddenFromCaller, readPageWorldVisible, readCallerPageAccess, readWriteVisibilityProbe and readWriterSlugFence return the same observable result
+ *  - Contract: readPageHiddenFromCaller, readAnyPageHiddenFromCaller, readPageWorldVisible, readCallerPageAccess, readWriteVisibilityProbe and readWriterSlugFence return the same observable result
  *    on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm through test/engine-parity/harness.ts),
  *    under the no-caller rendering and under a caller with a reader identity and a private-readable grant.
  *  - Regression: an engine that answers one of these differently lets a remote write touch a page its caller may not
@@ -73,6 +73,46 @@ describe('engine parity: page visibility guards', () => {
       memberAccess: row(false, false, false),
       grantedRead: row(false, false, false),
       otherSource: false,
+    });
+    return answers;
+  });
+
+  parityTest('readAnyPageHiddenFromCaller answers whether any page row of the source, live or soft-deleted, fails the policy', {
+    methods: ['putPage', 'softDeletePage', 'readAnyPageHiddenFromCaller', 'readPageHiddenFromCaller'],
+  }, async (engine, backend) => {
+    await seed(engine);
+    await createSource(engine, backend, 'vis-open-only');
+    await engine.putPage('notes/vis-open', NOTE, { sourceId: 'vis-open-only' });
+    await createSource(engine, backend, 'vis-gone-private');
+    await engine.putPage('notes/vis-gone', { ...NOTE, frontmatter: { visibility: 'private' } }, { sourceId: 'vis-gone-private' });
+    await engine.softDeletePage('notes/vis-gone', { sourceId: 'vis-gone-private' });
+    const any = async (policy: 'read' | 'access') => ({
+      default: await engine.readAnyPageHiddenFromCaller('default', { policy }),
+      openOnly: await engine.readAnyPageHiddenFromCaller('vis-open-only', { policy }),
+      gonePrivate: await engine.readAnyPageHiddenFromCaller('vis-gone-private', { policy }),
+      missing: await engine.readAnyPageHiddenFromCaller('parity-missing', { policy }),
+    });
+    // The same predicate as readPageHiddenFromCaller: false here means every page answers false there.
+    const each = async (policy: 'read' | 'access') => {
+      for (const slug of SLUGS) if (await engine.readPageHiddenFromCaller('default', slug, { policy })) return true;
+      return false;
+    };
+    const answers = {
+      read: await any('read'),
+      access: await any('access'),
+      memberRead: await withCallerAccess(MEMBER, () => any('read')),
+      memberAccess: await withCallerAccess(MEMBER, () => any('access')),
+      grantedRead: await withCallerAccess(GRANTED, () => any('read')),
+      perPage: { memberAccess: await withCallerAccess(MEMBER, () => each('access')), grantedRead: await withCallerAccess(GRANTED, () => each('read')) },
+    };
+    const row = (def: boolean, gone: boolean) => ({ default: def, openOnly: false, gonePrivate: gone, missing: false });
+    expect(answers).toEqual({
+      read: row(true, true),
+      access: row(true, false),
+      memberRead: row(true, true),
+      memberAccess: row(false, false),
+      grantedRead: row(false, true),
+      perPage: { memberAccess: false, grantedRead: false },
     });
     return answers;
   });

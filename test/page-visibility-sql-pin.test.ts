@@ -41,6 +41,13 @@ describe('page visibility guards send the hand-written Postgres statement', () =
         expect(typed).toEqual(old);
       });
 
+      test(`readAnyPageHiddenFromCaller, ${part} part, ${name} caller`, async () => {
+        const typed = await sent(/FROM pages/, e => under(() => e.readAnyPageHiddenFromCaller('default', { policy: part })));
+        const one = await sent(/FROM pages/, e => under(() => e.readPageHiddenFromCaller('default', 'notes/a', { policy: part })));
+        // The per-page statement without its slug test: the same predicate over every page row of the source.
+        expect(typed).toEqual([{ text: one[0]!.text.replace(' AND slug=$2', '').replace(/\$(\d+)/g, (_m, n) => `$${Number(n) > 2 ? Number(n) - 1 : n}`), params: [one[0]!.params[0], ...one[0]!.params.slice(2)] }]);
+      });
+
       test(`readCallerPageAccess, ${part} part, ${name} caller`, async () => {
         const pages = [{ source_id: 'default', slug: 'notes/a' }, { source_id: 'other', slug: 'notes/b' }];
         const old = await sent(/FROM pages/, e => under(() => e.executeRaw(`SELECT p.source_id, p.slug,
