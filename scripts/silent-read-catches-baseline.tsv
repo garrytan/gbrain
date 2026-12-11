@@ -92,8 +92,6 @@ src/commands/doctor/checks/calibration.ts#checkContextualRetrievalCoverage	catch
 src/commands/doctor/checks/calibration.ts#checkGradeConfidenceDrift	capability_refusal_swallowed	1
 src/commands/doctor/checks/calibration.ts#checkHiddenBySearchPolicy	capability_refusal_swallowed	1
 src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	capability_refusal_swallowed	2
-src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	catch_empty	1	audit health-5: link_resolution_opportunity answers ok "Skipped"
-src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	promise_catch_empty	1
 src/commands/doctor/checks/calibration.ts#checkSubagentHealth	capability_refusal_swallowed	1
 src/commands/doctor/checks/calibration.ts#checkVoiceGateHealth	capability_refusal_swallowed	1
 src/commands/doctor/checks/captured-facts.ts#capturedFactsCheck	capability_refusal_swallowed	1
@@ -101,11 +99,8 @@ src/commands/doctor/checks/chat-fallback.ts#checkChatFallbackChain	catch_empty	2
 src/commands/doctor/checks/chat-fallback.ts#userCapKeys	catch_empty	1
 src/commands/doctor/checks/connectors.ts#connectorsHealthCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/connectors.ts#connectorsHealthCheck	catch_empty	1
-src/commands/doctor/checks/consolidation-cycle.ts#checkPoolBudget	catch_empty	1	audit health-5: pool_budget answers ok "Skipped"
 src/commands/doctor/checks/consolidation-cycle.ts#checkSyncConsolidation	capability_refusal_swallowed	1
 src/commands/doctor/checks/content-quality.ts#runContentSanity	capability_refusal_swallowed	4
-src/commands/doctor/checks/content-quality.ts#runContentSanity	catch_empty	1	audit health-5: scraper_junk_pages and content_sanity_audit_recent answer ok "Skipped"
-src/commands/doctor/checks/content-quality.ts#runContentSanity	promise_catch_empty	2
 src/commands/doctor/checks/content-quality.ts#runFrontmatter>dbPageCountForSource	capability_refusal_swallowed	1
 src/commands/doctor/checks/content-quality.ts#runFrontmatter>dbPageCountForSource	catch_empty	1
 src/commands/doctor/checks/content-quality.ts#runQuarantine	capability_refusal_swallowed	2
@@ -221,7 +216,7 @@ src/commands/doctor/checks/knowledge-health.ts#runSalience	capability_refusal_sw
 src/commands/doctor/checks/legacy-job-authority.ts#runLegacyJobAuthority	promise_catch_empty	1
 src/commands/doctor/checks/local-audits.ts#runDefaultSourcePath	catch_empty	1
 src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	capability_refusal_swallowed	1
-src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	catch_empty	9	includes audit health-5: progressive_batch_audit_health answers ok "Skipped"; the other catches here are not named in the audit
+src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	catch_empty	8	includes audit health-5: progressive_batch_audit_health answers ok "Skipped"; the other catches here are not named in the audit
 src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	promise_catch_empty	2
 src/commands/doctor/checks/local-audits.ts#runHomeDirInWorktree	catch_empty	1
 src/commands/doctor/checks/local-audits.ts#runStubGuard	catch_empty	2
@@ -272,7 +267,6 @@ src/commands/doctor/checks/queue-jobs.ts#checkBatchRetryHealth	catch_empty	1
 src/commands/doctor/checks/queue-jobs.ts#computeOrphanedPrivateQueueCheck	capability_refusal_swallowed	1
 src/commands/doctor/checks/queue-jobs.ts#computePgliteQueueHealth	capability_refusal_swallowed	1
 src/commands/doctor/checks/queue-jobs.ts#computeQueueHealthCheck	catch_empty	1
-src/commands/doctor/checks/queue-jobs.ts#computeWedgedQueueCheck	catch_empty	1	audit health-5: wedged_queue answers ok "Skipped" (the audit lists it at queue-jobs.ts:537)
 src/commands/doctor/checks/routing-federation.ts#checkAutopilotLockScope	catch_empty	1
 src/commands/doctor/checks/routing-federation.ts#checkOauthClientScopeHealth	capability_refusal_swallowed	3
 src/commands/doctor/checks/routing-federation.ts#checkOauthConfidentialHealth	capability_refusal_swallowed	1
@@ -285,7 +279,6 @@ src/commands/doctor/checks/schema-health.ts#readBacklogAge	catch_empty	1
 src/commands/doctor/checks/schema-health.ts#runEmbeddings	catch_empty	1
 src/commands/doctor/checks/search-eval.ts#checkEmbeddingMigrationState	catch_empty	1
 src/commands/doctor/checks/search-eval.ts#checkEvalDrift	catch_empty	1
-src/commands/doctor/checks/search-eval.ts#checkSearchMode	catch_empty	1	audit health-5: search_mode answers ok "Could not read search mode config"
 src/commands/doctor/checks/search-eval.ts#checkSubagentCapability	catch_empty	1
 src/commands/doctor/checks/search-eval.ts#checkSubagentCapability	promise_catch_empty	1
 src/commands/doctor/checks/search-eval.ts#computeConversationFactsBacklogCheck	capability_refusal_swallowed	1

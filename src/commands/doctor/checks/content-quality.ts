@@ -82,7 +82,10 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
     const backfillable = Number(skipped?.n ?? 0);
     const chunklessMarked = Number(skipped?.chunkless ?? 0);
     // Decision #10: a segmented page's body columns are NULL, so both size scans above pass it by.
-    const [segmented] = await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM pages p WHERE p.deleted_at IS NULL AND p.body_storage = 'segmented'`).catch(() => []);
+    const [segmented] = await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM pages p WHERE p.deleted_at IS NULL AND p.body_storage = 'segmented'`).catch((e: unknown) => {
+      if (isMissingSchemaObject(e, 'column', 'body_storage')) return [];
+      throw e;
+    });
     const oversizedCheck = (check: Check) => checks.push(withSkippedSegmented(check, Number(segmented?.n ?? 0)));
     if (backfillable > 0) {
       oversizedCheck({
@@ -151,7 +154,10 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
     const scanRows = rows as unknown as Array<{ slug: string; source_id: string; title: string; body_head: string; tl_head: string; frontmatter: Record<string, unknown> | null }>;
     // Decision #10: a segmented row's body heads are NULL, so only its title was assessed (LIMIT NULL is the full audit).
     const [segmentedRow] = await engine.executeRaw<{ n: number }>(`SELECT COUNT(*)::int AS n FROM (SELECT p.body_storage FROM pages p
-       WHERE p.deleted_at IS NULL ORDER BY p.updated_at DESC LIMIT $1) s WHERE s.body_storage = 'segmented'`, [scanLimit]).catch(() => []);
+       WHERE p.deleted_at IS NULL ORDER BY p.updated_at DESC LIMIT $1) s WHERE s.body_storage = 'segmented'`, [scanLimit]).catch((e: unknown) => {
+      if (isMissingSchemaObject(e, 'column', 'body_storage')) return [];
+      throw e;
+    });
     const segmentedScanned = Number(segmentedRow?.n ?? 0);
     for (const r of scanRows) {
       const sanity = assessContentSanity({
@@ -234,12 +240,7 @@ async function runContentSanity(ctx: DoctorContext): Promise<Check[]> {
       });
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    checks.push({
-      name: 'content_sanity_audit_recent',
-      status: 'ok',
-      message: `Skipped (${msg})`,
-    });
+    checks.push(checkError('content_sanity_audit_recent', 'read the content-sanity audit', err, { details: { health: 'unknown' } }));
   }
   return checks;
 }
