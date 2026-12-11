@@ -1,7 +1,9 @@
 # Rust port review checklist
 
 Review briefs for Rust engine PRs point here. The TypeScript engines (PGLite and Postgres) are the reference, and
-the Rust engine must give the same answer, byte for byte, through the CLI, JSON, MCP and markdown.
+the Rust engine must give the same answer through the CLI, JSON, MCP and markdown. Deterministic results match
+byte for byte; ranked results follow the comparison rules under "What is compared" in
+[RUST_ENGINE.md](../RUST_ENGINE.md).
 
 ## The question every reviewer answers
 
@@ -14,7 +16,9 @@ looks harmless, because the next change can make it visible.
 
 Ask a second question too: **which input would make this code panic, and what does the caller then see?** A panic
 in the store is caught by `guard` in `rust/crates/gbrain-napi/src/error.rs` and reaches JavaScript as an
-`internal_error`, not as the typed error the TypeScript engines throw.
+`internal_error`, not as the typed error the TypeScript engines throw. Work on a detached thread, such as the
+keyword index builder in `rust/crates/gbrain-store/src/keyword/index_build.rs`, does not run under `guard`: check
+how a panic there becomes visible.
 
 ## Traps to check
 
@@ -23,8 +27,8 @@ Each line names a place where Rust and JavaScript (or Postgres) usually disagree
 | Area | JavaScript or Postgres does | Plain Rust does | What to look for |
 |---|---|---|---|
 | Trim | JS `trim()` removes U+FEFF and keeps U+0085. Postgres `btrim` removes only spaces unless told otherwise. | `str::trim()` removes U+0085 and keeps U+FEFF. | A plain `.trim()` on text that a TypeScript `.trim()` or a SQL `btrim`/cast also handles. |
-| Whitespace tests | JS `\s` holds U+00A0 and U+FEFF but not U+0085. Postgres `[[:space:]]` holds U+0085 but not U+00A0 or U+FEFF. | `char::is_whitespace` uses Unicode White_Space, which holds U+0085 and U+00A0 and excludes U+FEFF. | `is_whitespace` on a parity path. |
-| Lower and upper case | JS `toLowerCase()` maps U+0130 to "i" plus a combining dot. Postgres `lower()` maps each character on its own (U+0130 gives "i") and keeps some characters unchanged. | `to_lowercase()` follows the Rust toolchain's Unicode tables; `to_ascii_lowercase()` changes ASCII only. | Any case change, and an ASCII-only change where TypeScript lowercases fully. |
+| Whitespace tests | JS `\s` holds U+00A0 and U+FEFF but not U+0085. Postgres `[[:space:]]` depends on the provider and locale: PGLite holds U+0085 and not U+1680, while a Postgres `en_US.utf8` database holds U+1680 and not U+0085. | `char::is_whitespace` uses Unicode White_Space, which holds U+0085 and U+00A0 and excludes U+FEFF. | `is_whitespace` on a parity path. For a fingerprint, use `WithdrawalMatcher` in `rust/crates/gbrain-store/src/trust/fingerprint.rs`, which picks the rule for the seeded database. |
+| Lower and upper case | JS `toLowerCase()` maps U+0130 to "i" plus a combining dot. Postgres `lower()` depends on the provider and locale; PGLite maps each character on its own (U+0130 gives "i") and keeps some characters unchanged. | `to_lowercase()` follows the Rust toolchain's Unicode tables; `to_ascii_lowercase()` changes ASCII only. | Any case change, and an ASCII-only change where TypeScript lowercases fully. |
 | Case-insensitive match | JS `/i` without `u` does not match U+212A (Kelvin) to "k"; Postgres `ILIKE` follows the database locale. | Rust `(?i)` uses Unicode simple case folding, so U+212A matches "k". | A regex or comparison that ignores case. |
 | Number printing | JS prints `1e21` as `1e+21` and `-0` as `0`; `JSON.stringify(NaN)` is `null`. | `f64` `Display` prints `1000000000000000000000`, `-0`, `NaN`. | `to_string()` or `format!` of a float that reaches output. |
 | Rounding | JS `Math.round(-2.5)` is `-2`; `toFixed` rounds the binary value. | `f64::round(-2.5)` is `-3`. | `.round()` on a value TypeScript rounds. |
@@ -41,11 +45,12 @@ Each line names a place where Rust and JavaScript (or Postgres) usually disagree
 
 Prefer the existing helpers to a new hand copy, and say so when a diff adds a copy.
 
-- JavaScript number printing: the private `js_number` in `rust/crates/gbrain-store/src/vectors.rs` and `facts.rs`
-  (two copies today; share one rather than adding a third).
+- JavaScript number printing: two private `js_number` copies, in `rust/crates/gbrain-store/src/vectors.rs` and
+  `facts.rs`, that do not agree: the vector copy prints 1e-7 as `1e-7` but -0 as `-0`, and the fact copy prints
+  1e-7 as `0.0000001`. Before reusing or merging them, test 1e-7, 1e21 and -0 against the TypeScript output.
 - Postgres `lower()`: `pg_lower` in `rust/crates/gbrain-store/src/cli_reads/pg_text.rs` and `keyword/stem.rs`, and
   `pg_lower_char` in `facts.rs` and `trust/fingerprint.rs`.
-- Postgres `btrim` and `[[:space:]]`: `btrim` and `is_pg_space` in `rust/crates/gbrain-store/src/cli_reads/pg_text.rs`;
+- Postgres `btrim` and PGLite's `[[:space:]]`: `btrim` and `is_pg_space` in `rust/crates/gbrain-store/src/cli_reads/pg_text.rs`;
   the edge-trim set `EDGE_SPACE` in `rust/crates/gbrain-store/src/facts/privacy.rs`.
 - `jsonb` key order: `order` in `rust/crates/gbrain-store/src/jsonb.rs`.
 - UTF-16 order: the private `utf16_cmp` in `rust/crates/gbrain-store/src/link_queries/relationship_refresh.rs`.
