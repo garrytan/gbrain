@@ -20,7 +20,6 @@ import { unquoteAnyTranscriptText } from './transcript-quote.ts';
 import { segmentFallbackDrops } from './hidden-citation-fallback.ts';
 import { locate, type Range } from './hidden-citation-locate.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
-import { sourceScopeOpts } from '../ops/context.ts';
 
 /** The one read the resolver makes per call (a seam tests count). */
 export const citationReads = {
@@ -85,7 +84,9 @@ export async function withoutHiddenCitationChunks<T extends CitationChunk>(ctx: 
 
 /** The caller's page read scope (private pages, safe chunks, source grant); null when it cannot be resolved (fail closed). */
 async function readerScope(ctx: OperationContext): Promise<Pick<ChunkWindowOpts, 'excludePrivate' | 'requireSafeChunks' | 'sourceId' | 'sourceIds'> | null> {
-  try { return { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), requireSafeChunks: true, ...sourceScopeOpts(ctx) }; } catch { return null; }
+  try { return { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), requireSafeChunks: true,
+    // Lazy: a static ops/context.ts import here closes a module-init cycle through search/mode.ts.
+    ...(await import('../ops/context.ts')).sourceScopeOpts(ctx) }; } catch { return null; }
 }
 
 async function pageView(ctx: OperationContext, page: ChunkWindowPage, sourceHides: (sourceId: string) => Promise<boolean>, scope: Partial<ChunkWindowOpts>): Promise<PageView> {
