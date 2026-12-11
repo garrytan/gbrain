@@ -53,7 +53,7 @@ const INTERFACE_METHODS: readonly string[] = [
   // part7b-7375
   'listWithdrawalSlugs', 'countPurgedPageFacts', 'listPurgedPageFactCandidates', 'listVersionsByChangeReason', 'readPurgeReplaySchema',
   'listActivePositionedFactIds', 'listExpiredArchivedSources', 'listUnverifiedArchivedSourceIds', 'listSourceOAuthClients', 'readSourceDeleteImpact',
-  'listFileTombstones', 'countLiveFileBackedPages', 'listOriginTwinGroups', 'listLegacyOriginPairs', 'countSegmentedOriginPages',
+  'listFileTombstones', 'countLiveFileBackedPages', 'listOriginTwinGroups', 'listSourceIncarnations', 'listLegacyOriginPairs', 'countSegmentedOriginPages',
   'listSegmentedPageSlugs', 'countUnfilledAttribution', 'listProvenAttributionTargets', 'listFailedWriteRequests', 'listAccessReaderDrift',
   'listContactRowPages', 'listSplitFactsPages', 'listAtomFenceCandidates', 'listPageTruths', 'listConnectorFencePages', 'listDateBulletPages',
   'listMaterializedMarkerPages', 'listTimelineMarkupRows', 'listAcceptedTakeRemovals', 'listTakePointers', 'listTakeSupersedeReceipts',

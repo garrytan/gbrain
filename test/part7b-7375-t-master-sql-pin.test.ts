@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { sameStatements } from './helpers/same-statements.ts';
 import * as takesReads from '../src/core/engine-sql/takes-reads.ts';
 import * as t from '../src/core/engine-sql/part7b-7375-t.ts';
 
@@ -98,7 +99,7 @@ test('readVersionContent keeps its master statement and bind vector and answers 
 test('listRetainedVersionBodies at the redacted-facts limit sends its master statement and bind vector, and refuses a limit that is not a whole number', async () => {
   const { raw, calls } = recorder([{ id: 2, compiled_truth: 'c' }]);
   expect(await t.listRetainedVersionBodies(raw, 9, 50)).toEqual([{ id: 2, compiled_truth: 'c' }]);
-  expect(calls).toEqual([{ text: MASTER_RETAINED, params: [9] }]);
+  sameStatements(calls, [{ text: MASTER_RETAINED, params: [9] }]);
   for (const limit of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2]) await expect(t.listRetainedVersionBodies(raw, 9, limit)).rejects.toThrow('limit must be a non-negative whole number');
   expect(calls).toHaveLength(1);
 });

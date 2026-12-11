@@ -6,6 +6,8 @@ export interface Part7b7375PageScansMembers {
   countLiveFileBackedPages(sourceId: string, opts?: { nonBlank?: boolean }): Promise<number>;
   /** The origins two or more live pages of the source record, by origin, at most `limit` (repair origin-twins). */
   listOriginTwinGroups(sourceId: string, limit: number): Promise<OriginTwinGroupRow[]>;
+  /** The (id, incarnation) of each named source that exists, by id: the sources a repair preview hash binds (part 5.8 member pulled into 7b). */
+  listSourceIncarnations(sourceIds: readonly string[]): Promise<Array<{ id: string; incarnation: string }>>;
   /** Each live page recording `prefix` plus another live page's origin, at most `limit`, in no set order (repair origin-twins). */
   listLegacyOriginPairs(sourceId: string, prefix: string, limit: number): Promise<LegacyOriginPair[]>;
   /** How many live file-backed pages of `sourceIds` store their body in segments (repair frontmatter). */

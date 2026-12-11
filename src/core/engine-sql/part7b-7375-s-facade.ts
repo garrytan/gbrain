@@ -13,6 +13,7 @@ export class Part7b7375PageScansSqlMembers extends Part7b7375Base {
     return s.countLiveFileBackedPages({ executeRaw: <R = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRaw<R>(sql, params) } as RawQuery, sourceId, opts);
   }
   listOriginTwinGroups(sourceId: string, limit: number) { return s.listOriginTwinGroups(this._part7bSql, sourceId, limit); }
+  listSourceIncarnations(sourceIds: readonly string[]) { return s.listSourceIncarnations(this._part7bSql, sourceIds); }
   listLegacyOriginPairs(sourceId: string, prefix: string, limit: number) { return s.listLegacyOriginPairs(this._part7bSql, sourceId, prefix, limit); }
   countSegmentedOriginPages(sourceIds: readonly string[]) { return s.countSegmentedOriginPages(this._part7bSql, sourceIds); }
   listSegmentedPageSlugs(sourceId: string) { return s.listSegmentedPageSlugs(this._part7bSql, sourceId); }

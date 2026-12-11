@@ -221,7 +221,7 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-71b
   // part7b-72
   // part7b-7375
-  '_fenceRaw': OOS.helper, '_fenceBoundedRaw': OOS.helper,
+  '_fenceRaw': OOS.helper, '_fenceBoundedRaw': OOS.helper, '_part7bSql': OOS.helper,
   'listWithdrawalSlugs': 'out-of-scope:facts-purge (member=listWithdrawalSlugs; SQL=src/core/engine-sql/part7b-7375-p.ts; parity=test/engine-parity/part7b-7375-p.test.ts; exact master SQL/binds pinned by test/part7b-7375-p-master-sql-pin.test.ts)',
   'countPurgedPageFacts': 'out-of-scope:purged-page-facts (member=countPurgedPageFacts; SQL=src/core/engine-sql/part7b-7375-p.ts; parity=test/engine-parity/part7b-7375-p.test.ts; exact master SQL/binds pinned by test/part7b-7375-p-master-sql-pin.test.ts)',
   'listPurgedPageFactCandidates': 'out-of-scope:purged-page-facts (member=listPurgedPageFactCandidates; SQL=src/core/engine-sql/part7b-7375-p.ts; parity=test/engine-parity/part7b-7375-p.test.ts; exact master SQL/binds pinned by test/part7b-7375-p-master-sql-pin.test.ts)',
@@ -235,6 +235,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listFileTombstones': 'out-of-scope:uncommitted-deletions (member=listFileTombstones; SQL=src/core/engine-sql/part7b-7375-p.ts; parity=test/engine-parity/part7b-7375-p.test.ts; exact master SQL/binds pinned by test/part7b-7375-p-master-sql-pin.test.ts)',
   'countLiveFileBackedPages': 'out-of-scope:repair-page-scans (member=countLiveFileBackedPages; SQL=src/core/engine-sql/part7b-7375-s.ts; parity=test/engine-parity/part7b-7375-s.test.ts; exact master SQL/binds pinned by test/part7b-7375-s-master-sql-pin.test.ts)',
   'listOriginTwinGroups': 'out-of-scope:repair-page-scans (member=listOriginTwinGroups; SQL=src/core/engine-sql/part7b-7375-s.ts; parity=test/engine-parity/part7b-7375-s.test.ts; exact master SQL/binds pinned by test/part7b-7375-s-master-sql-pin.test.ts)',
+  'listSourceIncarnations': 'out-of-scope:repair-page-scans (member=listSourceIncarnations; SQL=src/core/engine-sql/part7b-7375-s.ts; parity=test/engine-parity/part7b-7375-s.test.ts; exact master SQL/binds pinned by test/part7b-7375-s-master-sql-pin.test.ts)',
   'listLegacyOriginPairs': 'out-of-scope:repair-page-scans (member=listLegacyOriginPairs; SQL=src/core/engine-sql/part7b-7375-s.ts; parity=test/engine-parity/part7b-7375-s.test.ts; exact master SQL/binds pinned by test/part7b-7375-s-master-sql-pin.test.ts)',
   'countSegmentedOriginPages': 'out-of-scope:repair-plan-scans (member=countSegmentedOriginPages; SQL=src/core/engine-sql/part7b-7375-s.ts; parity=test/engine-parity/part7b-7375-s.test.ts; exact master SQL/binds pinned by test/part7b-7375-s-master-sql-pin.test.ts)',
   'listSegmentedPageSlugs': 'out-of-scope:repair-plan-scans (member=listSegmentedPageSlugs; SQL=src/core/engine-sql/part7b-7375-s.ts; parity=test/engine-parity/part7b-7375-s.test.ts; exact master SQL/binds pinned by test/part7b-7375-s-master-sql-pin.test.ts)',

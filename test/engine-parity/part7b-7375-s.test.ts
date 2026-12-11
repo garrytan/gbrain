@@ -15,7 +15,7 @@ import type { RustEngine } from '../../src/core/rust-engine.ts';
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
 const MEMBERS = ['countLiveFileBackedPages', 'listOriginTwinGroups', 'listLegacyOriginPairs', 'countSegmentedOriginPages', 'listSegmentedPageSlugs',
-  'countUnfilledAttribution', 'listProvenAttributionTargets', 'listFailedWriteRequests', 'listAccessReaderDrift'] as const;
+  'countUnfilledAttribution', 'listProvenAttributionTargets', 'listFailedWriteRequests', 'listAccessReaderDrift', 'listSourceIncarnations'] as const;
 const onlyMember = process.env.PART7B_S_ONLY_MEMBER as typeof MEMBERS[number] | undefined;
 
 async function strict<T>(backend: string, member: string, body: () => Promise<T>): Promise<T> {
@@ -250,4 +250,16 @@ parityTest('listAccessReaderDrift lists no page whose stored readers differ from
   const none = await strict(b, 'listAccessReaderDrift', () => e.listAccessReaderDrift([], 0));
   expect([drift, after, none]).toEqual([[], [], []]);
   return { drift, after, none };
+});
+
+parityTest('listSourceIncarnations lists the named sources that exist by id, with the incarnation the source reads', { methods: ['listSourceIncarnations', 'readSourceIncarnation'] }, async (e, b) => {
+  await createSource(e, b, 'work');
+  await createSource(e, b, 'other');
+  const rows = await strict(b, 'listSourceIncarnations', () => e.listSourceIncarnations(['work', 'missing', 'other', 'work']));
+  const work = (await e.readSourceIncarnation('work'))!.incarnation;
+  const other = (await e.readSourceIncarnation('other'))!.incarnation;
+  expect(rows).toEqual([{ id: 'other', incarnation: other }, { id: 'work', incarnation: work }]);
+  expect(await strict(b, 'listSourceIncarnations', () => e.listSourceIncarnations([]))).toEqual([]);
+  expect(await strict(b, 'listSourceIncarnations', () => e.listSourceIncarnations(['missing']))).toEqual([]);
+  return { ids: rows.map(row => row.id), same: rows.every(row => row.incarnation === (row.id === 'work' ? work : other)) };
 });

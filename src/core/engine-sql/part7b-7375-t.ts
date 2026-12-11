@@ -1,5 +1,6 @@
 /** Part 7b (7.5 takes, versions and receipt reads): the SQL each member runs, moved from its caller at master 509054b0be. */
 import type { RawQuery, SqlExecutor } from './executor.ts';
+import { renderFragment, sqlFragment } from './fragment.ts';
 import type { StoredWorktreeManifest } from '../persistence/worktree-manifest.ts';
 
 /** The content columns of a page version (repair overwritten-edits renders them as `revert_version` does). */
@@ -32,8 +33,9 @@ export async function readVersionContent(exec: RawQuery, versionId: number, page
 /** repair redacted-facts (src/core/repair/redacted-facts.ts): master's statement carried its constant limit in the text, so `limit` is written in the same place. */
 export async function listRetainedVersionBodies(exec: RawQuery, pageId: number, limit: number): Promise<Array<{ id: number; compiled_truth: string }>> {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new Error(`listRetainedVersionBodies: limit must be a non-negative whole number: ${String(limit)}`);
-  return exec.executeRaw<{ id: number; compiled_truth: string }>(`SELECT id, compiled_truth FROM page_versions
-    WHERE page_id=$1 AND compiled_truth IS NOT NULL ORDER BY id DESC LIMIT ${limit}`, [pageId]);
+  const { text, params } = renderFragment(sqlFragment`SELECT id, compiled_truth FROM page_versions
+    WHERE page_id=${pageId} AND compiled_truth IS NOT NULL ORDER BY id DESC LIMIT ${limit}`);
+  return exec.executeRaw<{ id: number; compiled_truth: string }>(text, params);
 }
 
 /** repair content-receipt-root (src/core/repair/content-receipt-root.ts, verdicts). */

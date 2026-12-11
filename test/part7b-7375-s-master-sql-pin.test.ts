@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { sameStatements } from './helpers/same-statements.ts';
 import { FACTS_ENTITY_MOVED_MESSAGES } from '../src/core/persistence/verb-errors.ts';
 import * as s from '../src/core/engine-sql/part7b-7375-s.ts';
 import { ATTRIBUTION_PHASES, attributionProvenSql } from '../src/core/engine-sql/part7b-7375-s.ts';
@@ -31,14 +32,14 @@ test('countLiveFileBackedPages keeps both master counts', async () => {
 test('listOriginTwinGroups keeps its master statement, bind vector and limit', async () => {
   const { raw, calls } = recorder([[{ source_path: 'a.md', ids: ['4', 9], paths: ['a.md', 'a.md'] }]]);
   expect(await s.listOriginTwinGroups(raw, 'src', 3)).toEqual([{ source_path: 'a.md', ids: [4, 9], paths: ['a.md', 'a.md'] }]);
-  expect(calls).toEqual([{ text: `SELECT source_path, array_agg(id ORDER BY id) AS ids, array_agg(source_path ORDER BY id) AS paths
+  sameStatements(calls, [{ text: `SELECT source_path, array_agg(id ORDER BY id) AS ids, array_agg(source_path ORDER BY id) AS paths
     FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL GROUP BY source_path HAVING count(*) > 1 ORDER BY source_path LIMIT 3`, params: ['src'] }]);
 });
 
 test('listLegacyOriginPairs keeps its master statement, bind vector and limit', async () => {
   const { raw, calls } = recorder([[{ legacy_id: '4', legacy_path: 'x/a.md', legacy_slug: 'a', origin: 'a.md' }]]);
   expect(await s.listLegacyOriginPairs(raw, 'src', 'x/', 3)).toEqual([{ legacy_id: 4, legacy_path: 'x/a.md', legacy_slug: 'a', origin: 'a.md' }]);
-  expect(calls).toEqual([{ text: `SELECT l.id AS legacy_id, l.source_path AS legacy_path, l.slug AS legacy_slug, o.source_path AS origin
+  sameStatements(calls, [{ text: `SELECT l.id AS legacy_id, l.source_path AS legacy_path, l.slug AS legacy_slug, o.source_path AS origin
       FROM pages l JOIN pages o ON o.source_id=l.source_id AND l.source_path = $2 || o.source_path
       WHERE l.source_id=$1 AND l.deleted_at IS NULL AND o.deleted_at IS NULL AND l.id <> o.id LIMIT 3`, params: ['src', 'x/'] }]);
 });
@@ -199,7 +200,7 @@ test('listFailedWriteRequests keeps its master statements and bind vectors', asy
   await s.listFailedWriteRequests(raw, ['a'], { replayable });
   await s.listFailedWriteRequests(raw, ['a', 'b'], { replayable, factsMovedMessages: FACTS_ENTITY_MOVED_MESSAGES });
   await s.listFailedWriteRequests(raw, ['a'], { replayable, id: 'u' });
-  expect(calls).toEqual([
+  sameStatements(calls, [
     { text: `SELECT r.id::text, r.request_id::text, r.sequence::text, r.operation, r.source_id, r.slug, r.digest, r.state, r.intent, r.authority,
       to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at, r.error_detail->>'origin' AS origin, r.error_code, r.page_id::text AS page_id,
       CASE WHEN r.operation = ANY($2::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind') THEN NULL
@@ -252,4 +253,10 @@ test('listAccessReaderDrift keeps its master statement and bind vector', async (
           AND (frontmatter ? 'readable_by' OR page_readers IS NOT NULL)
           AND page_readers IS DISTINCT FROM gbrain_access_readers(frontmatter)
         ORDER BY id`, params: [['src'], 3] }]);
+});
+
+test('listSourceIncarnations keeps the preview-hash statement the repair callers sent (contact-rows.ts:42, split-facts.ts:79, timeline-order.ts:63, atom-fence-rows.ts:126, failed-writes.ts:490, frontmatter.ts:594)', async () => {
+  const { raw, calls } = recorder([[{ id: 'a', incarnation: 'i' }]]);
+  expect(await s.listSourceIncarnations(raw, ['a', 'b'])).toEqual([{ id: 'a', incarnation: 'i' }]);
+  expect(calls).toEqual([{ text: 'SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id', params: [['a', 'b']] }]);
 });

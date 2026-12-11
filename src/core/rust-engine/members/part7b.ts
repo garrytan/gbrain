@@ -20,6 +20,7 @@ export const PART7B_MEMBERS = {
   listFileTombstones: 'implemented',
   countLiveFileBackedPages: 'implemented',
   listOriginTwinGroups: 'implemented',
+  listSourceIncarnations: 'implemented',
   listLegacyOriginPairs: 'implemented',
   countSegmentedOriginPages: 'implemented',
   listSegmentedPageSlugs: 'implemented',

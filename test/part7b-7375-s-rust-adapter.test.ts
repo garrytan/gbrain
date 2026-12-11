@@ -11,6 +11,7 @@ type Adapter = (brain: Record<string, (...args: unknown[]) => Promise<unknown>>,
 const INVOCATIONS: Record<keyof typeof adapters, unknown[]> = {
   countLiveFileBackedPages: ['src', { nonBlank: true }],
   listOriginTwinGroups: ['src', 3],
+  listSourceIncarnations: [['src']],
   listLegacyOriginPairs: ['src', 'x/', 3],
   countSegmentedOriginPages: [['src']],
   listSegmentedPageSlugs: ['src'],

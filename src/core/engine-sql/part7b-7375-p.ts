@@ -4,6 +4,7 @@ import { factFingerprintsLateralSql, isWithdrawnFactSql, notWithdrawnFactSql } f
 import { EXPIRED_ARCHIVE_SQL } from './sources.ts';
 import { syncDeleteOrigin } from '../persistence/sync-delete-tombstones.ts';
 import { isMissingSchemaObject } from '../utils.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type {
   ExpiredArchivedSourceRow, FileTombstone, FileTombstoneQuery, PurgedCandidateRow, PurgeReplaySchema, SourceDeleteImpact, SourceOAuthClientRow, VersionReasonRow,
@@ -11,37 +12,38 @@ import type {
 
 // --- repair purged-page-facts (repair/purged-page-facts.ts) ---
 const HEAD = contextHeadSql('f');
-const SOURCES = PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ');
 const PURGED_SQL = `EXISTS (SELECT 1 FROM page_purges pp WHERE pp.source_id = f.source_id AND pp.slug = ${HEAD} AND pp.purged_at >= f.created_at)`;
-const CANDIDATE_WHERE = `f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.source_markdown_slug IS NULL AND f.source IN (${SOURCES})
-     AND ${HEAD} <> '' AND ${HEAD} !~ '[[:space:]]' AND (strpos(${HEAD}, '/') > 0 OR ${PURGED_SQL})
-     AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = ${HEAD})`;
 const WITHDRAWN_SUBJECT = "(w.subject = '*' OR w.subject = f.entity_slug)";
-const EXCLUDED_SQL = {
-  withdrawn: isWithdrawnFactSql({ subjectSql: WITHDRAWN_SUBJECT, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' }),
-  superseded: 'f.superseded_by IS NOT NULL',
-  referenced: 'EXISTS (SELECT 1 FROM facts g WHERE g.superseded_by = f.id)',
-  open_loop: 'EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id = f.id)',
-};
+const WITHDRAWN = isWithdrawnFactSql({ subjectSql: WITHDRAWN_SUBJECT, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' });
+const NOT_WITHDRAWN = notWithdrawnFactSql({ subjectSql: WITHDRAWN_SUBJECT, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' });
+const SUPERSEDED = 'f.superseded_by IS NOT NULL';
+const REFERENCED = 'EXISTS (SELECT 1 FROM facts g WHERE g.superseded_by = f.id)';
+const OPEN_LOOP = 'EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id = f.id)';
+const head = trustedSql(HEAD);
+const purged = trustedSql(PURGED_SQL);
+/** The fact rows of a page that is gone: active, unplaced, from a page extractor, under a plain slug head no page holds. */
+const goneFactRows = (sourceIds: string[]) => sqlFragment`f.source_id = ANY(${sourceIds}::text[]) AND f.expired_at IS NULL AND f.source_markdown_slug IS NULL AND f.source = ANY(${[...PAGE_EXTRACTION_SOURCE_LIST]}::text[])
+     AND ${head} <> '' AND ${head} !~ '[[:space:]]'`;
+const noLivePage = sqlFragment`NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = ${head})`;
 
 export async function listPurgedPageFactCandidates(raw: EngineRawRead, sourceIds: string[], ids: number[] | null): Promise<PurgedCandidateRow[]> {
-  return raw<PurgedCandidateRow>(`
-    SELECT f.id, f.source_id, ${HEAD} AS slug, f.fact, f.context, f.entity_slug, f.visibility, f.source,
-           ${EXCLUDED_SQL.withdrawn} AS withdrawn, ${EXCLUDED_SQL.superseded} AS superseded, ${EXCLUDED_SQL.referenced} AS referenced,
-           ${EXCLUDED_SQL.open_loop} AS open_loop, ${PURGED_SQL} AS purged
+  const { text, params } = renderFragment(sqlFragment`
+    SELECT f.id, f.source_id, ${head} AS slug, f.fact, f.context, f.entity_slug, f.visibility, f.source,
+           ${trustedSql(WITHDRAWN)} AS withdrawn, ${trustedSql(SUPERSEDED)} AS superseded, ${trustedSql(REFERENCED)} AS referenced,
+           ${trustedSql(OPEN_LOOP)} AS open_loop, ${purged} AS purged
       FROM facts f
-      ${factFingerprintsLateralSql('f', 'fp')}
-     WHERE ${CANDIDATE_WHERE} AND ($2::bigint[] IS NULL OR f.id = ANY($2::bigint[]))
-     ORDER BY f.source_id, ${HEAD}, f.id`, [sourceIds, ids]);
+      ${trustedSql(factFingerprintsLateralSql('f', 'fp'))}
+     WHERE ${goneFactRows(sourceIds)} AND (strpos(${head}, '/') > 0 OR ${purged}) AND ${noLivePage} AND (${ids}::bigint[] IS NULL OR f.id = ANY(${ids}::bigint[]))
+     ORDER BY f.source_id, ${head}, f.id`);
+  return raw<PurgedCandidateRow>(text, params);
 }
 
 export async function countPurgedPageFacts(raw: EngineRawRead, sourceIds: string[], cap: number): Promise<{ evidenced: number; ambiguous: number; capped: boolean }> {
-  const rows = await raw<{ purged: boolean }>(`WITH f AS MATERIALIZED (
+  const { text, params } = renderFragment(sqlFragment`WITH f AS MATERIALIZED (
     SELECT f.id, f.source_id, f.fact, f.context, f.entity_slug, f.visibility, f.superseded_by, f.created_at FROM facts f
-     WHERE f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.source_markdown_slug IS NULL AND f.source IN (${SOURCES})
-       AND ${HEAD} <> '' AND ${HEAD} !~ '[[:space:]]' AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = ${HEAD}))
-    SELECT ${PURGED_SQL} AS purged FROM f ${factFingerprintsLateralSql('f', 'fp')} WHERE (strpos(${HEAD}, '/') > 0 OR ${PURGED_SQL}) AND ${notWithdrawnFactSql({ subjectSql: WITHDRAWN_SUBJECT, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1', keyMatch: 'distinct' })} AND NOT (${EXCLUDED_SQL.superseded} OR ${EXCLUDED_SQL.referenced} OR ${EXCLUDED_SQL.open_loop}) LIMIT $2`,
-  [sourceIds, cap + 1]);
+     WHERE ${goneFactRows(sourceIds)} AND ${noLivePage})
+    SELECT ${purged} AS purged FROM f ${trustedSql(factFingerprintsLateralSql('f', 'fp'))} WHERE (strpos(${head}, '/') > 0 OR ${purged}) AND ${trustedSql(NOT_WITHDRAWN)} AND NOT (${trustedSql(SUPERSEDED)} OR ${trustedSql(REFERENCED)} OR ${trustedSql(OPEN_LOOP)}) LIMIT ${cap + 1}`);
+  const rows = await raw<{ purged: boolean }>(text, params);
   const kept = rows.slice(0, cap);
   return { evidenced: kept.filter(r => r.purged).length, ambiguous: kept.filter(r => !r.purged).length, capped: rows.length > cap };
 }
@@ -136,8 +138,9 @@ export async function readSourceDeleteImpact(raw: EngineRawRead, sourceId: strin
 
 // --- uncommitted deletions and frontmatter repair ---
 export async function listFileTombstones(raw: EngineRawRead, sourceId: string, q: FileTombstoneQuery): Promise<FileTombstone[]> {
-  const rows = await raw<Omit<FileTombstone, 'deleted_at'> & { deleted_at: Date | string }>(`SELECT p.id, p.slug, p.source_path, p.source_uri, p.deleted_at, p.knowledge_revision::text AS revision, ${syncDeleteOrigin('p')} AS by_sync
-    FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NOT NULL AND NULLIF(btrim(p.source_path), '') IS NOT NULL AND ($2::bigint IS NULL OR p.id < $2::bigint)
-    ORDER BY p.id DESC LIMIT ${Math.max(1, Math.floor(q.limit))}`, [sourceId, q.before]);
+  const { text, params } = renderFragment(sqlFragment`SELECT p.id, p.slug, p.source_path, p.source_uri, p.deleted_at, p.knowledge_revision::text AS revision, ${trustedSql(syncDeleteOrigin('p'))} AS by_sync
+    FROM pages p WHERE p.source_id=${sourceId} AND p.deleted_at IS NOT NULL AND NULLIF(btrim(p.source_path), '') IS NOT NULL AND (${q.before}::bigint IS NULL OR p.id < ${q.before}::bigint)
+    ORDER BY p.id DESC LIMIT ${Math.max(1, Math.floor(q.limit))}`);
+  const rows = await raw<Omit<FileTombstone, 'deleted_at'> & { deleted_at: Date | string }>(text, params);
   return rows.map(row => ({ ...row, id: Number(row.id), source_uri: row.source_uri ?? null, deleted_at: new Date(row.deleted_at).toISOString(), by_sync: row.by_sync === true }));
 }

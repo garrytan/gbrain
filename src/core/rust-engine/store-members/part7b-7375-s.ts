@@ -64,3 +64,9 @@ export const listAccessReaderDrift: Member<'listAccessReaderDrift'> = async () =
   throwIfRequestAborted();
   return [];
 };
+
+/** The store answers the sources that exist, in byte order of id; source ids are lowercase ASCII, so that is the SQL order. */
+export const listSourceIncarnations: Member<'listSourceIncarnations'> = async (brain, sourceIds) => {
+  throwIfRequestAborted();
+  return await storeCall({ member: 'listSourceIncarnations' }, () => brain.listSourceIncarnations({ sourceIds: [...sourceIds] })) as Array<{ id: string; incarnation: string }>;
+};

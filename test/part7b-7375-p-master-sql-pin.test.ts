@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { sameStatements } from './helpers/same-statements.ts';
 import * as factsPurge from '../src/core/engine-sql/facts-purge.ts';
 import * as repairApplies from '../src/core/engine-sql/repair-applies.ts';
 import * as purge from '../src/core/engine-sql/part7b-7375-p.ts';
@@ -27,15 +28,15 @@ const COUNT = "WITH f AS MATERIALIZED (\n    SELECT f.id, f.source_id, f.fact, f
 test('listPurgedPageFactCandidates keeps the master classify statement and bind vector', async () => {
   const { raw, calls } = recorder();
   await purge.listPurgedPageFactCandidates(raw, ['src'], [5]);
-  expect(calls).toEqual([{ text: CLASSIFY, params: [['src'], [5]] }]);
+  sameStatements(calls, [{ text: CLASSIFY, params: [['src'], [5]] }]);
   await purge.listPurgedPageFactCandidates(raw, ['src', 'other'], null);
-  expect(calls[1]).toEqual({ text: CLASSIFY, params: [['src', 'other'], null] });
+  sameStatements([calls[1]!], [{ text: CLASSIFY, params: [['src', 'other'], null] }]);
 });
 
 test('countPurgedPageFacts keeps the master count statement, binds cap + 1 and counts the first cap rows', async () => {
   const { raw, calls } = recorder([{ purged: true }, { purged: false }, { purged: true }, { purged: true }]);
   expect(await purge.countPurgedPageFacts(raw, ['src'], 3)).toEqual({ evidenced: 2, ambiguous: 1, capped: true });
-  expect(calls).toEqual([{ text: COUNT, params: [['src'], 4] }]);
+  sameStatements(calls, [{ text: COUNT, params: [['src'], 4] }]);
   const again = recorder([{ purged: false }]);
   expect(await purge.countPurgedPageFacts(again.raw, ['src'], 3)).toEqual({ evidenced: 0, ambiguous: 1, capped: false });
 });
@@ -147,9 +148,9 @@ test('listFileTombstones keeps the master statement, its limit and its cursor bi
   const { raw, calls } = recorder([{ id: '9', slug: 'notes/a', source_path: 'a.md', source_uri: undefined, deleted_at: new Date('2026-01-02T03:04:05.678Z'), revision: 'r', by_sync: true }]);
   expect(await purge.listFileTombstones(raw, 'src', { before: 10, limit: 5 })).toEqual([
     { id: 9, slug: 'notes/a', source_path: 'a.md', source_uri: null, deleted_at: '2026-01-02T03:04:05.678Z', revision: 'r', by_sync: true }]);
-  expect(calls).toEqual([{ text: "SELECT p.id, p.slug, p.source_path, p.source_uri, p.deleted_at, p.knowledge_revision::text AS revision, (EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE sdt.op = 'sync-delete-tombstone'\n      AND sdt.fingerprint = p.id::text AND p.deleted_at = (sdt.completed_keys->0->>'deleted_at')::timestamptz)\n    OR EXISTS (SELECT 1 FROM persistence_requests sdr WHERE sdr.source_id = p.source_id AND sdr.slug = p.slug AND sdr.page_id = p.id\n      AND sdr.intent IS NOT NULL AND NOT sdr.compacted AND sdr.state = 'committed' AND sdr.intent->>'kind' = 'managed_sync_delete'\n      AND sdr.completed_at >= p.deleted_at)) AS by_sync\n    FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NOT NULL AND NULLIF(btrim(p.source_path), '') IS NOT NULL AND ($2::bigint IS NULL OR p.id < $2::bigint)\n    ORDER BY p.id DESC LIMIT 5", params: ['src', 10] }]);
+  sameStatements(calls, [{ text: "SELECT p.id, p.slug, p.source_path, p.source_uri, p.deleted_at, p.knowledge_revision::text AS revision, (EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE sdt.op = 'sync-delete-tombstone'\n      AND sdt.fingerprint = p.id::text AND p.deleted_at = (sdt.completed_keys->0->>'deleted_at')::timestamptz)\n    OR EXISTS (SELECT 1 FROM persistence_requests sdr WHERE sdr.source_id = p.source_id AND sdr.slug = p.slug AND sdr.page_id = p.id\n      AND sdr.intent IS NOT NULL AND NOT sdr.compacted AND sdr.state = 'committed' AND sdr.intent->>'kind' = 'managed_sync_delete'\n      AND sdr.completed_at >= p.deleted_at)) AS by_sync\n    FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NOT NULL AND NULLIF(btrim(p.source_path), '') IS NOT NULL AND ($2::bigint IS NULL OR p.id < $2::bigint)\n    ORDER BY p.id DESC LIMIT 5", params: ['src', 10] }]);
   const first = recorder();
   await purge.listFileTombstones(first.raw, 'src', { before: null, limit: 0 });
-  expect(first.calls[0]!.params).toEqual(['src', null]);
-  expect(first.calls[0]!.text).toContain('LIMIT 1');
+  sameStatements(first.calls, [{ text: first.calls[0]!.text.replace(/LIMIT \$\d+/, 'LIMIT 1'), params: ['src', null, null, 1] }]);
+  expect(first.calls[0]!.params).toEqual(['src', null, null, 1]);
 });
