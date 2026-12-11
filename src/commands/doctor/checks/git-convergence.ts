@@ -48,19 +48,34 @@ import { sourceMirrorReadOnly } from '../../../core/persistence/mirror-read-only
 import { APPROVED_FILE, POLICY_FILE } from '../../../core/access/policy-git.ts';
 import { readCredentialRefusal } from '../../../core/git/commit-push.ts';
 import { CREDENTIAL_HELPER_KEYS_WHY, credentialHelperKeysArgv, describeHelpers, type CredentialRefusalState } from '../../../core/git/push-credential.ts';
+import { OperationError } from '../../../core/ops/contract.ts';
+import { skillName, skillPath } from '../../../core/shared-skills/manifest.ts';
 
 export const GIT_CONVERGENCE_WARN_MS = 6 * 3_600_000;
 export const GIT_CONVERGENCE_FAIL_MS = 24 * 3_600_000;
 const GIT_TIMEOUT_MS = 5_000;
 const MAX_ROOTS = 50;
 const MAX_DIRTY_PATHS = 200;
+const MAX_COMMIT_PATHS = 500;
 const MAX_SKILLPACK_MANIFEST_BYTES = 2 * 1024 * 1024;
-const SKILL_DIR_RE = /^skills\/[a-z0-9][a-z0-9-]*$/;
-const SKILL_FILE_RE = /^skills\/[a-z0-9][a-z0-9-]*(?:\/[^/\0]+)+$/;
 
-function isSafeSkillFilePath(path: string): boolean {
-  if (!SKILL_FILE_RE.test(path)) return false;
-  return path.split('/').every(seg => seg !== '.' && seg !== '..');
+function validSkillName(value: unknown): string | null {
+  try { return skillName(value); } catch (error) {
+    if (error instanceof OperationError && error.code === 'invalid_params') return null;
+    throw error;
+  }
+}
+
+function validSkillFilePath(value: unknown, expectedSkill?: string): string | null {
+  try {
+    const normalized = skillPath(value);
+    if (!normalized.startsWith('skills/')) return null;
+    if (expectedSkill && !normalized.startsWith(`skills/${expectedSkill}/`) && !normalized.startsWith('skills/conventions/')) return null;
+    return normalized;
+  } catch (error) {
+    if (error instanceof OperationError && error.code === 'invalid_params') return null;
+    throw error;
+  }
 }
 
 /**
@@ -94,22 +109,22 @@ function untrackedSkillpackFiles(root: string, pages: readonly string[], timedOu
     if (sharedSkills) {
       for (const entry of sharedSkills) {
         if (!entry || typeof entry !== 'object') continue;
-        const name = (entry as { name?: unknown }).name;
+        const name = validSkillName((entry as { name?: unknown }).name);
         const files = (entry as { files?: unknown }).files;
-        if (typeof name === 'string' && Array.isArray(files)) {
+        if (name && Array.isArray(files)) {
           explicitSkills.add(`skills/${name}`);
           for (const file of files) {
-            const fp = (file as { path?: unknown } | null)?.path;
-            if (typeof fp === 'string' && isSafeSkillFilePath(fp)) specs.push(`${prefix}${fp}`);
+            const fp = validSkillFilePath((file as { path?: unknown } | null)?.path, name);
+            if (fp) specs.push(`${prefix}${fp}`);
           }
         }
       }
     }
     if (Array.isArray(parsed.skills)) {
       for (const entry of parsed.skills) {
-        if (typeof entry === 'string' && SKILL_DIR_RE.test(entry) && !explicitSkills.has(entry)) {
-          specs.push(`${prefix}${entry}/`);
-        }
+        if (typeof entry !== 'string' || !entry.startsWith('skills/')) continue;
+        const name = validSkillName(entry.slice('skills/'.length));
+        if (name && !explicitSkills.has(`skills/${name}`)) specs.push(`${prefix}skills/${name}/`);
       }
     }
     if (!specs.length) continue;
@@ -119,7 +134,7 @@ function untrackedSkillpackFiles(root: string, pages: readonly string[], timedOu
     for (const entry of listed.split('\0')) {
       if (!entry.startsWith('?? ')) continue;
       const file = entry.slice(3);
-      if (!file.startsWith(skillsPrefix) || file.split('/').some(seg => seg === '.' || seg === '..')) continue;
+      if (!file.startsWith(skillsPrefix) || !validSkillFilePath(file.slice(prefix.length))) continue;
       extra.push(file);
     }
   }
@@ -128,6 +143,7 @@ function untrackedSkillpackFiles(root: string, pages: readonly string[], timedOu
 
 interface RootReport { root: string; source_ids: string[]; branch: string | null; ahead: number; behind: number; dirty: number;
   oldest_unpushed_at: string | null; oldest_dirty_at: string | null; status: 'ok' | 'warn' | 'fail'; stranded?: true; uncommitted_pages?: string[];
+  uncommitted_pages_total?: number;
   managed?: true; diverged?: true; unpushed_commits?: CheckoutCommit[]; porcelain?: CheckoutPorcelain; mirror_read_only?: true; policy_only_mirror?: true;
   /** GST-2961: the last push was refused for the credential git used, and no push has landed since. */
   credential_refused?: CredentialRefusalState }
@@ -277,15 +293,22 @@ export async function gitConvergenceCheck(engine: BrainEngine, now = Date.now())
     if (report.dirty) report.porcelain = readPorcelain(report.root);
     if (report.ahead && report.behind) { report.diverged = true; if (report.status === 'ok') report.status = 'warn'; }
   }
+  const commitTargets = new Map<string, string[] | 'closure_too_large'>();
   for (const report of reports) {
     const prefixes = unwatched.get(canonicalPath(report.root));
     if (!prefixes) continue;
-    const trackedPages = [...new Set(tracked.get(report.root) ?? [])].filter(path => prefixes.some(prefix => !prefix || path.startsWith(`${prefix}/`))).slice(0, MAX_DIRTY_PATHS);
-    const bundleFiles = untrackedSkillpackFiles(report.root, trackedPages, timedOut);
-    const pages = bundleFiles.length ? [...new Set([...trackedPages, ...bundleFiles])].slice(0, MAX_DIRTY_PATHS) : trackedPages;
-    if (report.ahead === 0 && !pages.length) continue;
+    const allTracked = [...new Set(tracked.get(report.root) ?? [])].filter(path => prefixes.some(prefix => !prefix || path.startsWith(`${prefix}/`)));
+    const bundleFiles = untrackedSkillpackFiles(report.root, allTracked, timedOut);
+    const allPages = bundleFiles.length ? [...new Set([...allTracked, ...bundleFiles])] : allTracked;
+    if (report.ahead === 0 && !allPages.length) continue;
     report.stranded = true;
-    if (pages.length) report.uncommitted_pages = pages;
+    if (allPages.length) {
+      report.uncommitted_pages = allPages.slice(0, MAX_DIRTY_PATHS);
+      if (allPages.length > MAX_DIRTY_PATHS) report.uncommitted_pages_total = allPages.length;
+      commitTargets.set(report.root, bundleFiles.length
+        ? (allPages.length <= MAX_COMMIT_PATHS ? allPages : 'closure_too_large')
+        : report.uncommitted_pages);
+    }
     if (report.status === 'ok') report.status = 'warn';
   }
   // GST-2961: a push the host refused for the credential git used is reported at once; no retry will land it.
@@ -349,7 +372,13 @@ export async function gitConvergenceCheck(engine: BrainEngine, now = Date.now())
   const stranded = publishable.filter(r => r.stranded);
   const uncommitted = stranded.find(r => r.uncommitted_pages);
   if (uncommitted) {
-    const pages = uncommitted.uncommitted_pages!;
+    const target = commitTargets.get(uncommitted.root) ?? uncommitted.uncommitted_pages!;
+    if (target === 'closure_too_large') {
+      const total = uncommitted.uncommitted_pages_total ?? uncommitted.uncommitted_pages!.length;
+      return { name: 'git_convergence', status, details, fix_unavailable_reason: 'no_safe_automatic_fix',
+        message: `Git checkouts have not converged with their upstream: ${lines.join(' | ')}. ${uncommitted.root} has ${total} uncommitted file(s) including skillpack.json and declared skills/ bundle files (exceeding the ${MAX_COMMIT_PATHS}-file automatic commit bound), so no partial commit command was generated. Review the checkout and commit skillpack.json together with its declared skills/ files using gbrain git commit-push, then push. ${remedy}; this compares with the last fetched upstream and does not fetch.${boundNote}` };
+    }
+    const pages = target;
     const push: Action = { argv: ['gbrain', 'git', 'commit-push', '--push-only', '--keep-checkout', '--scan-secrets', '--path', uncommitted.root], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Publishes the commit just made without moving the checkout, after scanning what the unpublished commits add for secrets.', verify: doctorVerify('git_convergence') };
     return { name: 'git_convergence', status, details,

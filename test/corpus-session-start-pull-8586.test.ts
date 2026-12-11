@@ -5,9 +5,11 @@
  * into memory, while genuine user text and later turns remain intact.
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractableCorpusText as corpusTextForExtraction } from '../src/core/context/ambient-recall-strip.ts';
+import { corpusFileStat, parseCorpusTurns, planCorpusWindows, runCorpusWindows } from '../src/core/context/corpus-windows.ts';
 
 describe('#8586 skip harness session-start pull block in first user turn', () => {
   test('strips <gbrain_recall> block in first [user] turn while keeping user message and later turns', () => {
@@ -74,5 +76,83 @@ describe('#8586 skip harness session-start pull block in first user turn', () =>
     const doc = readFileSync(join(import.meta.dir, '..', 'docs', 'guides', 'ambient-recall.md'), 'utf8');
     expect(doc).toContain('--append-system-prompt');
     expect(doc).toContain('<gbrain_recall>');
+  });
+
+  test('planCorpusWindows strips <gbrain_recall> and <gbrain_turn_context> from the first [user] turn in all scrubber modes while preserving turn hashes and offsets', () => {
+    const recalled = 'Prefers tea over coffee (recalled).';
+    const corpus = [
+      '[user]',
+      '<gbrain_recall>',
+      recalled,
+      '</gbrain_recall>',
+      '',
+      'Let us review the Q4 roadmap today.',
+      '',
+      '[assistant]',
+      'Ready.',
+      '',
+      '[user]',
+      'Documented <gbrain_recall>literal tag example</gbrain_recall> in docs.',
+    ].join('\n');
+    const turns = parseCorpusTurns(corpus);
+    expect(turns).toHaveLength(3);
+    const rawHash = turns[0]!.sha256;
+    const rawBodyLen = turns[0]!.body.length;
+
+    for (const scrubberMode of ['on', 'off', 'shadow'] as const) {
+      const wins = planCorpusWindows(turns, { turn: 0, offset: 0 }, 8000, new Set(), { scrubberMode });
+      const combined = wins.map(w => w.text).join('\n');
+      expect(combined).not.toContain(recalled);
+      expect(combined).not.toContain('<gbrain_recall>\n' + recalled);
+      expect(combined).toContain('Let us review the Q4 roadmap today.');
+      expect(combined).toContain('literal tag example');
+    }
+
+    const splitWins = planCorpusWindows(turns, { turn: 0, offset: 0 }, 48, new Set(), { scrubberMode: 'on' });
+    const splitCombined = splitWins.map(w => w.text).join('\n');
+    expect(splitCombined).not.toContain(recalled);
+    expect(splitCombined).toContain('Let us review the Q4 roadmap today.');
+    expect(turns[0]!.sha256).toBe(rawHash);
+    expect(turns[0]!.body.length).toBe(rawBodyLen);
+
+    const onlyPull = parseCorpusTurns('[user]\n<gbrain_turn_context>\nPulled context\n</gbrain_turn_context>');
+    const emptyWins = planCorpusWindows(onlyPull, { turn: 0, offset: 0 }, 8000, new Set(), { scrubberMode: 'on' });
+    expect(emptyWins.map(w => w.text).join('').trim()).toBe('');
+  });
+
+  test('runCorpusWindows strips first-user-turn <gbrain_recall> before calling extract on SessionEnd transcripts', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-8586-cw-'));
+    try {
+      const full = join(dir, 'sess-end.txt');
+      const raw = [
+        '[user]',
+        '<gbrain_recall>',
+        'Pulled fact: Alice prefers green tea.',
+        '</gbrain_recall>',
+        '',
+        'We shipped the v2 parser today.',
+      ].join('\n');
+      writeFileSync(full, raw);
+      const seen: string[] = [];
+      const res = await runCorpusWindows({
+        full,
+        raw,
+        fileStat: corpusFileStat(statSync(full)),
+        overBudget: () => false,
+        signal: new AbortController().signal,
+        maxWindows: 4,
+        scrubberMode: 'on',
+        extract: async (text) => {
+          seen.push(text);
+          return { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] };
+        },
+      });
+      expect(res.status).toBe('complete');
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).not.toContain('Alice prefers green tea');
+      expect(seen[0]).toContain('We shipped the v2 parser today.');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
