@@ -962,7 +962,9 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     // to retry.
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`\napply-migrations failed: ${msg}`);
-    console.error('Run `gbrain apply-migrations --yes` manually to retry.');
+    console.error(isThinClient(loadConfig())
+      ? 'Re-run `gbrain post-upgrade` after fixing local permissions (database migrations run on the brain host).'
+      : 'Run `gbrain apply-migrations --yes` manually to retry.');
     report.warnings.push(`apply-migrations failed: ${msg}`);
   }
 

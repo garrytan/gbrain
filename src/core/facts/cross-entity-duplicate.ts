@@ -19,7 +19,7 @@
  *   recommends a `forget(id)` that would expire both copies.
  */
 import type { BrainEngine } from '../engine.ts';
-import { factWithdrawalSubjectSql, onOwnedMemoryPageSql, withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { factWithdrawalSubjectSql, memberFactAdmitSql, onOwnedMemoryPageSql, withdrawalCoversFactSql } from '../access/member-facts.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { normalizeSlugPrefix, slugUnderBoundPrefixes } from '../ops/context.ts';
@@ -67,6 +67,10 @@ interface CandidateRow {
 
 const MAX_MATCHES = 5;
 
+function meaningfulOperators(text: string): string {
+  return (text.match(/(?:<=|>=|!=|==|[<>≤≥≠=+\-−])/g) ?? []).join(' ');
+}
+
 function allowedByPrefixes(row: { entity_slug: string | null; source_markdown_slug: string | null }, prefixes: readonly string[] | null | undefined): boolean {
   if (!prefixes) return true;
   if (prefixes.length === 0) return false;
@@ -99,10 +103,11 @@ function buildVisibilityClause(opts: {
   let paramIdx = opts.nextParam;
 
   if (opts.memberPageSlug) {
-    // Member-page saves read only the member's own page while still enforcing entity-page restrictions.
+    // Member-page saves enforce live page readers/folder policy (memberFactAdmitSql) plus entity-page restrictions.
     parts.push(`AND f.source_markdown_slug = $${paramIdx++}`);
     params.push(opts.memberPageSlug);
     if (opts.remote) {
+      parts.push(`AND ${memberFactAdmitSql('f')}`);
       parts.push(`AND ${privateEntityFilterForCaller('f', true)}`);
     }
   } else {
@@ -186,8 +191,12 @@ export async function findCrossEntityDuplicates(
 
     const matches: CrossEntityDuplicateMatch[] = [];
     const seen = new Set<number>();
+    const savedOps = meaningfulOperators(trimmed);
+    const vetoMode = exactRows.length > 0 ? await readDedupVetoMode(engine) : null;
     for (const row of exactRows) {
       if (!allowedByPrefixes(row, opts.slugPrefixes)) continue;
+      if (meaningfulOperators(row.fact) !== savedOps) continue;
+      if (vetoMode && claimsDivergeWithVeto(trimmed, row.fact, { mode: vetoMode })) continue;
       const id = Number(row.id);
       if (seen.has(id)) continue;
       seen.add(id);
@@ -197,6 +206,8 @@ export async function findCrossEntityDuplicates(
     if (matches.length >= 3) return matches;
 
     // Semantic near-identical check (reuses the saved row's stored embedding; zero extra provider calls).
+    // Wrapped separately so a semantic-stage error never drops exact matches already found.
+    try {
     const [savedRow] = await engine.executeRaw<{ embedding: unknown; embedding_model: string | null }>(
       `SELECT embedding, embedding_model FROM facts
        WHERE id = $1 AND source_id = $2
@@ -251,7 +262,7 @@ export async function findCrossEntityDuplicates(
     );
 
     if (semanticRows.length === 0) return matches;
-    const vetoMode = await readDedupVetoMode(engine);
+    const semanticVetoMode = vetoMode ?? await readDedupVetoMode(engine);
     for (const row of semanticRows) {
       if (matches.length >= MAX_MATCHES) break;
       const id = Number(row.id);
@@ -261,11 +272,15 @@ export async function findCrossEntityDuplicates(
       if (!candEmbedding || candEmbedding.length !== savedEmbedding.length) continue;
       const score = cosineSimilarity(savedEmbedding, candEmbedding);
       if (score < floor) continue;
-      if (claimsDivergeWithVeto(trimmed, row.fact, { mode: vetoMode })) continue;
+      if (claimsDivergeWithVeto(trimmed, row.fact, { mode: semanticVetoMode })) continue;
       seen.add(id);
       matches.push({ id, entitySlug: row.entity_slug, match: 'near_duplicate' });
     }
     return matches;
+    // silent-read-ok: preserve exact matches if the optional semantic lookup fails
+    } catch { // capability-refusal-ok: degrade to exact matches on any engine
+      return matches;
+    }
   // silent-read-ok: advisory cross-entity duplicate notice is non-blocking; a lookup failure must never fail an already-committed remember
   } catch { // capability-refusal-ok: advisory notice degrades cleanly to omitted notice on any engine
     return [];

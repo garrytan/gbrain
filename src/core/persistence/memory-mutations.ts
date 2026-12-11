@@ -9,6 +9,7 @@ import type { OperationContext } from '../ops/contract.ts';
 import { opError, OperationError, verbError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope, validatePageSlug } from '../ops/context.ts';
+import { hasScope } from '../scope.ts';
 import { isNullLikeEntity } from '../facts/write-single.ts';
 import { isFactWithdrawn, planFactWithdrawal } from '../facts/withdrawal.ts';
 import { inferFactSubject, isEntityInferenceEnabled, type InferredVia } from '../facts/subject-infer.ts';
@@ -342,10 +343,17 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
  */
 function callerCanReadWriteSource(ctx: OperationContext, sourceId: string): boolean {
   if (ctx.remote === false) return true;
+  const auth = ctx.auth;
+  if (auth) {
+    if (auth.grantProjectionDegraded || auth.fenceProjectionDegraded || auth.sourceActive === false) return false;
+    if (!hasScope(auth.scopes, 'read')) return false;
+    if (auth.allowedOperations != null && !auth.allowedOperations.includes('recall')) return false;
+  }
   try {
     const scope = federatedSearchScope(ctx, sourceId);
     if (scope.sourceIds) return scope.sourceIds.includes(sourceId);
     return scope.sourceId === sourceId;
+  // silent-read-ok: fail closed when source scope cannot be resolved
   } catch {
     return false;
   }
@@ -369,9 +377,9 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
   const effectiveVisibility: 'world' | 'private' = response.held || intent?.visibility === 'private' ? 'private' : 'world';
   if (!opts.replay && ctx.emitNotice && !response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string' && callerCanReadWriteSource(ctx, row.source_id)) {
     const savedEntity = typeof response.entity_slug === 'string' ? response.entity_slug : null;
-    // silent-read-ok: advisory duplicate notice degrades cleanly if read eligibility config cannot be read
-    const eligibility = await resolveReadEligibility(ctx).catch(() => undefined);
-    const dupes = await findCrossEntityDuplicates(ctx.engine, {
+    // silent-read-ok: fail closed (skip advisory lookup) if read eligibility cannot be resolved so caller trust floor is never dropped
+    const eligibility = await resolveReadEligibility(ctx).catch(() => null);
+    const dupes = eligibility === null ? [] : await findCrossEntityDuplicates(ctx.engine, {
       sourceId: row.source_id,
       savedId,
       fact: intent.fact,

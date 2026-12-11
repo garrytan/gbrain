@@ -57,8 +57,8 @@ function walkNativeFileTarget(
           // (handles APFS multibyte names >255 UTF-8 bytes when full path also exceeds PATH_MAX).
           let dirEntries: string[];
           try { dirEntries = readdirSync(parent); } catch { throw fileNameTooLong(); }
-          const normName = name.normalize('NFC');
-          if (dirEntries.some(entry => entry === name || entry.normalize('NFC') === normName)) throw fileNameTooLong();
+          const normLower = name.normalize('NFC').toLowerCase();
+          if (dirEntries.some(entry => entry === name || entry.normalize('NFC').toLowerCase() === normLower)) throw fileNameTooLong();
           absent = true;
           hitNameTooLong = true;
           break;

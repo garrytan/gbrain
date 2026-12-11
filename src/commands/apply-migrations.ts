@@ -665,7 +665,26 @@ async function applyParsed(cli: ApplyMigrationsArgs, args: string[]): Promise<{ 
   }
 
   if (isThinClient(config)) {
-    const cleared = !cli.list && !cli.dryRun && clearThinClientStaleV06031(loadCompletedMigrations());
+    let cleared = false;
+    if (!cli.list && !cli.dryRun) {
+      try {
+        cleared = clearThinClientStaleV06031(loadCompletedMigrations());
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const failure = opError(
+          'storage_error',
+          `Could not clear stale thin-client v0.60.31 migration ledger state: ${msg}`,
+          'Check write permissions on your local ~/.gbrain/migrations/completed.jsonl file, then re-run: gbrain post-upgrade',
+        );
+        if (cli.json) {
+          await writeJsonDocument(JSON.stringify({ status: 'repair_failed', installed, error: failure.message, recover: failure.suggestion }));
+        } else {
+          console.error(failure.message);
+          console.error(failure.suggestion);
+        }
+        return { exitCode: 1, failure };
+      }
+    }
     const message = 'Thin-client install (no local database); host brain manages migrations.';
     const sharedPreview = cli.dryRun && cli.specificMigration === '0.53.0'
       ? await migrations.find(m => m.version === '0.53.0')?.preview?.({ dryRun: true, yes: cli.yes, noAutopilotInstall: cli.noAutopilotInstall })

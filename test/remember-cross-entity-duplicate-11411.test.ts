@@ -27,6 +27,7 @@ import { MUTEABLE_NOTICE_CODES } from '../src/core/ops/notices.ts';
 import { findCrossEntityDuplicates } from '../src/core/facts/cross-entity-duplicate.ts';
 import { crossEntityDuplicateNotice } from '../src/core/interop-notices.ts';
 import { buildAmbientWritebackSection } from '../src/core/facts/writeback-instructions.ts';
+import { buildMcpInstructions } from '../src/mcp/instructions.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
@@ -70,6 +71,12 @@ describe('#11411: writeback instructions include concise lookup-before-save guid
     expect(section).toContain('target write source');
     expect(section).toContain('forget');
     expect(section.split('\n').length).toBeLessThanOrEqual(15);
+
+    const noRecallSection = buildMcpInstructions({
+      writeback: { mode: 'salient', transientTtl: '3d', visibility: 'world', extractFactsAvailable: false },
+      tools: { callable: name => name === 'remember' || name === 'forget' },
+    });
+    expect(noRecallSection).not.toContain('call recall on the claim');
   });
 
   test('registers cross_entity_duplicate as a muteable info notice', () => {
@@ -400,6 +407,46 @@ for (const backend of testBackends()) describe(`[${backend}] #11411: remember cr
         provenance: 'local replay test, 2026-12-10',
       });
       expect(replayCall.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      // #1 (Astra R2): credential limited to remember+forget (no recall op) must NOT receive cross_entity_duplicate.
+      const mutOnlyRemote = withNotices(ctx, {
+        remote: true,
+        auth: {
+          token: 'fixture',
+          clientId: 'remember-forget-only',
+          scopes: ['read', 'write'],
+          allowedOperations: ['remember', 'forget'],
+          sourceId: 'default',
+        },
+      });
+      const rMutOnly = await callOp(mutOnlyRemote.ctx, 'remember', {
+        fact: prefixLimitClaim,
+        entity: 'projects/mut-only-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'remote mut-only session, 2026-12-10',
+      });
+      expect(rMutOnly.status).toBe('inserted');
+      expect(mutOnlyRemote.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      // #4 (Astra R2): opposite comparison operators (< vs >) share a withdrawal fingerprint but are distinct rules.
+      await callOp(ctx, 'remember', {
+        fact: 'Alert when temperature < 10.',
+        entity: 'projects/sensor-a-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'local session, 2026-12-10',
+      });
+      const opDiff = withNotices(ctx, { remote: false });
+      const rOpDiff = await callOp(opDiff.ctx, 'remember', {
+        fact: 'Alert when temperature > 10.',
+        entity: 'projects/sensor-b-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'local session, 2026-12-10',
+      });
+      expect(rOpDiff.status).toBe('inserted');
+      expect(opDiff.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
     }, { databaseUrl });
   }, 120_000);
 });

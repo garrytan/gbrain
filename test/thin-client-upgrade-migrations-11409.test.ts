@@ -14,14 +14,16 @@
  *    `v0_60_31.orchestrator`, real `applyMigrations`, real `migrationLedgerSummary`,
  *    and real `describeMigrationFailure` with isolated `GBRAIN_HOME`.
  */
-import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { v0_60_31 } from '../src/commands/migrations/v0_60_31.ts';
 import { applyMigrations } from '../src/commands/apply-migrations.ts';
 import { describeMigrationFailure } from '../src/commands/upgrade.ts';
+import { doctorReportRemote } from '../src/commands/doctor/report-remote.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { loadCompletedMigrations } from '../src/core/preferences.ts';
 import { migrationLedgerSummary } from '../src/core/migration-ledger.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -225,4 +227,60 @@ describe('#11409: thin-client upgrade skips local DB migrations and recovers sta
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  test('unwritable ledger on thin-client recovery returns structured failure with client-valid recovery step', async () => {
+    const home = makeThinClientHome('gbrain-thin-11409-ro-');
+    const file = writeLedger(home, [
+      { ts: '2026-11-02T00:00:01.000Z', version: '0.60.31', status: 'partial', phases: [{ name: 'connect', status: 'failed', detail: 'No database URL' }] },
+      { ts: '2026-11-19T00:00:01.000Z', version: '0.60.31', status: 'partial', phases: [{ name: 'connect', status: 'failed', detail: 'No database URL' }] },
+      { ts: '2026-12-10T00:00:01.000Z', version: '0.60.31', status: 'partial', phases: [{ name: 'connect', status: 'failed', detail: 'No database URL' }] },
+    ]);
+    const migDir = join(home, '.gbrain', 'migrations');
+    chmodSync(file, 0o444);
+    chmodSync(migDir, 0o555);
+    try {
+      if (process.getuid?.() !== 0) {
+        await withEnv({ HOME: home, GBRAIN_HOME: home, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined }, async () => {
+          const res = await applyMigrations(['--yes', '--non-interactive']);
+          expect(res.exitCode).toBe(1);
+          expect(res.failure?.suggestion).toContain('gbrain post-upgrade');
+          expect(res.failure?.suggestion).not.toContain('apply-migrations --yes');
+        });
+      }
+    } finally {
+      chmodSync(migDir, 0o755);
+      chmodSync(file, 0o644);
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+});
+
+describe('#11409: remote doctor ignores thin_client_no_local_db retry marker', () => {
+  let engine: PGLiteEngine;
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  }, 120_000);
+  afterAll(async () => {
+    await engine.disconnect();
+  });
+
+  test('doctorReportRemote does not warn about host migrations after thin-client stale v0.60.31 retry marker', async () => {
+    const home = makeThinClientHome('gbrain-thin-11409-doc-');
+    try {
+      writeLedger(home, [
+        { ts: '2026-11-02T00:00:01.000Z', version: '0.60.31', status: 'partial', phases: [{ name: 'connect', status: 'failed', detail: 'No database URL' }] },
+        { ts: '2026-12-10T00:00:01.000Z', version: '0.60.31', status: 'retry', reason: 'thin_client_no_local_db' },
+      ]);
+      await withEnv({ HOME: home, GBRAIN_HOME: home, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined }, async () => {
+        const report = await doctorReportRemote(engine, { remote: true });
+        const migCheck = report.checks.find(c => c.name === 'minions_migration');
+        expect(migCheck).toBeUndefined();
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
