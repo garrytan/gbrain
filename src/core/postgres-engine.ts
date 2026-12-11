@@ -3904,8 +3904,7 @@ Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entr
 
 import { Part7FactsSqlMembers } from './engine-sql/part7-facts-facade.ts';
 import { Track2RepairSqlFacade } from './engine-sql/track2-repair-facade.ts';
-import { PART7B_SQL_FACADES } from './engine-sql/part7b-facades.ts';
-import { PART8_SQL_FACADES } from './engine-sql/part8-facades.ts';
+import { PART7B_SQL_FACADES, PART8_SQL_FACADES } from './engine-sql/part8-facades.ts';
 import type { FactsRepairMembers } from './engine-members/facts-repair-composition.ts';
 export interface PostgresEngine extends FactsRepairMembers {}
 for (const facade of [Track2RepairSqlFacade, Part7FactsSqlMembers, ...PART7B_SQL_FACADES, ...PART8_SQL_FACADES]) Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(facade.prototype)).filter(([name]) => name !== 'constructor')));

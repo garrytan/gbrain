@@ -35,7 +35,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
 import { runAppleContactsEnrichment, type EnrichDeps } from './enrich.ts';
-import { withConnectorSync, pendingConnectorResult, rethrowConnectorWriteError, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
+import { withConnectorSync, pendingConnectorResult, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { abortsManagedRun, ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
@@ -405,10 +405,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     state.item_holds = holds.finish();
     await save(true);
     await holds.complete();
-    if (!managed) await engine.markSourceSynced(sourceId).catch((e: unknown) => {
-      rethrowConnectorWriteError(e);
-      log(`[apple-contacts] ${sourceId}: the last sync time was not recorded (${e instanceof Error ? e.message : String(e)})`);
-    });
+    if (!managed) await engine.markSourceSynced(sourceId).catch(() => undefined);
   } catch (error) {
     if (stopsRun(error) && !(error as { name?: string }).name?.startsWith('Lock')) {
       try { state.item_holds = holds.holds.finish().state; await save(false); } catch { /* the original error is what the caller sees */ }

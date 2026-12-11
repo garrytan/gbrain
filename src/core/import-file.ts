@@ -1884,10 +1884,9 @@ export async function importImageFile(
     // error). Legacy rows without `ocr_status` count as OCR'd when they hold
     // OCR text.
     const seal = await engine.readImageSealProbe(sourceOpts.sourceId, imageSlug);
-    const sealed = seal ? [seal] : [];
     const ocrWanted = !opts.noEmbed && process.env.GBRAIN_EMBEDDING_IMAGE_OCR === 'true';
     const ocrDone = (existing.frontmatter as Record<string, unknown>)?.ocr_status === 'done' || existing.compiled_truth.trim() !== '';
-    const indexComplete = !!sealed[0] && (opts.noEmbed || sealed[0].has_visual) && (!ocrWanted || ocrDone);
+    const indexComplete = !!seal && (opts.noEmbed || seal.has_visual) && (!ocrWanted || ocrDone);
     if (indexComplete && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {
       if (opts.prepare) return opts.prepare({ slug: imageSlug, observedRevision: existing.knowledge_revision ?? null, noop: true,
         result: { slug: imageSlug, status: 'skipped', chunks: 0 }, validate: async () => {}, apply: async () => {} });
