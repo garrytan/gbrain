@@ -1,5 +1,5 @@
 /**
- * Carbon MUST 5 / neon NOTE 6: a member's recorded-time reads (get_page and get_versions with known_as_of, bodies and
+ * A member's recorded-time reads (get_page and get_versions with known_as_of, bodies and
  * diffs) filter the citation bullets of a source that member cannot read, exactly as its current-time get_page does.
  * The recorded-time ledger needs a git-backed source (helpers/belief-ledger.ts); the Rust engine has no executeRaw yet,
  * so this covers the PGLite and Postgres arms the shared TS runs on.

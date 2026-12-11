@@ -312,7 +312,7 @@ describe('(b) held transactions: the dispatcher inside a transaction and the tra
       "Object.hasOwn(OWNER_IPC_ROUTES, member) && (OWNER_IPC_ROUTES as Record<string, string>)[member] === 'forward'",
       "typeof method !== 'function'",
       '!Array.isArray(decoded)',
-      'claimed', // the stored-slug claim held: only then does the call carry its stored slug to a callback (EMBER-mu-1c N6)
+      'claimed', // the stored-slug claim held: only then does the call carry its stored slug to a callback
       'controller.signal.aborted',
       'frameOpts.deadlineAt !== undefined && Date.now() >= frameOpts.deadlineAt',
       'open.rerun && noteLostConflict(open.rerun.state, error)',
@@ -1020,7 +1020,7 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
     reach: ['engine[?] x4'],
   },
   "served/stored-slug-claim.ts": {
-    reason: "the owner's stored-slug claim check reads one page snapshot per claimed source, only for a listed write member, inside the caller's member claim, remote mark and access record (EMBER-mu-1c N1 + CARBON-1)",
+    reason: "the owner's stored-slug claim check reads one page snapshot per claimed source, only for a listed write member, inside the caller's member claim, remote mark and access record",
     reach: ['reader.readPageSnapshot x2'],
   },
 };
