@@ -322,4 +322,52 @@ exec "$REAL_BUN" "$@"
       rmSync(root, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('isolates per-shard GBRAIN_HOME without overriding HOME and cleans it up on exit', () => {
+    const { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('fs');
+    const { tmpdir } = require('os');
+    const { join } = require('path');
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-test-shard-home-'));
+    try {
+      for (const dir of ['scripts/lib', 'test', 'evals', 'bin', 'ambient-home', 'user-home']) mkdirSync(join(root, dir), { recursive: true });
+      copyFileSync(SHARD_SH, join(root, 'scripts/test-shard.sh'));
+      copyFileSync(resolve(REPO_ROOT, 'scripts/lib/test-env.sh'), join(root, 'scripts/lib/test-env.sh'));
+      writeFileSync(join(root, 'test/check-home.test.ts'),
+        "import { test } from 'bun:test';\nimport { writeFileSync } from 'fs';\n" +
+        "test('records env', () => { writeFileSync(process.env.ENV_LOG!, JSON.stringify({ home: process.env.HOME, gbrainHome: process.env.GBRAIN_HOME })); });\n");
+      writeFileSync(join(root, 'bin/bun'), [
+        '#!/usr/bin/env bash',
+        'set -eu',
+        'if [ "$1" = run ] && [ "$2" = scripts/sharding.ts ]; then',
+        '  cat',
+        '  exit 0',
+        'fi',
+        '[ "$1" = test ] || exit 1',
+        'exec "$REAL_BUN" "$@"',
+        '',
+      ].join('\n'));
+      chmodSync(join(root, 'bin/bun'), 0o755);
+      const ambientHome = join(root, 'ambient-home');
+      const userHome = join(root, 'user-home');
+      const envLog = join(root, 'env.json');
+      const env = {
+        ...process.env,
+        PATH: `${join(root, 'bin')}:${process.env.PATH}`,
+        REAL_BUN: process.execPath,
+        HOME: userHome,
+        GBRAIN_HOME: ambientHome,
+        ENV_LOG: envLog,
+        GBRAIN_NO_SNAPSHOT: '1',
+        COVERAGE_DIR: '',
+      };
+      execFileSync('bash', [join(root, 'scripts/test-shard.sh'), '1', '1'], { cwd: root, encoding: 'utf-8', env, stdio: 'pipe' });
+      const seen = JSON.parse(readFileSync(envLog, 'utf-8')) as { home: string; gbrainHome: string };
+      expect(seen.home).toBe(userHome);
+      expect(seen.gbrainHome).not.toBe(ambientHome);
+      expect(seen.gbrainHome).toContain('gbrain-shard-1.');
+      expect(existsSync(seen.gbrainHome)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
