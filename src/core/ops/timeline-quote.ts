@@ -1,3 +1,4 @@
+import type { Page } from '../types.ts';
 import { opError, type OperationContext } from './contract.ts';
 import { remoteReadPolicyPart, remoteTargetHidden } from '../persistence/page-visibility.ts';
 import { filterSourceBlocks, hiddenSourceSlugs } from '../timeline-source-blocks.ts';
@@ -72,4 +73,12 @@ export async function assertNoHiddenSourceBlocks(ctx: Pick<OperationContext, 'en
       'Read the page whole (get_page include_content), or ask a reader of the cited page for the text you need.',
       { reason: 'hidden_source_blocks', retryable: false });
   }
+}
+
+/**
+ * A local `--as <member>` preview of a page: the body without the citation bullets whose cited page the member cannot
+ * read, as get_page gives that member. The preview keeps every other part of the operator's read (the fences stay).
+ */
+export async function withoutHiddenCitationBullets(ctx: Pick<OperationContext, 'engine'>, page: Page): Promise<Page> {
+  return { ...page, compiled_truth: await withoutHiddenSourceBullets(ctx, page.source_id, page.compiled_truth), timeline: await withoutHiddenSourceBullets(ctx, page.source_id, page.timeline ?? '') };
 }
