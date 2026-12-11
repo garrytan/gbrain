@@ -19,6 +19,7 @@ use crate::Store;
 use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::links::no_nul;
 use crate::trust::fingerprint::WithdrawalMatcher;
+use crate::trust::withdrawals::fact_withdrawal_keys;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -135,7 +136,7 @@ impl Store {
         };
         let hashes = WithdrawalMatcher::load(&*read)?.hashes(&f.fact);
         let mut withdrawn = false;
-        for key in self.list_fact_withdrawal_keys(&f.source_id, i64::MAX)? {
+        for key in fact_withdrawal_keys(&*read, &f.source_id)? {
             if key.visibility == f.visibility
                 && hashes.contains(&key.fact_hash)
                 && covers_fact(&*read, &f, &key.subject)?

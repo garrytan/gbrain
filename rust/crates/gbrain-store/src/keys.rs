@@ -106,6 +106,9 @@ pub const TELEMETRY_CHRONICLE_ROW: u8 = 0x0E; // chronicle_page_state
 pub const TELEMETRY_CHRONICLE_RESERVATION: u8 = 0x0F; // chronicle_judge_reservations
 pub const TELEMETRY_CHRONICLE_SEQUENCE: u8 = 0x10; // the chronicle_judge_reservations id sequence
 pub const TELEMETRY_ACCESS_READ_LOG: u8 = 0x11; // access_read_log
+pub const TELEMETRY_MIGRATION_IMPACT: u8 = 0x12; // migration_impact_log
+pub const TELEMETRY_MIGRATION_IMPACT_SEQUENCE: u8 = 0x13; // migration_impact_log id sequence
+pub const TELEMETRY_MIGRATION_IMPACT_BY_JOB: u8 = 0x14; // migration_impact_log_attribution_idx
 /// Family `jobs`, the `dream_synthesis_completions` archive (`jobs/synthesis_completions.rs`).
 pub const DREAM_SYNTHESIS_COMPLETION: u8 = b'f';
 /// Family `entity_identities` (`entity_identities.rs`).

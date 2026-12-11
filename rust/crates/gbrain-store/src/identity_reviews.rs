@@ -14,7 +14,7 @@
 //! or not at all, and applies run one at a time (the advisory lock of the SQL).
 
 use crate::alias_fanout_reads::reject_nul;
-use crate::cli_reads::entities::{is_collapsed, is_retired};
+use crate::cli_reads::entities::is_collapsed;
 use crate::cli_reads::pg_text::timestamptz_text;
 use crate::entity_identities::{
     IdentityRecord, all_records, group_key, group_pages, record, row_key,
@@ -27,6 +27,7 @@ use crate::identity_auto::{
     unlink_covered,
 };
 use crate::kv::{KvRead, KvWrite, scan_prefix};
+use crate::pages::is_retired;
 use crate::pages::{PageRecord, all_pages, read_page};
 use crate::sources::read_source;
 use crate::{Store, keys, put_json};

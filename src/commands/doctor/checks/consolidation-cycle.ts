@@ -141,11 +141,7 @@ export async function checkPoolBudget(_engine: BrainEngine): Promise<Check> {
     const perWorkerPool = Math.min(2, resolvePoolSize(2));
     return computePoolBudgetCheck(maxConnections, parentPool, perWorkerPool);
   } catch (err) {
-    return {
-      name: 'pool_budget',
-      status: 'ok',
-      message: `Skipped (${err instanceof Error ? err.message : String(err)})`,
-    };
+    return checkError('pool_budget', 'compute the connection pool budget', err, { details: { health: 'unknown' } });
   }
 }
 

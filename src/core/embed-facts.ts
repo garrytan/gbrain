@@ -13,10 +13,9 @@ import type { OperationContext } from './ops/contract.ts';
 import { OperationError, opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
 import { validateEmbedFactsOptions, type EmbedFactsOptions } from './embed-facts-options.ts';
-import { AUDIT_ROW_SOURCES } from './facts/audit-sources.ts';
 import { resolveMaxChunkTokens } from './embedding-input-limit.ts';
 import { estimateTokens } from './chunkers/token-estimate.ts';
-import { eligibleFactEmbedding, eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX } from './facts/embedding-identity.ts';
+import { eligibleFactEmbedding, eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding, readOversizedStaleFacts, oversizedFactLine, OVERSIZED_FACT_FIX , AUDIT_ROW_SOURCES } from './facts/embedding-identity.ts';
 import { factFingerprintsLateralSql } from './facts/withdrawal-join-sql.ts';
 
 export interface EmbedFactsOpts extends EmbedFactsOptions {
@@ -94,12 +93,8 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
   await authorize(engine);
   const model = getEmbeddingModel();
   const dims = getEmbeddingDimensions();
+  const census = () => engine.readStaleFactEmbeddingCensus({ sourceId: opts.sourceId, model, dims, afterId: '0', lastId: '0', limit: 0 });
   const params = [opts.sourceId, [...AUDIT_ROW_SOURCES], model, dims];
-  const census = async () => {
-    const [row] = await engine.executeRaw<{ count: string; last_id: string }>(
-      `SELECT count(*)::text AS count, COALESCE(max(f.id),0)::text AS last_id FROM facts f ${factFingerprintsLateralSql('f', 'fp')} WHERE ${eligibleScan}`, params);
-    return { count: Number(row.count), lastId: row.last_id };
-  };
   const initial = await census();
   const maxFacts = migrationDrain ? initial.count : opts.maxFacts ?? 100;
   const maxTokens = resolveMaxChunkTokens();
@@ -154,19 +149,11 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
   while (result.attempted < maxFacts) {
     if (budgetStop()) { result.stopped = 'time_budget'; break; }
     if (signal.aborted) { result.stopped = 'aborted'; result.failures++; break; }
-    const candidates = await engine.executeRaw<PendingFact & { not_withdrawn: boolean }>(
-      `WITH candidate AS MATERIALIZED (
-         SELECT f.id, f.source_id, f.fact, f.entity_slug, f.source_markdown_slug, f.visibility, f.xmin::text AS version
-           FROM facts f
-          WHERE ${eligibleCandidate} AND f.id > $5::bigint AND f.id <= $6::bigint
-          ORDER BY f.id LIMIT $7
-       )
-       SELECT f.id::text, f.fact, f.version, (${notWithdrawnBatch}) AS not_withdrawn
-         FROM candidate f ${factFingerprintsLateralSql('f', 'fp')}
-        ORDER BY f.id`, [...params, afterId, initial.lastId, Math.min(batchSize, maxFacts - result.attempted)]);
-    if (!candidates.length) break;
-    const lastId = candidates[candidates.length - 1].id;
-    const fitting = candidates.filter(row => row.not_withdrawn && estimateTokens(row.fact) <= maxTokens);
+    const batch = await engine.listStaleFactEmbeddingBatch({ sourceId: opts.sourceId, model, dims,
+      afterId, lastId: initial.lastId, limit: Math.min(batchSize, maxFacts - result.attempted) });
+    if (!batch.length) break;
+    const lastId = batch[batch.length - 1].id;
+    const fitting = batch.filter(row => row.not_withdrawn && estimateTokens(row.fact) <= maxTokens);
     if (!fitting.length) { afterId = lastId; continue; }
     result.attempted += fitting.length;
     try {
@@ -196,6 +183,7 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
         vector.length !== dims || !vector.every(Number.isFinite))) {
         throw new Error('Embedding provider returned an incomplete or invalid fact batch');
       }
+      const columnType = shape.columnType;
       const installed = await engine.transaction(async tx => {
         await opts.assertOwned?.(tx);
         const current = await tx.executeRaw('SELECT id FROM sources WHERE id=$1 AND incarnation=$2::uuid AND archived=false FOR SHARE',
@@ -207,18 +195,13 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
         if (await tx.getConfig('embedding_model') !== dbModel || await tx.getConfig('embedding_dimensions') !== dbDims) {
           throw new Error('Embedding model changed during fact backfill; rerun the scoped preview');
         }
-        let count = 0;
-        for (let i = 0; i < fitting.length; i++) {
-          signal.throwIfAborted();
-          const rows = await tx.executeRaw(
-            `UPDATE facts f SET embedding=$7::${shape.columnType}, embedded_at=now(),
-             embedding_model=$3,embedded_text_hash=md5(f.fact)
-             WHERE ${eligible} AND f.id=$5::bigint AND f.xmin::text=$6 RETURNING f.id::text`,
-            [...params, fitting[i].id, fitting[i].version, `[${Array.from(vectors[i]).join(',')}]`]);
-          count += rows.length;
-        }
         signal.throwIfAborted();
-        return count;
+        // One install call per batch: its config and source re-checks run once, and the rows install whole.
+        const { installed } = await tx.installFactEmbeddings({ sourceId: opts.sourceId, incarnation: source.incarnation,
+          model, dims, columnType, expect: { model: dbModel ?? '', dims: dbDims ?? '' }, signal,
+          rows: fitting.map((row, i) => ({ id: row.id, version: row.version, embedding: `[${Array.from(vectors[i]).join(',')}]` })) });
+        signal.throwIfAborted();
+        return installed;
       });
       result.embedded += installed;
       if (installed !== fitting.length) {

@@ -39,6 +39,8 @@ listTakeRowsForPage(pageId: number): Promise<Array<{ row_num: number; claim: str
 listCatalogForeignKeys(): Promise<GraduationCatalogSql.CatalogForeignKey[]>;
 listHeldFenceTakeRows(spec: HeldFenceTakeSpec): Promise<HeldFenceTakeRow[]>;
 readTakeRowTrust(pageId: number, rowNum: number): Promise<{ id: number; claim: string; trust_tier: string } | null>;
+/** The take supersession repair's reprojection: sets the stored `superseded_by` of page `pageId`'s take at `rowNum` (null clears it); nothing else on the row moves. */
+setTakeSupersededBy(pageId: number, rowNum: number, supersededBy: number | null): Promise<void>;
 countZeroWeightWithTakes(): Promise<{ zero_weight_with_takes: number; nonzero_weight: number }>;
 listStaleSyncSourceIds(): Promise<string[]>;
 readSoleSourceId(): Promise<string | null>;

@@ -60,9 +60,7 @@ export async function recordReasonTombstones(tx: BrainEngine, input: { sourceId:
   if (recheck.status === 'no_repository') throw scanFailed(input.sourceId, input.rawId, 'the Git checkout scanned before the purge is gone');
   const hits = [...plan.hits, ...(recheck.status === 'complete' ? recheck.hits : [])];
   if (!hits.length) return 0;
-  return (await tx.executeRaw(`INSERT INTO reason_purge_tombstones(source_id, commit_sha, path)
-    SELECT $1, t.c, t.p FROM unnest($2::text[], $3::text[]) AS t(c, p) ON CONFLICT DO NOTHING RETURNING 1`,
-  [input.sourceId, hits.map(hit => hit.commit), hits.map(hit => hit.path)])).length;
+  return tx.writeReasonPurgeTombstones(input.sourceId, hits.map(hit => ({ commit_sha: hit.commit, path: hit.path })));
 }
 
 /** A Git effect a worker is running may have its commit message in flight: the purge waits for it. */
@@ -96,7 +94,7 @@ export async function redactGitEffectReasons(tx: BrainEngine, sourceId: string, 
       const kept = listed.filter(trailer => !carries(trailer));
       if (kept.length) data.commit_trailers = kept; else delete data.commit_trailers;
     }
-    await tx.executeRaw('UPDATE persistence_effects SET data = $2::text::jsonb WHERE id = $1::bigint', [row.id, JSON.stringify(data)]);
+    await tx.setPurgeEffectData(row.id, data);
     redacted++;
   }
   return redacted;
@@ -136,7 +134,7 @@ export async function stripPageGitNotes(tx: BrainEngine, sourceId: string, slug:
       if (reasonTrailer(legacy) || (Array.isArray(listed) && listed.some(reasonTrailer))) throw gitCommitRunning(row.request_id);
       continue;
     }
-    await tx.executeRaw('UPDATE persistence_effects SET data = $2::text::jsonb WHERE id = $1::bigint', [row.id, JSON.stringify(data)]);
+    await tx.setPurgeEffectData(row.id, data);
     stripped++;
   }
   return stripped;

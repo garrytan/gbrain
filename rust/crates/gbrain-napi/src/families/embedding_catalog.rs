@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::store_binding::{Brain, required};
 use gbrain_store::facts::doctor::CoverageQuery;
+use gbrain_store::facts::embed_backfill::{InstallQuery, StaleFactQuery};
 
 /// `readChunkVectorColumn(column)` and `hasStoredVectors(store)`: the one name each reads.
 #[derive(Deserialize)]
@@ -22,6 +23,32 @@ struct NameArgs {
 
 #[napi]
 impl Brain {
+    /// `readStaleFactEmbeddingCensus(opts)`: the stale-fact count and stable upper id bound.
+    #[napi]
+    pub fn read_stale_fact_embedding_census<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: StaleFactQuery = required(args, "readStaleFactEmbeddingCensus args")?;
+            s.read_stale_fact_embedding_census(&a)
+        })
+    }
+
+    /// `listStaleFactEmbeddingBatch(opts)`: one stable ordered stale-fact batch with opaque versions.
+    #[napi]
+    pub fn list_stale_fact_embedding_batch<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: StaleFactQuery = required(args, "listStaleFactEmbeddingBatch args")?;
+            s.list_stale_fact_embedding_batch(&a)
+        })
+    }
+
     /// `readEmbeddingColumnTypmod(table)`: resolves `[{ dim }]` or `[]`.
     #[napi]
     pub fn read_embedding_column_typmod<'env>(
@@ -118,6 +145,20 @@ impl Brain {
         self.run(env, move |s| {
             let a: CoverageQuery = required(args, "countStaleFactEmbeddings args")?;
             s.count_stale_fact_embeddings(&a)
+        })
+    }
+
+    /// `installFactEmbeddings(opts)`: atomically rechecks source/config identity and applies
+    /// only the fact embedding rows whose opaque versions still match.
+    #[napi]
+    pub fn install_fact_embeddings<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: InstallQuery = required(args, "installFactEmbeddings args")?;
+            s.install_fact_embeddings(&a)
         })
     }
 }

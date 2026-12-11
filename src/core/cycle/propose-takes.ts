@@ -44,6 +44,7 @@ import { BaseCyclePhase, CYCLE_DEADLINE_RESERVE_MS, type ScopedReadOpts, type Ba
 import { locateOutsideCode, unclosedCodeFenceStart } from '../fence-scan.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { defaultTimeoutMsFor } from '../minions/handler-timeouts.ts';
+import { supersedeStalePendingProposals } from '../take-proposals.ts';
 import {
   PROPOSE_TAKES_CALL_TIMEOUT_KEY, PROPOSE_TAKES_CALL_TIMEOUT_MAX_MS, PROPOSE_TAKES_CALL_TIMEOUT_MIN_MS, readPhaseConfigNumber,
 } from './phase-config-values.ts';
@@ -1019,8 +1020,8 @@ class ProposeTakesPhase extends BaseCyclePhase {
         [sourceId, page.slug, cacheKeys, promptVersion],
       );
       if (cached.length > 0) {
-        result.cache_hits += 1;
-        continue;
+        await supersedeStalePendingProposals(engine, sourceId, page.slug, cacheKeys, promptVersion);
+        result.cache_hits += 1; continue;
       }
       result.cache_misses += 1;
 
@@ -1112,7 +1113,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
       const fresh = proposals.filter(p => !rejected.has(p.claim_text));
       result.rejected_claims_skipped += proposals.length - fresh.length;
       proposals = fresh;
-
+      await supersedeStalePendingProposals(engine, sourceId, page.slug, cacheKeys);
       // Write proposals to take_proposals. #2138: the idempotency key is
       // per-CLAIM — take_proposals_idempotency_idx folds md5(claim_text) into
       // the per-page tuple (migration v125), so a multi-claim page keeps every

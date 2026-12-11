@@ -10,11 +10,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::Store;
-use crate::cli_reads::entities::is_retired;
 use crate::cli_reads::pg_text::fm_value;
 use crate::env::iso;
 use crate::error::Result;
 use crate::mention_state::{mention_due, read_page_state};
+use crate::pages::is_retired;
 use crate::pages::{PageRecord, all_pages, read_page};
 
 /// One entity page of the gazetteer.

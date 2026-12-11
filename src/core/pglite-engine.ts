@@ -3482,12 +3482,7 @@ export class PGLiteEngine implements BrainEngine {
   async transitionDecideProposal(id: number, from: decideProposals.ProposalStatus, to: decideProposals.ProposalStatus, state?: { before?: string | null; after?: string | null }) { return decideProposals.transitionDecideProposal(this, id, from, to, state); }
   async listDecideProposedPairs(sourceId: string, factId: number) { return decideProposals.listDecideProposedPairs(this, sourceId, factId); }
   async insertDecideReviewProposal(p: decideProposals.NewReviewProposal) { return decideProposals.insertDecideReviewProposal(this, p); }
-  async listDecideReviewProposals(status: string) { return decideProposals.listDecideReviewProposals(this, status); }
-  async getDecideReviewProposal(id: number, lock?: boolean) { return decideProposals.getDecideReviewProposal(this, id, lock); }
-  async transitionDecideReviewProposal(id: number, from: string, to: string) { return decideProposals.transitionDecideReviewProposal(this, id, from, to); }
-  async listDecideReviewProposalIds(sweepId: string, includeWithdrawals: boolean) { return decideProposals.listDecideReviewProposalIds(this, sweepId, includeWithdrawals); }
-  async readProposalReviewRates() { return decideProposals.readProposalReviewRates(this); }
-  async listDueDecideReviewQueue(kind: string, sourceId: string, limit: number) { return decideProposals.listDueDecideReviewQueue(this, kind, sourceId, limit); }
+
   async applyDecideReviewQueue(op: decideProposals.ReviewQueueOp) { return decideProposals.applyDecideReviewQueue(this, op); }
   async listDueDecideSweepDeferred(sourceId: string, limit: number) { return decideProposals.listDueDecideSweepDeferred(this, sourceId, limit); }
   async applyDecideSweepDeferred(sourceId: string, op: decideProposals.SweepDeferredOp) { return decideProposals.applyDecideSweepDeferred(this, sourceId, op); }
@@ -3548,3 +3543,10 @@ Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entrie
 import { PgliteChatUsageFacadeMembers } from './pglite-engine/chat-usage-facade-members.ts';
 export interface PGLiteEngine extends Pick<PgliteChatUsageFacadeMembers, keyof PgliteChatUsageFacadeMembers> {}
 Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PgliteChatUsageFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));
+
+import { Part7FactsSqlMembers } from './engine-sql/part7-facts-facade.ts';
+import type { Part7FactsMembers } from './engine-members/part7-facts.ts';
+import { Track2RepairSqlFacade } from './engine-sql/track2-repair-facade.ts';
+import type { RepairTrack2Members } from './engine-members/track2-repair.ts';
+export interface PGLiteEngine extends Part7FactsMembers, RepairTrack2Members {}
+for (const facade of [Track2RepairSqlFacade, Part7FactsSqlMembers]) Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(facade.prototype)).filter(([name]) => name !== 'constructor')));

@@ -1,9 +1,12 @@
 import type { PurgeVersionBodyQuery, PurgeVersionBodyRow } from '../../engine-sql/segmented-purge-writes.ts';
+import { LARGE_PAGE_VERSIONS_KEPT } from '../../page-body/limits.ts';
+
 /** Page version members (BrainEngine createVersion, getVersions). `revertToVersion` is not served: it reads pages through raw SQL. */
 import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-state/version-types.ts';
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
 import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { throwIfRequestAborted } from '../../request-signal.ts';
 
 /**
  * A segmented page is refused (the store answers `invalid_state` before it writes): PGLite versions it as a reference
@@ -46,3 +49,18 @@ export const stampVersionChangeReason: StoreMember<[spec: { pageId: number; afte
 export const listPurgeVersionBodies: StoreMember<[query: PurgeVersionBodyQuery], PurgeVersionBodyRow[]> = async (brain, query) =>
   storeCall({ member: 'listPurgeVersionBodies' }, () => brain.listPurgeVersionBodies({ sourceId: query.sourceId, pageIds: [...query.pageIds],
     after: query.after, needle: query.needle, escaped: query.escaped }));
+
+/** GST-2497: the holding-page version cap the fence fact append runs (engine-sql/version-prune.ts); answers how many it deleted. */
+export const pruneHoldingPageVersions: StoreMember<[pageId: number], number> = async (brain, pageId) => {
+  const member = 'pruneHoldingPageVersions';
+  requireInteger(member, 'page id', pageId);
+  throwIfRequestAborted(); // a cancelled request deletes no version, as the SQL arms' executor refuses each statement
+  return storeCall({ member }, () => brain.pruneHoldingPageVersions(pageId));
+};
+
+/** The number of saved versions of a page (engine-sql/version-prune.ts countPageVersionRows). */
+export const countPageVersionRows: StoreMember<[pageId: number], number> = async (brain, pageId) => {
+  const member = 'countPageVersionRows';
+  requireInteger(member, 'page id', pageId);
+  return Number(await storeCall({ member }, () => brain.countPageVersionRows(pageId)));
+};

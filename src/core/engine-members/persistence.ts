@@ -98,6 +98,8 @@ export interface PersistenceMembers {
   cancelWriteRow(cancel: WriteCancellation): Promise<WriteCancelResult | null>;
   persistenceUpkeepStore(): Promise<import('../engine-sql/persistence-upkeep.ts').PersistenceUpkeepStore>;
   readWriteRequestProgress(id: string, opts?: { signal?: AbortSignal }): Promise<WriteRequestProgress | null>;
+  /** The number of saved versions of a page. */
+  countPageVersionRows(pageId: number): Promise<number>;
   countOutstandingBySource(principalKind: string, principalId: string): Promise<OutstandingBySource[]>;
   listTopologyRecoveries(hostId: string, after: string | null, limit: number): Promise<TopologyChange[]>;
   readTopologyChange(principalId: string, requestId: string): Promise<TopologyChange | null>;
