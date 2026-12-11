@@ -376,18 +376,28 @@ async function citationSlugs(engine: BrainEngine, sourceId: string, pageSlug: st
       resolveBasenameMatches: matches,
     };
     const { links } = await extractBodyLinks(pageSlug, source, 'note', resolver);
+    const live = async (slug: string) => (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`,
+      [sourceId, slug])).length > 0;
+    // Carbon r13 MUST A: the bare-path pass (5) does not mask a markdown link's label or a URL, so a path-shaped run
+    // inside one (`[on/off](...)`, `https://example.com/foo/bar`) is not a target. Beside an authored link a bare path
+    // is a target only when it names a live page here; a lone bare path keeps the missing-equals-unreadable rule.
+    const masked = [...source.matchAll(/\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S+/g)].map(m => [m.index, m.index + m[0].length] as const);
+    const kept = links.filter(link => link.pass !== 5 || !masked.some(([from, to]) => link.index >= from && link.index < to));
+    const authored = kept.some(link => link.pass !== 5);
     // Carbon r12 MUST 2: every link in the source is a target (one per link span: the first live candidate of its
     // resolutions, else its first). A candidate in another source is taken as named, never probed there: whether a
     // page exists in a source the caller may not read must not decide which target is judged.
     const spans = new Map<number, LinkCandidate[]>();
-    for (const { index, candidate } of links) spans.set(index, [...(spans.get(index) ?? []), candidate]);
+    for (const { index, candidate, pass } of kept) {
+      if (pass === 5 && authored && (candidate.targetSourceId ?? sourceId) === sourceId && !(await live(candidate.targetSlug))) continue;
+      spans.set(index, [...(spans.get(index) ?? []), candidate]);
+    }
     const targets: CitationTarget[] = [];
     for (const candidates of spans.values()) {
       let pick = candidates[0]!;
       for (const candidate of candidates) {
         const at = candidate.targetSourceId ?? sourceId;
-        if (at !== sourceId || (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1`,
-          [at, candidate.targetSlug])).length) { pick = candidate; break; }
+        if (at !== sourceId || await live(candidate.targetSlug)) { pick = candidate; break; }
       }
       targets.push({ slug: pick.targetSlug, sourceId: pick.targetSourceId ?? sourceId });
     }
