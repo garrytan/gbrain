@@ -171,7 +171,7 @@ async function keylessRowStages(
   } else {
     noEmbedHopped = prioritizePostCollapse(req, noEmbedCollapsed);
   }
-  stampEvidence(noEmbedHopped, { cosineFloor: resolvedMode.evidence_cosine_floor });
+  stampEvidence(noEmbedHopped, { cosineFloor: resolvedMode.evidence_cosine_floor, vectorRan: false });
   return noEmbedHopped;
 }
 
@@ -270,6 +270,7 @@ export async function searchWithoutEmbeddings(
   if (relationalList.length > 0) {
     const r = ensureRelationalEvidenceSlot(noEmbedGated, relationalList, limit, offset, {
       cosineFloor: resolvedMode.evidence_cosine_floor,
+      vectorRan: false,
     }, resolvedMode.relational_chain_slots);
     noEmbedPool = r.pool;
     noEmbedRelSlot = r.decision;
@@ -406,7 +407,7 @@ export async function searchVectorFallback(
   const kwPreExact = filterExcludedRows(await applyAliasHopLookup(engine, kwDeduped, aliasLookup, aliasHopOptsWithHygiene(req)), req.operators);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
   const kwHopped = prioritizePostCollapse(req, await collapsePool(req, filterExcludedRows(await applyExactLookupTier(engine, kwPreExact, query, exactLookupOpts), req.operators)));
-  stampEvidence(kwHopped, { cosineFloor: resolvedMode.evidence_cosine_floor });
+  stampEvidence(kwHopped, { cosineFloor: resolvedMode.evidence_cosine_floor, vectorRan: false });
   // System One S3 evidence gate (no-op when the slot is off), at the fused path's position.
   const kwGated = await applyEvidenceGate(req.decide, query, kwHopped);
   // #3995 — the same guaranteed page-1 relational evidence as the other two
@@ -414,7 +415,7 @@ export async function searchVectorFallback(
   let kwPool = kwGated;
   let kwRelSlot: RelationalEvidenceSlotDecision | undefined;
   if (relationalList.length > 0) {
-    const r = ensureRelationalEvidenceSlot(kwGated, relationalList, limit, offset, { cosineFloor: resolvedMode.evidence_cosine_floor }, resolvedMode.relational_chain_slots);
+    const r = ensureRelationalEvidenceSlot(kwGated, relationalList, limit, offset, { cosineFloor: resolvedMode.evidence_cosine_floor, vectorRan: false }, resolvedMode.relational_chain_slots);
     kwPool = r.pool;
     kwRelSlot = r.decision;
   }

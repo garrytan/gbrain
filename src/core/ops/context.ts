@@ -72,7 +72,7 @@ export function withFix(fix: Action | undefined): { fix?: Action } {
 export function pageNotFoundError(
   ctx: Pick<OperationContext, 'remote' | 'transport' | 'auth' | 'isCallable'>,
   slug: string,
-  opts: { includeDeleted: boolean; sourceIdParam?: string; elsewhereSource?: string },
+  opts: { includeDeleted: boolean; sourceIdParam?: string; elsewhereSource?: string; softDeletedExists?: boolean },
 ): OperationError {
   // GBRA-585: a member's credential misses pages kept to other members too, and it reads the same for both, so it is
   // sent neither after a deletion nor to the host CLI.
@@ -80,22 +80,22 @@ export function pageNotFoundError(
     return opError('page_not_found', `Page not found: ${slug}`,
       'This connection reads no page with this slug: it may not exist, or it may not be readable by this connection, since a page can be kept to other members. Do not create it to find out; ask the user whether the page exists and who can read it.');
   }
-  // #9669: a caller whose surface refuses include_deleted or fuzzy is never pointed at them; it gets a search instead.
+  // #9669 / GST-6435: only suggest include_deleted when a caller-visible soft-deleted row
+  // actually exists AND the caller's surface admits include_deleted. Never emit an unverified
+  // fix.next: "run" retry when no visible soft-deleted row exists.
   const can = (param: string) => ctx.remote === false || !ctx.isCallable || ctx.isCallable('get_page', { slug, [param]: true });
   const fuzzy = can('fuzzy');
-  const deleted = !opts.includeDeleted && can('include_deleted');
+  const deleted = !opts.includeDeleted && opts.softDeletedExists === true && can('include_deleted');
   const check = fuzzy ? `Check the slug or use ${paramUse(ctx, 'fuzzy')}` : 'Check the slug, or search for the page';
-  const retry = deleted ? `Page may be soft-deleted; pass ${paramUse(ctx, 'include_deleted')} to verify` : check;
+  const retry = deleted ? `Page is soft-deleted; pass ${paramUse(ctx, 'include_deleted')} to read it` : check;
   const where = opts.elsewhereSource;
   const explicit = opts.sourceIdParam !== ALL_SOURCES ? opts.sourceIdParam : undefined;
   return opError('page_not_found', `Page not found: ${slug}`,
     where !== undefined ? `Page exists in source '${where}' — pass ${paramUse(ctx, 'source', where)}. ${retry}` : retry,
     withFix(where !== undefined
       ? getPageFix(slug, `Reads the page from source ${where}, where it exists.`, { sourceId: where })
-      : deleted || fuzzy ? getPageFix(slug, deleted ? 'Shows the page if it is soft-deleted (deleted_at set).' : 'Fuzzy-matches the slug.',
-        { sourceId: explicit, ...(deleted ? { includeDeleted: true } : { fuzzy: true }) })
-      : readFix('Searches for pages matching the slug, to find the one you meant.', {
-        argv: cliSafeSlug(slug) ? ['gbrain', 'search', slug] : ['gbrain', 'search', '--', slug], mcp: { tool: 'search', arguments: { query: slug } } })));
+      : deleted ? getPageFix(slug, 'Shows the soft-deleted page (deleted_at set).', { sourceId: explicit, includeDeleted: true })
+      : undefined));
 }
 
 const HTTP_HOST = { remote: true, transport: 'http' } as const;

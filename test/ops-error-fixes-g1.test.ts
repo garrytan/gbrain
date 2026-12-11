@@ -162,11 +162,17 @@ describe('page misses carry a read-only lookup (B2)', () => {
   });
   afterAll(async () => { await engine.disconnect(); });
 
-  test('get_page miss on the CLI suggests the soft-delete check as a flag', async () => {
-    const e = await caught(() => opNamed('get_page').handler(ctxOf({ engine, remote: false }), { slug: 'people/nobody-example' }));
-    expect(e.code).toBe('page_not_found');
-    expect(e.suggestion).toContain('--include-deleted');
-    expect(e.fix).toMatchObject({ argv: ['gbrain', 'get', 'people/nobody-example', '--include-deleted'], mcp: { tool: 'get_page', arguments: { slug: 'people/nobody-example', include_deleted: true } } });
+  test('get_page miss on the CLI suggests the soft-delete check only when a soft-deleted row exists (GST-6435)', async () => {
+    const never = await caught(() => opNamed('get_page').handler(ctxOf({ engine, remote: false }), { slug: 'people/nobody-example' }));
+    expect(never.code).toBe('page_not_found');
+    expect(never.fix).toBeUndefined();
+
+    await engine.putPage('people/deleted-example', { type: 'person', title: 'Deleted Example', compiled_truth: 'Archived.', timeline: '' });
+    await engine.softDeletePage('people/deleted-example');
+    const deleted = await caught(() => opNamed('get_page').handler(ctxOf({ engine, remote: false }), { slug: 'people/deleted-example' }));
+    expect(deleted.code).toBe('page_not_found');
+    expect(deleted.suggestion).toContain('--include-deleted');
+    expect(deleted.fix).toMatchObject({ argv: ['gbrain', 'get', 'people/deleted-example', '--include-deleted'], mcp: { tool: 'get_page', arguments: { slug: 'people/deleted-example', include_deleted: true } } });
   });
 
   test('graph-write endpoint miss looks the slug up in the write source', async () => {

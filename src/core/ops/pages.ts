@@ -19,7 +19,7 @@ import { PageSnapshotAmbiguousError, type PageSnapshot } from '../page-state/typ
 import { serializePageToMarkdown } from '../markdown.ts';
 import { pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, readQuarantined, resolvePageQuoteFlags, unverifiedOriginNotice } from './get-page-projection.ts';
 import { assertLargePageAdmission } from '../persistence/large-page-guard.ts';
-import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readHistoricalWithLineAnchor, readPartialBody, resolveSlugLineAnchor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
+import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, hasVisibleSoftDeletedPage, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readHistoricalWithLineAnchor, readPartialBody, resolveSlugLineAnchor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
 import { keepRoomBody } from '../access/page-items.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { MIN_TRUST_PARAM } from '../eligibility/policy.ts';
@@ -187,7 +187,9 @@ const get_page: Operation = {
           // Diagnostic only — a probe failure must never mask the real error.
         }
       }
-      throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam, elsewhereSource });
+      const softDeletedExists = !includeDeleted && elsewhereSource === undefined
+        ? await hasVisibleSoftDeletedPage(ctx, slug, { sourceIdParam, sourceOpts, excludePrivate, minTrust: p.min_trust }) : false;
+      throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam, elsewhereSource, softDeletedExists });
     }
     const readable = precheckedReadable ?? await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
     if (!readable) throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam });
@@ -319,7 +321,7 @@ const fetch_page: Operation = {
       const pin = authorizedReadPin(ctx, page, snapshot!.bodyGeneration, p.min_trust, missing);
       return fetchWindowResult(ctx, { page, visibleBody: visibleBody as Page, revision: snapshot!.revision, tags, quarantined, trust: readable.trust, extras: {}, pin, ...quoteFlags }, id, identity ? decodeDeepResearchAnchor(id) : null);
     }
-    const meta = quotedPageMeta(page, quoteFlags.quote, tags);
+    const meta = quotedPageMeta(page, quoteFlags.quote, tags, { trustTier: readable.trust?.trust_tier });
     return { id: identity ? id : page.slug, title: meta.title,
       text: projectFetchText(visibleBody as Page, tags, quarantined, readable.trust, quoteFlags.quote, quoteFlags.neutralize),
       // Pages have no public http home; a stable brain-local URI satisfies

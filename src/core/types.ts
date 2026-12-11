@@ -1178,7 +1178,7 @@ export interface SearchResult {
   superseded_claim?: { fact_id: number; valid_from: string };
   /**
    * T4 — the strongest signal that surfaced this page (alias_hit >
-   * exact_title_match > high_vector_match > keyword_exact > weak_semantic).
+   * exact_title_match > high_vector_match > keyword_exact > weak_keyword / weak_semantic).
    * Computed by classifyEvidence at the end of the hybrid pipeline.
    */
   evidence?: import('./search/evidence.ts').Evidence;

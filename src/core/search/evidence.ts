@@ -31,13 +31,20 @@
  */
 
 import type { SearchResult } from '../types.ts';
+import { applySnippetCap } from './snippet-cap.ts';
 
 export type Evidence =
   | 'alias_hit'
   | 'exact_title_match'
   | 'high_vector_match'
   | 'keyword_exact'
+  | 'weak_keyword'
   | 'weak_semantic';
+
+/** GST-6435 (GBEV-267): keyword-only low-score noise controls. */
+export const WEAK_KEYWORD_LOW_SCORE_FLOOR = 0.15;
+export const WEAK_KEYWORD_RELAXED_MAX_ROWS = 5;
+export const WEAK_KEYWORD_SNIPPET_CHARS = 300;
 
 export type CreateSafety = 'exists' | 'probable' | 'unknown';
 
@@ -75,6 +82,12 @@ export interface EvidenceOpts {
    * SOLID_MATCH_FLOOR. create_safety still follows the score floor.
    */
   keywordMode?: boolean;
+  /**
+   * GST-6435 (GBEV-267): vector search did not run (keyword-only brain,
+   * `search.mcp_keyword_only`, `match: "keyword"`, or empty vector fallback).
+   * Low-confidence fallback rows emit `weak_keyword` instead of `weak_semantic`.
+   */
+  vectorRan?: boolean;
 }
 
 export function classifyEvidence(r: SearchResult, opts: EvidenceOpts = {}): Evidence {
@@ -101,7 +114,7 @@ export function classifyEvidence(r: SearchResult, opts: EvidenceOpts = {}): Evid
   if (r.keyword_hit === true && r.keyword_relaxed !== true && (callersOwnMatch || (Number.isFinite(base) && base >= SOLID_MATCH_FLOOR))) {
     return 'keyword_exact';
   }
-  return 'weak_semantic';
+  return opts.vectorRan === false ? 'weak_keyword' : 'weak_semantic';
 }
 
 /**
@@ -124,9 +137,64 @@ export function createSafetyFor(evidence: Evidence): CreateSafety {
       return 'exists';
     case 'keyword_exact':
       return 'probable';
+    case 'weak_keyword':
     case 'weak_semantic':
       return 'unknown';
   }
+}
+
+/**
+ * GST-6435 (GBEV-267): on keyword-only searches, curb low-score (< 0.15)
+ * `weak_keyword` noise floods without dropping strict relevant keyword hits or
+ * explicit `match: "keyword"` enumerations:
+ *   1. Cap low-score OR-relaxed (`keyword_relaxed` and not `keyword_fill`)
+ *      `weak_keyword` tail rows at WEAK_KEYWORD_RELAXED_MAX_ROWS (5) on page 1.
+ *   2. Compact-cap `chunk_text` on remaining low-score `weak_keyword` rows to
+ *      WEAK_KEYWORD_SNIPPET_CHARS (300) unless the caller explicitly asked for
+ *      `snippet_chars`, `return_unit`, or `match: "keyword"`.
+ */
+export function trimWeakKeywordNoise(
+  results: SearchResult[],
+  opts: { explicitKeywordMatch?: boolean; explicitSnippet?: boolean; explicitReturnUnit?: boolean; offset?: number } = {},
+): SearchResult[] {
+  if (opts.explicitKeywordMatch || !results.some(r => r.evidence === 'weak_keyword')) return results;
+  let relaxedLowKept = 0;
+  const pageOne = !opts.offset || opts.offset <= 0;
+  const filtered = results.filter(r => {
+    if (
+      pageOne &&
+      r.evidence === 'weak_keyword' &&
+      r.keyword_relaxed === true &&
+      r.keyword_fill !== true &&
+      !r.matched_alias &&
+      Number.isFinite(r.score) &&
+      r.score < WEAK_KEYWORD_LOW_SCORE_FLOOR
+    ) {
+      if (relaxedLowKept >= WEAK_KEYWORD_RELAXED_MAX_ROWS) return false;
+      relaxedLowKept++;
+    }
+    return true;
+  });
+  if (opts.explicitSnippet || opts.explicitReturnUnit) return filtered;
+  let anyCapped = false;
+  const out = filtered.map(r => {
+    if (
+      r.evidence === 'weak_keyword' &&
+      !r.matched_alias &&
+      Number.isFinite(r.score) &&
+      r.score < WEAK_KEYWORD_LOW_SCORE_FLOOR &&
+      typeof r.chunk_text === 'string' &&
+      r.chunk_text.length > WEAK_KEYWORD_SNIPPET_CHARS
+    ) {
+      const [capped] = applySnippetCap([r], WEAK_KEYWORD_SNIPPET_CHARS);
+      if (capped !== r) {
+        anyCapped = true;
+        return capped!.delivered ? { ...capped!, delivered: { ...capped!.delivered, truncated: true } } : capped!;
+      }
+    }
+    return r;
+  });
+  return anyCapped ? out : filtered;
 }
 
 /**

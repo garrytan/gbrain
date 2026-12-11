@@ -65,6 +65,7 @@ import { normalizeSectionHeading, scanMarkdownSectionsStream } from '../markdown
 import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
 import { fenceTranscriptText, neutralizeToolCalls } from '../search/transcript-quote.ts';
 import { pageTrustForRead, quotedPageMeta, type QuarantinedView } from './get-page-projection.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSectionWithSpan, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
 import { inspectSlugLineAnchor, LINE_ANCHOR_CONTEXT, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor, type SlugLineAnchorResult } from '../line-anchors.ts';
 export { inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor };
@@ -708,7 +709,7 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   const neutralize = input.neutralize === true && req.view !== 'markdown';
   const wrap = (text: string) => envelopeText(neutralize && text ? neutralizeToolCalls(text) : text, quarantined, trust, input.quote ? page.slug : null);
   const base: Record<string, unknown> = {
-    slug: page.slug, source_id: page.source_id, type: page.type, revision, ...quotedPageMeta({ slug: page.slug, title: page.title, frontmatter: page.frontmatter ?? {} }, input.quote === true, tags),
+    slug: page.slug, source_id: page.source_id, type: page.type, revision, ...quotedPageMeta({ slug: page.slug, type: page.type, title: page.title, frontmatter: page.frontmatter ?? {} }, input.quote === true, tags, { trustTier: trust?.trust_tier }),
     ...(page.deleted_at ? { deleted_at: page.deleted_at } : {}),
     ...(trust ?? {}), ...extras, ...(input.quote ? { quoted: 'transcript' } : {}),
   };
@@ -925,7 +926,7 @@ export async function fetchWindowResult(ctx: OperationContext, input: PartialRea
   const { page, revision, tags, quarantined, trust } = input;
   const { partial, anchorStatus } = await readFetchWindow(ctx, input, anchor);
   const w = partial.window ?? { text: '' };
-  const meta = quotedPageMeta(page, input.quote === true, tags);
+  const meta = quotedPageMeta(page, input.quote === true, tags, { trustTier: trust?.trust_tier });
   return {
     id,
     title: meta.title,
@@ -938,4 +939,54 @@ export async function fetchWindowResult(ctx: OperationContext, input: PartialRea
       ...(partial.next_cursor ? { next_id: encodeDeepResearchId(page.source_id, page.slug, { cursor: partial.next_cursor }) } : {}),
     },
   };
+}
+
+/**
+ * GST-6435 (GBEV-267): verify whether a caller-visible soft-deleted row
+ * (`deleted_at IS NOT NULL`) actually exists for `slug` before emitting a
+ * `fix.next: "run"` retry with `include_deleted: true`. Enforces every read
+ * gate (member exclusion, surface param callability, source scope, private
+ * visibility, trust floor, rederive hiding, and read pin) and fails closed so
+ * hidden/private tombstones never leak to unauthorized callers.
+ */
+export async function hasVisibleSoftDeletedPage(
+  ctx: OperationContext,
+  slug: string,
+  opts: { sourceIdParam?: string; sourceOpts: { sourceId?: string; sourceIds?: string[] }; excludePrivate: boolean; minTrust: unknown },
+): Promise<boolean> {
+  if (ctx.remote !== false && ctx.auth?.member) return false;
+  if (ctx.remote !== false && ctx.isCallable && !ctx.isCallable('get_page', { slug, include_deleted: true })) return false;
+  try {
+    const raw = await ctx.engine.readPageSnapshot(slug, {
+      includeDeleted: true,
+      excludePrivate: opts.excludePrivate,
+      ...opts.sourceOpts,
+      resolveAlias: true,
+    });
+    const snap = await (await import('./get-page-twin.ts')).resolvePreferredPageSnapshot(ctx, slug, {
+      snapshot: raw,
+      sourceIdParam: opts.sourceIdParam,
+      sourceOpts: opts.sourceOpts,
+      includeDeleted: true,
+      excludePrivate: opts.excludePrivate,
+      minTrust: opts.minTrust,
+    });
+    const deletedPage = snap?.page ?? null;
+    if (!deletedPage || deletedPage.deleted_at == null) return false;
+    if (opts.excludePrivate && isPrivatePageForCaller(deletedPage)) return false;
+    const readable = await pageTrustForRead(ctx, deletedPage, opts.minTrust);
+    if (!readable) return false;
+    if (await isPageHiddenByRederive(ctx.engine, deletedPage, { includeDeleted: true })) return false;
+    try {
+      authorizedReadPin(ctx, deletedPage, snap!.bodyGeneration, opts.minTrust, () => new Error('hidden'));
+    // silent-read-ok: authorizedReadPin signals denial via its throw callback; denial hides the tombstone
+    } catch {
+      return false;
+    }
+    return true;
+  // silent-read-ok: tombstone hint probe fails closed on read errors rather than masking the caller's page_not_found
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return false;
+  }
 }
