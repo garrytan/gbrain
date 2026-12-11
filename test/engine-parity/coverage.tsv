@@ -175,11 +175,11 @@ scanTextColumns	lifecycle	yes	18	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	418	yes	yes	yes	serves
+getPage	pages	yes	419	yes	yes	yes	serves
 readPageSnapshot	pages	yes	175	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	21	no	yes	yes	serves
-putPage	pages	yes	1775	yes	yes	yes	serves
+putPage	pages	yes	1776	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -416,8 +416,8 @@ listWithdrawalChunks	chunks	yes	1	no	yes	yes	serves
 deleteChunksForPages	chunks	yes	3	no	yes	yes	serves
 listContextualModeCandidates	chunks	yes	1	no	yes	yes	serves
 resolveFrozenHits	chunks	yes	6	no	yes	yes	serves
-upsertChunks	chunks	yes	81	yes	yes	yes	serves
-sealChunks	chunks	yes	191	no	yes	yes	serves
+upsertChunks	chunks	yes	82	yes	yes	yes	serves
+sealChunks	chunks	yes	192	no	yes	yes	serves
 getChunks	chunks	yes	95	yes	yes	yes	serves
 getChunkPage	chunks	yes	16	no	yes	yes	serves
 getChunkWindows	chunks	yes	15	no	yes	yes	serves
