@@ -84,11 +84,14 @@ async function withoutHiddenExactSnippets(ctx: OperationContext, matches: ExactM
     const ref = refs.get(match.page_id);
     if (!ref) continue; // fail closed: a page this caller cannot even resolve keeps neither match nor snippet
     if (ref.body_storage === 'segmented') {
-      // A segmented page with a citation this caller cannot read cannot be cut safely: its snippets go.
+      // A segmented page with a citation this caller cannot read cannot be cut safely: its snippets go. A body that
+      // cannot be opened cannot be judged, so its match goes too (fail closed, never the raw read error).
       if (match.snippets.length) {
-        const body = await (await import('../page-body/read-range.ts')).openSegmentedBody(ctx.engine, { pageId: match.page_id });
-        const seg = await segmentedDocHidden(ctx, ref.source_id, await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine, body));
-        if (seg) continue;
+        const hidden = await (async () => {
+          const body = await (await import('../page-body/read-range.ts')).openSegmentedBody(ctx.engine, { pageId: match.page_id });
+          return segmentedDocHidden(ctx, ref.source_id, await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine, body));
+        })().catch(() => true);
+        if (hidden) continue;
       }
       out.push(match);
       continue;
