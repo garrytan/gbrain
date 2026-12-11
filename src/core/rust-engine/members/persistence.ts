@@ -115,6 +115,8 @@ export const PERSISTENCE_MEMBERS = {
   readOAuthClientWriteGrant: 'persistence_journal',
   readAccessTokenWriteGrant: 'persistence_journal',
   shareLockWriteCredential: 'persistence_journal',
+  readWriteCredentialMember: 'persistence_journal',
+  readOAuthClientTakeHolders: 'persistence_journal',
   readCounterRows: 'persistence_journal',
   readAdmissionRate: 'persistence_journal',
   lockPersistenceCounters: 'persistence_journal',

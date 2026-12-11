@@ -58,10 +58,13 @@ for (const kind of testBackends()) {
     afterAll(async () => { await close?.(); }, 60_000);
 
     test('the publication authority read succeeds on every connection after the column is added', async () => {
+      await addMember(engine, 'alice-publisher-example');
       const minted = await mintLegacyToken(engine, { name: 'publisher', scopes: ['read', 'write'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'alice-publisher-example' });
       const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
       const authority: WriteAuthority = { version: 1, principal: { kind: 'legacy_token', id: minted.id }, remote: true, sourceId: 'default',
-        sourceIncarnation: source.incarnation, scopes: ['read', 'write'], operations: null, slugPrefixes: null, takesHolders: ['world'] };
+        sourceIncarnation: source.incarnation, scopes: ['read', 'write'], operations: null, slugPrefixes: null, takesHolders: ['world'],
+        admissionMember: 'alice-publisher-example' };
       const authorize = () => onEveryConnection(tx => authorizeWrite(tx, authority, 'put_page', 'notes/publication-read', true));
       await authorize();
       await addColumn();
@@ -118,10 +121,13 @@ for (const kind of testBackends()) {
     }, 240_000);
 
     test('the publication authority read works on a schema that predates an access_tokens column it names', async () => {
+      await addMember(engine, 'alice-behind-example');
       const minted = await mintLegacyToken(engine, { name: 'behind-writer', scopes: ['read', 'write'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'alice-behind-example' });
       const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
       const authority: WriteAuthority = { version: 1, principal: { kind: 'legacy_token', id: minted.id }, remote: true, sourceId: 'default',
-        sourceIncarnation: source.incarnation, scopes: ['read', 'write'], operations: null, slugPrefixes: null, takesHolders: ['world'] };
+        sourceIncarnation: source.incarnation, scopes: ['read', 'write'], operations: null, slugPrefixes: null, takesHolders: ['world'],
+        admissionMember: 'alice-behind-example' };
       const rollback = new Error('roll back the simulated older schema');
       await engine.transaction(async tx => {
         await tx.executeRaw('ALTER TABLE access_tokens DROP COLUMN private_pages');

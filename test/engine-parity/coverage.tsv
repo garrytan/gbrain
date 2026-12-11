@@ -8,7 +8,7 @@
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
-# covered: 963/1210
+# covered: 965/1212
 # c1a_page_delivery: 6/6
 # c1a_readiness: 4/4
 # dream_config_direct: 4/4
@@ -77,6 +77,8 @@
 # quoted_takes_direct: 1/1
 # vectorless_chunks_direct: 1/1
 # member_token_direct: 1/1
+# write_credential_member_direct: 1/1
+# oauth_client_take_holders_direct: 1/1
 # receipt_client_direct: 1/1
 # wake_reads_direct: 2/2
 # oauth_refresh_direct: 2/2
@@ -468,6 +470,8 @@ listFenceFactRows	fence_facts_direct	yes	2	no	yes	yes	serves
 listQuotedTakeRows	quoted_takes_direct	yes	2	no	yes	yes	serves
 listVectorlessChunkIndexes	vectorless_chunks_direct	yes	2	no	yes	yes	serves
 readAccessTokenMemberGrant	member_token_direct	yes	3	no	yes	yes	serves
+readWriteCredentialMember	write_credential_member_direct	yes	2	no	yes	yes	serves
+readOAuthClientTakeHolders	oauth_client_take_holders_direct	yes	2	no	yes	yes	serves
 readOAuthClientReceiptGrant	receipt_client_direct	yes	2	no	yes	yes	serves
 countPendingWakeForgets	wake_reads_direct	yes	3	no	yes	yes	serves
 listWakeWatches	wake_reads_direct	yes	4	no	yes	yes	serves

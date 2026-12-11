@@ -141,6 +141,25 @@ for (const kind of testBackends()) {
       .toEqual({ state: 'failed', errorCode: 'permission_denied', queuedContentLanded: false });
   }), 180_000);
 
+  // A request queued before admission recorded its member (an upgrade with writes still pending): publication cannot
+  // tell whether the credential moved since, so it refuses the request, and the caller can still read that refusal.
+  test(`a request queued before admission recorded its member is refused at publication and its caller sees the refusal (${kind})`, async () => fixture(kind, async () => {
+    const ALICE = 'alice-example';
+    const TARGET = 'notes/a-pre-upgrade-target';
+    await addMember(engine, ALICE);
+    const auth = await memberAuth(ALICE);
+    const content = '---\ntype: note\ntitle: A pre-upgrade target\n---\n\nA body queued before the upgrade recorded its member.';
+    const { ctx, row, prepared } = await admitPending('put_page', TARGET, { content }, auth);
+    await engine.executeRaw("UPDATE persistence_requests SET authority = authority - 'admissionMember' WHERE id = $1::uuid", [row.id]);
+    const queued = (await getWriteRequestById(engine, row.id))!;
+    expect('admissionMember' in queued.authority).toBe(false);
+    const published = await publishMutation(engine, queued, prepared);
+    const failedRow = (await getWriteRequestById(engine, row.id))!;
+    const landed = await engine.readPageSnapshot(TARGET, { sourceId: 'default' });
+    expect({ state: published.state, errorCode: failedRow.error_code, landed: landed !== null, callerSeesRefusal: await ownRequestAccessible(ctx, failedRow as never) })
+      .toEqual({ state: 'failed', errorCode: 'permission_denied', landed: false, callerSeesRefusal: true });
+  }), 180_000);
+
   // The same rebind for an OAuth client credential (the second principal kind): publication refuses it exactly as a
   // token's.
   test(`an OAuth client rebound between admission and locked publication must refuse the queued request (${kind})`, async () => fixture(kind, async () => {
