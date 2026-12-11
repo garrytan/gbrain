@@ -967,6 +967,7 @@ test/published-works-gates.test.ts
 test/purge-age-coordinated.test.ts
 test/purge-context-facts-8859.test.ts
 test/purge-cross-source-rederive-10924.test.ts
+test/purge-deleted-overlong-filename-11404.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts
@@ -1009,6 +1010,7 @@ test/refresh-retry-hint-gst1582.test.ts
 test/refresh-write-barrier.test.ts
 test/remediation-manual-only.test.ts
 test/remember-batch-entity-7432.test.ts
+test/remember-cross-entity-duplicate-11411.test.ts
 test/remember-holding-trust-marker-10286.test.ts
 test/remember-pageless-entity-gst2446.test.ts
 test/remember-restated-private-2875.test.ts
