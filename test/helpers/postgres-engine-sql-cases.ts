@@ -219,6 +219,8 @@ const OOS = {
 export const DOMAIN_OF: Record<string, string> = {
   // part7b-71a
   // part7b-71b
+  ...Object.fromEntries(['listOversizedStaleFacts', 'lockFactEmbeddingConfig'].map(m => [m, 'out-of-scope:part7b-71b-embed-raw-sql (the fact embedding backfill\'s oversized read and config lock moved from their caller with master SQL and binds; pinned by test/part7b-71b-embed-sql-pin.test.ts; behavior exercised by test/engine-parity/part7-seeded-embedding-withdrawal.test.ts)'])),
+  ...Object.fromEntries(['countClaimConflictPairs', 'countLegacyFactsPending', 'findBulkFactDays', 'listAllUnarchivedSourceIds', 'listClaimConflictPairs', 'listContestedProposalPairs', 'listDeletedPageSlugsWithActiveFacts', 'listExpirableFactIdsOfDeletedPage', 'listFactHoldingRefs', 'listFactSourcePages', 'listFactsReconcileBacklog', 'listFenceRowGroups', 'listFenceRowSupersession', 'listFencedFactsOfMissingPages', 'listFreshExtractionOutcomes', 'listHeldFactRows', 'listHeldMoveRows', 'listHeldWideningFactIds', 'listOntologyObservationSlugs', 'listReadablePageSlugs', 'listStruckHeldRows', 'listTypedClaimFactsAtPages', 'listUnarchivedSourceRows', 'readDeletedPageBody', 'readFactWrittenDates', 'readFenceRowNumHint', 'readFenceRowOccupant', 'readHeldAccessState', 'readHeldConfigValue', 'readHeldPageLocation', 'readHeldRowVisibility', 'readHeldVersionsEdited', 'readLiveFactEntityPage'].map(m => [m, 'out-of-scope:part7b-71b-caller-raw-sql (7.1 cycle, held, recall and fact reads moved from their callers with master SQL and binds; pinned by test/part7b-71b-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-71b.test.ts)'])),
   // part7b-72
   // part7b-7375
   // part7b-74

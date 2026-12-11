@@ -1,0 +1,267 @@
+/**
+ * Part 7b (7.1 cycle, held, recall and other fact reads): the statements their callers ran through `executeRaw` on master
+ * (509054b0be), moved here with the same text and binds. Reads already moved by 7a are imported from facts-purge.ts and
+ * facts-trust.ts by the facade, not repeated.
+ */
+import type { BodyStorage } from '../page-body/types.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { holdingSlugSql } from '../facts-fence.ts';
+import { pageReadFilter } from '../search/read-policy-sql.ts';
+import type { PageReadScope } from '../types.ts';
+import type { UnfencedFactRow } from '../facts/unfenced-facts.ts';
+import type { EngineRawRead } from './cli-reads-ops.ts';
+import { eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding, OVERSIZED_SCAN_CAP } from '../facts/embedding-identity.ts';
+import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
+import { factFingerprintsLateralSql } from '../facts/withdrawal-join-sql.ts';
+
+/** How many source tags a bulk day reports, most frequent first. */
+export const TOP_SOURCES = 5;
+/** The claim's only date token: a YYYY-MM-DD not adjacent to another digit. */
+export const DATE_TOKEN = '(^|[^0-9])([0-9]{4}-[0-9]{2}-[0-9]{2})(?![0-9])';
+export const ISO_DATE = '[0-9]{4}-[0-9]{2}-[0-9]{2}';
+/** A date that dates a referenced document, not the fact (#9886). */
+export const DATE_IN_REFERENCE = String.raw`\[\[[^\]\r\n]*${ISO_DATE}|\]\((?:[^()\r\n]|\([^()\r\n]*\))*${ISO_DATE}|${ISO_DATE}[ \t]*[「『《“"]`;
+export const EARLIEST = '1900-01-01';
+
+export interface ExtractionOutcomeRow { slug: string; source: string; source_session: string | null; context: string | null }
+export interface FenceCliRow { row_num: number; fact: string; visibility: string; expired: boolean }
+export interface FenceRowGroupRow { source_id: string; source_markdown_slug: string; row_nums: number[]; cli_rows: FenceCliRow[] | string; all_expired: boolean }
+export interface LegacyPendingRow { entity_slug: string; n: number | string }
+export interface BulkDayRule { min_facts: number; min_share: number; min_entities: number }
+export interface BulkDayRow {
+  source_id: string; day: string; facts: number | string; entities: number | string; source_facts: number | string;
+  top_sources: Array<{ source: string; facts: number | string }> | string | null; dated_claims: number | string;
+}
+export interface FenceRowSupersession { id: number | string; row_num: number | string; expired_at: Date | string | null; superseded_by: number | string | null }
+export interface DeletedPageBodyRow { compiled_truth: string | null; timeline: string | null; body_storage: BodyStorage | null }
+/** A held fact row of the facts-home scan: the unfenced columns plus the age cutoff and the holding page. */
+export type HomeHeldFactRow = UnfencedFactRow & { held_since: string; old: boolean; from_slug: string };
+export interface FactSourcePageRow { id: number; page_id: number; slug: string; title: string | null; type: string | null }
+export interface FactHoldingRefRow { id: number; source_id: string; slug: string | null; entity_slug: string | null }
+export interface TypedClaimFactRow {
+  id: number; source_markdown_slug: string; source_id: string; entity_slug: string; claim_metric: string; claim_period: string | null; valid_from: Date | string | null;
+}
+export interface FactWrittenDateRow { id: number | string; d: string }
+
+export async function listFreshExtractionOutcomes(raw: EngineRawRead, sourceId: string, slugs: string[], sources: string[], preferredSource: string): Promise<ExtractionOutcomeRow[]> {
+  return raw<ExtractionOutcomeRow>(
+    `SELECT source_markdown_slug AS slug, source, source_session, context
+       FROM facts
+      WHERE source_id = $1
+        AND source_markdown_slug = ANY($2::text[])
+        AND source = ANY($3::text[]) AND expired_at IS NULL
+      ORDER BY source_markdown_slug,
+        CASE WHEN source = $4 THEN 0 ELSE 1 END`,
+    [sourceId, slugs, sources, preferredSource],
+  );
+}
+
+export async function listFenceRowGroups(raw: EngineRawRead): Promise<FenceRowGroupRow[]> {
+  return raw<FenceRowGroupRow>(
+    `SELECT source_id,
+              source_markdown_slug,
+              COALESCE(array_agg(row_num ORDER BY row_num) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'), ARRAY[]::integer[]) AS row_nums,
+              COALESCE(
+                json_agg(
+                  json_build_object('row_num', row_num, 'fact', fact, 'visibility', visibility, 'expired', expired_at IS NOT NULL)
+                  ORDER BY row_num
+                ) FILTER (WHERE COALESCE(source, '') LIKE 'cli:extract-conversation-facts%'),
+                '[]'::json
+              ) AS cli_rows,
+              COALESCE(bool_and(expired_at IS NOT NULL) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'), true) AS all_expired
+         FROM facts
+        WHERE row_num IS NOT NULL
+        GROUP BY source_id, source_markdown_slug
+        ORDER BY source_id, source_markdown_slug`,
+  );
+}
+
+export async function countLegacyFactsPending(raw: EngineRawRead, sourceId: string): Promise<LegacyPendingRow[]> {
+  return raw<LegacyPendingRow>(
+    `SELECT f.entity_slug, COUNT(*) AS n
+       FROM facts f
+      WHERE f.source_id = $1
+        AND f.row_num IS NULL
+        AND f.dimension IS NULL
+        AND f.entity_slug IS NOT NULL
+        AND f.expired_at IS NULL
+        AND EXISTS (
+          SELECT 1 FROM pages p
+           WHERE p.source_id = f.source_id
+             AND p.slug = f.entity_slug
+             AND p.deleted_at IS NULL
+        )
+        AND EXISTS (
+          SELECT 1 FROM sources s
+           WHERE s.id = f.source_id
+             AND s.local_path IS NOT NULL
+        )
+      GROUP BY f.entity_slug`,
+    [sourceId],
+  );
+}
+
+/** SQL truth of claimDate(claim, day) returning a date, for a text expression claim and a date expression day. */
+function claimDateSql(claim: string, day: string): string {
+  const d = 'x.dates[1]';
+  return `(SELECT CASE WHEN cardinality(x.dates) = 1 AND ${claim} !~ '${DATE_IN_REFERENCE}' AND ${d} >= '${EARLIEST}' AND ${d} < to_char(${day}, 'YYYY-MM-DD')
+                          AND substr(${d}, 6, 2) BETWEEN '01' AND '12' AND substr(${d}, 9, 2) BETWEEN '01' AND '31'
+                     THEN to_char(make_date(substr(${d}, 1, 4)::int, substr(${d}, 6, 2)::int, 1) + (substr(${d}, 9, 2)::int - 1), 'YYYY-MM-DD') = ${d}
+                     ELSE false END
+               FROM (SELECT array_agg(m[2]) AS dates FROM regexp_matches(${claim}, '${DATE_TOKEN}', 'g') AS m) x)`;
+}
+
+export async function findBulkFactDays(raw: EngineRawRead, sourceIds: string[] | undefined, rule: BulkDayRule): Promise<BulkDayRow[]> {
+  return raw<BulkDayRow>(`
+    WITH active AS MATERIALIZED (
+      SELECT f.source_id, f.entity_slug, f.source, f.fact, (f.valid_from AT TIME ZONE 'UTC')::date AS day
+        FROM facts f
+       WHERE f.expired_at IS NULL
+         AND f.source_id IN (SELECT id FROM sources WHERE archived IS NOT TRUE AND ($1::text[] IS NULL OR id = ANY($1::text[])))
+    ), totals AS (
+      SELECT source_id, count(*) AS n FROM active GROUP BY source_id
+    ), bulk AS (
+      SELECT a.source_id, a.day, count(*) AS n, count(DISTINCT a.entity_slug) AS entities, t.n AS source_facts
+        FROM active a JOIN totals t ON t.source_id = a.source_id
+       WHERE a.day IS NOT NULL
+       GROUP BY a.source_id, a.day, t.n
+      HAVING count(*) >= $2::int AND count(*) >= t.n * $3::float8 AND count(DISTINCT a.entity_slug) >= $4::int
+    )
+    SELECT b.source_id, to_char(b.day, 'YYYY-MM-DD') AS day, b.n::int AS facts, b.entities::int AS entities, b.source_facts::int AS source_facts,
+           (SELECT json_agg(json_build_object('source', s.source, 'facts', s.n) ORDER BY s.n DESC, s.source)
+              FROM (SELECT a.source, count(*)::int AS n FROM active a WHERE a.source_id = b.source_id AND a.day = b.day
+                     GROUP BY a.source ORDER BY count(*) DESC, a.source LIMIT ${TOP_SOURCES}) s) AS top_sources,
+           (SELECT count(*)::int FROM active a WHERE a.source_id = b.source_id AND a.day = b.day AND ${claimDateSql('a.fact', 'b.day')}) AS dated_claims
+      FROM bulk b
+     ORDER BY b.source_id, b.day`, [sourceIds ?? null, rule.min_facts, rule.min_share, rule.min_entities]);
+}
+
+export async function readFenceRowOccupant(raw: EngineRawRead, sourceId: string, slug: string, rowNum: number): Promise<number | null> {
+  const [occupant] = await raw<{ id: number | string }>('SELECT id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num=$3', [sourceId, slug, rowNum]);
+  return occupant ? Number(occupant.id) : null;
+}
+
+export async function readFenceRowNumHint(raw: EngineRawRead, sourceId: string, slug: string): Promise<number> {
+  const rows = await raw<{ max_row_num: number | null }>(
+    `SELECT MAX(row_num) AS max_row_num FROM facts
+            WHERE source_id = $1 AND source_markdown_slug = $2`,
+    [sourceId, slug],
+  );
+  return Number(rows[0]?.max_row_num ?? 0);
+}
+
+export async function listFenceRowSupersession(raw: EngineRawRead, sourceId: string, slug: string): Promise<FenceRowSupersession[]> {
+  return raw<FenceRowSupersession>(
+    `SELECT id, row_num, expired_at, superseded_by FROM facts
+      WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL`,
+    [sourceId, slug],
+  );
+}
+
+export async function listHeldWideningFactIds(raw: EngineRawRead, sourceId: string, ids: number[]): Promise<Array<{ id: number }>> {
+  return raw<{ id: number }>(
+    `SELECT related_id AS id FROM trust_proposals WHERE source_id = $1 AND action IN ('supersede_fact', 'confirm') AND related_table = 'facts'
+      AND related_id = ANY($2::bigint[]) AND status IN ('pending', 'rejected', 'undone') AND before_state->'visibility' IS NOT NULL`,
+    [sourceId, ids]);
+}
+
+export async function listExpirableFactIdsOfDeletedPage(raw: EngineRawRead, sourceId: string, slug: string, pageId: number | null): Promise<Array<{ id: number }>> {
+  return raw<{ id: number }>(
+    `SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
+        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ($3::integer IS NULL OR p.id = $3::integer) AND p.deleted_at IS NOT NULL)`,
+    [sourceId, slug, pageId]);
+}
+
+export async function readDeletedPageBody(raw: EngineRawRead, sourceId: string, slug: string): Promise<DeletedPageBodyRow | null> {
+  const [stored] = await raw<DeletedPageBodyRow>(
+    'SELECT compiled_truth, timeline, body_storage FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NOT NULL ORDER BY id DESC LIMIT 1', [sourceId, slug]);
+  return stored ?? null;
+}
+
+export async function listOntologyObservationSlugs(raw: EngineRawRead, sourceId: string): Promise<Array<{ slug: string }>> {
+  return raw<{ slug: string }>(
+    `SELECT DISTINCT source_markdown_slug AS slug FROM facts
+        WHERE source_id = $1 AND dimension IS NOT NULL AND expired_at IS NULL AND source_markdown_slug NOT LIKE '%/%'`,
+    [sourceId]);
+}
+
+export async function listDeletedPageSlugsWithActiveFacts(raw: EngineRawRead, sourceId: string): Promise<Array<{ slug: string }>> {
+  return raw<{ slug: string }>(
+    `SELECT DISTINCT f.source_markdown_slug AS slug FROM facts f
+      WHERE f.source_id = $1 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
+        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NOT NULL)
+      ORDER BY 1`,
+    [sourceId],
+  );
+}
+
+const ROW_COLUMNS = `f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,
+  f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to`;
+const pageLive = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL)';
+
+/** The source's unexpired fence rows on a holding page that name another entity, by entity slug then id; `days` is the age cutoff as text. */
+export async function listHeldFactRows(raw: EngineRawRead, sourceId: string, days: string): Promise<HomeHeldFactRow[]> {
+  return raw<HomeHeldFactRow>(`SELECT ${ROW_COLUMNS}, ${pageLive} AS page_exists, f.source_markdown_slug AS from_slug,
+      to_char(f.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS held_since, f.created_at < now() - ($2 || ' days')::interval AS old
+     FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug IN (SELECT hp.slug FROM pages hp WHERE hp.source_id = $1 AND ${holdingSlugSql('hp.slug')}) AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND f.dimension IS NULL
+      AND f.entity_slug IS NOT NULL AND NOT ${holdingSlugSql('f.entity_slug')} ORDER BY f.entity_slug, f.id`, [sourceId, days]);
+}
+
+export async function listFencedFactsOfMissingPages(raw: EngineRawRead, sourceId: string): Promise<Array<{ id: number; slug: string }>> {
+  return raw<{ id: number; slug: string }>(`SELECT f.id, f.source_markdown_slug AS slug FROM facts f WHERE f.source_id=$1 AND f.row_num IS NOT NULL
+      AND f.expired_at IS NULL AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL) ORDER BY f.id`, [sourceId]);
+}
+
+export async function listFactSourcePages(raw: EngineRawRead, ids: readonly number[]): Promise<FactSourcePageRow[]> {
+  if (!ids.length) return [];
+  const rows = await raw<{ id: number | string; page_id: number | string; slug: string; title: string | null; type: string | null }>(
+    `SELECT f.id, p.id AS page_id, p.slug, p.title, p.type FROM facts f
+       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
+       WHERE f.id = ANY($1::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug`, [[...ids]]);
+  return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), slug: r.slug, title: r.title, type: r.type }));
+}
+
+export async function listFactHoldingRefs(raw: EngineRawRead, ids: readonly number[]): Promise<FactHoldingRefRow[]> {
+  if (!ids.length) return [];
+  const rows = await raw<{ id: number | string; source_id: string; slug: string | null; entity_slug: string | null }>(
+    'SELECT id, source_id, source_markdown_slug AS slug, entity_slug FROM facts WHERE id = ANY($1::bigint[])', [[...ids]]);
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
+}
+
+export async function listTypedClaimFactsAtPages(raw: EngineRawRead, pageSlugs: readonly string[], entitySlugs: readonly string[]): Promise<TypedClaimFactRow[]> {
+  const rows = await raw<{ id: number | string; source_markdown_slug: string; source_id: string; entity_slug: string; claim_metric: string; claim_period: string | null; valid_from: Date | string | null }>(
+    `SELECT f.id, f.source_markdown_slug, f.source_id, f.entity_slug, f.claim_metric, f.claim_period, f.valid_from FROM facts f
+     WHERE f.source_markdown_slug = ANY($1::text[]) AND f.entity_slug = ANY($2::text[]) AND f.claim_metric IS NOT NULL`,
+    [[...pageSlugs], [...entitySlugs]]);
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
+}
+
+export async function readFactWrittenDates(raw: EngineRawRead, ids: readonly number[]): Promise<FactWrittenDateRow[]> {
+  return raw<FactWrittenDateRow>(`SELECT id, to_char(COALESCE(valid_from, created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d FROM facts WHERE id = ANY($1::bigint[])`, [[...ids]]);
+}
+
+/** Of `slugs` in `sourceId`, the live pages `scope`'s read policy admits (its source filter is not applied: the source is `sourceId`), at most `limit`. */
+export async function listReadablePageSlugs(raw: EngineRawRead, sourceId: string, slugs: readonly string[], scope: PageReadScope, limit: number): Promise<string[]> {
+  if (!Number.isSafeInteger(limit)) throw new Error(`listReadablePageSlugs: limit must be an integer, got ${limit}`);
+  const params: unknown[] = [sourceId, [...slugs]];
+  const filter = pageReadFilter('p', { ...scope, sourceId: undefined, sourceIds: undefined }, params, true);
+  const rows = await raw<{ slug: string }>('SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ' + filter + ' LIMIT ' + limit, params);
+  return rows.map(r => r.slug);
+}
+
+export interface OversizedStaleFactRow { id: string; source_id: string; slug: string | null; fact: string }
+
+/** Master's `readOversizedStaleFacts` statement (src/core/facts/embedding-identity.ts at 509054b0be): bytes bound tokens from above, so only facts longer than `maxTokens` bytes are read. */
+export async function listOversizedStaleFacts(raw: EngineRawRead, opts: { sourceId?: string; model: string; dims: number; maxTokens: number }): Promise<OversizedStaleFactRow[]> {
+  return raw<OversizedStaleFactRow>(
+    `SELECT f.id::text, f.source_id, f.source_markdown_slug AS slug, f.fact FROM facts f
+      ${factFingerprintsLateralSql('f', 'fp')}
+      WHERE ($1::text IS NULL OR f.source_id = $1) AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
+        AND octet_length(f.fact) > $5::int AND ${notWithdrawnEmbeddingFactSql('fp', { sourceParam: '$1' })} ORDER BY f.id LIMIT ${OVERSIZED_SCAN_CAP}`,
+    [opts.sourceId ?? null, [...AUDIT_ROW_SOURCES], opts.model, opts.dims, opts.maxTokens]);
+}
+
+/** Master's embed-facts.ts lock (509054b0be): the three config keys a fact vector install depends on, share-locked in key order. */
+export async function lockFactEmbeddingConfig(raw: EngineRawRead): Promise<void> {
+  await raw("SELECT key FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE");
+}

@@ -13,6 +13,8 @@
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // part7b-71a
   // part7b-71b
+  'listOversizedStaleFacts',
+  'countClaimConflictPairs', 'countLegacyFactsPending', 'findBulkFactDays', 'listAllUnarchivedSourceIds', 'listClaimConflictPairs', 'listContestedProposalPairs', 'listDeletedPageSlugsWithActiveFacts', 'listExpirableFactIdsOfDeletedPage', 'listFactHoldingRefs', 'listFactSourcePages', 'listFactsReconcileBacklog', 'listFenceRowGroups', 'listFenceRowSupersession', 'listFencedFactsOfMissingPages', 'listFreshExtractionOutcomes', 'listHeldFactRows', 'listHeldMoveRows', 'listHeldWideningFactIds', 'listOntologyObservationSlugs', 'listReadablePageSlugs', 'listStruckHeldRows', 'listTypedClaimFactsAtPages', 'listUnarchivedSourceRows', 'readDeletedPageBody', 'readFactWrittenDates', 'readFenceRowNumHint', 'readFenceRowOccupant', 'readHeldAccessState', 'readHeldConfigValue', 'readHeldPageLocation', 'readHeldRowVisibility', 'readHeldVersionsEdited', 'readLiveFactEntityPage',
   // part7b-72
   // part7b-7375
   // part7b-74
@@ -311,6 +313,7 @@ const calibration = 'getDecideCalibration for that id';
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   // part7b-71a
   // part7b-71b
+  lockFactEmbeddingConfig: 'nothing: the shared config row lock is released when the call ends, so running it again repeats no write',
   // part7b-72
   // part7b-7375
   // part7b-74

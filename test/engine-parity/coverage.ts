@@ -48,6 +48,8 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
 export const FAMILIES: Record<string, readonly string[]> = {
   // part7b-71a
   // part7b-71b
+  part7b_71b_embed: ['listOversizedStaleFacts', 'lockFactEmbeddingConfig'],
+  part7b_71b: ['countClaimConflictPairs', 'countLegacyFactsPending', 'findBulkFactDays', 'listAllUnarchivedSourceIds', 'listClaimConflictPairs', 'listContestedProposalPairs', 'listDeletedPageSlugsWithActiveFacts', 'listExpirableFactIdsOfDeletedPage', 'listFactHoldingRefs', 'listFactSourcePages', 'listFactsReconcileBacklog', 'listFenceRowGroups', 'listFenceRowSupersession', 'listFencedFactsOfMissingPages', 'listFreshExtractionOutcomes', 'listHeldFactRows', 'listHeldMoveRows', 'listHeldWideningFactIds', 'listOntologyObservationSlugs', 'listReadablePageSlugs', 'listStruckHeldRows', 'listTypedClaimFactsAtPages', 'listUnarchivedSourceRows', 'readDeletedPageBody', 'readFactWrittenDates', 'readFenceRowNumHint', 'readFenceRowOccupant', 'readHeldAccessState', 'readHeldConfigValue', 'readHeldPageLocation', 'readHeldRowVisibility', 'readHeldVersionsEdited', 'readLiveFactEntityPage'],
   // part7b-72
   // part7b-7375
   // part7b-74
