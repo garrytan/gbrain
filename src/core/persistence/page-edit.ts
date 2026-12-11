@@ -734,18 +734,30 @@ export function applyPageSectionEdit(
   // Compute canonical protected byte ranges inside compiled_truth (takes/facts fences).
   const truthSegs = bodySegments(truth, false, false, undefined, hiddenSources);
   const protectedRanges: Array<{ start: number; end: number }> = [];
+  const hiddenRanges: Array<{ start: number; end: number; text: string }> = [];
   let bytePos = 0;
   for (const seg of truthSegs) {
     const len = Buffer.byteLength(seg.canonical, 'utf8');
-    if (!seg.editable) protectedRanges.push({ start: bytePos, end: bytePos + len });
+    // C3-8: a hidden citation block is not a fence the caller can see; it is kept, not a refusal (existence oracle).
+    if (seg.hiddenSource) hiddenRanges.push({ start: bytePos, end: bytePos + len, text: seg.canonical.replace(/^\n/, '') });
+    else if (!seg.editable) protectedRanges.push({ start: bytePos, end: bytePos + len });
     bytePos += len;
   }
 
-  const rep = resolveSectionReplacement(page.slug, scan, section, protectedRanges, maxGrowthBytes);
+  const rep = keepHiddenBlocks(resolveSectionReplacement(page.slug, scan, section, protectedRanges, maxGrowthBytes), hiddenRanges);
   const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
   const newTruth = newTruthBuf.toString('utf8');
   const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows, hiddenSources);
   return { content: join(afterSegments, 'canonical'), before, after: join(afterSegments, 'view') };
+}
+
+/** The hidden citation blocks a replaced span removes, re-inserted unchanged after its new body, on their own lines. */
+function keepHiddenBlocks(rep: BodyReplacement, hidden: ReadonlyArray<{ start: number; end: number; text: string }>): BodyReplacement {
+  const kept = hidden.filter(h => h.text && rep.start <= h.start && h.end <= rep.end).map(h => h.text).join('\n');
+  if (!kept) return rep;
+  const out = Buffer.from(rep.bytes).toString('utf8');
+  const body = out.replace(/\n*$/, '');
+  return { ...rep, bytes: Buffer.from(`${body}\n${kept}${out.length > body.length ? '\n\n' : ''}`, 'utf8') };
 }
 
 const encodedBytes = (text: string) => Buffer.byteLength(JSON.stringify(text));
