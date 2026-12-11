@@ -14,6 +14,7 @@ import { describe, it, expect } from 'bun:test';
 import {
   BUNDLE_KIND,
   BUNDLE_VERSION,
+  MULTI_ISSUER_BUNDLE_VERSION,
   exportBundle,
   importBundle,
 } from '../src/core/creds/export.ts';
@@ -116,6 +117,27 @@ describe('exportBundle / importBundle', () => {
     const bundle = exportBundle({ credentials: [ENTRY], clients: [CLIENT] }, PASSPHRASE);
     const shortTag = Buffer.from(bundle.tag, 'base64').subarray(0, 12).toString('base64');
     expect(() => importBundle({ ...bundle, tag: shortTag }, PASSPHRASE)).toThrow(
+      'Not a gbrain credential bundle',
+    );
+  });
+
+  it('multiple provider-wide clients for one provider emit version 2 (refused by v1 readers) and round-trip cleanly', () => {
+    const secondClient: ProviderClientRecord = {
+      provider: 'google',
+      client_id: '67890-def.apps.googleusercontent.com',
+      client_secret: ['fixture', 'secret', 'second'].join('-'),
+      created_at: '2026-08-21T00:00:00.000Z',
+    };
+    const bundle = exportBundle({ credentials: [ENTRY], clients: [CLIENT, secondClient] }, PASSPHRASE);
+    expect(bundle.version).toBe(MULTI_ISSUER_BUNDLE_VERSION);
+    expect(bundle.version).not.toBe(BUNDLE_VERSION);
+
+    const payload = importBundle(bundle, PASSPHRASE);
+    expect(payload.version).toBe(MULTI_ISSUER_BUNDLE_VERSION);
+    expect(payload.clients).toEqual([CLIENT, secondClient]);
+
+    // Unsupported future bundle version is refused before key derivation.
+    expect(() => importBundle({ ...bundle, version: 3 as never }, PASSPHRASE)).toThrow(
       'Not a gbrain credential bundle',
     );
   });

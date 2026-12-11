@@ -131,6 +131,38 @@ async function assertRetirableWithoutCheckout(tx:BrainEngine,sourceId:string,pat
   if(Number(state.pages)>0||Number(state.members)>0) throw missingCheckoutError(sourceId,path,{pages:Number(state.pages),members:Number(state.members)});
 }
 
+function sourceAddScopeWarning(source: string, worktree: string): string {
+  return `Adding ${source} binds it to the enclosing checkout ${worktree}; the canonical manifest covers that whole checkout, not only the source folder. To register an independent plain directory, choose a folder outside that checkout; --force does not detach it from Git.`;
+}
+
+/** Preserve the manifest refusal and its safety metadata while naming the canonical checkout that source add inspected. */
+function sourceAddManifest(path: string, source: string): WorktreeManifest {
+  try {
+    return worktreeManifest(path, { progress: humanManifestProgress() });
+  } catch (error) {
+    if (error instanceof OperationError && error.code === 'writer_manifest_unsafe') {
+      error.message += ` Source add inspected the canonical checkout ${path}.`;
+      if (path !== source) error.suggestion = `${error.suggestion ?? ''} ${sourceAddScopeWarning(source, path)}`.trim();
+    }
+    throw error;
+  }
+}
+
+function dryRunAddManifestPreview(bindings: ReadonlyArray<{ local_path: string | null }>, root: { worktree: string; source: string }, createDirectory?: boolean): Record<string, unknown> {
+  const worktree = bindings.find(binding => binding.local_path && containsPath(binding.local_path, root.worktree))?.local_path ?? root.worktree;
+  let manifest: WorktreeManifest | undefined;
+  for (const path of new Set([...bindings.map(binding => binding.local_path!).filter(Boolean), root.worktree])) {
+    if (!existsSync(path) && createDirectory && path === root.worktree) continue;
+    const checked = sourceAddManifest(path, root.source);
+    if (path === worktree) manifest = checked;
+  }
+  return {
+    worktree_path: worktree,
+    ...(manifest ? { manifest_scope: storedManifestScope(manifest) } : {}),
+    ...(worktree !== root.source ? { warning: sourceAddScopeWarning(root.source, worktree) } : {}),
+  };
+}
+
 /** One source transition; shared-root members are fenced and invalidated together. */
 export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceLifecycleInput, admission?: {
   before(tx: BrainEngine): Promise<void>;
@@ -211,13 +243,15 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       throw await movedPhysicalRootRefusal(engine,root.worktree,exit,hostIdFor(engine),own.local_path)??missingCheckoutError(input.sourceId,own.local_path);
   }
   if(input.dryRun) {
-    try { await inspectTopologyPhysicalRoot(engine,input.sourceId,root?.worktree,{relocation:input.operation==='rebind',operation:input.operation,requestedPath:root?.source}); }
+    let bindings;
+    try { bindings = await inspectTopologyPhysicalRoot(engine,input.sourceId,root?.worktree,{relocation:input.operation==='rebind',operation:input.operation,requestedPath:root?.source}); }
     catch(error) {
       if(input.automaticClaim&&error instanceof OperationError&&error.detail==='foreign_ownership_marker') throw foreignPhysicalRootError();
       throw error;
     }
+    const addPreview = input.operation === 'add' && root ? dryRunAddManifestPreview(bindings, root, input.createDirectory) : {};
+    return {dry_run:true,operation:input.operation,source_id:input.sourceId,source_incarnation:before?.incarnation??null,path:root?.source??before?.local_path??null,manifest_required:manifestRequired,...addPreview,...(duplicateImport?{duplicate_import:duplicateImport.entries,...(duplicateImport.truncated_sources?{duplicate_import_truncated:duplicateImport.truncated_sources}:{})}:{})};
   }
-  if(input.dryRun) return {dry_run:true,operation:input.operation,source_id:input.sourceId,source_incarnation:before?.incarnation??null,path:root?.source??before?.local_path??null,manifest_required:manifestRequired,...(duplicateImport?{duplicate_import:duplicateImport.entries,...(duplicateImport.truncated_sources?{duplicate_import_truncated:duplicateImport.truncated_sources}:{})}:{})};
   return withTopologyLocks(engine,input.sourceId,async bindings=>{
     // Hash canonical bytes while holding native exclusion, without a database
     // connection checked out. The final transaction rejects new pending mirrors.
@@ -242,7 +276,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         throw moved||missingCheckoutError(input.sourceId,path);
       }
       if(!manifestRequired)continue;
-      const manifest=worktreeManifest(path,{progress:humanManifestProgress()});
+      const manifest=input.operation==='add'&&root?sourceAddManifest(path,root.source):worktreeManifest(path,{progress:humanManifestProgress()});
       manifests.set(path,manifest);
     }
     // #6099: a rebind compares the new directory in the scope of the current checkout's manifest (Git-tracked files for a Git checkout).

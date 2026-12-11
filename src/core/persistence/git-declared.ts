@@ -30,7 +30,8 @@ import type { Action } from '../agent-output.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { execFile } from '../spawn.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage, privacyPartSql, readHonorAliases } from '../search/private-visibility.ts';
-import { DERIVE_PHASE_DB_ONLY_DEFAULTS } from '../storage-config.ts';
+import { isNeverFiledDerivedPage, keepsCanonicalFile, type RecordedFile } from '../storage-config.ts';
+export { isNeverFiledDerivedPage, keepsCanonicalFile, type RecordedFile };
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { PageMutationFile } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
@@ -55,15 +56,7 @@ const legacyReason = (value: string | null | undefined) => value != null && valu
 export const isPrivacyClass = (value: string | null | undefined): value is PrivacyClass => value != null && PRIVACY.has(value);
 export const isDeclaredReason = (value: string | null | undefined): value is DeclaredReason => value != null && (DECLARED_REASONS as readonly string[]).includes(value);
 
-type RecordedFile = { source_path?: string | null; source_uri?: string | null; withheld_source_path?: string | null };
 
-/** Whether a page has a canonical file: one it records, or the one its private transition removed (`withheld_source_path`). */
-export const keepsCanonicalFile = (page: RecordedFile) => Boolean(page.source_path || page.withheld_source_path);
-
-/** A derive-phase page (DERIVE_PHASE_DB_ONLY_DEFAULTS) that never recorded a canonical file; a file withheld while private counts as recorded. */
-export function isNeverFiledDerivedPage(slug: string, page: RecordedFile): boolean {
-  return !keepsCanonicalFile(page) && !page.source_uri && DERIVE_PHASE_DB_ONLY_DEFAULTS.some(prefix => slug.startsWith(prefix));
-}
 
 /**
  * The class G3's indexer reads for a page's path: `db_only_prefix` (a `storage.db_only` dir, folder-wide) or

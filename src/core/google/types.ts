@@ -327,6 +327,10 @@ export interface GmailMessageMeta {
   calendarMethod?: string | null;
   /** Extracted, HTML-stripped, quote-trimmed, capped body text. */
   bodyText: string;
+  /** True when the message body was truncated to the render cap during ingestion. */
+  bodyTruncated?: boolean;
+  /** True when the connector omitted this message's body (e.g. conversation cut to fit). */
+  omitted?: boolean;
   attachmentInspection?: GmailAttachmentInspection;
 }
 

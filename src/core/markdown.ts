@@ -1238,13 +1238,11 @@ function inferTypeWithPrefixes(
  * mistaken for the page title.
  */
 function inferTitleFromBody(body: string): string {
-  let inFence = false;
+  let open: string | null = null;
   for (const raw of body.split('\n')) {
-    if (FENCE_TOGGLE_RE.test(raw)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw.endsWith('\r') ? raw.slice(0, -1) : raw);
+    if (open !== null) { if (m && m[1]![0] === open[0] && m[1]!.length >= open.length && /^[ \t]*$/.test(m[2]!)) open = null; continue; }
+    if (m && (m[1]![0] !== '`' || !m[2]!.includes('`')) && !/[\r\u2028\u2029]/.test(m[2]!)) { open = m[1]!; continue; }
     const title = h1TitleLineValue(raw);
     if (title !== null) return title;
   }

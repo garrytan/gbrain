@@ -162,7 +162,7 @@ function hasRefreshClient(e: CredentialEntry, clients: readonly ProviderClientRe
     if (chosen.account && chosen.account !== acct) return false;
     return true;
   }
-  return clients.some((c) => c.provider === e.provider && !c.account);
+  return clients.filter((c) => c.provider === e.provider && !c.account).length === 1;
 }
 
 export function redactEntry(e: CredentialEntry): CredentialMeta {
@@ -244,7 +244,7 @@ export function grantGeneration(e: CredentialEntry | null): number | null {
 // ── File backend ─────────────────────────────────────────────────────────────
 
 export interface VaultFileShape {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   clients: ProviderClientRecord[];
   credentials: Record<string, CredentialEntry>;
   /** Last generation per credential id, kept past a disconnect so a reconnect never reuses a number. */
@@ -269,7 +269,7 @@ export function parseVaultFile(raw: string): VaultFileShape {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Invalid credentials.json root object');
   }
-  if (parsed.version !== 1 && parsed.version !== 2) {
+  if (parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) {
     const verLabel = typeof parsed.version === 'number' && Number.isFinite(parsed.version)
       ? `: ${parsed.version}`
       : '';
@@ -287,18 +287,66 @@ export function parseVaultFile(raw: string): VaultFileShape {
   };
 }
 
+/** Whether any single provider holds more than one provider-wide (non-account-scoped) client record. */
+export function hasMultipleWideClients(clients: readonly ProviderClientRecord[]): boolean {
+  const seen = new Set<string>();
+  for (const c of clients) {
+    if (typeof c.account === 'string' && c.account.length > 0) continue;
+    if (seen.has(c.provider)) return true;
+    seen.add(c.provider);
+  }
+  return false;
+}
+
 /**
- * The version a shape must be written as: 2 as soon as it holds a
- * per-account client record, because a v1 binary's putClient would delete
- * every record of the provider and its getClient could hand a per-account
- * client to a sibling account. v1 refuses to read a version 2 file.
+ * The version a shape must be written as:
+ * - 3 when any provider holds multiple provider-wide client records, because v1/v2
+ *   binaries overwrite all provider-wide records of a provider on the next write.
+ * - 2 when it holds any per-account client record (v1 refuses v2).
+ * - 1 otherwise.
  */
-export function vaultVersionFor(shape: Pick<VaultFileShape, 'clients'>): 1 | 2 {
+export function vaultVersionFor(shape: Pick<VaultFileShape, 'clients'>): 1 | 2 | 3 {
+  if (hasMultipleWideClients(shape.clients)) return 3;
   return shape.clients.some((c) => typeof c.account === 'string' && c.account.length > 0) ? 2 : 1;
 }
 
 function sameClientSlot(a: ProviderClientRecord, b: ProviderClientRecord): boolean {
   return a.provider === b.provider && (a.account ?? '') === (b.account ?? '');
+}
+
+/**
+ * Updates `shape.clients` for `rec`: per-account records replace only their own
+ * account slot; provider-wide BYO records replace any same-id record and prune
+ * unreferenced stale provider-wide clients while retaining every provider-wide
+ * client still referenced by an existing credential (pinning legacy unbound BYO
+ * entries to the sole prior client first so sibling accounts stay refreshable).
+ */
+function upsertClientRecord(shape: VaultFileShape, rec: ProviderClientRecord): void {
+  if (rec.account) {
+    shape.clients = shape.clients.filter((c) => !sameClientSlot(c, rec));
+    shape.clients.push(rec);
+    return;
+  }
+  const priorWide = shape.clients.filter((c) => c.provider === rec.provider && !c.account);
+  if (priorWide.length === 1 && priorWide[0]!.client_id !== rec.client_id) {
+    for (const entry of Object.values(shape.credentials)) {
+      if (entry.provider === rec.provider && entry.client_ref === 'byo' && !entry.meta.client_id) {
+        entry.meta.client_id = priorWide[0]!.client_id;
+      }
+    }
+  }
+  const referencedIds = new Set<string>();
+  for (const entry of Object.values(shape.credentials)) {
+    if (entry.provider === rec.provider && entry.client_ref === 'byo' && entry.meta.client_id) {
+      referencedIds.add(entry.meta.client_id);
+    }
+  }
+  shape.clients = shape.clients.filter((c) => {
+    if (c.provider !== rec.provider || c.account) return true;
+    if (c.client_id === rec.client_id) return false;
+    return referencedIds.has(c.client_id);
+  });
+  shape.clients.push(rec);
 }
 
 const LOCK_WAIT_MS = 5_000;
@@ -530,9 +578,9 @@ export class FileVaultBackend implements GrantVault {
     });
   }
 
-  /** The provider-wide client (the v1 record); per-account records are read by id or account. */
+  /** The latest provider-wide client (the v1 default); per-account and sibling BYO records are read by id. */
   async getClient(provider: string): Promise<ProviderClientRecord | null> {
-    return this.read().clients.find((c) => c.provider === provider && !c.account) ?? null;
+    return this.read().clients.findLast((c) => c.provider === provider && !c.account) ?? null;
   }
 
   async listClients(provider: string): Promise<ProviderClientRecord[]> {
@@ -545,12 +593,11 @@ export class FileVaultBackend implements GrantVault {
     return own ?? matches.find((c) => !c.account) ?? matches[0] ?? null;
   }
 
-  /** Replaces the record in the same slot (provider-wide, or the same account); other accounts' records stay. */
+  /** Stores `rec` without dropping provider-wide clients still referenced by existing credentials or other accounts' clients. */
   async putClient(rec: ProviderClientRecord): Promise<void> {
     withVaultLock(this.path, () => {
       const shape = this.read();
-      shape.clients = shape.clients.filter((c) => !sameClientSlot(c, rec));
-      shape.clients.push(rec);
+      upsertClientRecord(shape, rec);
       this.write(shape);
     });
   }
@@ -579,6 +626,63 @@ export class FileVaultBackend implements GrantVault {
     });
   }
 
+  /**
+   * Atomically removes `id` and, when `purgeClient` is true, removes the account's
+   * saved client (even if the grant was already removed earlier) plus any provider-wide
+   * issuer that no remaining credential references.
+   */
+  async disconnectAccount(
+    id: string,
+    provider: string,
+    account: string,
+    purgeClient: boolean,
+  ): Promise<{ disconnected: boolean; purgedClient: boolean }> {
+    const acct = account.trim().toLowerCase();
+    return withVaultLock(this.path, () => {
+      const shape = this.read();
+      const removed = shape.credentials[id];
+      if (!removed && !purgeClient) return { disconnected: false, purgedClient: false };
+      if (removed) {
+        shape.grant_generations = {
+          ...(shape.grant_generations ?? {}),
+          [id]: Math.max(removed.meta.grant_generation ?? 0, shape.grant_generations?.[id] ?? 0),
+        };
+        delete shape.credentials[id];
+      }
+      let purgedClient = false;
+      if (purgeClient) {
+        const clientsBefore = shape.clients.length;
+        const removedWideId = removed?.meta.client_id
+          && shape.clients.some((c) => c.provider === provider && !c.account && c.client_id === removed.meta.client_id)
+          ? removed.meta.client_id
+          : null;
+        const remainingByo = Object.values(shape.credentials).filter(
+          (e) => e.provider === provider && e.kind === 'oauth2' && e.client_ref === 'byo',
+        );
+        const referencedWideIds = new Set(
+          remainingByo
+            .filter((e) => e.meta.client_id && !shape.clients.some(
+              (c) => c.provider === provider && c.account === (e.meta.account ?? '').toLowerCase() && c.client_id === e.meta.client_id,
+            ))
+            .map((e) => e.meta.client_id!),
+        );
+        const hasUnbound = remainingByo.some((e) => !e.meta.client_id);
+        shape.clients = shape.clients.filter((c) => {
+          if (c.provider !== provider) return true;
+          if (c.account === acct) return false;
+          if (c.account) return true;
+          if (hasUnbound) return true;
+          if (removedWideId) return c.client_id !== removedWideId || referencedWideIds.has(c.client_id);
+          if (removed) return referencedWideIds.size > 0;
+          return remainingByo.length > 0;
+        });
+        purgedClient = shape.clients.length < clientsBefore;
+      }
+      if (removed || purgedClient) this.write(shape);
+      return { disconnected: Boolean(removed), purgedClient };
+    });
+  }
+
   async commitGrant(input: { entry: CredentialEntry; client?: ProviderClientRecord; expectedGeneration: number | null }): Promise<CredentialEntry> {
     return withVaultLock(this.path, () => {
       const shape = this.read();
@@ -590,8 +694,7 @@ export class FileVaultBackend implements GrantVault {
       const next = Math.max(currentGen ?? 0, shape.grant_generations?.[input.entry.id] ?? 0) + 1;
       const entry: CredentialEntry = { ...input.entry, meta: { ...input.entry.meta, grant_generation: next } };
       if (input.client) {
-        shape.clients = shape.clients.filter((c) => !sameClientSlot(c, input.client!));
-        shape.clients.push(input.client);
+        upsertClientRecord(shape, input.client);
       }
       shape.credentials[entry.id] = entry;
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [entry.id]: next };

@@ -25,10 +25,11 @@ const patterns = z.array(z.string().min(1).max(1024).refine(value => safeReposit
 const schema = z.object({ name: z.literal('company-brain'), version: z.string().max(32).regex(/^\d+\.\d+\.\d+$/).refine(value => !/[\x00-\x1f\x7f]/.test(value)),
   identity: z.string().max(192), resolved_digest: hash }).strict()
   .refine(value => value.identity.startsWith(`${value.name}@${value.version}+`) && value.identity.length === `${value.name}@${value.version}+`.length + 8 && /^[a-f0-9]{8}$/.test(value.identity.slice(-8)));
+const fsId = z.string().regex(/^-?\d{1,24}$/);
 const repository = z.object({ root: path, git_root: path, git_dir: path,
   scope: z.string().max(8192).refine(value => value === '' || safeRepositoryPath(value)),
-  root_device: z.string().regex(/^\d{1,24}$/), root_inode: z.string().regex(/^\d{1,24}$/),
-  git_device: z.string().regex(/^\d{1,24}$/), git_inode: z.string().regex(/^\d{1,24}$/), object_format: z.enum(['sha1', 'sha256']) }).strict()
+  root_device: fsId, root_inode: fsId,
+  git_device: fsId, git_inode: fsId, object_format: z.enum(['sha1', 'sha256']) }).strict()
   .refine(value => relative(value.git_root, value.root).split(sep).join('/') === value.scope);
 const profileSchema = z.object({
   version: z.literal(1), profile: z.literal('company-brain'), brainId: z.string().refine(isCompanyBrainId), databaseId: uuid,
