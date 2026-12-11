@@ -27,9 +27,9 @@ export function cliKeywordCountLine(rows: unknown[], retrieval: Record<string, u
   const r = retrieval;
   const unavailable = `Keyword match count unavailable (${countUnavailableReason(r) === 'timeout' ? 'timed out' : 'failed'}; not a count of zero).`;
   if (r.match === 'keyword') {
-    if (typeof r.total !== 'number') return unavailable;
+    if (typeof r.total !== 'number' && r.total_withheld !== true) return unavailable;
     const shown = Number(r.shown_to) < Number(r.shown_from) ? 'none on this page' : `showing ${r.shown_from}-${r.shown_to}`;
-    return `Keyword matches: ${countWords(r.total, r.total_capped === true)}; ${shown}.${r.truncated === true ? ` More: rerun with --offset ${r.shown_to}.` : ' No more keyword matches.'}`;
+    return `${typeof r.total === 'number' ? `Keyword matches: ${countWords(r.total, r.total_capped === true)}` : 'Keyword match count not shown to this caller'}; ${shown}.${r.truncated === true ? ` More: rerun with --offset ${r.shown_to}.` : ' No more keyword matches.'}`;
   }
   if (!('keyword_total' in r)) return null;
   if (typeof r.keyword_total !== 'number') return unavailable;

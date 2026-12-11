@@ -35,6 +35,7 @@ import { loadConfigWithEngine } from '../config.ts';
 import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
 import { resolveSearchDateBounds } from './date-bounds.ts';
 import { requestSignal, withRequestSignal } from '../request-signal.ts';
+import { accessRestrictionsPresent } from './private-visibility.ts';
 
 export type SearchMatch = 'hybrid' | 'keyword';
 
@@ -204,12 +205,40 @@ export function withCountMeta(meta: Record<string, unknown>, extra: { meta: Reco
   return { ...meta, ...extra.meta, degraded: [...((meta.degraded as unknown[] | undefined) ?? []), extra.degraded] };
 }
 
+/**
+ * C3-6 (a), ruling A: a remote caller on a brain with members or readers lists gets no keyword count, since the count
+ * runs before the hidden-citation filter. It depends on the caller and the brain only, never on the query or its rows.
+ */
+export async function keywordCountWithheld(ctx: Pick<OperationContext, 'engine' | 'remote'>): Promise<boolean> {
+  return ctx.remote !== false && await accessRestrictionsPresent(ctx.engine);
+}
+
 /** Response meta for the hybrid path: `keyword_total` / `keyword_truncated`, or the unavailable stage. `entityResolved`: the query names an entity or fanned out to another name. */
 export function keywordCountMeta(count: KeywordCount, shownThrough: number, entityResolved = false, unlisted: string[] = []): { meta: Record<string, unknown>; degraded?: DegradedStageEntry } {
   if ('unavailable' in count) {
     return { meta: { keyword_total: null }, degraded: { stage: 'keyword_count_unavailable', ...(count.unavailable === 'timeout' ? { reason: 'timeout' as const } : {}) } };
   }
   return { meta: { keyword_total: count.total, keyword_truncated: count.capped || count.total > shownThrough, ...(count.capped ? { keyword_total_capped: true } : {}), ...(entityResolved ? { query_entity_resolved: true } : {}), ...(unlisted.length ? { keyword_unlisted_filters: unlisted } : {}) } };
+}
+
+/**
+ * C3-6 (a): the rows `visible` keeps, read past the ones it drops until limit + 1 remain or the matches end, so
+ * `truncated`, `shown_to` and `next` count only rows the caller may see; an offset skips visible rows. Stops after
+ * KEYWORD_COUNT_CAP rows read.
+ */
+async function readVisibleRows(engine: BrainEngine, queryText: string, opts: SearchOpts, paging: SearchPaging, limit: number,
+  visible: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<SearchResult[]> {
+  const skip = paging.cursor ? 0 : paging.offset, want = skip + limit + 1, out: SearchResult[] = [];
+  let after: KeywordPageAfter | undefined = paging.cursor ?? undefined;
+  for (let read = 0; out.length < want && read < KEYWORD_COUNT_CAP;) {
+    const batch = await engine.searchKeywordPages(queryText, opts, { limit: want, ...(after ? { after } : { offset: 0 }) });
+    read += batch.length;
+    out.push(...await visible(batch));
+    const last = batch[batch.length - 1];
+    if (batch.length < want || !last) break;
+    after = { score: last.score, page_id: last.page_id };
+  }
+  return out.slice(skip);
 }
 
 export interface KeywordPage {
@@ -224,16 +253,18 @@ export interface KeywordPage {
  * One `match: "keyword"` page: limit + 1 rows probe `truncated` (so `next`
  * never depends on the count), the count runs beside them.
  */
-export async function readKeywordPage(engine: BrainEngine, p: Record<string, unknown>, opts: SearchOpts, paging: SearchPaging, limit: number, names: string[] | null = null): Promise<KeywordPage> {
+export async function readKeywordPage(engine: BrainEngine, p: Record<string, unknown>, opts: SearchOpts, paging: SearchPaging, limit: number, names: string[] | null = null,
+  visible?: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<KeywordPage> {
   const queryText = String(p.query);
   let bound: DegradedStageEntry | undefined;
-  const rowsRead = engine.searchKeywordPages(queryText, opts, { limit: limit + 1, ...(paging.cursor ? { after: paging.cursor } : { offset: paging.offset }) })
+  const rowsRead = (visible ? readVisibleRows(engine, queryText, opts, paging, limit, visible)
+    : engine.searchKeywordPages(queryText, opts, { limit: limit + 1, ...(paging.cursor ? { after: paging.cursor } : { offset: paging.offset }) }))
     .catch((e: unknown): SearchResult[] => {
       if (!hasCJK(queryText) || !isTimeout(e)) throw e;
       bound = { stage: 'keyword_candidates_incomplete', reason: 'timeout' };
       return [];
     });
-  const [probe, count] = await Promise.all([rowsRead, countKeywordMatches(engine, queryText, opts, KEYWORD_COUNT_TIMEOUT_MS, rowsRead)]);
+  const [probe, count] = await Promise.all([rowsRead, visible ? null : countKeywordMatches(engine, queryText, opts, KEYWORD_COUNT_TIMEOUT_MS, rowsRead)]);
   const rows = probe.slice(0, limit);
   const start = paging.cursor ? paging.cursor.shown : paging.offset;
   const truncated = probe.length > limit;
@@ -244,14 +275,15 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
     for (const key of CARRIED_PARAMS) if (p[key] !== undefined) next[key] = p[key];
     next.cursor = encodeCursor({ score: last.score, page_id: last.page_id }, start + rows.length, p, names);
   }
-  const counted = 'unavailable' in count ? null : count;
-  const degraded = counted ? undefined : keywordCountMeta(count, 0).degraded;
+  const counted = !count || 'unavailable' in count ? null : count;
+  const degraded = counted || !count ? undefined : keywordCountMeta(count, 0).degraded;
   return {
     rows,
     meta: {
       match: 'keyword',
       total: counted ? counted.total : null,
       ...(counted?.capped ? { total_capped: true } : {}),
+      ...(visible ? { total_withheld: true } : {}),
       truncated,
       shown_from: start + 1,
       shown_to: start + rows.length,
@@ -298,7 +330,7 @@ export function searchCountLine(rows: unknown, retrieval: unknown, tool = 'searc
       ? ` for any of this entity's names (${(r.match_names as string[]).map(n => `"${n}"`).join(', ')})` : '';
     const total = typeof r.total === 'number'
       ? `Keyword matches${names}: ${countWords(r.total, r.total_capped === true)}`
-      : `Keyword match count unavailable (${reason}; not a count of zero)`;
+      : r.total_withheld === true ? 'Keyword match count not shown to this caller' : `Keyword match count unavailable (${reason}; not a count of zero)`;
     const omitted = Array.isArray(rows) ? rows.filter(x => (x as { evidence_omitted?: unknown })?.evidence_omitted === true).length : 0;
     const shown = Number(r.shown_to) < Number(r.shown_from) ? 'none on this page' : `showing ${r.shown_from}-${r.shown_to}, keyword-score order`;
     return `[gbrain search] ${total}; ${shown}.`

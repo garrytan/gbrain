@@ -180,7 +180,7 @@ export function leanRetrievalMeta(raw: unknown): Record<string, unknown> | undef
   }
 
   if (r.match === 'keyword') {
-    for (const key of ['match', 'total', 'total_capped', 'truncated', 'next'] as const) {
+    for (const key of ['match', 'total', 'total_capped', 'total_withheld', 'truncated', 'next'] as const) {
       if (r[key] !== undefined) out[key] = r[key];
     }
   }
