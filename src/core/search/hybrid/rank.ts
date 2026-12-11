@@ -374,6 +374,7 @@ function rankPriorsCtx(req: HybridRequest) {
     fullQueryAliasKeys: req.fullQueryAliasKeys,
     type: req.opts?.type,
     types: req.opts?.types,
+    sourceBoosts: req.searchOpts.detail === 'high' ? undefined : req.searchOpts.source_boosts,
   };
 }
 

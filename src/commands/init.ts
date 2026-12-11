@@ -13,6 +13,7 @@ import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { PgliteBusyError } from '../core/pglite-lock.ts';
 import { inspectRemoteInitState, preserveConversionConfig, readInitConfigState, printInAgentReady } from '../core/agent-install/init-state.ts';
 import { isNewContentDatabase, setupSharedBrainContent, type SharedContentOptions } from '../core/shared-skills/setup.ts';
+import { ensureSoloDeclaredAudience } from '../core/facts/writeback-audience.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
@@ -1264,6 +1265,7 @@ export async function initPGLite(opts: {
     // MEMORY_VERBS v1 [D6C]: TTHW stamp — `gbrain protocol stats` derives
     // install→first-verb-call from this. Idempotent on re-init.
     config.protocol_installed_at = config.protocol_installed_at ?? new Date().toISOString();
+    await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase });
     preserveConversionConfig(false);
     saveConfig(config);
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
@@ -1573,6 +1575,7 @@ export async function initPostgresCore(opts: {
     config.self_upgrade = { mode: 'notify', mode_prompted: true, ...(freshContentDatabase && !existingFile.engine ? { channel: 'stable' as const } : {}), ...(config.self_upgrade ?? {}) };
     // MEMORY_VERBS v1 [D6C]: TTHW stamp (see the PGLite path).
     config.protocol_installed_at = config.protocol_installed_at ?? new Date().toISOString();
+    await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase });
     preserveConversionConfig(false);
     saveConfig(config);
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();

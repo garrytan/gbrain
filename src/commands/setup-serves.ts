@@ -26,7 +26,7 @@ import { chosenBrainEnv, companySourceFirst, COMPANY_SOURCE, labelsInCompany, mi
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { ACCESS_ID_RE } from '../core/access/principals.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
-import { loadConfig } from '../core/config.ts';
+import { isThinClient, loadConfig, loadConfigFileOnly } from '../core/config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { companyRuleLines, readRoster, readsLines, rosterEmpty, type ServesReceipt, type ServesStatus, receiptLines, receiptOk } from './access-serves.ts';
 
@@ -110,6 +110,27 @@ function child(launcher: string, args: string[], env: Record<string, string> = {
 
 function parsed<T>(text: string): T | null {
   try { return JSON.parse(text) as T; } catch { return null; }
+}
+
+/** True when setup flags describe a multi-user brain (never auto-stamped brain.audience=personal). */
+export function isMultiUserSetup(flags: { serves?: string; teamRun?: unknown; householdRun?: unknown }): boolean {
+  return flags.serves === 'several' || Boolean(flags.teamRun) || Boolean(flags.householdRun);
+}
+
+/** #11372: solo setup against an existing undeclared local brain stamps brain.audience=personal (set-if-unset). */
+export function ensureSoloSetupAudience(
+  launcher: string,
+  opts: { dryRun: boolean; multiUser: boolean; servesStatus: ServesStatus | null; liveServe: boolean },
+): void {
+  if (opts.dryRun || opts.multiUser || opts.liveServe || opts.servesStatus?.serves === 'several') return;
+  const fileCfg = (() => { try { return loadConfigFileOnly(); } catch { return null; } })();
+  if (!fileCfg || isThinClient(fileCfg)) return;
+  const fileAud = fileCfg.brain?.audience?.trim().toLowerCase();
+  if (fileAud === 'personal' || fileAud === 'shared') return;
+  const cur = child(launcher, ['config', 'get', 'brain.audience']);
+  const dbAud = cur.ok ? cur.stdout.trim().toLowerCase() : '';
+  if (dbAud === 'personal' || dbAud === 'shared') return;
+  if (cur.ok) child(launcher, ['config', 'set', 'brain.audience', 'personal']);
 }
 
 /** The roster for --serves several, validated before setup writes anything; an empty one refuses with the fix. */

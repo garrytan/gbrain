@@ -143,8 +143,83 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
     pages = (await engine.executeRaw<ExactIdentityRow>(text, params))
       .filter(r => frontmatterEmails(r).some(e => wanted.has(e)))
       .map(r => ({ slug: r.slug, source_id: r.source_id }));
-    const own = pages.length === 1 ? pages : pages.filter(p => !connectorSources.has(p.source_id));
+    let own = pages.length === 1 ? pages : pages.filter(p => !connectorSources.has(p.source_id));
+    if (own.length > 1) own = await filterDeclaredCopyPages(engine, own);
     if (own.length === 1) entity = { ...own[0]!, basis: 'identifier_page' };
   }
   return { member, identifiers, entity, pages, conflicts, skipped_sources: skipped, ...(degraded ? { degraded } : {}) };
+}
+
+function normalizePagePointer(raw: unknown): { source_id: string | null; slug: string } | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const colon = trimmed.indexOf(':');
+  const source_id = colon > 0 ? trimmed.slice(0, colon).trim() || null : null;
+  const rest = (colon > 0 ? trimmed.slice(colon + 1) : trimmed).trim().replace(/^\/+/, '').replace(/\.md$/i, '');
+  return rest ? { source_id, slug: rest } : null;
+}
+
+/**
+ * #10936: skip non-connector contact/calendar stubs that explicitly declare themselves a copy of
+ * another email-matched owner page (via frontmatter `canonical_page` or `redirect_to`, or a
+ * non-canonical `entity_identities` link to a canonical match in the same group). Unverified
+ * targets and cycles are never resolved so ambiguity still fails safely to the fallback page.
+ */
+async function filterDeclaredCopyPages(
+  engine: BrainEngine,
+  candidates: Array<{ slug: string; source_id: string }>,
+): Promise<Array<{ slug: string; source_id: string }>> {
+  const key = (p: { source_id: string; slug: string }) => `${p.source_id}:${p.slug}`;
+  const candidateKeys = new Set(candidates.map(key));
+  const rows = await engine.executeRaw<{ id: number; source_id: string; slug: string; canonical_page: unknown; redirect_to: unknown }>(
+    `SELECT p.id, p.source_id, p.slug, p.frontmatter->'canonical_page' AS canonical_page, p.frontmatter->'redirect_to' AS redirect_to
+       FROM pages p
+       JOIN unnest($1::text[], $2::text[]) AS t(source_id, slug) ON p.source_id = t.source_id AND p.slug = t.slug
+      WHERE p.deleted_at IS NULL`,
+    [candidates.map(c => c.source_id), candidates.map(c => c.slug)],
+  );
+  const copies = new Set<string>();
+  const pointsToOtherCandidate = (row: { source_id: string; slug: string }, raw: unknown): boolean => {
+    const ptr = normalizePagePointer(raw);
+    if (!ptr) return false;
+    const selfKey = key(row);
+    if (ptr.source_id !== null) {
+      const targetKey = `${ptr.source_id}:${ptr.slug}`;
+      return targetKey !== selfKey && candidateKeys.has(targetKey);
+    }
+    return candidates.some(c => c.slug === ptr.slug && key(c) !== selfKey);
+  };
+  const byId = new Map<number, { source_id: string; slug: string }>();
+  for (const row of rows) {
+    const k = key(row);
+    byId.set(Number(row.id), { source_id: row.source_id, slug: row.slug });
+    if (pointsToOtherCandidate(row, row.canonical_page) || pointsToOtherCandidate(row, row.redirect_to)) {
+      copies.add(k);
+    }
+  }
+  const pageIds = [...byId.keys()];
+  if (pageIds.length > 1) {
+    const links = await engine.executeRaw<{ entity_id: string; page_id: number; canonical: boolean }>(
+      'SELECT entity_id, page_id, canonical FROM entity_identities WHERE page_id = ANY($1::int[])',
+      [pageIds],
+    ).catch(() => []);
+    const byEntity = new Map<string, Array<{ page_id: number; canonical: boolean }>>();
+    for (const l of links) {
+      const list = byEntity.get(l.entity_id) ?? [];
+      list.push({ page_id: Number(l.page_id), canonical: l.canonical === true || (l.canonical as unknown) === 't' });
+      byEntity.set(l.entity_id, list);
+    }
+    for (const members of byEntity.values()) {
+      const hasCanonical = members.some(m => m.canonical);
+      if (!hasCanonical) continue;
+      for (const m of members) {
+        if (!m.canonical) {
+          const ref = byId.get(m.page_id);
+          if (ref) copies.add(key(ref));
+        }
+      }
+    }
+  }
+  return candidates.filter(c => !copies.has(key(c)));
 }

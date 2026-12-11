@@ -600,26 +600,23 @@ function consentAnswer(ws: string, key: string): string | undefined {
 }
 
 /**
- * WP8: map the interview's SURFACE_MULTIUSER consent answer onto the
- * machine-local `brain.audience` declaration (file mirror — engine-free by
- * bootstrap's contract; the audience classifier reads it as a declaration
- * fallback and the harness advisory gates on it). 'shared' → declare
- * shared; the 'single-principal' default declares nothing (personal is the
- * classifier's own default posture, and staying silent keeps a later
- * explicit `gbrain config set brain.audience` the stronger signal).
- * SET-IF-UNSET only; never throws (bootstrap must not die on a config
- * write). Exported for tests.
+ * WP8 / #11372: map the interview's SURFACE_MULTIUSER answer onto the file-plane
+ * `brain.audience` declaration ('shared' → shared, 'single-principal' → personal).
+ * SET-IF-UNSET only; never throws. Exported for tests.
  */
 export function applyDeclaredAudienceFromInterview(ws: string): void {
   try {
     const answer = (consentAnswer(ws, 'SURFACE_MULTIUSER') ?? '').trim().toLowerCase();
-    if (answer !== 'shared') return;
+    const audience = answer === 'shared' ? 'shared' : answer === 'single-principal' ? 'personal' : null;
+    if (!audience) return;
     const cfg = (loadConfigFileOnly() ?? { engine: 'pglite' }) as GBrainConfig;
     if (cfg.brain?.audience) return; // explicit declaration wins — never overwrite
-    cfg.brain = { ...(cfg.brain ?? {}), audience: 'shared' };
+    cfg.brain = { ...(cfg.brain ?? {}), audience };
     saveConfig(cfg);
     console.log(
-      'brain.audience=shared declared (from the interview) — ambient-writeback consent nudges will not fire on this brain.',
+      audience === 'shared'
+        ? 'brain.audience=shared declared (from the interview) — ambient-writeback consent nudges will not fire on this brain.'
+        : 'brain.audience=personal declared (from the interview) — solo default-on conversation archiving will not flip off from client count heuristics.',
     );
   } catch {
     /* declaration is advisory — never blocks the wire phase */

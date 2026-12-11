@@ -46,34 +46,76 @@ export interface BrainAudienceResult {
   unproven?: true;
 }
 
+export interface DeclaredBrainAudience {
+  value: 'personal' | 'shared' | null;
+  source: 'db' | 'file' | null;
+  invalid?: string;
+  unreadable?: true;
+}
+
+/**
+ * Read the declared `brain.audience` value using the same DB-authoritative +
+ * host-brain file-mirror precedence as `classifyBrainAudience`.
+ */
+export async function readDeclaredBrainAudience(
+  engine: Pick<BrainEngine, 'getConfig'>,
+  fileCfg?: GBrainConfig | null,
+): Promise<DeclaredBrainAudience> {
+  let dbRaw: string | null;
+  try {
+    dbRaw = await engine.getConfig(BRAIN_AUDIENCE_KEY);
+  } catch {
+    return { value: null, source: null, unreadable: true };
+  }
+  let fileRaw: string | null = null;
+  try {
+    if (resolveBrainId(undefined) === HOST_BRAIN_ID) {
+      fileRaw = fileCfg?.brain?.audience ?? null;
+    }
+  } catch { /* mount resolution failed — the mirror is not this brain's voice */ }
+  const source: 'db' | 'file' | null = dbRaw != null ? 'db' : fileRaw != null ? 'file' : null;
+  const raw = dbRaw ?? fileRaw;
+  const d = raw == null ? '' : raw.trim().toLowerCase();
+  if (d === 'shared' || d === 'personal') return { value: d, source };
+  return { value: null, source: null, ...(d ? { invalid: d } : {}) };
+}
+
+/**
+ * #11372: Explicitly stamp `brain.audience=personal` during fresh solo init
+ * (set-if-unset on both DB and file planes) so keyless default-on archiving
+ * survives >=3 MCP clients while never overwriting an existing declaration or
+ * stamping a multi-user setup.
+ */
+export async function ensureSoloDeclaredAudience(
+  engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>,
+  config: GBrainConfig,
+  opts: { fresh: boolean; skip?: boolean },
+): Promise<boolean> {
+  if (opts.skip || process.env.GBRAIN_INIT_SKIP_AUDIENCE === '1' || !opts.fresh) return false;
+  const existingDb = (await engine.getConfig(BRAIN_AUDIENCE_KEY).catch(() => null))?.trim().toLowerCase();
+  const existingFile = config.brain?.audience?.trim().toLowerCase();
+  if (existingDb === 'personal' || existingDb === 'shared' || existingFile === 'personal' || existingFile === 'shared') {
+    return false;
+  }
+  const serves = (await engine.getConfig('access.serves').catch(() => null))?.trim().toLowerCase();
+  if (serves === 'several') return false;
+  await engine.setConfig(BRAIN_AUDIENCE_KEY, 'personal');
+  config.brain = { ...(config.brain ?? {}), audience: 'personal' };
+  return true;
+}
+
 export async function classifyBrainAudience(
   engine: BrainEngine,
   fileCfg?: GBrainConfig | null,
 ): Promise<BrainAudienceResult> {
-  let declared: string | null;
-  try {
-    // DB plane authoritative; the file mirror (dual-written by `config set
-    // brain.audience`) fills a gap — e.g. a fresh DB that lost its config
-    // rows while the machine-local declaration survived. The mirror is
-    // MACHINE-GLOBAL while DB rows are per-brain, so it only speaks for the
-    // HOST brain: a mounted/selected team brain must never inherit the host
-    // operator's declaration (adversarial review, this wave) — its own DB
-    // row or its own heuristic decides.
-    let fileDeclared: string | null = null;
-    try {
-      if (resolveBrainId(undefined) === HOST_BRAIN_ID) {
-        fileDeclared = fileCfg?.brain?.audience ?? null;
-      }
-    } catch { /* mount resolution failed — the mirror is not this brain's voice */ }
-    declared = (await engine.getConfig(BRAIN_AUDIENCE_KEY)) ?? fileDeclared;
-  } catch {
+  const decl = await readDeclaredBrainAudience(engine, fileCfg);
+  if (decl.unreadable) {
     return { audience: 'unknown', reasons: ['brain.audience unreadable (config read failed)'] };
   }
-  const d = declared == null ? '' : declared.trim().toLowerCase();
-  if (d === 'shared') return { audience: 'shared', reasons: ['declared: brain.audience=shared'] };
-  if (d === 'personal') return { audience: 'personal', reasons: ['declared: brain.audience=personal'] };
+  if (decl.value === 'shared') return { audience: 'shared', reasons: ['declared: brain.audience=shared'] };
+  if (decl.value === 'personal') return { audience: 'personal', reasons: ['declared: brain.audience=personal'] };
   const reasons: string[] = [];
-  if (d) reasons.push(`brain.audience='${d}' unrecognized (expected personal|shared) — falling back to the heuristic`);
+  if (decl.invalid) reasons.push(`brain.audience='${decl.invalid}' unrecognized (expected personal|shared) — falling back to the heuristic`);
 
   try {
     const usage = await readClientOpUsage(engine, { days: 30 });

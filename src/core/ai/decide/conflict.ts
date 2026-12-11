@@ -11,6 +11,7 @@
  */
 import type { ChoiceAnswer, DecideQuestion, EvidenceItem } from './types.ts';
 import { thresholdValue } from './types.ts';
+import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../../facts/audit-sources.ts';
 
 export const CONFLICT_OPTIONS: Readonly<Record<'duplicate' | 'supersede' | 'independent', string>> = {
   duplicate: '`fact` and `candidate` state the same claim',
@@ -279,15 +280,20 @@ export function sweepWindow<T extends { id: number; created_at: Date | string }>
   return out;
 }
 
+/** True when a fact row was extracted by the conversation-facts pipeline (DB-only derived row, not fence-owned). */
+export function isConversationDerivedFactSource(source: string | null | undefined): boolean {
+  return typeof source === 'string' && source.startsWith(CONVERSATION_FACTS_SOURCE_PREFIX);
+}
+
 /** Eligibility beyond the SQL prefilter: the guards decideSingleFact applies, re-checked on the returned rows. */
 export function eligibleCandidate(
   fact: { id: number; source_id: string; entity_slug: string | null; visibility: string },
-  c: { id: number; source_id: string; entity_slug: string | null; visibility: string; expired_at: Date | string | null; valid_until: Date | string | null; source_markdown_slug: string | null; similarity: number },
+  c: { id: number; source_id: string; entity_slug: string | null; visibility: string; expired_at: Date | string | null; valid_until: Date | string | null; source_markdown_slug: string | null; source?: string | null; similarity: number },
   nowMs: number,
   band: S9ConflictBand = DEFAULT_S9_CONFLICT_BAND,
 ): boolean {
   return c.id !== fact.id && c.source_id === fact.source_id && c.entity_slug === fact.entity_slug && c.visibility === fact.visibility
     && c.expired_at === null && (c.valid_until === null || new Date(c.valid_until).getTime() > nowMs)
-    && (!c.source_markdown_slug || c.source_markdown_slug === fact.entity_slug)
+    && (!c.source_markdown_slug || c.source_markdown_slug === fact.entity_slug || isConversationDerivedFactSource(c.source))
     && inS9ConflictBand(c.similarity, band);
 }
