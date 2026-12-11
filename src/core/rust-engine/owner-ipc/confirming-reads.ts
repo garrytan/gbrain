@@ -20,6 +20,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   // part7b-74-a2
   // part7b-74-b
   // part7b-74-c1
+  'readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt',
   // part7b-74-c2
   // part7b-76
   'readDreamJobStatus',

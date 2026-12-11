@@ -56,6 +56,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // part7b-74-a2
   // part7b-74-b
   // part7b-74-c1
+  // Real c1 reads: engine-parity/part7b-74-c1.test.ts.
+  'readGenerationItemsByIds', 'listUnmatchedGenerationRows', 'listRestorableGenerationRows', 'readHeldGenerationProposal', 'readLastFinishedJobAt', 'readOldestSyncHoldAt',
   // part7b-74-c2
   // part7b-76
   'countPageChunks', 'countPendingProjectionPages', 'probeTargetRows', 'projectionRebuildProgress', 'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readRetirementHop', 'readStoredSlugSpellings', 'readWindowChunk', 'resolveFrozenHits',

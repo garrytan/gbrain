@@ -226,6 +226,12 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-74-a2
   // part7b-74-b
   // part7b-74-c1
+  readGenerationItemsByIds: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  listUnmatchedGenerationRows: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  listRestorableGenerationRows: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  readHeldGenerationProposal: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  readLastFinishedJobAt: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
+  readOldestSyncHoldAt: 'out-of-scope:part7b-74-c1 (typed repair read; three-engine cases in test/engine-parity/part7b-74-c1.test.ts)',
   // part7b-74-c2
   // part7b-76
   'advanceEffectRow': 'out-of-scope:persistence-facade (shared SQL statement facade; populated parity in test/engine-parity/)',
