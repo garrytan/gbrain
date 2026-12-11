@@ -124,4 +124,24 @@ describe('turn output and build receipt', () => {
     const { block: _drop, ...noBlock } = out;
     expect(validate(OUTPUT, noBlock)).toEqual(['$: missing block']);
   });
+
+  test('composed turns exceeding 8 total suggestions and gemini/muse harnesses validate', async () => {
+    const home = tmp();
+    const root = join(tmp(), 'composed');
+    mkdirSync(join(root, 'helper-dep'), { recursive: true });
+    writeFileSync(join(root, 'helper-dep', 'SKILL.md'), '---\nname: helper-dep\ndescription: Helper dependency\n---\nSteps.\n');
+    for (let i = 1; i <= 8; i++) {
+      const id = `task-${i}`;
+      mkdirSync(join(root, id), { recursive: true });
+      const composes = i === 1 ? 'composes:\n  - skill: helper-dep\n    mode: required\n' : '';
+      writeFileSync(join(root, id, 'SKILL.md'), `---\nname: ${id}\ndescription: Deploy ${id}\n${composes}---\nRun ${id}.\n`);
+    }
+    const rec = await buildSkillIndex({ catalog: 'comp', dirs: [root], harness: 'gemini' }, { home });
+    expect(rec.catalog.composes).toBe(1);
+    expect(validate(RECEIPT, JSON.parse(JSON.stringify(rec)))).toEqual([]);
+    const out = (await resolveSkills({ message: 'deploy task', harness: 'muse', top_k: 8 }, { home, catalogs: ['comp'] })).output;
+    expect(out.suggestions.length).toBe(9);
+    expect(out.suggestions.some(s => s.match_strength === 'composed' && s.id === 'helper-dep')).toBe(true);
+    expect(validate(OUTPUT, JSON.parse(JSON.stringify(out)))).toEqual([]);
+  });
 });

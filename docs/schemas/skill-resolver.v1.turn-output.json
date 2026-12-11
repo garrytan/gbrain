@@ -233,7 +233,7 @@
     },
     "suggestions": {
       "type": "array",
-      "maxItems": 8,
+      "description": "Primary matches (capped by top_k, at most 8) plus any expanded composed skill dependencies that fit within block_tokens.",
       "items": {
         "$ref": "#/$defs/suggestion"
       }
