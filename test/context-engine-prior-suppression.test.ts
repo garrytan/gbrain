@@ -637,6 +637,48 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
           { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'p_kv_blk', content: JSON.stringify({ pages: [{ slug: TARGET_SLUG, title: TARGET_TITLE }] }) }] },
         ],
       },
+      {
+        label: 'get_page known_as_of returning segmented body_ref without body',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_ka_seg', name: 'get_page', arguments: { slug: TARGET_SLUG, known_as_of: '2026-06-01T00:00:00Z' } }] },
+          { role: 'toolResult', toolCallId: 'p_ka_seg', toolName: 'get_page', content: JSON.stringify({ slug: TARGET_SLUG, title: TARGET_TITLE, body: 'segmented', body_ref: { total_bytes: 250000 } }) },
+        ],
+      },
+      {
+        label: 'get_page known_as_of returning oversized inline body_ref without compiled_truth',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_ka_big', name: 'get_page', arguments: { slug: TARGET_SLUG, known_as_of: '2026-06-01T00:00:00Z' } }] },
+          { role: 'toolResult', toolCallId: 'p_ka_big', toolName: 'get_page', content: JSON.stringify({ slug: TARGET_SLUG, title: TARGET_TITLE, body: 'inline', body_ref: { total_bytes: 250000 } }) },
+        ],
+      },
+      {
+        label: 'get_page known_as_of returning quarantined unavailable interval',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_ka_quar', name: 'get_page', arguments: { slug: TARGET_SLUG, known_as_of: '2026-06-01T00:00:00Z' } }] },
+          { role: 'toolResult', toolCallId: 'p_ka_quar', toolName: 'get_page', content: JSON.stringify({ slug: TARGET_SLUG, title: TARGET_TITLE, body: 'unavailable', quarantined: { body_omitted: true } }) },
+        ],
+      },
+      {
+        label: 'get_page known_as_of metadata-only response (body: inline without compiled_truth)',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_ka_meta', name: 'get_page', arguments: { slug: TARGET_SLUG, known_as_of: '2026-06-01T00:00:00Z' } }] },
+          { role: 'toolResult', toolCallId: 'p_ka_meta', toolName: 'get_page', content: JSON.stringify({ slug: TARGET_SLUG, title: TARGET_TITLE, body: 'inline' }) },
+        ],
+      },
+      {
+        label: 'fetch returning quarantined empty body (metadata.quarantined.body_omitted)',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_f_quar', name: 'fetch', arguments: { id: TARGET_SLUG } }] },
+          { role: 'toolResult', toolCallId: 'p_f_quar', toolName: 'fetch', content: JSON.stringify({ id: TARGET_SLUG, title: TARGET_TITLE, text: '', url: `gbrain://default/${TARGET_SLUG}`, metadata: { revision: 'r1', quarantined: { body_omitted: true } } }) },
+        ],
+      },
+      {
+        label: 'host-clipped unparseable get_page JSON retaining slug',
+        prior: [
+          { role: 'assistant', content: [{ type: 'toolCall', id: 'p_clip', name: 'get_page', arguments: { slug: TARGET_SLUG } }] },
+          { role: 'toolResult', toolCallId: 'p_clip', toolName: 'get_page', content: `{"slug":"${TARGET_SLUG}","title":"${TARGET_TITLE}","compiled_truth":"truncated mid-string...` },
+        ],
+      },
     ];
 
     for (const c of partialCases) {
@@ -687,6 +729,51 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
       ],
     });
     expect(afterFullWithDocStrings.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
+
+    // Genuine complete fetch response MUST suppress.
+    const fullFetchJson = JSON.stringify({
+      id: TARGET_SLUG,
+      title: TARGET_TITLE,
+      text: '# Calibration Ledger\nFull page body with score floors.',
+      url: `gbrain://default/${TARGET_SLUG}`,
+      metadata: { revision: 'r1', type: 'reference', source_id: 'default' },
+    });
+    const afterFullFetch = await ce.assemble({
+      sessionId: 'gst6257-full-fetch',
+      messages: [
+        { role: 'user', content: 'Fetch the Calibration Ledger.' },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'tf1', name: 'fetch', arguments: { id: TARGET_SLUG } }] },
+        { role: 'toolResult', toolCallId: 'tf1', toolName: 'fetch', content: fullFetchJson },
+        { role: 'assistant', content: 'Fetched.' },
+        { role: 'user', content: 'Re-check Calibration Ledger.' },
+      ],
+    });
+    expect(afterFullFetch.systemPromptAddition ?? '').not.toContain(TARGET_SLUG);
+
+    // Literal slug containing #line= returning full compiled_truth MUST suppress (test/line-anchors.test.ts).
+    const literalLineSlug = 'notes/literal#line=10';
+    const literalFullJson = JSON.stringify({
+      slug: literalLineSlug,
+      title: 'Literal Line Page',
+      type: 'note',
+      compiled_truth: 'Full body of literal slug page.',
+    });
+    const literalPriorText = getPriorContextText([
+      { role: 'user', content: 'Read the literal page.' },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'tl1', name: 'get_page', arguments: { slug: literalLineSlug } }] },
+      { role: 'toolResult', toolCallId: 'tl1', toolName: 'get_page', content: literalFullJson },
+      { role: 'user', content: 'Follow-up on literal page.' },
+    ]);
+    expect(literalPriorText).toContain(literalLineSlug);
+
+    // Non-gbrain tool outputs containing generic fields like line_start or truncated are NOT dropped.
+    const foreignCodeToolText = getPriorContextText([
+      { role: 'user', content: 'Search local code.' },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'fc1', name: 'code_search', arguments: { q: 'ledger' } }] },
+      { role: 'toolResult', toolCallId: 'fc1', toolName: 'code_search', content: JSON.stringify({ line_start: 10, truncated: true, snippet: TARGET_SLUG }) },
+      { role: 'user', content: 'Follow-up.' },
+    ]);
+    expect(foreignCodeToolText).toContain(TARGET_SLUG);
 
     // Direct isPartialPagePayload unit checks + linear-time check
     expect(isPartialPagePayload(grepJson)).toBe(true);

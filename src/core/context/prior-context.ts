@@ -72,6 +72,8 @@ const PARTIAL_BODY_MODES = new Set([
   'window',
   'outline',
   'none',
+  'segmented',
+  'unavailable',
 ]);
 
 const CATALOG_WRAPPER_KEYS = ['pages', 'matches', 'results', 'resolved', 'slugs', 'links', 'backlinks', 'items'] as const;
@@ -281,7 +283,7 @@ function isPartialShellGetCommand(cmd: string): boolean {
   );
 }
 
-function isPartialPageCall(normToolName: string | null, rawArgs: unknown): boolean {
+function isExplicitPartialPageCall(normToolName: string | null, rawArgs: unknown): boolean {
   const args = parseToolCallArgs(rawArgs);
   if (!args) return false;
   if (normToolName === 'get_page') {
@@ -297,9 +299,6 @@ function isPartialPageCall(normToolName: string | null, rawArgs: unknown): boole
       return true;
     }
     if (typeof args.body === 'string' && PARTIAL_BODY_MODES.has(args.body.trim().toLowerCase())) {
-      return true;
-    }
-    if (typeof args.slug === 'string' && SLUG_LINE_ANCHOR_RE.test(args.slug.trim())) {
       return true;
     }
     return false;
@@ -318,12 +317,27 @@ function isPartialPageCall(normToolName: string | null, rawArgs: unknown): boole
   return false;
 }
 
+function getRequestedLineAnchorSlug(normToolName: string | null, rawArgs: unknown): string | null {
+  if (normToolName !== 'get_page') return null;
+  const args = parseToolCallArgs(rawArgs);
+  if (!args || typeof args.slug !== 'string') return null;
+  const trimmed = args.slug.trim();
+  return SLUG_LINE_ANCHOR_RE.test(trimmed) ? trimmed : null;
+}
+
 function hasPageBodyField(obj: Record<string, unknown>): boolean {
-  if ('compiled_truth' in obj || 'raw_markdown' in obj || 'content' in obj || 'entity' in obj) {
+  if (
+    typeof obj.compiled_truth === 'string' ||
+    typeof obj.raw_markdown === 'string' ||
+    typeof obj.content === 'string' ||
+    typeof obj.timeline === 'string' ||
+    'entity' in obj
+  ) {
     return true;
   }
-  if ('body' in obj) {
-    return !(typeof obj.body === 'string' && PARTIAL_BODY_MODES.has(obj.body.trim().toLowerCase()));
+  if ('body' in obj && typeof obj.body === 'string') {
+    const mode = obj.body.trim().toLowerCase();
+    return mode.length > 0 && !PARTIAL_BODY_MODES.has(mode) && mode !== 'inline';
   }
   return false;
 }
@@ -332,11 +346,14 @@ function isPartialPageRecord(obj: Record<string, unknown>): boolean {
   if (typeof obj.body === 'string' && PARTIAL_BODY_MODES.has(obj.body.trim().toLowerCase())) {
     return true;
   }
-  if (obj.truncated === true || obj.body_omitted === true) {
+  if (obj.truncated === true || obj.body_omitted === true || isRecord(obj.body_ref)) {
     return true;
   }
-  if (isRecord(obj.metadata) && obj.metadata.truncated === true) {
-    return true;
+  if (isRecord(obj.metadata)) {
+    if (obj.metadata.truncated === true) return true;
+    if (isRecord(obj.metadata.quarantined) && obj.metadata.quarantined.body_omitted === true) {
+      return true;
+    }
   }
   if (isRecord(obj.quarantined) && obj.quarantined.body_omitted === true) {
     return true;
@@ -468,6 +485,22 @@ export function isCatalogToolPayload(text: string): boolean {
   return isCatalogPayloadParsed(parseToolPayload(text));
 }
 
+function isCompletePageRead(norm: string, parsed: ParsedToolPayload): boolean {
+  if (!parsed.core) return false;
+  if (parsed.core.startsWith('{') || parsed.core.startsWith('[')) {
+    if (!parsed.jsonObj) return false;
+    if (isPartialPageRecord(parsed.jsonObj) || isToolErrorParsed(parsed)) return false;
+    if (norm === 'fetch') {
+      return (
+        (typeof parsed.jsonObj.text === 'string' && parsed.jsonObj.text.trim().length > 0) ||
+        hasPageBodyField(parsed.jsonObj)
+      );
+    }
+    return hasPageBodyField(parsed.jsonObj);
+  }
+  return !isPartialCliPageText(parsed.core);
+}
+
 function isOpenedPageParsed(parsed: ParsedToolPayload): boolean {
   if (!parsed.core) return false;
   if (parsed.core.startsWith('{')) {
@@ -484,14 +517,27 @@ function shouldIncludeToolResult(
   getPayloadText: () => string,
   isError: boolean,
 ): boolean {
-  if (isError) return false;
   const norm = normalizeToolName(rawToolName);
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
-  if (norm && FULL_OPEN_TOOL_NAMES.has(norm)) return true;
-  if (isPartialPageCall(norm, rawToolArgs)) return false;
+  if (norm && FULL_OPEN_TOOL_NAMES.has(norm)) return !isError;
+  if (norm && PAGE_READ_TOOL_NAMES.has(norm)) {
+    if (isError) return false;
+    if (isExplicitPartialPageCall(norm, rawToolArgs)) return false;
+    const parsed = parseToolPayload(getPayloadText());
+    const lineAnchorSlug = getRequestedLineAnchorSlug(norm, rawToolArgs);
+    if (lineAnchorSlug !== null) {
+      return isCompletePageRead(norm, parsed) && parsed.jsonObj?.slug === lineAnchorSlug;
+    }
+    return isCompletePageRead(norm, parsed);
+  }
+  if (!norm || SHELL_TOOL_NAMES.has(norm)) {
+    if (isError) return false;
+    if (isExplicitPartialPageCall(norm, rawToolArgs)) return false;
+    const parsed = parseToolPayload(getPayloadText());
+    if (isPartialPayloadParsed(parsed)) return false;
+    return !isCatalogPayloadParsed(parsed);
+  }
   const parsed = parseToolPayload(getPayloadText());
-  if (isPartialPayloadParsed(parsed)) return false;
-  if (norm && PAGE_READ_TOOL_NAMES.has(norm)) return !isToolErrorParsed(parsed);
   return !isCatalogPayloadParsed(parsed);
 }
 
@@ -501,15 +547,27 @@ function shouldIncludeToolResultBlock(
   getPayloadText: () => string,
   isError: boolean,
 ): boolean {
-  if (isError) return false;
   const norm = normalizeToolName(rawToolName);
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
-  if (norm && FULL_OPEN_TOOL_NAMES.has(norm)) return true;
-  if (isPartialPageCall(norm, rawToolArgs)) return false;
-  const parsed = parseToolPayload(getPayloadText());
-  if (isPartialPayloadParsed(parsed)) return false;
-  if (norm && PAGE_READ_TOOL_NAMES.has(norm)) return !isToolErrorParsed(parsed);
-  return (!norm || SHELL_TOOL_NAMES.has(norm)) && isOpenedPageParsed(parsed);
+  if (norm && FULL_OPEN_TOOL_NAMES.has(norm)) return !isError;
+  if (norm && PAGE_READ_TOOL_NAMES.has(norm)) {
+    if (isError) return false;
+    if (isExplicitPartialPageCall(norm, rawToolArgs)) return false;
+    const parsed = parseToolPayload(getPayloadText());
+    const lineAnchorSlug = getRequestedLineAnchorSlug(norm, rawToolArgs);
+    if (lineAnchorSlug !== null) {
+      return isCompletePageRead(norm, parsed) && parsed.jsonObj?.slug === lineAnchorSlug;
+    }
+    return isCompletePageRead(norm, parsed);
+  }
+  if (!norm || SHELL_TOOL_NAMES.has(norm)) {
+    if (isError) return false;
+    if (isExplicitPartialPageCall(norm, rawToolArgs)) return false;
+    const parsed = parseToolPayload(getPayloadText());
+    if (isPartialPayloadParsed(parsed)) return false;
+    return isOpenedPageParsed(parsed);
+  }
+  return false;
 }
 
 /**
