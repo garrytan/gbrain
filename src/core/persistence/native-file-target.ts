@@ -52,7 +52,7 @@ function walkNativeFileTarget(
       catch (error) {
         const errCode = (error as NodeJS.ErrnoException).code;
         if (errCode === 'ENAMETOOLONG') {
-          if (!opts.allowAbsentOverlong) throw fileNameTooLong();
+          if (!opts.allowAbsentOverlong || Buffer.byteLength(name) <= maxNameBytes) throw fileNameTooLong();
           absent = true;
           hitNameTooLong = true;
           break;
@@ -129,7 +129,8 @@ export function resolveDeleteFileTarget(
   if (!resolved.absentOverlong) return resolved;
   const resolvedSourceRoot = resolve(sourceRoot);
   if (resolvedSourceRoot !== resolve(bindingRoot)) {
-    resolveNativeFileTargetForDelete(resolvedSourceRoot, target, undefined, opts);
+    const sourceResolved = resolveNativeFileTargetForDelete(resolvedSourceRoot, target, undefined, opts);
+    if (!sourceResolved.absentOverlong) throw fileNameTooLong();
   }
   const rel = relative(resolvedSourceRoot, resolve(target));
   if (!rel || isAbsolute(rel) || rel.split(sep).includes('..')) {

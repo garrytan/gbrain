@@ -4,21 +4,24 @@
  * `remember` deduplicates and supersedes only within one entity (by design:
  * "Prefers email" on two people stays two facts). When two sessions file the
  * same standing preference under different entities, surfacing a non-blocking
- * info notice lets the agent keep both if distinct or retire one with `forget`.
+ * info notice lets the agent keep both if distinct or retire one safely.
  *
  * Design invariants:
  * - Fail-safe: any DB or vector error returns `[]` and never fails `remember`.
- * - Privacy-safe: remote callers inspect only readable `world` facts (enforcing
- *   `privateFactFilterForReader`, `remoteProvenanceFloorSql`, `onOwnedMemoryPageSql`,
- *   and `slugPrefixes`), never leaking private or restricted facts.
- * - Low noise: exact normalized fingerprint matches always run (keyless-safe on
- *   PGLite and Postgres); semantic matches require cosine >= max(calibrated, 0.92)
- *   AND pass `claimsDivergeWithVeto` so differing negations, numbers, dates, or
- *   proper nouns never fire false notices.
+ * - Privacy- and eligibility-safe: applies `projectionEligibleSql` (hiding
+ *   deleted-page, quarantined, needs_rederive, and below-min-trust facts) plus
+ *   `privateFactFilterForReader` (including `privateEntityFilterForCaller` even
+ *   on member-page saves), `remoteProvenanceFloorSql`, `onOwnedMemoryPageSql`,
+ *   and SQL-level `slugPrefixes` filtering before LIMIT.
+ * - Safe withdrawal guidance: flags exact matches where either copy has a
+ *   source-wide withdrawal subject (`*`, entity-less or unbacked bare name) so
+ *   the notice never recommends a `forget(id)` that would expire the survivor.
  */
 import type { BrainEngine } from '../engine.ts';
-import { onOwnedMemoryPageSql, withdrawalCoversFactSql } from '../access/member-facts.ts';
-import { slugUnderBoundPrefixes } from '../ops/context.ts';
+import { factWithdrawalSubjectSql, onOwnedMemoryPageSql, withdrawalCoversFactSql } from '../access/member-facts.ts';
+import type { ReadEligibility } from '../eligibility/policy.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { normalizeSlugPrefix, slugUnderBoundPrefixes } from '../ops/context.ts';
 import { privateFactFilterForReader, remoteProvenanceFloorSql, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { parseEmbedding } from '../utils.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
@@ -31,6 +34,8 @@ export interface CrossEntityDuplicateMatch {
   id: number;
   entitySlug: string | null;
   match: 'exact' | 'near_duplicate';
+  /** True when forgetting an exact match (or the saved row) writes subject='*' and would also expire the survivor. */
+  withdrawalCoversSurvivor?: boolean;
 }
 
 export interface CrossEntityDuplicateLookupOpts {
@@ -42,6 +47,7 @@ export interface CrossEntityDuplicateLookupOpts {
   remote: boolean;
   memberPageSlug?: string | null;
   slugPrefixes?: readonly string[] | null;
+  eligibility?: ReadEligibility;
 }
 
 interface CandidateRow {
@@ -49,16 +55,29 @@ interface CandidateRow {
   entity_slug: string | null;
   source_markdown_slug: string | null;
   fact: string;
+  source_wide_withdrawal?: boolean;
+  saved_source_wide?: boolean;
   embedding?: unknown;
 }
 
 const MAX_MATCHES = 5;
 
 function allowedByPrefixes(row: { entity_slug: string | null; source_markdown_slug: string | null }, prefixes: readonly string[] | null | undefined): boolean {
-  if (!prefixes || prefixes.length === 0) return true;
+  if (!prefixes) return true;
+  if (prefixes.length === 0) return false;
   if (row.entity_slug && !slugUnderBoundPrefixes(prefixes, row.entity_slug)) return false;
   if (row.source_markdown_slug && !slugUnderBoundPrefixes(prefixes, row.source_markdown_slug)) return false;
   return true;
+}
+
+function buildSlugPrefixClause(prefixes: readonly string[] | null | undefined, nextParam: number): { sql: string; params: unknown[] } {
+  if (!prefixes) return { sql: '', params: [] };
+  const normalized = prefixes.map(normalizeSlugPrefix).filter(p => p !== '');
+  if (normalized.length === 0) return { sql: 'AND FALSE', params: [] };
+  const p = `$${nextParam}::text[]`;
+  const matchCol = (col: string) =>
+    `(${col} IS NULL OR EXISTS (SELECT 1 FROM unnest(${p}) pfx WHERE (right(pfx, 1) = '/' AND starts_with(lower(${col}), pfx)) OR (right(pfx, 1) != '/' AND (lower(${col}) = pfx OR starts_with(lower(${col}), pfx || '/')))))`;
+  return { sql: `AND ${matchCol('f.entity_slug')} AND ${matchCol('f.source_markdown_slug')}`, params: [normalized] };
 }
 
 function buildVisibilityClause(opts: {
@@ -66,21 +85,38 @@ function buildVisibilityClause(opts: {
   visibility: 'world' | 'private';
   memberPageSlug: string | null;
   excludePrivate: boolean;
+  slugPrefixes: readonly string[] | null | undefined;
+  eligibility: ReadEligibility | undefined;
   nextParam: number;
 }): { sql: string; params: unknown[] } {
-  if (opts.memberPageSlug) {
-    return { sql: `AND f.source_markdown_slug = $${opts.nextParam}`, params: [opts.memberPageSlug] };
-  }
-  const parts: string[] = [`AND NOT ${onOwnedMemoryPageSql('f')}`];
+  const parts: string[] = [`AND ${projectionEligibleSql('facts', 'f', opts.eligibility)}`];
   const params: unknown[] = [];
-  if (opts.remote) {
-    parts.push("AND f.visibility = 'world'");
-    parts.push(`AND ${privateFactFilterForReader('f', true)}`);
-    if (opts.excludePrivate) parts.push(`AND ${remoteProvenanceFloorSql('f')}`);
-  } else if (opts.visibility === 'world') {
-    parts.push("AND f.visibility = 'world'");
+  let paramIdx = opts.nextParam;
+
+  if (opts.memberPageSlug) {
+    parts.push(`AND f.source_markdown_slug = $${paramIdx++}`);
+    params.push(opts.memberPageSlug);
+    if (opts.remote) {
+      parts.push(`AND ${privateFactFilterForReader('f', true)}`);
+      if (opts.excludePrivate) parts.push(`AND ${remoteProvenanceFloorSql('f')}`);
+    }
   } else {
-    parts.push("AND f.visibility IN ('world', 'private')");
+    parts.push(`AND NOT ${onOwnedMemoryPageSql('f')}`);
+    if (opts.remote) {
+      parts.push("AND f.visibility = 'world'");
+      parts.push(`AND ${privateFactFilterForReader('f', true)}`);
+      if (opts.excludePrivate) parts.push(`AND ${remoteProvenanceFloorSql('f')}`);
+    } else if (opts.visibility === 'world') {
+      parts.push("AND f.visibility = 'world'");
+    } else {
+      parts.push("AND f.visibility IN ('world', 'private')");
+    }
+  }
+
+  const pfx = buildSlugPrefixClause(opts.slugPrefixes, paramIdx);
+  if (pfx.sql) {
+    parts.push(pfx.sql);
+    params.push(...pfx.params);
   }
   return { sql: parts.join(' '), params };
 }
@@ -96,21 +132,26 @@ export async function findCrossEntityDuplicates(
   engine: BrainEngine,
   opts: CrossEntityDuplicateLookupOpts,
 ): Promise<CrossEntityDuplicateMatch[]> {
+  const trimmed = opts.fact.trim();
+  if (!trimmed) return [];
+
   try {
-    const trimmed = opts.fact.trim();
-    if (!trimmed || !Number.isSafeInteger(opts.savedId) || opts.savedId <= 0) return [];
-    const memberPageSlug = opts.memberPageSlug ?? null;
     const excludePrivate = opts.remote ? await resolveExcludePrivatePages(engine, true) : false;
+    const memberPageSlug = opts.memberPageSlug ?? null;
     const visExact = buildVisibilityClause({
       remote: opts.remote,
       visibility: opts.visibility,
       memberPageSlug,
       excludePrivate,
+      slugPrefixes: opts.slugPrefixes,
+      eligibility: opts.eligibility,
       nextParam: 6,
     });
 
     const exactRows = await engine.executeRaw<CandidateRow>(
-      `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact
+      `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact,
+              (${factWithdrawalSubjectSql('f')} = '*') AS source_wide_withdrawal,
+              EXISTS (SELECT 1 FROM facts sf WHERE sf.id = $2 AND sf.source_id = $1 AND ${factWithdrawalSubjectSql('sf')} = '*') AS saved_source_wide
        FROM facts f
        WHERE f.source_id = $1
          AND f.id != $2
@@ -133,7 +174,8 @@ export async function findCrossEntityDuplicates(
       const id = Number(row.id);
       if (seen.has(id)) continue;
       seen.add(id);
-      matches.push({ id, entitySlug: row.entity_slug, match: 'exact' });
+      const withdrawalCoversSurvivor = row.source_wide_withdrawal === true || row.saved_source_wide === true;
+      matches.push({ id, entitySlug: row.entity_slug, match: 'exact', ...(withdrawalCoversSurvivor ? { withdrawalCoversSurvivor: true } : {}) });
     }
     if (matches.length >= 3) return matches;
 
@@ -154,6 +196,8 @@ export async function findCrossEntityDuplicates(
       visibility: opts.visibility,
       memberPageSlug,
       excludePrivate,
+      slugPrefixes: opts.slugPrefixes,
+      eligibility: opts.eligibility,
       nextParam: 8,
     });
 

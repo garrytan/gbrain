@@ -228,4 +228,31 @@ describe('#11404: isHeadPathAbsent fail-closed git check', () => {
       rmSync(nonGit, { recursive: true, force: true });
     }
   });
+
+  test('fails closed on whole-path PATH_MAX ENAMETOOLONG when every individual component is <= 255 bytes', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-11404-pathmax-'));
+    try {
+      // Create nested real directories approaching Linux 4096-byte PATH_MAX while every component is 200 bytes (<= 255).
+      let cur = root;
+      const seg = 'a'.repeat(200);
+      for (let i = 0; i < 19; i++) {
+        cur = join(cur, seg);
+        mkdirSync(cur);
+      }
+      // Push absolute path past 4096 bytes so lstatSync hits ENAMETOOLONG on a <=255-byte component.
+      const pathMaxTarget = join(cur, 'b'.repeat(200), 'c'.repeat(200), 'leaf.md');
+      let probeCur = cur;
+      while (Buffer.byteLength(join(probeCur, 'leaf.md')) <= 4096) {
+        probeCur = join(probeCur, 'd'.repeat(200));
+        try { mkdirSync(probeCur); } catch { break; }
+      }
+      const deepTarget = join(probeCur, 'e'.repeat(200), 'leaf.md');
+      void pathMaxTarget;
+      const err = expectOpError(() => resolveNativeFileTargetForDelete(root, deepTarget));
+      expect(err.code).toBe('invalid_params');
+      expect(err.detail).toBe('file_name_too_long');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

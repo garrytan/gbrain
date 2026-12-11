@@ -205,4 +205,24 @@ describe('#11409: thin-client upgrade skips local DB migrations and recovers sta
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  test('applyMigrations --migration 0.53.0 --dry-run --json preserves thin-client host-action preview', async () => {
+    const home = makeThinClientHome('gbrain-thin-11409-0530-');
+    try {
+      const proc = Bun.spawn(
+        [process.execPath, '-e', "import { applyMigrations } from './src/commands/apply-migrations.ts'; const r = await applyMigrations(['--migration', '0.53.0', '--dry-run', '--json']); process.exit(r.exitCode ?? 0);"],
+        { cwd: REPO, env: { ...process.env, HOME: home, GBRAIN_HOME: home }, stdout: 'pipe', stderr: 'pipe' },
+      );
+      const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+      expect(exitCode).toBe(0);
+      const doc = JSON.parse(stdout) as { status: string; previews: Array<{ version: string; report: { status: string; pending_actions: string[] } }> };
+      expect(doc.status).toBe('skipped_thin_client');
+      expect(doc.previews).toHaveLength(1);
+      expect(doc.previews[0]?.version).toBe('0.53.0');
+      expect(doc.previews[0]?.report.status).toBe('action_required');
+      expect(doc.previews[0]?.report.pending_actions[0]).toContain('host brain');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

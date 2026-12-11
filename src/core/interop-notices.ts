@@ -358,7 +358,7 @@ export function crossEntityDuplicateNotice(opts: {
   sourceId: string;
   savedId: string | number;
   savedEntity: string | null;
-  matches: ReadonlyArray<{ id: number; entitySlug: string | null; match: 'exact' | 'near_duplicate' }>;
+  matches: ReadonlyArray<{ id: number; entitySlug: string | null; match: 'exact' | 'near_duplicate'; withdrawalCoversSurvivor?: boolean }>;
 }): Notice {
   const first = opts.matches[0]!;
   const formatMatch = (m: { id: number; entitySlug: string | null }) =>
@@ -367,12 +367,16 @@ export function crossEntityDuplicateNotice(opts: {
   const extra = opts.matches.length > 3 ? ` (+${opts.matches.length - 3} more)` : '';
   const savedLabel = opts.savedEntity ?? 'no entity';
   const kindLabel = opts.matches.every(m => m.match === 'exact') ? 'matching' : 'near-identical';
+  const unsafeForget = opts.matches.some(m => m.withdrawalCoversSurvivor === true || (m.match === 'exact' && (!m.entitySlug || !opts.savedEntity)));
+  const actionHint = unsafeForget
+    ? 'Keep both if they belong to separate subjects; do not run forget(id) on an entity-less or unbacked exact match because its withdrawal applies source-wide and would expire the other copy too.'
+    : 'Keep both if they belong to separate subjects, or retire a duplicate with forget(id) (replaces applies only within the same entity).';
   const dedupeKey = [opts.sourceId, String(opts.savedId), String(first.id)].join('\0');
   return {
     code: 'cross_entity_duplicate',
     kind: 'info',
     dedupe_key: dedupeKey,
-    why: `Fact #${opts.savedId} was saved on ${savedLabel}, and an active ${kindLabel} claim already exists on another entity: ${list}${extra}. Keep both if they belong to separate subjects, or retire a duplicate with forget(id) (replaces applies only within the same entity).`,
+    why: `Fact #${opts.savedId} was saved on ${savedLabel}, and an active ${kindLabel} claim already exists on another entity: ${list}${extra}. ${actionHint}`,
   };
 }
 

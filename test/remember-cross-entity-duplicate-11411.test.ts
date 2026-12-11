@@ -67,6 +67,7 @@ describe('#11411: writeback instructions include concise lookup-before-save guid
     expect(section).toContain('recall');
     expect(section).toContain('without entity');
     expect(section).toContain('replaces');
+    expect(section).toContain('target write source');
     expect(section).toContain('forget');
     expect(section.split('\n').length).toBeLessThanOrEqual(15);
   });
@@ -270,6 +271,90 @@ for (const backend of testBackends()) describe(`[${backend}] #11411: remember cr
       });
       expect(rScoped.status).toBe('inserted');
       expect(scopedRemote.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      // #1 (Astra + Opus): facts marked needs_rederive must be excluded via projectionEligibleSql.
+      const rederiveClaim = 'Quarterly audit runs on the third Tuesday.';
+      const rRederive = await callOp(ctx, 'remember', {
+        fact: rederiveClaim,
+        entity: 'projects/alpha-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'local session, 2026-12-10',
+      });
+      await ctx.engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('facts', $1, 'default', 'input_purged')`, [String(rRederive.id)]);
+      const remoteRederive = withNotices(ctx, { remote: true });
+      const rRederiveDup = await callOp(remoteRederive.ctx, 'remember', {
+        fact: rederiveClaim,
+        entity: 'projects/beta-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'remote session, 2026-12-10',
+      });
+      expect(rRederiveDup.status).toBe('inserted');
+      expect(remoteRederive.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      // #3 (Astra): exact match involving an entity-less (subject='*') fact must warn NOT to run forget(id).
+      const wildcardClaim = 'Uses UTC for all sprint planning calendars.';
+      const rEntFirst = await callOp(ctx, 'remember', {
+        fact: wildcardClaim,
+        entity: 'projects/wildcard-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'local session, 2026-12-10',
+      });
+      expect(rEntFirst.status).toBe('inserted');
+      const localWarn = withNotices(ctx, { remote: false });
+      const rNoEntSecond = await callOp(localWarn.ctx, 'remember', {
+        fact: wildcardClaim,
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'local session, 2026-12-10',
+      });
+      expect(rNoEntSecond.status).toBe('inserted');
+      const wildcardNotice = localWarn.notices.find(n => n.code === 'cross_entity_duplicate');
+      expect(wildcardNotice).toBeDefined();
+      expect(wildcardNotice!.why).toContain('do not run forget(id)');
+      expect(wildcardNotice!.why).toContain('source-wide');
+
+      // #7 (Astra): >5 newer out-of-prefix exact matches must NOT hide an older in-prefix match before LIMIT.
+      const prefixLimitClaim = 'Deploys staging every Wednesday morning.';
+      const inPrefix = await callOp(ctx, 'remember', {
+        fact: prefixLimitClaim,
+        entity: 'projects/gamma-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'local session, 2026-12-10',
+      });
+      for (let k = 1; k <= 6; k++) {
+        await callOp(ctx, 'remember', {
+          fact: prefixLimitClaim,
+          entity: `people/other-${k}-example`,
+          visibility: 'world',
+          kind: 'fact',
+          provenance: 'local session, 2026-12-10',
+        });
+      }
+      const scopedLimit = withNotices(ctx, {
+        remote: true,
+        auth: {
+          token: 'fixture',
+          clientId: 'scoped-limit-client',
+          scopes: ['read', 'write'],
+          boundSlugPrefixes: ['projects/'],
+        },
+      });
+      const rScopedLimit = await callOp(scopedLimit.ctx, 'remember', {
+        fact: prefixLimitClaim,
+        entity: 'projects/delta-example',
+        visibility: 'world',
+        kind: 'fact',
+        provenance: 'remote session, 2026-12-10',
+      });
+      expect(rScopedLimit.status).toBe('inserted');
+      const scopedLimitNotice = scopedLimit.notices.find(n => n.code === 'cross_entity_duplicate');
+      expect(scopedLimitNotice).toBeDefined();
+      expect(scopedLimitNotice!.why).toContain(`fact #${inPrefix.id}`);
+      expect(scopedLimitNotice!.why).not.toContain('people/other-');
     }, { databaseUrl });
   }, 120_000);
 });
@@ -294,5 +379,14 @@ describe('#11411: crossEntityDuplicateNotice formatting', () => {
     expect(notice.why).toContain('near-identical');
     expect(notice.why).toContain('fact #10 (projects/alpha-example), fact #11 (no entity), fact #12 (orgs/acme-example) (+1 more)');
     expect(notice.why).toContain('forget(id)');
+
+    const unsafeNotice = crossEntityDuplicateNotice({
+      sourceId: 'brain-a',
+      savedId: 100,
+      savedEntity: 'people/alice-example',
+      matches: [{ id: 11, entitySlug: null, match: 'exact', withdrawalCoversSurvivor: true }],
+    });
+    expect(unsafeNotice.why).toContain('do not run forget(id)');
+    expect(unsafeNotice.why).toContain('source-wide');
   });
 });

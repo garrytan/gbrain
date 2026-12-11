@@ -26,6 +26,7 @@ import type { Action } from '../agent-output.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from '../hardened-git.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { relativeEscapesRoot } from '../path-confine.ts';
 import { PENDING_IMPORT_MESSAGE, PENDING_IMPORT_OWNER } from './verb-errors.ts';
 
 export const PENDING_IMPORT = 'pending_import';
@@ -129,8 +130,9 @@ export async function headBlob(root: string, path: string, signal?: AbortSignal)
  * returns `false` when HEAD tracks the path or when git cannot be queried reliably.
  */
 export async function isHeadPathAbsent(root: string, path: string, signal?: AbortSignal): Promise<boolean> {
-  const rel = relative(root, path).split(sep).join('/');
-  if (!rel || rel === '.' || rel.startsWith('..') || rel.startsWith('/')) return false;
+  const rawRel = relative(root, path);
+  if (!rawRel || rawRel === '.' || relativeEscapesRoot(rawRel)) return false;
+  const rel = rawRel.split(sep).join('/');
   try {
     const out = await gitRead(root, ['ls-tree', '-r', 'HEAD', '--', `:${'(literal)'}${rel}`], signal);
     return out.trim().length === 0;

@@ -66,7 +66,7 @@ export function buildAmbientWritebackSection(opts: AmbientWritebackOpts): string
     : `Ambient memory writeback (enabled by this brain's operator — mode: ${opts.mode}):`;
   return `${header}
 1. Treat every substantive statement the user makes about themselves, their people, projects, or plans as a memory candidate. ${candidatePolicy}
-2. Look up first: call recall on the claim without entity so copies filed under another entity appear. Skip if the same claim is already stored for the same subject; if it changed, pass the old fact's id as replaces (same entity) or forget it and remember the new one.
+2. Look up first: call recall on the claim without entity so copies filed under another entity appear. Skip only if the target write source already stores the same claim for the same subject; if it changed in that source, pass the old fact's id as replaces (same entity), or save the new one and forget an obsolete entity-scoped copy.
 3. Save with remember: ONE claim per call; set kind (event | preference | commitment | belief | fact) and set entity whenever a person, company, or project is the subject (e.g. people/alice-example, companies/acme-example).
 4. ${multiFact}
 5. Include concise provenance on every save: harness name, session or thread id when available, and the date (e.g. "codex session 8f3a, 2026-09-01").

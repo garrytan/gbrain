@@ -358,6 +358,8 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
   const effectiveVisibility: 'world' | 'private' = response.held || intent?.visibility === 'private' ? 'private' : 'world';
   if (ctx.emitNotice && !response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string') {
     const savedEntity = typeof response.entity_slug === 'string' ? response.entity_slug : null;
+    // silent-read-ok: advisory duplicate notice degrades cleanly if read eligibility config cannot be read
+    const eligibility = await resolveReadEligibility(ctx).catch(() => undefined);
     const dupes = await findCrossEntityDuplicates(ctx.engine, {
       sourceId: row.source_id,
       savedId,
@@ -367,6 +369,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
       remote: ctx.remote !== false,
       memberPageSlug: intent.member_page === true ? row.slug : null,
       slugPrefixes: ctx.auth?.boundSlugPrefixes ?? row.authority.slugPrefixes ?? null,
+      eligibility,
     });
     if (dupes.length > 0) {
       ctx.emitNotice(crossEntityDuplicateNotice({

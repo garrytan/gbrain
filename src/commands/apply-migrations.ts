@@ -667,17 +667,24 @@ async function applyParsed(cli: ApplyMigrationsArgs, args: string[]): Promise<{ 
   if (isThinClient(config)) {
     const cleared = !cli.list && !cli.dryRun && clearThinClientStaleV06031(loadCompletedMigrations());
     const message = 'Thin-client install (no local database); host brain manages migrations.';
+    const sharedPreview = cli.dryRun && cli.specificMigration === '0.53.0'
+      ? await migrations.find(m => m.version === '0.53.0')?.preview?.({ dryRun: true, yes: cli.yes, noAutopilotInstall: cli.noAutopilotInstall })
+      : null;
     if (cli.json) {
       await writeJsonDocument(JSON.stringify({
         status: 'skipped_thin_client',
         installed,
-        previews: [],
+        previews: sharedPreview ? [{ version: '0.53.0', report: sharedPreview }] : [],
         ...(cleared ? { cleared_stale_migrations: ['0.60.31'] } : {}),
         message,
       }));
     } else {
       if (cleared) console.error('Cleared stale thin-client partial ledger state for v0.60.31 (no local database on thin clients).');
-      console.log(message);
+      if (sharedPreview && typeof sharedPreview === 'object' && 'pending_actions' in sharedPreview && Array.isArray((sharedPreview as { pending_actions?: unknown }).pending_actions)) {
+        for (const action of (sharedPreview as { pending_actions: string[] }).pending_actions) console.log(action);
+      } else {
+        console.log(message);
+      }
     }
     return { exitCode: 0 };
   }
@@ -1248,7 +1255,7 @@ function clearThinClientStaleV06031(completed: readonly CompletedMigrationEntry[
   const history = byVersion.get('0.60.31') ?? [];
   const trailing = history.slice(history.length - trailingPartialCount(history));
   const staleThinClient = trailing.length > 0 && trailing.every(
-    entry => !entry.phases?.length || entry.phases.every(p => p.status !== 'failed' || /No database URL/i.test(p.detail ?? '')),
+    entry => !entry.phases?.length || entry.phases.every(p => p.status !== 'failed' || p.name === 'connect' || /No database URL|ECONNREFUSED|cannot connect|no local database/i.test(p.detail ?? '')),
   );
   if (!staleThinClient) return false;
   appendCompletedMigration({ version: '0.60.31', status: 'retry', reason: 'thin_client_no_local_db' });
