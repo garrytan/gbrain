@@ -13,11 +13,14 @@
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import type { ChunkWindowOpts, ChunkWindowPage, ChunkWindowRequest } from './chunk-windows.ts';
-import { chunkDocumentSpan, readPageDocument, spanHoldsChunk, TIMELINE_SEPARATOR, type PageDocument } from '../page-window/document.ts';
+import { readPageDocument, TIMELINE_SEPARATOR, type PageDocument } from '../page-window/document.ts';
 import { openSegmentedBody, segmentedRegionTexts } from '../page-body/read-range.ts';
 import { hiddenBlockRanges, hiddenSourceSlugs } from '../timeline-source-blocks.ts';
 import { unquoteAnyTranscriptText } from './transcript-quote.ts';
 import { segmentFallbackDrops } from './hidden-citation-fallback.ts';
+import { locate, type Range } from './hidden-citation-locate.ts';
+import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
+import { sourceScopeOpts } from '../ops/context.ts';
 
 /** The one read the resolver makes per call (a seam tests count). */
 export const citationReads = {
@@ -35,7 +38,6 @@ export interface CitationChunk {
   projected_byte_end?: number | null;
 }
 
-type Range = { start: number; end: number };
 /** drop: every chunk of the page drops (missing, or a segmented page with a hidden block). */
 type PageView = { drop: true } | { drop: false; doc: PageDocument; text: string; hidden: Range[];
   spans: Map<number, { chunk_source: string; projected_byte_start?: number | null; projected_byte_end?: number | null }> };
@@ -60,15 +62,18 @@ export async function withoutHiddenCitationChunks<T extends CitationChunk>(ctx: 
     want.set(id, set);
   }
   if (want.size > 0) {
+    // carbon 10: the page is read under the caller's own read policy; a scope that cannot be resolved reads nothing.
+    const scope = await readerScope(ctx);
+    if (!scope) return rows.filter(r => r.result_type === 'fact');
     const requests: ChunkWindowRequest[] = [];
     for (const [page_id, idx] of want) {
       for (const i of idx.size ? idx : [0]) requests.push({ page_id, from_index: i, to_index: i, priority: requests.length });
     }
-    const pages = await citationReads.pages(ctx.engine, requests, { chunkSources: ['compiled_truth', 'timeline'], maxRows: requests.length });
+    const pages = await citationReads.pages(ctx.engine, requests, { chunkSources: ['compiled_truth', 'timeline'], maxRows: requests.length, ...scope });
     const byId = new Map(pages.map(p => [Number(p.page_id), p] as const));
     await Promise.all([...want.keys()].map(async id => {
       const page = byId.get(id);
-      cache.set(id, page ? await pageView(ctx, page, sourceHides).catch((): PageView => ({ drop: true })) : { drop: true });
+      cache.set(id, page ? await pageView(ctx, page, sourceHides, scope).catch((): PageView => ({ drop: true })) : { drop: true });
     }));
   }
   return rows.flatMap(r => {
@@ -78,7 +83,12 @@ export async function withoutHiddenCitationChunks<T extends CitationChunk>(ctx: 
   });
 }
 
-async function pageView(ctx: OperationContext, page: ChunkWindowPage, sourceHides: (sourceId: string) => Promise<boolean>): Promise<PageView> {
+/** The caller's page read scope (private pages, safe chunks, source grant); null when it cannot be resolved (fail closed). */
+async function readerScope(ctx: OperationContext): Promise<Pick<ChunkWindowOpts, 'excludePrivate' | 'requireSafeChunks' | 'sourceId' | 'sourceIds'> | null> {
+  try { return { excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote), requireSafeChunks: true, ...sourceScopeOpts(ctx) }; } catch { return null; }
+}
+
+async function pageView(ctx: OperationContext, page: ChunkWindowPage, sourceHides: (sourceId: string) => Promise<boolean>, scope: Partial<ChunkWindowOpts>): Promise<PageView> {
   const { remoteTargetHidden } = await import('../persistence/page-visibility.ts');
   const hidden = (slug: string) => remoteTargetHidden(ctx.engine, true, page.source_id, slug);
   const kept: PageView = { drop: false, doc: { bytes: Buffer.alloc(0), timelineByte: -1 }, text: '', hidden: [], spans: new Map() };
@@ -89,10 +99,11 @@ async function pageView(ctx: OperationContext, page: ChunkWindowPage, sourceHide
     // SRF: a failed segment read falls back to the page's stored chunks, kept only when they tile it and hide nothing.
     const texts = await segmentedRegionTexts(ctx.engine, body).catch(() => null);
     const drops = texts ? (await hiddenSourceSlugs(ctx.engine, page.source_id, texts, hidden)).size > 0
-      : await segmentFallbackDrops(ctx.engine, page, body, (requests, opts) => citationReads.pages(ctx.engine, requests, opts), hidden);
+      : await segmentFallbackDrops(ctx.engine, page, body, (requests, opts) => citationReads.pages(ctx.engine, requests, { ...opts, ...scope }), hidden);
     return drops ? { drop: true } : kept;
   }
-  const doc = await readPageDocument(ctx.engine, page);
+  // carbon 10: the document the caller reads hides the fact rows held from a non-owner caller.
+  const doc = await readPageDocument(ctx.engine, page, { hideHeld: worldOnlyFacts(ctx.remote) });
   const text = doc.bytes.toString('utf8');
   // Truth and timeline separately, so an unclosed fence in compiled truth cannot hide the timeline's bullets.
   const truthEnd = doc.timelineByte < 0 ? doc.bytes.length : doc.timelineByte - Buffer.byteLength(TIMELINE_SEPARATOR, 'utf8');
@@ -115,33 +126,18 @@ function keep(view: PageView | undefined, row: CitationChunk): boolean | { text:
   if (!at) return false;
   // A hidden block that starts inside the chunk is stripped by the text filter (the chunk holds its bullet line);
   // one that starts before the chunk and runs into it is a continuation the filter cannot see.
-  if (view.hidden.some(h => h.start < at.start && h.end > at.start)) return false;
+  if (at.ranges.some(r => view.hidden.some(h => h.start < r.start && h.end > r.start))) return false;
   // carbon 9: a slice that ends inside a hidden block holds its header cut short of the ' — ' delimiter (a lead cut at
   // 200 or 240 characters, a block cut to fit), which the text filter cannot see either. Keep only what lies before it.
-  const cut = view.hidden.find(h => h.start >= at.start && h.start < at.end && at.end < h.end)?.start;
-  if (cut === undefined) return true;
-  // A quoted row keeps its frame whole or not at all; so does any row whose text does not map onto the located span.
-  if (text !== row.chunk_text) return false;
-  const before = view.doc.bytes.subarray(at.start, cut).toString('utf8');
+  const cuts = at.ranges.map(r => view.hidden.find(h => h.start >= r.start && h.start < r.end && r.end < h.end)?.start);
+  if (cuts.every(c => c === undefined)) return true;
+  // Only a verbatim row can be cut back; a quoted or rebuilt one keeps its frame whole or not at all.
+  if (!at.whole || text !== row.chunk_text) return false;
+  const before = view.doc.bytes.subarray(at.ranges[0]!.start, cuts[0]).toString('utf8');
   const solid = before.replace(/\s+/g, '');
   let left = solid.length;
   let end = 0;
   while (end < text.length && left > 0) { if (!/\s/.test(text[end]!)) left--; end++; }
   const kept = text.slice(0, end).trimEnd();
   return kept && kept.replace(/\s+/g, '') === solid ? { text: kept } : false;
-}
-
-function locate(view: Extract<PageView, { drop: false }>, row: CitationChunk, text: string): Range | null {
-  const stored = typeof row.chunk_index === 'number' ? view.spans.get(row.chunk_index) : undefined;
-  for (const candidate of [row, stored]) {
-    if (!candidate?.chunk_source) continue;
-    const span = chunkDocumentSpan(view.doc, { chunk_source: candidate.chunk_source, projected_byte_start: candidate.projected_byte_start, projected_byte_end: candidate.projected_byte_end });
-    if (span && spanHoldsChunk(view.doc, span, text)) return span;
-  }
-  const needle = text.trim();
-  if (Buffer.byteLength(needle, 'utf8') < 16) return null;
-  const at = view.text.indexOf(needle);
-  if (at < 0 || view.text.indexOf(needle, at + 1) >= 0) return null;
-  const start = Buffer.byteLength(view.text.slice(0, at), 'utf8');
-  return { start, end: start + Buffer.byteLength(needle, 'utf8') };
 }

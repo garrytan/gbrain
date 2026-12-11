@@ -88,7 +88,7 @@ parityTest('(a) the resolver reads the page under the caller policy: a hit on a 
 });
 
 parityTest('(a) a caller with no readable source gets no hit through the resolver (fail closed)', {
-  methods: ['putPage', 'getChunkWindows'],
+  methods: ['putPage'],
 }, async engine => {
   const { member, id } = await seed(engine);
   const none = { engine, remote: true, sourceId: 'default', auth: { ...member, allowedSources: [], sourceId: NO_SOURCES } } as never;
