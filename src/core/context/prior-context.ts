@@ -54,8 +54,8 @@ const CATALOG_WRAPPER_KEYS = ['pages', 'matches', 'results', 'resolved', 'slugs'
 // 4-column `gbrain list` (slug, type, date|?, title) and 5-column `gbrain find` (slug, source_id, type, date|?|empty, title).
 const TSV_LIST_LINE = /^\S+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?)\t/;
 const TSV_FIND_LINE = /^\S+\t[^\t]+\t[^\t]*\t(?:\d{4}-\d{2}-\d{2}|\?|)\t/;
-const GBRAIN_TRAILER_LINE_RE = /\r?\n+\[gbrain /;
-const GBRAIN_TRAILER_SPACE_RE = /[ \t]+\[gbrain /g;
+const GBRAIN_TRAILER_PREFIX = '[gbrain ';
+const MAX_TRAILER_JSON_CUT_ATTEMPTS = 8;
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -92,9 +92,9 @@ function isToolResultBlock(block: Record<string, unknown>): boolean {
 
 function stripGbrainNoticeTrailer(text: string): string {
   const trimmed = text.trim();
-  if (!trimmed || trimmed.startsWith('[gbrain ')) return '';
-  const match = GBRAIN_TRAILER_LINE_RE.exec(trimmed);
-  return (match ? trimmed.slice(0, match.index) : trimmed).trim();
+  if (!trimmed || trimmed.startsWith(GBRAIN_TRAILER_PREFIX)) return '';
+  const idx = trimmed.indexOf(`\n${GBRAIN_TRAILER_PREFIX}`);
+  return (idx === -1 ? trimmed : trimmed.slice(0, idx)).trim();
 }
 
 function extractToolResultPayloadText(content: unknown): string {
@@ -131,15 +131,19 @@ function parseJsonIgnoringGbrainTrailer(core: string): { ok: true; value: unknow
     // Try cutting before a trailing `[gbrain ` immediately after a closing JSON delimiter.
   }
   const cutPoints: number[] = [];
-  GBRAIN_TRAILER_SPACE_RE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = GBRAIN_TRAILER_SPACE_RE.exec(core)) !== null) {
-    const prev = core[m.index - 1];
-    if (prev === '}' || prev === ']') cutPoints.push(m.index);
+  let pos = 0;
+  while ((pos = core.indexOf(GBRAIN_TRAILER_PREFIX, pos)) !== -1) {
+    let i = pos - 1;
+    while (i >= 0 && (core[i] === ' ' || core[i] === '\t')) i--;
+    if (i < pos - 1 && i >= 0 && (core[i] === '}' || core[i] === ']')) {
+      cutPoints.push(i + 1);
+    }
+    pos += GBRAIN_TRAILER_PREFIX.length;
   }
-  for (let i = cutPoints.length - 1; i >= 0; i--) {
+  const start = Math.max(0, cutPoints.length - MAX_TRAILER_JSON_CUT_ATTEMPTS);
+  for (let i = cutPoints.length - 1; i >= start; i--) {
     try {
-      return { ok: true, value: JSON.parse(core.slice(0, cutPoints[i]).trim()) };
+      return { ok: true, value: JSON.parse(core.slice(0, cutPoints[i])) };
     } catch { // silent-read-ok: candidate `[gbrain ` appeared inside a JSON string; try earlier cut
     }
   }
@@ -226,18 +230,18 @@ function isOpenedPagePayload(text: string): boolean {
   return /^---\r?\n[\s\S]+?\r?\n---(?:\r?\n|$)/.test(core);
 }
 
-function shouldIncludeToolResult(rawToolName: unknown, text: string): boolean {
+function shouldIncludeToolResult(rawToolName: unknown, getPayloadText: () => string): boolean {
   const norm = normalizeToolName(rawToolName);
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
   if (norm && OPENED_PAGE_TOOL_NAMES.has(norm)) return true;
-  return !isCatalogToolPayload(text);
+  return !isCatalogToolPayload(getPayloadText());
 }
 
-function shouldIncludeToolResultBlock(rawToolName: unknown, text: string): boolean {
+function shouldIncludeToolResultBlock(rawToolName: unknown, getPayloadText: () => string): boolean {
   const norm = normalizeToolName(rawToolName);
   if (norm && CATALOG_TOOL_NAMES.has(norm)) return false;
   if (norm && OPENED_PAGE_TOOL_NAMES.has(norm)) return true;
-  return (!norm || SHELL_TOOL_NAMES.has(norm)) && isOpenedPagePayload(text);
+  return (!norm || SHELL_TOOL_NAMES.has(norm)) && isOpenedPagePayload(getPayloadText());
 }
 
 /**
@@ -262,10 +266,9 @@ export function getPriorContextText(messages: readonly PriorContextMessage[]): s
     if (m.role === 'toolResult' || m.role === 'tool') {
       const text = extractMessageText(m.content);
       if (!text) continue;
-      const payloadText = extractToolResultPayloadText(m.content);
       const callId = typeof m.toolCallId === 'string' ? m.toolCallId : typeof m.tool_call_id === 'string' ? m.tool_call_id : undefined;
       const rawName = m.toolName ?? m.tool_name ?? m.name ?? (callId ? toolNamesByCallId.get(callId) : undefined);
-      if (shouldIncludeToolResult(rawName, payloadText)) parts.push(text);
+      if (shouldIncludeToolResult(rawName, () => extractToolResultPayloadText(m.content))) parts.push(text);
       continue;
     }
     if (Array.isArray(m.content)) {
@@ -275,10 +278,9 @@ export function getPriorContextText(messages: readonly PriorContextMessage[]): s
         if (isToolResultBlock(b)) {
           const text = extractToolResultBlockText(b);
           if (!text) continue;
-          const payloadText = extractToolResultBlockPayloadText(b);
           const callId = typeof b.tool_use_id === 'string' ? b.tool_use_id : typeof b.toolCallId === 'string' ? b.toolCallId : undefined;
           const rawName = b.toolName ?? b.tool_name ?? b.name ?? (callId ? toolNamesByCallId.get(callId) : undefined);
-          if (shouldIncludeToolResultBlock(rawName, payloadText)) blockTexts.push(text);
+          if (shouldIncludeToolResultBlock(rawName, () => extractToolResultBlockPayloadText(b))) blockTexts.push(text);
         } else if (typeof b.text === 'string' && b.text) {
           blockTexts.push(b.text);
         }

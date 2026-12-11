@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
+import { getPriorContextText } from '../src/core/context/prior-context.ts';
 import { createGBrainContextEngine } from '../src/core/context-engine.ts';
 import { resolveEntitiesToPointers } from '../src/core/context/retrieval-reflex.ts';
 import { formatFindPages } from '../src/cli/format-page-lookup.ts';
@@ -409,5 +410,23 @@ describe('GST-5938: catalog tool results do not suppress proactive pointers to u
       });
       expect(res.systemPromptAddition ?? '', `opened case failed to suppress: ${c.label}`).not.toContain(TARGET_SLUG);
     }
+  });
+
+  test('trailer stripping stays linear on long blank-line and space runs without backtracking', () => {
+    const manyNewlines = `header${'\n'.repeat(50_000)}footer`;
+    const manySpaces = `{${' '.repeat(50_000)}not-json`;
+    const t0 = performance.now();
+    const out1 = getPriorContextText([
+      { role: 'toolResult', toolCallId: 'perf1', content: manyNewlines },
+      { role: 'user', content: 'next turn' },
+    ]);
+    const out2 = getPriorContextText([
+      { role: 'toolResult', toolCallId: 'perf2', content: manySpaces },
+      { role: 'user', content: 'next turn' },
+    ]);
+    const elapsedMs = performance.now() - t0;
+    expect(out1).toContain('footer');
+    expect(out2).toContain('not-json');
+    expect(elapsedMs).toBeLessThan(250);
   });
 });
