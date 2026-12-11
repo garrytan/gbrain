@@ -48,7 +48,7 @@ async function runFactTakeVectors(ctx: DoctorContext): Promise<Check[]> {
               count(*) FILTER (WHERE ${staleFactEmbedding})::int AS stale,
               count(*) FILTER (WHERE NOT ${staleFactEmbedding} AND ${partiallyEmbeddedFact})::int AS partial
          FROM facts f ${factFingerprintsLateralSql('f', 'fp')}
-        WHERE ($1::text IS NULL OR f.source_id = $1) AND ${eligibleFactEmbeddingBase} AND ${notWithdrawnEmbeddingFactSql('fp')}
+        WHERE ($1::text IS NULL OR f.source_id = $1) AND ${eligibleFactEmbeddingBase} AND ${notWithdrawnEmbeddingFactSql('fp', { sourceParam: '$1' })}
         GROUP BY f.source_id`,
       [ctx.orphanRatioSourceId ?? null, [...AUDIT_ROW_SOURCES], model, dims]);
     const bySource: SourceVectors[] = [];

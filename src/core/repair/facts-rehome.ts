@@ -141,8 +141,7 @@ export const factsRehomeRepair: RepairHandler = {
       await dropRekeyDuplicates(tx, entity.source_id, { where: 'f.entity_slug = $2 AND f.row_num IS NULL', entity: '$3::text', sms: 'f.source_markdown_slug',
         params: [entity.slug, target] });
       // #10003: the facts move to another key with their text unchanged, so they keep their stored trust tier.
-      await withTrustKeep(tx, ['facts'], () => tx.executeRaw('UPDATE facts SET entity_slug = $3 WHERE source_id = $1 AND entity_slug = $2 AND row_num IS NULL',
-        [entity.source_id, entity.slug, target]));
+      await withTrustKeep(tx, ['facts'], () => tx.rehomeEntityFacts({ sourceId: entity.source_id, from: entity.slug, to: target }));
       return true;
     };
     const managed = await coordinatedDatabaseWrite({ ...ctx, sourceId: entity.source_id }, RELINK_OPERATION, target, [entity.slug, target], tx => move(tx));

@@ -170,12 +170,9 @@ async function linkRows(tx: BrainEngine, sourceId: string, slug: string, rows: C
     // A re-keyed row's slot gives way to one its target already holds on the page (facts/ontology-rekey.ts), so the move never collides.
     if (row.from) await dropRekeyDuplicates(tx, sourceId, { where: `f.id = $2::bigint AND ${UNBACKED}`, entity: '$3::text', sms: 'f.source_markdown_slug',
       params: [row.id, row.entity_slug] });
-    const done = await tx.executeRaw<{ id: number | string }>(
-      `UPDATE facts f SET entity_slug = $4, context = $5 WHERE f.source_id = $1 AND f.id = $2 AND f.source_markdown_slug = $3 AND f.fact = $6
-          AND ${row.from ? `f.entity_slug = $8 AND ${UNBACKED}` : ACTIVE} AND ${ENTITY_LINKABLE_SQL} AND ${derivedConversationRow('$7')}
-          AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $4 AND p.deleted_at IS NULL) RETURNING f.id`,
-      [sourceId, row.id, slug, row.entity_slug, row.context, row.fact, [...AUDIT_ROW_SOURCES], ...(row.from ? [row.from] : [])]);
-    if (!done.length) continue;
+    const done = await tx.linkConversationFact(sourceId, { factId: row.id, pageSlug: slug, fact: row.fact,
+      entitySlug: row.entity_slug, context: row.context, from: row.from ?? null });
+    if (!done) continue;
     linked.push(row.id);
     const tier = row.from ? 'unbacked' : 'mention';
     if (attempts) await tx.executeRaw(

@@ -3,7 +3,7 @@
 //! unset or in the future) whose stamped tier ranks above the writer's (`TRUST_TIER_RANK`; a
 //! writer name that is no tier ranks 0).
 
-use super::{FactRecord, source_rows};
+use super::{FactRecord, entity_rows};
 use crate::Store;
 use crate::error::Result;
 use crate::links::no_nul;
@@ -40,7 +40,8 @@ impl Store {
         let now = self.env.now_micros();
         let rank = writer_rank(&q.writer);
         let page = q.page_slug.as_deref().filter(|slug| !slug.is_empty());
-        let mut rows: Vec<FactRecord> = source_rows(&*read, &q.source_id)?
+        // The entity's rows only (`BY_ENTITY`): a whole-source read decoded every fact with its embedding first.
+        let mut rows: Vec<FactRecord> = entity_rows(&*read, &q.source_id, &q.entity_slug)?
             .into_iter()
             .filter(|r| {
                 r.entity_slug.as_deref() == Some(q.entity_slug.as_str())

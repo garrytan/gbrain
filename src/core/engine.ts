@@ -1,6 +1,9 @@
 import type { Part6aProducers } from './engine-members/part6a-producers.ts';
 import type { Part6aMembers } from './engine-members/part6a.ts';
 import type { CoreEditNoticeRow } from './engine-sql/trust-tier-reads.ts';
+import type { ChronicleJudgeKey, ChronicleRowKey, ChronicleRowUpsert } from './engine-sql/chronicle-ledger.ts';
+import type { ChronicleLedgerRow } from './chronicle/contract.ts';
+import type { ChronicleStore } from './engine-sql/chronicle-executor.ts';
 import type { ExportPageKey, ExportPageKeyQuery, ExportPageRow, ExportWithdrawalRow, NormalizedFenceLines, SegmentedPageHead, BodyManifestRow, BodyManifestMeta, BodyManifestOutline } from './engine-sql/export-reads.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
 import type * as DecideStoreSql from './engine-sql/decide-store.ts';
@@ -44,6 +47,7 @@ import type { WithdrawalDiscoveryKind, WithdrawalDiscoveryRead, WithdrawalDiscov
 import type { CaseSensitiveAliasRow, EntityAliasRow, PageAliasRow } from './engine-sql/alias-fanout-reads.ts';
 import type { FieldUsageQuery, FieldUsageTypeSample } from './engine-sql/field-usage.ts';
 export type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions, PageMutationPrecondition, PageWithdrawal } from './page-state/types.ts';
+export type { PageInput } from './types.ts';
 import type {
   Page, PageInput, PageFilters, GetPageOpts, PageReadScope, PageReadPolicy,
   Chunk, ChunkInput, ChunkReuseRow, StaleChunkRow, StalePageRow, ChunklessPageRow,
@@ -468,12 +472,14 @@ import type { SegmentDerivationInput, SegmentDerivationKind, SegmentDerivationRo
 import type { SegmentRegionHit, SegmentRegionRow } from './engine-sql/segmented-regions.ts';
 import type { ListReadMembers } from './engine-members/list-reads.ts';
 import type { SetupIdentityMembers } from './engine-members/setup-identity.ts';
+import type { FactsStatementMembers } from './engine-members/facts-statements.ts';
 import type { Part5FacadeMembers } from './engine-members/part5-facade-members.ts';
 import type { C1PrivacyMembers } from './engine-members/c1-privacy.ts';
 import type { C1CountMembers } from './engine-members/c1-count.ts';
 import type { ReadStatementMembers } from './engine-members/read-statements.ts';
-import type { FactsStatementMembers } from './engine-members/facts-statements.ts';
+import type { FactsRepairMembers } from './engine-members/facts-repair-composition.ts';
 import type { PersistenceMembers } from './engine-members/persistence.ts';
+import type { DecideStoreMembers } from './engine-members/decide-store.ts';
 import type { LedgerMembers } from './engine-members/ledgers.ts';
 import type { GovernanceMembers } from './engine-members/governance.ts';
 import type { DecideMembers } from './engine-members/decide.ts';
@@ -1006,7 +1012,7 @@ export interface SourceRecordRow {
   created_at: Date; archived?: boolean; newest_content_at?: Date | null;
 }
 
-export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers {
+export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsRepairMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, DecideStoreMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
@@ -1448,12 +1454,30 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * `writerAdminTransaction(engine, body)` opens the transaction and the store.
    */
   writerAdminStore(): Promise<WriterAdminStore>;
+  /** The chronicle executor's ledger, campaign and event reads and writes (engine-sql/chronicle-executor.ts); on a transaction engine, in that transaction. */
+  chronicleStore(): Promise<ChronicleStore>;
   /**
    * The request-row reads and writes of a bound (worktree) publication around its files (engine-sql/publication-journal.ts).
    * Called on a transaction engine, every store call runs in that transaction.
    */
   publicationJournalStore(): Promise<PublicationJournalStore>;
   hasExtractedEvents(sourceId: string, pageId: number): Promise<boolean>;
+  /** Records one chronicle ledger decision; false when its guards leave the existing row as it was. */
+  upsertChronicleRow(w: ChronicleRowUpsert): Promise<boolean>;
+  /** The chronicle ledger row at its primary key, every column, or null. */
+  readChronicleRow(key: ChronicleRowKey): Promise<ChronicleLedgerRow | null>;
+  /** Whether an automatic, extractable decision of the page at the extractor version is still pending. */
+  hasPendingAutoChronicleRow(sourceId: string, pageId: number, extractorVersion: number): Promise<boolean>;
+  /** The automatic chronicle judge reservations taken in the last 24 hours. */
+  countRecentChronicleReservations(): Promise<number>;
+  /** Takes one automatic chronicle judge slot when fewer than `limit` were taken in the last 24 hours; false at the limit. Serialized across hosts. */
+  reserveChronicleJudgeSlot(limit: number, key: ChronicleJudgeKey): Promise<boolean>;
+  /** Deletes the chronicle judge reservations older than 48 hours. */
+  pruneChronicleReservations(): Promise<void>;
+  /** Sets a config key only when it has none (`ON CONFLICT (key) DO NOTHING`). */
+  insertConfigIfAbsent(key: string, value: string): Promise<void>;
+  /** The stored `truth_lead` of a page by id (a segmented page's body prefix), or null. */
+  readPageTruthLead(pageId: number): Promise<string | null>;
   listActiveAccessMembers(): Promise<string[]>;
   /** Whether any access member, live or not, carries the labelled-only grant; a failed read throws (engine-sql/write-misc.ts). */
   hasLabelledOnlyMember(): Promise<boolean>;
@@ -2934,6 +2958,11 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * wrong row when the slug exists in 2+ sources.
    */
   revertToVersion(slug: string, versionId: number, opts?: { sourceId?: string }): Promise<void>;
+  /**
+   * GST-2497 (engine-sql/version-prune.ts): keeps a holding page's newest LARGE_PAGE_VERSIONS_KEPT inline versions, deletes
+   * at most HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE older ones, marks the history it cut; answers how many it deleted.
+   */
+  pruneHoldingPageVersions(pageId: number): Promise<number>;
 
   // Stats + health
   /**
@@ -3630,64 +3659,6 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** Insert a review proposal. Returns its id, or null when the (kind, source, a, b, subject) proposal exists. */
   insertDecideReviewProposal(p: DecideProposalsSql.NewReviewProposal): Promise<number | null>;
   /** Review proposals in a status (`all` for every one), by id. */
-  listDecideReviewProposals(status: string): Promise<DecideProposalsSql.ReviewProposalRecord[]>;
-  /** One review proposal; `lock` takes the row lock inside a transaction (a store with no row locks reads it plain). */
-  getDecideReviewProposal(id: number, lock?: boolean): Promise<DecideProposalsSql.ReviewProposalRecord | null>;
-  /** Compare-and-set a review proposal's status; false when it is no longer `from`. */
-  transitionDecideReviewProposal(id: number, from: string, to: string): Promise<boolean>;
-  /** The pending review proposals of one sweep, by id; withdrawals only when asked. */
-  listDecideReviewProposalIds(sweepId: string, includeWithdrawals: boolean): Promise<number[]>;
-  /** The doctor's review rates: per kind the pending count, oldest pending age in days and 30-day decisions, over both proposal tables. */
-  readProposalReviewRates(): Promise<DecideProposalsSql.ProposalReviewCounts[]>;
-  /** Review-queue rows of one kind and source that are due and not exhausted, oldest due first. */
-  listDueDecideReviewQueue(kind: string, sourceId: string, limit: number): Promise<DecideProposalsSql.ReviewQueueRow[]>;
-  /** Queue a review pair (idempotent), drop a queue row or defer it with a reason; the number of rows it touched. */
-  applyDecideReviewQueue(op: DecideProposalsSql.ReviewQueueOp): Promise<number>;
-  /** Due conflict-sweep retries of a source, oldest due first. */
-  listDueDecideSweepDeferred(sourceId: string, limit: number): Promise<Array<{ fact_id: number; attempts: number }>>;
-  /** Defer a swept fact, hand over relinked facts or clear a fact's retry row; the number of rows it touched. */
-  applyDecideSweepDeferred(sourceId: string, op: DecideProposalsSql.SweepDeferredOp): Promise<number>;
-  // Group A (decide store): `decide_state`, `decide_spend`, `decision_receipts`, `decide_calibrations` (engine-sql/decide-store.ts).
-  /** The value kept under a decide state key, or null. */
-  readDecideState(key: string): Promise<string | null>;
-  /** Keep a value under a decide state key, replacing an earlier one. */
-  upsertDecideState(key: string, value: string): Promise<void>;
-  /** Forget a decide state key (absent is fine). */
-  deleteDecideState(key: string): Promise<void>;
-  /** Keep the value only when the key is empty, then answer the stored value (null if it cannot be read back). */
-  ensureDecideState(key: string, value: string): Promise<string | null>;
-  /** Record spend rows; a request id already recorded keeps its first row, and a refused row records none. */
-  insertDecideSpend(rows: readonly DecideStoreSql.DecideSpendInsert[]): Promise<void>;
-  /** Third-party spend recorded at or after `since`: the total and the remote part. */
-  dailyDecideSpend(since: Date): Promise<{ total: number; remote: number }>;
-  /** Spend totals per slot over the whole ledger, in slot order. */
-  listDecideSpendBySlot(): Promise<DecideStoreSql.DecideSpendSlotTotals[]>;
-  /** Record receipt rows in order; a refused row records none. */
-  insertDecideReceipts(rows: readonly DecideStoreSql.DecideReceiptInsert[]): Promise<void>;
-  /** Delete receipts older than `retentionDays` (and spend older than `max(retentionDays, 31)` days); answers how many receipts went. */
-  pruneDecideReceipts(retentionDays: number): Promise<number>;
-  /** Receipt counts, mean answer value, latency percentiles and tokens per (slot, mode, outcome, error reason) over the window. */
-  listDecideReceiptStats(opts: { slot?: string; sinceHours: number }): Promise<DecideStoreSql.DecideReceiptStat[]>;
-  /** Per-slot decisions, rows, tokens, errors, skips and egress refusals over the window. */
-  decideSlotUsage(sinceHours: number): Promise<DecideStoreSql.DecideSlotUsageRow[]>;
-  /** Conflict receipts in the window and how many were `no_entity` skips. */
-  decideConflictNoEntityCounts(sinceHours: number): Promise<{ receipts: number; skipped: number }>;
-  /** The receipts of `slot` in the window that a replay reads, by decision id, rank, insertion order. */
-  listDecideReplayReceipts(slot: string, sinceHours: number): Promise<DecideStoreSql.DecideReplayReceipt[]>;
-  /** Each (slot, provider, resolved model) in the window with its count and latest time, latest first. */
-  listDecideResolvedModels(sinceHours: number): Promise<DecideStoreSql.DecideResolvedModel[]>;
-  /** Per slot, the receipts in the window marked `mixed_model`. */
-  listDecideMixedModelDecisions(sinceHours: number): Promise<Array<{ slot: string; n: number }>>;
-  /** Record one calibration, stamped now, and answer its id. */
-  insertDecideCalibration(row: DecideStoreSql.DecideCalibrationInsert): Promise<number>;
-  /** Replace the qualification columns of calibration `id` and stamp `qualified_at`; an unknown id changes nothing. */
-  storeDecideQualification(id: number, q: DecideStoreSql.DecideQualification): Promise<void>;
-  /** The calibrations by slot (byte order), newest first; retired ones only with `includeRetired`. */
-  listDecideCalibrations(opts?: { slot?: string; includeRetired?: boolean }): Promise<DecideStoreSql.DecideCalibration[]>;
-  /** Calibration `id`, or null. */
-  getDecideCalibration(id: number): Promise<DecideStoreSql.DecideCalibration | null>;
-  /** Retire calibration `id` or bring it back; answers whether the row exists. */
-  setDecideCalibrationRetired(id: number, retired: boolean): Promise<boolean>;
 
 
 

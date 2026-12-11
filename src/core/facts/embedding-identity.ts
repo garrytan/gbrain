@@ -1,35 +1,66 @@
 import type { BrainEngine } from '../engine.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
+export { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { EMBED_MAX_CHARS } from '../ai/embed-batch-plan.ts';
 import { estimateTokens } from '../chunkers/token-estimate.ts';
 import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
+import { ownedMemorySubjectSql, withdrawalCoversRowSplitSql } from './withdrawal-schema.ts';
 
-// GST-2346: the withdrawal subjects that cover a fact (access/member-facts.ts withdrawalCoversFactSql): a fact on a member
-// page is covered by its page's own withdrawals alone.
-const WITHDRAWAL_SUBJECTS = "CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN ARRAY[f.source_markdown_slug] ELSE ARRAY['*', f.entity_slug] END";
-const WITHDRAWAL_SUBJECT_PREDICATE = `w.subject = ANY(${WITHDRAWAL_SUBJECTS})`;
+// The canonical rule for whether a withdrawal covers a fact (access/member-facts.ts withdrawalCoversFactSql), so a claim
+// forgotten on the scope page or on an unbacked name key is never sent to the embedding provider again. It is split so
+// each anti-join keeps its fact_withdrawals_pkey probe (withdrawalCoversRowSplitSql).
+const WITHDRAWAL_COVERS = withdrawalCoversRowSplitSql('w', 'f');
 
 export const retainedFactEmbeddingBase = `f.expired_at IS NULL AND f.superseded_by IS NULL
   AND (f.valid_until IS NULL OR f.valid_until>now())
   AND NOT (f.source = ANY($2::text[]))`;
+
+/**
+ * No withdrawal outside an owned memory page has fact `f`'s source, visibility and fingerprint `fpExpr`: the unbacked-
+ * entity arm for a fact on a name with no page. It leaves out subjectReachesUnbacked's NOT keyed test: a withdrawal
+ * the keyed arms reach is caught by the keyed anti-join first. The sublink is uncorrelated, so the planner reads the
+ * ledger once into a hash and probes it per fact, but only while that hash fits in hash memory (work_mem x
+ * hash_mem_multiplier). When it does not fit, Postgres re-runs the ledger scan for each gated fact. At the default
+ * work_mem (4MB), 60k ledger rows take 2.6 s scoped and 6.0 s whole-brain (1.9 s on master), and 120k rows reach the
+ * fail-closed timeout (over 60 s; nothing is sent and nothing is lost). The tracked follow-up is a
+ * fact_withdrawals (source_id, visibility, fact_hash) index built with CREATE INDEX CONCURRENTLY.
+ * The gate in front keeps facts on a page-qualified or backed name from probing it at all.
+ * A scoped caller names its source (sourceIdExpr) or its nullable source parameter (sourceParam), so the hash, or each
+ * rescan, holds only that source's withdrawals.
+ */
+function unbackedLedgerMissSql(fpExpr: string, scope: { sourceIdExpr?: string; sourceParam?: string }): string {
+  const sourceFilter = scope.sourceIdExpr ? ` AND wu.source_id = ${scope.sourceIdExpr}`
+    : scope.sourceParam ? ` AND (${scope.sourceParam}::text IS NULL OR wu.source_id = ${scope.sourceParam})` : '';
+  return `NOT COALESCE((f.source_id, f.visibility, ${fpExpr}) IN (SELECT wu.source_id, wu.visibility, wu.fact_hash
+    FROM fact_withdrawals wu WHERE NOT ${ownedMemorySubjectSql('wu.subject')}${sourceFilter}), false)`;
+}
 
 // #6960 / #11350: one anti-join per fingerprint. Bulk scans pass fpAlias
 // (paired with factFingerprintsLateralSql) and use keyMatch: 'distinct' so
 // w.fact_hash is the sole hash-/merge-joinable equality on unanalyzed
 // fact_withdrawals tables; point UPDATEs and correlated SubPlans omit fpAlias
 // and keep '=' so fact_withdrawals_pkey keeps its (source_id, visibility)
-// index prefix.
+// index prefix. A bulk ('distinct') scan gates the unbacked-entity arm on the
+// fact and tests it with an uncorrelated sublink: while the ledger hash fits in
+// hash memory it is read once, else it is rescanned per gated fact. Only a fact
+// on a name with no page probes it (unbackedLedgerMissSql).
+// The bounded '=' probes keep the gate outside too (withdrawalCoversRowSplitSql).
 export function notWithdrawnEmbeddingFactSql(
   fpAlias?: string,
-  opts: { sourceIdExpr?: string; keyMatch?: 'distinct' | 'equal' } = {},
+  opts: { sourceIdExpr?: string; sourceParam?: string; keyMatch?: 'distinct' | 'equal' } = {},
 ): string {
-  return notWithdrawnFactSql({
-    subjectSql: WITHDRAWAL_SUBJECT_PREDICATE,
+  const match = {
     ...(opts.sourceIdExpr ? { sourceIdExpr: opts.sourceIdExpr } : {}),
     ...(fpAlias
       ? { fpExpr: `${fpAlias}.fp`, fpV1Expr: `${fpAlias}.fp_v1`, keyMatch: opts.keyMatch ?? 'distinct' }
       : { keyMatch: opts.keyMatch ?? 'equal' }),
-  });
+  };
+  const unbacked = match.keyMatch === 'distinct' && fpAlias
+    ? `(NOT ${WITHDRAWAL_COVERS.rowUnbacked} OR (${unbackedLedgerMissSql(`${fpAlias}.fp`, opts)}
+      AND ${unbackedLedgerMissSql(`${fpAlias}.fp_v1`, opts)}))`
+    : `(NOT ${WITHDRAWAL_COVERS.rowUnbacked} OR ${notWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.subjectReachesUnbacked, ...match })})`;
+  return `(${notWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.keyed, ...match })}
+    AND ${unbacked})`;
 }
 
 export const retainedFactEmbedding = `${retainedFactEmbeddingBase}
@@ -62,7 +93,7 @@ export async function countStaleFactEmbeddings(engine: Pick<BrainEngine, 'execut
     COALESCE(sum(length(f.fact)),0)::text AS chars FROM facts f
     ${factFingerprintsLateralSql('f', 'fp')}
     WHERE ($1::text IS NULL OR f.source_id=$1) AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
-      AND ${notWithdrawnEmbeddingFactSql('fp')}`,
+      AND ${notWithdrawnEmbeddingFactSql('fp', { sourceParam: '$1' })}`,
   [sourceId ?? null, [...AUDIT_ROW_SOURCES], model, dimensions]);
   return { count: Number(row.count), chars: Number(row.chars) };
 }
@@ -85,7 +116,7 @@ export async function readOversizedStaleFacts(engine: Pick<BrainEngine, 'execute
     `SELECT f.id::text, f.source_id, f.source_markdown_slug AS slug, f.fact FROM facts f
       ${factFingerprintsLateralSql('f', 'fp')}
       WHERE ($1::text IS NULL OR f.source_id = $1) AND ${eligibleFactEmbeddingBase} AND ${staleFactEmbedding}
-        AND octet_length(f.fact) > $5::int AND ${notWithdrawnEmbeddingFactSql('fp')} ORDER BY f.id LIMIT ${OVERSIZED_SCAN_CAP}`,
+        AND octet_length(f.fact) > $5::int AND ${notWithdrawnEmbeddingFactSql('fp', { sourceParam: '$1' })} ORDER BY f.id LIMIT ${OVERSIZED_SCAN_CAP}`,
     [opts.sourceId ?? null, [...AUDIT_ROW_SOURCES], opts.model, opts.dims, opts.maxTokens]);
   return rows.map(row => ({ id: row.id, source_id: row.source_id, slug: row.slug, tokens: estimateTokens(row.fact) }))
     .filter(row => row.tokens > opts.maxTokens);

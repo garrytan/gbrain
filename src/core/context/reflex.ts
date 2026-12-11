@@ -32,6 +32,7 @@
 
 import { proactiveEligibility } from '../eligibility/registry.ts';
 import { renderTrustedInline } from '../eligibility/labels.ts';
+import { PROACTIVE_CANONICAL_COMPLETENESS_CUE } from './turn-context-envelope.ts';
 import { join } from 'node:path';
 import { mkdirSync, appendFileSync } from 'node:fs';
 import { gbrainPath, loadConfig, isEnvDisabled, type GBrainConfig } from '../config.ts';
@@ -325,6 +326,9 @@ export function renderReflexAddition(
   if (!volunteered.length) return pointerText;
   const lines: string[] = pointerText ? [pointerText, ''] : [];
   lines.push('## Brain pages the brain volunteers');
+  if (!pointerText?.includes(PROACTIVE_CANONICAL_COMPLETENESS_CUE)) {
+    lines.push(PROACTIVE_CANONICAL_COMPLETENESS_CUE);
+  }
   for (const v of volunteered) {
     const syn = v.trust_tier ? ` — ${renderTrustedInline(v.synopsis, { trust_tier: v.trust_tier, origin: v.origin ?? 'legacy' })}` : v.synopsis ? ` — ${v.synopsis}` : '';
     lines.push(`- **${v.display}** → \`${v.slug}\` (${v.confidence.toFixed(2)}, ${v.rationale})${syn}`);

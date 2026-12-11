@@ -300,7 +300,8 @@ export async function writeSingleFact(
  * written; a partial supersede is an audit gap, not data loss — but a
  * failure is logged with both ids, never swallowed.
  */
-async function expireSuperseded(engine: BrainEngine, oldId: number, newId: number): Promise<void> {
+/** Supersede audit link (exported for the Exact-21 caller capture test). */
+export async function expireSuperseded(engine: BrainEngine, oldId: number, newId: number): Promise<void> {
   const report = (step: string, err: unknown) => console.warn(
     `[facts.supersede] FACTS_SUPERSEDE_BOOKKEEPING_FAILED: ${step} for fact ${oldId} -> ${newId}: ${err instanceof Error ? err.message : String(err)}`,
   );
@@ -316,7 +317,7 @@ async function expireSuperseded(engine: BrainEngine, oldId: number, newId: numbe
     report('fence strike', err);
   }
   try {
-    await maintenanceTransaction(engine, tx => tx.executeRaw(`UPDATE facts SET superseded_by = $1 WHERE id = $2`, [newId, oldId]));
+    await maintenanceTransaction(engine, tx => tx.linkSupersededFact(oldId, newId));
   } catch (err) {
     report('superseded_by link', err);
   }

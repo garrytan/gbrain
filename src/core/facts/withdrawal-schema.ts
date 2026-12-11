@@ -74,13 +74,56 @@ export function ownedMemorySubjectSql(subject: string): string {
   return `(starts_with(${subject}, 'memory/members/') OR ${subject} = 'memory/scope')`;
 }
 
+/** Whether row `r` sits on an owned memory page (a member page or the scope page), as SQL (access/member-facts.ts onOwnedMemoryPageSql). */
+export function ownedMemoryPageRowSql(r: string): string {
+  return `(starts_with(COALESCE(${r}.source_markdown_slug, ''), 'memory/members/') OR COALESCE(${r}.source_markdown_slug, '') = 'memory/scope')`;
+}
+
+/**
+ * The one rule for whether withdrawal row `w` reached fact row `f` when it was made (recordFactWithdrawal's reach), as
+ * SQL: every subject ('*'), the fact's entity, any subject but an owned memory page for an unbacked entity, or the owned
+ * memory page it sits on. `unbacked` is `f`'s unbacked-entity test, for a caller that computed it once per row.
+ * access/member-facts.ts withdrawalReachedFactSql, the embedding backfill and the insert guards all build it here, so
+ * the schema fragments need no module outside the schema inputs.
+ */
+export function withdrawalReachedRowSql(w: string, f: string, unbacked = unbackedEntitySql(f)): string {
+  return `(${w}.subject = '*' OR ${w}.subject = COALESCE(${f}.entity_slug, '*') OR (${unbacked} AND NOT ${ownedMemorySubjectSql(`${w}.subject`)}) OR (${ownedMemoryPageRowSql(f)} AND ${w}.subject = ${f}.source_markdown_slug))`;
+}
+
+/**
+ * The one rule for whether withdrawal row `w` covers fact row `f`, as SQL (access/member-facts.ts withdrawalCoversFactSql):
+ * GST-2346: a fact on a member page only by that page's own withdrawals; any other fact as withdrawalReachedRowSql.
+ */
+export function withdrawalCoversRowSql(w: string, f: string, unbacked = unbackedEntitySql(f)): string {
+  return `(CASE WHEN starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') THEN ${w}.subject = ${f}.source_markdown_slug
+    ELSE ${withdrawalReachedRowSql(w, f, unbacked)} END)`;
+}
+
+/**
+ * withdrawalCoversRowSql in two parts that each keep a fact_withdrawals_pkey probe: the rule holds exactly when `keyed`
+ * holds, or `rowUnbacked` holds for `f` and `subjectReachesUnbacked` for `w` and `f`. `keyed` is every arm but the
+ * unbacked-entity one, behind a subject list the primary key can probe. The unbacked-entity test reads `pages`, so it
+ * gates the second probe from outside: inside the withdrawal subquery it would cost the probe its (visibility, fact_hash)
+ * Index Cond. `subjectReachesUnbacked` leaves out what `keyed` covers, which also keeps Postgres from hashing that probe
+ * over every withdrawal of the source.
+ */
+export function withdrawalCoversRowSplitSql(w: string, f: string): { keyed: string; rowUnbacked: string; subjectReachesUnbacked: string } {
+  const keyedArms = withdrawalCoversRowSql(w, f, 'false');
+  return {
+    keyed: `(${w}.subject = ANY(ARRAY['*', COALESCE(${f}.entity_slug, '*'), ${f}.source_markdown_slug]) AND ${keyedArms})`,
+    rowUnbacked: `(NOT starts_with(COALESCE(${f}.source_markdown_slug, ''), 'memory/members/') AND ${unbackedEntitySql(f)})`,
+    subjectReachesUnbacked: `(NOT ${ownedMemorySubjectSql(`${w}.subject`)} AND NOT ${keyedArms})`,
+  };
+}
+
 /**
  * The insert and update guard that stamps a row matching a withdrawal as withdrawn. GST-2346: a row on a member page
  * (memory/members/<id>) matches only that page's own withdrawals: it is its member's own, a withdrawal made later still expires it, and the member's
  * save checks the withdrawals of claims that member reads (facts/single-prepare.ts), so a claim it never read cannot
- * expire the row it saves. GBRA-574: a row on an unbacked name key matches a withdrawal of its claim under any subject but an owned memory page. #7632/#7659: a writing role that RLS keeps from reading fact_withdrawals is refused
+ * expire the row it saves. GBRA-574: a row on an unbacked name key matches a withdrawal of its claim under any subject but an owned memory page.
+ * Any other row matches as withdrawalCoversRowSql says, the scope page's own withdrawals included (scope_page_withdrawal_guards). #7632/#7659: a writing role that RLS keeps from reading fact_withdrawals is refused
  * (derived-state-maintainers.ts requireLedgerPoliciesSql) instead of saving the row active. Re-created alone by the
- * member_page_withdrawal_scope and guard_ledgers_fail_closed migrations.
+ * member_page_withdrawal_scope, guard_ledgers_fail_closed and scope_page_withdrawal_guards migrations.
  */
 export const FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_preserve_fact_withdrawal() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
@@ -91,11 +134,9 @@ export const FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION
         -- Serializes insertion with source-locked withdrawal, including a
         -- concurrent reimport. Ordinary row locks work on both engines.
         PERFORM id FROM sources WHERE id = NEW.source_id FOR SHARE;
-        SELECT min(withdrawn_at) INTO withdrawn FROM fact_withdrawals
-          WHERE source_id = NEW.source_id AND visibility = NEW.visibility
-            AND (CASE WHEN starts_with(COALESCE(NEW.source_markdown_slug, ''), 'memory/members/') THEN subject = NEW.source_markdown_slug
-              ELSE subject = '*' OR subject = NEW.entity_slug OR (${unbackedEntitySql('NEW')} AND NOT ${ownedMemorySubjectSql('subject')}) END)
-            AND fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
+        SELECT min(w.withdrawn_at) INTO withdrawn FROM fact_withdrawals w
+          WHERE w.source_id = NEW.source_id AND w.visibility = NEW.visibility AND ${withdrawalCoversRowSql('w', 'NEW')}
+            AND w.fact_hash IN (gbrain_fact_fingerprint(NEW.fact), gbrain_fact_fingerprint_v1(NEW.fact));
         IF withdrawn IS NOT NULL THEN
           NEW.expired_at := withdrawn;
           NEW.valid_until := LEAST(COALESCE(NEW.valid_until, withdrawn), withdrawn);

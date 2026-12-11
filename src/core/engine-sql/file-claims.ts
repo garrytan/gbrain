@@ -55,3 +55,26 @@ export async function listFileClaimCandidates(exec: LegacyUnscopedRead, read: Fi
   const { rows } = await exec.run<{ id: number | string; slug: string; source_path: string | null; source_uri: string | null }>(fileClaimCandidatesFragment(window, win32 ? 'win32' : 'linux'));
   return rows.map(row => ({ id: Number(row.id), slug: row.slug, source_path: row.source_path, source_uri: row.source_uri }));
 }
+
+export interface AbsentAliasClaimCandidatesRead {
+  sourceId: string; pageId: number; afterId: number; maxId: number; normalizedFileName: string;
+}
+
+/** #11404: paged live-page candidates for absent overlong paths including case and Unicode NFC/NFD aliases (plus file: URI rows). */
+export async function listAbsentAliasClaimCandidates(
+  exec: Pick<LegacyUnscopedRead, 'executeRaw'>,
+  read: AbsentAliasClaimCandidatesRead,
+): Promise<FileClaimCandidateRow[]> {
+  const { sourceId, pageId, afterId, maxId, normalizedFileName } = read;
+  const rows = await exec.executeRaw<{ id: number | string; slug: string; source_path: string | null; source_uri: string | null }>(
+    `SELECT id, slug, source_path, source_uri FROM pages
+     WHERE source_id = $1 AND id <> $2 AND id > $3 AND id <= $4 AND deleted_at IS NULL
+       AND (
+         (source_path IS NOT NULL AND lower(normalize(regexp_replace(replace(btrim(source_path), chr(92), '/'), '^.*/', ''), NFC)) = $5)
+         OR source_uri LIKE 'file:%'
+       )
+     ORDER BY id LIMIT 100`,
+    [sourceId, pageId, afterId, maxId, normalizedFileName],
+  );
+  return rows.map(row => ({ id: Number(row.id), slug: row.slug, source_path: row.source_path, source_uri: row.source_uri }));
+}

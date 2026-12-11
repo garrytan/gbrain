@@ -26,6 +26,7 @@ import type { Action } from '../agent-output.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from '../hardened-git.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
+import { relativeEscapesRoot } from '../path-confine.ts';
 import { PENDING_IMPORT_MESSAGE, PENDING_IMPORT_OWNER } from './verb-errors.ts';
 
 export const PENDING_IMPORT = 'pending_import';
@@ -121,6 +122,35 @@ export async function committedPendingImport(engine: BrainEngine, sourceId: stri
 /** The blob id HEAD holds at `path` (inside `root`), or null when HEAD has no entry there or Git cannot read it. Rejects only when `signal` aborts. */
 export async function headBlob(root: string, path: string, signal?: AbortSignal): Promise<string | null> {
   return quiet(gitRead(root, ['rev-parse', '--verify', '--quiet', `HEAD:./${relative(root, path).split(sep).join('/')}`], signal), signal);
+}
+
+const HEAD_ABSENT_TIMEOUT_MS = 3_000;
+
+/**
+ * #11404: fail-closed check for whether `path` (inside `root`) is absent from `HEAD`.
+ * Compares against `git ls-tree -r -z --name-only HEAD` using both exact and NFC case-folded
+ * matching so case-insensitive / NFD-normalizing filesystems (APFS) never treat a HEAD-tracked
+ * alias as absent. Bounded by a short timeout and fails closed on any git error.
+ */
+export async function isHeadPathAbsent(root: string, path: string, signal?: AbortSignal): Promise<boolean> {
+  const rawRel = relative(root, path);
+  if (!rawRel || rawRel === '.' || relativeEscapesRoot(rawRel)) return false;
+  const rel = rawRel.split(sep).join('/');
+  const normTarget = rel.normalize('NFC').toLowerCase();
+  const timer = AbortSignal.timeout(HEAD_ABSENT_TIMEOUT_MS);
+  const effective = signal ? AbortSignal.any([signal, timer]) : timer;
+  try {
+    const out = await gitRead(root, ['ls-tree', '-r', '-z', '--name-only', 'HEAD'], effective);
+    if (!out) return true;
+    for (const entry of out.split('\0')) {
+      if (!entry) continue;
+      if (entry === rel || entry.normalize('NFC').toLowerCase() === normTarget) return false;
+    }
+    return true;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return false;
+  }
 }
 
 /** The bytes of blob `blob` in `root`'s repository as text, or null when Git cannot read it. */

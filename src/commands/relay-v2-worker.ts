@@ -11,7 +11,7 @@ import { runHardenedGit, validatePinnedGitRemoteUrl } from '../relay-session/han
 import { registerSignalOwner } from '../core/process-cleanup.ts';
 import { isRelayV2AcpHarnessId } from '../relay-session/drivers/acp-stdio.ts';
 import { formatClaudeHookStdoutOutput, runClaudeHookBridgeCli } from '../relay-session/drivers/claude-channel-bridge.ts';
-import { RelayV2DriverRegistry } from '../relay-session/drivers/registry.ts';
+import { RelayV2DriverRegistry, type EcosystemDriversConfig } from '../relay-session/drivers/registry.ts';
 import { readPrivateTokenFile } from '../relay-session/client.ts';
 import { RELAY_V2_ACP_HARNESSES } from '../relay-session/types.ts';
 import {
@@ -38,6 +38,67 @@ function readFlagValue(args: string[], flag: string): string | undefined {
     }
   }
   return undefined;
+}
+
+function resolveEcosystemDriversFromFlags(
+  args: string[],
+  base?: EcosystemDriversConfig,
+): EcosystemDriversConfig | undefined {
+  const ocUrl = readFlagValue(args, '--opencode-v2-url');
+  const ocUser = readFlagValue(args, '--opencode-v2-username');
+  const ocPassFile = readFlagValue(args, '--opencode-v2-password-file');
+  const hgUrl = readFlagValue(args, '--hermes-gateway-url');
+  const hgTokenFile = readFlagValue(args, '--hermes-gateway-token-file');
+  const hgAttach = hasFlag(args, '--hermes-attach-cli');
+  const clawUrl = readFlagValue(args, '--openclaw-gateway-url');
+  const clawTokenFile = readFlagValue(args, '--openclaw-gateway-token-file');
+  const clawKeyFile = readFlagValue(args, '--openclaw-device-key-file');
+  const hasAnyFlag = Boolean(
+    ocUrl || ocUser || ocPassFile || hgUrl || hgTokenFile || hgAttach || clawUrl || clawTokenFile || clawKeyFile,
+  );
+  if (!hasAnyFlag) return base;
+  const priorOcUrl = base?.opencode_v2?.base_url ?? process.env.GBRAIN_RELAY_V2_OPENCODE_URL?.trim();
+  const ocEndpointChanged = Boolean(ocUrl && priorOcUrl !== ocUrl);
+  const priorHgUrl = base?.hermes_gateway?.url ?? process.env.GBRAIN_RELAY_V2_HERMES_GATEWAY_URL?.trim();
+  const hgEndpointChanged = Boolean(hgUrl && priorHgUrl !== hgUrl);
+  const priorClawUrl = base?.openclaw_gateway?.url ?? process.env.GBRAIN_RELAY_V2_OPENCLAW_GATEWAY_URL?.trim();
+  const clawEndpointChanged = Boolean(clawUrl && priorClawUrl !== clawUrl);
+  return {
+    ...(base ?? {}),
+    ...(ocUrl || ocUser || ocPassFile
+      ? {
+          opencode_v2: {
+            ...(base?.opencode_v2 ?? {}),
+            ...(ocEndpointChanged ? { password: undefined, password_file: undefined, disable_env_credential_fallback: true } : {}),
+            ...(ocUrl ? { base_url: ocUrl } : {}),
+            ...(ocUser ? { username: ocUser } : {}),
+            ...(ocPassFile ? { password: undefined, password_file: ocPassFile, disable_env_credential_fallback: true } : {}),
+          },
+        }
+      : {}),
+    ...(hgUrl || hgTokenFile || hgAttach
+      ? {
+          hermes_gateway: {
+            ...(base?.hermes_gateway ?? {}),
+            ...(hgEndpointChanged ? { token: undefined, token_file: undefined, disable_env_credential_fallback: true } : {}),
+            ...(hgUrl ? { url: hgUrl } : {}),
+            ...(hgTokenFile ? { token: undefined, token_file: hgTokenFile, disable_env_credential_fallback: true } : hgAttach ? { token: undefined, token_file: undefined, disable_env_credential_fallback: true } : {}),
+            ...(hgAttach ? { use_attach_cli: true } : {}),
+          },
+        }
+      : {}),
+    ...(clawUrl || clawTokenFile || clawKeyFile
+      ? {
+          openclaw_gateway: {
+            ...(base?.openclaw_gateway ?? {}),
+            ...(clawEndpointChanged ? { token: undefined, token_file: undefined, disable_env_credential_fallback: true } : {}),
+            ...(clawUrl ? { url: clawUrl } : {}),
+            ...(clawTokenFile ? { token: undefined, token_file: clawTokenFile, disable_env_credential_fallback: true } : {}),
+            ...(clawKeyFile ? { private_key_pem: undefined, private_key_file: clawKeyFile } : {}),
+          },
+        }
+      : {}),
+  };
 }
 
 function hasFlag(args: string[], flag: string): boolean {
@@ -143,6 +204,7 @@ async function runWorkerProbe(args: string[]): Promise<void> {
     claudeBare,
     enableCodexAppServer,
     codexPinnedSchemaHashes,
+    ecosystemDrivers: resolveEcosystemDriversFromFlags(args, cfg.ecosystem_drivers),
   });
   const drivers = await registry.probeAll({
     liveHandshake: live,
@@ -350,12 +412,15 @@ async function runWorkerStart(args: string[]): Promise<void> {
       codexPinnedSchemaHashes: codexSchemaHashFlag
         ? [codexSchemaHashFlag, ...(cfg.codex_app_server_schema_hashes ?? [])]
         : cfg.codex_app_server_schema_hashes,
+      ecosystemDrivers: resolveEcosystemDriversFromFlags(args, cfg.ecosystem_drivers),
       liveProbe,
       configPath,
       rpc,
     });
   } else {
     // Pass undefined when flags are omitted so worker-v2.config.json defaults apply cleanly.
+    const localCfg = loadWorkerConfig({ configPath });
+    const localEco = resolveEcosystemDriversFromFlags(args, localCfg.ecosystem_drivers);
     daemon = createLocalUdsWorkerDaemon({
       socketPath,
       secretPath,
@@ -366,6 +431,7 @@ async function runWorkerStart(args: string[]): Promise<void> {
       claudeBare: claudeBareFlag ? true : undefined,
       enableCodexAppServer: enableCodexFlag ? true : undefined,
       codexPinnedSchemaHashes: codexSchemaHashFlag ? [codexSchemaHashFlag] : undefined,
+      ecosystemDrivers: localEco,
       liveProbe,
     });
   }

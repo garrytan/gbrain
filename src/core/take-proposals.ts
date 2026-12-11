@@ -357,3 +357,46 @@ export async function rejectProposal(
   }
   return proposal;
 }
+
+/**
+ * #11181: mark pending proposals for a page that were made from an older body
+ * (content_hash not among the current keys) as 'superseded'. When
+ * `restorePromptVersion` is provided (cache-hit on a reverted body), also
+ * restore this phase's previously auto-superseded rows for the current body
+ * unless an operator later explicitly rejected the same claim.
+ */
+export async function supersedeStalePendingProposals(
+  engine: BrainEngine,
+  sourceId: string,
+  pageSlug: string,
+  currentKeys: string[],
+  restorePromptVersion?: string,
+): Promise<number> {
+  if (currentKeys.length === 0) return 0;
+  const rows = await engine.executeRaw<{ superseded_count: number }>(
+    `WITH superseded AS (
+       UPDATE take_proposals
+          SET status = 'superseded', acted_at = now(), acted_by = 'propose_takes'
+        WHERE source_id = $1 AND page_slug = $2 AND status = 'pending'
+          AND NOT (content_hash = ANY($3::text[]))
+       RETURNING id
+     ), restored AS (
+       UPDATE take_proposals tp
+          SET status = 'pending', acted_at = NULL, acted_by = NULL
+        WHERE $4::text IS NOT NULL
+          AND tp.source_id = $1 AND tp.page_slug = $2 AND tp.status = 'superseded'
+          AND tp.acted_by = 'propose_takes'
+          AND tp.content_hash = ANY($3::text[]) AND tp.prompt_version = $4
+          AND NOT EXISTS (
+            SELECT 1 FROM take_proposals r
+             WHERE r.source_id = $1 AND r.page_slug = $2
+               AND ((r.status = 'rejected' AND r.acted_at IS NOT NULL) OR r.status = 'accepted')
+               AND lower(btrim(r.claim_text)) = lower(btrim(tp.claim_text))
+          )
+       RETURNING id
+     )
+     SELECT (SELECT count(*)::int FROM superseded) AS superseded_count`,
+    [sourceId, pageSlug, currentKeys, restorePromptVersion ?? null],
+  );
+  return Number(rows[0]?.superseded_count ?? 0);
+}

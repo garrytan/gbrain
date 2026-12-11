@@ -17,12 +17,12 @@
 
 use super::belief_events::{CLAIMS, EVENT, EVENTS, EventRecord, SUBJECT, event_key_of, part_key};
 use super::belief_lifetimes::{LifetimeRecord, canonical_uuid, record_key};
-use crate::cli_reads::entities::arrow_text;
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::facts::purge_ledger::has_fact_purges;
 use crate::facts::take_purges::has_take_purges;
 use crate::facts::{OwnerOnlySources, PrivacyPolicy, has_page_purges, page_hidden_with};
+use crate::jsonb::arrow_text;
 use crate::kv::{KvRead, prefix_end, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::{PageRecord, read_page};

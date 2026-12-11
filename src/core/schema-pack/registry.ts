@@ -285,7 +285,7 @@ export async function resolvePack(
   // the extends path. Omitted `types`/`link_types` = borrow none of that
   // category (selective by contract). We pull the borrowed pack's OWN
   // declared types only — not its inherited/merged ones.
-  const borrowed: BorrowedTypes = { page_types: [], link_types: [] };
+  const borrowed: BorrowedTypes = { page_types: [], link_types: [], link_type_layers: [] };
   const borrowedNames: string[] = [];
   for (const entry of manifest.borrow_from) {
     const src = await loadByName(entry.pack);
@@ -293,7 +293,9 @@ export async function resolvePack(
     const wantTypes = new Set(entry.types ?? []);
     const wantLinks = new Set(entry.link_types ?? []);
     for (const pt of src.page_types) if (wantTypes.has(pt.name)) borrowed.page_types.push(pt);
-    for (const lt of src.link_types) if (wantLinks.has(lt.name)) borrowed.link_types.push(lt);
+    const entryLinks = src.link_types.filter(lt => wantLinks.has(lt.name));
+    borrowed.link_types.push(...entryLinks);
+    if (entryLinks.length > 0) borrowed.link_type_layers!.push(entryLinks);
   }
 
   // Child-wins merge across the extends chain + borrowed types. Every

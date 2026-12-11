@@ -373,7 +373,7 @@ impl Store {
                 .get("sources")
                 .and_then(|s| s.as_object())
                 .and_then(|map| map.get(source_id))
-                .and_then(crate::cli_reads::entities::arrow_text);
+                .and_then(crate::jsonb::arrow_text);
             let mut stage: Option<String> = None;
             scan_prefix(
                 &*read,
@@ -389,7 +389,7 @@ impl Store {
                             .evidence
                             .as_ref()
                             .and_then(|e| e.get("stage"))
-                            .and_then(crate::cli_reads::entities::arrow_text);
+                            .and_then(crate::jsonb::arrow_text);
                         return false;
                     }
                     true

@@ -376,13 +376,11 @@ async function serveBrain(
   }
 
   if (isHttp) {
-    const portIdx = args.indexOf('--port');
-    const port = portIdx >= 0 ? parseInt(args[portIdx + 1]) || 3131 : 3131;
-
     const ttlIdx = args.indexOf('--token-ttl');
     // auth.ts reaches the whole operations graph; only --http needs it.
     const { parseTokenTtl } = await import('./auth.ts');
     const tokenTtl = ttlIdx >= 0 ? parseTokenTtl(args[ttlIdx + 1] ?? '', 'Omit the flag for the 3600-second default.') : 3600;
+    const port = (await import('./serve-http-listen.ts')).parseServePort(args);
 
     // #1353: --enable-dcr-insecure opts into the consent-bypassing
     // client_credentials grant on the DCR path. It implies --enable-dcr (you

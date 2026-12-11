@@ -292,7 +292,6 @@ guest_sources	cli_reads
 read_shared	cli_reads
 secret_store	cli_reads
 secret_store	repair_secret_spans
-shared_skill_members	cli_reads
 shared_skill_publication	cli_reads
 shared_skill_publication	jobs
 shared_skill_publication	persistence
@@ -542,7 +541,6 @@ takes	keyword
 chronicle_ledger	seed
 
 # facts -> ops
-chronicle_ledger	cli_reads
 chronicle_ledger	persistence
 concept_rebuild	cli_reads
 concept_rebuild	persistence

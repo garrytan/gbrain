@@ -6,8 +6,9 @@
 //! and, only when the new row has no `expired_at`, takes the earliest `withdrawn_at` of the withdrawals
 //! of the row's source and visibility whose fingerprint is the claim's (current or v1) and whose subject
 //! reaches the row: a row on a member page (`memory/members/...`) is reached only by that page's own
-//! withdrawals, any other row by subject `*`, its entity, or, on an unbacked name key, any subject but an
-//! owned memory page. It then sets `expired_at` to that time and clamps `valid_until` to it.
+//! withdrawals, any other row by subject `*`, its entity, the owned memory page it sits on (the scope page,
+//! `memory/scope`), or, on an unbacked name key, any subject but an owned memory page
+//! ([`super::purge::earliest_covering`]). It then sets `expired_at` to that time and clamps `valid_until` to it.
 //!
 //! `write_fact` runs the same guard on every insert and on an update that changes a watched column (`facts.rs`
 //! `preserve_withdrawal`). Every update member whose `UPDATE` sets a watched column on a row it can leave active calls it

@@ -26,7 +26,7 @@ import {
   computeConversationParserProbeHealthCheck,
 } from './search-eval.ts';
 import type { Check } from '../../doctor.ts';
-import { withSkippedSegmented } from '../check-fix.ts';
+import { checkError, withSkippedSegmented } from '../check-fix.ts';
 import type { DoctorContext, DoctorEntry } from '../context.ts';
 import { scanDeadline } from '../budget.ts';
 import { localProbe } from '../local-probe.ts';
@@ -295,12 +295,36 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   // surfaces operations that aborted with `abort_*` verdicts so
   // operators see what went wrong without grep'ing the JSONL by hand.
   try {
-    const { readRecentProgressiveBatchEvents } = await import(
+    const { readRecentProgressiveBatchEventsChecked } = await import(
       '../../../core/progressive-batch/audit.ts'
     );
-    const events = readRecentProgressiveBatchEvents(7);
+    const { events, unreadable } = readRecentProgressiveBatchEventsChecked(7);
     const aborts = events.filter((e) => e.verdict !== 'proceed');
-    if (aborts.length === 0) {
+    const reasonsCounted: Record<string, number> = {};
+    for (const e of aborts) {
+      const key = e.abort_reason ?? e.verdict;
+      reasonsCounted[key] = (reasonsCounted[key] ?? 0) + 1;
+    }
+    const breakdown = Object.entries(reasonsCounted)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(', ');
+    if (unreadable.length > 0) {
+      checks.push(checkError(
+        'progressive_batch_audit_health',
+        'read the progressive-batch audit',
+        new Error(unreadable.join('; ')),
+        {
+          details: {
+            health: 'unknown',
+            exact: false,
+            unreadable,
+            events_read: events.length,
+            aborts_read: aborts.length,
+            ...(aborts.length > 0 ? { abort_breakdown: breakdown } : {}),
+          },
+        },
+      ));
+    } else if (aborts.length === 0) {
       checks.push({
         name: 'progressive_batch_audit_health',
         status: 'ok',
@@ -310,14 +334,6 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
             : `${events.length} progressive-batch events; 0 aborts`,
       });
     } else {
-      const reasonsCounted: Record<string, number> = {};
-      for (const e of aborts) {
-        const key = e.abort_reason ?? e.verdict;
-        reasonsCounted[key] = (reasonsCounted[key] ?? 0) + 1;
-      }
-      const breakdown = Object.entries(reasonsCounted)
-        .map(([k, v]) => `${k}=${v}`)
-        .join(', ');
       checks.push({
         name: 'progressive_batch_audit_health',
         status: 'warn',
@@ -328,11 +344,9 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
       });
     }
   } catch (err) {
-    checks.push({
-      name: 'progressive_batch_audit_health',
-      status: 'ok',
-      message: `Skipped (audit file unreachable): ${(err as Error)?.message ?? String(err)}`,
-    });
+    checks.push(checkError('progressive_batch_audit_health', 'read the progressive-batch audit', err, {
+      details: { health: 'unknown', exact: false },
+    }));
   }
 
   // 3d.5 v0.41.13.0 — conversation_parser_probe_health. Mode-gated
