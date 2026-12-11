@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, sep } from 'node:path';
-import { digest } from './digest.ts';
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { isWriteTargetContained } from '../path-confine.ts';
+import { digest, sha256 } from './digest.ts';
 import { canonicalFilesystemPath } from './root-registry.ts';
 import { ownershipReservationMissingError } from './owner-marker.ts';
-import { adoptTransferredRootStamp, assertNoPhysicalRootOverlap, assertPhysicalRoot, lostReservationStamp, physicalRootError,
+import { adoptTransferredRootStamp, assertNoPhysicalRootOverlap, assertPhysicalRoot, describeForeignPhysicalRoot, foreignPhysicalRootError, lostReservationStamp, physicalRootError,
   readPhysicalRootReservation, readPhysicalRootStamp, replacePhysicalRootReservation, restorePhysicalRootReservation,
   type PhysicalRootReservation, type PhysicalRootStamp } from './physical-root-record.ts';
 
@@ -69,4 +70,105 @@ export function repairPhysicalRoot(root: string, recovery: PhysicalRootRecovery,
   if (!same(readPhysicalRootReservation(root), target)) throw physicalRootError();
   adoptTransferredRootStamp(root, target, target.token);
   assertPhysicalRoot(root, identity);
+}
+
+export interface LivePhysicalRootRebindSnapshot {
+  root: string;
+  live: { device: string; inode: string; birth: string };
+  before: { reservation: PhysicalRootReservation | null; stamp: PhysicalRootStamp | null };
+  target: PhysicalRootReservation;
+}
+
+/**
+ * Inspects a live directory at its already-registered canonical path for local-only
+ * checkout identity rebind. Refuses symlinks, foreign markers (on the root or any
+ * ancestor), non-private ownership records, overlapping worktrees, moved stamps, or
+ * conflicting ownership tokens.
+ */
+export function inspectLivePhysicalRootForRebind(root: string, identity: Identity): LivePhysicalRootRebindSnapshot {
+  let real: string;
+  let linkStat: ReturnType<typeof lstatSync>;
+  let info: ReturnType<typeof statSync>;
+  try {
+    real = realpathSync(root);
+    linkStat = lstatSync(root);
+    info = statSync(root, { bigint: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    throw physicalRootError(code === 'ENOENT' ? 'The registered checkout directory does not exist.' : 'The registered checkout directory could not be inspected.');
+  }
+  if (real !== root || linkStat.isSymbolicLink() || !info.isDirectory()) throw physicalRootError();
+  const rel = relative(root, identity.coordinationPath);
+  if (canonicalFilesystemPath(identity.coordinationPath) !== identity.coordinationPath
+    || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))) throw physicalRootError();
+  if (describeForeignPhysicalRoot(root, identity.brainId)) throw foreignPhysicalRootError();
+  const reservation = readPhysicalRootReservation(root);
+  const stamp = readPhysicalRootStamp(root);
+  if (reservation && (reservation.brainId !== identity.brainId || reservation.worktreeId !== identity.worktreeId
+    || reservation.root !== root || reservation.coordinationPath !== identity.coordinationPath)) throw physicalRootError();
+  if (stamp && (stamp.brainId !== identity.brainId || stamp.worktreeId !== identity.worktreeId
+    || stamp.root !== root || (reservation && stamp.token !== reservation.token))) throw physicalRootError();
+  assertNoPhysicalRootOverlap(root);
+  const live = { device: info.dev.toString(), inode: info.ino.toString(), birth: info.birthtimeNs.toString() };
+  const target: PhysicalRootReservation = reservation
+    ? { ...reservation, initialDevice: live.device, initialInode: live.inode, initialBirth: live.birth }
+    : { version: 1, ...identity, root, token: stamp?.token ?? randomUUID(), initialDevice: live.device, initialInode: live.inode, initialBirth: live.birth };
+  return { root, live, before: { reservation, stamp }, target };
+}
+
+/**
+ * Crash-safely re-stamps a verified local checkout after DB ownership and git/file
+ * integrity checks succeed. Re-checks exact (dev, ino, birthtimeNs) before writing
+ * and updates the outside-root reservation via CAS before atomically adopting the stamp.
+ */
+export function applyLocalCheckoutRebind(snapshot: LivePhysicalRootRebindSnapshot): void {
+  const { root, live, before, target } = snapshot;
+  let real: string;
+  let linkStat: ReturnType<typeof lstatSync>;
+  let current: ReturnType<typeof statSync>;
+  try {
+    real = realpathSync(root);
+    linkStat = lstatSync(root);
+    current = statSync(root, { bigint: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    throw physicalRootError(code === 'ENOENT' ? 'The checkout directory disappeared during checkout identity rebind.' : 'The checkout directory became unreadable during checkout identity rebind.');
+  }
+  if (real !== root || linkStat.isSymbolicLink() || !current.isDirectory()
+    || current.dev.toString() !== live.device
+    || current.ino.toString() !== live.inode
+    || current.birthtimeNs.toString() !== live.birth) {
+    throw physicalRootError('The checkout directory changed during local checkout identity rebind; inspect the directory and retry.');
+  }
+  if (before.reservation) replacePhysicalRootReservation(root, before.reservation, target);
+  else restorePhysicalRootReservation(target);
+  if (digest(readPhysicalRootReservation(root)) !== digest(target)) throw physicalRootError('The rebound ownership reservation contains unexpected bytes.');
+  adoptTransferredRootStamp(root, target);
+  assertPhysicalRoot(root, { worktreeId: target.worktreeId, coordinationPath: target.coordinationPath });
+}
+
+/**
+ * Verifies whether a checkout-relative file still matches an expected SHA-256 hash
+ * (or is absent when `expectedHash` is null) without following symlinks outside `root`.
+ */
+export function matchesExpectedCheckoutFile(root: string, relativePath: string, expectedHash: string | null): boolean {
+  const target = join(root, relativePath);
+  if (!isWriteTargetContained(target, root)) return false;
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT') return expectedHash === null;
+    return false;
+  }
+  if (expectedHash === null) return false;
+  if (stat.isSymbolicLink() || !stat.isFile()) return false;
+  try {
+    const realTarget = realpathSync(target);
+    if (!isWriteTargetContained(realTarget, root)) return false;
+    return sha256(readFileSync(realTarget)) === expectedHash;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code === undefined && false;
+  }
 }
