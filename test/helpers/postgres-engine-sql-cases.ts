@@ -226,11 +226,11 @@ export const DOMAIN_OF: Record<string, string> = {
   // part7b-74
   // part8-83
   'advanceSourcePurgeEpoch': 'sources',
-  'part56c83Raw': OOS.part8_83,
-  'part56c83Sql': OOS.part8_83,
-  'part56c83Timed': OOS.part8_83,
-  'part883Raw': OOS.part8_83,
-  'part883Sql': OOS.part8_83,
+  '_part56c83Raw': OOS.part8_83,
+  '_part56c83Sql': OOS.part8_83,
+  '_part56c83Timed': OOS.part8_83,
+  '_part883Raw': OOS.part8_83,
+  '_part883Sql': OOS.part8_83,
   '_part7bSql': OOS.part7b_scaffold,
   'claimFilePage': OOS.part8_83,
   'countDatedMeetingPages': OOS.part8_83,
