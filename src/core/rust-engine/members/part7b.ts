@@ -22,6 +22,17 @@ export const PART7B_MEMBERS = {
   listPagelessEntityFacts: 'implemented',
   readRepairBrainId: 'implemented',
   // part7b-74-a2
+  listDuplicateFactRows: 'implemented',
+  listExtractorFactsForClassification: 'implemented',
+  listFactsOnValidDay: 'implemented',
+  listUnwithdrawnFacts: 'implemented',
+  listOntologyFactCandidates: 'implemented',
+  readLivePageByPath: 'implemented',
+  hasDatabaseOnlyClaim: 'implemented',
+  readSourceCloneRow: 'implemented',
+  listLiveDuplicateRows: 'implemented',
+  listCommittedRestorePages: 'implemented',
+  readFactRestorePage: 'implemented',
   // part7b-74-b
   // part7b-74-c1
   // part7b-74-c2
